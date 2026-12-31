@@ -147,7 +147,7 @@ pub(super) fn assert_no_timers(ui: &FretTester) {
     assert!(
         wake.leases
             .iter()
-            .all(|lease| !is_timer(lease.lease.reason)),
+            .all(|lease| !is_timer(lease.lease().reason())),
         "actor leaked a timer lease: {wake:?}"
     );
     assert!(

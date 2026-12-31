@@ -120,10 +120,7 @@ impl Dashboard {
             &mut store,
             blueprint,
             "Dashboard",
-            MountOptions {
-                virtual_adapters: Some(adapters),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.virtual_adapters = Some(adapters)),
         )?;
         let ui = HostedSurface::new(tree, store, controls, mount.root());
         let mut text = TextLayoutCache::new();

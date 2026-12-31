@@ -13,11 +13,8 @@ use serde::Serialize;
 
 const ENTRY: &str = "demo.fret";
 
-pub(crate) const PARSE_LIMITS: ParseLimits = ParseLimits {
-    max_bytes: crate::editor::MAX_SOURCE_BYTES as u32,
-    max_depth: 64,
-    max_errors: 32,
-};
+pub(crate) const PARSE_LIMITS: ParseLimits =
+    ParseLimits::new(crate::editor::MAX_SOURCE_BYTES as u32, 64, 32);
 
 #[derive(Serialize)]
 pub(crate) struct Diagnostic {
@@ -44,11 +41,11 @@ impl From<BlueprintError> for Diagnostic {
 impl From<ValidationIssue> for Diagnostic {
     fn from(issue: ValidationIssue) -> Self {
         Self {
-            start: issue.span.start,
-            end: issue.span.start + issue.span.len,
+            start: issue.span().start,
+            end: issue.span().start + issue.span().len,
             file: None,
-            code: format!("{:?}", issue.kind),
-            message: issue.message,
+            code: format!("{:?}", issue.kind()),
+            message: issue.message().to_owned(),
         }
     }
 }

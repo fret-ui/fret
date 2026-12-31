@@ -172,7 +172,7 @@ fn require(ok: bool, detail: impl FnOnce() -> String) -> Result<(), StepError> {
 
 fn visible_hits(ui: &FretTester) -> Vec<(NodeId, [f32; 2])> {
     ui.snapshot()
-        .nodes
+        .into_nodes()
         .into_iter()
         .filter_map(|node| {
             ui.gesture_point_for_node(node.id, PointerId::Mouse, true)
@@ -565,7 +565,7 @@ fn modal_and_hover(ui: &mut FretTester) -> Result<usize, StepError> {
     let mut probes = 0;
     let modal_opener = ui
         .snapshot()
-        .nodes
+        .into_nodes()
         .into_iter()
         .find(|node| node.semantics.has_popup == Some(HasPopup::Dialog));
     if let Some(opener) = modal_opener {

@@ -661,9 +661,9 @@ fn select_overlay_item(
     let receipt = match authority {
         WriterAuthority::LocalSlot => state.revision() > revision && state.change_source() == ChangeSource::Keyboard,
         WriterAuthority::MountedLocalPath(_) => edit.is_some_and(|edit| {
-            Some(edit) != previous_edit && batch.settlements.iter().any(|settlement| {
-                settlement.tx.0 == edit.tx
-                    && matches!(settlement.outcome, SettlementOutcome::Applied { revision } if revision == state.revision())
+            Some(edit) != previous_edit && batch.settlements().iter().any(|settlement| {
+                settlement.tx().0 == edit.tx()
+                    && matches!(settlement.outcome(), SettlementOutcome::Applied { revision } if revision == state.revision())
             })
         }),
         _ => false,

@@ -326,10 +326,7 @@ fn marquee_preview_cancels_when_the_pointer_device_changes_seats() {
             surface,
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         );
         table.handle_input(tree, &event, &mut response);
     };

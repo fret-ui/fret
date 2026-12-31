@@ -140,7 +140,7 @@ fn anchor_only_context_menu_dismisses_without_activating_the_occluded_anchor() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }

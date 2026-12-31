@@ -208,10 +208,7 @@ fn switching_policy_cancels_one_stationary_physical_gesture() {
             root,
             phase.at(pointer, point),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         )
     };
     let left = InputDeviceId(1);
@@ -436,10 +433,8 @@ fn physical_mice_keep_independent_clicks_and_interruption() {
             root,
             phase.at(PointerId::Mouse, [10.0; 2]),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(InputDeviceId(device)),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default()
+                .with(|options| options.device = Some(InputDeviceId(device))),
         )
     };
     let button = PointerButton::Primary;

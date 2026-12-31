@@ -148,12 +148,12 @@ fn patch_corpus() {
 
     let disallowed_tag = include_bytes!("../corpus/patch_ops/disallowed_tag.json");
     let issues = patch_batch(disallowed_tag).unwrap().unwrap_err();
-    assert_eq!(issues[0].kind, ValidationKind::Tag, "{issues:?}");
+    assert_eq!(*issues[0].kind(), ValidationKind::Tag, "{issues:?}");
 
     let batch_limit = include_bytes!("../corpus/patch_ops/batch_limit.json");
     let issues = patch_batch(batch_limit).unwrap().unwrap_err();
     assert_eq!(
-        issues[0].kind,
+        *issues[0].kind(),
         ValidationKind::Limit(SandboxLimit::PatchOpsPerBatch),
     );
 

@@ -362,10 +362,7 @@ fn prepare_gallery(
         (size[0] as f32, size[1] as f32),
         &tags(),
         gallery_data(),
-        MountOptions {
-            track_changes: true,
-            ..options
-        },
+        options.with(|options| options.track_changes = true),
     )
     .unwrap();
     if tester.tree.find_by_key(tester.root(), "outline").is_some() {
@@ -394,7 +391,7 @@ fn check_registry_semantics(tester: &FretTester) {
     let snapshot = tester.snapshot();
     if let Err(errors) = check_a11y_invariants(&snapshot) {
         let nodes: Vec<_> = snapshot
-            .nodes
+            .nodes()
             .iter()
             .filter(|node| {
                 errors

@@ -443,10 +443,7 @@ fn mount_gallery(
         tags,
         entry,
         &mut ui,
-        MountOptions {
-            environment,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.environment = environment),
     )?;
     Ok((ui, mount))
 }
@@ -1226,9 +1223,11 @@ impl GalleryApp {
         timeout: Option<Duration>,
     ) {
         if let Some(viewport) = self.viewport(id) {
-            let _ = ui
-                .controls
-                .push_toast(&mut ui.tree, viewport, Toast::new(message, timeout));
+            let _ = ui.controls.push_toast(
+                &mut ui.tree,
+                viewport,
+                Toast::new(message).with_timeout(timeout),
+            );
         }
     }
 
@@ -1369,7 +1368,7 @@ impl GalleryApp {
             || self.viewport(id).is_some_and(|viewport| {
                 ui.controls
                     .toast_presentations(viewport)
-                    .any(|entry| matches!(entry.timer, ToastTimer::Running(_)))
+                    .any(|entry| matches!(entry.timer(), ToastTimer::Running(_)))
             })
     }
 }
@@ -2475,11 +2474,10 @@ fn mount_story_blueprint(
         &custom_tags(),
         "Showcase",
         &mut ui,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            input_roles,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.environment = EnvironmentScope::Initial(environment);
+            options.input_roles = input_roles;
+        }),
     )?;
     ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
     if story.header.id == "studio.compound-material-workbench" {
@@ -6183,7 +6181,7 @@ export component Story() {
         assert!(
             ui.tree
                 .snapshot(SnapshotMode::Public)
-                .nodes
+                .nodes()
                 .iter()
                 .any(|node| ui
                     .tree
@@ -7267,7 +7265,7 @@ export component Story() {
         assert!(
             ui.tree
                 .snapshot(SnapshotMode::Public)
-                .nodes
+                .nodes()
                 .iter()
                 .any(|node| {
                     ui.tree.text_content(node.id).map(TextContent::as_str) == Some("Cover.png")
@@ -7759,7 +7757,7 @@ export component Story() {
         let entries: Vec<_> = ui
             .controls
             .toast_presentations(viewport)
-            .map(|entry| (entry.id, entry.node.unwrap(), entry.interactive))
+            .map(|entry| (entry.id(), entry.node().unwrap(), entry.interactive()))
             .collect();
         assert_eq!(
             entries.len(),
@@ -7793,7 +7791,7 @@ export component Story() {
         let fanned: Vec<_> = ui
             .controls
             .toast_presentations(viewport)
-            .map(|entry| (entry.id, entry.node.unwrap(), entry.interactive))
+            .map(|entry| (entry.id(), entry.node().unwrap(), entry.interactive()))
             .collect();
         assert!(
             fanned[1].2,
@@ -7806,7 +7804,7 @@ export component Story() {
         let remaining: Vec<_> = ui
             .controls
             .toast_presentations(viewport)
-            .map(|entry| entry.id)
+            .map(|entry| entry.id())
             .collect();
         assert_eq!(
             remaining,
@@ -7832,7 +7830,7 @@ export component Story() {
         let base = &ui.controls;
         assert_eq!(
             base.toast_presentations(viewport)
-                .filter(|entry| entry.node.is_some())
+                .filter(|entry| entry.node().is_some())
                 .count(),
             3
         );
@@ -7840,7 +7838,7 @@ export component Story() {
             .toast_presentations(viewport)
             .next()
             .unwrap()
-            .node
+            .node()
             .unwrap();
         let dismiss = verification::descendant_with_label(&ui, front, "Dismiss notification")?;
         let bounds = ui
@@ -7866,9 +7864,8 @@ export component Story() {
             base.toast_presentations(viewport)
                 .next()
                 .unwrap()
-                .toast
-                .message
-                .as_str(),
+                .toast()
+                .message(),
             "Second notification"
         );
         Ok(())
@@ -8056,7 +8053,7 @@ export component Story() {
         let separator = ui
             .tree
             .snapshot(SnapshotMode::Public)
-            .nodes
+            .into_nodes()
             .into_iter()
             .find(|node| {
                 node.semantics.role == SemanticsRole::Separator
@@ -8228,7 +8225,7 @@ export component Story() {
         );
         assert!(!format!("{updates:?}").contains(SENTINEL));
         let inspector = ui.tree.snapshot(SnapshotMode::Inspector);
-        assert!(inspector.nodes.iter().any(|node| node.id == input));
+        assert!(inspector.nodes().iter().any(|node| node.id == input));
         assert!(!format!("{inspector:?}").contains(SENTINEL));
         assert!(
             !format!(

@@ -145,12 +145,12 @@ impl Scene {
                 &mut self.tree,
                 &mut self.store,
                 root,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: ChangeSource::Programmatic,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Activate,
-                },
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap()
     }
@@ -386,7 +386,7 @@ fn toast_expires_once_at_the_injected_deadline() {
         .push_toast(
             &mut scene.tree,
             deck,
-            Toast::new("Ready", Some(Duration::from_secs(1))),
+            Toast::new("Ready").with_timeout(Duration::from_secs(1)),
         )
         .unwrap();
     let occupant = scene.tree.occupant_id(card).unwrap();
@@ -401,7 +401,7 @@ fn toast_expires_once_at_the_injected_deadline() {
     scene.clock(2, deadline - 1);
     scene.clock(2, deadline);
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(Duration::from_nanos(1))
     );
     assert_eq!(
@@ -487,7 +487,7 @@ fn both_root_orders_share_one_clock_and_each_surface_publishes_its_own_wake() {
             .push_toast(
                 &mut scene.tree,
                 deck,
-                Toast::new("Ready", Some(Duration::from_secs(1))),
+                Toast::new("Ready").with_timeout(Duration::from_secs(1)),
             )
             .unwrap();
         let order = if reversed { [b, a] } else { [a, b] };
@@ -529,7 +529,7 @@ fn both_root_orders_share_one_clock_and_each_surface_publishes_its_own_wake() {
             );
             if now < deadline {
                 assert_eq!(
-                    scene.tree.wake_leases(a).next().unwrap().lease.reason,
+                    scene.tree.wake_leases(a).next().unwrap().lease().reason(),
                     WakeReason::Toast
                 );
             } else {
@@ -548,7 +548,7 @@ fn persistent_suspended_and_hover_paused_toasts_park_their_deadlines() {
     scene.clock(1, 0);
     let persistent = scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Persistent", None))
+        .push_toast(&mut scene.tree, deck, Toast::new("Persistent"))
         .unwrap();
     assert_eq!(scene.wake(0), WakeDemand::Parked);
     assert!(scene.base.dismiss_toast(&mut scene.tree, deck, persistent));
@@ -557,7 +557,7 @@ fn persistent_suspended_and_hover_paused_toasts_park_their_deadlines() {
         .push_toast(
             &mut scene.tree,
             deck,
-            Toast::new("Timed", Some(Duration::from_secs(1))),
+            Toast::new("Timed").with_timeout(Duration::from_secs(1)),
         )
         .unwrap();
     scene.layout();
@@ -571,7 +571,7 @@ fn persistent_suspended_and_hover_paused_toasts_park_their_deadlines() {
     assert_eq!(scene.wake(SECOND / 4), WakeDemand::Parked);
     scene.clock(3, 5 * SECOND);
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Paused(Duration::from_millis(750))
     );
     scene.input(InputEvent::PointerLeave {
@@ -990,7 +990,7 @@ fn toast_swipe_cannot_dismiss_after_the_pressed_occupant_retires() {
     let deck = scene.control("deck");
     scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Keep", None))
+        .push_toast(&mut scene.tree, deck, Toast::new("Keep"))
         .unwrap();
     scene.layout();
     let pointer = PointerId::Mouse;

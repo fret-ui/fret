@@ -29,6 +29,7 @@ pub(crate) enum OverlayDismissMode {
 
 /// Tracks accepted open state separately from the lifetime of its current presentation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OverlayOpenState {
     /// Accepted open value, which can remain true while presentation is unavailable.
     pub requested_open: bool,

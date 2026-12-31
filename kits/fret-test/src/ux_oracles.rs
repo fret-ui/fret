@@ -1126,7 +1126,7 @@ impl SingleFocusOracle {
         }
 
         let mut primary_focused_nodes = Vec::new();
-        for node in &snapshot.nodes {
+        for node in snapshot.nodes() {
             if node.state.contains(PseudoState::FOCUSED)
                 && !secondary_focused_nodes.contains(&node.id)
             {
@@ -3375,23 +3375,23 @@ impl InteractiveStorySweep {
         let focus_oracle = SingleFocusOracle::new();
         let current_faults = ui.store.evaluation_faults();
         if current_faults != state.prev_faults {
-            let delta = EvaluationFaultCounts {
-                zero_divisor: current_faults
+            let delta = EvaluationFaultCounts::default().with(|options| {
+                options.zero_divisor = current_faults
                     .zero_divisor
-                    .saturating_sub(state.prev_faults.zero_divisor),
-                integer_overflow: current_faults
+                    .saturating_sub(state.prev_faults.zero_divisor);
+                options.integer_overflow = current_faults
                     .integer_overflow
-                    .saturating_sub(state.prev_faults.integer_overflow),
-                non_finite: current_faults
+                    .saturating_sub(state.prev_faults.integer_overflow);
+                options.non_finite = current_faults
                     .non_finite
-                    .saturating_sub(state.prev_faults.non_finite),
-                inverted_clamp: current_faults
+                    .saturating_sub(state.prev_faults.non_finite);
+                options.inverted_clamp = current_faults
                     .inverted_clamp
-                    .saturating_sub(state.prev_faults.inverted_clamp),
-                animation_delay_out_of_range: current_faults
+                    .saturating_sub(state.prev_faults.inverted_clamp);
+                options.animation_delay_out_of_range = current_faults
                     .animation_delay_out_of_range
-                    .saturating_sub(state.prev_faults.animation_delay_out_of_range),
-            };
+                    .saturating_sub(state.prev_faults.animation_delay_out_of_range);
+            });
             state.prev_faults = current_faults;
             state.defects.push(SweepDefect {
                 step_index,
@@ -3849,7 +3849,7 @@ fn discover_interactive_controls(
     let snapshot = ui.snapshot();
     let viewport = ui.viewport().size;
     let mut out = Vec::new();
-    for (preorder_index, node) in snapshot.nodes.iter().enumerate() {
+    for (preorder_index, node) in snapshot.nodes().iter().enumerate() {
         let sem = &node.semantics;
         if sem.flags.intersects(
             SemanticsFlags::DISABLED
@@ -4738,7 +4738,7 @@ fn detect_control_overlaps(
     // Group all visible interactive controls by their enclosing layer root so in-flow, Stack,
     // Absolute, and Sticky controls in the same layer are checked against clipped visible rects.
     let mut by_layer: BTreeMap<Option<NodeId>, Vec<(&SnapshotNode, Rect)>> = BTreeMap::new();
-    for node in &snapshot.nodes {
+    for node in snapshot.nodes() {
         let sem = &node.semantics;
         if !is_overlap_control_role(sem.role) {
             continue;

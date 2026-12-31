@@ -188,13 +188,13 @@ impl PreviewProbe<'_> {
     }
 
     pub(super) fn publish(&mut self) -> Result<Vec<PublishedAction>, BlueprintError> {
-        Ok(self.publish_batch()?.actions)
+        Ok(self.publish_batch()?.into_published_actions())
     }
 
     pub(super) fn publish_batch(&mut self) -> Result<PublishedBatch, BlueprintError> {
         let mut batch = Self::surface_runtime(&mut self.runtime, self.base)
             .publish([&mut *self.mounted], |_, _, _, _| {})?;
-        for request in batch.confirmations.drain(..) {
+        for request in batch.drain_confirmations() {
             self.runtime
                 .store
                 .resolve_confirmation(self.runtime.tree, request, false);
@@ -281,10 +281,8 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                fret_data::patch::MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default()
+                    .with(|options| options.track_changes = true),
             )
             .unwrap();
         base.attach(&mut tree, &mut store, &mounted).unwrap();

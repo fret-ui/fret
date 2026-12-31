@@ -418,10 +418,8 @@ export component Main() {
         &mut tree,
         &mut store,
         "Main",
-        MountOptions {
-            environment: EnvironmentScope::Initial(host),
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(host)),
     )
     .unwrap();
     let card = mount.named_node("card").unwrap();
@@ -482,12 +480,12 @@ fn frame_metrics_preserve_custom_breakpoints_on_each_surface() {
     let [standard, custom] = [(); 2].map(|()| tree.spawn(NodeKind::Box, Default::default()));
     let viewport = ViewportMetrics::new([600.0, 240.0]);
     let environment = SurfaceEnvironment::new(viewport, 1.0, 1.0);
-    let breakpoints = Breakpoints {
-        sm: 160.0,
-        md: 320.0,
-        lg: 480.0,
-        xl: 600.0,
-    };
+    let breakpoints = Breakpoints::default().with(|options| {
+        options.sm = 160.0;
+        options.md = 320.0;
+        options.lg = 480.0;
+        options.xl = 600.0;
+    });
     store.set_surface_environment(&tree, standard, environment);
     store.set_surface_environment(&tree, custom, environment.with_breakpoints(breakpoints));
     let custom_bp = breakpoint(&store, &tree, custom);
@@ -682,10 +680,8 @@ export component Content() {
             &mut tree,
             &mut store,
             "Content",
-            MountOptions {
-                environment: EnvironmentScope::Initial(environment),
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Initial(environment)),
         )
         .unwrap();
     let root = owner.root();
@@ -697,10 +693,8 @@ export component Content() {
             &mut tree,
             &mut store,
             "Content",
-            MountOptions {
-                environment: EnvironmentScope::Shared(root),
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Shared(root)),
         )
         .unwrap();
     assert_eq!(sibling.presenting_surface(), root);
@@ -719,10 +713,8 @@ export component Content() {
             &mut tree,
             &mut store,
             "Content",
-            MountOptions {
-                environment: EnvironmentScope::Initial(environment),
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Initial(environment)),
         )
         .unwrap();
     let other = independent.root();

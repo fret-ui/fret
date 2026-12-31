@@ -227,7 +227,7 @@ export component Main() {
         Default::default(),
     );
     let batch = ui.publish_bundle(&mut mount).unwrap();
-    assert_eq!(batch.actions.len(), 1);
+    assert_eq!(batch.actions().len(), 1);
     ui.step_bundle(&mut mount, input).unwrap();
 
     let readout = ui.tree().find_by_key(mount.root(), "count").unwrap();

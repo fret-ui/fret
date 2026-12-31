@@ -455,7 +455,7 @@ export component Main() {
             .store
             .publish_frame(&mut scene.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     for phase in [
@@ -645,7 +645,7 @@ export component Main() {{
         if !overlay {
             scene
                 .base
-                .push_toast(&mut scene.tree, owner, Toast::new("Flick", None))
+                .push_toast(&mut scene.tree, owner, Toast::new("Flick"))
                 .unwrap();
             scene.pump(0);
         }
@@ -1076,7 +1076,7 @@ fn immediate_outside_press_defers_popover_blur_to_the_host() {
                 .store
                 .publish_frame(&mut scene.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         let [attempt] = attempts.as_slice() else {
@@ -1106,7 +1106,7 @@ fn immediate_outside_press_defers_popover_blur_to_the_host() {
                 .store
                 .publish_frame(&mut scene.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -1623,8 +1623,7 @@ export component Main() {
             ToastOp::Push | ToastOp::Urgent => {
                 let message = format!("Notification {index}");
                 let urgent = matches!(op, ToastOp::Urgent);
-                let mut item = Toast::new(message.as_str(), None);
-                item.urgent = urgent;
+                let item = Toast::new(message.as_str()).with_urgent(urgent);
                 let id = scene.base.push_toast(&mut scene.tree, toast, item);
                 if (queue.len() < 4) != id.is_some() {
                     return Err("queue capacity disagrees with the number of accepted toasts");
@@ -1655,8 +1654,8 @@ export component Main() {
                 let node = scene
                     .base
                     .toast_presentations(toast)
-                    .find(|card| card.id == id)
-                    .and_then(|card| card.node);
+                    .find(|card| card.id() == id)
+                    .and_then(|card| card.node());
                 if let Some(node) = node {
                     retired.push(scene.tree.semantics_id(node));
                 }
@@ -1672,13 +1671,13 @@ export component Main() {
         let mut cards = scene.base.toast_presentations(toast);
         for (depth, id) in queue.iter().enumerate() {
             let card = cards.next().ok_or("accepted toast disappeared")?;
-            if card.id != *id
-                || card.interactive != (card.node.is_some() && (expanded || depth == 0))
+            if card.id() != *id
+                || card.interactive() != (card.node().is_some() && (expanded || depth == 0))
             {
                 return Err("queue order and interactive card projections diverged");
             }
             if card
-                .node
+                .node()
                 .is_some_and(|node| retired.contains(&scene.tree.semantics_id(node)))
             {
                 return Err("a newly assigned slot reused a retired semantic identity");
@@ -1754,7 +1753,7 @@ export component Main() {
                     .store
                     .publish_frame(&mut scene.tree, [])
                     .unwrap()
-                    .actions
+                    .actions()
                     .is_empty()
                 {
                     return Err("completion from the previous exit was dispatched after reversal");
@@ -1802,7 +1801,7 @@ export component Main() {
                     .store
                     .publish_frame(&mut scene.tree, [])
                     .unwrap()
-                    .actions
+                    .actions()
                     .len()
                     != 1
                 {
@@ -1895,10 +1894,9 @@ export component Main() {
     scene.pump(0);
     let first = scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Persistent", None))
+        .push_toast(&mut scene.tree, deck, Toast::new("Persistent"))
         .unwrap();
-    let mut urgent = Toast::new("Urgent after persistent", None);
-    urgent.urgent = true;
+    let urgent = Toast::new("Urgent after persistent").with_urgent(true);
     let second = scene
         .base
         .push_toast(&mut scene.tree, deck, urgent)
@@ -1909,14 +1907,14 @@ export component Main() {
         scene
             .base
             .toast_presentations(deck)
-            .map(|card| card.id)
+            .map(|card| card.id())
             .collect::<Vec<_>>(),
         [first, second]
     );
     assert!(
         scene
             .base
-            .push_toast(&mut scene.tree, deck, Toast::new("No room", None))
+            .push_toast(&mut scene.tree, deck, Toast::new("No room"))
             .is_none()
     );
     let item = scene

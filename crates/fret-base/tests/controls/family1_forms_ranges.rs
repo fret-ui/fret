@@ -175,10 +175,7 @@ impl Ui {
                 .compile(CONTROL_TAGS)
                 .unwrap()
         };
-        let options = MountOptions {
-            track_changes: true,
-            ..Default::default()
-        };
+        let options = MountOptions::default().with(|options| options.track_changes = true);
         let mut mount = program
             .mount(&mut tree, &mut store, "Main", options)
             .unwrap();
@@ -299,12 +296,12 @@ impl Ui {
             &mut self.tree,
             &mut self.store,
             self.mount.root(),
-            ControlInput {
+            ControlInput::new(
                 target,
-                source: ChangeSource::Programmatic,
-                seat: SeatId::PRIMARY,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Programmatic,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
         self.store
             .publish_frame(&mut self.tree, [])
@@ -819,7 +816,7 @@ fn bound_steppers_do_not_offer_or_submit_an_edit() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -864,7 +861,7 @@ fn click_and_arrow_submit_one_step_from_a_valid_text_draft() {
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap()
-            .actions
+            .into_published_actions()
             .try_into()
             .unwrap();
         assert_eq!(begin.edit_phase(), Some(EditPhase::Begin));
@@ -882,7 +879,7 @@ fn click_and_arrow_submit_one_step_from_a_valid_text_draft() {
                 .store
                 .publish_frame(&mut ui.tree, [&mut ui.mount])
                 .unwrap()
-                .actions;
+                .into_published_actions();
             ui.pointer(
                 PointerPhase::Up(PointerButton::Primary),
                 PointerId::Mouse,
@@ -892,7 +889,7 @@ fn click_and_arrow_submit_one_step_from_a_valid_text_draft() {
                 ui.store
                     .publish_frame(&mut ui.tree, [])
                     .unwrap()
-                    .actions
+                    .actions()
                     .is_empty()
             );
             actions
@@ -901,7 +898,7 @@ fn click_and_arrow_submit_one_step_from_a_valid_text_draft() {
             ui.store
                 .publish_frame(&mut ui.tree, [&mut ui.mount])
                 .unwrap()
-                .actions
+                .into_published_actions()
         };
         let [commit] = actions.as_slice() else {
             panic!("expected one step commit, click={click}, got {actions:?}");

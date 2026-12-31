@@ -271,11 +271,11 @@ impl TimelineController {
         let scroll = previous
             .reading_anchor(self.scroll, height)
             .map_or(0.0, |anchor| {
-                let row = snapshot.row_index(anchor.key).or_else(|| {
+                let row = snapshot.row_index(*anchor.key()).or_else(|| {
                     (1..previous.rows.len()).find_map(|distance| {
-                        let after = previous.rows.get(anchor.index + distance);
+                        let after = previous.rows.get(anchor.index() + distance);
                         let before = anchor
-                            .index
+                            .index()
                             .checked_sub(distance)
                             .and_then(|index| previous.rows.get(index));
                         after
@@ -440,7 +440,7 @@ impl TimelineController {
         self.scroll = anchor.map_or(0.0, |anchor| {
             let row = self
                 .snapshot
-                .row_index(anchor.key)
+                .row_index(*anchor.key())
                 .or_else(|| self.snapshot.row_index(group));
             anchor.restore(&self.snapshot.axis, height, row)
         });

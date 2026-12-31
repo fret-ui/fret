@@ -319,10 +319,8 @@ fn mount_specimen_scaled(
         (logical_size[0] as f32, logical_size[1] as f32),
         fret_base::CONTROL_TAGS,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount compound sortable specimen");
     ui.set_environment(env);

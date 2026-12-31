@@ -201,10 +201,7 @@ fn both_trace_queues_keep_only_the_latest_bounded_history() {
                 repeat: false,
             },
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         );
     }
     let trace = tree.take_routing_trace().unwrap().into_entries();

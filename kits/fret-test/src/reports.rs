@@ -124,7 +124,7 @@ impl FretTester {
         let snapshot = self.snapshot();
         let mut depths = HashMap::new();
         let mut output = String::new();
-        for node in snapshot.nodes {
+        for node in snapshot.nodes() {
             let depth =
                 if node.id == self.root || self.tree.layer_surface(node.id) == Some(self.root) {
                     0

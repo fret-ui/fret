@@ -41,14 +41,14 @@ enum PatchError {
 
 impl From<PatchError> for ValidationIssue {
     fn from(error: PatchError) -> Self {
-        Self {
-            kind: match error {
+        Self::new(
+            match error {
                 PatchError::MissingNode(_) => ValidationKind::MissingNode,
                 PatchError::Tree(_) => ValidationKind::Blueprint,
             },
-            span: Span::default(),
-            message: error.to_string(),
-        }
+            Span::default(),
+            error.to_string(),
+        )
     }
 }
 
@@ -454,6 +454,11 @@ accessors! {
         };
     fn init_compiled_mount(tree: &UiTree, store: &mut DataStore, program: Arc<CompiledModule>,
         template: &str, options: MountOptions, virtual_adapters: VirtualAdapters, allow_row_template: bool) -> Checked<(Box<SourceMount>, InitialMount)> = {
+        // Explicit adapter snapshots have priority and are passed separately.
+        let MountOptions {
+            namespace, track_changes, allow_incomplete_parameters, environment,
+            presentation_seat, input_roles, virtual_adapters: _,
+        } = options;
         let admitted = if allow_row_template {
             program.is_row_pool_template(template)
         } else {
@@ -463,22 +468,22 @@ accessors! {
             return Err(invalid(Span::default(), format!("unknown entry template `{template}`")).into());
         }
         let mut roles = FxHashSet::default();
-        for (role, _) in &options.input_roles {
+        for (role, _) in &input_roles {
             if !super::valid_input_role(role) || !roles.insert(role.as_str()) {
                 return Err(invalid(Span::default(), "invalid or duplicate input seat role").into());
             }
         }
-        if let super::EnvironmentScope::Shared(surface) = options.environment {
+        if let super::EnvironmentScope::Shared(surface) = environment {
             tree.kind(surface).ok_or(PatchError::MissingNode(surface))?;
         }
         let owner = next_id();
         let token = MountToken(owner);
-        let namespace = options.namespace.unwrap_or_else(|| MountId(format_smolstr!("fret.mount.{owner}")));
+        let namespace = namespace.unwrap_or_else(|| MountId(format_smolstr!("fret.mount.{owner}")));
         let dropped_mounts = store.register_mount(tree.id(), token, &namespace)
             .ok_or_else(|| invalid(Span::default(), "mount namespace is already in use"))?;
         let changes = store.mount_changes_mut(token).ok_or_else(|| invalid(Span::default(), "mount was retired"))?;
-        changes.track_changes = options.track_changes;
-        let (surface, environment) = match options.environment {
+        changes.track_changes = track_changes;
+        let (surface, environment) = match environment {
             super::EnvironmentScope::Surface => (NodeId::default(), None),
             super::EnvironmentScope::Shared(surface) => (surface, None),
             super::EnvironmentScope::Initial(environment) => (NodeId::default(), Some(environment)),
@@ -486,10 +491,10 @@ accessors! {
         let initial = InitialMount {
             virtual_adapters,
             environment,
-            input: (options.presentation_seat != SeatId::PRIMARY || !options.input_roles.is_empty())
-                .then_some((options.presentation_seat, options.input_roles)),
+            input: (presentation_seat != SeatId::PRIMARY || !input_roles.is_empty())
+                .then_some((presentation_seat, input_roles)),
             materials: Vec::new(),
-            allow_incomplete_parameters: options.allow_incomplete_parameters,
+            allow_incomplete_parameters,
         };
         Ok((Box::new(SourceMount {surface, presentation_override: None, template: template.into(), namespace, program, registration: crate::runtime::mount::MountRegistration { token, dropped: dropped_mounts }, row_themes: Default::default(), bundle_projection_error: None, allow_row_template}), initial))
     };
@@ -732,11 +737,11 @@ impl MountedBundle {
                 .binding_owner()
                 .is_some_and(|token| store.mount_changes(token).is_none())
         {
-            return Err(ValidationIssue {
-                kind: ValidationKind::Unmounted,
-                span: Span::default(),
-                message: "blueprint has been unmounted".into(),
-            });
+            return Err(ValidationIssue::new(
+                ValidationKind::Unmounted,
+                Span::default(),
+                "blueprint has been unmounted".into(),
+            ));
         }
         Ok(())
     }

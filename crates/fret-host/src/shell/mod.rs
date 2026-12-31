@@ -1554,12 +1554,12 @@ impl HostedSurface {
                     &mut self.tree,
                     &mut self.store,
                     self.root,
-                    ControlInput {
+                    ControlInput::new(
                         target,
+                        ChangeSource::Programmatic,
                         seat,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Cancel,
-                    },
+                        ControlEvent::Cancel,
+                    ),
                 );
             }
         }

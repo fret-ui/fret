@@ -251,7 +251,7 @@ fn sticky_headers_use_one_valid_item_per_band_even_at_the_partial_tail() {
         let frame = axis.begin_frame(offset, 5.0, ScrollAnchor::Start);
         let plan = axis.plan(&frame, 0, &headers, &[]);
         let sticky = plan.sticky.unwrap();
-        assert_eq!((sticky.index, sticky.offset), (index, push));
+        assert_eq!((sticky.index(), sticky.offset()), (index, push));
         assert_eq!(plan.indices().filter(|&item| item == index).count(), 1);
     }
     let frame = axis.begin_frame(25.0, 5.0, ScrollAnchor::End);
@@ -621,12 +621,7 @@ export component Row() {
     let slider = find_by_key(&tree, &store, edit_mount, edit_mount.root(), "slider").unwrap();
     let id = runtime.control(slider).unwrap();
     let thumb = find_by_key(&tree, &store, edit_mount, slider, "thumb").unwrap();
-    let input = |event| ControlInput {
-        target: thumb,
-        source: ChangeSource::Keyboard,
-        seat: SeatId::PRIMARY,
-        event,
-    };
+    let input = |event| ControlInput::new(thumb, ChangeSource::Keyboard, SeatId::PRIMARY, event);
     let edit_key = runtime
         .handle(&mut tree, &mut store, surface, input(ControlEvent::Begin))
         .unwrap();

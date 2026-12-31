@@ -23,14 +23,10 @@ use crate::{
 /// Actions ready for host delivery after a successful atomic publication.
 #[derive(Debug)]
 pub struct PublishedBatch {
-    /// Identity of the published batch.
-    pub id: PublishBatchId,
-    /// Action intents in publication order.
-    pub actions: Vec<PublishedAction>,
-    /// Requests waiting for host confirmation.
-    pub confirmations: Vec<ConfirmationRequest>,
-    /// Terminal edit outcomes published by settlement.
-    pub settlements: Vec<EditSettlement>,
+    id: PublishBatchId,
+    actions: Vec<PublishedAction>,
+    confirmations: Vec<ConfirmationRequest>,
+    settlements: Vec<EditSettlement>,
 }
 
 /// Inputs admitted together with mounts and pending writes in a logical frame.
@@ -93,9 +89,77 @@ impl FrameMountInputs<'_> {
 }
 
 impl PublishedBatch {
+    /// Collects the outputs of a completed publication.
+    pub(crate) fn new(
+        id: PublishBatchId,
+        actions: Vec<PublishedAction>,
+        confirmations: Vec<ConfirmationRequest>,
+        settlements: Vec<EditSettlement>,
+    ) -> Self {
+        Self {
+            id,
+            actions,
+            confirmations,
+            settlements,
+        }
+    }
+
+    /// Creates a publication with no host effects for the supplied batch ID.
+    pub fn empty(id: PublishBatchId) -> Self {
+        Self::new(id, Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// Identity of the published batch.
+    pub fn id(&self) -> PublishBatchId {
+        self.id
+    }
+
+    /// Action intents in publication order.
+    pub fn actions(&self) -> &[PublishedAction] {
+        &self.actions
+    }
+
+    /// Requests waiting for host confirmation.
+    pub fn confirmations(&self) -> &[ConfirmationRequest] {
+        &self.confirmations
+    }
+
+    /// Terminal edit outcomes published by settlement.
+    pub fn settlements(&self) -> &[EditSettlement] {
+        &self.settlements
+    }
+
+    /// Returns the batch ID, published actions, confirmations and settlements without cloning.
+    pub fn into_parts(
+        self,
+    ) -> (
+        PublishBatchId,
+        Vec<PublishedAction>,
+        Vec<ConfirmationRequest>,
+        Vec<EditSettlement>,
+    ) {
+        let Self {
+            id,
+            actions,
+            confirmations,
+            settlements,
+        } = self;
+        (id, actions, confirmations, settlements)
+    }
+
     /// Returns the stage assigned to a published batch.
     pub const fn stage(&self) -> PublicationStage {
         PublicationStage::PostPublishHostEffects
+    }
+
+    /// Transfers the ordered actions with their writer and edit metadata.
+    pub fn into_published_actions(self) -> Vec<PublishedAction> {
+        self.actions
+    }
+
+    /// Drains pending confirmations while retaining actions and settlements.
+    pub fn drain_confirmations(&mut self) -> impl Iterator<Item = ConfirmationRequest> + '_ {
+        self.confirmations.drain(..)
     }
 
     /// Consumes the batch and yields only its actions in order.
@@ -107,23 +171,77 @@ impl PublishedBatch {
 /// An edit carried by a controller's authored event, independent of its authored payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuthoredEdit {
+    mode: EditMode,
+    phase: EditPhase,
+    reason: ChangeReason,
+    tx: TransactionId,
+}
+
+impl AuthoredEdit {
+    /// Changes the phase while preserving transaction identity and payload.
+    pub fn with_phase(mut self, phase: EditPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// Replaces the proposed value or cumulative change for this event.
+    pub fn with_mode(mut self, mode: EditMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    pub(crate) fn into_proposal(
+        self,
+        input: &fret_core::input::AuthoredEventInput,
+    ) -> CoreEditProposal {
+        let Self {
+            mode,
+            phase,
+            reason,
+            tx,
+        } = self;
+        debug_assert_eq!(tx, input.tx);
+        input.edit_proposal(phase, mode, reason)
+    }
+
+    /// Captures the proposed change and its transaction metadata.
+    pub fn new(mode: EditMode, phase: EditPhase, reason: ChangeReason, tx: TransactionId) -> Self {
+        Self {
+            mode,
+            phase,
+            reason,
+            tx,
+        }
+    }
+
     /// Absolute or relative edit to apply.
-    pub mode: EditMode,
+    pub fn mode(&self) -> &EditMode {
+        &self.mode
+    }
+
     /// Lifecycle phase of the proposed edit.
-    pub phase: EditPhase,
+    pub fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
     /// Input or host reason for the proposal.
-    pub reason: ChangeReason,
+    pub fn reason(&self) -> ChangeReason {
+        self.reason
+    }
+
     /// Transaction shared by the edit session.
-    pub tx: TransactionId,
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
 }
 
 impl From<&CoreEditProposal> for AuthoredEdit {
     fn from(proposal: &CoreEditProposal) -> Self {
         Self {
-            mode: proposal.mode.clone(),
-            phase: proposal.phase,
-            reason: proposal.reason,
-            tx: proposal.tx,
+            mode: proposal.mode().clone(),
+            phase: proposal.phase(),
+            reason: proposal.reason(),
+            tx: proposal.tx(),
         }
     }
 }
@@ -166,15 +284,40 @@ pub enum SettlementOutcome {
 /// Terminal result for an edit settled by the local publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditSettlement {
-    /// Transaction whose edit was settled.
-    pub tx: TransactionId,
-    /// Generation-sensitive identity of the edited occupant.
-    pub occupant: OccupantId,
-    /// Result of settling the transaction.
-    pub outcome: SettlementOutcome,
+    tx: TransactionId,
+    occupant: OccupantId,
+    outcome: SettlementOutcome,
 }
 
 impl EditSettlement {
+    /// Records a terminal outcome for the transaction and its original occupant.
+    pub fn new(tx: TransactionId, occupant: OccupantId, outcome: SettlementOutcome) -> Self {
+        Self {
+            tx,
+            occupant,
+            outcome,
+        }
+    }
+
+    pub(crate) fn retire(&mut self) {
+        self.outcome = SettlementOutcome::Retired;
+    }
+
+    /// Transaction whose edit was settled.
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
+    /// Generation-sensitive identity of the edited occupant.
+    pub fn occupant(&self) -> OccupantId {
+        self.occupant
+    }
+
+    /// Result of settling the transaction.
+    pub fn outcome(&self) -> SettlementOutcome {
+        self.outcome
+    }
+
     /// Resolves the terminal text phase, if this transaction belongs to a native editor.
     pub fn text_receipt(self, tree: &UiTree) -> Option<fret_core::TextEditReceipt> {
         use fret_core::TextSettlementStatus;

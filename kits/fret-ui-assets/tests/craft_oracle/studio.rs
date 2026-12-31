@@ -802,10 +802,7 @@ export component Scene() {
             .high_contrast(palette == "studio_high_contrast")
             .mount();
         let module = Arc::clone(ui.mounted().unwrap().module().unwrap());
-        let options = MountOptions {
-            environment: EnvironmentScope::Shared(ui.root()),
-            ..Default::default()
-        };
+        let options = MountOptions::default().with(|options| options.environment = EnvironmentScope::Shared(ui.root()));
         let mut row = module
             .mount_row_template(
                 &mut ui.tree,

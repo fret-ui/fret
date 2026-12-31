@@ -63,10 +63,8 @@ fn mount_compiled_at(
         entry,
         size,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(environment)),
     )
     .unwrap();
     ui.set_viewport(environment.viewport);

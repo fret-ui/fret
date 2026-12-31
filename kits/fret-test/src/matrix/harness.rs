@@ -270,11 +270,10 @@ impl<'a> MatrixSession<'a> {
             fixture.template,
             fixture.size,
             store,
-            MountOptions {
-                environment: EnvironmentScope::Initial(environment),
-                presentation_seat: modality.seat(),
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Initial(environment);
+                options.presentation_seat = modality.seat();
+            }),
         )?;
         ui.set_viewport(environment.viewport);
         if let Some(reduced) = environment.reduced_motion {

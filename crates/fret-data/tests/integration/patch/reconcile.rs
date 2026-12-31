@@ -13,7 +13,7 @@ use fret_data::{
 };
 use smol_str::SmolStr;
 
-use super::helpers::TRACK_CHANGES;
+use super::helpers::track_changes;
 
 #[test]
 fn span_only_reload_keeps_clean_presentation_and_updates_provenance() {
@@ -29,7 +29,7 @@ export component Main() {
         .unwrap()
         .compile(&[])
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let button = tree.children(mount.root())[0];
     let span = mount
@@ -278,7 +278,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(tree.kind(width), Some(&NodeKind::Text("opacity".into())));
@@ -319,7 +319,7 @@ fn explicit_editor_ids_survive_parent_and_control_flow_restructuring() {
         let mut mount = document(&before)
             .compile(&[])
             .unwrap()
-            .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+            .mount(&mut tree, &mut store, "Main", track_changes())
             .unwrap();
         let root = mount.root();
         let branch = tree.children(root)[0];

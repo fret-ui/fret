@@ -236,7 +236,7 @@ fn scalar(id: &'static str) -> Report {
                     assert!(store.set_typed(path, (base + channel) as f64));
                 }
                 let batch = publish(&mut tree, &mut store, &mut mount);
-                assert!(batch.actions.is_empty());
+                assert!(batch.actions().is_empty());
                 None
             });
             output.extract(&mut tree, root, VIEWPORT);

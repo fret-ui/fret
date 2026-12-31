@@ -174,7 +174,7 @@ export component Scene() {
     // 1. ToastViewport / Toast
     let toast_vp = ui.base.control(keyed(&ui, "toast_viewport")).unwrap();
     ui.base
-        .push_toast(&mut ui.tree, toast_vp, Toast::new("Saved cleanly", None))
+        .push_toast(&mut ui.tree, toast_vp, Toast::new("Saved cleanly"))
         .unwrap();
     ui.pump_until_settled().unwrap();
     assert_overlay_open_and_hit_testable(&ui, "Saved cleanly", app_viewport, true, "App Toast");

@@ -838,7 +838,7 @@ export component Main() {
         assert!(preserved);
         assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
         let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-        let [action] = batch.actions.as_slice() else {
+        let [action] = batch.actions() else {
             panic!("expected one confirmation")
         };
         let live = action.is_deliverable_in(&tree);
@@ -884,7 +884,7 @@ export component Main() {
         .bind_confirm_occupant(tree.occupant_id(button).unwrap());
     assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
     let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [reply] = batch.actions.as_slice() else {
+    let [reply] = batch.actions() else {
         panic!("expected one reply")
     };
     let candidate = compile(&SOURCE.replace("on click => emit discard()", ""));

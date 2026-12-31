@@ -59,12 +59,12 @@ export component Scene() {
                 &mut ui.tree,
                 &mut ui.store,
                 root,
-                ControlInput {
-                    target: next,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Keyboard,
-                    event: ControlEvent::Preview(UiValue::U64(2)),
-                }
+                ControlInput::new(
+                    next,
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Preview(UiValue::U64(2))
+                )
             )
             .is_some()
     );

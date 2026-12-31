@@ -40,6 +40,7 @@ pub use string_literal::{
 
 /// Resource budgets for lexing and parsing untrusted source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParseLimits {
     /// Maximum input length in UTF-8 bytes.
     pub max_bytes: u32,
@@ -50,14 +51,24 @@ pub struct ParseLimits {
 }
 impl Default for ParseLimits {
     fn default() -> Self {
-        Self {
-            max_bytes: 8 * 1024 * 1024,
-            max_depth: 128,
-            max_errors: 128,
-        }
+        Self::new(8 * 1024 * 1024, 128, 128)
     }
 }
 impl ParseLimits {
+    /// Sets the input byte, nesting and diagnostic budgets.
+    pub const fn new(max_bytes: u32, max_depth: usize, max_errors: usize) -> Self {
+        Self {
+            max_bytes,
+            max_depth,
+            max_errors,
+        }
+    }
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     pub(crate) fn depth(self) -> usize {
         self.max_depth.min(128)
     }

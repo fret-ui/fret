@@ -765,12 +765,12 @@ impl InputCapture {
             tree,
             store,
             armed.surface,
-            ControlInput {
+            ControlInput::new(
                 target,
                 source,
-                seat: armed.seat(),
-                event: ControlEvent::Commit(UiValue::Str(binding.as_str().into())),
-            },
+                armed.seat(),
+                ControlEvent::Commit(UiValue::Str(binding.as_str().into())),
+            ),
             ChangeReason::TriggerToggle,
         );
         runtime.project(tree, id);

@@ -210,7 +210,7 @@ fn assert_studio_panel_headers(theme: &str) {
     let mount = tester.mounted().unwrap();
     for panel in ["outliner", "asset_browser", "console"] {
         let [panel_root] = snapshot
-            .nodes
+            .nodes()
             .iter()
             .filter_map(|node| (mount.part(node.id) == Some(panel)).then_some(node.id))
             .collect::<Vec<_>>()
@@ -434,11 +434,10 @@ import {{ light }} from "@fret_ui/app/themes"
     for path in expected {
         policy.allow_read(path);
     }
-    policy.gpu_surface = Some(fret_data::GpuSurfaceBounds {
-        attachment_extent: [256, 256],
-        max_scale: 1.0,
-        max_samples_per_pixel: std::num::NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        fret_data::GpuSurfaceBounds::new([256, 256], 1.0, std::num::NonZeroU32::MIN)
+            .expect("valid GPU surface bounds"),
+    );
     policy.allow_write("level");
     policy.allow_write("mode");
     for asset in ["fonts/InterVariable.ttf", "fonts/JetBrainsMonoVariable.ttf"] {
@@ -538,10 +537,7 @@ import {{ light }} from "@fret_ui/app/themes"
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                namespace: Some(id),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.namespace = Some(id)),
             &policy,
             &tags(),
         )
@@ -655,11 +651,10 @@ export component Scene() {
             "Scene",
             size.into(),
             DataStore::new(),
-            MountOptions {
-                environment: EnvironmentScope::Initial(env),
-                virtual_adapters: Some(adapters),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Initial(env);
+                options.virtual_adapters = Some(adapters);
+            }),
         )
         .unwrap();
         ui.pump_until_settled().unwrap();

@@ -76,10 +76,7 @@ fn split_dispatch_keeps_middle_tab_presses_for_each_physical_mouse() {
             surface,
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         );
         base.route_host_input(
             &mut tree,
@@ -178,7 +175,7 @@ fn tabs_middle_close_requires_accepted_hits_and_stays_within_slop() {
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -196,7 +193,7 @@ fn tabs_middle_close_requires_accepted_hits_and_stays_within_slop() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -239,7 +236,7 @@ fn tabs_middle_close_requires_accepted_hits_and_stays_within_slop() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 

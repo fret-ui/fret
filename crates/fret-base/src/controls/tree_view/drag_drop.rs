@@ -701,7 +701,7 @@ impl BaseRuntime {
         for (&node, &token) in &desired {
             if rows.spring_targets.get(&node) != Some(&token) {
                 self.index.spring_loads.insert(node, id);
-                tree.set_spring_load(node, Some(fret_core::SpringLoad { dwell: AUTO_EXPAND }));
+                tree.set_spring_load(node, Some(fret_core::SpringLoad::new(AUTO_EXPAND)));
             }
         }
         rows.spring_targets = desired;

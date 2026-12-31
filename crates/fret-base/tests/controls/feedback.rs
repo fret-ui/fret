@@ -475,12 +475,12 @@ impl Harness {
                 &mut self.tree,
                 &mut self.store,
                 root,
-                ControlInput {
-                    target: node,
-                    source: ChangeSource::Keyboard,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Activate,
-                },
+                ControlInput::new(
+                    node,
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap();
         self.layout();
@@ -541,7 +541,7 @@ impl Harness {
     fn toast(&self, viewport: ControlId, id: ToastId) -> fret_base::ToastPresentation<'_> {
         self.runtime
             .toast_presentations(viewport)
-            .find(|entry| entry.id == id)
+            .find(|entry| entry.id() == id)
             .unwrap()
     }
 
@@ -1006,22 +1006,24 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
         let mut ui = Harness::new(skin);
         let viewport = ui.control(skin.toasts);
         let duration = Duration::from_millis(100);
-        let first = ui.push(viewport, Toast::new("Stone found", Some(duration)));
-        let second = ui.push(viewport, Toast::new("Path clear", Some(duration)));
-        let mut urgent = Toast::new("Watch the edge", Some(duration));
-        urgent.urgent = true;
+        let first = ui.push(viewport, Toast::new("Stone found").with_timeout(duration));
+        let second = ui.push(viewport, Toast::new("Path clear").with_timeout(duration));
+        let urgent = Toast::new("Watch the edge")
+            .with_timeout(duration)
+            .with_urgent(true);
         let urgent = ui.push(viewport, urgent);
         let action = ui.store.action_interner_mut().intern("review_notice");
-        let mut actionable = Toast::new("Review survey", Some(duration));
-        actionable.action = Some(action);
+        let actionable = Toast::new("Review survey")
+            .with_timeout(duration)
+            .with_action(Some(action));
         let actionable = ui.push(viewport, actionable);
         assert!(
             ui.runtime
-                .push_toast(&mut ui.tree, viewport, Toast::new("Overflow", None))
+                .push_toast(&mut ui.tree, viewport, Toast::new("Overflow"))
                 .is_none()
         );
-        let front = ui.toast(viewport, first).node.unwrap();
-        let back = ui.toast(viewport, second).node.unwrap();
+        let front = ui.toast(viewport, first).node().unwrap();
+        let back = ui.toast(viewport, second).node().unwrap();
         let back_identity = ui.tree.semantics_id(back);
         let dismiss_first = ui.card_part(viewport, front, "toast_dismiss");
         let stale =
@@ -1031,18 +1033,18 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
         assert!(ui.tree.eligibility(back).is_painted());
         assert!(!ui.tree.eligibility(back).is_pointer_hittable());
         assert!(!ui.tree.set_focus_for_seat(root, SeatId::PRIMARY, withheld));
-        assert_eq!(ui.toast(viewport, second).peek_offset, 6.0);
+        assert_eq!(ui.toast(viewport, second).peek_offset(), 6.0);
         assert_eq!(
-            ui.toast(viewport, second).timer,
+            ui.toast(viewport, second).timer(),
             ToastTimer::Suspended(duration)
         );
-        assert!(ui.toast(viewport, actionable).node.is_none());
+        assert!(ui.toast(viewport, actionable).node().is_none());
         assert!(!ui.tree.eligibility(back).is_a11y_projected());
 
         ui.move_pointer(ui.point(front));
         ui.advance(200);
         assert_eq!(
-            ui.toast(viewport, first).timer,
+            ui.toast(viewport, first).timer(),
             ToastTimer::Paused(duration)
         );
         let outside = [400.0, 320.0];
@@ -1050,13 +1052,13 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
         ui.focus(ui.card_part(viewport, front, "toast_dismiss"));
         ui.advance(200);
         assert_eq!(
-            ui.toast(viewport, first).timer,
+            ui.toast(viewport, first).timer(),
             ToastTimer::Paused(duration)
         );
         let _ = ui.dispatch(InputEvent::WindowFocus(false));
         ui.advance(400);
         assert_eq!(
-            ui.toast(viewport, first).timer,
+            ui.toast(viewport, first).timer(),
             ToastTimer::Suspended(duration)
         );
         let _ = ui.dispatch(InputEvent::WindowFocus(true));
@@ -1064,7 +1066,7 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
         ui.move_pointer(outside);
         ui.advance(150);
         assert_eq!(
-            ui.toast(viewport, second).timer,
+            ui.toast(viewport, second).timer(),
             ToastTimer::Running(Duration::from_millis(50))
         );
         assert_eq!(ui.tree.semantics_id(back), back_identity);
@@ -1075,10 +1077,13 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
             fret_core::ChangeReason::TriggerToggle
         );
         ui.advance(1000);
-        assert_eq!(ui.toast(viewport, urgent).timer, ToastTimer::Persistent);
-        assert_eq!(ui.toast(viewport, actionable).timer, ToastTimer::Persistent);
-        let urgent_card = ui.toast(viewport, urgent).node.unwrap();
-        let action_card = ui.toast(viewport, actionable).node.unwrap();
+        assert_eq!(ui.toast(viewport, urgent).timer(), ToastTimer::Persistent);
+        assert_eq!(
+            ui.toast(viewport, actionable).timer(),
+            ToastTimer::Persistent
+        );
+        let urgent_card = ui.toast(viewport, urgent).node().unwrap();
+        let action_card = ui.toast(viewport, actionable).node().unwrap();
         assert_eq!(action_card, front);
         assert_ne!(ui.tree.semantics_id(dismiss_first), stale.semantics_id);
         assert_eq!(ui.tree.node_for_semantics_id(stale.semantics_id), None);
@@ -1107,7 +1112,7 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
         ui.move_pointer(end);
         assert!(ui.release(end));
         assert!(!ui.runtime.dismiss_toast(&mut ui.tree, viewport, urgent));
-        assert_eq!(ui.toast(viewport, actionable).node, Some(action_card));
+        assert_eq!(ui.toast(viewport, actionable).node(), Some(action_card));
     }
 }
 
@@ -1117,8 +1122,8 @@ fn a_hover_paused_toast_sleeps_until_pointer_leave_resumes_its_countdown() {
     let mut ui = Harness::new(skin);
     let viewport = ui.control(skin.toasts);
     let duration = Duration::from_secs(1);
-    let toast = ui.push(viewport, Toast::new("Countdown", Some(duration)));
-    let node = ui.toast(viewport, toast).node.unwrap();
+    let toast = ui.push(viewport, Toast::new("Countdown").with_timeout(duration));
+    let node = ui.toast(viewport, toast).node().unwrap();
     assert!(!ui.surface_frame(0).motion_busy);
     ui.assert_toast_wake(Some(1_000));
 
@@ -1129,7 +1134,7 @@ fn a_hover_paused_toast_sleeps_until_pointer_leave_resumes_its_countdown() {
         ui.assert_toast_wake(None);
         assert!(!ui.tree.take_anim_frame_request());
         assert_eq!(
-            ui.toast(viewport, toast).timer,
+            ui.toast(viewport, toast).timer(),
             ToastTimer::Paused(duration)
         );
     }
@@ -1139,7 +1144,7 @@ fn a_hover_paused_toast_sleeps_until_pointer_leave_resumes_its_countdown() {
         id: PointerId::Mouse,
     });
     assert_eq!(
-        ui.toast(viewport, toast).timer,
+        ui.toast(viewport, toast).timer(),
         ToastTimer::Running(duration)
     );
     ui.assert_toast_wake(Some(1_000));
@@ -1148,7 +1153,7 @@ fn a_hover_paused_toast_sleeps_until_pointer_leave_resumes_its_countdown() {
     assert!(!ui.surface_frame(5_000).motion_busy);
     ui.assert_toast_wake(Some(750));
     assert!(
-        matches!(ui.toast(viewport, toast).timer, ToastTimer::Running(remaining)
+        matches!(ui.toast(viewport, toast).timer(), ToastTimer::Running(remaining)
         if remaining == Duration::from_millis(750))
     );
     assert!(!ui.surface_frame(750).motion_busy);
@@ -1162,15 +1167,15 @@ fn layout_sync_resumes_a_toast_after_direct_or_accessibility_focus_leaves() {
         let mut ui = Harness::new(skin);
         let viewport = ui.control(skin.toasts);
         let duration = Duration::from_secs(1);
-        let toast = ui.push(viewport, Toast::new("Countdown", Some(duration)));
-        let card = ui.toast(viewport, toast).node.unwrap();
+        let toast = ui.push(viewport, Toast::new("Countdown").with_timeout(duration));
+        let card = ui.toast(viewport, toast).node().unwrap();
         ui.focus(ui.card_part(viewport, card, "toast_dismiss"));
         assert!(!ui.surface_frame(0).motion_busy);
         let _ = ui.tree.take_anim_frame_request();
         assert!(!ui.surface_frame(5_000).motion_busy);
         assert!(!ui.tree.has_anim_frame_request());
         assert_eq!(
-            ui.toast(viewport, toast).timer,
+            ui.toast(viewport, toast).timer(),
             ToastTimer::Paused(duration)
         );
 
@@ -1183,7 +1188,7 @@ fn layout_sync_resumes_a_toast_after_direct_or_accessibility_focus_leaves() {
         assert_eq!(ui.tree.focused(), Some(outside));
         assert!(!ui.surface_frame(5_000).motion_busy);
         assert_eq!(
-            ui.toast(viewport, toast).timer,
+            ui.toast(viewport, toast).timer(),
             ToastTimer::Running(duration)
         );
         ui.assert_toast_wake(Some(1_000));
@@ -1208,20 +1213,20 @@ fn layout_sync_resumes_a_toast_when_it_moves_away_from_a_stationary_pointer() {
     let viewport = ui.control(skin.toasts);
     let shifted = ui.store.find_path("shifted").unwrap();
     let duration = Duration::from_secs(1);
-    let toast = ui.push(viewport, Toast::new("Countdown", Some(duration)));
-    let card = ui.toast(viewport, toast).node.unwrap();
+    let toast = ui.push(viewport, Toast::new("Countdown").with_timeout(duration));
+    let card = ui.toast(viewport, toast).node().unwrap();
     ui.move_pointer(ui.point(card));
     let _ = ui.tree.take_anim_frame_request();
     assert!(!ui.surface_frame(0).motion_busy);
     assert_eq!(
-        ui.toast(viewport, toast).timer,
+        ui.toast(viewport, toast).timer(),
         ToastTimer::Paused(duration)
     );
 
     assert!(ui.store.set(shifted, UiValue::Bool(true)));
     assert!(!ui.surface_frame(5_000).motion_busy);
     assert_eq!(
-        ui.toast(viewport, toast).timer,
+        ui.toast(viewport, toast).timer(),
         ToastTimer::Running(duration)
     );
     ui.assert_toast_wake(Some(1_000));
@@ -1229,13 +1234,16 @@ fn layout_sync_resumes_a_toast_when_it_moves_away_from_a_stationary_pointer() {
     assert!(!ui.surface_frame(1_000).motion_busy);
     assert!(ui.runtime.toast_presentations(viewport).next().is_none());
 
-    let persistent = ui.push(viewport, Toast::new("Persistent", None));
-    ui.move_pointer(ui.point(ui.toast(viewport, persistent).node.unwrap()));
+    let persistent = ui.push(viewport, Toast::new("Persistent"));
+    ui.move_pointer(ui.point(ui.toast(viewport, persistent).node().unwrap()));
     let _ = ui.tree.take_anim_frame_request();
     assert!(ui.store.set(shifted, UiValue::Bool(false)));
     assert!(!ui.surface_frame(5_000).motion_busy);
     assert!(!ui.tree.has_anim_frame_request());
-    assert_eq!(ui.toast(viewport, persistent).timer, ToastTimer::Persistent);
+    assert_eq!(
+        ui.toast(viewport, persistent).timer(),
+        ToastTimer::Persistent
+    );
 }
 
 #[test]
@@ -1265,19 +1273,20 @@ export component Main() {
     for expire in [false, true] {
         let mut ui = Harness::from_source(source, "Main");
         let viewport = ui.control("deck");
-        let mut toast = Toast::new("Departing", expire.then_some(Duration::from_millis(50)));
-        toast.urgent = !expire;
+        let toast = Toast::new("Departing")
+            .with_timeout(expire.then_some(Duration::from_millis(50)))
+            .with_urgent(!expire);
         let departing = ui
             .runtime
             .push_toast_with_tone(&mut ui.tree, viewport, toast, "success")
             .unwrap();
         ui.layout();
-        let slot = ui.toast(viewport, departing).node.unwrap();
+        let slot = ui.toast(viewport, departing).node().unwrap();
         let message = ui.card_part(viewport, slot, "message");
         let dismiss = ui.card_part(viewport, slot, "toast_dismiss");
         let identity = ui.tree.semantics_id(dismiss);
         let stale = SemanticActionRequest::new(&ui.tree, dismiss, SemanticsActions::ACTIVATE, None);
-        let replacement = ui.push(viewport, Toast::new("Next", None));
+        let replacement = ui.push(viewport, Toast::new("Next"));
         assert_eq!(ui.tree.state_attr(slot, "data-tone"), Some("success"));
         assert_eq!(ui.tree.state_attr(message, "data-tone"), Some("success"));
         assert_eq!(
@@ -1296,7 +1305,7 @@ export component Main() {
             ui.move_pointer(end);
             assert!(ui.release(end));
         }
-        assert!(ui.toast(viewport, replacement).node.is_none());
+        assert!(ui.toast(viewport, replacement).node().is_none());
         assert!(ui.tree.pseudo_state(slot).contains(PseudoState::EXITING));
         assert!(ui.tree.eligibility(slot).is_painted());
         assert!(!ui.tree.eligibility(slot).is_pointer_hittable());
@@ -1322,7 +1331,7 @@ export component Main() {
         ui.advance(60);
         assert_eq!(ui.tree.node_for_semantics_id(stale.semantics_id), None);
         assert!(!ui.tree.pseudo_state(slot).contains(PseudoState::EXITING));
-        assert_eq!(ui.toast(viewport, replacement).node, Some(slot));
+        assert_eq!(ui.toast(viewport, replacement).node(), Some(slot));
         assert_eq!(ui.tree.state_attr(slot, "data-tone"), None);
         assert_eq!(ui.tree.state_attr(message, "data-tone"), None);
         assert_eq!(ui.tree.state_attr(message, "data-urgent"), None);
@@ -1543,14 +1552,20 @@ fn overlay_exit_preserves_local_open_after_the_controller_detaches() {
 fn toast_swipe_cancels_when_card_exits_or_deck_collapses_mid_swipe() {
     let mut ui = Harness::new(&SKINS[0]);
     let viewport = ui.control(SKINS[0].toasts);
-    let first = ui.push(viewport, Toast::new("First", Some(Duration::from_secs(5))));
-    let second = ui.push(viewport, Toast::new("Second", Some(Duration::from_secs(5))));
+    let first = ui.push(
+        viewport,
+        Toast::new("First").with_timeout(Duration::from_secs(5)),
+    );
+    let second = ui.push(
+        viewport,
+        Toast::new("Second").with_timeout(Duration::from_secs(5)),
+    );
 
     // Expand the deck so the second card is interactive, then begin swiping it.
     let trigger = ui.part(viewport, "trigger");
     ui.activate(trigger);
-    assert!(ui.toast(viewport, second).interactive);
-    let second_slot = ui.toast(viewport, second).node.unwrap();
+    assert!(ui.toast(viewport, second).interactive());
+    let second_slot = ui.toast(viewport, second).node().unwrap();
     let start = ui.point(second_slot);
     let mid = [start[0] + 24.0, start[1]];
     let end = [start[0] + 80.0, start[1]];
@@ -1565,19 +1580,19 @@ fn toast_swipe_cancels_when_card_exits_or_deck_collapses_mid_swipe() {
     // non-interactive peek card and the in-flight swipe must cancel instead of dismissing
     // an inert peek card on release.
     ui.activate(trigger);
-    assert!(!ui.toast(viewport, second).interactive);
+    assert!(!ui.toast(viewport, second).interactive());
     assert_eq!(ui.tree.state_attr(second_slot, "data-swiping"), None);
     let _ = ui.release(end);
     assert!(
         ui.runtime
             .toast_presentations(viewport)
-            .any(|item| item.id == second),
+            .any(|item| item.id() == second),
         "collapsing mid-swipe must not allow the release to dismiss a now-inert peek card"
     );
 
     // Begin swiping the front card with an exit transition, then dismiss it programmatically
     // mid-swipe: the stale swipe must clear immediately so the remaining card is not kept paused.
-    let first_slot = ui.toast(viewport, first).node.unwrap();
+    let first_slot = ui.toast(viewport, first).node().unwrap();
     ui.tree.set_exit_transition(first_slot, true);
     let start = ui.point(first_slot);
     let mid = [start[0] + 24.0, start[1]];
@@ -1594,7 +1609,7 @@ fn toast_swipe_cancels_when_card_exits_or_deck_collapses_mid_swipe() {
     assert!(
         ui.runtime
             .toast_presentations(viewport)
-            .any(|item| item.id == second),
+            .any(|item| item.id() == second),
         "dismissing the swiped card mid-swipe must not carry the swipe over to the next toast"
     );
 }

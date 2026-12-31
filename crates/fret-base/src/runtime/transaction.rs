@@ -201,7 +201,7 @@ impl PortValueState {
         let draft = self.draft.as_mut()?;
         if !self
             .value
-            .begin_commit(TransactionId(draft.key.tx), self.value.draft.clone()?)
+            .begin_commit(TransactionId(draft.key.tx()), self.value.draft.clone()?)
         {
             return None;
         }
@@ -329,7 +329,7 @@ pub(super) struct PendingScrubGroup {
 
 impl PendingScrubGroup {
     pub(super) fn contains_control(&self, id: ControlId) -> bool {
-        self.members.iter().any(|member| member.key.control == id)
+        self.members.iter().any(|member| member.key.control() == id)
     }
 }
 
@@ -364,24 +364,24 @@ impl PortTransaction<'_> {
         tx: Option<TransactionId>,
     ) -> Option<EditKey> {
         if let Some(draft) = &self.control.draft {
-            return (draft.key.seat == seat
+            return (draft.key.seat() == seat
                 && draft.phase == DraftPhase::Editing
-                && tx.is_none_or(|tx| draft.key.tx == tx.0)
+                && tx.is_none_or(|tx| draft.key.tx() == tx.0)
                 && draft.matches_nodes(tree, self.root))
             .then_some(draft.key);
         }
         let control_occupant = tree.occupant_id(self.root)?;
         let target_occupant = tree.occupant_id(target)?;
         let surface_occupant = tree.occupant_id(surface)?;
-        let key = EditKey {
-            control: self.id,
-            generation: self.control.generation,
+        let key = EditKey::new(
+            self.id,
+            self.control.generation,
             seat,
-            tx: tx.unwrap_or_else(TransactionId::allocate).0,
-        };
+            tx.unwrap_or_else(TransactionId::allocate).0,
+        );
         let value = self.control.accepted.clone();
         let mut session = EditSession::Idle;
-        session.begin(TransactionId(key.tx), value.clone(), ());
+        session.begin(TransactionId(key.tx()), value.clone(), ());
         self.control.value.stage_draft(value);
         self.control.draft = Some(Draft {
             key,
@@ -556,7 +556,7 @@ impl PortTransaction<'_> {
             return Observation::External { value, revision };
         }
         if let Some(key) = control.edit_key() {
-            let matching_proposal = control.value.awaits_receipt(TransactionId(key.tx))
+            let matching_proposal = control.value.awaits_receipt(TransactionId(key.tx()))
                 && control.value.draft.as_ref() == Some(&value);
             if matching_proposal {
                 // A request port can be acknowledged by its matching readback. A host binding
@@ -586,7 +586,7 @@ impl PortTransaction<'_> {
             draft.key == key
                 && draft.phase != DraftPhase::Editing
                 && draft.matches_nodes(tree, self.root)
-        }) && self.control.value.awaits_receipt(TransactionId(key.tx))
+        }) && self.control.value.awaits_receipt(TransactionId(key.tx()))
     }
 
     fn accept(
@@ -601,10 +601,10 @@ impl PortTransaction<'_> {
             .control
             .draft
             .take_if(|draft| draft.key == key && draft.matches_nodes(tree, self.root))?;
-        draft.session.commit(TransactionId(key.tx));
+        draft.session.commit(TransactionId(key.tx()));
         self.control.issue = None;
         let current = !self.control.newer_than(revision);
-        if !self.control.value.finish_commit(TransactionId(key.tx)) {
+        if !self.control.value.finish_commit(TransactionId(key.tx())) {
             self.control.value.cancel_draft();
         }
         if readback && current {
@@ -622,7 +622,7 @@ impl PortTransaction<'_> {
     }
 
     fn reject(&mut self, key: EditKey, issue: WriteIssue) {
-        self.control.value.settle_rejected(TransactionId(key.tx));
+        self.control.value.settle_rejected(TransactionId(key.tx()));
         let accepted = self.control.accepted.clone();
         if let Some(draft) = self.control.draft.as_mut().filter(|draft| draft.key == key)
             && draft.phase != DraftPhase::Editing
@@ -653,8 +653,8 @@ impl PortTransaction<'_> {
         let mut draft = self.cancel(invalidate)?;
         draft.reason = reason;
         self.control.reason = reason;
-        draft.session.cancel(TransactionId(draft.key.tx));
-        tree.cancel_authored_transaction(self.root, TransactionId(draft.key.tx));
+        draft.session.cancel(TransactionId(draft.key.tx()));
+        tree.cancel_authored_transaction(self.root, TransactionId(draft.key.tx()));
         let mut retracted_commit = false;
         let mut queued_cancel = false;
         tree.retain_actions(|action| match action {
@@ -665,14 +665,14 @@ impl PortTransaction<'_> {
                 phase,
                 ..
             } => {
-                let owned = (*source, *seat, tx.0) == (self.root, draft.key.seat, draft.key.tx);
+                let owned = (*source, *seat, tx.0) == (self.root, draft.key.seat(), draft.key.tx());
                 retracted_commit |= owned && *phase == EditPhase::Commit;
                 queued_cancel |= owned && *phase == EditPhase::Cancel;
                 *phase == EditPhase::Cancel || !owned
             }
             UiAction::Trigger {
                 source, seat, tx, ..
-            } => (*source, *seat, tx.0) != (self.root, draft.key.seat, draft.key.tx),
+            } => (*source, *seat, tx.0) != (self.root, draft.key.seat(), draft.key.tx()),
             _ => true,
         });
         // A pending receipt can be abandoned after the host has received the Commit.
@@ -707,7 +707,7 @@ impl PortTransaction<'_> {
         draft.reason = proposal.reason;
         draft.text = None;
         if proposal.phase == EditPhase::Live {
-            draft.session.update_live(TransactionId(draft.key.tx), ());
+            draft.session.update_live(TransactionId(draft.key.tx()), ());
             if (draft.host_target.is_some() || draft.authored_begin)
                 && let Some(route) = draft
                     .writer
@@ -791,15 +791,14 @@ impl ControlledPort {
 
     /// Supplies the accepted value, visible preview, and write eligibility to a transition.
     pub fn view(&self) -> crate::ControlReadView<'_> {
-        crate::ControlReadView {
-            accepted: &self.state.accepted,
-            displayed: self
-                .state
+        crate::ControlReadView::new(
+            &self.state.accepted,
+            self.state
                 .controlled_value()
                 .draft
                 .unwrap_or(&self.state.accepted),
-            writable: self.state.initialized && self.state.writable(),
-        }
+            self.state.initialized && self.state.writable(),
+        )
     }
 
     /// Borrows the accepted value and any draft still visible in this frame.
@@ -902,10 +901,10 @@ impl ControlledPort {
         }
         if let Some(draft) = self.state.draft.as_ref()
             && let Some(receipt) =
-                store.edit_settlement_for(draft.control_occupant, TransactionId(draft.key.tx))
+                store.edit_settlement_for(draft.control_occupant, TransactionId(draft.key.tx()))
         {
             let key = draft.key;
-            match receipt.outcome {
+            match receipt.outcome() {
                 SettlementOutcome::Applied { revision } => {
                     let (value, revision) = self
                         .state
@@ -1302,12 +1301,12 @@ impl BaseRuntime {
             .filter_map(|&id| {
                 let control = &self.controls[id];
                 let draft = control.draft.as_ref()?;
-                let tx = TransactionId(draft.key.tx);
+                let tx = TransactionId(draft.key.tx());
                 if control.mount_instance != Some(mount.root_instance())
                     || !control.waiting_for_receipt()
                     || !control.value_state.awaits_receipt(tx)
                     || settlements.iter().any(|receipt| {
-                        receipt.tx == tx && receipt.occupant == draft.control_occupant
+                        receipt.tx() == tx && receipt.occupant() == draft.control_occupant
                     })
                 {
                     return None;
@@ -1315,12 +1314,9 @@ impl BaseRuntime {
                 store.edit_settlement_for(draft.control_occupant, tx)
             })
             .collect();
-        for EditSettlement {
-            tx,
-            occupant,
-            outcome,
-        } in settlements.iter().copied().chain(cached)
-        {
+        for settlement in settlements.iter().copied().chain(cached) {
+            let (tx, occupant, outcome) =
+                (settlement.tx(), settlement.occupant(), settlement.outcome());
             if self.settle_collection_open_request(tree, occupant, tx, outcome)
                 || self.settle_layer_snap_request(tree, occupant, tx, outcome)
             {
@@ -1337,7 +1333,7 @@ impl BaseRuntime {
             };
             let control = &self.controls[id];
             let Some(draft) = control.draft.as_ref().filter(|draft| {
-                draft.key.tx == tx.0
+                draft.key.tx() == tx.0
                     && draft.control_occupant == occupant
                     && control.waiting_for_receipt()
                     && control.value_state.awaits_receipt(tx)
@@ -1473,13 +1469,13 @@ impl BaseRuntime {
                 ) if read == next_read && request == next_request
             )
             && control.draft.as_ref().is_some_and(|draft| {
-                control.awaits_receipt(TransactionId(draft.key.tx))
+                control.awaits_receipt(TransactionId(draft.key.tx()))
                     && draft.matches_nodes(tree, root)
                     && !tree
                         .queued_authored_input()
                         .0
                         .iter()
-                        .any(|(_, request)| request.tx.0 == draft.key.tx)
+                        .any(|(_, request)| request.tx.0 == draft.key.tx())
             });
         let rebound = port_changed && !keeps_receipt;
         let private_editor = self.pin_input_has_private_editor(id);
@@ -1763,8 +1759,8 @@ impl BaseRuntime {
         loser: EditKey,
     ) -> Option<EditKey> {
         let routes = [
-            self.pin_writer(tree, store, loser.control)?,
-            self.pin_writer(tree, store, winner.control)?,
+            self.pin_writer(tree, store, loser.control())?,
+            self.pin_writer(tree, store, winner.control())?,
         ];
         // Local slots stay staged until their peer settles. Bound paths can share the
         // publication transaction or the host transaction. Authored handlers settle
@@ -1804,8 +1800,8 @@ impl BaseRuntime {
     ) -> Option<RadioEditState> {
         if matches!(route, WriteRoute::Local) {
             // A local slot participates in the same receipt barrier as its peer.
-            let revision = self.controls[key.control].revision.wrapping_add(1);
-            self.mark_submitted(tree, key.control)?;
+            let revision = self.controls[key.control()].revision.wrapping_add(1);
+            self.mark_submitted(tree, key.control())?;
             return Some(RadioEditState::Applied {
                 revision,
                 readback: false,
@@ -1813,7 +1809,7 @@ impl BaseRuntime {
         }
         let frame = self.frame;
         let (submitted, outcome) = self
-            .controlled_port(key.control)?
+            .controlled_port(key.control())?
             .submit(tree, store, route, frame)?;
         debug_assert_eq!(submitted, key);
         debug_assert!(matches!(outcome, Submission::Pending));
@@ -1833,7 +1829,7 @@ impl BaseRuntime {
         }
         let outcome = match outcome {
             SettlementOutcome::Applied { revision } => {
-                let control = &self.controls[key.control];
+                let control = &self.controls[key.control()];
                 let (canonical, revision) =
                     control
                         .value_state
@@ -1850,8 +1846,8 @@ impl BaseRuntime {
                     self.cancel_radio_group_edit(tree, group);
                 }
                 if outcome != SettlementOutcome::Retired {
-                    self.controls[key.control].issue = Some(publication_rejection());
-                    self.project(tree, key.control);
+                    self.controls[key.control()].issue = Some(publication_rejection());
+                    self.project(tree, key.control());
                 }
                 return true;
             }
@@ -1877,10 +1873,10 @@ impl BaseRuntime {
             WriteOutcome::Rejected(_) => true,
         };
         if !matches!(group.members[index].state, RadioEditState::Pending) || !canonical_is_bool {
-            self.menu_radio_group_mut(key.control)?.pending = Some(group);
+            self.menu_radio_group_mut(key.control())?.pending = Some(group);
             return Some(false);
         }
-        if !self.controlled_port(key.control)?.pending(tree, key) {
+        if !self.controlled_port(key.control())?.pending(tree, key) {
             self.cancel_radio_group_edit(tree, group);
             return Some(false);
         }
@@ -1904,19 +1900,21 @@ impl BaseRuntime {
         };
         self.cancel_radio_group_edit(tree, group);
         if let WriteIssue::Conflict { current, revision } = &issue
-            && !self.controls[key.control].value_state.newer_than(*revision)
+            && !self.controls[key.control()]
+                .value_state
+                .newer_than(*revision)
         {
             self.publish_value_with_reason(
-                key.control,
+                key.control(),
                 current.clone(),
                 *revision,
                 ChangeSource::Programmatic,
                 ChangeReason::External,
             );
-            self.sync_menu_radio(tree, store, key.control, false);
+            self.sync_menu_radio(tree, store, key.control(), false);
         }
-        self.controls[key.control].issue = Some(issue);
-        self.project(tree, key.control);
+        self.controls[key.control()].issue = Some(issue);
+        self.project(tree, key.control());
         Some(true)
     }
 
@@ -1928,7 +1926,7 @@ impl BaseRuntime {
     ) -> bool {
         let [loser, winner] = group.members.map(|member| member.key);
         for RadioEdit { key, state } in group.members {
-            let current = self.controls.get(key.control).is_some_and(|control| {
+            let current = self.controls.get(key.control()).is_some_and(|control| {
                 control.draft.as_ref().is_some_and(|draft| {
                     draft.key == key && draft.matches_nodes(tree, control.root)
                 }) && match state {
@@ -1948,7 +1946,7 @@ impl BaseRuntime {
             .iter()
             .any(|member| matches!(member.state, RadioEditState::Pending))
         {
-            if let Some(radio_group) = self.menu_radio_group_mut(winner.control) {
+            if let Some(radio_group) = self.menu_radio_group_mut(winner.control()) {
                 radio_group.pending = Some(group);
                 return true;
             }
@@ -1961,7 +1959,7 @@ impl BaseRuntime {
             let RadioEditState::Applied { revision, readback } = member.state else {
                 unreachable!("all radio writes settled");
             };
-            let control = &mut self.controls[key.control];
+            let control = &mut self.controls[key.control()];
             if control
                 .draft
                 .as_ref()
@@ -1970,7 +1968,7 @@ impl BaseRuntime {
                 control.value_state.local_edited = true;
             }
             self.accept(tree, store, key, UiValue::Bool(checked), revision, readback);
-            self.project(tree, key.control);
+            self.project(tree, key.control());
         }
         true
     }
@@ -2072,7 +2070,7 @@ impl BaseRuntime {
             let ScrubGroupSettlement::Deferred(WriteRoute::LocalPath(path)) = member.state else {
                 return false;
             };
-            let control = &self.controls[member.key.control];
+            let control = &self.controls[member.key.control()];
             let Some(value) = control.draft_value().cloned() else {
                 return false;
             };
@@ -2082,7 +2080,7 @@ impl BaseRuntime {
             writes.push((path, control.accepted_value().clone(), value));
         }
         for member in members.iter() {
-            if self.mark_submitted(tree, member.key.control).is_none() {
+            if self.mark_submitted(tree, member.key.control()).is_none() {
                 return false;
             }
         }
@@ -2131,7 +2129,7 @@ impl BaseRuntime {
         });
         if !group.members.iter().all(|member| {
             self.controls
-                .get(member.key.control)
+                .get(member.key.control())
                 .is_some_and(|control| {
                     control.can_write(store)
                         && control.draft.as_ref().is_some_and(|draft| {
@@ -2156,7 +2154,7 @@ impl BaseRuntime {
         if group.members.iter().all(|member| {
             matches!(member.state, Deferred(WriteRoute::LocalPath(path)) if store.vector_projection(path).is_none())
                 && matches!(
-                    self.controls[member.key.control].reason(),
+                    self.controls[member.key.control()].reason(),
                     ChangeReason::StepKey | ChangeReason::Programmatic
                 )
         }) && !self.commit_local_steps(tree, store, &mut group.members) {
@@ -2176,7 +2174,7 @@ impl BaseRuntime {
             if wait_for_host && matches!(route, WriteRoute::LocalPath(_)) {
                 continue;
             }
-            let id = member.key.control;
+            let id = member.key.control();
             if matches!(route, WriteRoute::Local) {
                 let control = &self.controls[id];
                 let value = control.draft_value().cloned().unwrap_or_default();
@@ -2210,7 +2208,7 @@ impl BaseRuntime {
         {
             self.numbers
                 .pending_scrub_groups
-                .insert(TransactionId(group.members[0].key.tx), group);
+                .insert(TransactionId(group.members[0].key.tx()), group);
             return true;
         }
         for member in group.members {
@@ -2223,12 +2221,12 @@ impl BaseRuntime {
                 unreachable!("a ready scrub group has all terminal receipts");
             };
             let key = member.key;
-            let control = &mut self.controls[key.control];
+            let control = &mut self.controls[key.control()];
             if control.port.mode() == PortMode::Local {
                 control.value_state.local_edited = true;
             }
             self.accept(tree, store, key, value, revision, readback);
-            self.project(tree, key.control);
+            self.project(tree, key.control());
         }
         true
     }
@@ -2236,7 +2234,7 @@ impl BaseRuntime {
     fn scrub_group_pending(&self, key: EditKey) -> bool {
         self.numbers
             .pending_scrub_groups
-            .get(&TransactionId(key.tx))
+            .get(&TransactionId(key.tx()))
             .is_some_and(|group| group.members.iter().any(|member| member.key == key))
     }
 
@@ -2252,14 +2250,14 @@ impl BaseRuntime {
             return false;
         }
         let SettlementOutcome::Applied { revision } = outcome else {
-            self.cancel_edit(tree, key.control, true, ChangeReason::CaptureLost);
+            self.cancel_edit(tree, key.control(), true, ChangeReason::CaptureLost);
             if outcome != SettlementOutcome::Retired {
-                self.controls[key.control].issue = Some(publication_rejection());
+                self.controls[key.control()].issue = Some(publication_rejection());
             }
-            self.project(tree, key.control);
+            self.project(tree, key.control());
             return true;
         };
-        let control = &self.controls[key.control];
+        let control = &self.controls[key.control()];
         let (canonical, revision) =
             control
                 .value_state
@@ -2288,17 +2286,17 @@ impl BaseRuntime {
         if !self.scrub_group_pending(key) {
             return None;
         }
-        if !self.controlled_port(key.control).is_some_and(|port| {
+        if !self.controlled_port(key.control()).is_some_and(|port| {
             port.control.live_writer(store) != WriterAuthority::ReadOnly && port.pending(tree, key)
         }) {
             let group = self
                 .numbers
                 .pending_scrub_groups
-                .remove(&TransactionId(key.tx))?;
+                .remove(&TransactionId(key.tx()))?;
             self.cancel_pending_scrub_group(tree, group, None, ChangeReason::CaptureLost);
             return Some(false);
         }
-        let control = &self.controls[key.control];
+        let control = &self.controls[key.control()];
         let state = match outcome {
             WriteOutcome::Accepted {
                 canonical,
@@ -2314,7 +2312,7 @@ impl BaseRuntime {
             WriteOutcome::Rejected(rejection) => Err(WriteIssue::Rejected(rejection)),
             _ => return Some(false),
         };
-        let tx = TransactionId(key.tx);
+        let tx = TransactionId(key.tx());
         let mut group = self.numbers.pending_scrub_groups.remove(&tx)?;
         let member = group.members.iter_mut().find(|member| member.key == key)?;
         if !matches!(member.state, ScrubGroupSettlement::Pending) {
@@ -2329,18 +2327,20 @@ impl BaseRuntime {
             Err(issue) => {
                 self.cancel_pending_scrub_group(tree, group, None, ChangeReason::Drag);
                 if let WriteIssue::Conflict { current, revision } = &issue
-                    && !self.controls[key.control].value_state.newer_than(*revision)
+                    && !self.controls[key.control()]
+                        .value_state
+                        .newer_than(*revision)
                 {
                     self.publish_value_with_reason(
-                        key.control,
+                        key.control(),
                         current.clone(),
                         *revision,
                         ChangeSource::Programmatic,
                         ChangeReason::External,
                     );
                 }
-                self.controls[key.control].issue = Some(issue);
-                self.project(tree, key.control);
+                self.controls[key.control()].issue = Some(issue);
+                self.project(tree, key.control());
             }
         }
         Some(true)
@@ -2358,12 +2358,12 @@ impl BaseRuntime {
             if Some(key) != except
                 && self
                     .controls
-                    .get(key.control)
+                    .get(key.control())
                     .and_then(crate::ControlState::edit_key)
                     == Some(key)
             {
-                self.cancel_edit(tree, key.control, false, reason);
-                self.project(tree, key.control);
+                self.cancel_edit(tree, key.control(), false, reason);
+                self.project(tree, key.control());
             }
         }
     }
@@ -2372,7 +2372,7 @@ impl BaseRuntime {
     pub fn cancel_receipt(&mut self, tree: &mut UiTree, key: EditKey) -> bool {
         if self.owner.is_none_or(|owner| owner.0 != tree.id())
             || self
-                .state(key.control)
+                .state(key.control())
                 .and_then(crate::ControlState::edit_key)
                 != Some(key)
         {
@@ -2381,8 +2381,8 @@ impl BaseRuntime {
         if let Some(group) = self.take_radio_group_edit(key) {
             self.cancel_radio_group_edit(tree, group);
         } else {
-            self.cancel_edit(tree, key.control, true, ChangeReason::CaptureLost);
-            self.project(tree, key.control);
+            self.cancel_edit(tree, key.control(), true, ChangeReason::CaptureLost);
+            self.project(tree, key.control());
         }
         true
     }
@@ -2399,7 +2399,7 @@ impl BaseRuntime {
             _ => return None,
         };
         let key = self.state(self.control(node)?)?.edit_key()?;
-        (key.seat == seat && key.tx == tx.0).then_some(key)
+        (key.seat() == seat && key.tx() == tx.0).then_some(key)
     }
 
     /// Returns the admitted proposal behind a pending controller action.
@@ -2409,7 +2409,7 @@ impl BaseRuntime {
         action: &UiAction,
     ) -> Option<CoreEditProposal> {
         let key = self.edit_key_for_action(action)?;
-        let control = self.controls.get(key.control)?;
+        let control = self.controls.get(key.control())?;
         let draft = control.draft.as_ref()?;
         if !draft.matches_nodes(tree, control.root) {
             return None;
@@ -2443,7 +2443,7 @@ impl BaseRuntime {
         {
             return settled;
         }
-        let Some(port) = self.controlled_port(key.control) else {
+        let Some(port) = self.controlled_port(key.control()) else {
             return false;
         };
         if port.control.live_writer(store) == WriterAuthority::ReadOnly || !port.pending(tree, key)
@@ -2453,11 +2453,11 @@ impl BaseRuntime {
         match decide_receipt(
             self,
             outcome,
-            |runtime, value| runtime.controls[key.control].accepts_value(value),
-            |runtime| &runtime.controls[key.control].value_state,
+            |runtime, value| runtime.controls[key.control()].accepts_value(value),
+            |runtime| &runtime.controls[key.control()].value_state,
             |runtime, value, revision| {
                 runtime.publish_value_with_reason(
-                    key.control,
+                    key.control(),
                     value,
                     revision,
                     ChangeSource::Programmatic,
@@ -2478,7 +2478,7 @@ impl BaseRuntime {
             }
             None => return false,
         }
-        self.project(tree, key.control);
+        self.project(tree, key.control());
         self.resume_popup_contexts(tree, store);
         true
     }
@@ -2507,19 +2507,19 @@ impl BaseRuntime {
     }
 
     fn reject(&mut self, tree: &mut UiTree, key: EditKey, issue: WriteIssue) {
-        if let Some(mut port) = self.controlled_port(key.control)
+        if let Some(mut port) = self.controlled_port(key.control())
             && port.control.edit_key() == Some(key)
         {
             port.reject(key, issue);
             // A discrete rating has no editor in which to correct a rejected draft.
-            if matches!(self.controls[key.control].behavior, Behavior::Rating(_)) {
-                self.clear_rating_hover(key.control);
-                let state = &mut self.controls[key.control].value_state;
+            if matches!(self.controls[key.control()].behavior, Behavior::Rating(_)) {
+                self.clear_rating_hover(key.control());
+                let state = &mut self.controls[key.control()].value_state;
                 state.value.cancel_draft();
                 state.draft = None;
-                self.active.edits.remove(&key.control);
+                self.active.edits.remove(&key.control());
             } else if let Behavior::Collection(collection) =
-                &mut self.controls[key.control].behavior
+                &mut self.controls[key.control()].behavior
             {
                 collection.clear_pending_clear(key);
             }
@@ -2536,23 +2536,27 @@ impl BaseRuntime {
         revision: u64,
         readback: bool,
     ) {
-        let pin = self.controls[key.control].spec.kind == ControlKind::PinInput;
-        let was_complete = pin && self.pin_input_is_complete(key.control);
-        let reset = self.controls[key.control]
+        let pin = self.controls[key.control()].spec.kind == ControlKind::PinInput;
+        let was_complete = pin && self.pin_input_is_complete(key.control());
+        let reset = self.controls[key.control()]
             .draft
             .as_ref()
             .is_some_and(|draft| draft.intent == crate::write::EditIntent::FormReset);
         let Some((source, reason, current)) = self
-            .controlled_port(key.control)
+            .controlled_port(key.control())
             .and_then(|mut port| port.accept(tree, key, &value, revision, readback))
         else {
             return;
         };
-        self.active.edits.remove(&key.control);
-        if self.controls[key.control].value_state.readbacks.is_empty() {
-            self.active.readbacks.remove(&key.control);
+        self.active.edits.remove(&key.control());
+        if self.controls[key.control()]
+            .value_state
+            .readbacks
+            .is_empty()
+        {
+            self.active.readbacks.remove(&key.control());
         } else {
-            self.active.readbacks.insert(key.control);
+            self.active.readbacks.insert(key.control());
         }
         let outcome = if current {
             SettlementOutcome::Applied { revision }
@@ -2561,14 +2565,14 @@ impl BaseRuntime {
         };
         self.mark_field_submit_receipt(key, outcome);
         let changed = if current {
-            self.publish_value_with_reason(key.control, value, revision, source, reason)
+            self.publish_value_with_reason(key.control(), value, revision, source, reason)
         } else {
-            if let Some((value, revision)) = self.controls[key.control]
+            if let Some((value, revision)) = self.controls[key.control()]
                 .value_state
                 .superseding_observation()
             {
                 self.publish_value_with_reason(
-                    key.control,
+                    key.control(),
                     value,
                     revision,
                     ChangeSource::Programmatic,
@@ -2577,11 +2581,11 @@ impl BaseRuntime {
             }
             false
         };
-        let control = &self.controls[key.control];
+        let control = &self.controls[key.control()];
         let closed = control.accepted == UiValue::Bool(false);
         if !pin
             && !self
-                .collection(key.control)
+                .collection(key.control())
                 .is_some_and(|collection| collection.preserves_editor_on_accept(tree, key))
             && let Some(input) = control.part(INPUT)
         {
@@ -2598,17 +2602,17 @@ impl BaseRuntime {
                 control.root,
                 CueTrigger::ValueChange,
                 source,
-                key.seat,
+                key.seat(),
                 [0.0; 2],
             );
             if let Some(selection) = selection {
                 self.emit_control_action(
                     tree,
-                    key.control,
+                    key.control(),
                     crate::EditOrigin {
                         target: root,
                         surface: tree.interaction_root(root),
-                        seat: key.seat,
+                        seat: key.seat(),
                         source,
                     },
                     "select",
@@ -2624,7 +2628,7 @@ impl BaseRuntime {
             self.menu_value_accepted(tree, store, key);
         }
         if let Some(switch) = self.finish_menu_write(tree, key, closed) {
-            self.project(tree, key.control);
+            self.project(tree, key.control());
             self.finish_menu_switch(tree, store, switch, true);
         }
         self.settle_range_focus(tree, key, outcome);
@@ -2794,7 +2798,7 @@ impl BaseRuntime {
             && let Some(group) = self
                 .numbers
                 .pending_scrub_groups
-                .remove(&TransactionId(key.tx))
+                .remove(&TransactionId(key.tx()))
         {
             self.cancel_pending_scrub_group(tree, group, Some(key), reason);
         }
@@ -2886,9 +2890,9 @@ fn dispatch_request_phase(
         fret_core::input::AuthoredEventInput {
             payload: Some(value.clone()),
             source_kind: draft.source,
-            seat: draft.key.seat,
+            seat: draft.key.seat(),
             surface: draft.surface,
-            tx: TransactionId(draft.key.tx),
+            tx: TransactionId(draft.key.tx()),
             point: None,
             command_context: None,
         },
@@ -2934,10 +2938,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
         let surface = mount.root();
@@ -2993,8 +2994,8 @@ export component Main() {
             mount.flush(&mut tree, &mut store).unwrap();
             assert!(port.sync(&mut tree, &store, &mount, &parts));
             assert_eq!(port.edit_key(), None);
-            assert_eq!(port.view().writable, !locked_now);
-            assert_eq!(port.view().accepted, &UiValue::F64(9.0));
+            assert_eq!(port.view().writable(), !locked_now);
+            assert_eq!(port.view().accepted(), &UiValue::F64(9.0));
             assert_eq!(port.revision(), revision);
             assert!(port.state.local_edited);
             assert!(!port.acknowledge_write(

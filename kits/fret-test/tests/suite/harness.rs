@@ -61,7 +61,7 @@ fn focus_find_and_reload_preserve_identity_and_separate_cues() {
         },
         repeat: false,
     });
-    assert_eq!(ui.snapshot().focused, Some(button));
+    assert_eq!(ui.snapshot().focused(), Some(button));
     check_a11y_invariants(&ui.snapshot()).unwrap();
 
     ui.click(&finder, true).unwrap();
@@ -78,7 +78,7 @@ fn focus_find_and_reload_preserve_identity_and_separate_cues() {
     ui.reload(parse_blueprint(&changed).unwrap()).unwrap();
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(finder.find(&ui.snapshot()), [button]);
-    assert_eq!(ui.snapshot().focused, Some(button));
+    assert_eq!(ui.snapshot().focused(), Some(button));
     assert!(ui.take_output().actions.is_empty());
     check_a11y_invariants(&ui.snapshot()).unwrap();
     ui.check_retained_paint().unwrap();
@@ -122,24 +122,24 @@ fn a11y_checks_the_targets_of_public_relationships() {
     let mut snapshot = ui.snapshot();
     let target = Finder::Label("Save").find(&snapshot)[0];
     let target_index = snapshot
-        .nodes
+        .nodes()
         .iter()
         .position(|node| node.id == target)
         .unwrap();
-    let owner = snapshot.nodes[target_index].parent.unwrap();
+    let owner = snapshot.nodes()[target_index].parent.unwrap();
     let owner_index = snapshot
-        .nodes
+        .nodes()
         .iter()
         .position(|node| node.id == owner)
         .unwrap();
-    let semantics = &mut snapshot.nodes[owner_index].semantics;
+    let semantics = &mut snapshot.nodes_mut()[owner_index].semantics;
     semantics.described_by = Some(target);
     semantics.controls = vec![target];
     semantics.active_descendant = Some(target);
     check_a11y_invariants(&snapshot).unwrap();
 
     let mut invalid = snapshot.clone();
-    let semantics = &mut invalid.nodes[owner_index].semantics;
+    let semantics = &mut invalid.nodes_mut()[owner_index].semantics;
     semantics.described_by = Some(NodeId::default());
     semantics.active_descendant = Some(owner);
     semantics.controls.extend([target, NodeId::default()]);
@@ -156,11 +156,11 @@ fn a11y_checks_the_targets_of_public_relationships() {
         );
     }
 
-    snapshot.nodes[target_index]
+    snapshot.nodes_mut()[target_index]
         .semantics
         .flags
         .insert(SemanticsFlags::DISABLED);
-    snapshot.nodes[target_index].semantics.actions = Default::default();
+    snapshot.nodes_mut()[target_index].semantics.actions = Default::default();
     let errors = check_a11y_invariants(&snapshot).unwrap_err();
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("invalid active_descendant"));
@@ -203,20 +203,20 @@ export component Test() {
     ui.pump(Duration::ZERO).unwrap();
     let snapshot = ui.snapshot();
     let secret = snapshot
-        .nodes
+        .nodes()
         .iter()
         .position(|node| node.semantics.flags.contains(SemanticsFlags::SECRET))
         .unwrap();
     let label = Finder::Key("label").find(&snapshot)[0];
     let hint = Finder::Key("hint").find(&snapshot)[0];
-    let semantics = &snapshot.nodes[secret].semantics;
+    let semantics = &snapshot.nodes()[secret].semantics;
     assert_eq!(semantics.labelled_by, Some(label));
     assert_eq!(semantics.described_by, Some(hint));
     assert!(!format!("{snapshot:?}").contains("private draft"));
     check_a11y_invariants(&snapshot).unwrap();
 
     let mut leaked = snapshot.clone();
-    leaked.nodes[secret].semantics.value = Some("private draft".into());
+    leaked.nodes_mut()[secret].semantics.value = Some("private draft".into());
     let errors = check_a11y_invariants(&leaked).unwrap_err();
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("unredacted SECRET"));
@@ -224,14 +224,14 @@ export component Test() {
 
     let mut invalid = snapshot;
     let target = invalid
-        .nodes
+        .nodes_mut()
         .iter_mut()
         .find(|node| node.id == label)
         .unwrap();
     target.key = None;
     target.semantics.label = None;
     target.semantics.flags.insert(SemanticsFlags::SECRET);
-    invalid.nodes.retain(|node| node.id != hint);
+    invalid.nodes_mut().retain(|node| node.id != hint);
     let errors = check_a11y_invariants(&invalid).unwrap_err();
     assert_eq!(errors.len(), 2);
     assert!(
@@ -257,9 +257,9 @@ fn a11y_checks_unique_test_ids_and_finite_numeric_ranges() {
         value: 2.0,
         step: 0.0,
     };
-    snapshot.nodes[0].semantics.numeric = Some(valid);
-    snapshot.nodes[0].semantics.test_id = Some("first".into());
-    snapshot.nodes[1].semantics.test_id = Some("second".into());
+    snapshot.nodes_mut()[0].semantics.numeric = Some(valid);
+    snapshot.nodes_mut()[0].semantics.test_id = Some("first".into());
+    snapshot.nodes_mut()[1].semantics.test_id = Some("second".into());
     check_a11y_invariants(&snapshot).unwrap();
 
     for numeric in [
@@ -281,7 +281,7 @@ fn a11y_checks_unique_test_ids_and_finite_numeric_ranges() {
             ..valid
         },
     ] {
-        snapshot.nodes[0].semantics.numeric = Some(numeric);
+        snapshot.nodes_mut()[0].semantics.numeric = Some(numeric);
         let errors = check_a11y_invariants(&snapshot).unwrap_err();
         assert!(
             errors
@@ -290,8 +290,8 @@ fn a11y_checks_unique_test_ids_and_finite_numeric_ranges() {
             "{numeric:?}: {errors:?}"
         );
     }
-    snapshot.nodes[0].semantics.numeric = Some(valid);
-    snapshot.nodes[1].semantics.test_id = Some("first".into());
+    snapshot.nodes_mut()[0].semantics.numeric = Some(valid);
+    snapshot.nodes_mut()[1].semantics.test_id = Some("first".into());
     let errors = check_a11y_invariants(&snapshot).unwrap_err();
     assert!(
         errors
@@ -822,10 +822,8 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
         env.pointer_coarse = true;
         env.keyboard_inset_bottom = 42.0;
     });
-    let options = MountOptions {
-        environment: EnvironmentScope::Initial(surface),
-        ..MountOptions::default()
-    };
+    let options = MountOptions::default()
+        .with(|options| options.environment = EnvironmentScope::Initial(surface));
     let mut store = DataStore::new();
     store.set_system_locale(Some("ar"), fret_core::Direction::Rtl);
     let mut ui = FretTester::mount_with_options(
@@ -930,10 +928,8 @@ fn initial_environment_keeps_the_system_locale_when_the_catalog_is_removed() {
         (96.0, 64.0),
         &[],
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(surface),
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(surface)),
     )
     .unwrap();
     for _ in 0..2 {

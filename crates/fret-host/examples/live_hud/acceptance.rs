@@ -850,7 +850,7 @@ fn verify_inspector(
     if hud
         .tree
         .snapshot(SnapshotMode::Public)
-        .nodes
+        .nodes()
         .iter()
         .any(|node| node.id == panel)
     {
@@ -927,7 +927,7 @@ fn verify_inspector(
     let row = hud
         .tree
         .snapshot(SnapshotMode::Inspector)
-        .nodes
+        .into_nodes()
         .into_iter()
         .find(|node| {
             node.semantics.label.as_deref() == Some("hud.status")

@@ -1281,12 +1281,12 @@ fn fuzzy_match_chooses_the_compact_late_graphemes() {
     let text = "A… …🧑‍🚀 A🧑‍🚀";
     let compact = fuzzy_match(text, "a🧑‍🚀").unwrap();
     let sparse = fuzzy_match("A… …🧑‍🚀", "a🧑‍🚀").unwrap();
-    assert!(compact.score > sparse.score);
-    let [bytes] = compact.byte_ranges.as_slice() else {
+    assert!(compact.score() > sparse.score());
+    let [bytes] = compact.byte_ranges() else {
         panic!("expected a single span")
     };
     assert_eq!(&text[bytes.clone()], "A🧑‍🚀");
-    assert_eq!(compact.grapheme_ranges.first(), Some(&(6..8)));
+    assert_eq!(compact.grapheme_ranges().first(), Some(&(6..8)));
 }
 
 #[test]
@@ -1295,14 +1295,14 @@ fn long_fuzzy_match_returns_exact_grapheme_spans_with_bounded_work() {
     let query = "a".repeat(count) + "🧑‍🚀";
     let text = "Ax".repeat(count) + "🧑‍🚀";
     let matched = fuzzy_match(&text, &query).unwrap();
-    assert_eq!(matched.byte_ranges.len(), count + 1);
-    assert_eq!(matched.grapheme_ranges.len(), count + 1);
+    assert_eq!(matched.byte_ranges().len(), count + 1);
+    assert_eq!(matched.grapheme_ranges().len(), count + 1);
     for index in 0..count {
-        assert_eq!(matched.grapheme_ranges[index], 2 * index..2 * index + 1);
-        assert_eq!(&text[matched.byte_ranges[index].clone()], "A");
+        assert_eq!(matched.grapheme_ranges()[index], 2 * index..2 * index + 1);
+        assert_eq!(&text[matched.byte_ranges()[index].clone()], "A");
     }
-    assert_eq!(matched.grapheme_ranges[count], 2 * count..2 * count + 1);
-    assert_eq!(&text[matched.byte_ranges[count].clone()], "🧑‍🚀");
+    assert_eq!(matched.grapheme_ranges()[count], 2 * count..2 * count + 1);
+    assert_eq!(&text[matched.byte_ranges()[count].clone()], "🧑‍🚀");
     assert!(fuzzy_match(&text, &(query + "z")).is_none());
 }
 
@@ -1610,10 +1610,10 @@ command_palette &collection(key: "collection", query: query) {
         results.iter().map(|item| item.action).collect::<Vec<_>>(),
         [exact, alias, sparse]
     );
-    assert_eq!(results[0].matched.grapheme_ranges, vec![0..2]);
-    assert!(results[1].matched.grapheme_ranges.is_empty());
-    assert!(results[1].matched.byte_ranges.is_empty());
-    assert_eq!(results[2].matched.grapheme_ranges, vec![0..1, 2..3]);
+    assert_eq!(results[0].matched.grapheme_ranges(), vec![0..2]);
+    assert!(results[1].matched.grapheme_ranges().is_empty());
+    assert!(results[1].matched.byte_ranges().is_empty());
+    assert_eq!(results[2].matched.grapheme_ranges(), vec![0..1, 2..3]);
     assert!(fixture.store.set(query, UiValue::from("series")));
     fixture
         .runtime

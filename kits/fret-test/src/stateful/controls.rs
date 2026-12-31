@@ -187,8 +187,8 @@ export component Main() {
     ui.dispatch(PointerPhase::Down(button).at(pointer, point));
     let has_timer = |ui: &FretTester| {
         ui.tree.wake_leases(ui.root()).any(|lease| {
-            lease.lease.reason == WakeReason::Controller
-                && lease.lease.demand == WakeDemand::ContinuousFrame
+            lease.lease().reason() == WakeReason::Controller
+                && lease.lease().demand() == WakeDemand::ContinuousFrame
         })
     };
     for step in 1..=21 {

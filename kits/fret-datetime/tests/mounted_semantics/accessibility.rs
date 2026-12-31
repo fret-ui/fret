@@ -57,10 +57,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
         (480.0, 450.0),
         &tags,
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut mounts = tester

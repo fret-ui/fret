@@ -5,8 +5,8 @@ use std::{
 
 use fret_core::{ChangeSource, EventKind, NodeId, NodeKind, NodeStyle, UiTree};
 use fret_data::{
-    DataStore, GpuAdmissionLimits, GpuAdmissionResource, GpuSurfaceBounds, MountId, MountProfile,
-    SandboxPolicy, UiValue, ValidationIssue, ValidationKind,
+    DataStore, GpuAdmissionResource, GpuSurfaceBounds, MountId, MountProfile, SandboxPolicy,
+    UiValue, ValidationIssue, ValidationKind,
     i18n::{L10nRequest, Localizer},
     patch::{CompiledBundleOptions, EnvironmentScope, MountOptions},
     runtime::MountedBundle,
@@ -17,15 +17,40 @@ use super::module;
 const GPU: &[u8] = include_bytes!("fixtures/gpu.fretb");
 const WITHOUT_BLUR: &[u8] = include_bytes!("fixtures/gpu_without_blur.fretb");
 
+#[test]
+fn portable_parse_limits_match_the_source_budgets() {
+    use fret_data::ParseLimits;
+    const STANDARD: ParseLimits = ParseLimits::new(8 * 1024 * 1024, 128, 128);
+    assert_eq!(ParseLimits::default(), STANDARD);
+    let tighter = STANDARD.with(|limits| limits.max_depth = 32);
+    assert_eq!(
+        (tighter.max_bytes, tighter.max_depth, tighter.max_errors),
+        (8 * 1024 * 1024, 32, 128)
+    );
+}
+
+#[test]
+fn surface_proofs_require_positive_dimensions_and_finite_positive_scale() {
+    for extent in [[0, 1], [1, 0], [0, 0]] {
+        assert!(GpuSurfaceBounds::new(extent, 1.0, NonZeroU32::MIN).is_none());
+    }
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(GpuSurfaceBounds::new([1, 1], scale, NonZeroU32::MIN).is_none());
+    }
+    let bounds = GpuSurfaceBounds::new([1, 2], 0.5, NonZeroU32::MIN).unwrap();
+    assert_eq!(bounds.attachment_extent(), [1, 2]);
+    assert_eq!(bounds.max_scale(), 0.5);
+    assert_eq!(bounds.max_samples_per_pixel(), NonZeroU32::MIN);
+}
+
 fn sandbox(name: &str, bounds: GpuSurfaceBounds) -> CompiledBundleOptions {
     let namespace = MountId(name.into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.gpu_surface = Some(bounds);
-    CompiledBundleOptions {
-        profile: MountProfile::sandboxed(policy),
-        namespace: Some(namespace),
-        ..Default::default()
-    }
+    CompiledBundleOptions::default().with(|options| {
+        options.profile = MountProfile::sandboxed(policy);
+        options.namespace = Some(namespace);
+    })
 }
 
 fn gpu_mount(
@@ -40,11 +65,10 @@ fn gpu_mount(
         tree,
         store,
         entry,
-        MountOptions {
-            namespace: Some(MountId(name.into())),
-            environment: EnvironmentScope::Shared(surface),
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.namespace = Some(MountId(name.into()));
+            options.environment = EnvironmentScope::Shared(surface);
+        }),
     )
 }
 
@@ -52,17 +76,12 @@ fn gpu_mount(
 fn simultaneous_mounts_reserve_both_surface_and_device_quotas_before_commit() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let [surface, other_surface] = [(); 2].map(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
-    let bounds = GpuSurfaceBounds {
-        attachment_extent: [500, 500],
-        max_scale: 2.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    };
-    let limits = GpuAdmissionLimits {
-        max_offscreen_megapixels: 1,
-        ..SandboxPolicy::for_mount(MountId("mod.gpu".into()))
-            .limits
-            .gpu
-    };
+    let bounds =
+        GpuSurfaceBounds::new([500, 500], 2.0, NonZeroU32::MIN).expect("valid GPU surface bounds");
+    let limits = SandboxPolicy::for_mount(MountId("mod.gpu".into()))
+        .limits
+        .gpu
+        .with(|options| options.max_offscreen_megapixels = 1);
     store
         .set_gpu_surface_limits(&tree, surface, limits)
         .unwrap();
@@ -94,8 +113,8 @@ fn simultaneous_mounts_reserve_both_surface_and_device_quotas_before_commit() {
     )
     .unwrap_err();
     assert_eq!(
-        ValidationIssue::from(error).kind,
-        ValidationKind::GpuLimit(GpuAdmissionResource::OffscreenSamples)
+        ValidationIssue::from(error).kind(),
+        &ValidationKind::GpuLimit(GpuAdmissionResource::OffscreenSamples)
     );
     assert_eq!(tree.drain_removals(&mut removals).unwrap().count(), 0);
 
@@ -110,8 +129,8 @@ fn simultaneous_mounts_reserve_both_surface_and_device_quotas_before_commit() {
     )
     .unwrap_err();
     assert_eq!(
-        ValidationIssue::from(error).kind,
-        ValidationKind::GpuLimit(GpuAdmissionResource::OffscreenSamples)
+        ValidationIssue::from(error).kind(),
+        &ValidationKind::GpuLimit(GpuAdmissionResource::OffscreenSamples)
     );
     mounted.unmount(&mut tree, &mut store);
     assert!(
@@ -133,11 +152,8 @@ fn gpu_reservations_follow_the_staged_surface_only_when_admitted() {
     let [from, to, moving_surface] =
         [(); 3].map(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
     tree.append_child(from, moving_surface).unwrap();
-    let bounds = GpuSurfaceBounds {
-        attachment_extent: [100, 100],
-        max_scale: 1.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    };
+    let bounds =
+        GpuSurfaceBounds::new([100, 100], 1.0, NonZeroU32::MIN).expect("valid GPU surface bounds");
     let mut moving = gpu_mount(
         &mut tree,
         &mut store,
@@ -149,23 +165,20 @@ fn gpu_reservations_follow_the_staged_surface_only_when_admitted() {
     .unwrap();
     let mut resident =
         gpu_mount(&mut tree, &mut store, to, "mod.resident", "Blur", bounds).unwrap();
-    let limits = GpuAdmissionLimits {
-        max_backdrop_blurs: 1,
-        max_blur_radius: 6,
-        ..SandboxPolicy::for_mount(MountId("mod.limits".into()))
-            .limits
-            .gpu
-    };
+    let limits = SandboxPolicy::for_mount(MountId("mod.limits".into()))
+        .limits
+        .gpu
+        .with(|options| {
+            options.max_backdrop_blurs = 1;
+            options.max_blur_radius = 6;
+        });
     for surface in [from, to] {
         store
             .set_gpu_surface_limits(&tree, surface, limits)
             .unwrap();
     }
     store
-        .set_gpu_device_limits(GpuAdmissionLimits {
-            max_backdrop_blurs: 2,
-            ..limits
-        })
+        .set_gpu_device_limits(limits.with(|options| options.max_backdrop_blurs = 2))
         .unwrap();
 
     tree.append_child(to, moving_surface).unwrap();
@@ -173,16 +186,13 @@ fn gpu_reservations_follow_the_staged_surface_only_when_admitted() {
     let error = store.publish_frame(&mut tree, [&mut moving]).unwrap_err();
     assert!(error.message.contains("BackdropBlurs"), "{error}");
     assert_eq!(store.value_revision(), revision);
-    let no_blur = GpuAdmissionLimits {
-        max_backdrop_blurs: 0,
-        ..limits
-    };
+    let no_blur = limits.with(|options| options.max_backdrop_blurs = 0);
     let error = store
         .set_gpu_surface_limits(&tree, from, no_blur)
         .unwrap_err();
     assert_eq!(
-        error.kind,
-        ValidationKind::GpuLimit(GpuAdmissionResource::BackdropBlurs)
+        error.kind(),
+        &ValidationKind::GpuLimit(GpuAdmissionResource::BackdropBlurs)
     );
 
     resident
@@ -201,8 +211,8 @@ fn gpu_reservations_follow_the_staged_surface_only_when_admitted() {
         .set_gpu_surface_limits(&tree, to, no_blur)
         .unwrap_err();
     assert_eq!(
-        error.kind,
-        ValidationKind::GpuLimit(GpuAdmissionResource::BackdropBlurs)
+        error.kind(),
+        &ValidationKind::GpuLimit(GpuAdmissionResource::BackdropBlurs)
     );
     moving.unmount(&mut tree, &mut store);
     store.set_gpu_surface_limits(&tree, to, no_blur).unwrap();

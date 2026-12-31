@@ -617,23 +617,23 @@ impl BaseRuntime {
         key: EditKey,
         source: ChangeSource,
     ) {
-        if !self.pin_input_is_complete(key.control) {
+        if !self.pin_input_is_complete(key.control()) {
             return;
         }
-        let control = &self.controls[key.control];
+        let control = &self.controls[key.control()];
         if self
-            .pin_input(key.control)
+            .pin_input(key.control())
             .is_some_and(|pin| pin.is_private(tree, control))
         {
             return;
         }
         self.emit_control_action(
             tree,
-            key.control,
+            key.control(),
             EditOrigin {
                 target: control.root,
                 surface: tree.interaction_root(control.root),
-                seat: key.seat,
+                seat: key.seat(),
                 source,
             },
             COMPLETE,
@@ -999,16 +999,16 @@ impl BaseRuntime {
                 tree,
                 input.store,
                 input.surface,
-                ControlInput {
-                    target: node,
+                ControlInput::new(
+                    node,
                     source,
-                    seat: input.seat,
-                    event: if submit {
+                    input.seat,
+                    if submit {
                         ControlEvent::Commit(value)
                     } else {
                         ControlEvent::Preview(value)
                     },
-                },
+                ),
                 if blurred {
                     ChangeReason::Blur
                 } else if input.ime_commit {
@@ -1034,7 +1034,7 @@ impl BaseRuntime {
         let control = &mut self.controls[id];
         let Some(key) = control
             .edit_key()
-            .filter(|key| key.seat == origin.seat && control.waiting_for_receipt())
+            .filter(|key| key.seat() == origin.seat && control.waiting_for_receipt())
         else {
             return;
         };
@@ -1056,7 +1056,7 @@ impl BaseRuntime {
                     key,
                     owner,
                     editor,
-                    tree.seat_stamp(key.seat),
+                    tree.seat_stamp(key.seat()),
                     PinEdit {
                         text: edit.draft().into(),
                         source: origin.source,
@@ -1074,9 +1074,9 @@ impl BaseRuntime {
         key: EditKey,
     ) {
         let private = self
-            .pin_input(key.control)
-            .is_none_or(|pin| pin.is_private(tree, &self.controls[key.control]));
-        let control = &mut self.controls[key.control];
+            .pin_input(key.control())
+            .is_none_or(|pin| pin.is_private(tree, &self.controls[key.control()]));
+        let control = &mut self.controls[key.control()];
         let Behavior::Form(behavior) = &mut control.behavior else {
             return;
         };
@@ -1093,17 +1093,17 @@ impl BaseRuntime {
         {
             return;
         }
-        if self.controls[key.control].edit_key() == Some(key) {
-            self.cancel_edit(tree, key.control, false, queued.payload.reason);
+        if self.controls[key.control()].edit_key() == Some(key) {
+            self.cancel_edit(tree, key.control(), false, queued.payload.reason);
         }
         self.commit_atomic_edit(
             tree,
             store,
-            key.control,
+            key.control(),
             EditOrigin {
                 target: queued.target.node,
                 surface: queued.surface.node,
-                seat: key.seat,
+                seat: key.seat(),
                 source: queued.payload.source,
             },
             EditProposal::absolute(

@@ -341,7 +341,7 @@ impl DataStore {
             .queued_authored_input()
             .1
             .iter()
-            .filter_map(|stamp| stamp.edit.as_ref()?.writer)
+            .filter_map(|stamp| stamp.edit.as_ref()?.writer())
             .chain(
                 self.published_begins
                     .iter()
@@ -919,7 +919,7 @@ mod tests {
             }
         ));
         let frame = store.publish_frame(&mut tree, []).unwrap();
-        let [event] = frame.actions.as_slice() else {
+        let [event] = frame.actions() else {
             panic!("missing begin")
         };
         assert_eq!(
@@ -936,7 +936,7 @@ mod tests {
         assert!(store.set(root, UiValue::from(Vec::<UiValue>::new())));
         assert!(tree.remove_subtree(source));
         let frame = store.publish_frame(&mut tree, []).unwrap();
-        let [event] = frame.actions.as_slice() else {
+        let [event] = frame.actions() else {
             panic!("missing cancel")
         };
         assert!(

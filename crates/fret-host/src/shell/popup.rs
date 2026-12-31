@@ -568,7 +568,7 @@ impl PopupWindow {
             surface: self.request.surface,
             kind: PopupOpeningKind::Native {
                 window,
-                tree: self.hop.presentation.tree,
+                tree: self.hop.presentation.tree(),
             },
         }
     }
@@ -599,7 +599,8 @@ impl PopupWindow {
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 impl PopupWindow {
     pub(super) fn mark_presented(&mut self, id: HostWindowId, ui: &HostedSurface) {
-        self.hop.presentation.presented = matches_popup_surface(self.hop.presentation, id, ui);
+        let hop = self.hop.presentation;
+        self.hop.presentation = hop.with_presented(matches_popup_surface(hop, id, ui));
     }
 }
 
@@ -685,27 +686,27 @@ impl NativePopupHop {
         (logical_opener, owner_opening): (OccupantId, Option<u64>),
     ) -> Self {
         Self {
-            presentation: PopupHopCredential {
-                presented: false,
-                tree: child.tree.id(),
-                surface_root: child.root,
+            presentation: PopupHopCredential::new(
+                false,
+                child.tree.id(),
+                child.root,
                 logical_opener,
-                opening_generation: id.0,
-            },
+                id.0,
+            ),
             owner_opening,
         }
     }
 
     fn opener_is_current(self, parent: &HostedSurface) -> bool {
-        let occupant = self.presentation.logical_opener;
+        let occupant = self.presentation.logical_opener();
         popup_opener(parent, occupant.node) == Some((occupant, self.owner_opening))
     }
 }
 
 fn matches_popup_surface(edge: PopupHopCredential, id: HostWindowId, ui: &HostedSurface) -> bool {
-    edge.opening_generation == id.0
-        && edge.tree == ui.tree.id()
-        && edge.surface_root == ui.root
+    edge.opening_generation() == id.0
+        && edge.tree() == ui.tree.id()
+        && edge.surface_root() == ui.root
         && ui.tree.is_available(ui.root)
 }
 
@@ -715,7 +716,7 @@ pub(super) fn authorizes_popup_hop(
     child: &HostedSurface,
     parent: &HostedSurface,
 ) -> bool {
-    hop.presentation.presented
+    hop.presentation.presented()
         && matches_popup_surface(hop.presentation, id, child)
         && hop.opener_is_current(parent)
 }
@@ -1267,7 +1268,7 @@ impl<A: HostApp> Driver<A> {
             .windows
             .get(&id)
             .and_then(|window| window.popup.as_ref())
-            .filter(|popup| !popup.hop.presentation.presented)
+            .filter(|popup| !popup.hop.presentation.presented())
         else {
             return Err(error);
         };
@@ -1660,7 +1661,7 @@ impl<A: HostApp> Driver<A> {
         {
             let _ = ui
                 .tree
-                .set_focus_in(ui.root, popup.hop.presentation.logical_opener.node);
+                .set_focus_in(ui.root, popup.hop.presentation.logical_opener().node);
             if activate && !window.window.focused() {
                 window.focus_popup_family();
             }
@@ -1678,7 +1679,7 @@ impl<A: HostApp> Driver<A> {
             if let Some((ui, _)) = self.session.surfaces.get_mut(&popup.owner_surface) {
                 let _ = ui
                     .tree
-                    .set_focus_in(ui.root, popup.hop.presentation.logical_opener.node);
+                    .set_focus_in(ui.root, popup.hop.presentation.logical_opener().node);
             }
             if let Some(window) = super::window::live_window(&mut self.session.windows, owner) {
                 if activate && !window.window.focused() {
@@ -2472,7 +2473,7 @@ mod presence_tests {
         let (p, q) = (HostWindowId(2), HostWindowId(3));
         let issue = |id, child: &HostedSurface, parent: &HostedSurface, anchor| {
             let mut hop = NativePopupHop::new(id, child, popup_opener(parent, anchor).unwrap());
-            hop.presentation.presented = true;
+            hop.presentation = hop.presentation.with_presented(true);
             hop
         };
         let parent_edge = issue(p, &parent, &main, main.root);
@@ -2516,7 +2517,7 @@ mod presence_tests {
         assert_ne!(parent.tree.layer_open_generation(layer), Some(opening));
         assert_eq!(
             parent.tree.occupant_id(anchor),
-            Some(edge.presentation.logical_opener)
+            Some(edge.presentation.logical_opener())
         );
         assert!(!authorized(&parent));
         assert!(authorizes_popup_hop(

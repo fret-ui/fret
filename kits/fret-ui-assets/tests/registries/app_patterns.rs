@@ -128,12 +128,11 @@ fn mount_story(
         "Story",
         size.into(),
         store,
-        MountOptions {
-            virtual_adapters,
-            environment: EnvironmentScope::Initial(environment),
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| {
+            options.virtual_adapters = virtual_adapters;
+            options.environment = EnvironmentScope::Initial(environment);
+            options.track_changes = true;
+        }),
     )
     .unwrap();
     ui.set_environment(environment);
@@ -931,10 +930,7 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
                 tree,
                 &mut store,
                 "Story",
-                MountOptions {
-                    track_changes: true,
-                    ..MountOptions::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap()
     });
@@ -985,7 +981,7 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
     let edited = store
         .publish_frames([(&mut left, [&mut first]), (&mut right, [&mut second])])
         .unwrap();
-    assert_eq!(edited[0].id, edited[1].id);
+    assert_eq!(edited[0].id(), edited[1].id());
     assert_eq!(store.get(draft_path), Some(&saved));
     let UiValue::List(snapshot) = &saved else {
         panic!("expected preferences record");
@@ -996,7 +992,7 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
         (1, "preferences.draft.density", 0, 3u64.into()),
     ] {
         let path = store.find_path(field).unwrap();
-        let [intent] = edited[batch].actions.as_slice() else {
+        let [intent] = edited[batch].actions() else {
             panic!("expected one field edit");
         };
         let value = preference_proposal(intent.action.clone(), path);
@@ -1009,7 +1005,7 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
     let batches = store
         .publish_frames([(&mut left, [&mut first]), (&mut right, [&mut second])])
         .unwrap();
-    assert_eq!(batches[0].id, batches[1].id);
+    assert_eq!(batches[0].id(), batches[1].id());
     let assert_preferences = |tree: &UiTree, root, status, autosave_checked| {
         let nodes = descendants(tree, root);
         assert!(nodes.iter().any(|&node| {
@@ -1056,8 +1052,8 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
         .unwrap()
         .try_into()
         .unwrap();
-    assert_eq!(source.id, peer.id);
-    assert!(peer.actions.is_empty());
+    assert_eq!(source.id(), peer.id());
+    assert!(peer.actions().is_empty());
     let [reset]: [_; 1] = source
         .into_actions()
         .collect::<Vec<_>>()
@@ -1069,7 +1065,7 @@ fn preferences_share_publication_and_rollback_between_two_windows() {
     let batches = store
         .publish_frames([(&mut left, [&mut first]), (&mut right, [&mut second])])
         .unwrap();
-    assert_eq!(batches[0].id, batches[1].id);
+    assert_eq!(batches[0].id(), batches[1].id());
     assert_eq!(store.get(draft_path), Some(&saved));
     for (tree, mount, base) in [
         (&mut left, &first, &mut left_base),
@@ -1207,7 +1203,7 @@ fn replay_library_windows(module: Arc<CompiledModule>, direction: Direction) {
     assert!(realized(&ui) < 200);
     assert!(
         ui.snapshot()
-            .nodes
+            .nodes()
             .iter()
             .all(|node| node.id != first || node.semantics.label.as_deref() != Some("Preview 1"))
     );

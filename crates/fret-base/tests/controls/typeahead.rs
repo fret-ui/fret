@@ -362,7 +362,7 @@ fn menu_space_search_suppresses_click_and_selection_until_timeout() {
             .store
             .publish_frame(&mut scene.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     let _ = scene.tree.tick_caret(0.701);

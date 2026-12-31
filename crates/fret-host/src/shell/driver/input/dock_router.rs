@@ -600,10 +600,10 @@ fn native_dock_sample_preserves_device_seat_clock_and_pointer_slop() {
     let mut tree = UiTree::new();
     let device = InputDeviceId(42);
     tree.set_pointer_device_seat(device, SeatId(3));
-    let slop = GestureSlop {
-        mouse: 2.0,
-        touch: 19.0,
-    };
+    let slop = GestureSlop::default().with(|options| {
+        options.mouse = 2.0;
+        options.touch = 19.0;
+    });
     tree.set_gesture_slop(slop);
     for (pointer, tolerance) in [(PointerId::Mouse, 2.0), (PointerId::Touch(7), 19.0)] {
         let now = std::time::Duration::from_millis(125);

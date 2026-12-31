@@ -56,6 +56,7 @@ data_records! {
         Timers,
     }
     /// Bounds source nodes and entries, expanded visits, expression work, and individual strings.
+    #[non_exhaustive]
     [Clone, Copy, PartialEq, Eq] pub struct SandboxLimits {
         /// Maximum node count during admission and expansion.
         pub max_nodes: usize,
@@ -93,6 +94,7 @@ data_records! {
         pub gpu: GpuAdmissionLimits,
     }
     /// Upper bounds on compositing work admitted for one restricted mount.
+    #[non_exhaustive]
     [Clone, Copy, PartialEq, Eq] pub struct GpuAdmissionLimits {
         /// Maximum number of layers requiring isolated rendering.
         pub max_isolated_layers: u32,
@@ -109,13 +111,9 @@ data_records! {
     }
     /// Host-proved upper bound for the candidate surface's compositing attachments.
     [Clone, Copy, PartialEq] pub struct GpuSurfaceBounds {
-        /// Maximum allocated width and height, including renderer bucket rounding,
-        /// retained textures, and the full-size scene copy.
-        pub attachment_extent: [u32; 2],
-        /// Upper bound on the renderer's physical pixels per logical pixel.
-        pub max_scale: f32,
-        /// Upper bound on samples per pixel, including temporary attachments.
-        pub max_samples_per_pixel: NonZeroU32,
+        attachment_extent: [u32; 2],
+        max_scale: f32,
+        max_samples_per_pixel: NonZeroU32,
     }
     /// Compositing cost that exceeded the host's admission budget.
     [Clone, Copy, PartialEq, Eq] pub enum GpuAdmissionResource {
@@ -170,14 +168,12 @@ data_records! {
     }
     /// A validation failure tied to a location in the candidate source.
     [Clone, PartialEq, Eq] pub struct ValidationIssue {
-        /// Category callers can match without parsing the diagnostic.
-        pub kind: ValidationKind,
-        /// Source byte range associated with the failure.
-        pub span: Span,
-        /// Human-readable detail for the author or host.
-        pub message: String,
+        kind: ValidationKind,
+        span: Span,
+        message: String,
     }
     /// An action the host can dispatch after obtaining any required confirmation.
+    #[non_exhaustive]
     [Clone, Default] pub struct ActionPermission {
         /// Prompt the host must present for confirmation before dispatch, if required.
         pub confirmation: Option<SmolStr>,
@@ -214,6 +210,74 @@ data_records! {
     /// A pinned source snapshot for restricted mounts and policy changes.
     [Clone] pub struct BlueprintDraft { source: Arc<UiBlueprint>, }
     [Clone, PartialEq] pub(crate) struct Sandbox { pub policy: Arc<SandboxPolicy>, pub namespace: MountId, }
+}
+
+impl ValidationIssue {
+    /// Associates a validation failure with its source span.
+    pub fn new(kind: ValidationKind, span: Span, message: String) -> Self {
+        Self {
+            kind,
+            span,
+            message,
+        }
+    }
+
+    /// Category callers can match without parsing the diagnostic.
+    pub fn kind(&self) -> &ValidationKind {
+        &self.kind
+    }
+
+    /// Source byte range associated with the failure.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// Human-readable detail for the author or host.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl GpuSurfaceBounds {
+    /// Rejects zero attachment dimensions and nonpositive or nonfinite scale bounds.
+    pub fn new(
+        attachment_extent: [u32; 2],
+        max_scale: f32,
+        max_samples_per_pixel: NonZeroU32,
+    ) -> Option<Self> {
+        if attachment_extent.contains(&0) || !max_scale.is_finite() || max_scale <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            attachment_extent,
+            max_scale,
+            max_samples_per_pixel,
+        })
+    }
+
+    /// Maximum allocated width and height, including renderer bucket rounding,
+    /// retained textures, and the full-size scene copy.
+    pub fn attachment_extent(&self) -> [u32; 2] {
+        self.attachment_extent
+    }
+
+    /// Upper bound on the renderer's physical pixels per logical pixel.
+    pub fn max_scale(&self) -> f32 {
+        self.max_scale
+    }
+
+    /// Upper bound on samples per pixel, including temporary attachments.
+    pub fn max_samples_per_pixel(&self) -> NonZeroU32 {
+        self.max_samples_per_pixel
+    }
+}
+
+impl ActionPermission {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 pub(crate) type Checked<T> = Result<T, ValidationIssue>;
 
@@ -299,6 +363,12 @@ impl Default for GpuAdmissionLimits {
 }
 
 impl GpuAdmissionLimits {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     fn intersect(self, other: Self) -> Self {
         Self {
             max_isolated_layers: self.max_isolated_layers.min(other.max_isolated_layers),
@@ -436,10 +506,9 @@ impl SandboxPolicy {
 
     #[cfg(feature = "source")]
     pub(crate) fn parse_limits(&self) -> ParseLimits {
-        ParseLimits {
-            max_depth: self.parse_limits.max_depth.min(self.limits.max_depth),
-            ..self.parse_limits
-        }
+        self.parse_limits.with(|options| {
+            options.max_depth = self.parse_limits.max_depth.min(self.limits.max_depth)
+        })
     }
 
     accessors! {
@@ -1041,11 +1110,11 @@ pub(crate) fn bundle_gpu_bounds() -> ValidationIssue {
 }
 
 pub(crate) fn intersect_parse_limits(left: ParseLimits, right: ParseLimits) -> ParseLimits {
-    ParseLimits {
-        max_bytes: left.max_bytes.min(right.max_bytes),
-        max_depth: left.max_depth.min(right.max_depth),
-        max_errors: left.max_errors.min(right.max_errors),
-    }
+    ParseLimits::new(
+        left.max_bytes.min(right.max_bytes),
+        left.max_depth.min(right.max_depth),
+        left.max_errors.min(right.max_errors),
+    )
 }
 impl BlueprintDraft {
     accessors! {

@@ -99,10 +99,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mount.root();
@@ -193,10 +190,7 @@ export component Child() {
         &mut tree,
         &mut store,
         "Child",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let table = tree.children(child.root())[0];

@@ -70,21 +70,24 @@ export component Root() {
             &mut tree,
             &mut store,
             root,
-            ControlInput {
-                target: input,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Commit(UiValue::F64(8.0)),
-            },
+            ControlInput::new(
+                input,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Commit(UiValue::F64(8.0)),
+            ),
         )
         .unwrap();
 
     let batch = publish(&mut tree, &mut store, &mut base, &mut mount);
-    let [receipt] = batch.settlements.as_slice() else {
+    let [receipt] = batch.settlements() else {
         panic!("expected one request settlement: {batch:?}");
     };
-    assert_eq!(receipt.tx.0, key.tx);
-    assert!(matches!(receipt.outcome, SettlementOutcome::Applied { .. }));
+    assert_eq!(receipt.tx().0, key.tx());
+    assert!(matches!(
+        receipt.outcome(),
+        SettlementOutcome::Applied { .. }
+    ));
     let state = base.state(control).unwrap();
     assert_eq!(state.accepted_value().as_f64(), Some(4.0));
     assert!(state.issue().is_none());
@@ -148,21 +151,21 @@ export component Root() {{
             &mut tree,
             &mut store,
             root,
-            ControlInput {
+            ControlInput::new(
                 target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         )
         .unwrap();
     let batch = publish(&mut tree, &mut store, &mut base, &mut mount);
-    let [receipt] = batch.settlements.as_slice() else {
+    let [receipt] = batch.settlements() else {
         panic!("expected one request settlement: {batch:?}");
     };
-    assert_eq!(receipt.tx.0, key.tx);
-    assert_eq!(receipt.occupant, tree.occupant_id(toggle).unwrap());
-    assert!(batch.actions.is_empty());
+    assert_eq!(receipt.tx().0, key.tx());
+    assert_eq!(receipt.occupant(), tree.occupant_id(toggle).unwrap());
+    assert!(batch.actions().is_empty());
     assert_eq!(store.get(flag), Some(&UiValue::Bool(!applied)));
     assert_eq!(store.get(other), Some(&UiValue::I64(1)));
     let state = base.state(control).unwrap();
@@ -172,11 +175,11 @@ export component Root() {{
             .unwrap()
             .max(store.revision(other).unwrap());
         assert!(revision > store.revision(flag).unwrap());
-        assert_eq!(receipt.outcome, SettlementOutcome::Applied { revision });
+        assert_eq!(receipt.outcome(), SettlementOutcome::Applied { revision });
         assert!(state.issue().is_none());
         assert_eq!(state.edit_key(), None);
     } else {
-        assert_eq!(receipt.outcome, SettlementOutcome::Rejected);
+        assert_eq!(receipt.outcome(), SettlementOutcome::Rejected);
         assert!(matches!(state.issue(), Some(WriteIssue::Rejected(_))));
         assert_ne!(
             state.edit_key().unwrap(),
@@ -241,7 +244,7 @@ fn resetting_and_unmounting_retires_live_controller_sessions() {
                 .push_toast(
                     &mut scene.tree,
                     deck,
-                    Toast::new("Live", Some(Duration::from_secs(5)))
+                    Toast::new("Live").with_timeout(Duration::from_secs(5))
                 )
                 .is_some()
         );
@@ -478,10 +481,7 @@ export component Root() {
             &mut self.tree,
             &mut self.store,
             &self.mount,
-            &MountDelta {
-                sessions_reset,
-                ..MountDelta::default()
-            },
+            &MountDelta::default().with(|options| options.sessions_reset = sessions_reset),
         );
     }
 

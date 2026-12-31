@@ -1833,17 +1833,18 @@ impl Showcase {
 
     fn drain_actions(&mut self) -> Result<bool> {
         let batch = self.store.publish_frame(&mut self.tree, [])?;
-        let emitted = !batch.actions.is_empty();
+        let emitted = !batch.actions().is_empty();
         self.base.settle_bundle_edits(
             &mut self.tree,
             &mut self.store,
             &self.mount,
-            &batch.settlements,
+            batch.settlements(),
         );
-        for request in batch.confirmations {
+        let (_, actions, confirmations, _) = batch.into_parts();
+        for request in confirmations {
             self.store.resolve_confirmation(&self.tree, request, false);
         }
-        for item in batch.actions {
+        for item in actions {
             let UiAction::Trigger { action, .. } = item.action else {
                 continue;
             };

@@ -141,10 +141,10 @@ export component Row() {
     let edit = ui.controls.state(control).unwrap().edit_key().unwrap();
     let actions = ui.store.drain_actions(&mut ui.tree);
     assert!(actions.iter().any(
-        |a| matches!(a, UiAction::SetPath { tx, phase: EditPhase::Begin, .. } if tx.0 == edit.tx)
+        |a| matches!(a, UiAction::SetPath { tx, phase: EditPhase::Begin, .. } if tx.0 == edit.tx())
     ));
     assert!(actions.iter().any(
-        |a| matches!(a, UiAction::SetPath { tx, phase: EditPhase::Live, .. } if tx.0 == edit.tx)
+        |a| matches!(a, UiAction::SetPath { tx, phase: EditPhase::Live, .. } if tx.0 == edit.tx())
     ));
     assert!(ui.tree.set_focus_in(root, editor));
     ui.tree.set_text_editing(editor, true);
@@ -412,7 +412,7 @@ export component Row() {
     assert_eq!(ui.store.get(amount), Some(&20.0.into()));
     let actions = ui.store.drain_actions(&mut ui.tree);
     assert_eq!(actions.len(), 2, "{actions:?}");
-    assert!(actions.iter().any(|action| matches!(action, UiAction::SetPath { tx, phase: EditPhase::Cancel, .. } if tx.0 == edit.tx)));
+    assert!(actions.iter().any(|action| matches!(action, UiAction::SetPath { tx, phase: EditPhase::Cancel, .. } if tx.0 == edit.tx())));
     assert!(actions.iter().any(|action| matches!(action, UiAction::DragCancel { payload, .. } if payload.handles.as_slice() == [44])));
 
     assert!(ui.tree.set_focus_in(root, editor));

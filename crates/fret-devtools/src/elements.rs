@@ -421,11 +421,10 @@ impl ElementRows {
             tree,
             store,
             &self.component,
-            MountOptions {
-                environment: EnvironmentScope::Shared(tree.interaction_root(self.canvas)),
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Shared(tree.interaction_root(self.canvas));
+                options.track_changes = true;
+            }),
         )?;
         let root = mount.root();
         let result = (|| {

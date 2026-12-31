@@ -745,7 +745,7 @@ impl Grid {
         let Some(anchor) = anchor else {
             return;
         };
-        let band = match &anchor.key {
+        let band = match anchor.key() {
             GridSlot::Item(key) => self.cell_of(key).map(|cell| cell.row),
             GridSlot::Header(key) => match &self.data {
                 Data::Flow { categories, .. } => categories.get(key).and_then(|&section| {
@@ -785,7 +785,7 @@ impl Grid {
         tiles.clear();
         let sticky = rows.sticky;
         for row in rows.overscanned.clone() {
-            if sticky.is_some_and(|header| row == header.index) {
+            if sticky.is_some_and(|header| row == header.index()) {
                 continue;
             }
             if let Data::Flow { sections, .. } = &self.data {
@@ -834,14 +834,15 @@ impl Grid {
             }
         }
         let sticky = sticky.and_then(|header| {
-            let Band::Header(category) = self.geometry.band(self.sections()?, header.index)? else {
+            let Band::Header(category) = self.geometry.band(self.sections()?, header.index())?
+            else {
                 return None;
             };
-            let cell = Cell::new(header.index, 0);
+            let cell = Cell::new(header.index(), 0);
             tiles.push(self.tile(
                 cell,
                 GridSlot::Header(category.key.clone()),
-                Some(header.offset),
+                Some(header.offset()),
             ));
             Some(category.key.clone())
         });

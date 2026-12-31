@@ -120,12 +120,12 @@ export component Page() {
         &mut tree,
         &mut store,
         surface,
-        ControlInput {
-            target: dlg_trigger,
-            source: ChangeSource::Keyboard,
-            seat: SeatId::PRIMARY,
-            event: ControlEvent::Activate,
-        },
+        ControlInput::new(
+            dlg_trigger,
+            ChangeSource::Keyboard,
+            SeatId::PRIMARY,
+            ControlEvent::Activate,
+        ),
     );
     assert!(
         runtime.overlay_state(&tree, dlg_id).unwrap().presented,
@@ -136,12 +136,12 @@ export component Page() {
         &mut tree,
         &mut store,
         surface,
-        ControlInput {
-            target: dlg_close,
-            source: ChangeSource::Keyboard,
-            seat: SeatId::PRIMARY,
-            event: ControlEvent::Activate,
-        },
+        ControlInput::new(
+            dlg_close,
+            ChangeSource::Keyboard,
+            SeatId::PRIMARY,
+            ControlEvent::Activate,
+        ),
     );
     assert!(
         !runtime.overlay_state(&tree, dlg_id).unwrap().presented,
@@ -155,12 +155,12 @@ export component Page() {
         &mut tree,
         &mut store,
         surface,
-        ControlInput {
-            target: pop_trigger,
-            source: ChangeSource::Keyboard,
-            seat: SeatId::PRIMARY,
-            event: ControlEvent::Activate,
-        },
+        ControlInput::new(
+            pop_trigger,
+            ChangeSource::Keyboard,
+            SeatId::PRIMARY,
+            ControlEvent::Activate,
+        ),
     );
     assert!(
         runtime.overlay_state(&tree, pop_id).unwrap().presented,
@@ -257,12 +257,12 @@ export component Page() {
             tree,
             store,
             surface,
-            ControlInput {
-                target: next,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                next,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
     };
     step_next(&mut tree, &mut store, &mut runtime);

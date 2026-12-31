@@ -1183,11 +1183,10 @@ impl Preview {
             &mut ui.tree,
             &mut ui.store,
             "PreviewInspector",
-            MountOptions {
-                track_changes: true,
-                environment: EnvironmentScope::Shared(ui.root),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.track_changes = true;
+                options.environment = EnvironmentScope::Shared(ui.root);
+            }),
         )?;
         ui.tree.node_mut(skin.root())?.edit_style(|style| {
             style.width = fret_core::layout::Length::Percent(100.0);

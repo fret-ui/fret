@@ -20,6 +20,7 @@ pub enum ColorScheme {
 /// Minimum logical widths for the four `$env.bp` buckets, in ascending order.
 /// Widths below `sm` fall in the smallest bucket.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Breakpoints {
     /// Minimum logical width for `sm`, also used below this threshold.
     pub sm: f32,
@@ -43,6 +44,12 @@ impl Default for Breakpoints {
 }
 
 impl Breakpoints {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     fn index(self, width: f32) -> usize {
         [self.sm, self.md, self.lg, self.xl]
             .into_iter()

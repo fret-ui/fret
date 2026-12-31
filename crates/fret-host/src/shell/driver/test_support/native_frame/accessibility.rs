@@ -448,7 +448,7 @@ fn accesskit_blur_resumes_a_toast_from_the_action_time() {
         .push_toast(
             &mut ui.tree,
             deck,
-            Toast::new("Saved", Some(Duration::from_secs(1))),
+            Toast::new("Saved").with_timeout(Duration::from_secs(1)),
         )
         .unwrap();
     let coordinates = SurfaceCoordinates::new([160, 90], 1.0, 1.0);

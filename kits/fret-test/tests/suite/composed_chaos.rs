@@ -413,10 +413,7 @@ fn row_menu_retires_on_mutation(collection: Collection, mutation: Mutation) {
         SIZE,
         &tags,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut tables = Tables::default();
@@ -622,7 +619,7 @@ fn feedback(tag: &str) -> (FretTester, ControlId) {
         .push_toast(
             &mut ui.tree,
             deck,
-            Toast::new("Saved", Some(Duration::from_secs(1))),
+            Toast::new("Saved").with_timeout(Duration::from_secs(1)),
         )
         .unwrap();
     ui.pump(Duration::from_millis(100)).unwrap();
@@ -639,7 +636,7 @@ fn toast_timer(ui: &FretTester, deck: ControlId) -> ToastTimer {
     let mut toasts = ui.base.toast_presentations(deck);
     let toast = toasts.next().expect("one live toast");
     assert!(toasts.next().is_none());
-    toast.timer
+    toast.timer()
 }
 
 fn assert_wake(ui: &FretTester, demand: WakeDemand) {
@@ -1210,17 +1207,17 @@ fn exercise_floating_pane(redock: bool) {
         .push_toast(
             &mut ui.tree,
             deck,
-            Toast::new("Floating", Some(Duration::from_secs(2))),
+            Toast::new("Floating").with_timeout(Duration::from_secs(2)),
         )
         .unwrap();
     ui.present(&mut inspector, pane, 3);
     let toast_wake = ui
         .tree
         .wake_leases(float_root)
-        .find(|entry| entry.lease.reason == WakeReason::Toast)
+        .find(|entry| entry.lease().reason() == WakeReason::Toast)
         .expect("floating toast owns a wake lease");
     assert_eq!(
-        toast_wake.lease.demand,
+        toast_wake.lease().demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 2_000_000_000
         }
@@ -1285,7 +1282,7 @@ fn exercise_floating_pane(redock: bool) {
             &UiValue::F64(20.0)
         );
         assert_eq!(
-            ui.base.toast_presentations(deck).next().unwrap().timer,
+            ui.base.toast_presentations(deck).next().unwrap().timer(),
             ToastTimer::Suspended(Duration::from_secs(2))
         );
         ui.base.state(gain).unwrap().draft_phase()

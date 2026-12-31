@@ -205,7 +205,7 @@ fn password_projections_are_invariant_under_native_accessibility_edits() {
             let snapshot = ui.tree.snapshot(SnapshotMode::Public);
             assert!(
                 snapshot
-                    .nodes
+                    .nodes()
                     .iter()
                     .find(|node| node.id == password)
                     .unwrap()

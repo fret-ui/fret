@@ -49,7 +49,7 @@ fn document_actions_settle_multi_target_drafts_axes_and_overrides() {
     let batch = store
         .publish_frame(&mut tree, [session.mount_mut()])
         .unwrap();
-    let mut action = batch.actions.into_iter().last().unwrap();
+    let mut action = batch.into_published_actions().pop().unwrap();
     let mut deliver = |session: &mut InspectorSession,
                        tree: &mut UiTree,
                        store: &mut DataStore,
@@ -123,7 +123,7 @@ fn document_actions_settle_multi_target_drafts_axes_and_overrides() {
             &mut session,
             &mut tree,
             &mut store,
-            &batch.actions[0],
+            &batch.actions()[0],
             &mut entries,
             &mut history
         ),

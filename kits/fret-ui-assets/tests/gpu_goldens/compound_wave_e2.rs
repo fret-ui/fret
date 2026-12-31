@@ -569,10 +569,8 @@ fn mount_source(
         (size[0] as f32, size[1] as f32),
         CONTROL_TAGS,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount Plan 84 Wave E2 test scene");
     tester.set_environment(env);
@@ -1955,10 +1953,8 @@ export component Main() {
         "Main",
         (480.0, 700.0),
         DataStore::new(),
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount .fretb bundle in FretTester");
     b_ui.set_environment(env);

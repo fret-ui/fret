@@ -115,10 +115,10 @@ impl AssetBrowser {
 
     fn restore_anchor(&mut self, anchor: Option<ReadingAnchor<RowKey>>, previous: &[UiValue]) {
         let Some(anchor) = anchor else { return };
-        let band = self.grid.cell_of(&anchor.key).or_else(|| {
-            let index = previous
-                .iter()
-                .position(|item| asset_key(item).map(RowKey::Uint).as_ref() == Some(&anchor.key))?;
+        let band = self.grid.cell_of(anchor.key()).or_else(|| {
+            let index = previous.iter().position(|item| {
+                asset_key(item).map(RowKey::Uint).as_ref() == Some(anchor.key())
+            })?;
             let mut before = previous[..index].iter().rev();
             let mut after = previous[index + 1..].iter();
             loop {

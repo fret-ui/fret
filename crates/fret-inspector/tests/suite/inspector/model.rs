@@ -351,7 +351,7 @@ impl StudioInspector {
         self.store
             .publish_frame(&mut self.tree, [&mut self.mount])
             .unwrap()
-            .actions
+            .into_published_actions()
     }
 
     fn drag(&mut self, phase: PointerPhase, dx: f32) -> Vec<PublishedAction> {
@@ -535,7 +535,7 @@ fn studio_color_tracks_preview_cancel_and_commit_one_multi_target_undo() {
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap()
-            .actions;
+            .into_published_actions();
         assert!(
             actions.iter().all(|published| {
                 let expected = if published.edit_phase() == Some(EditPhase::Commit) {
@@ -779,19 +779,19 @@ fn studio_scrub_applies_a_cumulative_delta_once_to_every_target() {
         .unwrap();
     let key = ui.base.edit_key_for_action(&commit.action).unwrap();
     assert_eq!(
-        ui.base.state(key.control).unwrap().edit_baseline(key),
+        ui.base.state(key.control()).unwrap().edit_baseline(key),
         Some(&UiValue::Null)
     );
-    assert_eq!(proposal.phase, EditPhase::Commit);
-    assert_eq!(proposal.mode, EditMode::RelativeDelta(5.0));
+    assert_eq!(proposal.phase(), EditPhase::Commit);
+    assert_eq!(proposal.mode(), &EditMode::RelativeDelta(5.0));
     actions.push(commit.clone());
     let phases: Vec<_> = actions
         .iter()
         .map(|action| {
             let edit = action.edit.as_ref().unwrap();
-            assert_eq!(edit.tx, proposal.tx);
-            assert_eq!(edit.reason, proposal.reason);
-            (edit.phase, edit.mode.clone())
+            assert_eq!(edit.tx(), proposal.tx());
+            assert_eq!(edit.reason(), proposal.reason());
+            (edit.phase(), edit.mode().clone())
         })
         .collect();
     assert_eq!(
@@ -816,7 +816,7 @@ fn studio_scrub_applies_a_cumulative_delta_once_to_every_target() {
     ui.refresh();
     let outcome = WriteOutcome::Accepted {
         canonical: UiValue::Null,
-        revision: ui.base.state(key.control).unwrap().revision(),
+        revision: ui.base.state(key.control()).unwrap().revision(),
     };
     assert!(
         ui.base
@@ -894,8 +894,8 @@ fn studio_scrub_cancels_without_writing_and_typed_input_is_absolute() {
         .try_into()
         .unwrap();
     let edit = cancel.edit.as_ref().unwrap();
-    assert_eq!(edit.phase, EditPhase::Cancel);
-    assert_eq!(edit.tx, first_move[0].edit.as_ref().unwrap().tx);
+    assert_eq!(edit.phase(), EditPhase::Cancel);
+    assert_eq!(edit.tx(), first_move[0].edit.as_ref().unwrap().tx());
     assert_eq!(ui.deliver(&cancel), InspectorAction::Handled);
     assert!(
         ui.inspector
@@ -916,7 +916,7 @@ fn studio_scrub_cancels_without_writing_and_typed_input_is_absolute() {
         (&live, EditPhase::Live, EditMode::Absolute(text.clone())),
     ] {
         let edit = action.edit.as_ref().unwrap();
-        assert_eq!((edit.phase, &edit.mode), (phase, &mode));
+        assert_eq!((edit.phase(), edit.mode()), (phase, &mode));
         assert_eq!(ui.deliver(action), InspectorAction::Handled);
     }
     let [commit]: [_; 1] = ui
@@ -927,10 +927,10 @@ fn studio_scrub_cancels_without_writing_and_typed_input_is_absolute() {
         .try_into()
         .unwrap();
     let edit = commit.edit.as_ref().unwrap();
-    assert_eq!(edit.tx, begin.edit.unwrap().tx);
-    assert_eq!(edit.tx, live.edit.unwrap().tx);
+    assert_eq!(edit.tx(), begin.edit.unwrap().tx());
+    assert_eq!(edit.tx(), live.edit.unwrap().tx());
     assert_eq!(
-        (edit.phase, &edit.mode),
+        (edit.phase(), edit.mode()),
         (EditPhase::Commit, &EditMode::Absolute(text))
     );
     assert!(matches!(ui.deliver(&commit), InspectorAction::Applied(_)));
@@ -1097,7 +1097,7 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
     let requests = store
         .publish_frame(&mut tree, [&mut mount])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert_eq!(requests.len(), 2, "{requests:?}");
     for request in &requests {
         let result = parts.handle_action(
@@ -1208,7 +1208,7 @@ fn typed_property_inspector_color_and_revert_override_apply_to_every_target() {
         let [request]: [_; 1] = store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .into_published_actions()
             .try_into()
             .unwrap();
         let result = parts.handle_action(
@@ -1439,7 +1439,13 @@ fn scrub_request(
         "value".into(),
         UiValue::List([UiValue::U64(0), UiValue::F64(delta)].into()),
     );
-    request.edit.as_mut().unwrap().mode = EditMode::RelativeDelta(delta);
+    request.edit = Some(
+        request
+            .edit
+            .take()
+            .unwrap()
+            .with_mode(EditMode::RelativeDelta(delta)),
+    );
     request
 }
 
@@ -1468,7 +1474,7 @@ fn fractional_integer_drag_settles_and_allows_an_immediate_second_transaction() 
             );
         }
         let key = ui.base.edit_key_for_action(&end[0].action).unwrap();
-        let revision = ui.base.state(key.control).unwrap().revision();
+        let revision = ui.base.state(key.control()).unwrap().revision();
         assert!(ui.base.acknowledge_write(
             &mut ui.tree,
             &mut ui.store,
@@ -1670,10 +1676,10 @@ fn studio_mixed_drag_wheel_and_step_share_signed_bounds() {
                 }
                 assert_eq!(ui.weight(), initial);
                 let edit = commit.edit.as_ref().unwrap();
-                assert_eq!(edit.phase, EditPhase::Commit);
+                assert_eq!(edit.phase(), EditPhase::Commit);
                 assert_eq!(
-                    edit.mode,
-                    EditMode::RelativeDelta((sign * 5.0).clamp(bounds[0], bounds[1])),
+                    edit.mode(),
+                    &EditMode::RelativeDelta((sign * 5.0).clamp(bounds[0], bounds[1])),
                     "{kind:?} {input}"
                 );
                 assert!(
@@ -1682,7 +1688,7 @@ fn studio_mixed_drag_wheel_and_step_share_signed_bounds() {
                 );
                 assert_eq!(ui.weight(), expected, "{kind:?} {input}");
                 let key = ui.base.edit_key_for_action(&commit.action).unwrap();
-                let revision = ui.base.state(key.control).unwrap().revision();
+                let revision = ui.base.state(key.control()).unwrap().revision();
                 assert!(ui.base.acknowledge_write(
                     &mut ui.tree,
                     &mut ui.store,
@@ -1728,7 +1734,7 @@ fn studio_unsigned_text_edits_preserve_the_entire_u64_range() {
                 InspectorAction::Applied(_) => {
                     applied += 1;
                     if let Some(key) = ui.base.edit_key_for_action(&action.action) {
-                        let revision = ui.base.state(key.control).unwrap().revision();
+                        let revision = ui.base.state(key.control()).unwrap().revision();
                         assert!(ui.base.acknowledge_write(
                             &mut ui.tree,
                             &mut ui.store,

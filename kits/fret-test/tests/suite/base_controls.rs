@@ -38,10 +38,7 @@ fn mount_unpumped() -> FretTester {
         (180.0, 100.0),
         CONTROL_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap()
 }

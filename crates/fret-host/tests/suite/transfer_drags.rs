@@ -409,7 +409,7 @@ fn concurrent_drags(
                 mode,
                 ..
             } => {
-                assert_eq!(action_tx.0, tx.tx);
+                assert_eq!(action_tx.0, tx.tx());
                 phases.push(phase);
                 if phase == EditPhase::Commit {
                     let EditMode::RelativeDelta(delta) = mode else {

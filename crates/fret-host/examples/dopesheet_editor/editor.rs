@@ -263,10 +263,7 @@ fn build() -> Result<(Editor, [Box<HostedSurface>; 2])> {
             &mut tree,
             &mut store,
             "Pane",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )?;
         let root = mount.root();
         let mut controls = BaseRuntime::default();

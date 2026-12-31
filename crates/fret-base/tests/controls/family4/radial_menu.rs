@@ -116,7 +116,7 @@ fn pointer_only_capture_loss_on_up_clears_radial_without_committing() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -439,10 +439,8 @@ fn radial_dedicated_seat_owns_both_outputs_and_active_descendant() {
             &mut store,
             fret_data::parse_blueprint(&source).unwrap(),
             "Main",
-            fret_data::patch::MountOptions {
-                input_roles: vec![("player_two".into(), seat)],
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default()
+                .with(|options| options.input_roles = vec![("player_two".into(), seat)]),
         )
         .unwrap();
     let dial = mount.named_node("dial").unwrap();

@@ -47,10 +47,8 @@ fn tester() -> FretTester {
         (100.0, 100.0),
         fret_base::CONTROL_TAGS,
         DataStore::new(),
-        MountOptions {
-            namespace: Some(MountId("driver-fixture".into())),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.namespace = Some(MountId("driver-fixture".into()))),
     )
     .unwrap()
 }

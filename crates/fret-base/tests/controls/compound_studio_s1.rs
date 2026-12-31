@@ -77,10 +77,8 @@ impl Workbench {
                 &mut store,
                 studio_blueprint(source),
                 "Main",
-                MountOptions {
-                    environment: EnvironmentScope::Initial(env),
-                    ..Default::default()
-                },
+                MountOptions::default()
+                    .with(|options| options.environment = EnvironmentScope::Initial(env)),
             )
             .unwrap();
         let mut scene = Self {
@@ -801,10 +799,7 @@ export component Main() {
                     &mut tree,
                     &mut store,
                     "Main",
-                    MountOptions {
-                        track_changes: true,
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| options.track_changes = true),
                 )
                 .unwrap();
             base.attach(&mut tree, &mut store, &live).unwrap();

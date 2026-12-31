@@ -900,10 +900,7 @@ fn slot_fill_inherits_rendered_host_typography_while_keeping_lexical_theme_scope
     assert!(tree.switch_theme_scope(
         dark_scope,
         dark_v2,
-        ThemeScopeDiff {
-            metrics: mask,
-            ..Default::default()
-        },
+        ThemeScopeDiff::default().with(|options| options.metrics = mask),
     ));
     assert!(tree.dirty_flags(fill).contains(DirtyFlags::LAYOUT));
     assert_eq!(tree.effective_font_size(fill), Some(Length::Px(18.0)));
@@ -1643,10 +1640,7 @@ fn projected_fields_use_the_nested_receiver_scope_until_locally_overridden() {
     assert!(tree.switch_theme_scope(
         tree.node_theme_scope(host).unwrap(),
         ThemeContextId(3),
-        ThemeScopeDiff {
-            metrics: MASK,
-            ..Default::default()
-        }
+        ThemeScopeDiff::default().with(|options| options.metrics = MASK)
     ));
     assert!(!tree.dirty_flags(fill).contains(DirtyFlags::LAYOUT));
 }
@@ -1657,10 +1651,7 @@ fn anchored_fill_remeasures_only_for_its_rendered_metric_dependency() {
     assert_eq!(measured_sizes(&mut tree, fill).last(), Some(&18.));
     let before = tree.bounds(fill).unwrap().width;
     tree.clear_dirty();
-    let diff = ThemeScopeDiff {
-        metrics: MASK,
-        ..Default::default()
-    };
+    let diff = ThemeScopeDiff::default().with(|options| options.metrics = MASK);
     assert!(tree.switch_theme_scope(
         tree.node_theme_scope(root).unwrap(),
         ThemeContextId(3),
@@ -1687,10 +1678,7 @@ fn theme_switch_visits_only_indexed_metric_readers() {
     let visits = Arc::new(Visits::default());
     tree.set_observer(Some(visits.clone()));
     let scope = tree.node_theme_scope(host).unwrap();
-    let diff = ThemeScopeDiff {
-        metrics: MASK,
-        ..Default::default()
-    };
+    let diff = ThemeScopeDiff::default().with(|options| options.metrics = MASK);
     assert!(tree.switch_theme_scope(scope, ThemeContextId(3), diff));
     tree.observe_frame(&DrawList::new());
     assert_eq!(visits.0.lock().unwrap().typography_visits, 1);
@@ -1928,10 +1916,7 @@ fn scoped_metric_dependencies_follow_resolved_units_across_switches() {
     assert_eq!(probe(&mut tree, 300.).last(), Some(&18.));
     assert!(probe(&mut tree, 400.).is_empty());
     let scope = tree.node_theme_scope(host).unwrap();
-    let diff = ThemeScopeDiff {
-        metrics: MASK,
-        ..Default::default()
-    };
+    let diff = ThemeScopeDiff::default().with(|options| options.metrics = MASK);
     assert!(tree.set_theme_metric_token(
         ThemeContextId(4),
         SCHEMA,

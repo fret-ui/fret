@@ -338,10 +338,9 @@ export component Main() {
                     &mut tree,
                     &mut store,
                     "Main",
-                    MountOptions {
-                        namespace: Some(fret_data::MountId("heap-churn".into())),
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| {
+                        options.namespace = Some(fret_data::MountId("heap-churn".into()))
+                    }),
                 )
                 .unwrap();
             let root = mounted.root();
@@ -468,7 +467,7 @@ fn large_animation_steps_publish_terminal_emits_once() {
             store
                 .publish_frame(&mut tree, [&mut mounted])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         assert!(tree.drain_cues().next().is_none());

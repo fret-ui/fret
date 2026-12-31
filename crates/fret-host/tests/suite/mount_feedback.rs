@@ -139,10 +139,7 @@ export component Main() {
         &mut tree,
         &mut store,
         "Main",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     controls.attach(&mut tree, &mut store, &mount).unwrap();
@@ -231,10 +228,7 @@ fn removing_host_slot_retires_child_mount_and_flushes_later_sibling() {
         let mut parent = parent_module
             .mount(&mut tree, &mut store, "Main", MountOptions::default())
             .unwrap();
-        let options = || MountOptions {
-            track_changes: true,
-            ..Default::default()
-        };
+        let options = || MountOptions::default().with(|options| options.track_changes = true);
         let mut child = panel_module
             .mount(&mut tree, &mut store, "Main", options())
             .unwrap();

@@ -1697,13 +1697,9 @@ impl Projection<'_> {
             1 => (number(value.field(0)?)?, 0.0, f32::MAX, 0.0, 0.0),
             _ => return None,
         };
-        Some(fret_core::runtime::SplitScopeConfig {
-            ratio,
-            min_split,
-            max_split,
-            min_field,
-            leaf_min,
-        })
+        Some(fret_core::runtime::SplitScopeConfig::new(
+            ratio, min_split, max_split, min_field, leaf_min,
+        ))
     }
 
     pub(super) fn pixels(&self, value: vm::ValueRef<'_>) -> Option<f32> {

@@ -131,23 +131,67 @@ pub enum WakeReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Retained scheduling demand attributed to one surface and optional occupant.
 pub struct WakeLease {
+    surface_root: NodeId,
+    owner: Option<OccupantId>,
+    reason: WakeReason,
+    demand: WakeDemand,
+}
+
+impl WakeLease {
+    /// Requests work for a surface without tying it to an occupant.
+    pub fn new(surface_root: NodeId, reason: WakeReason, demand: WakeDemand) -> Self {
+        Self {
+            surface_root,
+            owner: None,
+            reason,
+            demand,
+        }
+    }
+
+    /// Revokes the lease when this occupant retires.
+    pub fn with_owner(mut self, owner: OccupantId) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
     /// Presenting root whose host schedule receives this demand.
-    pub surface_root: NodeId,
+    pub fn surface_root(&self) -> NodeId {
+        self.surface_root
+    }
+
     /// Optional occupant whose retirement revokes this lease.
-    pub owner: Option<OccupantId>,
+    pub fn owner(&self) -> Option<OccupantId> {
+        self.owner
+    }
+
     /// Producer category exposed to scheduling diagnostics.
-    pub reason: WakeReason,
+    pub fn reason(&self) -> WakeReason {
+        self.reason
+    }
+
     /// Requested frame cadence or deadline.
-    pub demand: WakeDemand,
+    pub fn demand(&self) -> WakeDemand {
+        self.demand
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Copy of a live wake registration for inspection.
 pub struct WakeLeaseSnapshot {
+    id: WakeLeaseId,
+    lease: WakeLease,
+}
+
+impl WakeLeaseSnapshot {
     /// Generational ID of the registration in its owning tree.
-    pub id: WakeLeaseId,
+    pub fn id(&self) -> WakeLeaseId {
+        self.id
+    }
+
     /// Scheduling payload effective at the time of observation.
-    pub lease: WakeLease,
+    pub fn lease(&self) -> WakeLease {
+        self.lease
+    }
 }
 
 #[derive(Debug)]

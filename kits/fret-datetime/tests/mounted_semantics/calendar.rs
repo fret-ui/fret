@@ -189,10 +189,7 @@ fn mounted_calendar_reveals_keyboard_focus_once_and_names_each_page_step() {
         (480.0, 450.0),
         DATETIME_TAGS,
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut mounted = tester

@@ -186,11 +186,7 @@ impl ControlState {
             .map_or(self.reason, |draft| draft.reason)
     }
     pub(crate) fn read_view(&self) -> ControlReadView<'_> {
-        ControlReadView {
-            accepted: &self.accepted,
-            displayed: self.displayed_value(),
-            writable: self.writable(),
-        }
+        ControlReadView::new(&self.accepted, self.displayed_value(), self.writable())
     }
     /// Returns the phase of the active edit, including a pending receipt.
     pub fn draft_phase(&self) -> Option<DraftPhase> {
@@ -620,10 +616,7 @@ impl BaseRuntime {
             tree,
             store,
             mount,
-            &MountDelta {
-                spawned: nodes.collect(),
-                ..Default::default()
-            },
+            &MountDelta::default().with(|options| options.spawned = nodes.collect()),
         );
     }
 
@@ -764,12 +757,9 @@ impl BaseRuntime {
         if !self.owns(tree, store) || self.check_bundle_owner(tree, store, mount).is_err() {
             return;
         }
-        for &EditSettlement {
-            tx,
-            occupant,
-            outcome,
-        } in settlements
-        {
+        for settlement in settlements {
+            let (tx, occupant, outcome) =
+                (settlement.tx(), settlement.occupant(), settlement.outcome());
             if !mount.is_live_node(occupant.node) {
                 continue;
             }
@@ -787,7 +777,7 @@ impl BaseRuntime {
             };
             let control = &self.controls[id];
             let Some(draft) = control.draft.as_ref().filter(|draft| {
-                draft.key.tx == tx.0
+                draft.key.tx() == tx.0
                     && draft.control_occupant == occupant
                     && control.waiting_for_receipt()
             }) else {
@@ -2516,12 +2506,7 @@ impl BaseRuntime {
         if !queued {
             return None;
         }
-        Some(EditKey {
-            control: id,
-            generation: control.generation,
-            seat,
-            tx: tx.0,
-        })
+        Some(EditKey::new(id, control.generation, seat, tx.0))
     }
 }
 

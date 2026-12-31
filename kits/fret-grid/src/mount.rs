@@ -289,7 +289,7 @@ impl Entry {
             self.pending = None;
             self.selection.cancel(tree, ChangeReason::External, true);
         }
-        let value = self.selection.view().accepted;
+        let value = self.selection.view().accepted();
         if matches!(value, UiValue::Object(_)) {
             // A speculative edit can require rollback even on a cache hit.
             if self.multiple
@@ -314,7 +314,7 @@ impl Entry {
         {
             self.grid.settle_selection_cursor(
                 tree,
-                pending.key.seat,
+                pending.key.seat(),
                 pending.cursor,
                 &pending.value,
             );
@@ -415,7 +415,7 @@ impl GridMounts {
             _ => return None,
         };
         let key = self.entries.get(&node)?.pending.as_ref()?.key;
-        (key.seat == seat && TransactionId(key.tx) == tx).then_some(key)
+        (key.seat() == seat && TransactionId(key.tx()) == tx).then_some(key)
     }
 
     /// Settles a selection using the host's canonical readback or rejection.

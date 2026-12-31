@@ -364,10 +364,8 @@ impl DeterministicTape {
 }
 
 fn tape_mount_options() -> MountOptions {
-    MountOptions {
-        namespace: Some(MountId("fret-test::tape".into())),
-        ..MountOptions::default()
-    }
+    MountOptions::default()
+        .with(|options| options.namespace = Some(MountId("fret-test::tape".into())))
 }
 
 fn mount_public(

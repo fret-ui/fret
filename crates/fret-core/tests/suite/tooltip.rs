@@ -119,10 +119,7 @@ fn escape_only_dismisses_the_presenting_seats_tooltip_in_a_shared_mount() {
             repeat: false,
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(second_keyboard),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(second_keyboard)),
     );
     assert!(!response.consumed);
     assert_eq!(tree.opening_id(content), Some(opening));
@@ -156,10 +153,7 @@ fn same_anchor_focus_adopts_the_open_tooltip_from_another_seat() {
                 repeat: false,
             },
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(keyboard),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(keyboard)),
         )
     };
     assert!(dispatch(&mut tree, KeyCode::Tab).consumed);

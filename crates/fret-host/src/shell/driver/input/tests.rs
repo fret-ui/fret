@@ -255,7 +255,11 @@ fn injected_dispatch_time_sets_the_control_timer_deadline() {
     );
     let timeout = Duration::from_secs(1);
     ui.controls
-        .push_toast(&mut ui.tree, deck, Toast::new("Saved", Some(timeout)))
+        .push_toast(
+            &mut ui.tree,
+            deck,
+            Toast::new("Saved").with_timeout(timeout),
+        )
         .unwrap();
     assert_eq!(ui.control_timer_deadline(now), Some(now + timeout));
 }
@@ -1307,10 +1311,7 @@ fn disabling_a_scrubber_in_the_admitted_batch_releases_its_native_lock() {
         &mut tree,
         &mut store,
         "Scrubber",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let root = mount.root();

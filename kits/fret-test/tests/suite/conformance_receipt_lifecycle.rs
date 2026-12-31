@@ -68,7 +68,7 @@ impl OpenRequest {
             .base
             .edit_key_for_action(action)
             .expect("published write has a receipt key");
-        assert_eq!((key.control, key.seat), (control, seat));
+        assert_eq!((key.control(), key.seat()), (control, seat));
         Self { key, path, next }
     }
 

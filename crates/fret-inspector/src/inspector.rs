@@ -877,21 +877,18 @@ impl InspectorController {
         let active = self.drafts.get(&key).and_then(DraftSession::owner);
         let owner = EditOrigin {
             source,
-            surface: proposal.surface,
-            seat: proposal.seat,
-            tx: proposal.tx,
+            surface: proposal.surface(),
+            seat: proposal.seat(),
+            tx: proposal.tx(),
         };
-        let result = match (session, proposal.phase) {
+        let result = match (session, proposal.phase()) {
             (false, EditPhase::Commit)
-                if active.is_none() && matches!(proposal.mode, EditMode::RelativeDelta(_)) =>
+                if active.is_none() && matches!(proposal.mode(), EditMode::RelativeDelta(_)) =>
             {
                 self.route_field_edit(
                     address,
                     source,
-                    &CoreEditProposal {
-                        phase: EditPhase::Begin,
-                        ..proposal.clone()
-                    },
+                    &proposal.clone().with_phase(EditPhase::Begin),
                     sink,
                 )
                 .and_then(|_| {
@@ -905,7 +902,7 @@ impl InspectorController {
                 if active == Some(owner)
                     && self.drafts[&key].operation == operation
                     && std::mem::discriminant(&self.drafts[&key].draft.mode)
-                        == std::mem::discriminant(&proposal.mode) =>
+                        == std::mem::discriminant(proposal.mode()) =>
             {
                 self.route_field_edit(address, source, proposal, sink)
             }
@@ -1008,12 +1005,12 @@ impl InspectorController {
         let key = (path.into(), channel);
         let owner = EditOrigin {
             source,
-            surface: proposal.surface,
-            seat: proposal.seat,
-            tx: proposal.tx,
+            surface: proposal.surface(),
+            seat: proposal.seat(),
+            tx: proposal.tx(),
         };
-        let phase = proposal.phase;
-        let mode = &proposal.mode;
+        let phase = proposal.phase();
+        let mode = proposal.mode();
         let current_owner = self.drafts.get(&key).and_then(DraftSession::owner);
         if current_owner != Some(owner) {
             if current_owner.is_some()

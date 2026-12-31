@@ -258,7 +258,11 @@ fn toast_timer(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     let remaining = timeout - STEP;
     let id = ui
         .base
-        .push_toast(&mut ui.tree, deck, Toast::new("Timed", Some(timeout)))
+        .push_toast(
+            &mut ui.tree,
+            deck,
+            Toast::new("Timed").with_timeout(timeout),
+        )
         .unwrap();
     let timer = |ui: &FretTester| {
         let entry = ui
@@ -266,8 +270,8 @@ fn toast_timer(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
             .toast_presentations(deck)
             .next()
             .expect("timed toast still queued");
-        assert_eq!(entry.id, id);
-        entry.timer
+        assert_eq!(entry.id(), id);
+        entry.timer()
     };
 
     frames.present(&mut ui, STEP, "toast countdown running");
@@ -331,12 +335,12 @@ fn toast_swipe(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     let deck = ui.base.control(node(&ui, "deck")).unwrap();
     let [first, second, queued] = ["First", "Second", "Queued"].map(|message| {
         ui.base
-            .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+            .push_toast(&mut ui.tree, deck, Toast::new(message))
             .unwrap()
     });
     assert!(
         ui.base
-            .push_toast(&mut ui.tree, deck, Toast::new("Overflow", None))
+            .push_toast(&mut ui.tree, deck, Toast::new("Overflow"))
             .is_none()
     );
     frames.present(&mut ui, STEP, "full toast queue with one unassigned entry");
@@ -347,7 +351,7 @@ fn toast_swipe(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     let slots = |ui: &FretTester| {
         ui.base
             .toast_presentations(deck)
-            .map(|entry| (entry.id, entry.node))
+            .map(|entry| (entry.id(), entry.node()))
             .collect::<Vec<_>>()
     };
     assert_eq!(

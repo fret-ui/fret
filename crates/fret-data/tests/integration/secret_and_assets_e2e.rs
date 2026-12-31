@@ -53,9 +53,7 @@ fn dispatch_click(
     store
         .publish_frame(tree, [])
         .unwrap()
-        .actions
-        .into_iter()
-        .map(|published| published.action)
+        .into_actions()
         .collect()
 }
 

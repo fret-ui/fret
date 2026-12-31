@@ -361,7 +361,7 @@ fn a_trusted_submit_can_be_consumed_only_once() {
     let event = store
         .publish_frame(&mut tree, [&mut mount])
         .unwrap()
-        .actions
+        .into_published_actions()
         .into_iter()
         .next()
         .unwrap();
@@ -490,7 +490,7 @@ fn published_switch_field_acknowledges_the_scalar_controller_proposal() {
     }
     let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let mut accepted = 0;
-    for published in &batch.actions {
+    for published in batch.actions() {
         assert_eq!(
             bindings.settle_published_write(&mut Backend::default(), published, |_, _| panic!()),
             SettleDispatch::UnmatchedMount
@@ -871,7 +871,7 @@ fn late_mounted_vector_routes_a_published_relative_write_through_existing_bindin
         }
     ));
     let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [event] = frame.actions.as_slice() else {
+    let [event] = frame.actions() else {
         panic!("expected one published write")
     };
     let mut receipts = Vec::new();
@@ -946,7 +946,7 @@ fn inserted_rows_publish_typed_writes_without_rebinding() {
         }
     ));
     let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [event] = frame.actions.as_slice() else {
+    let [event] = frame.actions() else {
         panic!("expected one row proposal")
     };
     let mut receipts = Vec::new();
@@ -986,11 +986,11 @@ fn inserted_rows_publish_typed_writes_without_rebinding() {
         }
     ));
     let begin = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    assert_eq!(begin.actions.len(), 1);
+    assert_eq!(begin.actions().len(), 1);
     assert!(rows.set(&mut store, vec![]));
     let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [cancel] = frame.actions.as_slice() else {
-        panic!("missing row cancellation: {:?}", frame.actions)
+    let [cancel] = frame.actions() else {
+        panic!("missing row cancellation: {:?}", frame.actions())
     };
     let mut backend = MountSettleContext::new(&mount, &mut tree, &mut store, |_, _, _, receipt| {
         panic!("unexpected receipt {receipt:?}")
@@ -1268,7 +1268,7 @@ fn claimed_and_parameter_backed_entry_fields_resolve_only_on_their_owner() {
             }
         ));
         let batch = store.publish_frame(&mut tree, []).unwrap();
-        let [event] = batch.actions.as_slice() else {
+        let [event] = batch.actions() else {
             panic!("missing port proposal")
         };
         let wrong =

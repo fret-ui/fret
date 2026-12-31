@@ -704,7 +704,7 @@ export component Panel(inout settings: Settings) { row &editor(value <=>? settin
                 }
             ));
             let frame = ui.store.publish_frame(&mut ui.tree, []).unwrap();
-            let [published] = frame.actions.as_slice() else {
+            let [published] = frame.actions() else {
                 panic!("missing projected edit")
             };
             let settle = |backend: &mut dyn SettleBackend| {
@@ -787,12 +787,12 @@ export component App(inout checked: Bool = state(false)) {
                 &mut ui.tree,
                 &mut ui.store,
                 ui.root,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: ChangeSource::Agent,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Commit(UiValue::Bool(true)),
-                },
+                    ChangeSource::Agent,
+                    SeatId::PRIMARY,
+                    ControlEvent::Commit(UiValue::Bool(true)),
+                ),
             )
             .unwrap();
         let action = ui
@@ -803,18 +803,18 @@ export component App(inout checked: Bool = state(false)) {
             .find(|action| ui.controls.edit_key_for_action(action) == Some(edit))
             .unwrap();
         assert_eq!(
-            ui.controls.state(edit.control).unwrap().draft_phase(),
+            ui.controls.state(edit.control()).unwrap().draft_phase(),
             Some(DraftPhase::Settling)
         );
         let context = WriteContext::new(
             EditPhase::Commit,
-            edit.seat,
-            fret_core::TransactionId(edit.tx),
+            edit.seat(),
+            fret_core::TransactionId(edit.tx()),
         )
         .with_edit_key(&action);
         let _settled = SettleToken::new(ui.as_mut(), slot, StackPath::default(), context)
             .commit_raw(UiValue::Bool(true));
-        let state = ui.controls.state(edit.control).unwrap();
+        let state = ui.controls.state(edit.control()).unwrap();
         assert_eq!(state.accepted_value(), &UiValue::Bool(true));
         assert!(state.edit_key().is_none());
     }

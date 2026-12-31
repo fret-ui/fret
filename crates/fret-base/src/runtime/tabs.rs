@@ -597,7 +597,7 @@ impl BaseRuntime {
         settled: EditKey,
         outcome: SettlementOutcome,
     ) {
-        let Some(control) = self.controls.get_mut(settled.control) else {
+        let Some(control) = self.controls.get_mut(settled.control()) else {
             return;
         };
         let Behavior::Tabs(tabs) = &mut control.behavior else {
@@ -628,10 +628,16 @@ impl BaseRuntime {
                 SettlementOutcome::Rejected | SettlementOutcome::Superseded
             )
         {
-            self.cancel_edit(tree, settled.control, false, ChangeReason::StepKey);
+            self.cancel_edit(tree, settled.control(), false, ChangeReason::StepKey);
         }
         if let Some(origin) = activation {
-            self.select_focused_tab(tree, store, settled.control, origin, ChangeReason::StepKey);
+            self.select_focused_tab(
+                tree,
+                store,
+                settled.control(),
+                origin,
+                ChangeReason::StepKey,
+            );
         }
     }
 
@@ -992,7 +998,7 @@ impl BaseRuntime {
                             source_kind: origin.source,
                             seat: origin.seat,
                             surface: draft.surface,
-                            tx: TransactionId(key.tx),
+                            tx: TransactionId(key.tx()),
                             point: None,
                             command_context: None,
                         },

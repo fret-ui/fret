@@ -214,8 +214,8 @@ fn flush_bundle_all(
         tree.admit_anim_frame_requests(root);
         base.flush_bundle(tree, store, mount).unwrap();
         let batch = store.publish_frame(tree, []).unwrap();
-        let settlements = batch.settlements.clone();
-        actions.extend(batch.into_actions());
+        let (_, published, _, settlements) = batch.into_parts();
+        actions.extend(published.into_iter().map(|item| item.action));
         base.flush_bundle(tree, store, mount).unwrap();
         base.settle_bundle_edits(tree, store, mount, &settlements);
         base.flush_bundle(tree, store, mount).unwrap();
@@ -2793,12 +2793,12 @@ export component Main() {
         &mut tree,
         &mut store,
         root,
-        fret_base::ControlInput {
-            target: tg_node,
-            source: fret_core::ChangeSource::Programmatic,
-            seat: SeatId::PRIMARY,
-            event: fret_base::ControlEvent::Cancel,
-        },
+        fret_base::ControlInput::new(
+            tg_node,
+            fret_core::ChangeSource::Programmatic,
+            SeatId::PRIMARY,
+            fret_base::ControlEvent::Cancel,
+        ),
     );
     assert!(
         !tree.pseudo_state(b_b).contains(PseudoState::INVALID),
@@ -2835,12 +2835,12 @@ export component Main() {
         &mut tree,
         &mut store,
         root,
-        fret_base::ControlInput {
-            target: tg_node,
-            source: fret_core::ChangeSource::Programmatic,
-            seat: SeatId::PRIMARY,
-            event: fret_base::ControlEvent::Cancel,
-        },
+        fret_base::ControlInput::new(
+            tg_node,
+            fret_core::ChangeSource::Programmatic,
+            SeatId::PRIMARY,
+            fret_base::ControlEvent::Cancel,
+        ),
     );
     assert!(
         !tree.pseudo_state(b_b).contains(PseudoState::INVALID),

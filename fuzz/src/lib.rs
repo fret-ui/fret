@@ -132,14 +132,14 @@ pub fn patch_batch(input: &[u8]) -> Option<Result<(), Vec<ValidationIssue>>> {
 
     let result: Result<(), Vec<ValidationIssue>> = (|| {
         if ops.len() > policy.limits.max_patch_ops_per_batch {
-            return Err(vec![ValidationIssue {
-                kind: ValidationKind::Limit(SandboxLimit::PatchOpsPerBatch),
-                span: SourceSpan::default(),
-                message: format!(
+            return Err(vec![ValidationIssue::new(
+                ValidationKind::Limit(SandboxLimit::PatchOpsPerBatch),
+                SourceSpan::default(),
+                format!(
                     "PatchOpsPerBatch limit of {} exceeded",
                     policy.limits.max_patch_ops_per_batch
                 ),
-            }]);
+            )]);
         }
         let mut sources = BTreeMap::new();
         sources.insert(
@@ -161,11 +161,11 @@ pub fn patch_batch(input: &[u8]) -> Option<Result<(), Vec<ValidationIssue>>> {
             ops,
         };
         let plan = plan_patch(&snapshot, &batch, None).map_err(|error| {
-            vec![ValidationIssue {
-                kind: ValidationKind::Blueprint,
-                span: SourceSpan::default(),
-                message: error.to_string(),
-            }]
+            vec![ValidationIssue::new(
+                ValidationKind::Blueprint,
+                SourceSpan::default(),
+                error.to_string(),
+            )]
         })?;
         let patched_text = plan
             .drafts

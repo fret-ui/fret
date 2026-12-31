@@ -43,9 +43,13 @@ impl Finder<'_> {
 
     /// Returns matching IDs in snapshot order.
     pub fn find(&self, snapshot: &UiSnapshot) -> Vec<NodeId> {
-        let nodes = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
+        let nodes = snapshot
+            .nodes()
+            .iter()
+            .map(|node| (node.id, node))
+            .collect();
         snapshot
-            .nodes
+            .nodes()
             .iter()
             .filter(|node| self.matches(node, &nodes))
             .map(|node| node.id)
@@ -54,9 +58,13 @@ impl Finder<'_> {
 
     /// Finds nodes in visual reading order, with preorder breaking equal-position ties.
     pub fn find_all(&self, snapshot: &UiSnapshot) -> Vec<NodeId> {
-        let nodes: HashMap<_, _> = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
+        let nodes: HashMap<_, _> = snapshot
+            .nodes()
+            .iter()
+            .map(|node| (node.id, node))
+            .collect();
         let mut matches: Vec<_> = snapshot
-            .nodes
+            .nodes()
             .iter()
             .filter(|node| self.matches(node, &nodes))
             .collect();
@@ -151,7 +159,11 @@ pub(crate) fn visible_paths(
     viewport: [f32; 2],
     matches: &[NodeId],
 ) -> String {
-    let nodes: HashMap<_, _> = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
+    let nodes: HashMap<_, _> = snapshot
+        .nodes()
+        .iter()
+        .map(|node| (node.id, node))
+        .collect();
     let name = |node: &SnapshotNode| {
         node.key
             .as_deref()
@@ -164,7 +176,7 @@ pub(crate) fn visible_paths(
     };
     let mut details = String::from("Visible labels and paths:\n");
     for node in snapshot
-        .nodes
+        .nodes()
         .iter()
         .filter(|node| {
             (visible_in(tree, node.id, node.bounds, viewport) || matches.contains(&node.id))
@@ -208,8 +220,8 @@ pub(crate) fn visible_paths(
 pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
     use {SemanticsActions as A, SemanticsFlags as F};
     let mut errors = Vec::new();
-    let mut nodes = HashMap::with_capacity(snapshot.nodes.len());
-    for node in &snapshot.nodes {
+    let mut nodes = HashMap::with_capacity(snapshot.nodes().len());
+    for node in snapshot.nodes() {
         if node.parent.is_some_and(|id| !nodes.contains_key(&id)) {
             errors.push(format!(
                 "{:?} must follow its parent in the snapshot",
@@ -220,8 +232,11 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
             errors.push(format!("{:?} occurs twice in the snapshot", node.id));
         }
     }
-    if snapshot.focused.is_some_and(|id| !nodes.contains_key(&id)) {
-        errors.push(format!("focused node {:?} is missing", snapshot.focused));
+    if snapshot
+        .focused()
+        .is_some_and(|id| !nodes.contains_key(&id))
+    {
+        errors.push(format!("focused node {:?} is missing", snapshot.focused()));
     }
 
     let labelled = |node: &SnapshotNode| {
@@ -232,7 +247,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
     };
     let excluded = F::HIDDEN | F::DEBUG_OVERLAY | F::AGENT_HIDDEN;
     let mut test_ids = HashMap::new();
-    for node in &snapshot.nodes {
+    for node in snapshot.nodes() {
         let mut issue = |message: &str| errors.push(format!("{:?} {message}", node.id));
         let sem = &node.semantics;
         let secret = sem.flags.contains(F::SECRET);
@@ -295,7 +310,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
                 "has invalid SemanticsNumeric (expected finite values, min <= value <= max, and step >= 0)",
             );
         }
-        let primary_focused = snapshot.focused == Some(node.id);
+        let primary_focused = snapshot.focused() == Some(node.id);
         let any_focused = node.state.contains(PseudoState::FOCUSED);
         if (primary_focused && !any_focused)
             || ((primary_focused || any_focused)

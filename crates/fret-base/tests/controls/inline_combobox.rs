@@ -53,8 +53,8 @@ fn settle_single(
         })
         .unwrap_or_else(|| panic!("expected Commit SetPath action, got {actions:?}"));
     let proposal = base.proposal_for_action(tree, commit).unwrap();
-    let EditMode::Absolute(value) = proposal.mode else {
-        panic!("expected absolute proposal, got {:?}", proposal.mode);
+    let EditMode::Absolute(value) = proposal.mode() else {
+        panic!("expected absolute proposal, got {:?}", proposal.mode());
     };
     let key = base.edit_key_for_action(commit).unwrap();
     if accept {
@@ -80,7 +80,7 @@ fn settle_single(
             }),
         ));
     }
-    value
+    value.clone()
 }
 
 const COMPOUND_INLINE_COMBOBOX: &str = r#"@fret(1)

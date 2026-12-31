@@ -94,12 +94,35 @@ impl EditProposal {
 /// Facts a transition can read without borrowing the tree or the data store.
 #[derive(Debug, Clone, Copy)]
 pub struct ControlReadView<'a> {
+    accepted: &'a UiValue,
+    displayed: &'a UiValue,
+    writable: bool,
+}
+
+impl<'a> ControlReadView<'a> {
+    /// Borrows the accepted and displayed values with their write permission.
+    pub fn new(accepted: &'a UiValue, displayed: &'a UiValue, writable: bool) -> Self {
+        Self {
+            accepted,
+            displayed,
+            writable,
+        }
+    }
+
     /// The latest accepted value for the port.
-    pub accepted: &'a UiValue,
+    pub fn accepted(&self) -> &'a UiValue {
+        self.accepted
+    }
+
     /// Active preview when available, otherwise the accepted value.
-    pub displayed: &'a UiValue,
+    pub fn displayed(&self) -> &'a UiValue {
+        self.displayed
+    }
+
     /// Whether the port admits edits. The runtime also checks the input target.
-    pub writable: bool,
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
 }
 
 /// Tree or input effect requested by a controller transition.

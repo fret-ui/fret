@@ -383,12 +383,12 @@ impl BaseRuntime {
     }
 
     pub(super) fn collection_event_key(&self, id: ControlId, seat: SeatId) -> Option<EditKey> {
-        Some(EditKey {
-            control: id,
-            generation: self.state(id)?.generation,
+        Some(EditKey::new(
+            id,
+            self.state(id)?.generation,
             seat,
-            tx: TransactionId::allocate().0,
-        })
+            TransactionId::allocate().0,
+        ))
     }
 
     fn begin_select_press(

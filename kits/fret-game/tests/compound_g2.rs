@@ -65,10 +65,11 @@ fn replay_with(
     adapters: Option<fret_data::patch::VirtualAdapters>,
     run: impl Fn(&mut FretTester),
 ) {
-    let options = || MountOptions {
-        virtual_adapters: adapters.clone(),
-        input_roles: vec![("player_two".into(), B)],
-        ..Default::default()
+    let options = || {
+        MountOptions::default().with(|options| {
+            options.virtual_adapters = adapters.clone();
+            options.input_roles = vec![("player_two".into(), B)];
+        })
     };
     let size = (1200., 900.);
     let blueprint = blueprint(source);

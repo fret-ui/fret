@@ -40,10 +40,7 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                fret_data::patch::MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
     let mut tables = fret_table::Tables::default();
@@ -246,10 +243,7 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                fret_data::patch::MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
     let mut tables = fret_table::Tables::default();

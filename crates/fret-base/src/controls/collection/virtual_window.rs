@@ -851,7 +851,7 @@ impl BaseRuntime {
             let control = self.controls.get(id)?;
             let draft = control.draft.as_ref()?;
             (draft.matches_nodes(tree, control.root)
-                && ControlAdmission::Routed(draft.surface.root, draft.key.seat).allows(
+                && ControlAdmission::Routed(draft.surface.root, draft.key.seat()).allows(
                     tree,
                     draft.target,
                     Interaction::Edit,

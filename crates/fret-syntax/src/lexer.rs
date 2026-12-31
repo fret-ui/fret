@@ -1006,10 +1006,7 @@ mod tests {
     #[test]
     fn interpolation_delimiters_count_toward_the_lexer_depth_limit() {
         let text = r#"f"{([x])}""#;
-        let limits = ParseLimits {
-            max_depth: 3,
-            ..ParseLimits::default()
-        };
+        let limits = ParseLimits::default().with(|options| options.max_depth = 3);
         let lexed = lex(text, limits);
         assert_eq!(lexed.diagnostics[0].code, D::DepthLimitExceeded);
         assert_eq!(lexed.truncation, Some(4));

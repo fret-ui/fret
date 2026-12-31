@@ -310,11 +310,10 @@ impl Panel {
             tree,
             store,
             &skin.panel,
-            MountOptions {
-                environment: EnvironmentScope::Shared(surface),
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Shared(surface);
+                options.track_changes = true;
+            }),
         )?;
         let mut controls = BaseRuntime::default();
         let result = (|| {

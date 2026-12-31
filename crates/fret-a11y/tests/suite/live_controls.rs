@@ -803,7 +803,7 @@ export component Main() wraps headless::ToastViewport {
         let deck = ui.base.control(ui.node("deck")).unwrap();
         for message in ["First", "Second"] {
             ui.base
-                .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+                .push_toast(&mut ui.tree, deck, Toast::new(message))
                 .unwrap();
         }
         let mut consumer = ui.consumer();
@@ -1025,7 +1025,7 @@ export component Row() wraps headless::TreeView::Item {
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap();
-        assert_eq!(batch.actions.len(), 2);
+        assert_eq!(batch.actions().len(), 2);
         ui.refresh(&mut consumer);
         assert_eq!(checked(&ui, &consumer), [Toggled::False; 2]);
 

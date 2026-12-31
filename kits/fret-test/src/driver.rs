@@ -262,7 +262,12 @@ impl FretTester {
             .sources
             .into_iter()
             .map(|source| source.reason)
-            .chain(snapshot.leases.into_iter().map(|lease| lease.lease.reason))
+            .chain(
+                snapshot
+                    .leases
+                    .into_iter()
+                    .map(|lease| lease.lease().reason()),
+            )
             .collect();
         reasons.sort_unstable();
         reasons.dedup();

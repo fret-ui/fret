@@ -297,12 +297,7 @@ impl Harness {
             &mut self.tree,
             &mut self.store,
             self.mount.root(),
-            ControlInput {
-                target,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event,
-            },
+            ControlInput::new(target, ChangeSource::Keyboard, SeatId::PRIMARY, event),
         )
     }
 
@@ -1338,8 +1333,8 @@ export component SignalRack()"#,
         .store
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap();
-    let [request] = batch.actions.as_slice() else {
-        panic!("expected one toggle request, got {:?}", batch.actions);
+    let [request] = batch.actions() else {
+        panic!("expected one toggle request, got {:?}", batch.actions());
     };
     assert_eq!(request.edit_phase(), Some(EditPhase::Commit));
     assert_eq!(ui.runtime.edit_key_for_action(&request.action), Some(key));
@@ -2137,7 +2132,7 @@ fn controlled_text_rejection_restores_the_submitted_draft_and_reason() {
         .store
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap()
-        .actions
+        .into_published_actions()
         .try_into()
         .unwrap();
     assert_eq!(begin.edit_phase(), Some(EditPhase::Begin));
@@ -2211,7 +2206,7 @@ fn candidate_confirmation_in_the_same_frame_does_not_submit_the_form() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         assert_eq!(ui.tree.focused(), Some(ui.node("origin-editor")));
@@ -2543,8 +2538,8 @@ export component Main() { Marks { on change(value) => emit update(value) } }
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap();
-        let [request] = batch.actions.as_slice() else {
-            panic!("{:?}", batch.actions)
+        let [request] = batch.actions() else {
+            panic!("{:?}", batch.actions())
         };
         assert_eq!(ui.runtime.edit_key_for_action(&request.action), Some(key));
         assert!(

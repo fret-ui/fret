@@ -191,14 +191,14 @@ export component Main() {
 
         let slider = ui.control("slider");
         let edit = ui.runtime.state(slider).unwrap().edit_key().unwrap();
-        assert_eq!(edit.seat, SECONDARY, "{pointer:?}");
+        assert_eq!(edit.seat(), SECONDARY, "{pointer:?}");
         assert_eq!(ui.tree.focused_for_seat(SECONDARY), Some(thumb));
         assert_eq!(ui.tree.focused_for_seat(SeatId::PRIMARY), Some(primary));
         let actions = ui.actions();
         assert!(
             matches!(actions.last(), Some(UiAction::SetPath {
             phase: EditPhase::Commit, seat, tx, mode: EditMode::Absolute(UiValue::F64(value)), ..
-        }) if *seat == SECONDARY && tx.0 == edit.tx && *value > 25.0),
+        }) if *seat == SECONDARY && tx.0 == edit.tx() && *value > 25.0),
             "{actions:?}"
         );
     }
@@ -435,10 +435,7 @@ fn input_capture_ignores_the_index_key_from_a_reset_session() {
         &mut ui.tree,
         &mut ui.store,
         &ui.mount,
-        &MountDelta {
-            sessions_reset: vec![control],
-            ..MountDelta::default()
-        },
+        &MountDelta::default().with(|options| options.sessions_reset = vec![control]),
     );
     assert!(!ui.runtime.input_capture_is_armed(id));
 

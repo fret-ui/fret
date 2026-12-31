@@ -139,8 +139,8 @@ LogConsole(
     let messages = |ui: &FretTester| {
         let mount = ui.mounted().unwrap();
         ui.snapshot()
-            .nodes
-            .into_iter()
+            .nodes()
+            .iter()
             .filter_map(|node| (mount.part(node.id) == Some("message")).then_some(node.id))
             .collect::<Vec<_>>()
     };
@@ -1080,10 +1080,8 @@ action select_menu(RowKey)
                 &entry,
                 (360.0, 420.0),
                 DataStore::new(),
-                fret_data::patch::MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default()
+                    .with(|options| options.track_changes = true),
             )
             .unwrap();
             ui.pump_until_settled().unwrap();

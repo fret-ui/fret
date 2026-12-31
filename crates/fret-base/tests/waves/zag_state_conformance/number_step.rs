@@ -383,7 +383,7 @@ fn mixed_number_press_submits_one_relative_step_and_host_receipts_leave_no_lease
             panic!("expected one relative transaction, got {actions:?}")
         };
         assert_eq!(begin, tx);
-        assert_eq!(tx.0, edit.tx);
+        assert_eq!(tx.0, edit.tx());
         assert_eq!(*actual, delta);
         scene.advance_to(1000);
         assert!(scene.actions().is_empty());
@@ -528,7 +528,7 @@ fn rejected_discrete_step_restarts_at_the_accepted_value() {
     assert_parked(&scene, 0);
     down(&mut scene, "decrease");
     let next = number_commit(&mut scene, 1.0);
-    assert_ne!(next.tx, first.tx);
+    assert_ne!(next.tx(), first.tx());
     accept_number(&mut scene, next, 1.0, 11);
     assert_eq!(value(&scene), 1.0);
 }

@@ -151,7 +151,7 @@ fn delete_never_falls_back_from_an_explicit_ineligible_selection() {
             .store
             .publish_frame(&mut scene.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     scene.set_rows([]);
@@ -161,7 +161,7 @@ fn delete_never_falls_back_from_an_explicit_ineligible_selection() {
             .store
             .publish_frame(&mut scene.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }

@@ -299,10 +299,10 @@ impl PlayInEditor {
                     .is_none()
             );
         };
-        let options = PointerDispatchOptions {
-            device: Some(device),
-            collect_gestures: Some(&mut collect),
-        };
+        let options = PointerDispatchOptions::default().with(|options| {
+            options.device = Some(device);
+            options.collect_gestures = Some(&mut collect);
+        });
         let response = self.ui.tree.dispatch_with_pointer_options(
             root,
             event.clone(),
@@ -535,10 +535,7 @@ fn hud_modal_cancels_both_sticks_and_the_sibling_graph_commits_once() {
                 root,
                 phase.at(pointer, at),
                 Default::default(),
-                PointerDispatchOptions {
-                    device: Some(device),
-                    ..Default::default()
-                },
+                PointerDispatchOptions::default().with(|options| options.device = Some(device)),
             );
         }
     }
@@ -732,10 +729,7 @@ fn second_touch_cannot_claim_a_busy_stick_and_can_tap() {
         play.ui.root(),
         PointerPhase::Up(PRIMARY).at(AIM.1, point),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(AIM.0),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(AIM.0)),
     );
     assert!(
         matches!(play.ui.tree.pending_actions(), [UiAction::Trigger { action: CLICK, source, .. }] if *source == play.owners[0])

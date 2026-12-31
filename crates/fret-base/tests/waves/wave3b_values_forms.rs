@@ -146,12 +146,12 @@ fn log_number_text_replacement_and_typed_commit_validate_the_domain() {
                     &mut ui.tree,
                     &mut ui.store,
                     root,
-                    ControlInput {
-                        target: editor,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Commit(UiValue::F64(value)),
-                    },
+                    ControlInput::new(
+                        editor,
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Commit(UiValue::F64(value))
+                    ),
                 )
                 .is_none()
         );
@@ -209,10 +209,11 @@ fn log_number_text_replacement_and_typed_commit_validate_the_domain() {
 #[test]
 fn scrub_uses_the_configured_pointer_slop() {
     let mut ui = Harness::new(NUMBER, DataStore::new());
-    ui.tree.set_gesture_slop(GestureSlop {
-        mouse: 12.0,
-        touch: 18.0,
-    });
+    ui.tree
+        .set_gesture_slop(GestureSlop::default().with(|options| {
+            options.mouse = 12.0;
+            options.touch = 18.0;
+        }));
     for pointer in [PointerId::Mouse, PointerId::Touch(1)] {
         let start = ui.center(ui.node("handle"));
         let slop = ui.tree.gesture_slop(pointer);
@@ -248,10 +249,11 @@ fn touch_slider_delivers_live_then_restores_baseline_on_cancel() {
     assert!(store.set(path, UiValue::F64(40.0)));
     let mut ui = Harness::new(source, store);
     let pointer = PointerId::Touch(1);
-    ui.tree.set_gesture_slop(GestureSlop {
-        mouse: 12.0,
-        touch: 18.0,
-    });
+    ui.tree
+        .set_gesture_slop(GestureSlop::default().with(|options| {
+            options.mouse = 12.0;
+            options.touch = 18.0;
+        }));
     let thumb = ui.node("thumb");
     let start = ui.center(thumb);
     let off_axis = [start[0], start[1] + 25.0];
@@ -263,7 +265,7 @@ fn touch_slider_delivers_live_then_restores_baseline_on_cancel() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(pointer, start));
@@ -271,7 +273,7 @@ fn touch_slider_delivers_live_then_restores_baseline_on_cancel() {
     assert!(ui.control("slider").edit_key().is_none());
     let end = [start[0] + 28.0, start[1]];
     ui.dispatch(PointerPhase::Move([16.0, 0.0]).at(pointer, end));
-    let tx = ui.control("slider").edit_key().unwrap().tx;
+    let tx = ui.control("slider").edit_key().unwrap().tx();
     assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target, thumb);
     assert_eq!(ui.control("slider").displayed_value().as_f64(), Some(60.0));
     let actions = ui
@@ -393,12 +395,12 @@ fn secret_validation_pending_stays_private_and_explicit_results_still_publish() 
                 &mut ui.tree,
                 &mut ui.store,
                 ui.mount.root(),
-                ControlInput {
-                    target: form,
-                    source: ChangeSource::Programmatic,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Activate,
-                },
+                ControlInput::new(
+                    form,
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate
+                ),
             )
             .is_some()
     );
@@ -674,7 +676,7 @@ fn host_owned_segmented_value_waits_for_a_receipt() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -691,7 +693,7 @@ fn host_owned_segmented_value_waits_for_a_receipt() {
         matches!(actions.as_slice(), [
         UiAction::SetPath { path: begin_path, tx: begin, phase: EditPhase::Begin, mode: EditMode::Absolute(UiValue::Null), .. },
         UiAction::SetPath { path: commit_path, tx: commit, phase: EditPhase::Commit, mode: EditMode::Absolute(UiValue::Str(selection)), .. },
-    ] if *begin_path == path && *commit_path == path && begin.0 == key.tx && begin == commit && selection.as_ref() == "second"),
+    ] if *begin_path == path && *commit_path == path && begin.0 == key.tx() && begin == commit && selection.as_ref() == "second"),
         "{actions:?}"
     );
     assert_eq!(ui.control("group").accepted_value(), &UiValue::Null);

@@ -152,14 +152,14 @@ impl DataStore {
         path: PathId,
         settlement: EditSettlement,
     ) {
-        if let SettlementOutcome::Applied { revision } = settlement.outcome
+        if let SettlementOutcome::Applied { revision } = settlement.outcome()
             && tree
-                .pending_text_proposal(settlement.occupant.node, settlement.tx, None)
+                .pending_text_proposal(settlement.occupant().node, settlement.tx(), None)
                 .is_some_and(|edit| edit.path() == path)
         {
             let revision = self.text_write_revision(path, revision);
             if let Some(batch) = &mut self.batch {
-                batch.text_writes.insert(path, (revision, settlement.tx));
+                batch.text_writes.insert(path, (revision, settlement.tx()));
             }
         }
     }
@@ -331,7 +331,7 @@ impl DataStore {
             if phase == EditPhase::Commit
                 && matches!(selected_writer, WriterAuthority::ProjectedHostPath { .. })
                 && proposal
-                    .and_then(|proposal| proposal.address_revision)
+                    .and_then(|proposal| proposal.address_revision())
                     .is_some_and(|revision| self.revision(bound) != Some(revision))
             {
                 return (None, Some(SettlementOutcome::Superseded));
@@ -460,9 +460,12 @@ impl DataStore {
         let revision = self.revision(version_path)?;
         let active = self.active_local_address(address);
         let controller = proposal.is_some_and(|proposal| {
-            matches!(proposal.writer, Some(WriterAuthority::MountedLocalPath(_)))
+            matches!(
+                proposal.writer(),
+                Some(WriterAuthority::MountedLocalPath(_))
+            )
         });
-        let capture = proposal.and_then(|proposal| proposal.address_revision);
+        let capture = proposal.and_then(|proposal| proposal.address_revision());
         if let Some(journal) = &mut self.journal {
             let key = active.unwrap_or(address);
             journal

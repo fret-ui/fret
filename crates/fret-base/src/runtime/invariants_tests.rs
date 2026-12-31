@@ -44,11 +44,10 @@ export component Main() { col &panel {
     let attach = store.path("attach");
     let nodes = tree.children(mounted.named_node("panel").unwrap()).to_vec();
     assert_eq!(nodes.len(), 256);
-    let mut churn = MountDelta {
-        props_changed: nodes.clone(),
-        sessions_reset: nodes.clone(),
-        ..Default::default()
-    };
+    let mut churn = MountDelta::default().with(|options| {
+        options.props_changed = nodes.clone();
+        options.sessions_reset = nodes.clone();
+    });
     for value in [true, false, true] {
         assert!(store.set(enabled, value.into()));
         base.flush_bundle(&mut tree, &mut store, &mut mounted)
@@ -174,10 +173,7 @@ export component Main() { col {
     let seat = SeatId(4);
     let (mut base, mut tree, mut store, mut mounted) = mount_blueprint(
         parse_blueprint(source).unwrap(),
-        MountOptions {
-            input_roles: vec![("hud".into(), seat)],
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.input_roles = vec![("hud".into(), seat)]),
     );
     let editor = mounted.named_node("editor").unwrap();
     let locked = store.path("locked");
@@ -241,10 +237,7 @@ export component Main() {
                         &mut tree,
                         &mut store,
                         &mounted,
-                        &MountDelta {
-                            sessions_reset: vec![root],
-                            ..Default::default()
-                        },
+                        &MountDelta::default().with(|options| options.sessions_reset = vec![root]),
                     );
                 }
                 let state = base.state(id).unwrap();
@@ -475,10 +468,8 @@ include = ["assets/*"]
     .unwrap();
     mount_blueprint(
         blueprint,
-        MountOptions {
-            input_roles: vec![("hud".into(), SeatId(4))],
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.input_roles = vec![("hud".into(), SeatId(4))]),
     )
 }
 
@@ -505,7 +496,7 @@ fn retiring_families_releases_indexes_timers_and_part_owners() {
             base.push_toast(
                 &mut tree,
                 deck,
-                crate::Toast::new("Live", Some(Duration::from_secs(5)))
+                crate::Toast::new("Live").with_timeout(Duration::from_secs(5))
             )
             .is_some()
         );
@@ -768,10 +759,7 @@ export component Main() { col { Popup() } }
         &mut tree,
         &mut store,
         &mounted,
-        &MountDelta {
-            props_changed: vec![root],
-            ..Default::default()
-        },
+        &MountDelta::default().with(|options| options.props_changed = vec![root]),
     );
     assert_eq!(version(&base), before);
 }
@@ -938,7 +926,7 @@ fn session_reset_retires_interactions_but_preserves_mount_indexes() {
         base.push_toast(
             &mut tree,
             deck,
-            crate::Toast::new("Pending", Some(Duration::from_secs(5)))
+            crate::Toast::new("Pending").with_timeout(Duration::from_secs(5))
         )
         .is_some()
     );
@@ -968,10 +956,7 @@ fn session_reset_retires_interactions_but_preserves_mount_indexes() {
         &mut tree,
         &mut store,
         &mounted,
-        &MountDelta {
-            sessions_reset,
-            ..Default::default()
-        },
+        &MountDelta::default().with(|options| options.sessions_reset = sessions_reset),
     );
     assert!(base.active.armed_captures.is_empty());
     assert!(base.active.picked_transfers.is_empty());

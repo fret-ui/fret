@@ -24,14 +24,53 @@ use crate::{
 /// One host-supplied operation on a control in a presenting surface.
 #[derive(Debug)]
 pub struct ControlInput {
+    target: NodeId,
+    source: ChangeSource,
+    seat: SeatId,
+    event: ControlEvent,
+}
+
+impl ControlInput {
+    /// Routes an event with its source and owning seat.
+    pub fn new(target: NodeId, source: ChangeSource, seat: SeatId, event: ControlEvent) -> Self {
+        Self {
+            target,
+            source,
+            seat,
+            event,
+        }
+    }
+
     /// Node receiving the operation, such as a control root or authored part.
-    pub target: NodeId,
+    pub fn target(&self) -> NodeId {
+        self.target
+    }
+
     /// Source to attribute to any resulting value change.
-    pub source: ChangeSource,
+    pub fn source(&self) -> ChangeSource {
+        self.source
+    }
+
     /// Seat supplying the operation and owning any resulting edit.
-    pub seat: SeatId,
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Operation to route to the target's controller.
-    pub event: ControlEvent,
+    pub fn event(&self) -> &ControlEvent {
+        &self.event
+    }
+
+    /// Returns the target, source, seat and event without cloning.
+    pub fn into_parts(self) -> (NodeId, ChangeSource, SeatId, ControlEvent) {
+        let Self {
+            target,
+            source,
+            seat,
+            event,
+        } = self;
+        (target, source, seat, event)
+    }
 }
 
 /// Host-neutral operations for a routed control, including synthetic or accessibility input.
@@ -578,7 +617,7 @@ impl BaseRuntime {
         }
         let control = &self.controls[id];
         if matches!(input.event, ControlEvent::Cancel) {
-            let Some(key) = control.edit_key().filter(|key| key.seat == input.seat) else {
+            let Some(key) = control.edit_key().filter(|key| key.seat() == input.seat) else {
                 return (false, None);
             };
             self.cancel_edit(tree, id, false, reason);
@@ -912,7 +951,7 @@ impl BaseRuntime {
             proposal = EditProposal::absolute(proposal.value, proposal.phase, proposal.reason);
         }
         self.commit_atomic_edit_using(tree, id, origin, proposal, prepare, |runtime, tree, key| {
-            runtime.submit(tree, store, key.control)
+            runtime.submit(tree, store, key.control())
         })
     }
 
@@ -1399,7 +1438,7 @@ impl BaseRuntime {
                 && escape
                 && self.controls[id]
                     .edit_key()
-                    .is_some_and(|key| key.seat == seat)
+                    .is_some_and(|key| key.seat() == seat)
             {
                 self.cancel_edit(tree, id, false, ChangeReason::Escape);
                 self.project(tree, id);
@@ -1848,7 +1887,7 @@ impl BaseRuntime {
                     .map(|(id, _)| id)
                     .or_else(|| self.text_field_at(input.tree, node))
                 && let Some(draft) = self.controls[id].draft.as_ref()
-                && draft.key.seat == snapshot.seat
+                && draft.key.seat() == snapshot.seat
                 && draft.phase == DraftPhase::Editing
             {
                 self.cancel_edit(input.tree, id, false, ChangeReason::Blur);
@@ -2422,7 +2461,7 @@ impl BaseRuntime {
         let control = &self.controls[id];
         control.issue().is_some()
             && control.draft.as_ref().is_some_and(|draft| {
-                draft.key.seat == seat
+                draft.key.seat() == seat
                     && draft.phase == DraftPhase::Editing
                     && draft.scrub.is_none()
             })

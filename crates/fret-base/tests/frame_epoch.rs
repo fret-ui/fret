@@ -33,13 +33,8 @@ fn refresh_and_mixed_publication_keep_quota_diagnostics_for_one_tree_epoch() {
     assert_eq!(
         tree.record_mod_runtime_usage(
             mod_id,
-            ModFrameUsage {
-                resources: ModRuntimeUsage {
-                    offscreen_layers: 1,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
+            ModFrameUsage::default().with(|config| config.resources =
+                ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1))
         ),
         Some(ModRuntimeState::Quarantined)
     );
@@ -162,7 +157,7 @@ export component Main() {
         let batch = surface
             .publish(blueprints.iter_mut().chain(&mut bundles), |_, _, _, _| {})
             .unwrap();
-        assert!(batch.actions.is_empty());
+        assert!(batch.actions().is_empty());
         for &(popup, opening) in &popups {
             assert_eq!(surface.frame.tree.opening_id(popup), Some(opening));
         }

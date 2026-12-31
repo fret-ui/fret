@@ -76,10 +76,7 @@ fn damage_pool_reserves_peak_draw_storage_and_updates_without_relayout_or_alloca
         (640.0, 480.0),
         GAME_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let label_style = NodeStyle::default().with(|style| {
@@ -313,10 +310,7 @@ fn combat_feed_and_world_markers_project_without_relayout_and_honor_behind_camer
         (640.0, 480.0),
         GAME_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -999,10 +993,7 @@ fn hud_mount_detach_clears_state_attrs_skips_nested_tags_and_handles_utf8_trunca
         (640.0, 480.0),
         &tags,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();

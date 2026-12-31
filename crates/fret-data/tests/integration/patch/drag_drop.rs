@@ -6,7 +6,7 @@ use fret_data::{
     patch::{mount_blueprint, patch_blueprint},
 };
 
-use super::helpers::TRACK_CHANGES;
+use super::helpers::track_changes;
 
 #[test]
 fn reusing_positional_slots_releases_capture_and_cancels_their_drag() {
@@ -24,7 +24,7 @@ export component Main() { frame; viewport; frame &compatible }"#;
         .unwrap()
         .compile(&[])
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let root = mount.root();
     let [draggable, captured, keyed]: [_; 3] = tree.children(root).try_into().unwrap();
@@ -525,7 +525,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }

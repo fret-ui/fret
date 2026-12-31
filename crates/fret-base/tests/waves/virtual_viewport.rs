@@ -88,10 +88,7 @@ pub(super) fn mount_virtual(source: &str) -> (BaseRuntime, UiTree, DataStore, Mo
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
             adapters,
         )
         .unwrap();

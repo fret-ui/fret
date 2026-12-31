@@ -395,7 +395,7 @@ export component Main() {
     };
 
     let retired = close(&mut scene);
-    assert_eq!(retired.seat, SECONDARY);
+    assert_eq!(retired.seat(), SECONDARY);
     scene.tree.retire_input_seat(SECONDARY);
     assert!(!scene.acknowledge_close(retired));
     scene
@@ -405,7 +405,7 @@ export component Main() {
     assert_eq!(scene.opening(), Some(opening));
 
     let current = close(&mut scene);
-    assert_eq!(current.seat, SECONDARY);
+    assert_eq!(current.seat(), SECONDARY);
     assert_ne!(current, retired);
     assert!(!scene.acknowledge_close(retired));
     assert_eq!(scene.base.state(dialog).unwrap().edit_key(), Some(current));

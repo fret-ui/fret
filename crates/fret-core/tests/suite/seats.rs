@@ -45,10 +45,8 @@ fn pointer_traps_follow_the_device_seat_and_modal_shields_apply_to_both() {
                 root,
                 phase.at(PointerId::Mouse, [65.0, 5.0]),
                 Default::default(),
-                fret_core::PointerDispatchOptions {
-                    device: Some(device),
-                    ..Default::default()
-                },
+                fret_core::PointerDispatchOptions::default()
+                    .with(|options| options.device = Some(device)),
             );
         }
     };
@@ -101,10 +99,8 @@ fn a_secondary_pointer_blurs_only_its_own_focus() {
                 point,
             },
             Default::default(),
-            fret_core::input::PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            fret_core::input::PointerDispatchOptions::default()
+                .with(|options| options.device = Some(device)),
         );
         assert_eq!(tree.focused_for_seat(P1), Some(first));
         assert_eq!(tree.focused_for_seat(P2), None);
@@ -930,7 +926,7 @@ fn focus_scope_branch_admits_pointer_and_focus_then_retires_with_its_opening() {
     let record = tree.scope_tree().presentation_scope(modal).unwrap();
     let branches = tree.scope_tree().focus_scope_branches(record.id);
     assert_eq!(branches.len(), 1);
-    assert_eq!(branches[0].branch, tree.occupant_id(branch).unwrap());
+    assert_eq!(branches[0].branch(), tree.occupant_id(branch).unwrap());
     assert_eq!(tree.hit_test(surface, [125.0, 5.0]), Some(portal_item));
     assert!(tree.set_focus_in(surface, portal_item));
     assert!(tree.drain_dismiss_attempts().next().is_none());
@@ -981,10 +977,7 @@ fn physical_hover_cue_uses_the_triggering_seat() {
         root,
         PointerPhase::Move([20.0, 0.0]).at(PointerId::Mouse, [15.0, 5.0]),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     assert_eq!(response.target, Some(target));
     let cues: Vec<_> = tree.drain_cues().collect();
@@ -1080,10 +1073,7 @@ fn cancel_and_escape_only_release_pointer_captures_for_their_own_seat() {
             point: [5.0, 5.0],
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(p1_device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(p1_device)),
     );
     assert_eq!(response.target, Some(first));
 }
@@ -1119,10 +1109,7 @@ fn secondary_mouse_uses_its_own_seat_active_stack_policy_independently_of_primar
             point: [10.0, 10.0],
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(p1_mouse),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(p1_mouse)),
     );
     assert_eq!(p1_down.verdict, InputRoutingVerdict::PassToEngine);
 
@@ -1142,10 +1129,7 @@ fn secondary_mouse_uses_its_own_seat_active_stack_policy_independently_of_primar
             root,
             ev,
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(p2_mouse),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(p2_mouse)),
         );
         assert_ne!(resp.verdict, InputRoutingVerdict::PassToEngine);
     }
@@ -1170,10 +1154,7 @@ fn secondary_mouse_uses_its_own_seat_active_stack_policy_independently_of_primar
             point: [10.0, 10.0],
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(p2_mouse),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(p2_mouse)),
     );
     assert_eq!(p2_down.verdict, InputRoutingVerdict::PassToEngine);
 }
@@ -1201,10 +1182,7 @@ fn retiring_seat_cancels_held_pointer_press_without_falling_back_to_primary() {
             point: [10.0, 10.0],
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(p2_mouse),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(p2_mouse)),
     );
     tree.retire_input_seat(P2);
 
@@ -1217,10 +1195,7 @@ fn retiring_seat_cancels_held_pointer_press_without_falling_back_to_primary() {
             point: [10.0, 10.0],
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(p2_mouse),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(p2_mouse)),
     );
     assert!(tree.drain_actions().next().is_none());
 }

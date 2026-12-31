@@ -282,12 +282,11 @@ fn mount_compiled_scene(
         "Scene",
         viewport.size.into(),
         store,
-        MountOptions {
-            track_changes: true,
-            environment: EnvironmentScope::Initial(env),
-            virtual_adapters: Some(adapters),
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.track_changes = true;
+            options.environment = EnvironmentScope::Initial(env);
+            options.virtual_adapters = Some(adapters);
+        }),
     )
     .expect(context);
     ui.set_environment(env);

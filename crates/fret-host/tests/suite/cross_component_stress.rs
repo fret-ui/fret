@@ -310,10 +310,7 @@ fn cross_component_stress() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let mut controls = BaseRuntime::default();

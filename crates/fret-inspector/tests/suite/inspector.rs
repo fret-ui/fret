@@ -587,10 +587,7 @@ fn target(target: TargetId) -> TargetRef {
 }
 
 fn tracked_mount() -> MountOptions {
-    MountOptions {
-        track_changes: true,
-        ..Default::default()
-    }
+    MountOptions::default().with(|options| options.track_changes = true)
 }
 
 fn compile_skin(skin: &str) -> Arc<fret_data::patch::CompiledModule> {
@@ -755,22 +752,22 @@ impl Harness {
             .store
             .publish_frame(&mut self.tree, [&mut self.mount])
             .unwrap();
-        assert!(batch.confirmations.is_empty());
-        if batch.settlements.iter().any(|receipt| {
-            receipt.occupant.node == self.parts.filter
-                && matches!(receipt.outcome, SettlementOutcome::Applied { .. })
+        assert!(batch.confirmations().is_empty());
+        if batch.settlements().iter().any(|receipt| {
+            receipt.occupant().node == self.parts.filter
+                && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
         }) {
             let query = self.store.public_value(self.parts.query).unwrap();
             self.inspector.set_filter(query.as_str().unwrap());
             outcomes.push(InspectorAction::Handled);
         }
-        for action in batch.actions {
+        for action in batch.actions() {
             let result = self.parts.handle_published_action(
                 &mut self.inspector,
                 &self.tree,
                 &self.store,
                 &self.mount,
-                &action,
+                action,
                 &mut ReflectedSink::new(&mut self.entries),
             );
             assert_ne!(result, InspectorAction::Forward);
@@ -847,7 +844,7 @@ component FlatNumber(inout value: Number?, row_id: String) wraps headless::DragN
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap();
-        for published in &batch.actions {
+        for published in batch.actions() {
             let UiAction::SetPath {
                 mode: EditMode::RelativeDelta(offset),
                 phase,
@@ -1521,10 +1518,7 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
             &mut tree,
             &mut store,
             "Main",
-            fret_data::patch::MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mount.named_node("panel").unwrap();
@@ -1621,7 +1615,7 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
         }
         let mut delta = None;
         let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-        for request in &batch.actions {
+        for request in batch.actions() {
             let proposal = request.edit.as_ref().unwrap();
             let result = parts.handle_action(
                 &mut controller,
@@ -1631,7 +1625,7 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
                 request,
                 &mut ReflectedSink::new(entries),
             );
-            if proposal.phase != EditPhase::Commit {
+            if proposal.phase() != EditPhase::Commit {
                 assert_eq!(result, InspectorAction::Handled);
                 continue;
             }
@@ -1641,24 +1635,24 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
             assert_eq!(receipt.applied().changes().len(), 2);
             assert!(delta.is_none(), "duplicate commit for {input:?}");
             delta = Some(if !matches!(input, NumberInput::Text) {
-                let EditMode::RelativeDelta(delta) = proposal.mode else {
+                let EditMode::RelativeDelta(delta) = proposal.mode() else {
                     panic!(
                         "expected a relative delta for {input:?}, got {:?}",
-                        proposal.mode
+                        proposal.mode()
                     );
                 };
-                assert!(batch.actions.iter().any(|request| {
+                assert!(batch.actions().iter().any(|request| {
                     request.edit.as_ref().is_some_and(|begin| {
-                        begin.tx == proposal.tx && begin.phase == EditPhase::Begin
+                        begin.tx() == proposal.tx() && begin.phase() == EditPhase::Begin
                     })
                 }));
-                delta
+                *delta
             } else {
-                assert_eq!(proposal.mode, EditMode::Absolute(UiValue::F64(12.0)));
+                assert_eq!(proposal.mode(), &EditMode::Absolute(UiValue::F64(12.0)));
                 0.0
             });
             let key = base.edit_key_for_action(&request.action).unwrap();
-            let revision = base.state(key.control).unwrap().revision();
+            let revision = base.state(key.control()).unwrap().revision();
             assert!(base.acknowledge_write(
                 &mut tree,
                 &mut store,

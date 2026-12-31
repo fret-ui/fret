@@ -1070,10 +1070,8 @@ fn scrolling_marquee_recycles_origin_and_rejects_reassigned_device_in_flow_and_m
                     owner,
                     event.clone(),
                     Default::default(),
-                    fret_core::PointerDispatchOptions {
-                        device: Some(device),
-                        ..Default::default()
-                    },
+                    fret_core::PointerDispatchOptions::default()
+                        .with(|options| options.device = Some(device)),
                 );
                 grid.handle_selection_input(tree, &event, &mut response)
             };

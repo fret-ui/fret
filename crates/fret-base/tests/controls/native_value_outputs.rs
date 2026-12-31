@@ -40,7 +40,7 @@ export component Main() wraps headless::ToastViewport {
     let root = find_by_key(&tree, &store, &mount, mount.root(), "deck").unwrap();
     let deck = base.control(root).unwrap();
     for tone in ["info", "danger"] {
-        base.push_toast_with_tone(&mut tree, deck, Toast::new(tone, None), tone)
+        base.push_toast_with_tone(&mut tree, deck, Toast::new(tone), tone)
             .unwrap();
     }
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
@@ -145,10 +145,10 @@ export component Main() wraps headless::ToastViewport {
         );
     };
     let first = base
-        .push_toast_with_tone(&mut tree, deck, Toast::new("Saving", None), "info")
+        .push_toast_with_tone(&mut tree, deck, Toast::new("Saving"), "info")
         .unwrap();
     let second = base
-        .push_toast(&mut tree, deck, Toast::new("Sending", None))
+        .push_toast(&mut tree, deck, Toast::new("Sending"))
         .unwrap();
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     check(&tree, front, info);
@@ -159,7 +159,7 @@ export component Main() wraps headless::ToastViewport {
         deck,
         first,
         ToastOutcome::Success,
-        Toast::new("Saved", None)
+        Toast::new("Saved")
     ));
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     check(&tree, front, success);
@@ -169,20 +169,20 @@ export component Main() wraps headless::ToastViewport {
         deck,
         second,
         ToastOutcome::Error,
-        Toast::new("Failed", None)
+        Toast::new("Failed")
     ));
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     check(&tree, front, success);
     check(&tree, back, danger);
 
     let third = base
-        .push_toast_with_tone(&mut tree, deck, Toast::new("Queued", None), "info")
+        .push_toast_with_tone(&mut tree, deck, Toast::new("Queued"), "info")
         .unwrap();
     assert!(base.dismiss_toast(&mut tree, deck, first));
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     assert!(
         base.toast_presentations(deck)
-            .map(|entry| (entry.id, entry.node))
+            .map(|entry| (entry.id(), entry.node()))
             .eq([(second, Some(back)), (third, Some(front))])
     );
     check(&tree, front, info);
@@ -255,12 +255,12 @@ export component Main() {
             &mut tree,
             &mut store,
             root,
-            ControlInput {
+            ControlInput::new(
                 target,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
     }
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
@@ -331,12 +331,12 @@ export component Main() {
             tree,
             store,
             surface,
-            ControlInput {
+            ControlInput::new(
                 target,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         )
         .unwrap()
     };
@@ -431,9 +431,9 @@ export component Main() {
     let deck_node = find_by_key(&tree, &store, &mount, mount.root(), "deck").unwrap();
     let deck = base.control(deck_node).unwrap();
     let first = base
-        .push_toast_with_tone(&mut tree, deck, Toast::new("Saving", None), "info")
+        .push_toast_with_tone(&mut tree, deck, Toast::new("Saving"), "info")
         .unwrap();
-    base.push_toast_with_tone(&mut tree, deck, Toast::new("Alert", None), "danger")
+    base.push_toast_with_tone(&mut tree, deck, Toast::new("Alert"), "danger")
         .unwrap();
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
 
@@ -461,7 +461,7 @@ export component Main() {
         deck,
         first,
         ToastOutcome::Success,
-        Toast::new("Saved", None)
+        Toast::new("Saved")
     ));
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     assert_eq!(slot_text(&tree, &store, &mount, "slot0"), "success");

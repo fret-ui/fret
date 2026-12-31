@@ -213,7 +213,7 @@ impl InspectorSession {
     ) -> Result<Option<InspectorAction>, InspectorSkinError> {
         self.pending_axes.retain(|(key, _)| {
             controls
-                .state(key.control)
+                .state(key.control())
                 .and_then(|control| control.edit_key())
                 == Some(*key)
         });
@@ -263,7 +263,7 @@ impl InspectorSession {
         {
             for (key, path) in self
                 .pending_axes
-                .extract_if(.., |(key, _)| key.seat == *seat && key.tx == tx.0)
+                .extract_if(.., |(key, _)| key.seat() == *seat && key.tx() == tx.0)
             {
                 let outcome = match &result {
                     InspectorAction::Applied(_) => {

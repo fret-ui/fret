@@ -825,10 +825,11 @@ impl MountedBundle {
                 collision,
                 projection: (behind, offscreen),
             });
-            let mut policy = PlacementPolicy {
-                placement,
-                pipeline: PlacementPipeline::default().with_anchor_projection(behind, offscreen),
-            };
+            let mut policy = PlacementPolicy::default().with(|options| {
+                options.placement = placement;
+                options.pipeline =
+                    PlacementPipeline::default().with_anchor_projection(behind, offscreen);
+            });
             if let Some(collision) = collision {
                 policy = policy.with_collision(collision);
             }

@@ -15,7 +15,7 @@ use fret_core::{
 use fret_data::{
     DataStore, FieldKind, UiReflect, UiSchema,
     blueprint::parse_blueprint_with_tags,
-    frame::{AuthoredEdit, EditSettlement, SettlementOutcome},
+    frame::{AuthoredEdit, SettlementOutcome},
     fret_schema, parse_blueprint,
     patch::{MountOptions, patch_blueprint},
     runtime::BundleMaterialBinding,
@@ -107,11 +107,9 @@ impl Skin {
                 &mut tree,
                 &mut store,
                 "InkPanel",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                }
-                .with_materials(vec![binding]),
+                MountOptions::default()
+                    .with(|options| options.track_changes = true)
+                    .with_materials(vec![binding]),
             )
             .unwrap();
         let root = mount.named_node("workbench").unwrap();
@@ -162,10 +160,10 @@ impl Skin {
             surface,
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device,
-                collect_gestures: None,
-            },
+            PointerDispatchOptions::default().with(|options| {
+                options.device = device;
+                options.collect_gestures = None;
+            }),
         );
         self.picker
             .handle_input(
@@ -330,10 +328,10 @@ fn value_session_releases_the_sampling_press_when_the_picker_cancels() {
     for command in [arm, cancel] {
         assert!(tree.trigger(command, &EventKind::Click, ChangeSource::Mouse));
         let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
-        for action in batch.actions {
+        for action in batch.actions() {
             assert!(
                 session
-                    .handle_action(tree, store, mount, &action, "ink.channel")
+                    .handle_action(tree, store, mount, action, "ink.channel")
                     .unwrap()
             );
         }
@@ -437,10 +435,8 @@ impl ValueSkin {
                 )
                 .unwrap()
         );
-        let options = PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        };
+        let options =
+            PointerDispatchOptions::default().with(|options| options.device = Some(device));
         let mut response = if let Some(sequence) = sequence {
             self.tree.dispatch_with_pointer_sequence(
                 root,
@@ -505,7 +501,7 @@ fn stale_release_does_not_finish_the_next_eyedropper_press() {
                     &mut ui.tree,
                     &mut ui.store,
                     &ui.mount,
-                    &batch.actions[0],
+                    &batch.actions()[0],
                     "ink.channel"
                 )
                 .unwrap()
@@ -725,14 +721,14 @@ fn value_eyedropper_leaves_another_seats_outside_click_available() {
         .store
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap();
-    assert_eq!(batch.actions.len(), 1);
+    assert_eq!(batch.actions().len(), 1);
     assert!(
         ui.session
             .handle_action(
                 &mut ui.tree,
                 &mut ui.store,
                 &ui.mount,
-                &batch.actions[0],
+                &batch.actions()[0],
                 "ink.channel"
             )
             .unwrap()
@@ -964,8 +960,8 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
             SeatId::PRIMARY,
         );
         let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-        assert_eq!(batch.actions.len(), 1);
-        let published = &batch.actions[0];
+        assert_eq!(batch.actions().len(), 1);
+        let published = &batch.actions()[0];
         assert!(
             !left
                 .handle_action(&mut tree, &mut store, &mount, published, action_name)
@@ -1007,19 +1003,20 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
         ChangeSource::Mouse,
         SeatId::PRIMARY,
     );
-    let mut batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [live] = batch.actions.as_mut_slice() else {
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let (_, mut actions, _, _) = batch.into_parts();
+    let [live] = actions.as_mut_slice() else {
         panic!("expected a channel action")
     };
     let UiAction::Trigger { tx, .. } = live.action else {
         unreachable!()
     };
-    live.edit = Some(AuthoredEdit {
+    live.edit = Some(AuthoredEdit::new(
+        fret_core::EditMode::Absolute(0.5.into()),
+        EditPhase::Live,
+        ChangeReason::Drag,
         tx,
-        phase: EditPhase::Live,
-        mode: fret_core::EditMode::Absolute(0.5.into()),
-        reason: ChangeReason::Drag,
-    });
+    ));
     assert!(
         right
             .handle_action(&mut tree, &mut store, &mount, live, action_name)
@@ -1032,7 +1029,7 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
     );
 
     assert!(tree.remove_subtree(source));
-    live.edit.as_mut().unwrap().phase = EditPhase::Cancel;
+    live.edit = Some(live.edit.take().unwrap().with_phase(EditPhase::Cancel));
     assert!(
         !left
             .handle_action(&mut tree, &mut store, &mount, live, action_name)
@@ -1074,17 +1071,17 @@ fn studio_channel() -> (ValueSkin, fret_data::frame::PublishedAction) {
         .into(),
     ));
     tree.emit_trigger(alpha, action, Some(payload), ChangeSource::Mouse, SeatId(1));
-    let mut batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let mut published = batch.actions.pop().unwrap();
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let mut published = batch.into_published_actions().pop().unwrap();
     let UiAction::Trigger { tx, .. } = published.action else {
         unreachable!()
     };
-    published.edit = Some(AuthoredEdit {
+    published.edit = Some(AuthoredEdit::new(
+        fret_core::EditMode::Absolute(0.5.into()),
+        EditPhase::Live,
+        ChangeReason::Drag,
         tx,
-        phase: EditPhase::Live,
-        mode: fret_core::EditMode::Absolute(0.5.into()),
-        reason: ChangeReason::Drag,
-    });
+    ));
     (
         ValueSkin {
             tree,
@@ -1146,7 +1143,7 @@ fn studio_channel_rechecks_the_publishing_seat_and_rolls_back_after_a_modal_open
             assert!(ui.deliver_channel(&action));
             ui.assert_alpha(0.5);
         }
-        action.edit.as_mut().unwrap().phase = EditPhase::Commit;
+        action.edit = Some(action.edit.take().unwrap().with_phase(EditPhase::Commit));
         let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
         ui.tree
             .open_presentation(OpenPresentation::surface(
@@ -1217,7 +1214,7 @@ fn live_studio_alpha_excludes_other_seats_rail_edits_until_cancel() {
         .apply_value_edits(&mut ui.tree, &mut ui.store)
         .unwrap();
     ui.assert_alpha(0.5);
-    action.edit.as_mut().unwrap().phase = EditPhase::Cancel;
+    action.edit = Some(action.edit.take().unwrap().with_phase(EditPhase::Cancel));
     assert!(ui.deliver_channel(&action));
     ui.assert_alpha(0.75);
     assert!(!ui.picker().is_previewing());
@@ -2117,18 +2114,15 @@ fn published_exposure_commit_applies_once_for_its_live_editor() {
             .store
             .publish_frame(&mut skin.tree, [&mut skin.mount])
             .unwrap();
-        assert!(batch.actions.is_empty());
-        let [
-            EditSettlement {
-                tx,
-                occupant: settled,
-                outcome: SettlementOutcome::Applied { .. },
-            },
-        ] = batch.settlements.as_slice()
-        else {
+        assert!(batch.actions().is_empty());
+        let [receipt] = batch.settlements() else {
             panic!("expected an applied local exposure commit");
         };
-        assert_eq!(*settled, occupant);
+        assert!(matches!(
+            receipt.outcome(),
+            SettlementOutcome::Applied { .. }
+        ));
+        assert_eq!(receipt.occupant(), occupant);
         assert_eq!(skin.color(), HDR);
         if retire {
             assert!(skin.tree.retire_occupant(editor).is_some());
@@ -2148,7 +2142,7 @@ fn published_exposure_commit_applies_once_for_its_live_editor() {
             assert_eq!(skin.color(), after);
             assert!(matches!(
                 skin.events().as_slice(),
-                [ColorPickerEvent::Edit(edit)] if edit.tx() == *tx && edit.phase() == EditPhase::Commit && edit.before() == HDR && edit.after() == after
+                [ColorPickerEvent::Edit(edit)] if edit.tx() == receipt.tx() && edit.phase() == EditPhase::Commit && edit.before() == HDR && edit.after() == after
             ));
         }
         assert!(
@@ -2199,7 +2193,7 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
             (EditPhase::Begin, previous.clone()),
             (EditPhase::Commit, "3".into()),
         ] {
-            let mut proposal = CoreEditProposal::absolute(
+            let proposal = CoreEditProposal::absolute(
                 tx,
                 phase,
                 value,
@@ -2207,9 +2201,9 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
                 SeatId::PRIMARY,
                 skin.tree.surface_origin(skin.mount.root()),
             )
-            .with_occupant(origin);
-            proposal.writer = Some(WriterAuthority::MountedLocalPath(path));
-            proposal.address_revision = skin.store.revision(path);
+            .with_occupant(origin)
+            .with_writer(WriterAuthority::MountedLocalPath(path))
+            .with_address_revision(skin.store.revision(path));
             assert!(skin.tree.queue_path_proposal(
                 occupant,
                 path,
@@ -2252,12 +2246,10 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
             .unwrap();
         assert!(ingress.is_empty());
         assert_eq!(skin.store.public_value(rows_path), Some(&pending_rows));
-        assert!(batch.actions.is_empty());
-        assert!(matches!(batch.settlements.as_slice(), [EditSettlement {
-            tx: settled_tx,
-            occupant: settled_occupant,
-            outcome: SettlementOutcome::Applied { .. },
-        }] if *settled_tx == tx && *settled_occupant == occupant));
+        assert!(batch.actions().is_empty());
+        assert!(
+            matches!(batch.settlements(), [receipt] if receipt.tx() == tx && receipt.occupant() == occupant && matches!(receipt.outcome(), SettlementOutcome::Applied { .. }))
+        );
         if retire_origin {
             assert!(skin.tree.retire_occupant(origin.node).is_some());
             assert!(occupant.is_live_in(&skin.tree));
@@ -2481,10 +2473,10 @@ fn color_drag_is_owned_by_the_physical_device_even_when_pointer_ids_match() {
             surface,
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                collect_gestures: None,
-            },
+            PointerDispatchOptions::default().with(|options| {
+                options.device = Some(device);
+                options.collect_gestures = None;
+            }),
         );
         skin.picker
             .handle_input(
@@ -2549,10 +2541,10 @@ fn color_drag_only_honors_explicit_cancellation_from_its_seat() {
         surface,
         down.clone(),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(DEVICE),
-            collect_gestures: None,
-        },
+        PointerDispatchOptions::default().with(|options| {
+            options.device = Some(DEVICE);
+            options.collect_gestures = None;
+        }),
     );
     assert_eq!(response.seat, SEAT);
     skin.picker

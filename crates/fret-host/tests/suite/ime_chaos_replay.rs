@@ -507,10 +507,8 @@ impl Fixture {
             self.ui.root,
             event.clone(),
             Default::default(),
-            fret_core::input::PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            fret_core::input::PointerDispatchOptions::default()
+                .with(|options| options.device = Some(device)),
         );
         let gesture = self
             .bridge

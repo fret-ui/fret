@@ -207,12 +207,12 @@ impl Cabinet {
                     &mut self.tree,
                     &mut self.store,
                     self.mount.root(),
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Keyboard,
-                        event: ControlEvent::Activate,
-                    }
+                        ChangeSource::Keyboard,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    )
                 )
                 .is_some()
         );
@@ -629,12 +629,12 @@ fn independent_skin_projects_control_roles_values_and_focus() {
                     &mut tree,
                     &mut store,
                     root,
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Keyboard,
-                        event: ControlEvent::Activate,
-                    }
+                        ChangeSource::Keyboard,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    )
                 )
                 .is_some()
         );

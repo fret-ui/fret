@@ -246,9 +246,7 @@ fn confirmation_runs_after_admission_and_its_decision_survives_rejection() {
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.allow_action(
         "mod.editor.save",
-        ActionPermission {
-            confirmation: Some("Save?".into()),
-        },
+        ActionPermission::default().with(|options| options.confirmation = Some("Save?".into())),
     );
     let mount = BlueprintDraft::new(
         parse_blueprint(
@@ -482,12 +480,12 @@ fn native_publisher_keeps_a_transactional_row_projection_as_a_host_intent() {
             &mut tree,
             &mut store,
             root,
-            ControlInput {
-                target: trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                trigger,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         )
         .unwrap();
     let mut ui = HostedSurface::new(tree, store, controls, root);
@@ -518,7 +516,7 @@ fn native_publisher_keeps_a_transactional_row_projection_as_a_host_intent() {
         );
         assert_eq!(item.occupant, ui.tree.occupant_id(toggle));
         assert!(
-            matches!(item.action, UiAction::SetPath { path, tx, .. } if path == local && tx.0 == key.tx)
+            matches!(item.action, UiAction::SetPath { path, tx, .. } if path == local && tx.0 == key.tx())
         );
     }
     assert_eq!(ui.store.get(host), Some(&rows));
@@ -756,7 +754,7 @@ fn acknowledge_port_settles_native_text_without_a_controller_key() {
             .store
             .publish_frame(&mut surface.tree, [])
             .unwrap()
-            .actions
+            .into_published_actions()
             .remove(0)
             .action;
         assert!(surface.controls.edit_key_for_action(&action).is_none());

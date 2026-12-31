@@ -326,10 +326,7 @@ fn safe_corridor_belongs_to_the_opening_seat_and_clears_on_device_rebind() {
             root,
             PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         )
         .target
     };
@@ -1426,11 +1423,11 @@ fn gamepad_hold_accelerates_and_only_repeats_while_held() {
     assert!(tree.set_focus_for_seat(root, seat, items[0]));
     assert!(tree.set_gamepad_repeat_settings(
         seat,
-        fret_core::GamepadRepeatSettings {
-            initial_delay: Duration::from_millis(100),
-            repeat_interval: Duration::from_millis(50),
-            min_interval: Duration::from_millis(35)
-        }
+        fret_core::GamepadRepeatSettings::default().with(|options| {
+            options.initial_delay = Duration::from_millis(100);
+            options.repeat_interval = Duration::from_millis(50);
+            options.min_interval = Duration::from_millis(35);
+        })
     ));
     let sample = |tree: &mut UiTree, ms: u64| {
         tree.sample_frame_time(ms * 1_000_000);

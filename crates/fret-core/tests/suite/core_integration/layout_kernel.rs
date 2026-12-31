@@ -364,16 +364,8 @@ fn split_and_axis_helpers_preserve_geometry_and_finite_dimensions() {
     );
     assert_eq!(nan_known, [Some(80.0), Some(40.0)]);
     // Large opposing offsets cancel before subtracting from x_split (matches §7.2 blueprint).
-    let cancel_frame = SplitScopeFrame::enter(
-        200.0,
-        SplitScopeConfig {
-            ratio: 0.5,
-            min_split: 0.0,
-            max_split: 200.0,
-            min_field: 0.0,
-            leaf_min: 0.0,
-        },
-    );
+    let cancel_frame =
+        SplitScopeFrame::enter(200.0, SplitScopeConfig::new(0.5, 0.0, 200.0, 0.0, 0.0));
     assert_eq!(
         cancel_frame.descend(1.0e10).resolve_lead_width(-1.0e10),
         100.0
@@ -412,13 +404,7 @@ fn split_and_axis_helpers_preserve_geometry_and_finite_dimensions() {
     let content = SplitScopeFrame::resolve_content_box_width(300.0, 14.0, 6.0, 20.0);
     let frame = SplitScopeFrame::enter(
         content,
-        SplitScopeConfig {
-            ratio: 0.75,
-            min_split: 80.0,
-            max_split: 230.0,
-            min_field: 90.0,
-            leaf_min: 12.0,
-        },
+        SplitScopeConfig::new(0.75, 80.0, 230.0, 90.0, 12.0),
     );
     assert_eq!(frame.descend(20.0).resolve_lead_width(25.0), 125.0);
     assert_eq!(frame.resolve_lead_width(400.0), 12.0);
@@ -484,44 +470,23 @@ fn exit_resources_are_reclaimed_only_after_all_tracks_settle() {
 
 #[test]
 fn ledger_quarantines_monotonically_and_retries_rollback_at_frame_prepare() {
-    let limits = ModRuntimeUsage {
-        offscreen_layers: 4,
-        dynamic_ink_slots: 64,
-        dynamic_gradient_slots: 16,
-        dynamic_clamp_calc_slots: 32,
-        total_anim_tracks: 32,
-        font_atlas_bytes: 8 << 20,
-        texture_atlas_bytes: 16 << 20,
-    };
+    let limits = ModRuntimeUsage::default().with(|options| {
+        options.offscreen_layers = 4;
+        options.dynamic_ink_slots = 64;
+        options.dynamic_gradient_slots = 16;
+        options.dynamic_clamp_calc_slots = 32;
+        options.total_anim_tracks = 32;
+        options.font_atlas_bytes = 8 << 20;
+        options.texture_atlas_bytes = 16 << 20;
+    });
     let breaches = [
-        ModRuntimeUsage {
-            offscreen_layers: 5,
-            ..limits
-        },
-        ModRuntimeUsage {
-            dynamic_ink_slots: 65,
-            ..limits
-        },
-        ModRuntimeUsage {
-            dynamic_gradient_slots: 17,
-            ..limits
-        },
-        ModRuntimeUsage {
-            dynamic_clamp_calc_slots: 33,
-            ..limits
-        },
-        ModRuntimeUsage {
-            total_anim_tracks: 33,
-            ..limits
-        },
-        ModRuntimeUsage {
-            font_atlas_bytes: u64::MAX,
-            ..limits
-        },
-        ModRuntimeUsage {
-            texture_atlas_bytes: u64::MAX,
-            ..limits
-        },
+        limits.with(|options| options.offscreen_layers = 5),
+        limits.with(|options| options.dynamic_ink_slots = 65),
+        limits.with(|options| options.dynamic_gradient_slots = 17),
+        limits.with(|options| options.dynamic_clamp_calc_slots = 33),
+        limits.with(|options| options.total_anim_tracks = 33),
+        limits.with(|options| options.font_atlas_bytes = u64::MAX),
+        limits.with(|options| options.texture_atlas_bytes = u64::MAX),
     ];
     for breach in breaches {
         assert!(!breach.fits_within(limits));

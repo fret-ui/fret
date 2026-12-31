@@ -247,7 +247,7 @@ impl BaseRuntime {
             },
         );
         for settlement in settlements {
-            if let Some(id) = self.mount_control(instance, settlement.occupant.node) {
+            if let Some(id) = self.mount_control(instance, settlement.occupant().node) {
                 collect(id);
             }
         }
@@ -370,9 +370,9 @@ impl BaseRuntime {
             } else {
                 let applied = control.draft.as_ref().is_some_and(|draft| {
                     settlements.iter().any(|receipt| {
-                        receipt.tx.0 == draft.key.tx
-                            && receipt.occupant == draft.control_occupant
-                            && matches!(receipt.outcome, SettlementOutcome::Applied { .. })
+                        receipt.tx().0 == draft.key.tx()
+                            && receipt.occupant() == draft.control_occupant
+                            && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
                     })
                 });
                 let authored = match &control.port {
@@ -1284,10 +1284,8 @@ export component Main(inout caption: String = state("seed")) {
                         )
                         .unwrap(),
                         "Main",
-                        MountOptions {
-                            namespace: Some(MountId(name.into())),
-                            ..Default::default()
-                        },
+                        MountOptions::default()
+                            .with(|options| options.namespace = Some(MountId(name.into()))),
                     )
                     .unwrap()
             };

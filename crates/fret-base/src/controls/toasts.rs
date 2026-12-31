@@ -139,22 +139,56 @@ impl FromStr for ToastId {
 /// Notification data supplied by the caller. Urgent toasts and those with actions stay until dismissed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toast {
-    /// Message shown on the card and announced for urgent notifications.
-    pub message: SmolStr,
-    /// Countdown duration while the card is interactive. `None` keeps the toast until dismissed.
-    pub timeout: Option<Duration>,
-    /// Requests an assertive announcement and disables automatic dismissal.
-    pub urgent: bool,
-    /// Optional action invoked from the card. Toasts with an action stay until dismissed.
-    pub action: Option<ActionId>,
+    message: SmolStr,
+    timeout: Option<Duration>,
+    urgent: bool,
+    action: Option<ActionId>,
 }
 
 impl Toast {
-    /// Creates an ordinary notification with no action and the supplied timeout.
-    pub fn new(message: impl Into<SmolStr>, timeout: Option<Duration>) -> Self {
+    /// Sets the interactive countdown. Use `None` to keep the toast until dismissed.
+    pub fn with_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.timeout = timeout.into();
+        self
+    }
+
+    /// Enables or disables assertive announcement and persistence.
+    pub fn with_urgent(mut self, urgent: bool) -> Self {
+        self.urgent = urgent;
+        self
+    }
+
+    /// Sets the card action. Actionable toasts remain until dismissed.
+    pub fn with_action(mut self, action: impl Into<Option<ActionId>>) -> Self {
+        self.action = action.into();
+        self
+    }
+
+    /// Message shown on the card and announced for urgent notifications.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Countdown duration while the card is interactive. `None` keeps the toast until dismissed.
+    pub fn timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+
+    /// Requests an assertive announcement and disables automatic dismissal.
+    pub fn urgent(&self) -> bool {
+        self.urgent
+    }
+
+    /// Optional action invoked from the card. Toasts with an action stay until dismissed.
+    pub fn action(&self) -> Option<ActionId> {
+        self.action
+    }
+
+    /// Creates an ordinary notification that stays until dismissed.
+    pub fn new(message: impl Into<SmolStr>) -> Self {
         Self {
             message: message.into(),
-            timeout,
+            timeout: None,
             urgent: false,
             action: None,
         }
@@ -195,20 +229,50 @@ pub enum ToastTimer {
 /// A caller-visible snapshot of a queue entry and its assigned skin slot.
 #[derive(Debug, Clone, Copy)]
 pub struct ToastPresentation<'a> {
+    id: ToastId,
+    toast: &'a Toast,
+    node: Option<NodeId>,
+    depth: Option<usize>,
+    peek_offset: f32,
+    interactive: bool,
+    timer: ToastTimer,
+}
+
+impl<'a> ToastPresentation<'a> {
     /// Stable queue identity, independent of the assigned node.
-    pub id: ToastId,
+    pub fn id(&self) -> ToastId {
+        self.id
+    }
+
     /// Notification payload borrowed from the queue.
-    pub toast: &'a Toast,
+    pub fn toast(&self) -> &'a Toast {
+        self.toast
+    }
+
     /// Assigned card root. A queued entry without a slot has no node.
-    pub node: Option<NodeId>,
+    pub fn node(&self) -> Option<NodeId> {
+        self.node
+    }
+
     /// Zero-based position from the front of the presented stack, if assigned.
-    pub depth: Option<usize>,
+    pub fn depth(&self) -> Option<usize> {
+        self.depth
+    }
+
     /// Logical-pixel offset from the front card along the collapsed stack axis.
-    pub peek_offset: f32,
+    pub fn peek_offset(&self) -> f32 {
+        self.peek_offset
+    }
+
     /// Whether the assigned card can receive input in the current stack state.
-    pub interactive: bool,
+    pub fn interactive(&self) -> bool {
+        self.interactive
+    }
+
     /// Effective timer state at the caller's sampled time.
-    pub timer: ToastTimer,
+    pub fn timer(&self) -> ToastTimer {
+        self.timer
+    }
 }
 
 #[derive(Debug)]
@@ -2429,12 +2493,7 @@ impl BaseRuntime {
         let card = deck.card(tree, target).filter(|card| card.interactive)?;
         let toast = card.id;
         let tx = TransactionId::allocate();
-        let key = EditKey {
-            control: id,
-            generation: self.controls[id].generation,
-            seat,
-            tx: tx.0,
-        };
+        let key = EditKey::new(id, self.controls[id].generation, seat, tx.0);
         if part == TOAST_ACTION {
             tree.emit_action(UiAction::Trigger {
                 source: target,
@@ -2782,12 +2841,10 @@ export component Main() wraps headless::ToastViewport {
         }
     };
     check(&base, &tree, ["neutral"; 3]);
-    let first = base
-        .push_toast(&mut tree, id, Toast::new("First", None))
-        .unwrap();
+    let first = base.push_toast(&mut tree, id, Toast::new("First")).unwrap();
     let [second, third, fourth, fifth, custom] = ["info", "warning", "success", "danger", "brand"]
         .map(|tone| {
-            base.push_toast_with_tone(&mut tree, id, Toast::new(tone, None), tone)
+            base.push_toast_with_tone(&mut tree, id, Toast::new(tone), tone)
                 .unwrap()
         });
     check(&base, &tree, ["neutral", "info", "warning"]);
@@ -2796,7 +2853,7 @@ export component Main() wraps headless::ToastViewport {
         id,
         first,
         ToastOutcome::Success,
-        Toast::new("Saved", None)
+        Toast::new("Saved")
     ));
     check(&base, &tree, ["success", "info", "warning"]);
     assert!(base.settle_toast(
@@ -2804,7 +2861,7 @@ export component Main() wraps headless::ToastViewport {
         id,
         second,
         ToastOutcome::Error,
-        Toast::new("Failed", None)
+        Toast::new("Failed")
     ));
     check(&base, &tree, ["success", "danger", "warning"]);
     assert!(base.dismiss_toast(&mut tree, id, third));
@@ -2828,12 +2885,12 @@ export component Main() wraps headless::ToastViewport {
             &mut tree,
             &mut store,
             mount.root(),
-            crate::ControlInput {
-                target: trigger,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event: crate::ControlEvent::Activate,
-            },
+            crate::ControlInput::new(
+                trigger,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                crate::ControlEvent::Activate,
+            ),
         )
         .unwrap();
         assert_eq!(base.toast_deck(id).unwrap().pinned_expanded, expanded);
@@ -2845,8 +2902,13 @@ export component Main() wraps headless::ToastViewport {
     }
     check(&base, &tree, ["neutral"; 3]);
     let timeout = Duration::from_millis(50);
-    base.push_toast_with_tone(&mut tree, id, Toast::new("Brief", Some(timeout)), "info")
-        .unwrap();
+    base.push_toast_with_tone(
+        &mut tree,
+        id,
+        Toast::new("Brief").with_timeout(timeout),
+        "info",
+    )
+    .unwrap();
     check(&base, &tree, ["info", "neutral", "neutral"]);
     base.advance(&mut tree, &mut store, 1, timeout);
     check(&base, &tree, ["neutral"; 3]);
@@ -2862,7 +2924,7 @@ fn toast_peek_offsets_stay_finite_for_large_steps() {
     let node = UiTree::new().spawn(NodeKind::Box, NodeStyle::default());
     let entry = Entry {
         id: ToastId(1),
-        toast: Toast::new("Stored", None),
+        toast: Toast::new("Stored"),
         tone: None,
         deadline: None,
         timer: None,

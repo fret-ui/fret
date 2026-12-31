@@ -76,7 +76,7 @@ fn standalone_menu_trigger_requests_one_trigger_toggle_close() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }

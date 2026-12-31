@@ -80,12 +80,12 @@ fn commit(scene: &mut Scene, target: &str, value: UiValue) -> EditKey {
             &mut scene.tree,
             &mut scene.store,
             scene.mount.root(),
-            ControlInput {
+            ControlInput::new(
                 target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Mouse,
-                event: ControlEvent::Commit(value),
-            },
+                ChangeSource::Mouse,
+                SeatId::PRIMARY,
+                ControlEvent::Commit(value),
+            ),
         )
         .unwrap()
 }
@@ -292,7 +292,7 @@ fn restore_initial_replaces_pending_edits_and_ignores_late_write_and_validation_
         matches!(edits.as_slice(), [
         UiAction::SetPath { phase: EditPhase::Begin, tx: begin, .. },
         UiAction::SetPath { phase: EditPhase::Commit, tx, mode: EditMode::Absolute(UiValue::F64(2.0)), .. }
-    ] if begin == tx && tx.0 == restored.tx),
+    ] if begin == tx && tx.0 == restored.tx()),
         "{edits:?}"
     );
     assert!(!scene.base.acknowledge_write(

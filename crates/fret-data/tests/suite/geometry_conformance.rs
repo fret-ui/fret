@@ -213,19 +213,15 @@ export component Main() {
     .unwrap();
     let root = mount.root();
     let panel = mount.named_node("panel").unwrap();
-    let bounds = GpuSurfaceBounds {
-        attachment_extent: [500, 500],
-        max_scale: 2.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    };
-    let limits = GpuAdmissionLimits {
-        max_isolated_layers: 1,
-        max_nesting_depth: 1,
-        max_backdrop_blurs: 1,
-        max_blur_radius: 14,
-        max_offscreen_megapixels: 4,
-        ..Default::default()
-    };
+    let bounds =
+        GpuSurfaceBounds::new([500, 500], 2.0, NonZeroU32::MIN).expect("valid GPU surface bounds");
+    let limits = GpuAdmissionLimits::default().with(|options| {
+        options.max_isolated_layers = 1;
+        options.max_nesting_depth = 1;
+        options.max_backdrop_blurs = 1;
+        options.max_blur_radius = 14;
+        options.max_offscreen_megapixels = 4;
+    });
     assert_eq!(tree.layout_metrics(panel)[0], 0.0);
     let mut draw_list = DrawList::default();
     let result = SurfaceFrame {
@@ -275,34 +271,22 @@ export component Main() {
     for (resource, smaller) in [
         (
             GpuAdmissionResource::IsolatedLayers,
-            GpuAdmissionLimits {
-                max_isolated_layers: 0,
-                ..limits
-            },
+            limits.with(|options| options.max_isolated_layers = 0),
         ),
         (
             GpuAdmissionResource::BackdropBlurs,
-            GpuAdmissionLimits {
-                max_backdrop_blurs: 0,
-                ..limits
-            },
+            limits.with(|options| options.max_backdrop_blurs = 0),
         ),
         (
             GpuAdmissionResource::BlurRadius,
-            GpuAdmissionLimits {
-                max_blur_radius: 13,
-                ..limits
-            },
+            limits.with(|options| options.max_blur_radius = 13),
         ),
         (
             GpuAdmissionResource::OffscreenSamples,
-            GpuAdmissionLimits {
-                max_offscreen_megapixels: 3,
-                ..limits
-            },
+            limits.with(|options| options.max_offscreen_megapixels = 3),
         ),
     ] {
         let error = demand.check(smaller, span).unwrap_err();
-        assert_eq!(error.kind, ValidationKind::GpuLimit(resource));
+        assert_eq!(error.kind(), &ValidationKind::GpuLimit(resource));
     }
 }

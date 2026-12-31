@@ -89,12 +89,11 @@ impl AutoMock {
             &mut tree,
             &mut store,
             template,
-            MountOptions {
-                track_changes: true,
-                allow_incomplete_parameters: true,
-                environment: EnvironmentScope::Initial(environment),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.track_changes = true;
+                options.allow_incomplete_parameters = true;
+                options.environment = EnvironmentScope::Initial(environment);
+            }),
         )?;
         for declaration in &mut externs {
             declaration.bound = mount
@@ -308,7 +307,7 @@ impl AutoMock {
         .with_clock(clock);
         let batch = runtime.publish([&mut self.mount], |_, _, _, _| {})?;
         self.loopback.advance(clock.frame_epoch);
-        for action in batch.actions {
+        for action in batch.into_published_actions() {
             self.events
                 .record_action(runtime.frame.store, &action.action);
             self.loopback.receive(

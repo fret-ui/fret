@@ -214,7 +214,7 @@ fn frame_clock_advances_caret_and_publishes_expired_shortcut_prefixes() {
     assert!(tree.pending_key_chord().is_none());
     let batch = store.publish_frame(&mut tree, []).unwrap();
     assert!(matches!(
-        batch.actions.as_slice(),
+        batch.actions(),
         [PublishedAction {
             action: UiAction::Trigger {
                 action: ActionId(1),

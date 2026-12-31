@@ -207,7 +207,7 @@ fn deterministic_smoke() {
     for node in hud
         .tree
         .snapshot(fret_core::observe::SnapshotMode::Public)
-        .nodes
+        .nodes()
     {
         if let Some(value) = hud.tree.text_content(node.id)
             && let Some(runs) = hud.text.semantic_runs(&hud.tree, node.id)

@@ -30,14 +30,12 @@ impl Form {
         assert!(store.set_privacy(path, PathPrivacy::Secret));
         let mount = module(
             IMAGE,
-            CompiledBundleOptions {
-                bindings: BundleHostBindings {
-                    externs: vec!["draft".into()],
-                    actions: vec!["save".into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CompiledBundleOptions::default().with(|config| {
+                config.bindings = BundleHostBindings::default().with(|options| {
+                    options.externs = vec!["draft".into()];
+                    options.actions = vec!["save".into()];
+                })
+            }),
         )
         .mount(&mut tree, &mut store, "Main", MountOptions::default())
         .unwrap();

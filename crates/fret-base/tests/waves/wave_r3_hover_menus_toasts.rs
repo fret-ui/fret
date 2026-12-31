@@ -227,7 +227,7 @@ impl Scene {
             .push_toast(
                 &mut self.tree,
                 deck,
-                Toast::new(message, millis.map(Duration::from_millis)),
+                Toast::new(message).with_timeout(millis.map(Duration::from_millis)),
             )
             .unwrap()
     }
@@ -460,14 +460,14 @@ fn context_close_receipt_replays_the_latest_invocation_of_the_same_menu() {
     assert!(scene.opening("panel-a").is_some());
     scene.click(MOUSE_A, PointerButton::Secondary, scene.point("zone-b"));
     let close = scene.request("a", false);
-    assert_eq!(close.seat, SECONDARY);
+    assert_eq!(close.seat(), SECONDARY);
     assert!(scene.opening("panel-a").is_some());
     let latest = [x - 80.0, y];
     scene.tree.set_pointer_device_seat(MOUSE_B, SECONDARY);
     scene.click(MOUSE_B, PointerButton::Secondary, latest);
     scene.accept(close, false, 2);
     let reopen = scene.request("a", true);
-    assert_eq!(reopen.seat, SECONDARY);
+    assert_eq!(reopen.seat(), SECONDARY);
     scene.accept(reopen, true, 3);
     assert!(scene.opening("panel-b").is_none());
     let panel = scene.node("panel-a");
@@ -490,7 +490,7 @@ fn another_seat_cannot_retarget_or_clear_a_pending_context_switch() {
         let target = scene.point("zone-b");
         scene.click(MOUSE_A, PointerButton::Secondary, target);
         let close = scene.request("a", false);
-        assert_eq!(close.seat, SeatId::PRIMARY);
+        assert_eq!(close.seat(), SeatId::PRIMARY);
         scene.click(MOUSE_B, PointerButton::Secondary, point);
         scene.accept(close, false, 2);
         assert!(scene.opening("panel-a").is_none());
@@ -769,13 +769,13 @@ fn context_hold_preserves_child_taps_with_or_without_timer_quota() {
             let wake = scene
                 .tree
                 .wake_leases(surface)
-                .find(|wake| wake.lease.reason == WakeReason::Controller)
+                .find(|wake| wake.lease().reason() == WakeReason::Controller)
                 .unwrap();
             scene
                 .tree
                 .set_mount_interaction_limits(surface, Arc::downgrade(&lifetime), 4, 0)
                 .unwrap();
-            assert!(scene.tree.release_wake_lease(wake.id));
+            assert!(scene.tree.release_wake_lease(wake.id()));
             scene.sample(10_000);
             scene.clock(10_001);
             assert_eq!(scene.tree.next_gesture_deadline(), None);
@@ -1126,12 +1126,12 @@ fn hidden_or_disabled_ancestor_preserves_and_resumes_the_toast_deadline() {
         scene.layout();
         let remaining = Duration::from_millis(750);
         assert_eq!(
-            scene.toasts().next().unwrap().timer,
+            scene.toasts().next().unwrap().timer(),
             ToastTimer::Suspended(remaining)
         );
         scene.clock(3000);
         assert_eq!(
-            scene.toasts().next().unwrap().timer,
+            scene.toasts().next().unwrap().timer(),
             ToastTimer::Suspended(remaining)
         );
         assert_eq!(
@@ -1151,12 +1151,12 @@ fn hidden_or_disabled_ancestor_preserves_and_resumes_the_toast_deadline() {
         }
         scene.layout();
         assert_eq!(
-            scene.toasts().next().unwrap().timer,
+            scene.toasts().next().unwrap().timer(),
             ToastTimer::Running(remaining)
         );
         scene.clock(4749);
         assert_eq!(
-            scene.toasts().next().unwrap().timer,
+            scene.toasts().next().unwrap().timer(),
             ToastTimer::Running(Duration::from_millis(1))
         );
         scene.clock(4750);
@@ -1178,7 +1178,7 @@ fn accessibility_focus_pauses_at_its_clock_sample_and_resumes_on_blur() {
     scene.clock(3000);
     assert_eq!(scene.tree.focused(), Some(target));
     assert_eq!(
-        scene.toasts().next().unwrap().timer,
+        scene.toasts().next().unwrap().timer(),
         ToastTimer::Paused(Duration::from_millis(750))
     );
 
@@ -1186,7 +1186,7 @@ fn accessibility_focus_pauses_at_its_clock_sample_and_resumes_on_blur() {
     assert!(scene.tree.set_accessibility_focus(surface, outside));
     scene.clock(4000);
     assert_eq!(
-        scene.toasts().next().unwrap().timer,
+        scene.toasts().next().unwrap().timer(),
         ToastTimer::Running(Duration::from_millis(350))
     );
     scene.clock(4350);
@@ -1214,7 +1214,7 @@ fn a_retained_exit_and_removed_slot_keep_the_logical_queue_index() {
     scene.set("retain_slot", false);
     let entries: Vec<_> = scene
         .toasts()
-        .map(|item| (item.id, item.node, item.depth, item.timer))
+        .map(|item| (item.id(), item.node(), item.depth(), item.timer()))
         .collect();
     let remaining = Duration::from_millis(500);
     assert_eq!(
@@ -1235,12 +1235,12 @@ fn a_retained_exit_and_removed_slot_keep_the_logical_queue_index() {
 
     let _ = scene.tree.tick_animations(0.2);
     scene.clock(1200);
-    assert_eq!(scene.toasts().next().unwrap().node, Some(slot_a));
+    assert_eq!(scene.toasts().next().unwrap().node(), Some(slot_a));
     scene.clock(1500);
     assert_eq!(
         scene
             .toasts()
-            .map(|item| (item.id, item.timer))
+            .map(|item| (item.id(), item.timer()))
             .collect::<Vec<_>>(),
         [(second, ToastTimer::Running(Duration::from_millis(200))),]
     );
@@ -1271,7 +1271,7 @@ fn two_mice_in_the_toast_gap_pause_until_the_last_contact_leaves() {
     scene.advance(450);
     let remaining = Duration::from_millis(300);
     assert_eq!(
-        scene.toasts().next().unwrap().timer,
+        scene.toasts().next().unwrap().timer(),
         ToastTimer::Paused(remaining)
     );
     scene.send(
@@ -1281,12 +1281,12 @@ fn two_mice_in_the_toast_gap_pause_until_the_last_contact_leaves() {
         },
     );
     assert_eq!(
-        scene.toasts().next().unwrap().timer,
+        scene.toasts().next().unwrap().timer(),
         ToastTimer::Running(remaining)
     );
     scene.advance(300);
     assert_eq!(scene.toasts().count(), 1);
-    assert_eq!(scene.toasts().next().unwrap().toast.message, "B");
+    assert_eq!(scene.toasts().next().unwrap().toast().message(), "B");
 }
 
 #[test]
@@ -1297,7 +1297,7 @@ fn a_reused_toast_slot_follows_the_queue_in_both_tab_directions() {
     scene.advance(200);
     let expected = ["slot-b", "slot-c", "slot-a"].map(|key| Some(scene.node(key)));
     assert_eq!(
-        scene.toasts().map(|item| item.node).collect::<Vec<_>>(),
+        scene.toasts().map(|item| item.node()).collect::<Vec<_>>(),
         expected
     );
     let surface = scene.root();
@@ -1374,7 +1374,7 @@ fn changing_swipe_direction_or_motion_retires_the_swipe_and_its_offset() {
                 button,
             },
         );
-        assert_eq!(scene.toasts().next().unwrap().id, toast);
+        assert_eq!(scene.toasts().next().unwrap().id(), toast);
     }
 }
 

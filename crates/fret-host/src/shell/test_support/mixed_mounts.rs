@@ -85,10 +85,7 @@ export component Main() {
         &mut tree,
         &mut store,
         "Main",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let bundle = bundle_fixture::compile_bundle(
@@ -216,7 +213,7 @@ fn mixed_hook_rolls_back_metrics_writes_and_tree_then_commits_the_same_edit_once
         );
     }
     let edit = ui.controls.state(control).unwrap().edit_key().unwrap();
-    let tx = TransactionId(edit.tx);
+    let tx = TransactionId(edit.tx());
     let write = app.bundle.named_node("write").unwrap();
     assert!(
         ui.tree
@@ -299,13 +296,16 @@ fn mixed_hook_rolls_back_metrics_writes_and_tree_then_commits_the_same_edit_once
         &true.into()
     );
     assert_eq!(ui.controls.state(control).unwrap().draft_phase(), None);
-    let [receipt] = batch.settlements.as_slice() else {
-        panic!("{:?}", batch.settlements)
+    let [receipt] = batch.settlements() else {
+        panic!("{:?}", batch.settlements())
     };
-    assert_eq!((receipt.occupant, receipt.tx), (occupant, tx));
-    assert!(matches!(receipt.outcome, SettlementOutcome::Applied { .. }));
-    let [published] = batch.actions.as_slice() else {
-        panic!("{:?}", batch.actions)
+    assert_eq!((receipt.occupant(), receipt.tx()), (occupant, tx));
+    assert!(matches!(
+        receipt.outcome(),
+        SettlementOutcome::Applied { .. }
+    ));
+    let [published] = batch.actions() else {
+        panic!("{:?}", batch.actions())
     };
     assert!(matches!(published.action, UiAction::Trigger { action, .. }
         if ui.store.action_interner().resolve(action) == Some("written")));
@@ -315,8 +315,8 @@ fn mixed_hook_rolls_back_metrics_writes_and_tree_then_commits_the_same_edit_once
         .unwrap();
     assert!(hook_error.is_none());
     let next = next.expect("mount hook published a batch");
-    assert!(next.actions.is_empty());
-    assert!(next.settlements.is_empty());
+    assert!(next.actions().is_empty());
+    assert!(next.settlements().is_empty());
     assert_eq!(ui.controls.state(control).unwrap().draft_phase(), None);
 }
 
@@ -439,7 +439,7 @@ fn queue_toggle(ui: &mut HostedSurface, bundle: &MountedBundle) -> (NodeId, Tran
     let control = ui.controls.control(toggle).unwrap();
     (
         toggle,
-        TransactionId(ui.controls.state(control).unwrap().edit_key().unwrap().tx),
+        TransactionId(ui.controls.state(control).unwrap().edit_key().unwrap().tx()),
     )
 }
 
@@ -461,11 +461,11 @@ fn custom_publish_preserves_host_effects_exactly_once() {
                 |_, _, _, _| {},
             )?;
             assert!(
-                batch.actions.is_empty()
-                    && batch.settlements.is_empty()
-                    && batch.confirmations.is_empty()
+                batch.actions().is_empty()
+                    && batch.settlements().is_empty()
+                    && batch.confirmations().is_empty()
             );
-            self.returned = Some(batch.id);
+            self.returned = Some(batch.id());
             Ok(())
         }
     }
@@ -490,28 +490,31 @@ fn custom_publish_preserves_host_effects_exactly_once() {
         .unwrap();
     assert!(error.is_none());
     let first = first.unwrap();
-    assert_eq!(Some(first.id), app.returned);
-    let [action] = first.actions.as_slice() else {
-        panic!("{:?}", first.actions)
+    assert_eq!(Some(first.id()), app.returned);
+    let [action] = first.actions() else {
+        panic!("{:?}", first.actions())
     };
     assert!(matches!(action.action, UiAction::Trigger { action, .. }
         if ui.store.action_interner().resolve(action) == Some("written")));
-    let [receipt] = first.settlements.as_slice() else {
-        panic!("{:?}", first.settlements)
+    let [receipt] = first.settlements() else {
+        panic!("{:?}", first.settlements())
     };
-    assert_eq!(receipt.tx, tx);
-    assert!(matches!(receipt.outcome, SettlementOutcome::Applied { .. }));
+    assert_eq!(receipt.tx(), tx);
+    assert!(matches!(
+        receipt.outcome(),
+        SettlementOutcome::Applied { .. }
+    ));
 
     let (second, error) = ui
         .publish_mounts_with_app(SurfaceId::ROOT, &mut text, &mut app, (None, epoch))
         .unwrap();
     assert!(error.is_none());
     let second = second.unwrap();
-    assert_ne!(first.id, second.id);
+    assert_ne!(first.id(), second.id());
     assert!(
-        second.actions.is_empty()
-            && second.settlements.is_empty()
-            && second.confirmations.is_empty()
+        second.actions().is_empty()
+            && second.settlements().is_empty()
+            && second.confirmations().is_empty()
     );
 }
 
@@ -558,7 +561,7 @@ fn second_successful_flush_cannot_split_host_publication() {
             .to_string()
             .contains("already committed a publication")
     );
-    assert_eq!(batch.unwrap().actions.len(), 1);
+    assert_eq!(batch.unwrap().actions().len(), 1);
     assert!(
         ui.tree.has_input_output(),
         "the second click stays queued for the next publication"
@@ -621,10 +624,10 @@ fn committed_bundle_receipt_cannot_be_claimed_twice() {
         .publish_mounts_with_app(SurfaceId::ROOT, &mut text, &mut app, (None, epoch))
         .unwrap();
     assert!(error.is_none());
-    let [receipt] = batch.as_ref().unwrap().settlements.as_slice() else {
+    let [receipt] = batch.as_ref().unwrap().settlements() else {
         panic!("{batch:?}")
     };
-    assert_eq!(receipt.tx, tx);
+    assert_eq!(receipt.tx(), tx);
     assert_eq!(ui.store.take_edit_settlement_for(occupant, tx), None);
 }
 
@@ -680,8 +683,8 @@ export component Main() {
     assert!(error.is_none());
     assert_eq!(ui.tree.root_direction(), Direction::Rtl);
     let batch = batch.unwrap();
-    assert_eq!(batch.actions.len(), 2);
-    for (action, rtl) in batch.actions.iter().zip([true, false]) {
+    assert_eq!(batch.actions().len(), 2);
+    for (action, rtl) in batch.actions().iter().zip([true, false]) {
         let UiAction::Trigger {
             payload: Some(UiValue::Object(fields)),
             ..
@@ -728,10 +731,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
         let page = mount.state_path(None, "page").unwrap();
@@ -784,13 +784,8 @@ fn input_publication_and_layout_feedback_preserve_mod_diagnostics_until_the_next
     assert_eq!(
         ui.tree.record_mod_runtime_usage(
             mod_id,
-            ModFrameUsage {
-                resources: ModRuntimeUsage {
-                    offscreen_layers: 1,
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
+            ModFrameUsage::default().with(|config| config.resources =
+                ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1))
         ),
         Some(ModRuntimeState::Quarantined)
     );
@@ -869,13 +864,8 @@ fn manual_presentation_closes_the_input_epoch_even_on_admission_failure() {
             assert_eq!(
                 ui.tree.record_mod_runtime_usage(
                     mod_id,
-                    ModFrameUsage {
-                        resources: ModRuntimeUsage {
-                            offscreen_layers: 1,
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
+                    ModFrameUsage::default().with(|config| config.resources =
+                        ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1)),
                 ),
                 Some(ModRuntimeState::Quarantined),
             );

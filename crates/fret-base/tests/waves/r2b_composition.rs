@@ -208,12 +208,12 @@ export component Main() {
                     &mut tree,
                     &mut store,
                     mount.root(),
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        source: ChangeSource::Keyboard,
-                        seat: SeatId::PRIMARY,
-                        event: ControlEvent::Activate,
-                    }
+                        ChangeSource::Keyboard,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    )
                 )
                 .is_some()
         );
@@ -292,12 +292,12 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 surface,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: ChangeSource::Keyboard,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Activate,
-                },
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate
+                ),
             )
             .is_some()
     );

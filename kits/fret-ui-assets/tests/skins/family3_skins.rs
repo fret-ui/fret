@@ -950,11 +950,10 @@ toast_viewport &toast_viewport(key: "toast_viewport", gap: 3px) {
             .push_toast(
                 &mut ui.tree,
                 viewport,
-                Toast::new("Persistent notification", None),
+                Toast::new("Persistent notification"),
             )
             .unwrap();
-        let mut urgent = Toast::new("Important notification after persistent one", None);
-        urgent.urgent = true;
+        let urgent = Toast::new("Important notification after persistent one").with_urgent(true);
         let second = ui.base.push_toast(&mut ui.tree, viewport, urgent).unwrap();
         pump(&mut ui, 0);
         replay.update(&ui);
@@ -965,9 +964,9 @@ toast_viewport &toast_viewport(key: "toast_viewport", gap: 3px) {
         let second_node = ui
             .base
             .toast_presentations(viewport)
-            .find(|card| card.id == second)
+            .find(|card| card.id() == second)
             .unwrap()
-            .node
+            .node()
             .unwrap();
         assert!(replay.get(second_node).is_none());
         let root = ui.root();
@@ -982,9 +981,9 @@ toast_viewport &toast_viewport(key: "toast_viewport", gap: 3px) {
         let first_node = ui
             .base
             .toast_presentations(viewport)
-            .find(|card| card.id == first)
+            .find(|card| card.id() == first)
             .unwrap()
-            .node
+            .node()
             .unwrap();
         assert!(replay.get(second_node).is_some());
         assert!(
@@ -1045,18 +1044,17 @@ fn first_accesskit_snapshot_includes_urgent_toast_behind_persistent_card() {
     let mut ui = mount(r#"ToastViewport()"#, true);
     let viewport = controller(&ui, "toast_viewport");
     ui.base
-        .push_toast(&mut ui.tree, viewport, Toast::new("Persistent", None))
+        .push_toast(&mut ui.tree, viewport, Toast::new("Persistent"))
         .unwrap();
-    let mut toast = Toast::new("Urgent before subscription", None);
-    toast.urgent = true;
+    let toast = Toast::new("Urgent before subscription").with_urgent(true);
     let urgent = ui.base.push_toast(&mut ui.tree, viewport, toast).unwrap();
     pump(&mut ui, 0);
     let card = ui
         .base
         .toast_presentations(viewport)
-        .find(|entry| entry.id == urgent)
+        .find(|entry| entry.id() == urgent)
         .unwrap()
-        .node
+        .node()
         .unwrap();
     let mut replay = Replay::default();
     replay.update(&ui);
@@ -1080,19 +1078,19 @@ fn collapsed_toast_dismiss_promotes_focus_and_reserves_the_exit_row() {
     let viewport = controller(&ui, "toast_viewport");
     let first = ui
         .base
-        .push_toast(&mut ui.tree, viewport, Toast::new("First", None))
+        .push_toast(&mut ui.tree, viewport, Toast::new("First"))
         .unwrap();
     let second = ui
         .base
-        .push_toast(&mut ui.tree, viewport, Toast::new("Second", None))
+        .push_toast(&mut ui.tree, viewport, Toast::new("Second"))
         .unwrap();
     pump(&mut ui, 0);
     let node = |ui: &FretTester, id| {
         ui.base
             .toast_presentations(viewport)
-            .find(|card| card.id == id)
+            .find(|card| card.id() == id)
             .unwrap()
-            .node
+            .node()
             .unwrap()
     };
     let exiting = node(&ui, first);
@@ -1136,11 +1134,19 @@ fn app_toast_gap_pauses_timers_and_reused_cards_fade_in() {
     let timeout = Some(Duration::from_secs(5));
     let first = ui
         .base
-        .push_toast(&mut ui.tree, viewport, Toast::new("First", timeout))
+        .push_toast(
+            &mut ui.tree,
+            viewport,
+            Toast::new("First").with_timeout(timeout),
+        )
         .unwrap();
     let second = ui
         .base
-        .push_toast(&mut ui.tree, viewport, Toast::new("Second", timeout))
+        .push_toast(
+            &mut ui.tree,
+            viewport,
+            Toast::new("Second").with_timeout(timeout),
+        )
         .unwrap();
     pump(&mut ui, 0);
     let root = ui.root();
@@ -1158,9 +1164,9 @@ fn app_toast_gap_pauses_timers_and_reused_cards_fade_in() {
     let card = |ui: &FretTester, id| {
         ui.base
             .toast_presentations(viewport)
-            .find(|card| card.id == id)
+            .find(|card| card.id() == id)
             .unwrap()
-            .node
+            .node()
             .unwrap()
     };
     let slot = card(&ui, first);
@@ -1177,7 +1183,7 @@ fn app_toast_gap_pauses_timers_and_reused_cards_fade_in() {
         let timers: Vec<_> = ui
             .base
             .toast_presentations(viewport)
-            .map(|card| card.timer)
+            .map(|card| card.timer())
             .collect();
         assert!(
             timers
@@ -1193,7 +1199,7 @@ fn app_toast_gap_pauses_timers_and_reused_cards_fade_in() {
     assert!(
         ui.base
             .toast_presentations(viewport)
-            .all(|card| matches!(card.timer, ToastTimer::Running(_)))
+            .all(|card| matches!(card.timer(), ToastTimer::Running(_)))
     );
 
     assert!(ui.base.dismiss_toast(&mut ui.tree, viewport, first));
@@ -1202,7 +1208,7 @@ fn app_toast_gap_pauses_timers_and_reused_cards_fade_in() {
     }
     let next = ui
         .base
-        .push_toast(&mut ui.tree, viewport, Toast::new("New occupant", None))
+        .push_toast(&mut ui.tree, viewport, Toast::new("New occupant"))
         .unwrap();
     pump(&mut ui, 0);
     assert_eq!(card(&ui, next), slot);
@@ -1230,7 +1236,7 @@ stack(w: 100%, h: 1fr) {
     let viewport = controller(&ui, "toast_viewport");
     let toast = ui
         .base
-        .push_toast(&mut ui.tree, viewport, Toast::new("Saved", None))
+        .push_toast(&mut ui.tree, viewport, Toast::new("Saved"))
         .unwrap();
     pump(&mut ui, 0);
     let root = ui.root();
@@ -1244,7 +1250,7 @@ stack(w: 100%, h: 1fr) {
         .toast_presentations(viewport)
         .next()
         .unwrap()
-        .node
+        .node()
         .unwrap();
     assert_ne!(
         ui.tree.hit_test(root, point(&ui, card)),
@@ -1413,8 +1419,7 @@ meter &meter(key: "meter", value: level, maximum: maximum) {
             UiOp::Push | UiOp::Urgent => {
                 let urgent = matches!(op, UiOp::Urgent);
                 let label = format!("Toast {index}");
-                let mut toast = Toast::new(label.as_str(), None);
-                toast.urgent = urgent;
+                let toast = Toast::new(label.as_str()).with_urgent(urgent);
                 if let Some(id) = ui.base.push_toast(&mut ui.tree, viewport, toast) {
                     queue.push_back((id, urgent, label));
                 }
@@ -1450,13 +1455,13 @@ meter &meter(key: "meter", value: level, maximum: maximum) {
         }
         let cards = ui.base.toast_presentations(viewport);
         if !cards
-            .map(|card| card.id)
+            .map(|card| card.id())
             .eq(queue.iter().map(|entry| entry.0))
         {
             return Err("toast queue diverged from accepted enqueues and dismissals");
         }
         for (position, card) in ui.base.toast_presentations(viewport).enumerate() {
-            if card.interactive != (card.node.is_some() && (expanded || position == 0)) {
+            if card.interactive() != (card.node().is_some() && (expanded || position == 0)) {
                 return Err("toast activation diverged from expansion and order");
             }
         }

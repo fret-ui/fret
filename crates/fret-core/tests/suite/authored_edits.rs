@@ -85,8 +85,8 @@ fn authored_dispatch_round_trips_every_edit_phase_and_mode() {
                 proposal.absolute_value(),
                 delta.is_none().then_some(&UiValue::I64(12))
             );
-            assert_eq!(proposal.occupant, Some(origin_occupant));
-            assert_eq!(proposal.phase, phase);
+            assert_eq!(proposal.occupant(), Some(origin_occupant));
+            assert_eq!(proposal.phase(), phase);
 
             let action = event.path_edit(path, UiValue::I64(21), channel);
             assert_eq!(
@@ -131,7 +131,7 @@ fn authored_dispatch_round_trips_every_edit_phase_and_mode() {
                 panic!("expected a path edit");
             };
             assert_eq!(Some(*tx), stamp.tx);
-            assert_eq!(stamp.edit.as_ref().unwrap().phase, phases[index / 2]);
+            assert_eq!(stamp.edit.as_ref().unwrap().phase(), phases[index / 2]);
         }
         (actions, stamps)
     });
@@ -202,7 +202,7 @@ fn scoped_edit_credentials_expire_independently() {
     let stale_owner = capture(&mut tree)
         .edit_proposal()
         .unwrap()
-        .occupant
+        .occupant()
         .unwrap();
     tree.retire_occupant(edit_owner).unwrap();
     let input = input(&tree, surface);

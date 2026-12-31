@@ -1044,10 +1044,8 @@ fn incremental_rejection_and_parity_cover_utf16_recovery_and_import_edges() {
         index.uri(),
         fret_syntax::parse_with_limits(
             source,
-            fret_syntax::ParseLimits {
-                max_bytes: source.len() as u32,
-                ..Default::default()
-            },
+            fret_syntax::ParseLimits::default()
+                .with(|options| options.max_bytes = source.len() as u32),
         ),
     );
     assert_eq!(

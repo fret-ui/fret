@@ -333,7 +333,7 @@ pub fn run_toast_viewport_contract(session: &mut MatrixSession<'_>) -> Result<()
         .ok_or_else(|| StepError::contract("missing toast viewport"))?;
     let id = session.step_and_audit("enqueue persistent toast", |ui| {
         ui.base
-            .push_toast(&mut ui.tree, deck, Toast::new("Draft saved", None))
+            .push_toast(&mut ui.tree, deck, Toast::new("Draft saved"))
             .ok_or_else(|| StepError::contract("persistent toast was not accepted"))
     })?;
     let check = |session: &MatrixSession<'_>| -> Result<(), StepError> {
@@ -343,7 +343,7 @@ pub fn run_toast_viewport_contract(session: &mut MatrixSession<'_>) -> Result<()
                 .tester()
                 .base
                 .toast_presentations(deck)
-                .any(|entry| entry.id == id && entry.node == Some(item) && entry.interactive),
+                .any(|entry| entry.id() == id && entry.node() == Some(item) && entry.interactive()),
             || "persistent toast lost its interactive card".into(),
         )?;
         if session.accesskit().is_some() {

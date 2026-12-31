@@ -6,7 +6,7 @@ use fret_data::{
     store::FlushStats,
 };
 
-use super::helpers::TRACK_CHANGES;
+use super::helpers::track_changes;
 
 #[test]
 fn mount_delta_tracks_effective_values_and_reconciled_lifetimes() {
@@ -34,7 +34,7 @@ export component Main() {
         .unwrap()
         .compile(&[])
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let id = tree.children(mounted.root())[0];
     assert_eq!(mounted.tag(id), Some("frame"));
@@ -45,10 +45,7 @@ export component Main() {
     );
     assert_eq!(
         mounted.take_delta(&mut store),
-        MountDelta {
-            spawned: vec![id],
-            ..Default::default()
-        }
+        MountDelta::default().with(|options| options.spawned = vec![id])
     );
 
     let _ = store.set_typed(amount, 4);
@@ -63,10 +60,7 @@ export component Main() {
     );
     assert_eq!(
         mounted.take_delta(&mut store),
-        MountDelta {
-            props_changed: vec![id],
-            ..Default::default()
-        }
+        MountDelta::default().with(|options| options.props_changed = vec![id])
     );
     assert_eq!(
         mounted.flush_with_stats(&mut tree, &mut store).unwrap(),

@@ -643,7 +643,8 @@ impl ModelInspectorParts {
             self.edit_request(
                 value,
                 published.edit.as_ref().is_some_and(|edit| {
-                    !matches!(edit.mode, EditMode::Absolute(_)) || edit.phase == EditPhase::Begin
+                    !matches!(edit.mode(), EditMode::Absolute(_))
+                        || edit.phase() == EditPhase::Begin
                 }),
             )
         }) else {
@@ -654,23 +655,23 @@ impl ModelInspectorParts {
         }
         let supports_relative = route.numeric || route.color_exposure;
         let (phase, reason, mode) = match &published.edit {
-            Some(edit) if edit.tx == *tx => {
-                let mode = match &edit.mode {
+            Some(edit) if edit.tx() == *tx => {
+                let mode = match edit.mode() {
                     EditMode::RelativeDelta(delta) if supports_relative && delta.is_finite() => {
-                        Some(edit.mode.clone())
+                        Some(edit.mode().clone())
                     }
                     EditMode::ScaleRatio(ratio) if supports_relative && ratio.is_finite() => {
-                        Some(edit.mode.clone())
+                        Some(edit.mode().clone())
                     }
                     EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_) => None,
                     EditMode::Absolute(_)
-                        if matches!(edit.phase, EditPhase::Begin | EditPhase::Cancel) =>
+                        if matches!(edit.phase(), EditPhase::Begin | EditPhase::Cancel) =>
                     {
-                        Some(edit.mode.clone())
+                        Some(edit.mode().clone())
                     }
                     EditMode::Absolute(_) => route.edit_mode(value),
                 };
-                (edit.phase, edit.reason, mode)
+                (edit.phase(), edit.reason(), mode)
             }
             Some(_) => return InspectorAction::Handled,
             None => (
@@ -753,8 +754,8 @@ impl ModelInspectorParts {
             return InspectorAction::Handled;
         };
         let (phase, reason, mode) = match &published.edit {
-            Some(edit) if edit.tx == *tx && commit == (edit.phase == EditPhase::Commit) => {
-                (edit.phase, edit.reason, edit.mode.clone())
+            Some(edit) if edit.tx() == *tx && commit == (edit.phase() == EditPhase::Commit) => {
+                (edit.phase(), edit.reason(), edit.mode().clone())
             }
             None if commit => (
                 EditPhase::Commit,

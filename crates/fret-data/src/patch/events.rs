@@ -67,10 +67,10 @@ impl EventRoute {
         input: AuthoredEventInput,
         edit: AuthoredEdit,
     ) -> bool {
-        if input.tx != edit.tx {
+        if input.tx != edit.tx() {
             return false;
         }
-        let proposal = input.edit_proposal(edit.phase, edit.mode, edit.reason);
+        let proposal = edit.into_proposal(&input);
         self.dispatch_proposal(tree, owner, origin, kind, input, proposal)
     }
 }
@@ -146,7 +146,7 @@ impl PublishedAction {
         Self {
             action,
             edit: edit.map(AuthoredEdit::from),
-            writer: edit.and_then(|edit| edit.writer),
+            writer: edit.and_then(|edit| edit.writer()),
             occupant,
             stamp,
             target,
@@ -195,7 +195,7 @@ impl PublishedAction {
             UiAction::SetPath { mode, .. } => Some(mode),
             _ => None,
         };
-        let mode = match self.edit.as_ref().map(|edit| &edit.mode).or(action_mode) {
+        let mode = match self.edit.as_ref().map(AuthoredEdit::mode).or(action_mode) {
             Some(EditMode::RelativeDelta(_)) => EditMode::RelativeDelta(0.0),
             Some(EditMode::ScaleRatio(_)) => EditMode::ScaleRatio(1.0),
             _ => EditMode::Absolute(UiValue::Null),
@@ -212,9 +212,12 @@ impl PublishedAction {
             *reason = fret_core::ChangeReason::CaptureLost;
         }
         if let Some(edit) = &mut self.edit {
-            edit.phase = EditPhase::Cancel;
-            edit.mode = mode;
-            edit.reason = fret_core::ChangeReason::CaptureLost;
+            *edit = AuthoredEdit::new(
+                mode,
+                EditPhase::Cancel,
+                fret_core::ChangeReason::CaptureLost,
+                edit.tx(),
+            );
         }
         self.stamp = None;
         self
@@ -229,8 +232,7 @@ impl PublishedAction {
             } else if let (Some(edit), UiAction::SetPath { mode, reason, .. }) =
                 (&mut cancel.edit, &cancel.action)
             {
-                edit.mode = mode.clone();
-                edit.reason = *reason;
+                *edit = AuthoredEdit::new(mode.clone(), edit.phase(), *reason, edit.tx());
             }
         }
         cancel
@@ -320,13 +322,13 @@ impl StagedActions {
 
     pub(crate) fn retire_settlements(&mut self, tree: &UiTree) {
         for settlement in &mut self.settlements {
-            if !settlement.occupant.is_live_in(tree) {
-                settlement.outcome = SettlementOutcome::Retired;
+            if !settlement.occupant().is_live_in(tree) {
+                settlement.retire();
             }
         }
         for (index, stamp) in &self.settlement_stamps {
             if !stamp.occupants_are_current(tree) {
-                self.settlements[*index].outcome = SettlementOutcome::Retired;
+                self.settlements[*index].retire();
             }
         }
     }
@@ -547,7 +549,8 @@ impl DataStore {
         let Ok(batch) = self.publish_frame(tree, []) else {
             return;
         };
-        for request in batch.confirmations {
+        let (_, published, confirmations, _) = batch.into_parts();
+        for request in confirmations {
             let accepted = request
                 .actions()
                 .iter()
@@ -555,9 +558,9 @@ impl DataStore {
             self.resolve_confirmation(tree, request, accepted);
         }
         tree.resolve_action_queue_with_provenance(|tree, actions, stamps| {
-            let mut queued_actions = Vec::with_capacity(batch.actions.len() + actions.len());
+            let mut queued_actions = Vec::with_capacity(published.len() + actions.len());
             let mut queued_stamps = SmallVec::new();
-            for resolved in batch.actions {
+            for resolved in published {
                 if resolved.edit_phase() == Some(EditPhase::Begin)
                     && let Some(tx) = resolved.tx()
                 {
@@ -619,7 +622,6 @@ impl DataStore {
         Vec<ConfirmationRequest>,
         Vec<crate::frame::EditSettlement>,
     ) {
-        use crate::frame::SettlementOutcome::Retired;
         staged.retire_settlements(tree);
         self.accept_event_effects(tree, &staged);
         self.confirmation_decisions
@@ -668,9 +670,9 @@ impl DataStore {
         }
         let rejected = |tx| {
             staged.settlements.iter().any(|receipt| {
-                receipt.tx == tx
+                receipt.tx() == tx
                     && !matches!(
-                        receipt.outcome,
+                        receipt.outcome(),
                         crate::frame::SettlementOutcome::Applied { .. }
                     )
             })
@@ -732,8 +734,8 @@ impl DataStore {
             .collect();
         let mut settlements = staged.settlements;
         for settlement in &mut settlements {
-            if !settlement.occupant.is_live_in(tree) || stale.contains(&settlement.tx) {
-                settlement.outcome = Retired;
+            if !settlement.occupant().is_live_in(tree) || stale.contains(&settlement.tx()) {
+                settlement.retire();
             }
         }
         (actions, confirmations, settlements)
@@ -792,14 +794,14 @@ impl DataStore {
             if accepted {
                 self.resolve_event(tree, &request.event, Some(&request), &mut staged);
             } else if let Some(edit) = request.event.edit_proposal()
-                && edit.phase == EditPhase::Commit
+                && edit.phase() == EditPhase::Commit
             {
                 staged.push_settlement(
-                    EditSettlement {
-                        tx: edit.tx,
-                        occupant: request.event.source_occupant(),
-                        outcome: SettlementOutcome::Rejected,
-                    },
+                    EditSettlement::new(
+                        edit.tx(),
+                        request.event.source_occupant(),
+                        SettlementOutcome::Rejected,
+                    ),
                     Some(&request.event.publication_stamp(0)),
                 );
             }
@@ -915,14 +917,7 @@ impl DataStore {
                     *outcome
                 }
             };
-            staged.push_settlement(
-                EditSettlement {
-                    tx,
-                    occupant,
-                    outcome,
-                },
-                stamp.as_ref(),
-            );
+            staged.push_settlement(EditSettlement::new(tx, occupant, outcome), stamp.as_ref());
         }
     }
 
@@ -967,11 +962,7 @@ impl DataStore {
                 if let Some(outcome) =
                     outcome.or_else(|| cancelled.then_some(SettlementOutcome::Retired))
                 {
-                    let settlement = EditSettlement {
-                        tx,
-                        occupant,
-                        outcome,
-                    };
+                    let settlement = EditSettlement::new(tx, occupant, outcome);
                     self.stage_text_write(tree, *path, settlement);
                     staged.push_settlement(settlement, action.stamp.as_ref());
                 }
@@ -988,12 +979,7 @@ impl DataStore {
                         .text_proposal()
                         .is_some_and(|edit| edit.tx() == *tx && edit.path() == *path))
             {
-                action.edit = Some(AuthoredEdit {
-                    mode: mode.clone(),
-                    phase: *phase,
-                    reason: *reason,
-                    tx: *tx,
-                });
+                action.edit = Some(AuthoredEdit::new(mode.clone(), *phase, *reason, *tx));
             }
             action.action = routed;
         }
@@ -1003,7 +989,7 @@ impl DataStore {
     pub(crate) fn is_mounted_local_proposal(stamp: &AuthoredActionStamp) -> bool {
         stamp.edit.as_ref().is_some_and(|edit| {
             matches!(
-                edit.writer,
+                edit.writer(),
                 Some(fret_core::WriterAuthority::MountedLocalPath(_))
             )
         })
@@ -1031,13 +1017,13 @@ impl DataStore {
         };
         let edit = event.edit_proposal();
         if !current || !event.input_is_current(tree) {
-            if let Some(edit) = edit.filter(|edit| edit.phase == EditPhase::Commit) {
+            if let Some(edit) = edit.filter(|edit| edit.phase() == EditPhase::Commit) {
                 staged.push_settlement(
-                    EditSettlement {
-                        tx: edit.tx,
-                        occupant: event.source_occupant(),
-                        outcome: SettlementOutcome::Retired,
-                    },
+                    EditSettlement::new(
+                        edit.tx(),
+                        event.source_occupant(),
+                        SettlementOutcome::Retired,
+                    ),
                     None,
                 );
             }
@@ -1048,12 +1034,12 @@ impl DataStore {
                 .settlements
                 .iter()
                 .rev()
-                .find(|receipt| (receipt.occupant, receipt.tx) == (occupant, tx))
+                .find(|receipt| (receipt.occupant(), receipt.tx()) == (occupant, tx))
                 .copied()
                 .or_else(|| self.edit_settlement_for(occupant, tx));
-            if !outcome
-                .is_some_and(|receipt| matches!(receipt.outcome, SettlementOutcome::Applied { .. }))
-            {
+            if !outcome.is_some_and(|receipt| {
+                matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
+            }) {
                 return;
             }
         }
@@ -1092,9 +1078,9 @@ impl DataStore {
             staged.faults.extend(prepared.faults);
             // Continuous request events can expose their typed intent, but only Commit settles
             // the handler's UI-local state.
-            if edit.is_none_or(|edit| edit.phase == EditPhase::Commit) {
+            if edit.is_none_or(|edit| edit.phase() == EditPhase::Commit) {
                 let changed_readback =
-                    edit.and_then(|edit| edit.readback_prop)
+                    edit.and_then(|edit| edit.readback_prop())
                         .is_some_and(|prop| {
                             route.changes_request_readback(self, &prepared.locals, event, prop)
                         });
@@ -1125,17 +1111,17 @@ impl DataStore {
                 self.resolve_action(tree, action, Some(event.publication_stamp(0)), staged);
             }
         }
-        if edit.is_some_and(|edit| edit.phase == EditPhase::Commit)
+        if edit.is_some_and(|edit| edit.phase() == EditPhase::Commit)
             && first_settlement == staged.settlements.len()
             && (readback.is_some() || first_action == staged.actions.len())
         {
             use crate::frame::SettlementOutcome::{Applied, Rejected};
             staged.push_settlement(
-                EditSettlement {
-                    tx: event.tx,
-                    occupant: event.source_occupant(),
-                    outcome: readback.map_or(Rejected, |revision| Applied { revision }),
-                },
+                EditSettlement::new(
+                    event.tx,
+                    event.source_occupant(),
+                    readback.map_or(Rejected, |revision| Applied { revision }),
+                ),
                 Some(&event.publication_stamp(0)),
             );
         }

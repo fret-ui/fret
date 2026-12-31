@@ -639,7 +639,7 @@ impl AssetPicker {
                     Some(
                         runtime
                             .edit_key_for_action(action)
-                            .filter(|key| key.control == self.search)?,
+                            .filter(|key| key.control() == self.search)?,
                     )
                 } else if *source == self.parts.results {
                     None

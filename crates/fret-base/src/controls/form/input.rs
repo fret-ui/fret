@@ -205,12 +205,7 @@ impl BaseRuntime {
                 tree,
                 store,
                 surface,
-                ControlInput {
-                    target: editor,
-                    source,
-                    seat: origin.seat,
-                    event: ControlEvent::Commit(value),
-                },
+                ControlInput::new(editor, source, origin.seat, ControlEvent::Commit(value)),
                 ChangeReason::Typing,
             );
         }
@@ -368,12 +363,7 @@ impl BaseRuntime {
             tree,
             input.store,
             input.surface,
-            ControlInput {
-                target: node,
-                source,
-                seat: SeatId::PRIMARY,
-                event,
-            },
+            ControlInput::new(node, source, SeatId::PRIMARY, event),
             reason,
         );
         enter && (confirm || phase.is_some())

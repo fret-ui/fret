@@ -694,8 +694,8 @@ impl WakeDiagnostics {
             (
                 "leases",
                 list(self.leases.iter().map(|snapshot| {
-                    let lease = snapshot.lease;
-                    wake_source_model(lease.owner, lease.reason, lease.demand)
+                    let lease = snapshot.lease();
+                    wake_source_model(lease.owner(), lease.reason(), lease.demand())
                 })),
             ),
         ])

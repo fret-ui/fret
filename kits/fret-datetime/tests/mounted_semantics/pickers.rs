@@ -337,10 +337,7 @@ export component Pickers() {
     let reset_tx = time_picker.edit_session().active_tx().unwrap();
     tester
         .with_mount(|tree, _, _, mount| {
-            let delta = MountDelta {
-                sessions_reset: vec![minute],
-                ..Default::default()
-            };
+            let delta = MountDelta::default().with(|options| options.sessions_reset = vec![minute]);
             assert!(time_mount.sync(tree, mount, &delta));
         })
         .unwrap();

@@ -174,7 +174,7 @@ impl App {
             self.preserved = 0;
         }
         self.pointer = captured;
-        for item in batch.actions {
+        for item in batch.actions() {
             if let UiAction::Trigger { action, .. } = item.action {
                 let name = self.ui.store.action_interner().resolve(action);
                 if let Some(&action) = ACTIONS.iter().find(|&&a| Some(a) == name) {

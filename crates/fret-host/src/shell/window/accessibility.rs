@@ -73,7 +73,7 @@ impl AccessibilityScroll {
                                 == Some(ScrollSessionState::Direct)
                         }
                         ScrollWriter::ScrollBar(lease) => {
-                            tree.scroll_write_lease(lease.node, lease.axis) == Some(*lease)
+                            tree.scroll_write_lease(lease.node(), lease.axis()) == Some(*lease)
                         }
                     }
             })

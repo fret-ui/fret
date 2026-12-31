@@ -32,10 +32,7 @@ fn same_image_reload_reports_the_sessions_reset_by_a_recycled_window() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
             adapters,
         )
         .unwrap();

@@ -129,7 +129,10 @@ fn app_and_mod_share_a_tree_with_separate_authority() {
             source_kind: ChangeSource::Keyboard,
         }
     ));
-    assert_eq!(store.publish_frame(&mut tree, []).unwrap().actions.len(), 1);
+    assert_eq!(
+        store.publish_frame(&mut tree, []).unwrap().actions().len(),
+        1
+    );
 
     host.unmount_mod(id, &mut tree).unwrap();
     host.flush(&mut tree, &mut store).unwrap();
@@ -285,7 +288,7 @@ fn restricted_source_mount_admits_the_app_entry_and_rejects_unknown_entries() {
         )
         .unwrap_err();
     assert!(
-        error.iter().any(|issue| issue.message.contains("entry")),
+        error.iter().any(|issue| issue.message().contains("entry")),
         "{error:?}"
     );
     assert!(tree.children(parent).is_empty());
@@ -336,11 +339,10 @@ fn mount_profile_tightened_is_monotonic_and_never_weakens_sandbox_to_trusted() {
     let mut p1 = authoring_policy();
     p1.limits.max_nodes = 100;
     p1.limits.max_attribute_owners = 16;
-    p1.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [1280, 720],
-        max_scale: 1.5,
-        max_samples_per_pixel: NonZeroU32::new(2).unwrap(),
-    });
+    p1.gpu_surface = Some(
+        GpuSurfaceBounds::new([1280, 720], 1.5, NonZeroU32::new(2).unwrap())
+            .expect("valid GPU surface bounds"),
+    );
     let s1 = MountProfile::sandboxed(p1.clone());
 
     // Trusted -> Sandboxed tightens; Sandboxed -> Trusted NEVER weakens.
@@ -356,20 +358,19 @@ fn mount_profile_tightened_is_monotonic_and_never_weakens_sandbox_to_trusted() {
     let mut p2 = authoring_policy();
     p2.limits.max_nodes = 250;
     p2.limits.max_attribute_owners = 8;
-    p2.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [1920, 600],
-        max_scale: 2.0,
-        max_samples_per_pixel: NonZeroU32::new(4).unwrap(),
-    });
+    p2.gpu_surface = Some(
+        GpuSurfaceBounds::new([1920, 600], 2.0, NonZeroU32::new(4).unwrap())
+            .expect("valid GPU surface bounds"),
+    );
     let s2 = MountProfile::sandboxed(p2);
     let combined = s1.tightened(&s2);
     let combined_policy = combined.sandbox_policy().unwrap();
     assert_eq!(combined_policy.limits.max_nodes, 100);
     assert_eq!(combined_policy.limits.max_attribute_owners, 8);
     let bounds = combined_policy.gpu_surface.unwrap();
-    assert_eq!(bounds.attachment_extent, [1920, 720]);
-    assert_eq!(bounds.max_scale, 2.0);
-    assert_eq!(bounds.max_samples_per_pixel, NonZeroU32::new(4).unwrap());
+    assert_eq!(bounds.attachment_extent(), [1920, 720]);
+    assert_eq!(bounds.max_scale(), 2.0);
+    assert_eq!(bounds.max_samples_per_pixel(), NonZeroU32::new(4).unwrap());
 
     // Unproved gpu_surface (None) stays None even when combined with Some(_).
     let mut unproved = authoring_policy();

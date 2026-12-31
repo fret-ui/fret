@@ -2269,27 +2269,11 @@ EXISTING_LITERAL_SEAMS = {
             "SmolStr >, matched : FuzzyMatch"
         ),
     },
-    "crates/fret-base/src/controls/form/validation.rs": {
-        "ValidationKey": "control : ControlId, binding_generation : u32, validation_generation : u64",
-    },
-    "crates/fret-base/src/controls/toasts.rs": {
-        "Toast": "message : SmolStr, timeout : Option < Duration >, urgent : bool, action : Option < ActionId >",
-        "ToastPresentation": (
-            "id : ToastId, toast : & ' a Toast, node : Option < NodeId >, depth : Option < usize >, "
-            "peek_offset : f32, interactive : bool, timer : ToastTimer"
-        ),
-    },
     "crates/fret-base/src/controls/tree_view/mod.rs": {
         "IndentGuideSpan": "ancestor : TextRowKey, depth : usize, span : Range < f32 >",
         "IndentGuides": "spans : SmallVec < [ IndentGuideSpan ; 4 ] >",
         "StickyParent": "key : TextRowKey, label : SmolStr, depth : usize, offset : f64",
         "TreeRow": "key : Key, label : SmolStr, parent : Option < Key >, expanded : bool, disabled : bool",
-    },
-    "crates/fret-base/src/fuzzy.rs": {
-        "FuzzyMatch": "score : i64, byte_ranges : Vec < Range < usize > >, grapheme_ranges : Vec < Range < usize > >",
-    },
-    "crates/fret-base/src/overlay.rs": {
-        "OverlayOpenState": "requested_open : bool, presented : bool",
     },
     "crates/fret-base/src/projector.rs": {
         "Projection": (
@@ -2301,9 +2285,6 @@ EXISTING_LITERAL_SEAMS = {
         "PartBinding": "owner : PartOwner, node : NodeId",
         "PartOwner": "control : ControlId, part : PartId",
     },
-    "crates/fret-base/src/runtime/input.rs": {
-        "ControlInput": "target : NodeId, source : ChangeSource, seat : SeatId, event : ControlEvent",
-    },
     "crates/fret-base/src/spec.rs": {
         "ControlPartSpec": (
             "name : & ' static str, cardinality : PartCardinality, placement : PartPlacement, required_when : "
@@ -2311,16 +2292,10 @@ EXISTING_LITERAL_SEAMS = {
         ),
     },
     "crates/fret-base/src/step.rs": {
-        "ControlReadView": "accepted : & ' a UiValue, displayed : & ' a UiValue, writable : bool",
         "EditOrigin": "target : NodeId, surface : NodeId, seat : SeatId, source : ChangeSource",
         "StepOutput": "changes : Changes, effects : SmallVec < [ EffectOp ; 2 ] >, proposal : Option < EditProposal >",
     },
-    "crates/fret-base/src/virtual_axis.rs": {
-        "ReadingAnchor": "key : K, index : usize, within_row_offset : f64, at_tail : bool",
-        "StickyHeader": "index : usize, offset : f64",
-    },
     "crates/fret-base/src/write.rs": {
-        "EditKey": "control : ControlId, generation : u32, seat : SeatId, tx : u64",
         "WriteRejection": "code : SmolStr, message : SmolStr",
     },
     "crates/fret-canvas/src/lib.rs": {
@@ -2418,23 +2393,6 @@ EXISTING_LITERAL_SEAMS = {
         ),
         "MaterialShaderSite": "path : String, span : ( u32 , u32 )",
     },
-    "crates/fret-core/src/behaviors/edit_session.rs": {
-        "CoreEditProposal": (
-            "tx : TransactionId, phase : EditPhase, mode : EditMode, reason : ChangeReason, seat : SeatId, "
-            "surface : SurfaceOrigin, occupant : Option < OccupantId >, writer : Option < WriterAuthority >, "
-            "address_revision : Option < u64 >, readback_prop : Option < & ' static str >"
-        ),
-        "TransactionBatch": (
-            "tx : TransactionId, seat : SeatId, surface : SurfaceOrigin, reason : ChangeReason, entries : "
-            "SmallVec < [ TransactionEntry < Addr , Val > ; 2 ] >"
-        ),
-        "TransactionEntry": "address : Addr, expected_baseline : Val, mode : EditMode, phase : EditPhase",
-        "TransactionReceipt": (
-            "tx : TransactionId, targets : SmallVec < [ TransactionTargetReceipt < Addr , Val > ; 2 ] >, "
-            "undo_recorded : bool"
-        ),
-        "TransactionTargetReceipt": "address : Addr, canonical : Option < Val >, status : TransactionTargetStatus",
-    },
     "crates/fret-core/src/behaviors/focus.rs": {
         "FocusRecovery": "target : Option < NodeId >",
         "FocusScope": (
@@ -2518,20 +2476,6 @@ EXISTING_LITERAL_SEAMS = {
         ),
         "PlacementConstraints": "max : [ Option < f32 > ; 2 ], width : Option < f32 >",
     },
-    "crates/fret-core/src/behaviors/placement/pipeline.rs": {
-        "PlacementPolicy": "placement : Option < AnchorPlacement >, pipeline : PlacementPipeline",
-    },
-    "crates/fret-core/src/behaviors/scope.rs": {
-        "FocusScopeBranch": "scope : ScopeId, branch : OccupantId, opening_generation : u64",
-        "PopupHopCredential": (
-            "presented : bool, tree : TreeId, surface_root : NodeId, logical_opener : OccupantId, "
-            "opening_generation : u64"
-        ),
-        "ScopePolicy": (
-            "traps_tab : bool, dir_nav : NavTrap, pointer : bool, wheel : bool, dismiss : bool, shortcut : "
-            "bool, input_route_policy : InputRoutePolicy"
-        ),
-    },
     "crates/fret-core/src/behaviors/selection.rs": {
         "SeatSelectionCursor": "anchor : Option < K >, range_head : Option < K >",
         "SelectionDelta": "added : Vec < K >, removed : Vec < K >",
@@ -2539,15 +2483,10 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-core/src/behaviors/tooltip.rs": {
         "Tooltip": "content : NodeId, dwell_seconds : f32, jitter : f32, placement : Placement, interactive : bool",
     },
-    "crates/fret-core/src/behaviors/wake.rs": {
-        "WakeLease": "surface_root : NodeId, owner : Option < OccupantId >, reason : WakeReason, demand : WakeDemand",
-        "WakeLeaseSnapshot": "id : WakeLeaseId, lease : WakeLease",
-    },
     "crates/fret-core/src/diagnostics.rs": {
         "WakeSource": "kind : WakeSourceKind, node : Option < NodeId >",
     },
     "crates/fret-core/src/input/arena.rs": {
-        "AxisDragOptions": "negative : bool, positive : bool, claim_on_release : bool, scroll_handoff : bool",
         "GestureEvent": (
             "gesture : GestureId, candidate : ArenaCandidateId, owner : OwnerStamp, spec : GestureSpec, "
             "delivery : GestureDelivery"
@@ -2572,7 +2511,6 @@ EXISTING_LITERAL_SEAMS = {
             "DropZone ) >, session : & ' a DragSession"
         ),
         "DragPreview": "content : DragPreviewContent, offset : [ f32 ; 2 ]",
-        "SpringLoad": "dwell : Duration",
         "SpringLoadEvent": (
             "drag_id : TransferDragIdentity, surface : NodeId, target : OccupantId, opening_generation : "
             "Option < u64 >"
@@ -2589,9 +2527,6 @@ EXISTING_LITERAL_SEAMS = {
             "InputRoleBinding > ; 2 ] >"
         ),
         "EditReceiptDependency": "occupant : OccupantId, tx : TransactionId",
-    },
-    "crates/fret-core/src/input/gamepad.rs": {
-        "GamepadRepeatSettings": "initial_delay : Duration, repeat_interval : Duration, min_interval : Duration",
     },
     "crates/fret-core/src/input/keymap.rs": {
         "KeyBinding": (
@@ -2610,7 +2545,6 @@ EXISTING_LITERAL_SEAMS = {
         "DragPayload": "kind : DragKindId, handles : DragHandles, effect : DragEffect, text : Option < SmolStr >",
         "DropDestination": "surface : SurfaceOrigin, target : NodeId, target_identity : u64, zone : DropZone",
         "DropTarget": "accepts : SmallVec < [ DragKindId ; 2 ] >, zones : DropZones, allow_ui_descendant : bool",
-        "GestureSlop": "mouse : f32, touch : f32",
         "InputContext": (
             "surface : NodeId, seat : SeatId, device : InputDeviceId, hit_filter : Option < & ' a HitFilter < "
             "' a > >"
@@ -2620,16 +2554,11 @@ EXISTING_LITERAL_SEAMS = {
             "id : PointerId, button : PointerButton, target : NodeId, pointer_lock : bool, cancel_on_escape : "
             "bool"
         ),
-        "PointerDispatchOptions": (
-            "device : Option < InputDeviceId >, collect_gestures : Option < & ' a mut GestureCollection < ' a "
-            "> >"
-        ),
         "ScrollSample": (
             "source : ScrollSourceId, phase : ScrollPhase, delta : [ f32 ; 2 ], point : [ f32 ; 2 ], time_ns "
             ": u64"
         ),
         "ScrollSourceId": "device : InputDeviceId, pointer : PointerId, sequence : PhysicalSequenceId",
-        "ScrollWriteLease": "node : NodeId, axis : u8, owner : OwnerStamp",
         "SurfaceOrigin": "tree : TreeId, root : NodeId",
         "UiCue": (
             "source : NodeId, trigger : CueTrigger, cue : CueId, haptic : HapticKind, source_kind : "
@@ -2687,7 +2616,6 @@ EXISTING_LITERAL_SEAMS = {
             "id : NodeId, parent : Option < NodeId >, key : Option < SmolStr >, bounds : Rect, state : "
             "PseudoState, semantics : SemanticsNode"
         ),
-        "UiSnapshot": "nodes : Vec < SnapshotNode >, focused : Option < NodeId >",
     },
     "crates/fret-core/src/resource.rs": {
         "TextureResource": (
@@ -2704,18 +2632,11 @@ EXISTING_LITERAL_SEAMS = {
         "CompactAxisSizing": "u32",
         "ModBlurBreach": "radius_dp : f32, limit_dp : f32",
         "ModRuntimeDiagnostic": "code : & ' static str, usage : ModRuntimeUsage, limits : ModRuntimeUsage",
-        "ModRuntimeUsage": (
-            "offscreen_layers : u32, dynamic_ink_slots : u32, dynamic_gradient_slots : u32, "
-            "dynamic_clamp_calc_slots : u32, total_anim_tracks : u32, font_atlas_bytes : u64, "
-            "texture_atlas_bytes : u64"
-        ),
-        "SplitScopeConfig": "ratio : f32, min_split : f32, max_split : f32, min_field : f32, leaf_min : f32",
     },
     "crates/fret-core/src/runtime/theme_and_text.rs": {
         "NodeTypographySlots": "metrics_id : u32, color_ink : InkSlotId",
         "TextOutline": "width : f32, color : InkSlotId",
         "TextShadow": "offset : [ f32 ; 2 ], blur : f32, color : InkSlotId",
-        "ThemeScopeDiff": "paint : bool, metrics : [ u64 ; 4 ], layout : [ u64 ; 4 ]",
         "ThemeScopeEntry": (
             "ctx : ThemeContextId, parent : Option < ThemeScopeId >, overridden_schemas : [ u64 ; 4 ], "
             "theme_baseline : NodeTypographySlots, paint_dynamic_subs : Option < NonZeroU32 >"
@@ -2785,7 +2706,6 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-core/src/tree/mod_runtime.rs": {
         "ModFrameDiagnostic": "mod_id : ModRuntimeId, diagnostic : ModRuntimeDiagnostic, blur : Option < ModBlurBreach >",
-        "ModFrameUsage": "resources : ModRuntimeUsage, blur_radius_dp : f32",
     },
     "crates/fret-core/src/tree/paint_slots.rs": {
         "ThemedBackground": "gradient : Option < PaintTemplateId >, image : Option < PaintTemplateId >",
@@ -2840,10 +2760,6 @@ EXISTING_LITERAL_SEAMS = {
             "name : SmolStr, span : SourceSpan, channel : Option < VectorChannel >, instance_local : bool, "
             "local_declaration : Option < SourceSpan >"
         ),
-        "ParseLimits": "max_bytes : u32, max_depth : usize, max_errors : usize",
-    },
-    "crates/fret-data/src/environment.rs": {
-        "Breakpoints": "sm : f32, md : f32, lg : f32, xl : f32",
     },
     "crates/fret-data/src/expr.rs": {
         "LocalizationCall": (
@@ -2867,16 +2783,10 @@ EXISTING_LITERAL_SEAMS = {
         "PathAccess": "base : P, channel : Option < VectorChannel >",
     },
     "crates/fret-data/src/frame.rs": {
-        "AuthoredEdit": "mode : EditMode, phase : EditPhase, reason : ChangeReason, tx : TransactionId",
-        "EditSettlement": "tx : TransactionId, occupant : OccupantId, outcome : SettlementOutcome",
         "FrameEnvironment": "root : NodeId, surface : SurfaceEnvironment, system_locale : Option < & ' a str >",
         "FrameMountInputs": (
             "metrics : Option < SurfaceFrameInput >, frame_epoch : Option < u64 >, environment : Option < "
             "FrameEnvironment < ' a > >"
-        ),
-        "PublishedBatch": (
-            "id : PublishBatchId, actions : Vec < PublishedAction >, confirmations : Vec < "
-            "ConfirmationRequest >, settlements : Vec < EditSettlement >"
         ),
         "SurfaceFrame": (
             "tree : & ' a mut UiTree, store : & ' a mut DataStore, text : & ' a mut TextLayoutCache, "
@@ -2893,36 +2803,14 @@ EXISTING_LITERAL_SEAMS = {
             ": u64, offscreen_samples : u64"
         ),
     },
-    "crates/fret-data/src/patch/analysis.rs": {
-        "StaticAnalysis": "analysis_available : bool, errors : Vec < BlueprintError >, warnings : Vec < BlueprintError >",
-    },
     "crates/fret-data/src/patch/attachments.rs": {
         "DecoratorAttachment": "decorator : NodeId, primary : NodeId, route : Option < SmolStr >",
     },
     "crates/fret-data/src/patch/mod.rs": {
-        "BundleHostBindings": (
-            "externs : Vec < SmolStr >, actions : Vec < SmolStr >, token_schemas : Vec < SmolStr >, "
-            "record_fields : BTreeMap < u16 , Vec < String > >, host_schema_hash : Option < [ u8 ; 1 6 ] >"
-        ),
         "BundleRowTemplate": "site : ( u16 , u32 ), reference : SmolStr, entry : SmolStr",
-        "CompiledBundleOptions": (
-            "bindings : BundleHostBindings, row_templates : Vec < BundleRowTemplate >, internal_row_entries : "
-            "Vec < SmolStr >, profile : crate :: MountProfile, namespace : Option < crate :: MountId >"
-        ),
         "CustomPropSpec": "name : & ' static str, kind : ValueKind, required : bool",
         "EditorSubmitProvenance": "editor : OccupantId, draft_revision : u64, path_revision : u64",
-        "MountDelta": (
-            "spawned : Vec < NodeId >, props_changed : Vec < NodeId >, removed : Vec < NodeId >, "
-            "sessions_reset : Vec < NodeId >, parts_changed : Vec < NodeId >, reordered : Vec < NodeId >, "
-            "dirty_parents : Vec < NodeId >"
-        ),
-        "MountOptions": (
-            "namespace : Option < crate :: MountId >, track_changes : bool, allow_incomplete_parameters : "
-            "bool, environment : EnvironmentScope, presentation_seat : fret_core :: SeatId, input_roles : Vec "
-            "< ( SmolStr , fret_core :: SeatId ) >, virtual_adapters : Option < VirtualAdapters >"
-        ),
         "MountOwnership": "parent : NodeId, child : NodeId",
-        "PatchImpactReport": "survivors : Vec < ReloadSurvivor >, entering : Vec < NodeId >",
         "ReloadEvidence": (
             "key : Option < SmolStr >, handle : Option < SmolStr >, instance : Option < InstanceId >, ordinal "
             ": Option < usize >"
@@ -2982,22 +2870,6 @@ EXISTING_LITERAL_SEAMS = {
             ": Vec < ( Option < & ' a str > , u16 ) >"
         ),
         "BundleExtern": "descriptor : ExternSlotDesc, name : & ' a str, type_id : u16",
-    },
-    "crates/fret-data/src/sandbox.rs": {
-        "ActionPermission": "confirmation : Option < SmolStr >",
-        "GpuAdmissionLimits": (
-            "max_isolated_layers : u32, max_nesting_depth : u32, max_backdrop_blurs : u32, max_blur_radius : "
-            "u32, max_clip_paths : u32, max_offscreen_megapixels : u32"
-        ),
-        "GpuSurfaceBounds": "attachment_extent : [ u32 ; 2 ], max_scale : f32, max_samples_per_pixel : NonZeroU32",
-        "SandboxLimits": (
-            "max_nodes : usize, max_depth : usize, max_for_items : usize, max_bindings : usize, max_computed "
-            ": usize, max_expr_ops : usize, max_string_bytes : usize, max_patch_ops_per_batch : usize, "
-            "max_event_ops : usize, max_style_rules : usize, max_rules_per_bucket : usize, "
-            "max_visual_subscribers : usize, max_keyframes : usize, max_attribute_owners : usize, "
-            "max_overlays : usize, max_timers : usize, gpu : GpuAdmissionLimits"
-        ),
-        "ValidationIssue": "kind : ValidationKind, span : Span, message : String",
     },
     "crates/fret-data/src/schema.rs": {
         "ControlAttachError": (
@@ -3120,15 +2992,6 @@ EXISTING_LITERAL_SEAMS = {
             "value : InspectedValue < ' a >, dependencies : Vec < PathId >, dependents : Vec < PathId >, "
             "subscribers : Vec < BindingSubscriber < ' a > >, revision : Option < u64 >, writable : bool"
         ),
-    },
-    "crates/fret-data/src/store/eval.rs": {
-        "EvaluationFaultCounts": (
-            "zero_divisor : u64, integer_overflow : u64, non_finite : u64, inverted_clamp : u64, "
-            "animation_delay_out_of_range : u64"
-        ),
-    },
-    "crates/fret-data/src/store/subscriptions.rs": {
-        "FlushStats": "derived_evaluated : usize, bindings_evaluated : usize, bindings_patched : usize",
     },
     "crates/fret-data/src/value.rs": {
         "ValueKeyError": "ValueKind",
@@ -3350,9 +3213,6 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-syntax/src/lexer.rs": {
         "LexToken": "kind : K, range : TextRange",
         "LexerCheckpoint": "offset : u32, token_index : usize",
-    },
-    "crates/fret-syntax/src/lib.rs": {
-        "ParseLimits": "max_bytes : u32, max_depth : usize, max_errors : usize",
     },
     "crates/fret-syntax/src/span.rs": {
         "TextEdit": "range : TextRange, replacement : String",
@@ -4042,7 +3902,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 582),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 531),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

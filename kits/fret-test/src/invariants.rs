@@ -782,10 +782,7 @@ mod tests {
                 root,
                 event,
                 Default::default(),
-                PointerDispatchOptions {
-                    device: Some(device),
-                    ..Default::default()
-                },
+                PointerDispatchOptions::default().with(|options| options.device = Some(device)),
             )
         };
         for (index, (device, target)) in devices.into_iter().zip([left, right]).enumerate() {

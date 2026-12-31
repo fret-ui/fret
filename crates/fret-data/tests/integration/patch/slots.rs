@@ -5,7 +5,7 @@ use fret_data::{
     patch::{CustomTagSpec, MountOwnership, mount_blueprint, patch_blueprint},
 };
 
-use super::helpers::{TRACK_CHANGES, row};
+use super::helpers::{row, track_changes};
 
 #[test]
 fn material_parameter_layouts_and_render_slots_share_one_compiled_bundle() {
@@ -170,7 +170,7 @@ export component Main() { Card &card() { text_input &field(value: "original") } 
     let mut mounted = source()
         .compile(&[])
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let field = tree.children(mounted.root())[0];
     mounted.take_delta(&mut store);
@@ -258,7 +258,7 @@ curve_editor &curve
     )
     .compile(&tags)
     .unwrap()
-    .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+    .mount(&mut tree, &mut store, "Main", track_changes())
     .unwrap();
     let slot = mounted.host_slot("viewport_tools").unwrap();
     let panel = tree.children(mounted.root())[0];
@@ -333,7 +333,7 @@ export component Main() { host_slot &tools(key: "tools") }"#,
     .unwrap()
     .compile(&[])
     .unwrap()
-    .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+    .mount(&mut tree, &mut store, "Main", track_changes())
     .unwrap();
     let slot = mount.host_slot("tools").unwrap();
     let child = tree.spawn(NodeKind::Box, Default::default());
@@ -370,7 +370,7 @@ export component Main() { host_slot &tools(key: "tools") }"#,
     .unwrap()
     .compile(&tags)
     .unwrap()
-    .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+    .mount(&mut tree, &mut store, "Main", track_changes())
     .unwrap();
     let slot = mount.host_slot("tools").unwrap();
     let child = tree.spawn(NodeKind::Box, Default::default());

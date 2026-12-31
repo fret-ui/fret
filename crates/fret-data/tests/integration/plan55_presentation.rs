@@ -87,11 +87,9 @@ export component Main() {
 fn sandbox_bounds_static_drop_shadow_blur_and_charges_unproven_blur() {
     let namespace = MountId("mod.shadow".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [100, 100],
-        max_scale: 1.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new([100, 100], 1.0, NonZeroU32::MIN).expect("valid GPU surface bounds"),
+    );
     policy.limits.gpu.max_blur_radius = 8;
     let options = BundleMountOptions::default().with(|options| {
         options.sandbox = Some(&policy);
@@ -129,7 +127,7 @@ export component Main(radius: Length = 0px) {{
             );
         } else {
             assert!(matches!(result, Err(BundleError::Sandbox(issue))
-                if issue.kind == ValidationKind::GpuLimit(GpuAdmissionResource::BlurRadius)));
+                if issue.kind() == &ValidationKind::GpuLimit(GpuAdmissionResource::BlurRadius)));
         }
     }
 }
@@ -157,11 +155,10 @@ export component Main(heavy: Bool = false) {{
             let namespace = MountId("mod.blur".into());
             let mut policy = SandboxPolicy::for_mount(namespace.clone());
             policy.allow_read("radius");
-            policy.gpu_surface = Some(GpuSurfaceBounds {
-                attachment_extent: [100, 100],
-                max_scale: 2.0,
-                max_samples_per_pixel: NonZeroU32::MIN,
-            });
+            policy.gpu_surface = Some(
+                GpuSurfaceBounds::new([100, 100], 2.0, NonZeroU32::MIN)
+                    .expect("valid GPU surface bounds"),
+            );
             for limit in [bound.unwrap_or(32) * 2, bound.unwrap_or(32) * 2 - 1] {
                 policy.limits.gpu.max_blur_radius = limit;
                 let mut store = DataStore::new();
@@ -179,7 +176,7 @@ export component Main(heavy: Bool = false) {{
                 let result = bundle.mount("Main", &mut UiTree::new(), &mut store, options);
                 let actual = match result {
                     Ok(_) => None,
-                    Err(BundleError::Sandbox(issue)) => Some(issue.kind),
+                    Err(BundleError::Sandbox(issue)) => Some(issue.kind().clone()),
                     Err(e) => panic!("{property} {expr}: {e:?}"),
                 };
                 let expected = match bound {
@@ -199,11 +196,9 @@ fn sandbox_rejects_unbounded_dp_and_limits_dynamic_hud_blur() {
     let namespace = MountId("mod.zoom".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.allow_read("zoom");
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [100, 100],
-        max_scale: 1.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new([100, 100], 1.0, NonZeroU32::MIN).expect("valid GPU surface bounds"),
+    );
     policy.limits.gpu.max_blur_radius = 32;
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let zoom = store.path("zoom");
@@ -218,7 +213,7 @@ fn sandbox_rejects_unbounded_dp_and_limits_dynamic_hud_blur() {
     let source = "@fret(1)\nextern readonly zoom: Number\nexport component Main() { col(hud_scale: zoom) { frame &glass(w: 100px, h: 100px, backdrop_blur: 16dp) } }";
     let unbounded = FretBundle::compile_single_module(source).unwrap();
     assert!(
-        matches!(unbounded.mount("Main", &mut tree, &mut store, options), Err(BundleError::Sandbox(issue)) if issue.kind == ValidationKind::GpuBoundsUnproved)
+        matches!(unbounded.mount("Main", &mut tree, &mut store, options), Err(BundleError::Sandbox(issue)) if issue.kind() == &ValidationKind::GpuBoundsUnproved)
     );
     let bounded =
         FretBundle::compile_single_module(&source.replace("16dp", "clamp(0px, 16dp, 32px)"))
@@ -242,11 +237,10 @@ fn sandbox_rejects_unbounded_dp_and_limits_dynamic_hud_blur() {
 fn sandbox_charges_all_reduction_passes_at_the_proved_radius() {
     let namespace = MountId("mod.layers".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [1000, 1000],
-        max_scale: 2.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new([1000, 1000], 2.0, NonZeroU32::MIN)
+            .expect("valid GPU surface bounds"),
+    );
     let bundle = FretBundle::compile_single_module("@fret(1)\nexport component Main(heavy: Bool = false) { frame(backdrop_blur: heavy ? 20px : 12px) }").unwrap();
     // One scene copy, one capture, two ping-pong targets and four reductions.
     for limit in [8, 7] {
@@ -263,7 +257,7 @@ fn sandbox_charges_all_reduction_passes_at_the_proved_radius() {
             );
         } else {
             assert!(
-                matches!(result, Err(BundleError::Sandbox(issue)) if issue.kind == ValidationKind::GpuLimit(GpuAdmissionResource::OffscreenSamples))
+                matches!(result, Err(BundleError::Sandbox(issue)) if issue.kind() == &ValidationKind::GpuLimit(GpuAdmissionResource::OffscreenSamples))
             );
         }
     }
@@ -274,6 +268,6 @@ fn sandbox_charges_all_reduction_passes_at_the_proved_radius() {
         o.namespace = Some(&namespace);
     });
     assert!(
-        matches!(shadow.mount("Main", &mut UiTree::new(), &mut DataStore::new(), options), Err(BundleError::Sandbox(issue)) if issue.kind == ValidationKind::GpuBoundsUnproved)
+        matches!(shadow.mount("Main", &mut UiTree::new(), &mut DataStore::new(), options), Err(BundleError::Sandbox(issue)) if issue.kind() == &ValidationKind::GpuBoundsUnproved)
     );
 }

@@ -58,10 +58,7 @@ fn build() -> Result<(Workbench, Box<HostedSurface>)> {
         &mut tree,
         &mut store,
         "Workbench",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )?;
     let root = mount.root();
     let mut controls = BaseRuntime::default();

@@ -84,10 +84,7 @@ impl Cabinet {
                 &mut tree,
                 &mut store,
                 "ReferenceCabinet",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         runtime.attach(&mut tree, &mut store, &mount).unwrap();

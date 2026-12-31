@@ -32,15 +32,9 @@ export component AssetGrid() {
     GridViewport()
 }
 "#;
-const TRACK_CHANGES: MountOptions = MountOptions {
-    namespace: None,
-    track_changes: true,
-    allow_incomplete_parameters: false,
-    environment: fret_data::patch::EnvironmentScope::Surface,
-    presentation_seat: fret_core::SeatId::PRIMARY,
-    input_roles: Vec::new(),
-    virtual_adapters: None,
-};
+fn track_changes() -> MountOptions {
+    MountOptions::default().with(|options| options.track_changes = true)
+}
 
 #[test]
 fn prune_retires_only_removed_grids_and_recovers_from_expired_history() {
@@ -61,7 +55,7 @@ export component Main() {
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let [first, second, survivor] = tree.children(mount.root()).try_into().unwrap();
     let delta = mount.take_delta(&mut store);
@@ -140,7 +134,7 @@ fn tag_delta_reconfigures_in_place_and_reclaims_slots_when_retagged() {
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
-        .mount(&mut tree, &mut store, "AssetGrid", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "AssetGrid", track_changes())
         .unwrap();
     let id = tree.children(mounted.root())[0];
     assert_eq!(mounted.tag(id), Some(DATA_GRID_TAG.tag));
@@ -311,7 +305,7 @@ export component Inventory() {
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
-        .mount(&mut tree, &mut store, "Inventory", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Inventory", track_changes())
         .unwrap();
     let id = tree.children(mounted.root())[0];
     let mut runtime = GridMounts::default();
@@ -440,7 +434,7 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
     let mut mount = document()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
-        .mount(&mut tree, &mut store, "AssetGrid", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "AssetGrid", track_changes())
         .unwrap();
     let [id, landing]: [_; 2] = tree.children(mount.root()).try_into().unwrap();
     let mut grids = GridMounts::default();
@@ -553,7 +547,7 @@ fn delta_prunes_missing_roots_and_ignores_stale_spawned_nodes() {
         .unwrap()
         .compile(&[DATA_GRID_TAG])
         .unwrap()
-        .mount(&mut tree, &mut store, "AssetGrid", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "AssetGrid", track_changes())
         .unwrap();
     let root = tree.children(mounted.root())[0];
     let mut grids = GridMounts::default();

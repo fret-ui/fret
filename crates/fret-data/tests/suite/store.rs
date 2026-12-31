@@ -283,14 +283,12 @@ fn pre_applied_bindings_cancel_pending_work_for_their_property() {
     );
     store.replace_bindings(&tree, seeded, binding(Some(value)));
     store.replace_bindings(&tree, waiting, binding(None));
-    assert_eq!(
-        store.flush(&mut tree),
-        FlushStats {
-            bindings_evaluated: 1,
-            bindings_patched: 1,
-            ..FlushStats::default()
-        }
-    );
+    assert_eq!(store.flush(&mut tree), {
+        let mut stats = FlushStats::default();
+        stats.bindings_evaluated = 1;
+        stats.bindings_patched = 1;
+        stats
+    });
     assert_eq!(tree.kind(waiting), Some(&NodeKind::Text("updated".into())));
 }
 
@@ -321,14 +319,12 @@ fn pre_applied_focus_bindings_compare_against_the_seeded_selection() {
     );
     store.replace_bindings(&tree, node, binding(Some(UiValue::Bool(false))));
     let _ = store.set(path, UiValue::Bool(true));
-    assert_eq!(
-        store.flush(&mut tree),
-        FlushStats {
-            bindings_evaluated: 1,
-            bindings_patched: 1,
-            ..FlushStats::default()
-        }
-    );
+    assert_eq!(store.flush(&mut tree), {
+        let mut stats = FlushStats::default();
+        stats.bindings_evaluated = 1;
+        stats.bindings_patched = 1;
+        stats
+    });
     assert_eq!(
         tree.style(node).unwrap().focus_mode,
         fret_core::FocusMode::All
@@ -516,7 +512,7 @@ fn action_drain_applies_qualified_local_state_and_preserves_host_events() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     store.set_default(local, UiValue::I64(9));
@@ -555,7 +551,7 @@ fn relative_local_edits_use_one_baseline_and_respect_an_external_write() {
                 source_kind: ChangeSource::Mouse,
             }
         ));
-        assert!(store.publish_frame(tree, []).unwrap().actions.is_empty());
+        assert!(store.publish_frame(tree, []).unwrap().actions().is_empty());
         assert_eq!(store.get(path), Some(&UiValue::I64(expected)));
     };
     edit(&mut tree, &mut store, EditPhase::Begin, 0.0, start);
@@ -617,7 +613,7 @@ export component Main() { frame &editor }
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     let other = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -626,7 +622,7 @@ export component Main() { frame &editor }
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(store.get(path), Some(&2.into()));
@@ -635,7 +631,7 @@ export component Main() { frame &editor }
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(store.get(path), Some(&7.into()));
@@ -652,7 +648,7 @@ export component Main() { frame &editor }
     tree.with_input_origin(other, SeatId(5), |tree| mount.unmount(tree, &mut store));
     assert!(tree.kind(editor).is_none());
     let batch = store.publish_frame(&mut tree, []).unwrap();
-    assert!(batch.actions.is_empty());
+    assert!(batch.actions().is_empty());
     assert_eq!(store.get(path), Some(&2.into()));
 }
 
@@ -684,7 +680,7 @@ fn session_cancels_to_the_store_snapshot_without_overwriting_an_external_edit() 
                 source_kind: ChangeSource::Keyboard,
             },
         ));
-        assert!(store.publish_frame(tree, []).unwrap().actions.is_empty());
+        assert!(store.publish_frame(tree, []).unwrap().actions().is_empty());
         assert_eq!(store.get(path).and_then(UiValue::as_str), Some(expected));
     };
     edit(
@@ -799,7 +795,7 @@ fn keyed_projection_writes_only_its_matched_row_after_reorder() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     let Some(UiValue::List(rows)) = store.get(list) else {
@@ -1089,10 +1085,10 @@ fn non_finite_writes_are_rejected_at_every_numeric_leaf() {
     };
     assert!(tree.try_emit_action(action));
     let batch = store.publish_frame(&mut tree, []).unwrap();
-    assert!(batch.actions.is_empty());
-    assert_eq!(batch.settlements.len(), 1);
+    assert!(batch.actions().is_empty());
+    assert_eq!(batch.settlements().len(), 1);
     assert_eq!(
-        batch.settlements[0].outcome,
+        batch.settlements()[0].outcome(),
         fret_data::frame::SettlementOutcome::Rejected
     );
     assert_eq!(store.revision(path), revision);
@@ -1454,7 +1450,7 @@ fn asset_paths_have_their_own_origin_and_never_route_ui_writes() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(store.get(asset).and_then(UiValue::as_str), Some("ready"));

@@ -171,7 +171,7 @@ impl Tracker {
             .store
             .publish_frame(&mut self.tree, [&mut self.mount])?;
         let mut changed = false;
-        for item in batch.actions {
+        for item in batch.actions() {
             if let UiAction::Trigger { action, .. } = item.action {
                 changed |= match self.store.action_interner().resolve(action) {
                     Some("water.add") => self.pond.pour(),

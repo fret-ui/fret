@@ -107,8 +107,8 @@ impl Binding {
                 matches!(action, UiAction::SetPath {
                     source, path, seat, surface, tx, phase, channel: None,
                     mode: EditMode::Absolute(value), source_kind: origin, ..
-                } if *source == self.node && *path == self.path && *seat == edit.seat
-                    && *surface == ui.tree.surface_origin(ui.root()) && tx.0 == edit.tx
+                } if *source == self.node && *path == self.path && *seat == edit.seat()
+                    && *surface == ui.tree.surface_origin(ui.root()) && tx.0 == edit.tx()
                     && phase == expected_phase && value == expected_value && *origin == source_kind),
                 "expected {expected_phase:?} of {edit:?} with {expected_value:?}, got {action:?}"
             );
@@ -277,7 +277,7 @@ fn replay_form(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Observation
     );
     let proposed = UiValue::from(text.as_str());
     let edit = form.field.state(&ui).edit_key().expect("Field draft");
-    assert_eq!(edit.seat, PRIMARY);
+    assert_eq!(edit.seat(), PRIMARY);
     form.field.assert_actions(
         &mut ui,
         edit,
@@ -360,7 +360,10 @@ fn replay_form(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Observation
             assert_eq!(state.issue(), Some(&WriteIssue::Rejected(denial.clone())));
             assert_eq!(state.accepted_value(), &initial);
             assert_eq!(state.draft_phase(), Some(DraftPhase::Editing));
-            assert_ne!(state.edit_key().expect("reopened Field draft").tx, edit.tx);
+            assert_ne!(
+                state.edit_key().expect("reopened Field draft").tx(),
+                edit.tx()
+            );
             form.assert_text(&ui, &text);
             form.assert_feedback(&ui, Some(&denial));
             assert!(!acknowledge(&mut ui, edit, late.clone()));
@@ -542,7 +545,7 @@ impl Slider {
                 .consumed
         );
         let edit = self.binding.state(ui).edit_key().expect("Slider key step");
-        assert_eq!(edit.seat, PRIMARY);
+        assert_eq!(edit.seat(), PRIMARY);
         self.binding.assert_actions(
             ui,
             edit,
@@ -584,7 +587,7 @@ impl Slider {
             .state(ui)
             .edit_key()
             .expect("Slider pointer edit");
-        assert_eq!(edit.seat, self.seat);
+        assert_eq!(edit.seat(), self.seat);
         self.present(ui, frames, STORM_STEP, "range thumb pressed", before);
         self.binding.assert_actions(
             ui,

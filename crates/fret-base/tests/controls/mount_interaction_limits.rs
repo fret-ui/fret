@@ -86,12 +86,11 @@ impl Scene {
                 &mut self.tree,
                 &mut self.store,
                 "Main",
-                MountOptions {
-                    namespace: Some(namespace),
-                    track_changes: true,
-                    environment: EnvironmentScope::Shared(self.surface),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.namespace = Some(namespace);
+                    options.track_changes = true;
+                    options.environment = EnvironmentScope::Shared(self.surface);
+                }),
                 &policy,
                 CONTROL_TAGS,
             )
@@ -191,8 +190,8 @@ fn restricted_mounts_share_a_surface_without_sharing_modal_input_or_overlay_slot
         .apply(&mut ui.tree, &mut ui.store, &mut a, &tighter)
         .unwrap_err();
     assert_eq!(
-        issues[0].kind,
-        ValidationKind::Limit(SandboxLimit::Overlays)
+        issues[0].kind(),
+        &ValidationKind::Limit(SandboxLimit::Overlays)
     );
     assert!(ui.tree.layers().contains(a_modal.root));
     assert_eq!(ui.tree.focused(), Some(b_first));
@@ -349,7 +348,7 @@ fn hold_timers_are_admitted_per_mount_and_released_on_cancel_and_retirement() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .len(),
         1
     );
@@ -389,7 +388,7 @@ fn base_dialog_honors_overlay_admission_and_routes_local_backdrop_dismissal() {
         .iter()
         .find_map(|action| ui.base.edit_key_for_action(action))
         .expect("backdrop dismissal should request a port write");
-    assert_eq!(edit.control, first);
+    assert_eq!(edit.control(), first);
     assert!(ui.store.set(first_open, false.into()));
     let revision = ui.store.revision(first_open).unwrap();
     assert!(ui.base.acknowledge_write(

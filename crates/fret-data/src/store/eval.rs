@@ -11,6 +11,7 @@ data_records! {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 /// Cumulative arithmetic and animation delay faults recorded by the store.
+#[non_exhaustive]
 pub struct EvaluationFaultCounts {
     /// Number of operations with a zero divisor.
     pub zero_divisor: u64,
@@ -25,6 +26,12 @@ pub struct EvaluationFaultCounts {
 }
 
 impl EvaluationFaultCounts {
+    /// Updates selected fields and returns the resulting record.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     pub(super) fn record(&mut self, fault: crate::expr::EvalFault) {
         use crate::expr::EvalFault::*;
         let count = match fault {

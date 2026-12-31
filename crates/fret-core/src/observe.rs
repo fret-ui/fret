@@ -97,10 +97,8 @@ records! {
     #[derive(Clone, Default, PartialEq)]
     /// Detached semantic and visual observation of the retained tree.
     pub struct UiSnapshot {
-        /// Exposed nodes in the tree's snapshot traversal order.
-        pub nodes: Vec<SnapshotNode>,
-        /// Primary focus when the focused node is included in the snapshot.
-        pub focused: Option<NodeId>,
+        nodes: Vec<SnapshotNode>,
+        focused: Option<NodeId>,
     }
 }
 
@@ -172,6 +170,26 @@ impl Drop for ObserverDeferral<'_> {
 }
 
 impl UiSnapshot {
+    /// Edits the detached node list without affecting the live tree or captured focus.
+    pub fn nodes_mut(&mut self) -> &mut Vec<SnapshotNode> {
+        &mut self.nodes
+    }
+
+    /// Transfers the snapshot nodes in traversal order without cloning.
+    pub fn into_nodes(self) -> Vec<SnapshotNode> {
+        self.nodes
+    }
+
+    /// Exposed nodes in the tree's snapshot traversal order.
+    pub fn nodes(&self) -> &[SnapshotNode] {
+        &self.nodes
+    }
+
+    /// Primary focus when the focused node is included in the snapshot.
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focused
+    }
+
     /// Hashes the exposed nodes in traversal order and includes the projected focus.
     pub fn fingerprint(&self) -> u64 {
         let mut hash = FxHasher::default();

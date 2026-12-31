@@ -187,7 +187,12 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
         );
         ui.dispatch_raw(InputEvent::KeyUp { stroke });
         let [request]: [_; 1] = ui
-            .with_mount(|tree, store, _, mount| store.publish_frame(tree, [mount]).unwrap().actions)
+            .with_mount(|tree, store, _, mount| {
+                store
+                    .publish_frame(tree, [mount])
+                    .unwrap()
+                    .into_published_actions()
+            })
             .unwrap()
             .try_into()
             .unwrap();

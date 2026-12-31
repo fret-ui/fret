@@ -688,10 +688,7 @@ pub(super) fn run_t09() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let mut ui = HostedSurface::new(tree, store, Default::default(), mount.root());
@@ -1510,10 +1507,7 @@ pub(super) fn run_t09() {
             &mut left.tree,
             &mut left.store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     left.root = m.root();

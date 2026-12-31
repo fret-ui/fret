@@ -7,12 +7,9 @@ use unicode_segmentation::UnicodeSegmentation;
 /// An ordered subsequence or multi-term match in the original text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FuzzyMatch {
-    /// Higher scores prefer exact/contiguous runs, prefixes, and word starts.
-    pub score: i64,
-    /// Merged, sorted, half-open UTF-8 byte ranges, aligned to grapheme boundaries.
-    pub byte_ranges: Vec<Range<usize>>,
-    /// The same ranges in zero-based extended grapheme cluster indices.
-    pub grapheme_ranges: Vec<Range<usize>>,
+    score: i64,
+    byte_ranges: Vec<Range<usize>>,
+    grapheme_ranges: Vec<Range<usize>>,
 }
 
 /// Pluggable matcher for [`crate::Collection`] and command palette search.
@@ -238,6 +235,48 @@ fn fuzzy_match_single(text: &str, query: &str) -> Option<FuzzyMatch> {
 }
 
 impl FuzzyMatch {
+    /// Builds highlights from sorted, non-overlapping grapheme ranges in `label`.
+    /// Merges adjacent ranges and rejects empty, out-of-order or out-of-bounds spans.
+    pub fn from_grapheme_ranges(
+        label: &str,
+        score: i64,
+        ranges: impl IntoIterator<Item = Range<usize>>,
+    ) -> Option<Self> {
+        let mut result = Self {
+            score,
+            ..Self::default()
+        };
+        let mut clusters = label.grapheme_indices(true).enumerate().peekable();
+        for range in ranges {
+            if range.is_empty() || clusters.peek()?.0 > range.start {
+                return None;
+            }
+            while clusters.peek()?.0 < range.start {
+                clusters.next();
+            }
+            for _ in range {
+                let (index, (byte, cluster)) = clusters.next()?;
+                result.push_span(index, byte, cluster);
+            }
+        }
+        Some(result)
+    }
+
+    /// Higher scores prefer exact/contiguous runs, prefixes, and word starts.
+    pub fn score(&self) -> i64 {
+        self.score
+    }
+
+    /// Merged, sorted, half-open UTF-8 byte ranges, aligned to grapheme boundaries.
+    pub fn byte_ranges(&self) -> &[Range<usize>] {
+        &self.byte_ranges
+    }
+
+    /// The same ranges in zero-based extended grapheme cluster indices.
+    pub fn grapheme_ranges(&self) -> &[Range<usize>] {
+        &self.grapheme_ranges
+    }
+
     fn push_span(&mut self, index: usize, byte: usize, cluster: &str) {
         let next_byte = byte + cluster.len();
         if let Some(range) = self.grapheme_ranges.last_mut()
@@ -416,6 +455,23 @@ fn length_score(text: usize, query: usize) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_highlights_merge_whole_clusters_and_reject_invalid_spans() {
+        let label = "a\u{301}👩‍💻ab";
+        let hit = FuzzyMatch::from_grapheme_ranges(label, 42, [0..1, 1..2, 3..4]).unwrap();
+        assert_eq!(hit.score(), 42);
+        assert_eq!(hit.grapheme_ranges(), [0..2, 3..4]);
+        let highlights: Vec<_> = hit
+            .byte_ranges()
+            .iter()
+            .map(|r| &label[r.clone()])
+            .collect();
+        assert_eq!(highlights, ["a\u{301}👩‍💻", "b"]);
+        for invalid in [[0..1, 1..1], [0..2, 1..3], [2..3, 0..1], [0..1, 3..5]] {
+            assert!(FuzzyMatch::from_grapheme_ranges(label, 42, invalid).is_none());
+        }
+    }
 
     #[test]
     fn multi_term_cjk_and_fullwidth_match_out_of_order_with_highlights() {

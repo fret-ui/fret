@@ -190,7 +190,7 @@ export component Scene() {
         let mut ui = SceneBuilder::new(&source.replace("DENSITY", density), [480, 880]).mount();
         let viewport = ui.base.control(keyed(&ui, "toast_viewport")).unwrap();
         ui.base
-            .push_toast(&mut ui.tree, viewport, Toast::new("Done", None))
+            .push_toast(&mut ui.tree, viewport, Toast::new("Done"))
             .unwrap();
         ui.pump_until_settled().unwrap();
         for name in ["Apply", "Mapping", "Pinned", "Files", "Edit", "Day", "Week"] {

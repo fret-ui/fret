@@ -944,16 +944,16 @@ impl ColorPickerController {
             root,
             &kind,
             input,
-            AuthoredEdit {
-                tx: edit.tx,
-                phase: edit.phase,
+            AuthoredEdit::new(
                 mode,
-                reason: if session {
+                edit.phase,
+                if session {
                     ChangeReason::Drag
                 } else {
                     ChangeReason::Programmatic
                 },
-            },
+                edit.tx,
+            ),
         );
         if edit.phase == EditPhase::Cancel {
             let cancel = EventKind::named("cancel");
@@ -1221,7 +1221,7 @@ impl ColorPickerController {
             });
         }
         if phase != EditPhase::Begin {
-            let value = match published.edit.as_ref().map(|e| &e.mode) {
+            let value = match published.edit.as_ref().map(|e| e.mode()) {
                 Some(mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_))) => mode
                     .apply_to(&UiValue::F64(self.picker.number(field)))
                     .and_then(|n| n.as_f64()),
@@ -1560,7 +1560,7 @@ impl ColorPickerController {
             };
             let writer = stamp
                 .and_then(|stamp| stamp.edit.as_ref())
-                .and_then(|proposal| proposal.writer)
+                .and_then(|proposal| proposal.writer())
                 .unwrap_or_else(|| store.writer_authority(path));
             if editor.node != source
                 || surface_occupant.node != surface.root
@@ -1603,7 +1603,7 @@ impl ColorPickerController {
                 }
                 continue;
             };
-            let SettlementOutcome::Applied { revision } = receipt.outcome else {
+            let SettlementOutcome::Applied { revision } = receipt.outcome() else {
                 continue;
             };
             if self.has_active_edit()

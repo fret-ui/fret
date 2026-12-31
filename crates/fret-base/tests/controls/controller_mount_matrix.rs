@@ -133,12 +133,12 @@ impl Scene {
             &mut self.tree,
             &mut self.store,
             self.root,
-            ControlInput {
+            ControlInput::new(
                 target,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
     }
 

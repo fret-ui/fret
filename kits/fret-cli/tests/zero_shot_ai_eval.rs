@@ -743,7 +743,7 @@ fn publish_budget(
 ) -> EvalResult<()> {
     let batch = store.publish_frame(tree, [&mut *mount])?;
     base.flush_bundle(tree, store, mount)?;
-    base.settle_bundle_edits(tree, store, mount, &batch.settlements);
+    base.settle_bundle_edits(tree, store, mount, batch.settlements());
     Ok(())
 }
 

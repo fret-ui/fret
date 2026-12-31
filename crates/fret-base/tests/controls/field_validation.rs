@@ -361,7 +361,7 @@ fn commit_native_text_area(ui: &mut Harness) {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(
@@ -443,13 +443,14 @@ fn native_text_area_local_commit_and_submit_publish_in_the_same_batch() {
     commit_native_text_area(&mut ui);
     let editor = ui.tree.occupant_id(ui.node("editor")).unwrap();
     let batch = ui.publish();
-    assert!(batch.settlements.iter().any(|receipt| {
-        receipt.occupant == editor && matches!(receipt.outcome, SettlementOutcome::Applied { .. })
+    assert!(batch.settlements().iter().any(|receipt| {
+        receipt.occupant() == editor
+            && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
     }));
-    let [submit] = batch.actions.as_slice() else {
+    let [submit] = batch.actions() else {
         panic!(
             "expected the Form submit in the publication, got {:?}",
-            batch.actions
+            batch.actions()
         );
     };
     assert!(
@@ -458,7 +459,7 @@ fn native_text_area_local_commit_and_submit_publish_in_the_same_batch() {
         "{:?}",
         submit.action
     );
-    assert!(ui.publish().actions.is_empty());
+    assert!(ui.publish().actions().is_empty());
 }
 
 #[test]
@@ -474,11 +475,11 @@ fn retiring_the_local_editor_with_its_commit_cancels_the_dependent_submit() {
     let editor = ui.tree.occupant_id(ui.node("editor")).unwrap();
     let batch = ui.publish();
     assert!(!editor.is_live_in(&ui.tree));
-    assert!(batch.settlements.iter().any(|receipt| {
-        receipt.occupant == editor && receipt.outcome == SettlementOutcome::Retired
+    assert!(batch.settlements().iter().any(|receipt| {
+        receipt.occupant() == editor && receipt.outcome() == SettlementOutcome::Retired
     }));
-    assert!(batch.actions.is_empty());
-    assert!(ui.publish().actions.is_empty());
+    assert!(batch.actions().is_empty());
+    assert!(ui.publish().actions().is_empty());
 }
 
 #[test]
@@ -489,14 +490,14 @@ fn a_split_flush_keeps_the_local_editor_receipt_for_the_subsequent_submit() {
         .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
         .unwrap();
     let batch = ui.publish();
-    let [submit] = batch.actions.as_slice() else {
-        panic!("expected the deferred submit, got {:?}", batch.actions);
+    let [submit] = batch.actions() else {
+        panic!("expected the deferred submit, got {:?}", batch.actions());
     };
     assert!(
         matches!(&submit.action, UiAction::Trigger { payload: Some(value), .. }
         if value.as_str() == Some("Draft changed"))
     );
-    assert!(ui.publish().actions.is_empty());
+    assert!(ui.publish().actions().is_empty());
 }
 
 #[test]
@@ -669,12 +670,12 @@ fn invalid_roving_field_focuses_checked_or_first_enabled_item() {
             &mut ui.tree,
             &mut ui.store,
             ui.mount.root(),
-            ControlInput {
+            ControlInput::new(
                 target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Programmatic,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
         assert_eq!(ui.tree.focused(), Some(owner), "{group} {value}");
         assert_eq!(ui.submit_actions(), 0);
@@ -839,12 +840,12 @@ export component Editor() {
                     &mut ui.tree,
                     &mut ui.store,
                     ui.mount.root(),
-                    ControlInput {
-                        target: save,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Activate,
-                    },
+                    ControlInput::new(
+                        save,
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    ),
                 )
                 .is_none()
         );
@@ -935,7 +936,7 @@ fn same_length_secret_edits_invalidate_validation_and_can_restore_the_baseline()
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -1141,7 +1142,7 @@ fn validation_drops_out_of_order_results_after_value_change_rebind_and_unmount()
         .runtime
         .begin_field_validation(&mut ui.tree, field)
         .unwrap();
-    assert!(newer.validation_generation > older.validation_generation);
+    assert!(newer.validation_generation() > older.validation_generation());
     assert!(
         !ui.runtime
             .resolve_field_validation(&mut ui.tree, older, Err(duplicate()))
@@ -1199,8 +1200,8 @@ fn validation_drops_out_of_order_results_after_value_change_rebind_and_unmount()
         .begin_field_validation(&mut ui.tree, field)
         .unwrap();
     assert_ne!(
-        before_unmount.binding_generation,
-        before_rebind.binding_generation
+        before_unmount.binding_generation(),
+        before_rebind.binding_generation()
     );
     ui.runtime
         .unmount(&mut ui.tree, &mut ui.store, &mut ui.mount);

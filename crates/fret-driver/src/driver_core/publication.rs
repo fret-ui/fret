@@ -128,12 +128,12 @@ impl EditLeases {
                     tree,
                     store,
                     root,
-                    ControlInput {
-                        target: source,
+                    ControlInput::new(
+                        source,
+                        ChangeSource::Programmatic,
                         seat,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Cancel,
-                    },
+                        ControlEvent::Cancel,
+                    ),
                 );
             }
             tree.cancel_node_edits(source);
@@ -180,7 +180,7 @@ impl EditInterrupt {
 pub fn edit_transaction(item: &PublishedAction) -> Option<TransactionId> {
     item.edit
         .as_ref()
-        .map(|edit| edit.tx)
+        .map(|edit| edit.tx())
         .or(match item.action {
             UiAction::SetPath { tx, .. } => Some(tx),
             _ => None,
@@ -194,9 +194,12 @@ fn cancel_delivered_edit(mut item: PublishedAction) -> PublishedAction {
         EditMode::ScaleRatio(_) => EditMode::ScaleRatio(1.0),
     };
     if let Some(edit) = &mut item.edit {
-        edit.phase = EditPhase::Cancel;
-        edit.reason = ChangeReason::CaptureLost;
-        edit.mode = cancel_mode(&edit.mode);
+        *edit = fret_data::frame::AuthoredEdit::new(
+            cancel_mode(edit.mode()),
+            EditPhase::Cancel,
+            ChangeReason::CaptureLost,
+            edit.tx(),
+        );
     }
     if let UiAction::SetPath {
         phase,
@@ -256,9 +259,7 @@ fn fallback_error_after_publication_keeps_the_committed_batch() {
     )
     .unwrap();
     assert_eq!(error.unwrap().message, "after commit");
-    assert!(
-        matches!(batch.actions.as_slice(), [item] if matches!(item.action,
-        UiAction::Trigger { action: ActionId(7), .. }) && item.is_deliverable_in(&tree))
-    );
+    assert!(matches!(batch.actions(), [item] if matches!(item.action,
+        UiAction::Trigger { action: ActionId(7), .. }) && item.is_deliverable_in(&tree)));
     assert!(tree.pending_actions().is_empty());
 }

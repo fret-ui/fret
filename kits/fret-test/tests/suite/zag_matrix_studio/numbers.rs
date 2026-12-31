@@ -450,7 +450,7 @@ impl VectorCase<'_> {
     }
 
     fn commits(&self, ui: &mut FretTester, controls: &[ControlId], end: [f32; 2]) -> Vec<UiAction> {
-        let leader = ui.base.state(controls[0]).unwrap().edit_key().unwrap().tx;
+        let leader = ui.base.state(controls[0]).unwrap().edit_key().unwrap().tx();
         let path = ui.store.path("position");
         up(ui, end);
         tick(ui);

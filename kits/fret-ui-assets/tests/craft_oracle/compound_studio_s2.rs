@@ -471,7 +471,7 @@ export component Scene() {
         ui.dispatch_raw(event);
         ui.with_mount(|tree, store, _, mount| {
             let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
-            for published in &batch.actions {
+            for published in batch.actions() {
                 assert!(
                     controller
                         .handle_studio_channel(tree, store, mount, published)

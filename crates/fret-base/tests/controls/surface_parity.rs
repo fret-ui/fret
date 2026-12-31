@@ -16,7 +16,7 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintDraft, DataStore, MountId, SandboxPolicy, UiValue,
-    frame::{AuthoredEdit, SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
+    frame::{SettlementOutcome, SurfaceFrame, SurfaceFrameInput},
     parse_blueprint,
     patch::{MountAdmission, MountDelta, MountOptions, ResidentMountCandidate},
     runtime::MountedBundle,
@@ -45,11 +45,10 @@ fn mount_with_node_budget(
             tree,
             store,
             "Root",
-            MountOptions {
-                namespace: Some(namespace),
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
             &policy,
             CONTROL_TAGS,
         )
@@ -124,7 +123,7 @@ export component Main() {
     )
     .publish([&mut parent, &mut child], |_, _, _, _| {})
     .unwrap();
-    assert!(batch.actions.is_empty());
+    assert!(batch.actions().is_empty());
     assert!(parent.host_slot("child").is_none());
     assert!(tree.kind(trigger).is_none());
     assert!(controls.control(toggle).is_none());
@@ -299,10 +298,7 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 "Root",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         controls.attach(&mut tree, &mut store, &mount).unwrap();
@@ -440,10 +436,7 @@ export component Root() {
         &mut tree,
         &mut store,
         &parent,
-        &MountDelta {
-            parts_changed: vec![root, wrapper],
-            ..Default::default()
-        },
+        &MountDelta::default().with(|options| options.parts_changed = vec![root, wrapper]),
     );
     assert_eq!(controls.control(child_root), Some(child_id));
     assert_eq!(controls.part_owner(child_trigger), Some(child_owner));
@@ -566,7 +559,7 @@ export component Root() {
             assert!(tree.pending_actions().is_empty());
         } else {
             let batch = batch.unwrap();
-            assert_eq!(batch.actions.len(), 1);
+            assert_eq!(batch.actions().len(), 1);
             assert_eq!(delivered, [a, b]);
         }
     }
@@ -608,7 +601,7 @@ export component Root() {
     let tx = TransactionId::allocate();
     let origin = tree.surface_origin(surface);
     let queue = |tree: &mut UiTree, phase, delta| {
-        let mut proposal = CoreEditProposal::relative(
+        let proposal = CoreEditProposal::relative(
             tx,
             phase,
             delta,
@@ -616,8 +609,8 @@ export component Root() {
             SeatId::PRIMARY,
             origin,
         )
-        .with_occupant(source);
-        proposal.writer = Some(WriterAuthority::HostPath(host));
+        .with_occupant(source)
+        .with_writer(WriterAuthority::HostPath(host));
         assert!(tree.queue_path_proposal(
             source,
             host,
@@ -650,18 +643,18 @@ export component Root() {
 
     queue(&mut tree, EditPhase::Begin, 0.0);
     let batch = publish(&mut tree, &mut store, &mut controls, &mut mount).unwrap();
-    assert_eq!(batch.actions[0].edit_phase(), Some(EditPhase::Begin));
+    assert_eq!(batch.actions()[0].edit_phase(), Some(EditPhase::Begin));
     let local = controls
         .handle(
             &mut tree,
             &mut store,
             surface,
-            ControlInput {
-                target: trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Mouse,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                trigger,
+                ChangeSource::Mouse,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         )
         .unwrap();
     queue(&mut tree, EditPhase::Commit, 3.0);
@@ -687,9 +680,9 @@ export component Root() {
         controls.state(control).unwrap().accepted_value(),
         &UiValue::Bool(true)
     );
-    assert_eq!(batch.actions.len(), 1);
+    assert_eq!(batch.actions().len(), 1);
     assert!(
-        matches!(batch.actions[0].action, UiAction::SetPath { tx: actual, phase: EditPhase::Commit, mode: EditMode::RelativeDelta(delta), .. } if actual == tx && delta == 3.0)
+        matches!(batch.actions()[0].action, UiAction::SetPath { tx: actual, phase: EditPhase::Commit, mode: EditMode::RelativeDelta(delta), .. } if actual == tx && delta == 3.0)
     );
 }
 
@@ -726,12 +719,12 @@ export component Root() {
             &mut tree,
             &mut store,
             surface,
-            ControlInput {
-                target: trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Mouse,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                trigger,
+                ChangeSource::Mouse,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         )
         .unwrap();
     assert_eq!(
@@ -851,12 +844,12 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 mount.root(),
-                ControlInput {
-                    target: trigger,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Programmatic,
-                    event: ControlEvent::Activate,
-                }
+                ControlInput::new(
+                    trigger,
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate
+                )
             )
             .is_some()
     );
@@ -951,12 +944,12 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 mount.root(),
-                ControlInput {
-                    target: *trigger,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Keyboard,
-                    event: ControlEvent::Activate,
-                },
+                ControlInput::new(
+                    *trigger,
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap();
         let batch = if index == 0 {
@@ -975,16 +968,16 @@ export component Root() {
             .publish([&mut *mount], |_, _, _, _| {})
             .unwrap()
         };
-        assert_eq!(batch.actions.len(), 2);
+        assert_eq!(batch.actions().len(), 2);
         for (item, phase) in batch
-            .actions
+            .actions()
             .iter()
             .zip([EditPhase::Begin, EditPhase::Commit])
         {
             assert_eq!(item.edit_phase(), Some(phase));
             assert_eq!(item.writer, Some(writer));
             assert!(
-                matches!(item.action, UiAction::SetPath { tx, path, .. } if tx.0 == key.tx && path == *local)
+                matches!(item.action, UiAction::SetPath { tx, path, .. } if tx.0 == key.tx() && path == *local)
             );
         }
         assert_eq!(store.get(*path), Some(&rows));
@@ -1034,12 +1027,12 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 root,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Mouse,
-                    event: ControlEvent::Activate,
-                },
+                    ChangeSource::Mouse,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap();
         let batch = UiSurfaceRuntime::new(
@@ -1054,15 +1047,15 @@ export component Root() {
         )
         .publish([&mut mount], |_, _, _, _| {})
         .unwrap();
-        let [receipt] = batch.settlements.as_slice() else {
+        let [receipt] = batch.settlements() else {
             panic!("expected one receipt: {batch:?}");
         };
-        assert_eq!(receipt.tx.0, key.tx);
-        assert_eq!(receipt.occupant.node, node);
+        assert_eq!(receipt.tx().0, key.tx());
+        assert_eq!(receipt.occupant().node, node);
         assert!(if applied {
-            matches!(receipt.outcome, SettlementOutcome::Applied { .. })
+            matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
         } else {
-            receipt.outcome == SettlementOutcome::Rejected
+            receipt.outcome() == SettlementOutcome::Rejected
         });
         let state = controls.state(id).unwrap();
         assert_eq!(state.accepted_value(), &UiValue::Bool(applied));
@@ -1157,12 +1150,12 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 root,
-                ControlInput {
-                    target: change,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Mouse,
-                    event: ControlEvent::Activate,
-                },
+                ControlInput::new(
+                    change,
+                    ChangeSource::Mouse,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate
+                ),
             )
             .is_some()
     );
@@ -1213,7 +1206,7 @@ export component Root() {
         runtime
             .publish([&mut mount], |_, _, _, _| {})
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -1259,12 +1252,12 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 peer_root,
-                ControlInput {
-                    target: change,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Mouse,
-                    event: ControlEvent::Activate,
-                }
+                ControlInput::new(
+                    change,
+                    ChangeSource::Mouse,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate
+                )
             )
             .is_some()
     );
@@ -1713,12 +1706,12 @@ export component Root() {
                 &mut tree,
                 &mut store,
                 surface,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Mouse,
-                    event: ControlEvent::Activate,
-                },
+                    ChangeSource::Mouse,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap();
         assert_eq!(
@@ -1740,22 +1733,21 @@ export component Root() {
         );
         let batch = runtime.publish([&mut mount], |_, _, _, _| {}).unwrap();
         if recycle {
-            assert!(batch.actions.is_empty());
+            assert!(batch.actions().is_empty());
             assert!(runtime.controls.state(id).unwrap().edit_key().is_none());
         } else {
-            let [output] = batch.actions.as_slice() else {
+            let [output] = batch.actions() else {
                 panic!("expected one mounted request");
             };
             assert!(matches!(
                 output.action,
-                UiAction::Trigger { payload: Some(UiValue::Bool(true)), tx, .. } if tx.0 == key.tx
+                UiAction::Trigger { payload: Some(UiValue::Bool(true)), tx, .. } if tx.0 == key.tx()
             ));
-            assert!(matches!(output.edit, Some(AuthoredEdit {
-                mode: EditMode::Absolute(UiValue::Bool(true)),
-                phase: EditPhase::Commit,
-                reason: ChangeReason::TriggerToggle,
-                tx,
-            }) if tx.0 == key.tx));
+            let edit = output.edit.as_ref().unwrap();
+            assert_eq!(edit.mode(), &EditMode::Absolute(UiValue::Bool(true)));
+            assert_eq!(edit.phase(), EditPhase::Commit);
+            assert_eq!(edit.reason(), ChangeReason::TriggerToggle);
+            assert_eq!(edit.tx().0, key.tx());
         }
     }
 }

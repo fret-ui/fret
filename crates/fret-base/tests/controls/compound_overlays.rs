@@ -1868,7 +1868,7 @@ export component Main() {
         })
         .and_then(|action| base.edit_key_for_action(action))
         .expect("primary seat Space keyup must propose close");
-    assert_eq!(close_key.seat, SeatId::PRIMARY);
+    assert_eq!(close_key.seat(), SeatId::PRIMARY);
     let next_rev = store.revision(shown).unwrap() + 1;
     assert!(store.set(shown, UiValue::Bool(false)));
     assert!(base.acknowledge_write(

@@ -778,15 +778,18 @@ impl FretTester {
         }
     }
 
-    fn collect_batch(&mut self, mut batch: PublishedBatch) {
+    fn collect_batch(&mut self, batch: PublishedBatch) {
         #[cfg(any(feature = "stateful", all(test, feature = "surface-audit")))]
         if let Some(audit) = &mut self.replay_audit {
-            for item in &batch.actions {
+            for item in batch.actions() {
                 audit.observe_edit(&self.tree, &self.base, &item.action);
             }
         }
-        self.output.confirmations.append(&mut batch.confirmations);
-        self.output.actions.extend(batch.into_actions());
+        let (_, actions, confirmations, _) = batch.into_parts();
+        self.output.confirmations.extend(confirmations);
+        self.output
+            .actions
+            .extend(actions.into_iter().map(|item| item.action));
         self.output.cues.extend(self.tree.drain_cues());
     }
 

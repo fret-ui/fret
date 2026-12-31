@@ -253,7 +253,7 @@ impl Lease {
     fn is_current(self, controls: &BaseRuntime) -> bool {
         self.key.is_some_and(|key| {
             controls
-                .state(key.control)
+                .state(key.control())
                 .and_then(|state| state.edit_key())
                 == Some(key)
         })
@@ -431,7 +431,7 @@ impl Ui {
                     &mut self.tree,
                     &mut self.store,
                     &app.mount,
-                    &pending.batch.settlements,
+                    pending.batch.settlements(),
                 );
             }
             pending.stage = BatchStage::Delivery;
@@ -1217,12 +1217,12 @@ impl Session {
         let batch = &pending.batch;
         let deliverable = || {
             batch
-                .actions
+                .actions()
                 .iter()
                 .filter(|item| item.is_deliverable_in(&ui.tree))
         };
         let mut strings = ActionStrings::Measure(0);
-        let mut count = batch.settlements.len();
+        let mut count = batch.settlements().len();
         let mut begins = 0;
         let mut commits = 0;
         for item in deliverable() {
@@ -1256,11 +1256,11 @@ impl Session {
             }
             self.actions.actions.push_reserved(pod);
         }
-        for receipt in &batch.settlements {
+        for receipt in batch.settlements() {
             remove_leases(&mut self.pending, |lease| {
-                lease.tx == receipt.tx.0 && lease.source == receipt.occupant.node
+                lease.tx == receipt.tx().0 && lease.source == receipt.occupant().node
             });
-            let (status, revision) = match receipt.outcome {
+            let (status, revision) = match receipt.outcome() {
                 SettlementOutcome::Applied { revision } => (FRET_OK, revision),
                 SettlementOutcome::Rejected => (FRET_ERR_REJECTED, 0),
                 SettlementOutcome::Superseded => (FRET_ERR_BUSY, 0),
@@ -1268,8 +1268,8 @@ impl Session {
             };
             self.actions.actions.push_reserved(FretActionPod {
                 kind: FRET_ACTION_SETTLEMENT,
-                tx: receipt.tx.0,
-                source_identity: self.ui.tree.semantics_id(receipt.occupant.node),
+                tx: receipt.tx().0,
+                source_identity: self.ui.tree.semantics_id(receipt.occupant().node),
                 revision,
                 status,
                 ..Default::default()
@@ -1356,7 +1356,7 @@ fn encode_action(
         }
     };
     let mut pod = FretActionPod {
-        tx: item.edit.as_ref().map_or(tx, |edit| edit.tx).0,
+        tx: item.edit.as_ref().map_or(tx, |edit| edit.tx()).0,
         source_identity: ui.tree.semantics_id(source),
         seat: seat.0,
         source_kind: source_code(source_kind),
@@ -1384,7 +1384,7 @@ fn encode_action(
                 pod.point_bits = point.map(f32::to_bits);
             }
             if let Some(edit) = &item.edit {
-                tape.edit(&mut pod, edit.phase, edit.reason, &edit.mode)?;
+                tape.edit(&mut pod, edit.phase(), edit.reason(), edit.mode())?;
             }
             (Some(*action), None)
         }
@@ -1755,8 +1755,8 @@ export component Main() {
         let size = session.size.changed([320.0, 200.0, 1.0]).unwrap();
         ui.publish(size, session.clock, true).unwrap();
         let published = &ui.pending_bundle_batch.as_ref().unwrap().batch;
-        let [action] = published.actions.as_slice() else {
-            panic!("{:?}", published.actions)
+        let [action] = published.actions() else {
+            panic!("{:?}", published.actions())
         };
         assert!(matches!(
             action.action,
@@ -1829,12 +1829,12 @@ export component Main() {
                             &mut ui.tree,
                             &mut ui.store,
                             ui.root,
-                            fret_base::ControlInput {
+                            fret_base::ControlInput::new(
                                 target,
-                                seat: SeatId::PRIMARY,
-                                source: ChangeSource::Keyboard,
-                                event: fret_base::ControlEvent::Activate,
-                            },
+                                ChangeSource::Keyboard,
+                                SeatId::PRIMARY,
+                                fret_base::ControlEvent::Activate,
+                            ),
                         )
                         .unwrap();
                 }

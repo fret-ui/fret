@@ -440,7 +440,7 @@ export component Main() { if false { Form() } }
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }

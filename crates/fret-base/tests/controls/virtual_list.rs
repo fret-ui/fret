@@ -258,14 +258,14 @@ fn lanes_sticky_push_off_and_pins_share_a_bounded_window() {
     assert_eq!(plan.window, 3..15);
     assert_eq!(plan.pinned_indices, [0, 24]);
     let sticky = plan.sticky.unwrap();
-    assert_eq!((sticky.index, sticky.offset), (0, -7.0));
+    assert_eq!((sticky.index(), sticky.offset()), (0, -7.0));
     assert_eq!(plan.indices().count(), 14);
 
     let frame = axis.begin_frame(30.0, 10.0, ScrollAnchor::Start);
     let plan = axis.plan(&frame, 0, &headers, &[9]);
     assert_eq!(plan.visible, 9..12);
     let sticky = plan.sticky.unwrap();
-    assert_eq!((sticky.index, sticky.offset), (9, 0.0));
+    assert_eq!((sticky.index(), sticky.offset()), (9, 0.0));
     assert!(plan.pinned_indices.is_empty());
 
     let mut frame = axis.begin_frame(80.0, 10.0, ScrollAnchor::Start);

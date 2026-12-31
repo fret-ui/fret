@@ -399,7 +399,7 @@ impl Workspace {
                     [&mut self.mount, self.inspector.skin_mount()],
                     self.hierarchy.controller_mount(),
                 )?;
-                published.extend(batch.actions);
+                published.extend(batch.into_published_actions());
             }
             self.diagnostics.record_input(ui, event, response);
         }
@@ -2838,10 +2838,7 @@ fn mount_surface(
         &mut tree,
         &mut store,
         template,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )?;
     let mut ui = Box::new(HostedSurface::new(
         tree,
