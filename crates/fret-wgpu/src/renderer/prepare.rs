@@ -2787,6 +2787,61 @@ fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn shared_host_rect_matches_separately_resolved_paint_and_ring_clips() {
+    use fret_render::{ClipShape, Color, QuadDecoration, QuadPaint};
+
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 64.,
+        height: 64.,
+        scale_factor: 1.,
+    };
+    let mut prepare = |separate: bool| {
+        let mut list = DrawList::new();
+        if separate {
+            // Narrow only the paint parent. The inner hard clip still fits entirely inside.
+            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                4., 4., 56., 56.,
+            ))));
+        }
+        list.push(DrawCmd::PushClip(ClipShape::host_rect(Rect::new(
+            8., 8., 48., 48.,
+        ))));
+        let decoration = list.push_decoration(&QuadDecoration::default().with(|d| {
+            d.ring_width = 2.;
+            d.ring_color = Color::WHITE;
+        }));
+        list.push_quad(
+            Rect::new(6., 6., 32., 32.),
+            Color::BLACK,
+            Default::default(),
+            1.,
+            QuadPaint::default().with(|p| p.decoration = Some(decoration)),
+        );
+        list.push(DrawCmd::PopClip);
+        if separate {
+            list.push(DrawCmd::PopClip);
+        }
+        let mut state = renderer.create_pass_state();
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        assert_eq!(stats.quad_instances, 1);
+        let clips = &state.geometry.gpu_clips;
+        let [paint, _, _, ring] = state.frame_buffers.uploads.instances.words[3];
+        assert_eq!(clips.len(), if separate { 2 } else { 1 });
+        assert_eq!(paint != ring, separate);
+        [paint, ring].map(|id| clips[(id - 1) as usize])
+    };
+    let shared = prepare(false);
+    let reference = prepare(true);
+    assert_eq!(bytemuck::bytes_of(&shared), bytemuck::bytes_of(&reference));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn clipped_layer_with_an_icon_collects_once_when_admission_fits() {
     use fret_render::{ClipShape, Color, Corners, Icon, IconPath, IconStyle, Rect};
 

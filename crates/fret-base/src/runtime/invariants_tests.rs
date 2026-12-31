@@ -64,6 +64,16 @@ export component Main() { col &panel {
         base.reconcile(&mut tree, &mut store, &mounted, &churn);
         assert_eq!(base.scratch.control_nodes_visited, 0);
     }
+    // Publication and direct bundle flushes must share the warmed property buffer.
+    let buffer = base.scratch.unowned_delta.props_changed.as_ptr();
+    for value in [false, true] {
+        assert!(store.set(enabled, value.into()));
+        base.flush(&mut tree, &mut store, &mut mounted).unwrap();
+        let changed = &base.scratch.unowned_delta.props_changed;
+        assert_eq!(changed.len(), nodes.len());
+        assert_eq!(changed.as_ptr(), buffer);
+        assert_eq!(base.scratch.control_nodes_visited, 0);
+    }
     assert!(store.set(attach, true.into()));
     base.flush_bundle(&mut tree, &mut store, &mut mounted)
         .unwrap();
@@ -83,6 +93,110 @@ export component Main() { col &panel {
         base.state(id).unwrap().accepted_value(),
         &UiValue::Bool(false)
     );
+}
+
+#[test]
+fn last_descendant_watcher_tracks_structural_and_session_changes_together() {
+    for (watcher, expected) in [
+        (
+            "field { text_input @wire(headless::Field::Input) }",
+            [1, 0, 0],
+        ),
+        (
+            "menu { row @wire(headless::Menu::Trigger)\n col @wire(headless::Menu::Content) }",
+            [0, 1, 0],
+        ),
+        (
+            "popover { row @wire(headless::Popover::Trigger)\n col @wire(headless::Popover::Content) }",
+            [0, 0, 1],
+        ),
+    ] {
+        let source = |attached: bool| {
+            let (path, opacity, control) = if attached {
+                ("second", "0.5", watcher)
+            } else {
+                ("first", "1.0", "")
+            };
+            format!(
+                r#"@fret(1)
+extern first: String
+extern second: String
+export component Main() {{ col {{
+    text_input &editor(value <=> {path})
+    row &panel(opacity: {opacity})
+    {control}
+}} }}"#
+            )
+        };
+        let (mut base, mut tree, mut store, mut mounted) = mount(&source(false));
+        let editor = mounted.named_node("editor").unwrap();
+        let panel = mounted.named_node("panel").unwrap();
+        let instance = mounted.root_instance();
+        for attached in [true, false, true, false] {
+            base.scratch.control_nodes_visited = 0;
+            let mut changes = 0;
+            base.reload_with_mount_deltas(
+                &mut tree,
+                &mut store,
+                &mut mounted,
+                parse_blueprint(&source(attached)).unwrap(),
+                |_, _, _, delta| {
+                    assert!(delta.props_changed.contains(&panel), "{delta:?}");
+                    assert!(delta.sessions_reset.contains(&editor), "{delta:?}");
+                    changes = delta.props_changed.len() + delta.sessions_reset.len();
+                },
+            )
+            .unwrap();
+            assert!(changes > 0);
+            let controls = &base.mount_controls[&instance];
+            assert_eq!(
+                [controls.fields, controls.menus, controls.content_owners],
+                if attached { expected } else { [0; 3] },
+                "{watcher}"
+            );
+            assert_eq!(base.controls.is_empty(), !attached);
+            assert_eq!(
+                base.scratch.control_nodes_visited,
+                if attached { changes } else { 0 }
+            );
+        }
+    }
+}
+
+#[test]
+fn controller_free_flush_updates_native_editor_and_seat_scope() {
+    let source = r#"@fret(1)
+extern locked: Bool
+export component Main() { col {
+    text_input &editor(readonly: locked)
+    if locked { row(key: "scope") @input_seat(.hud) { text_input } }
+} }"#;
+    let seat = SeatId(4);
+    let (mut base, mut tree, mut store, mut mounted) = mount_blueprint(
+        parse_blueprint(source).unwrap(),
+        MountOptions {
+            input_roles: vec![("hud".into(), seat)],
+            ..Default::default()
+        },
+    );
+    let editor = mounted.named_node("editor").unwrap();
+    let locked = store.path("locked");
+    for value in [true, false, true, false] {
+        assert!(store.set(locked, value.into()));
+        base.flush_bundle(&mut tree, &mut store, &mut mounted)
+            .unwrap();
+        assert!(base.controls.is_empty());
+        assert_eq!(base.scratch.control_nodes_visited, 0);
+        assert!(tree.text_edit(editor).is_some());
+        assert_eq!(base.index.authored_read_only.contains(&editor), value);
+        assert_eq!(
+            tree.pseudo_state(editor).contains(PseudoState::READ_ONLY),
+            value
+        );
+        let scope = value.then(|| tree.find_by_key(mounted.root(), "scope").unwrap());
+        assert_eq!(tree.seat_default_scope(seat), scope);
+        assert_eq!(base.owned_seat_scopes.get(&seat).map(|o| o.node), scope);
+    }
 }
 
 #[test]

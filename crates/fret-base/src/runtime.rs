@@ -741,10 +741,7 @@ impl BaseRuntime {
     ) -> bool {
         if self.owns(tree, store) && self.check_bundle_owner(tree, store, mount).is_ok() {
             let instance = mount.root_instance();
-            let mut delta = self.mount_controls.get_mut(&instance).map_or_else(
-                || std::mem::take(&mut self.scratch.unowned_delta),
-                |mounted| std::mem::take(&mut mounted.delta),
-            );
+            let mut delta = self.take_mount_delta(instance);
             mount.take_delta_into(store, &mut delta);
             self.reconcile_controls(tree, store, mount, &delta);
             self.recycle_mount_delta(instance, delta);

@@ -117,8 +117,15 @@ impl Report {
         }
     }
 
+    /// Explicit keys win. A non-object receipt cannot replace structured measurements.
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
-        self.details = details;
+        if let Some(existing) = self.details.as_object_mut() {
+            if let serde_json::Value::Object(mut incoming) = details {
+                existing.append(&mut incoming);
+            }
+        } else {
+            self.details = details;
+        }
         self
     }
 }

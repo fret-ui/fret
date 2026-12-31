@@ -30,6 +30,7 @@ impl StageAllocations {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameAllocations {
+    pub setup: StageAllocations,
     pub input: StageAllocations,
     pub controls: StageAllocations,
     pub vm_flush: StageAllocations,
@@ -41,7 +42,8 @@ pub struct FrameAllocations {
 
 impl FrameAllocations {
     pub fn cpu_bytes(&self) -> u64 {
-        self.input.bytes
+        self.setup.bytes
+            + self.input.bytes
             + self.controls.bytes
             + self.vm_flush.bytes
             + self.layout_text.bytes
@@ -65,6 +67,7 @@ impl FrameAllocations {
             })
         };
         serde_json::json!({
+            "setup": ranks(|f| f.setup),
             "input": ranks(|f| f.input), "controls": ranks(|f| f.controls),
             "vm_flush": ranks(|f| f.vm_flush), "layout_text": ranks(|f| f.layout_text),
             "paint_extract": ranks(|f| f.paint_extract), "wgpu_prepare": ranks(|f| f.wgpu_prepare),
@@ -507,10 +510,7 @@ pub fn profile_with(
 }
 impl Report {
     /// Keep measured stage details when the workload adds its validation receipt.
-    pub fn with_profile_details(mut self, mut details: serde_json::Value) -> Self {
-        if let Some(profile) = self.details.as_object_mut() {
-            details.as_object_mut().unwrap().append(profile);
-        }
+    pub fn with_profile_details(self, details: serde_json::Value) -> Self {
         self.with_details(details)
     }
 
@@ -549,6 +549,56 @@ mod tests {
             assert_eq!(profile.pacing.as_ref().unwrap()["missed_deadlines"], 3);
             assert_eq!(profile.stage_breakdown.total.p50_ms, (warmup + 1) as f64);
         }
+    }
+
+    #[test]
+    fn setup_and_render_allocations_reconcile_with_the_frame() {
+        let frame = measure_stages(None, |stages| {
+            let start = Instant::now();
+            stages.setup.measure(|| {
+                std::hint::black_box(Box::new(1_u64));
+            });
+            stages.wgpu_prepare.measure(|| {
+                std::hint::black_box(Box::new(1_u32));
+            });
+            (GpuMetrics::default(), timeline(start))
+        });
+        let stages = frame.stages.unwrap();
+        assert_eq!(stages.setup, StageAllocations { count: 1, bytes: 8 });
+        assert_eq!(frame.cpu_allocated_bytes, 8);
+        assert_eq!(
+            frame.measurement.bytes,
+            stages.cpu_bytes() + stages.wgpu_prepare.bytes
+        );
+        assert_eq!(
+            frame.measurement.allocations,
+            stages.setup.count + stages.wgpu_prepare.count
+        );
+        let summary = FrameAllocations::summarize(&[stages]);
+        assert_eq!(summary["setup"]["median"]["bytes"], 8);
+        assert_eq!(summary["setup"]["max"]["count"], 1);
+    }
+
+    #[test]
+    fn receipts_merge_explicit_keys_and_preserve_measurements_across_non_objects() {
+        use serde_json::json;
+        let report = Report::skip("test", "fixture").with_details(json!(42));
+        assert_eq!(report.details, 42);
+        let report = report
+            .with_details(json!({
+                "stage_allocations": {"setup": 1}, "directions": {"up": 2}, "verified": false
+            }))
+            .with_details(json!({"name": "scene"}))
+            .with_profile_details(json!({"verified": true}))
+            .with_profile_details(json!([1]))
+            .with_details(json!(null));
+        assert_eq!(
+            report.details,
+            json!({
+                "stage_allocations": {"setup": 1}, "directions": {"up": 2},
+                "name": "scene", "verified": true
+            })
+        );
     }
 
     #[test]

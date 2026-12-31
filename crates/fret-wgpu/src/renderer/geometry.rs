@@ -181,16 +181,16 @@ impl FlatOrder {
         else {
             return false;
         };
-        if self.pending.len() == Self::MAX_ITEMS || key.transform != 0 {
+        // Only defer keys that flush can reconstruct losslessly.
+        if self.pending.len() == Self::MAX_ITEMS
+            || key
+                != (BatchKey {
+                    opaque_cover: key.opaque_cover,
+                    ..BatchKey::new(key.op, 0)
+                })
+        {
             return false;
         }
-        debug_assert_eq!(
-            key,
-            BatchKey {
-                opaque_cover: key.opaque_cover,
-                ..BatchKey::new(key.op, 0)
-            }
-        );
         if Some(pipeline) < self.highest {
             let Some(left) = self.comparisons_left.checked_sub(self.pending.len()) else {
                 return false;
@@ -1146,11 +1146,7 @@ impl WgpuUiRenderer {
                             .resolve_clip(shape, snap)
                             .ok_or(RenderError::InvalidDrawPayload)?;
                         // Hard clips often start from the same parent for paint and rings.
-                        // A chain identifies one immutable record within this walk.
-                        let shared_parent = contour.hard
-                            && clip.chain == host_clip.chain
-                            && clip.rect == host_clip.rect
-                            && clip.path_depth == host_clip.path_depth;
+                        let shared_parent = contour.hard && clip == host_clip;
                         clip = geometry.clip_shape(
                             clip,
                             contour,
@@ -1685,6 +1681,47 @@ mod tests {
             };
             assert_eq!(batches(&geometry.batcher), batches(&reference));
         }
+    }
+
+    #[test]
+    fn flat_order_rejects_keys_it_cannot_reconstruct() {
+        let mut order = FlatOrder::default();
+        order.begin(true);
+        let bounds = Bounds::from_rect(Rect::new(0., 0., 8., 8.));
+        let key = BatchKey::new(Draw(DrawPipeline::SimpleQuad), 0);
+        assert!(order.defer(
+            BatchKey {
+                opaque_cover: true,
+                ..key
+            },
+            bounds
+        ));
+        for other in [
+            BatchKey {
+                transform: 1,
+                ..key
+            },
+            BatchKey { scope: 1, ..key },
+            BatchKey {
+                barrier: true,
+                ..key
+            },
+            BatchKey {
+                scissor: HardwareScissor::logical(bounds),
+                ..key
+            },
+            BatchKey {
+                vertex_count: 6,
+                ..key
+            },
+            BatchKey {
+                non_planar_transform: true,
+                ..key
+            },
+        ] {
+            assert!(!order.defer(other, bounds));
+        }
+        assert_eq!(order.pending, [(DrawPipeline::SimpleQuad, bounds, true)]);
     }
 
     #[test]
