@@ -71,6 +71,18 @@ impl<T> Slots<T> {
             i
         }
     }
+    pub(super) fn put(&mut self, index: usize, value: T) {
+        if index == self.high {
+            self.push(value);
+        } else {
+            assert!(
+                self.pages[index / PAGE][index % PAGE]
+                    .replace(value)
+                    .is_none()
+            );
+            self.vacant -= 1;
+        }
+    }
     pub(super) fn remove(&mut self, free: &mut Vec<usize>, i: usize) {
         assert!(
             self.pages[i / PAGE][i % PAGE].take().is_some(),

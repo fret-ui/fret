@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicUsize, Ordering},
@@ -49,6 +50,7 @@ impl UiTree {
         } else {
             SmallVec::new()
         };
+        self.note(root, Caps::MOUNT);
         self.register_retained_scope(
             root,
             ScopeKind::Mount,

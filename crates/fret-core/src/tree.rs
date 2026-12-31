@@ -1,5 +1,6 @@
 //! Structure-of-Arrays retained [`UiTree`] with `O(dirty)` invalidation tracking.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     iter::successors,
     ops::{Index, IndexMut},
@@ -446,9 +447,66 @@ pub use node::NodeMut;
 use style::StyleColumns;
 pub use style::{ClipPath, CornerRadiusMode, NodeStyle};
 
+bitflags! {
+    /// Monotone over one slot generation. Only spawning a new node clears bits.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct NodeCapabilities: u32 {
+        const MOUNT = 1 << 0;
+        const VISUAL_LINKS = 1 << 1;
+        const ACTIVE_DESCENDANT = 1 << 2;
+        const DESCRIPTIONS = 1 << 3;
+        const ANNOUNCEMENTS = 1 << 4;
+        const WAKE = 1 << 5;
+        const INPUT = 1 << 6;
+        const FOCUS = 1 << 7;
+        const MOTION = 1 << 8;
+        const EXIT = 1 << 9;
+        const PARKED_PANEL = 1 << 10;
+        const ITEM_GROUP = 1 << 11;
+        const THEME = 1 << 12;
+        const SCROLL_MOTION = 1 << 13;
+        const KEYED = 1 << 14;
+        const OCCUPANT = 1 << 15;
+        const CHILDREN = 1 << 16;
+        const TEXT = 1 << 17;
+        const STATE = 1 << 18;
+        const SEMANTICS = 1 << 19;
+        const PAINT = 1 << 20;
+        const SCROLL = 1 << 21;
+        const SURFACE = 1 << 22;
+        const LAID_OUT = 1 << 23;
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct NodeLinks {
+    pub(crate) parent: Option<NodeId>,
+    // Scoped wake leases and accessibility subscriptions register through &UiTree.
+    // Publication uses their own locks. Retirement has exclusive tree access.
+    capabilities: std::sync::atomic::AtomicU32,
+}
+
+impl NodeLinks {
+    pub(crate) fn capabilities(&self) -> Caps {
+        Caps::from_bits_retain(self.capabilities.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn note(&self, cap: Caps) {
+        if !self.capabilities().contains(cap) {
+            self.capabilities.fetch_or(cap.bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+impl UiTree {
+    pub(crate) fn note(&self, id: NodeId, cap: Caps) {
+        if let Some(link) = self.links.get(id) {
+            link.note(cap);
+        }
+    }
+}
+
 records! {
-    #[derive(Clone, Default)]
-    pub(crate) struct NodeLinks { pub(crate) parent: Option<NodeId> }
     #[derive(Clone, Copy)]
     #[derive(PartialEq)]
     pub(crate) struct MaterialParameters { pub bytes: [u8; 64], pub len: u8 }
@@ -685,9 +743,9 @@ pub(crate) struct SurfacePaint {
 // Declare node columns and subtree cleanup together.
 macro_rules! tree_columns {
     (
-        maps { $($map_vis:vis $map:ident: $value:ty
+        maps { $($map_vis:vis $map:ident [$map_cap:ident]: $value:ty
             $(=> $doc:literal $get:ident -> $out:ty $([$($method:ident),+])?)?,)* }
-        sets { $($set_vis:vis $set:ident,)* }
+        sets { $($set_vis:vis $set:ident [$set_cap:ident],)* }
         fields { $($field_vis:vis $field:ident: $ty:ty,)* }
         groups { $($group_vis:vis $group:ident: $group_ty:ty,)* }
     ) => {
@@ -716,12 +774,27 @@ macro_rules! tree_columns {
         }
         impl UiTree {
             $($(#[doc = $doc] pub fn $get(&self, id: NodeId) -> $out { self.$map.get(id)$($(.$method())+)? })?)*
-            fn clear_columns(&mut self, id: NodeId) {
-                self.styles.sizing.virtual_offsets.remove(id);
+            fn clear_columns(&mut self, id: NodeId, caps: Caps) {
+                if caps.contains(Caps::PAINT) && !self.styles.sizing.virtual_offsets.is_empty() {
+                    self.styles.sizing.virtual_offsets.remove(id);
+                }
                 self.styles.remove(id);
-                self.remove_key_index(id);
-                $(self.$map.remove(id);)*
-                $(self.$set.remove(&id);)*
+                self.kinds.remove(id);
+                if caps.contains(Caps::KEYED) { self.remove_key_index(id); }
+                debug_assert!(!self.keys.contains_key(id));
+                debug_assert!(!self.child_lists.contains_key(id));
+                $(
+                    if caps.contains(Caps::$map_cap) && !self.$map.is_empty() {
+                        self.$map.remove(id);
+                    }
+                    debug_assert!(!self.$map.contains_key(id), "unmarked {}", stringify!($map));
+                )*
+                $(
+                    if caps.contains(Caps::$set_cap) && !self.$set.is_empty() {
+                        self.$set.remove(&id);
+                    }
+                    debug_assert!(!self.$set.contains(&id), "unmarked {}", stringify!($set));
+                )*
             }
 
             /// Drains an owned tree one column at a time for allocator diagnostics. Call `release`
@@ -740,66 +813,66 @@ macro_rules! tree_columns {
 
 tree_columns! {
     maps {
+        pub(crate) text_styles [TEXT]: SparseSecondaryMap<NodeId, TextStyle>
+            => "Borrows the node's explicit text style, when one is set." text_style -> Option<&TextStyle>,
+        pub(crate) text_glyph_modifiers [TEXT]: SparseSecondaryMap<NodeId, crate::text::TextGlyphModifier>
+            => "Borrows the node's paint-only glyph callback." text_glyph_modifier -> Option<&crate::text::TextGlyphModifier>,
+        pub(crate) text_alignments [TEXT]: SparseSecondaryMap<NodeId, TextVerticalAlign>,
+        pub(crate) material_parameters [PAINT]: SparseSecondaryMap<NodeId, MaterialParameters>,
+        pub(crate) material_paint_leases [PAINT]: SparseSecondaryMap<NodeId, crate::MaterialPaintLease>,
+        pub(crate) pseudo [STATE]: NodeMap<PseudoState>
+            => "Returns the node's effective pseudo state, including inherited state." pseudo_state -> PseudoState [copied, unwrap_or_default],
+        pub(crate) local_pseudo [STATE]: SparseSecondaryMap<NodeId, PseudoState>,
+        pub(crate) pseudo_watches [STATE]: SparseSecondaryMap<NodeId, crate::state::PseudoWatch>,
+        pub(crate) state_attrs [STATE]: SparseSecondaryMap<NodeId, crate::state::StateAttrs>,
+        pub(crate) state_attr_watches [STATE]: SparseSecondaryMap<NodeId, crate::state::StateAttrWatch>,
+        pub(crate) focus_within [STATE]: SparseSecondaryMap<NodeId, crate::state::FocusWithin>,
+        pub(crate) transforms [PAINT]: SparseSecondaryMap<NodeId, Transform2d>
+            => "Returns the current retained visual transform, when present." transform -> Option<Transform2d> [copied],
+        transform_origin_sources [PAINT]: SparseSecondaryMap<NodeId, TransformOriginSources>,
+        pub(crate) layer_projections [PAINT]: SparseSecondaryMap<NodeId, LayerProjection>,
+        nonzero_z_children [CHILDREN]: SparseSecondaryMap<NodeId, usize>,
+        pub(crate) scroll_offsets [SCROLL]: SparseSecondaryMap<NodeId, [f64; 2]>
+            => "Returns the horizontal and vertical logical scroll offsets at full precision." scroll_offset_f64 -> [f64; 2] [copied, unwrap_or_default],
+        pub(crate) scroll_scene_origins [SCROLL]: SparseSecondaryMap<NodeId, [f64; 2]>,
+        pub(crate) scroll_content_extents [SCROLL]: SparseSecondaryMap<NodeId, [f32; 2]>,
+        pub(crate) scroll_progress_limits [SCROLL]: SparseSecondaryMap<NodeId, [f32; 2]>,
+        viewport_contents [SCROLL]: SparseSecondaryMap<NodeId, [f32; 2]>,
+        surface_paint [SURFACE]: SparseSecondaryMap<NodeId, SurfacePaint>,
+        viewport_shrink [SCROLL]: SparseSecondaryMap<NodeId, f32>,
+        sprite_fits [PAINT]: SparseSecondaryMap<NodeId, TextureFit>
+            => "Returns the sprite fit, or the default fit when no override is stored." sprite_fit -> TextureFit [copied, unwrap_or_default],
+        nine_slice_styles [PAINT]: SparseSecondaryMap<NodeId, NineSliceStyle>
+            => "Returns the sprite's nine-slice painting policy or its default." nine_slice_style -> NineSliceStyle [copied, unwrap_or_default],
+        sprite_radial_fills [PAINT]: SparseSecondaryMap<NodeId, SpriteRadialFill>
+            => "Returns the optional radial mask used to paint the sprite." sprite_radial_fill -> Option<SpriteRadialFill> [copied],
+        pub(crate) color_matrices [PAINT]: SparseSecondaryMap<NodeId, ColorMatrix>
+            => "Borrows the node's explicit color filter, when one is installed." color_matrix -> Option<&ColorMatrix>,
+        backdrop_saturations [PAINT]: SparseSecondaryMap<NodeId, f32>,
+        pub(crate) texture_resources [PAINT]: SparseSecondaryMap<NodeId, crate::TextureResource>,
+        pub(crate) atlas_regions [PAINT]: SparseSecondaryMap<NodeId, crate::resource::SpriteAtlasBinding>,
+        pub(crate) semantics [SEMANTICS]: SparseSecondaryMap<NodeId, SemanticsNode>,
+        pub(crate) debug_origins [SEMANTICS]: SparseSecondaryMap<NodeId, crate::debug_origin::Binding>,
+        pub(crate) inline_text_alt [TEXT]: SparseSecondaryMap<NodeId, crate::text::RichInlineAlt>,
+        pub(crate) control_semantics [SEMANTICS]: SparseSecondaryMap<NodeId, crate::semantics::ControlSemantics>,
+        pub(crate) control_semantic_feedback [SEMANTICS]: SparseSecondaryMap<NodeId, crate::semantics::SemanticFeedback>,
+        pub(crate) parked_panels [PARKED_PANEL]: SparseSecondaryMap<NodeId, crate::OccupantEpoch>,
+        pub(crate) text_edits [TEXT]: SparseSecondaryMap<NodeId, TextEditState>,
+        pub(crate) text_decorations [TEXT]: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
+        pub(crate) text_decoration_overrides [TEXT]: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverride>,
+        themed_backgrounds [PAINT]: SparseSecondaryMap<NodeId, ThemedBackground>,
+        pub(crate) frozen_corners [PAINT]: SparseSecondaryMap<NodeId, Corners>,
+        pub(crate) frozen_corner_smoothing [PAINT]: SparseSecondaryMap<NodeId, f32>,
+        frozen_backgrounds [PAINT]: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
+        flow_indices [ITEM_GROUP]: SparseSecondaryMap<NodeId, item_group::FlowIndex>,
+        flow_slots [ITEM_GROUP]: SparseSecondaryMap<NodeId, usize>,
+        pub(crate) item_groups [ITEM_GROUP]: SparseSecondaryMap<NodeId, item_group::ItemGroupBounds>,
+    }
+    sets { pub(crate) pseudo_dirty [STATE], pub(crate) state_attr_dirty [STATE], pub(crate) finished_editing [TEXT], pub(crate) text_effect_nodes [TEXT], pub(crate) text_selection_scopes [TEXT], pub(crate) control_suppress_default_click [SEMANTICS], pub(crate) control_debug_overlay [SEMANTICS], anim_frame_requests [STATE], }
+    fields {
         pub(crate) kinds: KindColumn,
         keys: SparseSecondaryMap<NodeId, KeyEntry>,
         pub(crate) child_lists: SparseSecondaryMap<NodeId, SmallVec<[NodeId; 4]>>,
-        pub(crate) text_styles: SparseSecondaryMap<NodeId, TextStyle>
-            => "Borrows the node's explicit text style, when one is set." text_style -> Option<&TextStyle>,
-        pub(crate) text_glyph_modifiers: SparseSecondaryMap<NodeId, crate::text::TextGlyphModifier>
-            => "Borrows the node's paint-only glyph callback." text_glyph_modifier -> Option<&crate::text::TextGlyphModifier>,
-        pub(crate) text_alignments: SparseSecondaryMap<NodeId, TextVerticalAlign>,
-        pub(crate) material_parameters: SparseSecondaryMap<NodeId, MaterialParameters>,
-        pub(crate) material_paint_leases: SparseSecondaryMap<NodeId, crate::MaterialPaintLease>,
-        pub(crate) pseudo: NodeMap<PseudoState>
-            => "Returns the node's effective pseudo state, including inherited state." pseudo_state -> PseudoState [copied, unwrap_or_default],
-        pub(crate) local_pseudo: SparseSecondaryMap<NodeId, PseudoState>,
-        pub(crate) pseudo_watches: SparseSecondaryMap<NodeId, crate::state::PseudoWatch>,
-        pub(crate) state_attrs: SparseSecondaryMap<NodeId, crate::state::StateAttrs>,
-        pub(crate) state_attr_watches: SparseSecondaryMap<NodeId, crate::state::StateAttrWatch>,
-        pub(crate) focus_within: SparseSecondaryMap<NodeId, crate::state::FocusWithin>,
-        pub(crate) transforms: SparseSecondaryMap<NodeId, Transform2d>
-            => "Returns the current retained visual transform, when present." transform -> Option<Transform2d> [copied],
-        transform_origin_sources: SparseSecondaryMap<NodeId, TransformOriginSources>,
-        pub(crate) layer_projections: SparseSecondaryMap<NodeId, LayerProjection>,
-        nonzero_z_children: SparseSecondaryMap<NodeId, usize>,
-        pub(crate) scroll_offsets: SparseSecondaryMap<NodeId, [f64; 2]>
-            => "Returns the horizontal and vertical logical scroll offsets at full precision." scroll_offset_f64 -> [f64; 2] [copied, unwrap_or_default],
-        pub(crate) scroll_scene_origins: SparseSecondaryMap<NodeId, [f64; 2]>,
-        pub(crate) scroll_content_extents: SparseSecondaryMap<NodeId, [f32; 2]>,
-        pub(crate) scroll_progress_limits: SparseSecondaryMap<NodeId, [f32; 2]>,
-        viewport_contents: SparseSecondaryMap<NodeId, [f32; 2]>,
-        surface_paint: SparseSecondaryMap<NodeId, SurfacePaint>,
-        viewport_shrink: SparseSecondaryMap<NodeId, f32>,
-        sprite_fits: SparseSecondaryMap<NodeId, TextureFit>
-            => "Returns the sprite fit, or the default fit when no override is stored." sprite_fit -> TextureFit [copied, unwrap_or_default],
-        nine_slice_styles: SparseSecondaryMap<NodeId, NineSliceStyle>
-            => "Returns the sprite's nine-slice painting policy or its default." nine_slice_style -> NineSliceStyle [copied, unwrap_or_default],
-        sprite_radial_fills: SparseSecondaryMap<NodeId, SpriteRadialFill>
-            => "Returns the optional radial mask used to paint the sprite." sprite_radial_fill -> Option<SpriteRadialFill> [copied],
-        pub(crate) color_matrices: SparseSecondaryMap<NodeId, ColorMatrix>
-            => "Borrows the node's explicit color filter, when one is installed." color_matrix -> Option<&ColorMatrix>,
-        backdrop_saturations: SparseSecondaryMap<NodeId, f32>,
-        pub(crate) texture_resources: SparseSecondaryMap<NodeId, crate::TextureResource>,
-        pub(crate) atlas_regions: SparseSecondaryMap<NodeId, crate::resource::SpriteAtlasBinding>,
-        pub(crate) semantics: SparseSecondaryMap<NodeId, SemanticsNode>,
-        pub(crate) debug_origins: SparseSecondaryMap<NodeId, crate::debug_origin::Binding>,
-        pub(crate) inline_text_alt: SparseSecondaryMap<NodeId, crate::text::RichInlineAlt>,
-        pub(crate) control_semantics: SparseSecondaryMap<NodeId, crate::semantics::ControlSemantics>,
-        pub(crate) control_semantic_feedback: SparseSecondaryMap<NodeId, crate::semantics::SemanticFeedback>,
-        pub(crate) parked_panels: SparseSecondaryMap<NodeId, crate::OccupantEpoch>,
-        pub(crate) text_edits: SparseSecondaryMap<NodeId, TextEditState>,
-        pub(crate) text_decorations: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
-        pub(crate) text_decoration_overrides: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverride>,
-        themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
-        pub(crate) frozen_corners: SparseSecondaryMap<NodeId, Corners>,
-        pub(crate) frozen_corner_smoothing: SparseSecondaryMap<NodeId, f32>,
-        frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
-        flow_indices: SparseSecondaryMap<NodeId, item_group::FlowIndex>,
-        flow_slots: SparseSecondaryMap<NodeId, usize>,
-        pub(crate) item_groups: SparseSecondaryMap<NodeId, item_group::ItemGroupBounds>,
-    }
-    sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, pub(crate) control_suppress_default_click, pub(crate) control_debug_overlay, anim_frame_requests, }
-    fields {
         pub(crate) editor_readbacks: crate::text::EditorReadbacks,
         pub(crate) source_revision: u64,
         pub(crate) document_selections: Vec<crate::text::ActiveDocument>,
@@ -819,6 +892,7 @@ tree_columns! {
         paint_mutation_rev: u64,
         paint_rev_observed: std::sync::atomic::AtomicBool,
         global_paint_rev: u64,
+        global_ink_rev: u64,
         pub(crate) state_attr_names: crate::state::StateAttrNames,
         pub(crate) visual_links: crate::state::VisualLinks,
         paint_order_revision: u64,
@@ -974,6 +1048,7 @@ impl UiTree {
     /// This does not dirty the current frame; use `mark_dirty(id, DirtyFlags::PAINT)` for that.
     pub fn request_anim_frame(&mut self, id: NodeId) {
         if self.links.contains_key(id) {
+            self.note(id, Caps::STATE);
             self.anim_frame_requests.insert(id);
         }
     }
@@ -1176,6 +1251,15 @@ impl UiTree {
         pub(crate) fn has_visual_transforms(&self) -> bool = !self.transforms.is_empty() || !self.scroll_offsets.is_empty() || !self.scroll_scene_origins.is_empty() || !self.layer_projections.is_empty() || self.has_sticky_nodes() || self.scroll_motion.has_overshoot() || self.motion.flips.running() || self.has_frozen_exit_transforms();
         pub(crate) fn paint_order_revision(&self) -> u64 = self.paint_order_revision;
         pub(crate) fn invalidate_paint_order(&mut self) -> () = {
+            // Layer and exit changes can affect presentation outside the lexical branch.
+            self.paint_band_revisions().clear();
+            self.bump_paint_order();
+        };
+        pub(crate) fn invalidate_branch_order(&mut self, id: NodeId) -> () = {
+            self.invalidate_paint_band_path(id);
+            self.bump_paint_order();
+        };
+        fn bump_paint_order(&mut self) -> () = {
             self.dirty_visuals = true;
             self.layout.dirty_all_surfaces();
             self.paint_order_revision = self.paint_order_revision.wrapping_add(1);
@@ -1186,6 +1270,7 @@ impl UiTree {
             let needs_layout = !TextStyle::defaulted(self.text_styles.get(id))
                 .layout_equivalent(TextStyle::defaulted(style.as_ref()));
             let has_effect = style.as_ref().is_some_and(|style| style.text_effect.is_some());
+            self.note(id, Caps::TEXT);
             if update_sparse(&mut self.text_styles, id, style) {
                 self.layout.invalidate_text_envelope(id);
                 self.track_text_effect(id, has_effect);
@@ -1208,6 +1293,7 @@ impl UiTree {
             if self.update_animated_material_payload(id, parameters) {
                 return Ok(());
             }
+            self.note(id, Caps::PAINT);
             if update_sparse(&mut self.material_parameters, id, parameters) { self.mark_dirty(id, Dirty::PAINT); }
             Ok(())
         };
@@ -1424,7 +1510,10 @@ impl UiTree {
     }
 
     fn insert_node(&mut self, parent: Option<NodeId>, kind: NodeKind, style: NodeStyle) -> NodeId {
-        let id = self.links.insert(NodeLinks { parent });
+        let id = self.links.insert(NodeLinks {
+            parent,
+            ..Default::default()
+        });
         self.dirty.insert(id, (DirtyFlags::empty(), 0));
         self.subtree_paint_rev.insert(id, 0);
         if !matches!(kind, NodeKind::Box) {
@@ -1434,14 +1523,20 @@ impl UiTree {
         self.spatial.insert(id);
         self.layout.spawn(id, parent);
         if parent.is_none() {
+            self.note(id, Caps::SURFACE);
             self.surface_paint.insert(id, SurfacePaint::default());
         }
         if self.styles.visual[id].text_color != Color::BLACK {
             self.ensure_projected_foreground_color(id);
         }
         self.refresh_typography_node(id, true);
-        self.sync_sticky_node(id);
-        self.update_focus_candidate(id);
+        if self.styles.layout[id].position == crate::layout::Position::Sticky {
+            self.sync_sticky_node(id);
+        }
+        if self.styles.flags[id].focus_mode() == FocusMode::All || self.styles.flags[id].autofocus()
+        {
+            self.update_focus_candidate(id);
+        }
         self.track_observation(|stats| stats.spawned += 1);
         self.invalidate(id, DirtyFlags::ALL, InvalidationCause::Topology);
         if let Some(parent) = parent {
@@ -1520,6 +1615,7 @@ impl UiTree {
             let nodes = self.keyed_nodes.entry(key.clone()).or_default();
             let slot = nodes.len();
             nodes.push(id);
+            self.note(id, Caps::KEYED);
             self.keys.insert(id, KeyEntry { name: key, slot });
             self.mark_semantics(id);
         }
@@ -1777,35 +1873,87 @@ impl UiTree {
         Ok(removed)
     }
 
+    #[cfg(debug_assertions)]
+    fn assert_retired(&self, id: NodeId) {
+        assert!(self.visual_links_retired(id));
+        assert!(self.a11y_changes.retired(id));
+        assert!(self.wake_registry.retired(id));
+        assert!(self.input_retired(id));
+        assert!(self.focus.retired(id));
+        assert!(self.scope_tree.retired(id));
+        assert!(self.layer_registrations_retired(id));
+        assert!(self.motion.retired(id));
+        assert!(self.exit_retired(id));
+        assert!(self.theme_scopes.retired(id));
+        assert!(self.scroll_motion.retired(id));
+        assert!(self.occupants.retired(id));
+        assert!(!self.styles.sizing.virtual_offsets.contains_key(id));
+    }
+
     fn remove_detached_subtrees(&mut self, mut stack: SmallVec<[NodeId; 16]>) {
         let record_removals = self.removals.begin();
+        let record_a11y = self.a11y_changes.begin_removals();
         while let Some(curr) = stack.pop() {
-            self.forget_mount_interaction_scope(curr);
-            self.remove_visual_links(curr);
-            self.retire_active_descendant(curr);
-            self.retire_control_descriptions(curr);
-            self.a11y_changes.remove_node(curr);
-            self.wake_registry.retire_owner(curr);
-            self.wake_registry.retire_surface(curr);
-            self.remove_input_node(curr);
-            self.remove_focus_node(curr);
-            self.motion.remove(curr);
-            self.invalidate_exit(curr);
-            self.forget_exit_presentation(curr);
-            self.parked_panels.remove(curr);
-            self.clear_item_group_on_remove(curr);
-            self.remove_node_theme(curr);
-            self.stop_scroll_motion(curr);
+            let caps = self.links[curr].capabilities();
+            if caps.contains(Caps::MOUNT) {
+                self.forget_mount_interaction_scope(curr);
+            }
+            if caps.contains(Caps::VISUAL_LINKS) {
+                self.remove_visual_links(curr);
+            }
+            if caps.contains(Caps::ACTIVE_DESCENDANT) {
+                self.retire_active_descendant(curr);
+            }
+            if caps.contains(Caps::DESCRIPTIONS) {
+                self.retire_control_descriptions(curr);
+            }
+            // Even a plain node must publish removal to structural subscribers.
+            let announcements = caps.contains(Caps::ANNOUNCEMENTS);
+            if record_a11y || announcements {
+                self.a11y_changes
+                    .remove_node(curr, announcements, record_a11y);
+            }
+            if caps.contains(Caps::WAKE) {
+                self.wake_registry.retire_owner(curr);
+                self.wake_registry.retire_surface(curr);
+            }
+            // Pending chords also reference unregistered ancestors along the route.
+            if caps.contains(Caps::INPUT) || self.has_pending_chords() {
+                self.remove_input_node(curr);
+            }
+            if caps.contains(Caps::FOCUS) {
+                self.remove_focus_node(curr);
+            }
+            if caps.contains(Caps::MOTION) {
+                self.motion.remove(curr);
+            }
+            if caps.contains(Caps::EXIT) {
+                self.invalidate_exit(curr);
+                self.forget_exit_presentation(curr);
+            }
+            if caps.contains(Caps::THEME) {
+                self.remove_node_theme(curr);
+            }
+            if caps.contains(Caps::SCROLL_MOTION) {
+                self.retire_scroll_motion(curr);
+            }
             self.layout.remove(curr);
             self.spatial.remove(curr);
-            stack.extend(self.child_lists.remove(curr).into_iter().flatten());
+            if caps.contains(Caps::CHILDREN) {
+                stack.extend(self.child_lists.remove(curr).into_iter().flatten());
+            }
             if self.observer().is_some()
                 && let Some(owner) = self.occupant_id(curr)
             {
                 self.observe_occupant_retired(owner);
             }
-            self.occupants.remove(curr);
-            self.clear_columns(curr);
+            if caps.contains(Caps::OCCUPANT) {
+                self.occupants.remove(curr);
+            }
+            // Retiring relationships can publish pseudo state or other sparse columns.
+            self.clear_columns(curr, self.links[curr].capabilities());
+            #[cfg(debug_assertions)]
+            self.assert_retired(curr);
             if record_removals {
                 self.removals.push(curr);
             }
@@ -1850,6 +1998,7 @@ impl UiTree {
     }
 
     fn push_child(&mut self, parent: NodeId, child: NodeId) {
+        self.note(parent, Caps::CHILDREN);
         let Some(entry) = self.child_lists.entry(parent) else {
             return;
         };
@@ -1874,6 +2023,7 @@ impl UiTree {
     }
     fn update_child_z(&mut self, parent: NodeId, increment: bool) {
         if increment {
+            self.note(parent, Caps::CHILDREN);
             if let Some(entry) = self.nonzero_z_children.entry(parent) {
                 *entry.or_default() += 1;
             }
@@ -1890,7 +2040,7 @@ impl UiTree {
     }
     fn children_changed(&mut self, parents: impl IntoIterator<Item = NodeId>) {
         self.scroll_changes.topology_changed();
-        self.invalidate_paint_order();
+        self.bump_paint_order();
         for parent in parents {
             self.refresh_document_spans_in(parent);
             self.invalidate(parent, TOPOLOGY_DIRTY, InvalidationCause::Topology);
@@ -2161,6 +2311,7 @@ impl UiTree {
                     }
                     _ => {
                         self.text_edits.remove(id);
+                        self.note(id, Caps::TEXT);
                         self.finished_editing.insert(id);
                         self.refresh_text_pseudo(id);
                     }
@@ -2625,6 +2776,7 @@ impl UiTree {
         };
         let has_effect = style.text_effect.is_some();
         if let Some(style) = default {
+            self.note(id, Caps::TEXT);
             self.text_styles.insert(id, style);
         }
         if prop == "text-effect" {
@@ -2647,6 +2799,7 @@ impl UiTree {
                 .text_glyph_modifier(id)
                 .is_some_and(|m| m.is_animated())
         {
+            self.note(id, Caps::TEXT);
             self.text_effect_nodes.insert(id);
         } else if !self.text_effect_nodes.is_empty() {
             self.text_effect_nodes.remove(&id);
@@ -2664,7 +2817,7 @@ impl UiTree {
             self.dirty_hit_branch(id);
         }
         if order_changed {
-            self.invalidate_paint_order();
+            self.invalidate_branch_order(id);
         }
         if flags.contains(DirtyFlags::A11Y) {
             self.update_focus_candidate(id);
@@ -2710,6 +2863,7 @@ impl UiTree {
                     let ink = !color_only
                         && (flags.intersects(Dirty::LAYOUT | Dirty::HIT)
                             || !self.stable_box_ink(id));
+                    self.note(surface, Caps::SURFACE);
                     if let Some(entry) = self.surface_paint.entry(surface) {
                         let revision = entry.or_default();
                         revision.content = revision.content.wrapping_add(1);
@@ -2759,6 +2913,7 @@ impl UiTree {
     pub(crate) fn ink_extent_changed(&mut self, id: NodeId) {
         self.invalidate_paint_band_path(id);
         let surface = self.layout_surface_root(id);
+        self.note(surface, Caps::SURFACE);
         if let Some(entry) = self.surface_paint.entry(surface) {
             let revision = entry.or_default();
             revision.ink_extent = revision.ink_extent.wrapping_add(1);
@@ -2788,7 +2943,18 @@ impl UiTree {
 
     /// Shared inputs such as lexical theme tables can affect disjoint paint branches.
     pub(crate) fn invalidate_global_paint(&mut self) {
+        self.invalidate_paint_content();
+        self.global_ink_rev = self.global_paint_rev;
+    }
+
+    /// Invalidate shared command inputs when ink is unchanged or all affected
+    /// geometry readers have already invalidated their own paths.
+    fn invalidate_paint_content(&mut self) {
         self.global_paint_rev = next_identity();
+    }
+
+    pub(crate) fn global_ink_revision(&self) -> u64 {
+        self.global_ink_rev
     }
 
     /// Retained paint stamps advance independently of the transient dirty queue.
@@ -3024,6 +3190,7 @@ impl UiTree {
             .unwrap_or_default();
         let mut next = previous;
         next.set(source, enabled);
+        self.note(id, Caps::PAINT);
         let changed = update_sparse(
             &mut self.transform_origin_sources,
             id,
@@ -3070,6 +3237,7 @@ impl UiTree {
                 || projection.offset != [0.0; 2]
                 || projection.origin != Transform2d::default().origin
         });
+        self.note(id, Caps::PAINT);
         if update_sparse(&mut self.layer_projections, id, projection) {
             self.band_geometry_changed(id);
             self.publish_spatial_change(id);
@@ -3099,7 +3267,7 @@ impl UiTree {
             let changed = if transform == Transform2d::default() {
                 self.clear_affine(id);
                 self.transforms.remove(id).is_some()
-            } else { self.transforms.insert(id, transform) != Some(transform) };
+            } else { self.note(id, Caps::PAINT); self.transforms.insert(id, transform) != Some(transform) };
             if changed && was_transformed != self.transforms.contains_key(id) {
                 self.band_geometry_changed(id);
             }
@@ -3135,6 +3303,7 @@ impl UiTree {
                 return Err(TreeError::InvalidGeometry);
             }
             let previous = self.scroll_content_extents.get(id).copied().unwrap_or_default();
+            self.note(id, Caps::SCROLL);
             if update_sparse(&mut self.scroll_content_extents, id, (extent != [0.0; 2]).then_some(extent)) {
                 if let Some(origin) = self.scroll_scene_origins.get(id).copied() {
                     let next = std::array::from_fn(|axis| {
@@ -3155,6 +3324,7 @@ impl UiTree {
             if size.is_some_and(|size| size.into_iter().any(|extent| !extent.is_finite() || extent <= 0.0)) {
                 return Err(TreeError::InvalidGeometry);
             }
+            self.note(id, Caps::SCROLL);
             if update_sparse(&mut self.viewport_contents, id, size) { self.mark_dirty(id, PAINT_HIT); }
             Ok(())
         };
@@ -3190,6 +3360,7 @@ impl UiTree {
         } else {
             1.0
         };
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.viewport_shrink,
             id,
@@ -3335,6 +3506,7 @@ impl UiTree {
         if !matches!(self.kind(id), Some(NodeKind::Sprite { .. })) {
             return false;
         }
+        self.note(id, Caps::PAINT);
         let changed = update_sparse(
             &mut self.sprite_fits,
             id,
@@ -3358,6 +3530,7 @@ impl UiTree {
         ) {
             return Err(TreeError::NotSprite);
         }
+        self.note(id, Caps::PAINT);
         if update_sparse(
             &mut self.nine_slice_styles,
             id,
@@ -3383,6 +3556,7 @@ impl UiTree {
         let fill = fill
             .map(SpriteRadialFill::sanitized)
             .filter(|fill| fill.amount < 1.0);
+        self.note(id, Caps::PAINT);
         if update_sparse(&mut self.sprite_radial_fills, id, fill) {
             self.mark_dirty(id, PAINT_HIT);
         }
@@ -3420,6 +3594,7 @@ impl UiTree {
             return Err(TreeError::InvalidColorMatrix);
         }
         let matrix = matrix.filter(|matrix| *matrix != ColorMatrix::IDENTITY);
+        self.note(id, Caps::PAINT);
         if update_sparse(&mut self.color_matrices, id, matrix) {
             self.ink_extent_changed(id);
             self.mark_dirty(id, Dirty::PAINT);
@@ -3444,6 +3619,7 @@ impl UiTree {
         } else {
             1.0
         };
+        self.note(id, Caps::PAINT);
         if update_sparse(
             &mut self.backdrop_saturations,
             id,
@@ -3570,4 +3746,143 @@ fn unchanged_decorative_text_skips_layout_proof() -> Result<(), TreeError> {
     tree.set_text_decorative_fixed(id, "43")?;
     assert_eq!(TEXT_LAYOUT_PROOFS.get(), 1);
     Ok(())
+}
+
+#[test]
+fn retirement_capabilities_cover_dynamic_relations_and_reset_on_slot_reuse() {
+    use crate::layout::{LayoutPass, Length, Overflow, ViewportMetrics};
+    use crate::{
+        ClockDomain, WakeDemand, WakeReason, runtime::ThemeContextId, semantics::ControlSemantics,
+    };
+    assert_eq!(
+        size_of::<NodeLinks>(),
+        size_of::<Option<NodeId>>() + size_of::<u32>()
+    );
+    assert_eq!(align_of::<NodeLinks>(), align_of::<NodeId>());
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    for kind in [NodeKind::Box, NodeKind::Text("plain".into())] {
+        let id = tree.spawn_child(root, kind, NodeStyle::default()).unwrap();
+        assert!(tree.links[id].capabilities().is_empty());
+    }
+    assert_eq!(tree.remove_children(root).unwrap(), 2);
+    let group = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let id = tree
+        .spawn_child(group, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let target = tree
+        .spawn_child(group, NodeKind::Text("value".into()), NodeStyle::default())
+        .unwrap();
+    let panel = tree
+        .spawn_child(group, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    assert!(tree.links[id].capabilities().is_empty());
+    tree.node_mut(id)
+        .unwrap()
+        .edit_style(|s| {
+            s.width = Length::Px(60.);
+            s.height = Length::Px(30.);
+            s.flex_direction = crate::layout::FlexDirection::Column;
+            s.flex_shrink = 0.;
+            s.overflow_y = Overflow::Scroll;
+        })
+        .unwrap();
+    tree.spawn_child(
+        id,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(60.);
+            s.height = Length::Px(120.);
+            s.flex_shrink = 0.;
+        }),
+    )
+    .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([320., 200.])));
+    assert!(
+        tree.set_scroll_offset(id, [0., 5.]),
+        "{:?}",
+        tree.scroll_limit(id)
+    );
+    tree.acquire_scroll_write_lease(root, id, 1).unwrap();
+    tree.set_key(id, "retired").unwrap();
+    tree.set_control_focus_mode(id, Some(FocusMode::All));
+    tree.set_motion_clock_domain(id, ClockDomain::Sim);
+    tree.set_backdrop_saturation(id, 0.5).unwrap();
+    tree.set_item_group(group, true);
+    tree.set_text_style(target, Some(TextStyle::default()))
+        .unwrap();
+    tree.watch_pseudo(id, PseudoState::HOVERED);
+    tree.bind_visual_state(id, target, PseudoState::HOVERED);
+    tree.rotate_semantic_ids(group);
+    tree.set_control_semantics(
+        root,
+        Some(ControlSemantics {
+            active_descendant: Some(target),
+            ..Default::default()
+        }),
+    );
+    tree.set_control_semantics(
+        id,
+        Some(ControlSemantics {
+            active_descendant: Some(target),
+            ..Default::default()
+        }),
+    );
+    tree.set_control_description_anchor(target, Some(root));
+    let lifetime = Arc::new(());
+    tree.set_mount_interaction_limits(group, Arc::downgrade(&lifetime), 4, 4)
+        .unwrap();
+    tree.mount_theme_scope(group, ThemeContextId(1), [0; 4])
+        .unwrap();
+    tree.set_panel_presence(
+        tree.occupant_id(panel).unwrap(),
+        PanelPresence::Park {
+            reserve_layout: true,
+        },
+    );
+    tree.set_pseudo_state(target, PseudoState::EXITING, true);
+    let _reader = tree.subscribe_a11y_announcements(id);
+    let lease = tree.acquire_wake_lease(
+        root,
+        tree.occupant_id(id),
+        WakeReason::Animation,
+        WakeDemand::ContinuousFrame,
+    );
+    let scoped = tree
+        .register_scoped_wake(
+            id,
+            tree.occupant_id(root).unwrap(),
+            WakeReason::Scroll,
+            WakeDemand::ContinuousFrame,
+            None,
+        )
+        .unwrap();
+    let present = [group, id, target, panel]
+        .into_iter()
+        .fold(Caps::empty(), |seen, node| {
+            seen | tree.links[node].capabilities()
+        });
+    assert_eq!(Caps::all() - present - Caps::SURFACE, Caps::empty());
+    assert!(tree.links[root].capabilities().contains(Caps::SURFACE));
+    assert!(tree.remove_subtree(group));
+    assert!(!tree.release_wake_lease(lease));
+    assert!(!scoped.update(WakeDemand::ContinuousFrame, None));
+    assert_eq!(
+        tree.control_semantics(root).unwrap().active_descendant,
+        None
+    );
+    assert_eq!(tree.find_by_key(root, "retired"), None);
+    for node in [group, id, target, panel] {
+        assert!(tree.kind(node).is_none());
+        #[cfg(debug_assertions)]
+        tree.assert_retired(node);
+    }
+    for _ in 0..5 {
+        let fresh = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        assert!(tree.links[fresh].capabilities().is_empty());
+    }
 }

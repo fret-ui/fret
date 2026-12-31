@@ -3,6 +3,7 @@
 use super::marker::MarkerBudget;
 use super::state::{AnimationPlayer, AnimationSlot, ExitPhase, NodeMotion, Timeline};
 use super::{MarkerEvent, MotionProperty, finite};
+use crate::tree::NodeCapabilities as Caps;
 use crate::tree::accessors;
 use crate::value::update;
 use crate::{
@@ -206,6 +207,7 @@ impl UiTree {
             return;
         }
         let now = self.frame_monotonic_ns();
+        self.note(id, Caps::MOTION);
         let node = self.motion.nodes.entry(id).or_default();
         node.clock = clock;
         if clock == ClockDomain::Real

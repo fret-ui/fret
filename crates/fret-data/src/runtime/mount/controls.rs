@@ -53,21 +53,33 @@ pub(crate) struct StructureChanges {
     // Active slice is `orders[..active_orders]`; tail slots retain inner Vec capacity (`0 B` steady state).
     orders: Vec<(NodeId, Vec<NodeId>, Vec<NodeId>)>,
     active_orders: usize,
+    order_index: FxHashMap<NodeId, usize>,
+    // A short baseline cannot reorder, even if a later flush grows it. Keep only
+    // the latest order in reusable slots for merging into an earlier, longer baseline.
+    short_orders: Vec<(NodeId, Vec<NodeId>)>,
+    active_short_orders: usize,
+    short_order_index: FxHashMap<NodeId, usize>,
     original_positions: FxHashMap<NodeId, usize>,
 }
 
 impl StructureChanges {
     pub(super) fn is_empty(&self) -> bool {
-        self.parents.is_empty() && self.active_orders == 0
+        self.parents.is_empty() && self.order_index.is_empty() && self.short_order_index.is_empty()
     }
 
     pub(super) fn clear_preserving_capacity(&mut self) {
         self.parents.clear();
+        self.order_index.clear();
+        self.short_order_index.clear();
         for (_, original, current) in &mut self.orders[..self.active_orders] {
             original.clear();
             current.clear();
         }
         self.active_orders = 0;
+        for (_, current) in &mut self.short_orders[..self.active_short_orders] {
+            current.clear();
+        }
+        self.active_short_orders = 0;
     }
 
     pub(super) fn reserve_parent_changes(&mut self, additional: usize) {
@@ -91,26 +103,54 @@ impl StructureChanges {
         original: impl Iterator<Item = NodeId> + Clone,
         current: impl Iterator<Item = NodeId> + Clone,
     ) {
-        if !original.clone().eq(current.clone()) {
-            if let Some((_, _, latest)) = self.orders[..self.active_orders]
-                .iter_mut()
-                .find(|(existing, _, _)| *existing == parent)
-            {
-                latest.clear();
-                latest.extend(current);
-            } else if self.active_orders < self.orders.len() {
-                let slot = &mut self.orders[self.active_orders];
-                slot.0 = parent;
-                slot.1.clear();
-                slot.1.extend(original);
-                slot.2.clear();
-                slot.2.extend(current);
-                self.active_orders += 1;
+        if original.clone().eq(current.clone()) {
+            return;
+        }
+        self.update_order(parent, original, current);
+    }
+
+    fn update_order(
+        &mut self,
+        parent: NodeId,
+        original: impl Iterator<Item = NodeId> + Clone,
+        current: impl Iterator<Item = NodeId>,
+    ) {
+        if let Some(&index) = self.order_index.get(&parent) {
+            let latest = &mut self.orders[index].2;
+            latest.clear();
+            latest.extend(current);
+            return;
+        }
+        if let Some(&index) = self.short_order_index.get(&parent) {
+            let latest = &mut self.short_orders[index].1;
+            latest.clear();
+            latest.extend(current);
+            return;
+        }
+        if original.clone().nth(1).is_none() {
+            let index = self.active_short_orders;
+            self.short_order_index.insert(parent, index);
+            self.active_short_orders += 1;
+            if index == self.short_orders.len() {
+                self.short_orders.push((parent, current.collect()));
             } else {
-                self.orders
-                    .push((parent, original.collect(), current.collect()));
-                self.active_orders += 1;
+                let slot = &mut self.short_orders[index];
+                slot.0 = parent;
+                slot.1.extend(current);
             }
+            return;
+        }
+        let index = self.active_orders;
+        self.order_index.insert(parent, index);
+        self.active_orders += 1;
+        if index == self.orders.len() {
+            self.orders
+                .push((parent, original.collect(), current.collect()));
+        } else {
+            let slot = &mut self.orders[index];
+            slot.0 = parent;
+            slot.1.extend(original);
+            slot.2.extend(current);
         }
     }
 
@@ -118,19 +158,22 @@ impl StructureChanges {
         for (child, (original, current)) in next.parents {
             self.parents.entry(child).or_insert((original, current)).1 = current;
         }
+        // The common first publication can take ownership of the batch without
+        // cloning sibling lists. Preserve already-warmed buffers on later drains.
+        if self.orders.is_empty() && self.short_orders.is_empty() {
+            self.orders = next.orders;
+            self.active_orders = next.active_orders;
+            self.order_index = next.order_index;
+            self.short_orders = next.short_orders;
+            self.active_short_orders = next.active_short_orders;
+            self.short_order_index = next.short_order_index;
+            return;
+        }
         for (parent, original, current) in next.orders.into_iter().take(next.active_orders) {
-            if let Some((_, _, latest)) = self.orders[..self.active_orders]
-                .iter_mut()
-                .find(|(existing, _, _)| *existing == parent)
-            {
-                *latest = current;
-            } else if self.active_orders < self.orders.len() {
-                self.orders[self.active_orders] = (parent, original, current);
-                self.active_orders += 1;
-            } else {
-                self.orders.push((parent, original, current));
-                self.active_orders += 1;
-            }
+            self.update_order(parent, original.iter().copied(), current.into_iter());
+        }
+        for (parent, current) in next.short_orders.into_iter().take(next.active_short_orders) {
+            self.update_order(parent, std::iter::empty(), current.into_iter());
         }
     }
 
@@ -141,12 +184,20 @@ impl StructureChanges {
             .is_some_and(|&(_, current)| current.is_none())
         {
             self.parents.remove(&child);
-            if let Some(pos) = self.orders[..self.active_orders]
-                .iter()
-                .position(|(parent, _, _)| *parent == child)
-            {
+            if let Some(pos) = self.short_order_index.remove(&child) {
+                self.active_short_orders -= 1;
+                self.short_orders.swap(pos, self.active_short_orders);
+                if pos != self.active_short_orders {
+                    self.short_order_index.insert(self.short_orders[pos].0, pos);
+                }
+                self.short_orders[self.active_short_orders].1.clear();
+            }
+            if let Some(pos) = self.order_index.remove(&child) {
                 self.active_orders -= 1;
                 self.orders.swap(pos, self.active_orders);
+                if pos != self.active_orders {
+                    self.order_index.insert(self.orders[pos].0, pos);
+                }
                 self.orders[self.active_orders].1.clear();
                 self.orders[self.active_orders].2.clear();
             }
@@ -493,6 +544,23 @@ impl MountedBundle {
     }
 }
 impl ControlChanges {
+    pub(super) fn record_scope_order(
+        &mut self,
+        parent: NodeId,
+        before: &[NodeId],
+        after: &[NodeId],
+    ) {
+        self.pending().structure.record_order(
+            parent,
+            before.iter().copied(),
+            after.iter().copied(),
+        );
+        for (rank, &id) in after.iter().enumerate() {
+            if let Some(i) = self.node_index(id) {
+                self.authored_ranks.insert(i, rank);
+            }
+        }
+    }
     pub(super) fn record_loop_reorder(
         &mut self,
         parent: NodeId,
@@ -655,5 +723,159 @@ impl MountedBundle {
             haptic,
             param: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::{NodeKind, NodeStyle};
+
+    fn nodes<const N: usize>() -> [NodeId; N] {
+        let mut tree = UiTree::new();
+        std::array::from_fn(|_| tree.spawn(NodeKind::Box, NodeStyle::default()))
+    }
+
+    fn record(changes: &mut StructureChanges, parent: NodeId, before: &[NodeId], after: &[NodeId]) {
+        for &child in before {
+            if !after.contains(&child) {
+                changes.record_parent(child, Some(parent), None);
+            }
+        }
+        for &child in after {
+            if !before.contains(&child) {
+                changes.record_parent(child, None, Some(parent));
+            }
+        }
+        changes.record_order(parent, before.iter().copied(), after.iter().copied());
+    }
+
+    fn drain(changes: &mut StructureChanges) -> Vec<NodeId> {
+        let mut delta = MountDelta::default();
+        changes.drain_into(|_| true, |_| false, &mut delta);
+        delta.reordered.sort_unstable();
+        delta.reordered
+    }
+
+    #[test]
+    fn reorder_uses_the_first_baseline_across_flushes() {
+        let [parent, a, b, c] = nodes();
+        let orders: &[&[NodeId]] = &[
+            &[],
+            &[a],
+            &[a, b],
+            &[b, a],
+            &[a, c],
+            &[b, c],
+            &[a, c, b],
+            &[c, b, a],
+        ];
+        let mut pending = StructureChanges::default();
+        for &first in orders {
+            for &middle in orders {
+                for &last in orders {
+                    let common = |left: &[NodeId], right: &[NodeId]| {
+                        left.iter()
+                            .copied()
+                            .filter(|id| right.contains(id))
+                            .collect::<Vec<_>>()
+                    };
+                    let expected = common(first, last) != common(last, first);
+                    for merge in [false, true] {
+                        let mut initial = StructureChanges::default();
+                        record(&mut initial, parent, first, middle);
+                        pending.merge(initial);
+                        if merge {
+                            let mut next = StructureChanges::default();
+                            record(&mut next, parent, middle, last);
+                            pending.merge(next);
+                        } else {
+                            record(&mut pending, parent, middle, last);
+                        }
+                        if first.len() < 2 {
+                            assert_eq!(pending.active_orders, 0);
+                        }
+                        assert_eq!(
+                            drain(&mut pending),
+                            expected.then_some(parent).into_iter().collect::<Vec<_>>(),
+                            "{first:?} -> {middle:?} -> {last:?}, merge={merge}"
+                        );
+                        assert!(pending.is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reorder_cancellation_repairs_the_moved_slot_and_forgets_short_baselines() {
+        let [root, first, second, short, a, b] = nodes();
+        let mut pending = StructureChanges::default();
+        for parent in [first, second] {
+            record(&mut pending, parent, &[a, b], &[b, a]);
+        }
+        record(&mut pending, short, &[], &[a, b]);
+        for parent in [first, short] {
+            pending.record_parent(parent, Some(root), None);
+            pending.cancel_unpublished_removal(parent);
+        }
+        record(&mut pending, second, &[b, a], &[a, b]);
+        record(&mut pending, short, &[a, b], &[b, a]);
+        assert_eq!(drain(&mut pending), [short]);
+    }
+
+    #[test]
+    fn five_thousand_parent_reorders_reuse_capacity_without_steady_state_allocations() {
+        let mut tree = UiTree::new();
+        let mut spawn = || tree.spawn(NodeKind::Box, NodeStyle::default());
+        let groups: Vec<_> = (0..5000).map(|_| (spawn(), spawn(), spawn())).collect();
+        let mut changes = StructureChanges::default();
+        let mut delta = MountDelta::default();
+        let mut batch = |changes: &mut StructureChanges| {
+            delta.clear();
+            for &(parent, a, b) in &groups {
+                record(changes, parent, &[a, b], &[b, a]);
+            }
+            changes.drain_into(|_| true, |_| false, &mut delta);
+            assert_eq!(delta.reordered.len(), groups.len());
+        };
+        batch(&mut changes);
+        let index_capacity = changes.order_index.capacity();
+        assert!(index_capacity >= groups.len());
+        let measured = allocation_counter::measure(|| batch(&mut changes));
+        assert_eq!(measured.bytes_total, 0, "{measured:?}");
+        assert_eq!(changes.order_index.capacity(), index_capacity);
+    }
+
+    #[test]
+    fn short_baseline_expansions_reuse_buffers_without_steady_state_allocations() {
+        let mut tree = UiTree::new();
+        let parent = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let children: Vec<_> = (0..32)
+            .map(|_| tree.spawn(NodeKind::Box, NodeStyle::default()))
+            .collect();
+        let mut changes = StructureChanges::default();
+        let mut delta = MountDelta::default();
+        for target_len in [3usize, 32usize] {
+            let expanded = &children[..target_len];
+            let single = &children[..1];
+            let mut cycle = |changes: &mut StructureChanges| {
+                delta.clear();
+                record(changes, parent, single, expanded);
+                changes.drain_into(|_| true, |_| false, &mut delta);
+                assert!(delta.reordered.is_empty());
+                delta.clear();
+                record(changes, parent, expanded, single);
+                changes.drain_into(|_| true, |_| false, &mut delta);
+                assert!(delta.reordered.is_empty());
+            };
+            // Warm both expansion and contraction buffers first.
+            cycle(&mut changes);
+            let measured = allocation_counter::measure(|| cycle(&mut changes));
+            assert_eq!(
+                measured.bytes_total, 0,
+                "target_len={target_len}: {measured:?}"
+            );
+        }
     }
 }

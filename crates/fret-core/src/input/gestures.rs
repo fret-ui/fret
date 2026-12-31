@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::time::Duration;
 
 use rustc_hash::FxHashMap;
@@ -59,6 +60,19 @@ struct Click {
 }
 
 impl GestureClock {
+    #[cfg(debug_assertions)]
+    pub(super) fn retired(&self, id: NodeId) -> bool {
+        !self.inactive_windows.contains(&id)
+            && self
+                .modifiers
+                .keys()
+                .all(|(surface, _)| *surface != Some(id))
+            && self
+                .clicks
+                .iter()
+                .all(|click| click.surface != id && click.press.owner != id)
+    }
+
     pub(super) fn remove_node(&mut self, id: NodeId) {
         self.inactive_windows.retain(|window| *window != id);
         self.modifiers
@@ -1121,6 +1135,9 @@ impl UiTree {
             device,
             modifiers,
         };
+        if let Some(value) = surface {
+            self.note(value, Caps::INPUT);
+        }
         if surface.is_some() {
             self.input.gestures.modifiers.remove(&(None, seat));
         }
@@ -1159,6 +1176,7 @@ impl UiTree {
     }
 
     pub(crate) fn change_window_focus(&mut self, root: NodeId, active: bool) {
+        self.note(root, Caps::INPUT);
         let live = self.kind(root).is_some();
         let windows = &mut self.input.gestures.inactive_windows;
         let changed = if active {
@@ -1252,6 +1270,8 @@ impl UiTree {
         {
             return false;
         }
+        self.note(press.owner, Caps::INPUT);
+        self.note(root, Caps::INPUT);
         let gestures = &mut self.input.gestures;
         gestures.clicks.retain(|click| {
             gestures.now - click.at <= CLICK_WINDOW

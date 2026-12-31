@@ -34,7 +34,43 @@ type Faults = SmallVec<[FrameDiagnosticRecord; 1]>;
 type EmitSpans = Arc<[(u32, fret_core::semantics::SourceSpan)]>;
 type Cell = (usize, u8, u16);
 type Values = BTreeMap<Cell, UiValue>;
-type Lenses = BTreeMap<WriteTarget, BTreeMap<SmallVec<[ValueField; 2]>, PathId>>;
+struct Lens {
+    path: PathId,
+    readers: usize,
+}
+type Lenses = BTreeMap<PathId, BTreeMap<SmallVec<[ValueField; 2]>, Lens>>;
+fn retain_lens(
+    lenses: &mut Lenses,
+    image: &Image,
+    channel: &WriteChannel,
+    prior: Option<&Scope>,
+    token: MountToken,
+    store: &mut DataStore,
+) {
+    if channel.fields.is_empty() {
+        return;
+    }
+    let Some(base) = image.path(channel.target) else {
+        return;
+    };
+    let paths = lenses.entry(base).or_default();
+    if let Some(lens) = paths.get_mut(&channel.fields) {
+        lens.readers += 1;
+        return;
+    }
+    let previous = prior.and_then(|scope| {
+        let path = scope.lenses.get(&base)?.get(&channel.fields)?.path;
+        store
+            .transfer_bundle_state(scope.token(), token, path)
+            .then_some(path)
+    });
+    if let Some(path) =
+        previous.or_else(|| store.allocate_value_lens(token, base, channel.fields.clone()))
+    {
+        paths.insert(channel.fields.clone(), Lens { path, readers: 1 });
+    }
+}
+
 type ThemeScopes = BTreeMap<usize, ThemeScope>;
 
 #[derive(Debug, Clone)]
@@ -53,6 +89,7 @@ pub(super) struct Scope {
     registration: super::MountRegistration,
     _lifetime: Arc<()>,
     image: Arc<Image>,
+    lenses: Lenses,
 }
 
 impl Scope {
@@ -95,7 +132,7 @@ struct Handler {
 }
 
 pub(super) struct RowEvents {
-    frames: Vec<usize>,
+    pub(super) frames: Vec<usize>,
     entering: Vec<Site>,
     sites: BTreeMap<usize, Vec<Handler>>,
 }
@@ -114,12 +151,7 @@ pub(super) struct PreparedEvents {
 
 pub(super) struct EventSurvivors<'a> {
     scope: &'a Scope,
-    frames: SurvivingFrames<'a>,
-}
-
-enum SurvivingFrames<'a> {
-    Reload(super::reload::PriorSlots<'a>),
-    SameImage(&'a [Option<usize>]),
+    frames: super::reload::PriorSlots<'a>,
 }
 
 impl<'a> EventSurvivors<'a> {
@@ -129,38 +161,22 @@ impl<'a> EventSurvivors<'a> {
     ) -> Option<Self> {
         Some(Self {
             scope: image.lifecycle.events.event_scope.as_ref()?,
-            frames: SurvivingFrames::Reload(super::reload::PriorSlots { image, indices }),
+            frames: super::reload::PriorSlots { image, indices },
         })
     }
 
-    pub(super) fn same_image(scope: &'a Scope, frames: &'a [Option<usize>]) -> Self {
-        Self {
-            scope,
-            frames: SurvivingFrames::SameImage(frames),
-        }
-    }
-
     fn state(&self, next: &MountedBundle, index: usize, slot: u16) -> Option<PathId> {
-        let key = match &self.frames {
-            SurvivingFrames::Reload(prior) => prior.component_slot(next, index, slot)?,
-            SurvivingFrames::SameImage(frames) => (frames[index]?, slot),
-        };
-        self.scope.image.state.get(&key).copied()
+        let key = self.frames.component_slot(next, index, slot)?;
+        self.scope.image.read_snapshot().state.get(&key).copied()
     }
 
     fn backing(&self, next: &MountedBundle, index: usize, slot: u16) -> Option<PathId> {
-        let key = match &self.frames {
-            SurvivingFrames::Reload(prior) => prior.backing_slot(next, index, slot)?,
-            SurvivingFrames::SameImage(frames) => (frames[index]?, slot),
-        };
-        self.scope.image.backing.get(&key).copied()
+        let key = self.frames.backing_slot(next, index, slot)?;
+        self.scope.image.read_snapshot().backing.get(&key).copied()
     }
 
     fn global(&self, next: &MountedBundle, owner: u16, slot: u16) -> Option<PathId> {
-        let slot = match &self.frames {
-            SurvivingFrames::Reload(prior) => prior.image.global_slot(next, owner, slot)?,
-            SurvivingFrames::SameImage(_) => slot,
-        };
+        let slot = self.frames.image.global_slot(next, owner, slot)?;
         self.scope.image.global_state.get(&slot).copied()
     }
 }
@@ -171,6 +187,8 @@ type EventSnapshot = Arc<EventInputs>;
 
 #[derive(Debug, Clone)]
 struct EventInputs {
+    state: BTreeMap<(usize, u16), PathId>,
+    backing: BTreeMap<(usize, u16), PathId>,
     emit_spans: EmitSpans,
     globals: rustc_hash::FxHashMap<u16, UiValue>,
     frames: Vec<Frame>,
@@ -199,9 +217,6 @@ struct Image {
     fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
     global_state: rustc_hash::FxHashMap<u16, PathId>,
     global_computed: BTreeMap<u16, PathId>,
-    state: BTreeMap<(usize, u16), PathId>,
-    backing: BTreeMap<(usize, u16), PathId>,
-    lenses: Lenses,
     sandboxed: bool,
     allow_mod_hdr_headroom: bool,
     snapshot: RwLock<EventSnapshot>,
@@ -260,14 +275,20 @@ impl Image {
     }
 
     fn path(&self, target: WriteTarget) -> Option<PathId> {
+        self.snapshot_path(&self.read_snapshot(), target)
+    }
+
+    fn snapshot_path(&self, inputs: &EventInputs, target: WriteTarget) -> Option<PathId> {
         match target {
             WriteTarget::Extern(path) => Some(path),
-            WriteTarget::State { instance, slot } => self
+            WriteTarget::State { instance, slot } => inputs
                 .state
                 .get(&(instance, slot))
                 .or_else(|| self.global_state.get(&slot))
                 .copied(),
-            WriteTarget::Backing { instance, slot } => self.backing.get(&(instance, slot)).copied(),
+            WriteTarget::Backing { instance, slot } => {
+                inputs.backing.get(&(instance, slot)).copied()
+            }
         }
     }
 }
@@ -366,6 +387,7 @@ impl Reachability<'_> {
 pub(super) type PreservedRoutes = BTreeMap<NodeId, SmallVec<[(EventKind, u64, u64); 2]>>;
 
 struct RouteFingerprint<'a> {
+    snapshot: &'a EventInputs,
     image: &'a Image,
     frames: &'a [Frame],
     visited: FxHashSet<(usize, usize)>,
@@ -446,7 +468,7 @@ impl RouteFingerprint<'_> {
                 OP_LOAD_STATE => {
                     let scope = self.frames.get(frame)?.state_scope;
                     let path = self
-                        .image
+                        .snapshot
                         .state
                         .get(&(scope, a))
                         .or_else(|| self.image.global_state.get(&a))
@@ -455,7 +477,7 @@ impl RouteFingerprint<'_> {
                         .update(&path.map_or(u32::MAX, |path| path.0).to_le_bytes());
                 }
                 OP_LOAD_PARAM => {
-                    if let Some(&path) = self.image.backing.get(&(frame, a)) {
+                    if let Some(&path) = self.snapshot.backing.get(&(frame, a)) {
                         self.hash.update(&[1]);
                         self.hash.update(&path.0.to_le_bytes());
                     } else {
@@ -702,6 +724,52 @@ pub(crate) struct BundleEventRoute {
     reachable: OnceLock<bool>,
 }
 
+fn frame_paths<'a>(
+    index: usize,
+    instance: &'a Instance,
+    owner: &'a rom::Owner,
+) -> impl Iterator<Item = (WriteTarget, &'a UiValue)> {
+    let state = owner
+        .records
+        .iter()
+        .filter(|r| r.tag == rom::STATE)
+        .flat_map(|r| owner.refs(r))
+        .filter_map(move |binding| {
+            let slot = binding.slot?;
+            Some((
+                WriteTarget::State {
+                    instance: index,
+                    slot,
+                },
+                instance.values.get(&slot)?,
+            ))
+        });
+    (instance.state_scope == index && !instance.values.is_empty())
+        .then_some(state)
+        .into_iter()
+        .flatten()
+        .chain(
+            instance
+                .channels
+                .iter()
+                .filter_map(move |(&slot, channel)| {
+                    let target = WriteTarget::Backing {
+                        instance: index,
+                        slot,
+                    };
+                    (channel.target == target).then_some((target, instance.parameters.get(&slot)?))
+                }),
+        )
+}
+
+fn initial_value(cold: Option<super::ColdSecret>, value: &UiValue) -> UiValue {
+    match cold {
+        Some(super::ColdSecret::Initial(text)) => UiValue::from(text.as_str()),
+        Some(super::ColdSecret::InitialValue(initial)) => initial,
+        _ => value.clone(),
+    }
+}
+
 pub(super) struct Site {
     pub(super) node: usize,
     pub(super) frame: usize,
@@ -743,6 +811,7 @@ impl MountedBundle {
         let image = &self.bundle.lifecycle.events.event_scope.as_ref()?.image;
         if let Some(binding) = binding {
             return image
+                .read_snapshot()
                 .state
                 .get(&(self.bundle.instances[index].state_scope, binding.slot?))
                 .copied();
@@ -799,14 +868,15 @@ impl MountedBundle {
         base: PathId,
         fields: &[crate::store::ValueField],
     ) -> Option<PathId> {
-        let image = &self.bundle.lifecycle.events.event_scope.as_ref()?.image;
-        // Activation retains lenses by base path and field projection.
-        image
+        self.bundle
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()?
             .lenses
-            .iter()
-            .rev()
-            .find(|(target, _)| image.path(**target) == Some(base))
-            .and_then(|(_, lenses)| lenses.get(fields).copied())
+            .get(&base)?
+            .get(fields)
+            .map(|lens| lens.path)
     }
 
     pub(super) fn channel_target(&self, index: usize, slot: u16) -> Option<WriteTarget> {
@@ -850,16 +920,15 @@ impl MountedBundle {
         store: &DataStore,
         prior: Option<&super::reload::PriorState<'_>>,
     ) {
-        self.bundle.secret_targets = self
-            .bundle
-            .nodes
-            .iter()
-            .filter(|node| node.secret)
-            .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel.target))
-            .collect();
+        self.bundle.secret_targets.clear();
+        for node in self.bundle.nodes.iter().filter(|n| n.secret) {
+            for (_, write) in &node.writebacks {
+                *self.bundle.secret_targets.entry(write.target).or_default() += 1;
+            }
+        }
         self.bundle.cold_secrets.clear();
         let targets: SmallVec<[WriteTarget; 4]> =
-            self.bundle.secret_targets.iter().copied().collect();
+            self.bundle.secret_targets.keys().copied().collect();
         for target in targets {
             let slot_value = match target {
                 WriteTarget::Extern(_) => continue,
@@ -908,12 +977,13 @@ impl MountedBundle {
             return self.extern_path(slot);
         }
         let image = &self.bundle.lifecycle.events.event_scope.as_ref()?.image;
+        let snapshot = image.read_snapshot();
         let scope =
             instance.and_then(|index| self.bundle.instances.get(index).map(|f| f.state_scope));
         match opcode {
-            OP_LOAD_PARAM => image.backing.get(&(scope?, slot)).copied(),
+            OP_LOAD_PARAM => snapshot.backing.get(&(scope?, slot)).copied(),
             OP_LOAD_STATE => scope
-                .and_then(|scope| image.state.get(&(scope, slot)))
+                .and_then(|scope| snapshot.state.get(&(scope, slot)))
                 .or_else(|| image.global_state.get(&slot))
                 .copied(),
             _ => None,
@@ -925,6 +995,11 @@ impl MountedBundle {
         self.bundle
             .structural_paths
             .extend(self.bundle.port_schedule.structural_native_paths());
+        // Once linked, the structural graph owns the current path set. A
+        // presentation rebind may follow arbitrary local slot replacements.
+        if self.bundle.lifecycle.invalidation.is_some() {
+            return;
+        }
         for &target in &self.bundle.structural_reads {
             if let Some(path) = self.diagnostic_target_path(target) {
                 self.bundle.structural_paths.insert(path);
@@ -995,24 +1070,17 @@ impl MountedBundle {
         self.register_events(tree, store, sites).map(Some)
     }
 
-    pub(super) fn prepare_scoped_events(
-        &self,
-        candidate: &Self,
-        (tree, store): (&UiTree, &mut DataStore),
-        nodes: (impl Fn(usize) -> Option<usize>, impl Fn(usize) -> usize),
-        frames: (impl Fn(usize) -> Option<usize>, impl Fn(usize) -> usize),
-    ) -> Result<Option<PreparedEvents>, BundleError> {
-        if self.bundle.lifecycle.events.event_scope.is_none() && !candidate.needs_event_scope() {
-            return Ok(None);
-        }
-        let mut sites = BTreeMap::new();
-        self.link_handlers(&mut sites, nodes.0, frames.0)?;
-        candidate.link_handlers(
-            &mut sites,
-            |index| Some(nodes.1(index)),
-            |index| Some(frames.1(index)),
-        )?;
-        self.register_events(tree, store, sites).map(Some)
+    // A dormant handler may become live at any structural anchor. Keep the
+    // same dispatch image for the lifetime of this program, even before its
+    // first handler is attached.
+    fn dynamic_handlers(&self) -> bool {
+        !self.bundle.scopes.is_empty()
+            && self
+                .bundle
+                .rom
+                .owners
+                .values()
+                .any(|owner| owner.records.iter().any(|r| r.tag == rom::ON))
     }
 
     fn needs_event_scope(&self) -> bool {
@@ -1047,12 +1115,20 @@ impl MountedBundle {
             })
         });
         !self.bundle.lifecycle.events.event_sites.is_empty()
+            || self.dynamic_handlers()
             || needs_scope
             || !self.bundle.bus.externs.is_empty()
             || has_state
             || has_backing
             || self.bundle.port_schedule.has_native_outputs()
             || self.has_token_readbacks()
+            || !self.bundle.scopes.is_empty()
+                && self.bundle.rom.owners.values().any(|owner| {
+                    owner
+                        .records
+                        .iter()
+                        .any(|r| r.tag == rom::STATE || r.tag == rom::PARAM && r.flags & 3 != 0)
+                })
     }
 
     pub(super) fn event_site_container_axes(&self, site: &Site) -> u8 {
@@ -1376,20 +1452,12 @@ impl MountedBundle {
                 && store.transfer_bundle_state(scope.registration.token, token, path)
             {
                 if reset {
-                    let initial = match cold {
-                        Some(super::ColdSecret::Initial(text)) => UiValue::from(text.as_str()),
-                        Some(super::ColdSecret::InitialValue(initial)) => initial,
-                        _ => value.clone(),
-                    };
+                    let initial = initial_value(cold, value);
                     let _ = store.set(path, initial);
                 }
                 Some(path)
             } else if secret {
-                let initial = match cold {
-                    Some(super::ColdSecret::Initial(text)) => UiValue::from(text.as_str()),
-                    Some(super::ColdSecret::InitialValue(initial)) => initial,
-                    _ => value.clone(),
-                };
+                let initial = initial_value(cold, value);
                 store.allocate_bundle_secret_state(token, initial)
             } else {
                 store.allocate_bundle_state(token, value.clone())
@@ -1399,55 +1467,38 @@ impl MountedBundle {
         let mut backing = BTreeMap::new();
         let entry_contracts = self.entry_port_contracts();
         for (index, instance) in self.bundle.instances.indexed() {
-            if instance.state_scope == index
-                && let Some(owner) = self.bundle.rom.owners.get(&instance.owner)
-            {
-                for binding in owner
-                    .records
-                    .iter()
-                    .filter(|r| r.tag == rom::STATE)
-                    .flat_map(|r| owner.refs(r))
-                {
-                    if let Some(slot) = binding.slot
-                        && let Some(value) = instance.values.get(&slot)
-                    {
-                        let old = previous
-                            .as_ref()
-                            .and_then(|prior| prior.state(self, index, slot));
-                        let target = WriteTarget::State {
-                            instance: index,
-                            slot,
-                        };
-                        let is_secret = secret_targets.contains(&target);
-                        if let Some(path) = bind_state(store, target, old, value, is_secret) {
-                            state.insert((index, slot), path);
-                        }
-                    }
-                }
-            }
-            for (&slot, channel) in &instance.channels {
-                if channel.target
-                    == (WriteTarget::Backing {
-                        instance: index,
+            let owner = &self.bundle.rom.owners[&instance.owner];
+            for (target, value) in frame_paths(index, instance, owner) {
+                let prior = previous.as_ref();
+                let (slot, old, table) = match target {
+                    WriteTarget::State { slot, .. } => (
                         slot,
-                    })
-                    && let Some(value) = instance.parameters.get(&slot)
-                {
-                    let is_secret = secret_targets.contains(&channel.target);
-                    let old = previous
-                        .as_ref()
-                        .and_then(|prior| prior.backing(self, index, slot));
-                    if let Some(path) = bind_state(store, channel.target, old, value, is_secret) {
-                        if index == 0 {
-                            if instance.provided.contains(&slot) {
-                                store.claim_bundle_entry_port(token, path);
-                            }
-                            if let Some(contract) = entry_contracts.get(&slot) {
-                                store.retain_bundle_extern(token, path, contract.clone());
-                            }
+                        prior.and_then(|p| p.state(self, index, slot)),
+                        &mut state,
+                    ),
+                    WriteTarget::Backing { slot, .. } => (
+                        slot,
+                        prior.and_then(|p| p.backing(self, index, slot)),
+                        &mut backing,
+                    ),
+                    WriteTarget::Extern(_) => continue,
+                };
+                if let Some(path) = bind_state(
+                    store,
+                    target,
+                    old,
+                    value,
+                    secret_targets.contains_key(&target),
+                ) {
+                    if index == 0 && matches!(target, WriteTarget::Backing { .. }) {
+                        if instance.provided.contains(&slot) {
+                            store.claim_bundle_entry_port(token, path);
                         }
-                        backing.insert((index, slot), path);
+                        if let Some(contract) = entry_contracts.get(&slot) {
+                            store.retain_bundle_extern(token, path, contract.clone());
+                        }
                     }
+                    table.insert((index, slot), path);
                 }
             }
         }
@@ -1501,14 +1552,14 @@ impl MountedBundle {
                         instance: usize::MAX,
                         slot,
                     };
-                    let is_secret = secret_targets.contains(&target);
+                    let is_secret = secret_targets.contains_key(&target);
                     if let Some(path) = bind_state(store, target, old, value, is_secret) {
                         global_state.insert(slot, path);
                     }
                 }
             }
         }
-        let has_handlers = !sites.is_empty();
+        let has_handlers = !sites.is_empty() || self.dynamic_handlers();
         self.bundle.lifecycle.events.event_positions.clear();
         for (index, site) in self.bundle.lifecycle.events.event_sites.iter().enumerate() {
             self.bundle
@@ -1519,7 +1570,7 @@ impl MountedBundle {
                 .or_default()
                 .push(index);
         }
-        let mut image = Image {
+        let image = Image {
             bundle: self.bundle.program.clone(),
             rom: has_handlers.then(|| Arc::clone(&self.bundle.rom)),
             pools: self.bundle.pools.clone(),
@@ -1534,12 +1585,11 @@ impl MountedBundle {
             fields: self.bundle.record_fields.clone(),
             global_state,
             global_computed,
-            state,
-            backing,
-            lenses: Lenses::new(),
             sandboxed: self.bundle.sandbox.is_some(),
             allow_mod_hdr_headroom: self.host.inputs.profile.allow_mod_hdr_headroom,
             snapshot: RwLock::new(Arc::new(EventInputs {
+                state,
+                backing,
                 emit_spans: self.bundle.program.emit_spans(),
                 globals: if has_handlers {
                     self.bundle.globals.clone()
@@ -1581,44 +1631,10 @@ impl MountedBundle {
                 presentation_seat: self.host.inputs.presentation_seat,
             })),
         };
-        let mut prior_lenses = BTreeMap::new();
-        if let Some(prior) = prior_scope {
-            for (&target, fields) in &prior.image.lenses {
-                if let Some(base) = prior.image.path(target) {
-                    prior_lenses.insert(base, fields);
-                }
-            }
-        }
-        for channel in self
-            .bundle
-            .nodes
-            .iter()
-            .flat_map(|node| node.writebacks.iter().map(|(_, channel)| channel))
-        {
-            if channel.fields.is_empty() {
-                continue;
-            }
-            let Some(base) = image.path(channel.target) else {
-                continue;
-            };
-            let paths = image.lenses.entry(channel.target).or_default();
-            if paths.contains_key(&channel.fields) {
-                continue;
-            }
-            let previous = prior_lenses
-                .get(&base)
-                .and_then(|paths| paths.get(&channel.fields))
-                .copied()
-                .zip(prior_scope);
-            let path = if let Some((path, prior)) = previous
-                && store.transfer_bundle_state(prior.registration.token, token, path)
-            {
-                Some(path)
-            } else {
-                store.allocate_value_lens(token, base, channel.fields.clone())
-            };
-            if let Some(path) = path {
-                paths.insert(channel.fields.clone(), path);
+        let mut lenses = Lenses::new();
+        for node in self.bundle.nodes.iter() {
+            for (_, channel) in &node.writebacks {
+                retain_lens(&mut lenses, &image, channel, prior_scope, token, store);
             }
         }
         let image = Arc::new(image);
@@ -1629,6 +1645,7 @@ impl MountedBundle {
             has_handlers,
             registration,
             _lifetime: lifetime,
+            lenses,
             image,
         });
         self.bind_native_outputs(store, token);
@@ -1706,6 +1723,116 @@ impl MountedBundle {
             .is_some_and(|s| s.has_handlers)
     }
 
+    pub(super) fn release_scoped_lenses(
+        &mut self,
+        nodes: &[usize],
+    ) -> Vec<(PathId, SmallVec<[ValueField; 2]>)> {
+        let mut unused = Vec::new();
+        if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope {
+            for &i in nodes {
+                for (_, channel) in &self.bundle.nodes[i].writebacks {
+                    if !channel.fields.is_empty()
+                        && let Some(base) = scope.image.path(channel.target)
+                        && let Some(lens) = scope
+                            .lenses
+                            .get_mut(&base)
+                            .and_then(|ls| ls.get_mut(&channel.fields))
+                    {
+                        lens.readers -= 1;
+                        if lens.readers == 0 {
+                            unused.push((base, channel.fields.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        unused
+    }
+
+    // Retain paths by surviving declaration, independently of slot reuse. A
+    // pinned dispatch keeps the prior paths together with its prior frames.
+    pub(super) fn patch_scoped_paths(
+        &mut self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        old: &[usize],
+        prior: &rustc_hash::FxHashMap<usize, Option<usize>>,
+        nodes: &[usize],
+        unused: Vec<(PathId, SmallVec<[ValueField; 2]>)>,
+    ) {
+        let Some(scope) = &mut self.bundle.lifecycle.events.event_scope else {
+            return;
+        };
+        let token = scope.token();
+        let mut retired = Vec::new();
+        if !prior.is_empty() || !old.is_empty() {
+            scope.image.update_snapshot(|inputs| {
+                let mut paths = BTreeMap::new();
+                for &i in old {
+                    for (backing, map) in [(false, &mut inputs.state), (true, &mut inputs.backing)]
+                    {
+                        while let Some((&key, _)) = map.range((i, 0)..=(i, u16::MAX)).next() {
+                            if let Some(path) = map.remove(&key) {
+                                paths.insert((backing, key), path);
+                            }
+                        }
+                    }
+                }
+                for (&index, &previous) in prior {
+                    let instance = &self.bundle.instances[index];
+                    let owner = &self.bundle.rom.owners[&instance.owner];
+                    for (target, value) in frame_paths(index, instance, owner) {
+                        let (backing, slot, table) = match target {
+                            WriteTarget::State { slot, .. } => (false, slot, &mut inputs.state),
+                            WriteTarget::Backing { slot, .. } => (true, slot, &mut inputs.backing),
+                            WriteTarget::Extern(_) => continue,
+                        };
+                        let secret = self.bundle.secret_targets.contains_key(&target);
+                        let cold = self.bundle.cold_secrets.remove(&target);
+                        let existing = previous
+                            .and_then(|i| paths.remove(&(backing, (i, slot))))
+                            .filter(|&path| {
+                                if secret && store.privacy(path) != Some(PathPrivacy::Secret) {
+                                    retired.push(path);
+                                    return false;
+                                }
+                                true
+                            });
+                        let path = existing.or_else(|| {
+                            if secret {
+                                store
+                                    .allocate_bundle_secret_state(token, initial_value(cold, value))
+                            } else {
+                                store.allocate_bundle_state(token, value.clone())
+                            }
+                        });
+                        if let Some(path) = path {
+                            table.insert((index, slot), path);
+                        }
+                    }
+                }
+                retired.extend(paths.into_values());
+            });
+        }
+        for &i in nodes {
+            for (_, channel) in &self.bundle.nodes[i].writebacks {
+                retain_lens(&mut scope.lenses, &scope.image, channel, None, token, store);
+            }
+        }
+        for (base, fields) in unused {
+            if let Some(paths) = scope.lenses.get_mut(&base)
+                && paths.get(&fields).is_some_and(|l| l.readers == 0)
+                && let Some(lens) = paths.remove(&fields)
+            {
+                retired.push(lens.path);
+                if paths.is_empty() {
+                    scope.lenses.remove(&base);
+                }
+            }
+        }
+        store.retire_bundle_paths(tree, token, retired);
+    }
+
     pub(super) fn remove_row_events(
         &mut self,
         removed: &[usize],
@@ -1716,14 +1843,17 @@ impl MountedBundle {
         let Some(scope) = &self.bundle.lifecycle.events.event_scope else {
             return;
         };
-        scope.image.update_snapshot(|snapshot| {
-            for frame in frames {
-                // Registrations without cold handlers start with an empty snapshot.
-                if let Some(slot) = snapshot.frames.get_mut(frame) {
-                    *slot = Frame::default();
+        let mut frames = frames.peekable();
+        if scope.has_handlers && frames.peek().is_some() {
+            scope.image.update_snapshot(|snapshot| {
+                for frame in frames {
+                    // Registrations without cold handlers start with an empty snapshot.
+                    if let Some(slot) = snapshot.frames.get_mut(frame) {
+                        *slot = Frame::default();
+                    }
                 }
-            }
-        });
+            });
+        }
         for &id in removed {
             while let Some(index) = self
                 .bundle
@@ -1756,7 +1886,7 @@ impl MountedBundle {
     pub(super) fn prepare_display_events(
         &self,
         original: &[usize],
-        frame: usize,
+        original_frames: &[usize],
         nodes: &[usize],
         frames: &[usize],
     ) -> Result<Option<RowEvents>, BundleError> {
@@ -1772,14 +1902,21 @@ impl MountedBundle {
             };
             for &position in positions {
                 let event = &events.event_sites[position];
-                if event.frame != frame
-                    || event.node != index
+                let Some(frame) = original_frames.iter().position(|&f| f == event.frame) else {
+                    return Ok(None);
+                };
+                if event.node != index
                     || event.theme_parent != Some(index)
                     || event.native.is_some()
+                    || self.event_site_container_axes(event) != 0
                 {
                     return Ok(None);
                 }
-                for (&target, row) in frames.iter().zip(nodes.chunks_exact(original.len())) {
+                for (slots, row) in frames
+                    .chunks_exact(original_frames.len())
+                    .zip(nodes.chunks_exact(original.len()))
+                {
+                    let target = slots[frame];
                     let node = row[offset];
                     self.link_event_sites(
                         std::slice::from_ref(event),
@@ -1827,7 +1964,7 @@ impl MountedBundle {
         })
     }
 
-    pub(super) fn add_row_events(
+    pub(super) fn add_scoped_events(
         &mut self,
         RowEvents {
             frames,
@@ -1836,6 +1973,7 @@ impl MountedBundle {
         }: RowEvents,
         tree: &mut UiTree,
         store: &mut DataStore,
+        preserved: Option<&PreservedRoutes>,
     ) -> Result<(), BundleError> {
         let Some(scope) = &self.bundle.lifecycle.events.event_scope else {
             return if entering.is_empty() {
@@ -1844,18 +1982,20 @@ impl MountedBundle {
                 Err(rom::INVALID.into())
             };
         };
-        scope.image.update_snapshot(|snapshot| {
-            if snapshot.frames.len() < self.bundle.instances.len() {
-                snapshot
-                    .frames
-                    .resize_with(self.bundle.instances.len(), Frame::default);
-            }
-            // A handler may read arguments forwarded through any ancestor in this row.
-            for index in frames {
-                snapshot.frames[index] =
-                    Frame::from_instance(self, index, &self.bundle.instances[index]);
-            }
-        });
+        if scope.has_handlers && !frames.is_empty() {
+            scope.image.update_snapshot(|snapshot| {
+                if snapshot.frames.len() < self.bundle.instances.len() {
+                    snapshot
+                        .frames
+                        .resize_with(self.bundle.instances.len(), Frame::default);
+                }
+                // A handler may read arguments forwarded through any ancestor in this row.
+                for index in frames {
+                    snapshot.frames[index] =
+                        Frame::from_instance(self, index, &self.bundle.instances[index]);
+                }
+            });
+        }
         if entering.is_empty() {
             return Ok(());
         }
@@ -1864,9 +2004,19 @@ impl MountedBundle {
             store,
             sites,
             (&scope.image, &scope._lifetime, scope.registration.token),
-            None,
+            preserved,
         );
         for site in entering {
+            if let Some(input) = self.host.binding_mount {
+                let node = &self.bundle.nodes[site.node];
+                store.bind_bundle_event_input(
+                    tree,
+                    node.node,
+                    input,
+                    node.input_role.as_deref(),
+                    &scope._lifetime,
+                );
+            }
             self.bundle
                 .lifecycle
                 .events
@@ -1953,6 +2103,7 @@ impl MountedBundle {
                 .event_scope
                 .as_ref()?
                 .image
+                .read_snapshot()
                 .state
                 .get(&(instance, slot))?,
         )
@@ -1997,16 +2148,8 @@ impl MountedBundle {
                     .path(target)?,
             }
         } else {
-            *self
-                .bundle
-                .lifecycle
-                .events
-                .event_scope
-                .as_ref()?
-                .image
-                .lenses
-                .get(&channel.target)?
-                .get(&channel.fields)?
+            let base = self.diagnostic_target_path(channel.target)?;
+            self.row_lens_path(base, &channel.fields)?
         };
         Some(WriteBinding {
             path,
@@ -2029,10 +2172,13 @@ impl MountedBundle {
         {
             return store.public_value(path);
         }
-        (!self.bundle.secret_targets.contains(&WriteTarget::State {
-            instance: usize::MAX,
-            slot,
-        }))
+        (!self
+            .bundle
+            .secret_targets
+            .contains_key(&WriteTarget::State {
+                instance: usize::MAX,
+                slot,
+            }))
         .then(|| self.bundle.globals.get(&slot))
         .flatten()
     }
@@ -2242,6 +2388,7 @@ impl BundleEventRoute {
     pub(crate) fn route_fingerprint(&self) -> Option<u64> {
         let snapshot = self.image.read_snapshot();
         let mut fingerprint = RouteFingerprint {
+            snapshot: &snapshot,
             image: &self.image,
             frames: &snapshot.frames,
             visited: FxHashSet::default(),
@@ -2740,11 +2887,11 @@ impl<'a> Script<'a> {
                     })
                     .find_map(|frame| frame.channels.get(&a))?;
                     prefix = &channel.fields;
-                    break self.image.path(channel.target)?;
+                    break self.image.snapshot_path(self.snapshot, channel.target)?;
                 }
                 OP_LOAD_STATE => {
                     break *self
-                        .image
+                        .snapshot
                         .state
                         .get(&(frame.state_scope, a))
                         .or_else(|| self.image.global_state.get(&a))?;
@@ -3125,7 +3272,7 @@ impl<'a> Inputs<'a> {
             self.snapshot.frames.get(frame.lexical_parent?)
         })
         .find_map(|frame| frame.channels.get(&slot))
-        .and_then(|channel| self.image.path(channel.target))
+        .and_then(|channel| self.image.snapshot_path(self.snapshot, channel.target))
         .is_some_and(|path| self.store.privacy(path) == Some(PathPrivacy::Secret))
     }
 
@@ -3195,7 +3342,7 @@ impl vm::VmInputs for Inputs<'_> {
                     vm::Input::Ui(declaration.parameters.get(&a)?)
                 }
                 OP_LOAD_PARAM => {
-                    if let Some(&path) = self.image.backing.get(&(declaration.state_scope, a)) {
+                    if let Some(&path) = self.snapshot.backing.get(&(declaration.state_scope, a)) {
                         self.local_input(path)?
                     } else if self.channel_is_secret(self.index, a) {
                         return None;
@@ -3211,7 +3358,7 @@ impl vm::VmInputs for Inputs<'_> {
                 }
                 OP_LOAD_STATE => {
                     if let Some(&path) = self
-                        .image
+                        .snapshot
                         .state
                         .get(&(frame.state_scope, a))
                         .or_else(|| self.image.global_state.get(&a))

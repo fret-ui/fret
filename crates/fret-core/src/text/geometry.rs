@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{iter::successors, ops::Range, sync::Arc};
 
 use fret_render::{PixelSnap, Rect};
@@ -170,6 +171,7 @@ impl UiTree {
         id: NodeId,
         align: Option<TextVerticalAlign>,
     ) -> bool {
+        self.note(id, Caps::TEXT);
         if self
             .kind(id)
             .and_then(crate::NodeKind::text_content)

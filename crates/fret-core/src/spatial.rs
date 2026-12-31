@@ -1,5 +1,6 @@
 //! Parent-relative layout geometry and its forward surface projection.
 
+use crate::tree::NodeCapabilities as Caps;
 use fret_render::{
     Affine2d, BorderWidths, ClipBox, ClipContour, ClipPolygon, Corners, Homography2d, PixelSnap,
     Rect,
@@ -676,7 +677,11 @@ pub(crate) fn map_rect_between_planes(
         let [horizontal, vertical, w] =
             std::array::from_fn(|axis| matrix[0][axis] * x + matrix[1][axis] * y + matrix[2][axis]);
         // A positive divisor keeps points on the visible side of both planes.
-        (w.is_finite() && w > 0.0).then(|| [horizontal / w, vertical / w])
+        if w.is_finite() && w > 0.0 {
+            Some([horizontal / w, vertical / w])
+        } else {
+            None
+        }
     })
 }
 
@@ -921,12 +926,12 @@ pub(crate) fn shrink_sparse<T>(items: &mut Vec<T>) {
     }
 }
 
-/// Coordinates are relative to the parent. A single unbounded descendant
-/// makes this branch exceptional, without widening the adjacent siblings.
+/// Coordinates are relative to the parent. Accumulate in f64 so large opposing
+/// offsets cancel without inward f32 rounding before outward quantization.
 #[derive(Debug, Clone, Copy)]
 struct Envelope {
-    y: f32,
-    edges: Option<[f32; 2]>,
+    y: f64,
+    edges: Option<[f64; 2]>,
 }
 
 impl Envelope {
@@ -936,6 +941,31 @@ impl Envelope {
             .zip(child.edges)
             .map(|([a, b], [c, d])| [a.min(self.y + c), b.max(self.y + d)]);
     }
+}
+
+#[inline]
+fn floor_f32(value: f64) -> f32 {
+    let rounded = value as f32;
+    if rounded.is_finite() && f64::from(rounded) > value {
+        rounded.next_down()
+    } else {
+        rounded
+    }
+}
+
+#[inline]
+fn ceil_f32(value: f64) -> f32 {
+    let rounded = value as f32;
+    if rounded.is_finite() && f64::from(rounded) < value {
+        rounded.next_up()
+    } else {
+        rounded
+    }
+}
+
+#[inline]
+fn widen_f32([top, bottom]: [f64; 2]) -> [f32; 2] {
+    [floor_f32(top), ceil_f32(bottom)]
 }
 
 /// Only direct children of an indexed group pay for these two slots. Edges
@@ -979,18 +1009,38 @@ impl<K: Default + PartialEq> BandFrame<K> {
         indexed: bool,
         key: Option<K>,
         mut rect: Rect,
-        evaluate: impl FnOnce(Rect) -> Option<[f32; 2]>,
+        evaluate: impl FnOnce(Rect) -> Option<[f64; 2]>,
     ) -> (Self, bool) {
         let local = key.map(|key| (key, std::mem::take(&mut rect.y)));
-        let cached = local.as_ref().and_then(|(key, _)| cache.get(&id)?.get(key));
-        let edges = cached.or_else(|| evaluate(rect));
+        // A hit is already complete. Translate it once and avoid looking up
+        // the same row again to remember it when the frame closes.
+        if let Some((key, y)) = &local
+            && let Some(edges) = cache.get(&id).and_then(|bands| bands.get(key))
+        {
+            let shift = f64::from(*y);
+            return (
+                Self {
+                    local: None,
+                    nested: indexed,
+                    envelope: Envelope {
+                        y: shift,
+                        edges: Some([f64::from(edges[0]) + shift, f64::from(edges[1]) + shift]),
+                    },
+                },
+                true,
+            );
+        }
+        let edges = evaluate(rect);
         (
             Self {
                 local,
                 nested: indexed,
-                envelope: Envelope { y: rect.y, edges },
+                envelope: Envelope {
+                    y: f64::from(rect.y),
+                    edges,
+                },
             },
-            cached.is_some(),
+            false,
         )
     }
 
@@ -1001,19 +1051,22 @@ impl<K: Default + PartialEq> BandFrame<K> {
         parent: Option<&mut Self>,
     ) -> Option<[f32; 2]> {
         if let Some((key, y)) = self.local {
-            if !self.nested && self.envelope.edges.is_some() {
+            if !self.nested
+                && let Some(edges) = self.envelope.edges
+            {
                 cache
                     .entry(id)
                     .or_default()
-                    .remember(key, self.envelope.edges);
+                    .remember(key, Some(widen_f32(edges)));
             }
-            self.envelope.edges = self.envelope.edges.map(|e| e.map(|v| v + y));
+            let shift = f64::from(y);
+            self.envelope.edges = self.envelope.edges.map(|[a, b]| [a + shift, b + shift]);
         }
         if let Some(parent) = parent {
             parent.nested |= self.nested;
             parent.envelope.include(self.envelope);
         }
-        self.envelope.edges
+        self.envelope.edges.map(widen_f32)
     }
 }
 
@@ -1081,8 +1134,10 @@ impl HitBands {
             {
                 self.evaluations += 1;
             }
-            (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
-                .then_some([rect.y, rect.y + rect.height])
+            (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id)).then_some([
+                f64::from(rect.y),
+                f64::from(rect.y) + f64::from(rect.height),
+            ])
         });
         self.stack.push(HitFrame {
             band,
@@ -1312,13 +1367,22 @@ impl SpatialCache {
     }
 
     pub(crate) fn remove(&mut self, id: NodeId) {
-        self.hit.local.remove(&id);
-        self.paint_bands
+        if !self.hit.local.is_empty() {
+            self.hit.local.remove(&id);
+        }
+        let bands = self
+            .paint_bands
             .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
-        self.transformed.remove(id);
-        self.paint_transforms.remove(id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !bands.is_empty() {
+            bands.remove(&id);
+        }
+        if !self.transformed.is_empty() {
+            self.transformed.remove(id);
+        }
+        if !self.paint_transforms.is_empty() {
+            self.paint_transforms.remove(id);
+        }
     }
 
     pub(crate) fn write(&mut self, id: NodeId, local: Rect) -> bool {
@@ -1717,6 +1781,7 @@ impl UiTree {
                 self.motion.glide_starts.remove(&id);
             }
         }
+        self.note(id, Caps::LAID_OUT);
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);
@@ -1755,6 +1820,7 @@ impl UiTree {
             })
         });
         if let Some(snapshot) = snapshot {
+            self.note(id, Caps::MOTION);
             self.motion.glide_starts.insert(id, snapshot);
         } else {
             self.motion.glide_starts.remove(&id);

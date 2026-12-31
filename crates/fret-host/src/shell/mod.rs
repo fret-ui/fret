@@ -2425,6 +2425,8 @@ pub trait HostApp {
         fn handle_semantic_action(&mut self, _id: SurfaceId, _ui: &mut HostedSurface, _request: SemanticActionRequest) -> bool = false;
         #[cfg(feature = "backend-wgpu")]
         /// Prepares application resources after mount publication and before WGPU rendering.
+        /// Window layout settles after this hook. Use the supplied input for current
+        /// dimensions or [HostedSurface::layout_with_app] if resources need node bounds.
         /// Changes to source values schedule a new frame to publish their mounted bindings.
         fn before_frame(
             &mut self, _id: SurfaceId, _ui: &mut HostedSurface, _gpu: &mut SharedGpuContext,
@@ -2432,6 +2434,8 @@ pub trait HostApp {
         ) -> FrameRequests = FrameRequests::default();
         #[cfg(feature = "backend-cpu")]
         /// Prepares application resources after mount publication and before software rendering.
+        /// Window layout settles after this hook. Use the supplied input for current
+        /// dimensions or [HostedSurface::layout_with_app] if resources need node bounds.
         /// Changes to source values schedule a new frame to publish their mounted bindings.
         fn before_cpu_frame(
             &mut self, _id: SurfaceId, _ui: &mut HostedSurface, _cpu: &mut SharedCpuContext,
@@ -2528,9 +2532,7 @@ records! {
         spare_frame_stats: Option<Box<FrameStats>>,
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
-        text: TextLayoutCache,
-        #[cfg(feature = "system-fonts")]
-        applied_font_density: Option<fonttide::DisplayDensity>,
+        text: fonts::SessionFonts,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         platform_services: Option<Box<crate::services::PlatformServices>>,
@@ -2912,10 +2914,6 @@ impl HostSession {
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
         ) -> Self = {
             let primary = primary.into();
-            #[cfg(feature = "system-fonts")]
-            let applied_font_density = (text.is_none() && policy == FontPolicy::SystemFallback)
-                .then_some(fonttide::DisplayDensity::Standard);
-            let text = text.map_or_else(|| fonts::text_cache(policy), |text| *text);
             Self {
                 #[cfg(feature = "backend-wgpu")]
                 rendering: if config.backend == HostBackend::Cpu {
@@ -2932,9 +2930,7 @@ impl HostSession {
                 driver_denied_windows: HashMap::new(),
                 #[cfg(feature = "external-driver")]
                 headless_active: SurfaceId::ROOT,
-                text,
-                #[cfg(feature = "system-fonts")]
-                applied_font_density,
+                text: fonts::SessionFonts::new(policy, text),
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 #[cfg(target_os = "windows")]
                 modal_redraw: ModalRedraw::default(),

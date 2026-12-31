@@ -526,3 +526,410 @@ fn wrapped_order_measurements_share_only_metrics() {
         assert!(cache.shape_count() > before);
     }
 }
+
+#[test]
+fn repeated_wrapped_paragraphs_materialize_only_visible_rows() {
+    use crate::{
+        layout::{FlexDirection, LayoutPass, Overflow, ViewportMetrics},
+        paint::{PaintCache, extract_draw_list},
+    };
+    use fret_render::{Color, DrawList};
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    let mut reference = TextLayoutCache::with_budget(0);
+    for c in [&mut cache, &mut reference] {
+        c.register_font_bytes(ttf_noto_sans::REGULAR);
+    }
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.flex_direction = FlexDirection::Column;
+            s.overflow_y = Overflow::Scroll;
+            s.width = Length::Px(280.);
+            s.height = Length::Px(320.);
+        }),
+    );
+    let texts: Vec<_> = (0..12)
+        .map(|i| {
+            let text = format!(
+                "{} {}",
+                char::from(b'A' + i),
+                "Please check the address and confirm the delivery window. ".repeat(5)
+            );
+            assert!((260..=400).contains(&text.len()));
+            text
+        })
+        .collect();
+    let row = NodeStyle::default().with(|s| {
+        s.width = Length::Px(280.);
+        s.min_height = Length::Px(0.);
+        s.flex_shrink = 0.;
+        s.text_color = Color::WHITE;
+    });
+    let style = TextStyle::default().with(|s| s.font_size = Length::Px(14.));
+    let ids: Vec<_> = texts
+        .iter()
+        .cycle()
+        .take(1000)
+        .map(|text| {
+            let id = tree
+                .spawn_child(root, NodeKind::Text(text.as_str().into()), row.clone())
+                .unwrap();
+            tree.set_text_style(id, Some(style.clone())).unwrap();
+            id
+        })
+        .collect();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([280., 320.])).with_text(&mut cache, 1.));
+    assert!(cache.shape_count() <= 24, "{} shapes", cache.shape_count());
+    assert_eq!(cache.entries.len(), 0);
+    let expected: Vec<_> = texts
+        .iter()
+        .zip(&ids)
+        .map(|(text, &id)| {
+            let size = reference.measure_intrinsic(
+                (tree.id(), id),
+                text.as_str(),
+                style.resolved(14.),
+                AvailableSpace::Definite(280.),
+                1.,
+            );
+            assert!(size.1 > 28.);
+            size.1.to_bits()
+        })
+        .collect();
+    for (&id, &height) in ids.iter().zip(expected.iter().cycle()) {
+        let bounds = tree.bounds(id).unwrap();
+        assert_eq!(
+            [bounds.width.to_bits(), bounds.height.to_bits()],
+            [280f32.to_bits(), height]
+        );
+        assert!(cache.measured.get((tree.id(), id)).is_some());
+    }
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.,
+        &mut draw,
+    );
+    assert!(!draw.glyphs().is_empty());
+    assert!(cache.entries.get((tree.id(), ids[0])).unwrap().layout.len() > 1);
+    assert!(cache.entries.get((tree.id(), ids[999])).is_none());
+    assert!(cache.entries.len() < 10);
+}
+
+#[test]
+fn distinct_labels_keep_metrics_across_glyph_eviction_and_new_nodes() {
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    // Centering excludes the alphabet profile, forcing a real shape per key.
+    let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+    for pass in 0..2 {
+        for i in 0..512 {
+            let label = format!(
+                "Author {}{}",
+                char::from(b'A' + (i / 26) as u8),
+                char::from(b'A' + (i % 26) as u8)
+            );
+            let id = tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default());
+            let key = (tree.id(), id);
+            cache.measure_intrinsic(
+                key,
+                label.as_str(),
+                style.resolved(14.),
+                AvailableSpace::Definite(160.),
+                1.,
+            );
+            assert!(cache.measured.get(key).is_some());
+            assert!(cache.entries.get(key).is_none());
+        }
+        assert_eq!(cache.shape_count(), 512, "pass {pass}");
+    }
+}
+
+#[test]
+fn shared_metrics_respect_exact_width_style_and_font_scope() {
+    use crate::text::{Alignment, LineHeight};
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(font_test_data::AHEM);
+    let label = "abc def ghi jkl ".repeat(21);
+    let mut key = || {
+        (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        )
+    };
+    let style = TextStyle::default();
+    let mut probe = |cache: &mut TextLayoutCache, style: &TextStyle, width, scale| {
+        let before = cache.shape_count();
+        let size = cache.measure_intrinsic(
+            key(),
+            label.as_str(),
+            style.resolved(10.),
+            AvailableSpace::Definite(width),
+            scale,
+        );
+        (cache.shape_count() - before, size)
+    };
+    let (count, original) = probe(&mut cache, &style, 95., 1.);
+    assert_eq!(count, 1);
+    assert_eq!(probe(&mut cache, &style, 94., 1.), (0, original));
+    let (count, narrow) = probe(&mut cache, &style, 35., 1.);
+    assert_eq!(count, 1);
+    assert!(narrow.1 > original.1);
+    for variant in [
+        style
+            .clone()
+            .with(|s| s.line_height = LineHeight::Absolute(24.)),
+        style.clone().with(|s| s.alignment = Alignment::Center),
+        style.clone().with(|s| s.locale = Some("fr".into())),
+    ] {
+        assert_eq!(probe(&mut cache, &variant, 95., 1.).0, 1);
+        assert_eq!(probe(&mut cache, &variant, 95., 1.).0, 0);
+    }
+    assert_eq!(probe(&mut cache, &style, 95., 1.25).0, 1);
+    let rev = cache.font_db_rev();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    assert_ne!(cache.font_db_rev(), rev);
+    assert_eq!(probe(&mut cache, &style, 95., 1.25).0, 1);
+}
+
+#[test]
+fn private_presentations_and_exclusive_probes_never_share_drafts_or_hints() {
+    let public = TextPresentation::default();
+    let mut tree = UiTree::new();
+    let long = "abc def ghi jkl ".repeat(21);
+    let masked = TextPresentation {
+        mask: Some('*'),
+        ..public
+    };
+    let revealed = TextPresentation {
+        revealed: true,
+        ..public
+    };
+    let editable = TextPresentation {
+        editable: true,
+        ..public
+    };
+    for (presentation, hint, editor, overlay) in [
+        (masked, None, false, false),
+        (revealed, None, false, false),
+        (editable, None, false, false),
+        (masked, None, true, false),
+        (revealed, None, true, false),
+        (editable, None, true, false),
+        (public, None, true, false),
+        (public, None, false, true),
+        (public, Some("hint"), false, false),
+    ] {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        for (label, alignment) in [
+            ("draft", Alignment::Center),
+            (long.as_str(), Alignment::Start),
+        ] {
+            let style = TextStyle::default().with(|s| s.alignment = alignment);
+            let style = style.resolved(10.);
+            let id = tree.spawn(NodeKind::Text(label.into()), NodeStyle::default());
+            cache.measure_leaf(
+                (tree.id(), id),
+                label.into(),
+                style,
+                (AvailableSpace::Definite(95.), 1.),
+                (presentation, hint, editor, overlay),
+            );
+            assert_eq!(cache.measured.len(), 0);
+            assert_eq!(cache.shaper.templates.bytes(), 0);
+            let pool = &mut cache.shaper.short_layouts;
+            assert!(pool.is_empty());
+            for value in [label, "hint"] {
+                let slot = pool.metrics_slot(value, style, 1.).unwrap();
+                assert!(pool.shape(slot, value, style, 1.).is_none());
+                assert!(pool.find(slot, value, style, 1.).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_alphabetic_measurements_reuse_warmed_storage_without_allocations() {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("".into()), NodeStyle::default());
+    let key = (tree.id(), id);
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let style = TextStyle::default();
+    let style = style.resolved(14.);
+    let labels: Vec<_> = (0..256)
+        .map(|i| {
+            format!(
+                "Author {}{}",
+                char::from(b'A' + (i / 16) as u8),
+                char::from(b'A' + (i % 16) as u8)
+            )
+        })
+        .collect();
+    let probe = |cache: &mut TextLayoutCache, label: &str| {
+        let size = cache.measure_intrinsic(key, label, style, AvailableSpace::Definite(240.), 1.);
+        assert!(size.0 > 0. && size.1 > 0.);
+    };
+    for label in &labels[..32] {
+        probe(&mut cache, label);
+    }
+    let report = allocation_counter::measure(|| {
+        for label in &labels[32..] {
+            probe(&mut cache, label);
+        }
+    });
+    assert_eq!((report.count_total, report.bytes_total), (0, 0));
+    let pool = &mut cache.shaper.short_layouts;
+    for label in &labels[32..] {
+        let slot = pool.metrics_slot(label, style, 1.).unwrap();
+        assert!(pool.find(slot, label, style, 1.).is_none());
+    }
+}
+
+#[test]
+fn changing_parley_measurements_limit_admission_but_keep_shared_hits() {
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(font_test_data::AHEM);
+    let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+    let style = style.resolved(14.);
+    let [first, second] = [(); 2].map(|_| {
+        (
+            tree.id(),
+            tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+        )
+    });
+    let probe = |cache: &mut TextLayoutCache, key, label: &str| {
+        cache.measure_intrinsic(key, label, style, AvailableSpace::Definite(240.), 1.)
+    };
+    for label in ["start", "next", "later", "changing"] {
+        probe(&mut cache, first, label);
+        probe(&mut cache, second, "stable");
+    }
+    let pool = &mut cache.shaper.short_layouts;
+    let home = pool.metrics_slot("changing", style, 1.).unwrap();
+    assert!(pool.find(home, "changing", style, 1.).is_none());
+    let before = cache.shape_count();
+    assert_eq!(
+        probe(&mut cache, first, "stable"),
+        probe(&mut cache, second, "stable")
+    );
+    // Both original spellings were admitted before the node started churning.
+    // Hits still update its local measurements without allocating another key.
+    let report = allocation_counter::measure(|| {
+        for label in ["start", "next", "stable"].into_iter().cycle().take(96) {
+            assert!(probe(&mut cache, first, label).0 > 0.);
+        }
+    });
+    assert_eq!((report.count_total, report.bytes_total), (0, 0));
+    assert_eq!(cache.shape_count(), before);
+}
+
+#[test]
+fn long_measurements_read_visible_shapes_without_admitting_their_own() {
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    let mut oracle = TextLayoutCache::with_budget(0);
+    for c in [&mut cache, &mut oracle] {
+        c.register_font_bytes(ttf_noto_sans::REGULAR);
+    }
+    let label = "abc def ghi jkl ".repeat(10);
+    assert_eq!(label.len(), 160);
+    let mut key = || {
+        (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        )
+    };
+    let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+    let style = style.resolved(14.);
+    let scale = 1.25;
+    let slot = cache
+        .shaper
+        .short_layouts
+        .slot(&label, style, scale)
+        .unwrap();
+    cache.measure_intrinsic(
+        key(),
+        label.as_str(),
+        style,
+        AvailableSpace::Definite(240.),
+        scale,
+    );
+    assert!(
+        cache
+            .shaper
+            .short_layouts
+            .find(slot, &label, style, scale)
+            .unwrap()
+            .shape
+            .is_none()
+    );
+    assert!(
+        !cache
+            .shape_glyph_runs(key(), &label, style, Some(185.), scale)
+            .is_empty()
+    );
+    assert!(
+        cache
+            .shaper
+            .short_layouts
+            .shape(slot, &label, style, scale)
+            .is_some()
+    );
+    let before = cache.shape_count();
+    for width in [95., 112., 320., 128., 95.] {
+        let key = key();
+        let width = AvailableSpace::Definite(width);
+        let measured = cache
+            .measure_plain(key, label.as_str().into(), style, width, scale)
+            .unwrap();
+        let expected = oracle.measure_presented(
+            key,
+            label.as_str().into(),
+            style,
+            (width, scale),
+            TextPresentation::default(),
+            (false, true, false),
+        );
+        assert_eq!(bits(measured), bits(expected));
+        assert_eq!(measured.lines, expected.lines);
+        assert_eq!(cache.shape_count(), before);
+        assert!(cache.entries.get(key).is_none());
+    }
+}
+
+#[test]
+fn clearing_digit_templates_returns_their_budget_immediately() {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("Order 123".into()), NodeStyle::default());
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    for action in 0..3 {
+        cache.measure_intrinsic(
+            (tree.id(), id),
+            "Order 123",
+            TextStyle::default().resolved(14.),
+            AvailableSpace::Definite(180.),
+            1.,
+        );
+        assert!(cache.shaper.templates.bytes() > 0);
+        match action {
+            0 => cache.clear(),
+            1 => {
+                cache.font_collection_mut();
+            }
+            _ => cache.bump_font_revision(),
+        }
+        assert_eq!(cache.shaper.templates.bytes(), 0);
+        assert_eq!(cache.entries.budget(), cache.entry_budget());
+        assert_eq!(cache.entries.budget(), cache.shared_budget);
+    }
+}

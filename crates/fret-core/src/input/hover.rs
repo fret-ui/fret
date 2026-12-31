@@ -3,6 +3,7 @@ use super::{
     PointerPosition, ReconcileScope, take_by,
 };
 use crate::EventKind;
+use crate::tree::NodeCapabilities as Caps;
 use crate::{NodeId, OccupantId, PseudoState, SeatId, UiTree, behaviors::Interaction};
 
 /// Resolves a cursor in the same untransformed, top-left-relative coordinates as [`HitFilter`].
@@ -404,6 +405,7 @@ impl UiTree {
         } else {
             value
         };
+        self.note(value.root, Caps::INPUT);
         self.input.pointer_positions.push(value);
     }
 

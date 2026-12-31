@@ -1143,6 +1143,7 @@ struct Retained {
     host_container: bool,
     registered_tag: Option<std::num::NonZeroU32>,
     direct: style::DirectPlan,
+    initial: Option<Arc<style::InitialPlan>>,
     positional: bool,
     keyed_row: bool,
     structural_branch: bool,
@@ -1402,19 +1403,20 @@ struct MountedImage {
     lifecycle: NodeLifecycle,
     instances: Slots<Instance>,
     port_schedule: ports::Schedule,
-    secret_targets: BTreeSet<WriteTarget>,
+    secret_targets: BTreeMap<WriteTarget, usize>,
     cold_secrets: BTreeMap<WriteTarget, ColdSecret>,
     structural_reads: BTreeSet<WriteTarget>,
     structural_theme_schemas: [u64; 4],
     structural_paths: BTreeSet<PathId>,
     has_structure: bool,
-    branches: Vec<build::Branch>,
-    scopes: Vec<build::StructureScope>,
-    sparse_scopes: bool,
+    branches: Slots<build::Branch>,
+    scopes: Slots<build::StructureScope>,
+    boundaries: build::Boundaries,
+    free: build::Members,
     dormant_children: FxHashSet<u64>,
     loop_reads: BTreeSet<WriteTarget>,
     loop_revisions: BTreeMap<PathId, Option<u64>>,
-    loop_dags: Vec<build::LoopRead>,
+    loop_dags: Slots<build::LoopRead>,
     structure_environment: Option<SurfaceEnvironment>,
     structure_direction: fret_core::Direction,
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
@@ -1469,6 +1471,8 @@ struct MountScratch {
     token_readbacks: token_readback::Readbacks,
     branch_probe: ports::BranchProbe,
     last_flush_nodes: usize,
+    #[cfg(test)]
+    full_projections: usize,
     #[cfg(test)]
     direct_nodes: usize,
 }
@@ -1945,7 +1949,22 @@ impl FretBundle {
                 return Ok(build::InstantiationOutcome::Complete);
             }
             mounted.install_shortcuts(tree, store)?;
-            mounted.refresh(tree, store)?;
+            let defer_display = prior.is_some_and(|(old, r)| {
+                !r.mode.replaces_image()
+                    && !r.window_only
+                    && old.host.mods.is_empty()
+                    && mounted.bundle.sandbox.is_none()
+                    && mounted.bundle.virtual_windows.is_empty()
+                    && mounted.bundle.lifecycle.structure.portal_sites.is_empty()
+                    && mounted
+                        .bundle
+                        .lifecycle
+                        .structure
+                        .decorator_sites
+                        .is_empty()
+                    && !mounted.bundle.program.reads_containers()
+            });
+            mounted.refresh_candidate(tree, store, defer_display)?;
             mounted.refresh_virtual_geometry(tree, store)?;
             mounted.link_choreography(tree, store)?;
             mounted.install_layout_scopes(tree, store, previous)?;
@@ -2158,19 +2177,20 @@ impl FretBundle {
                 lifecycle: Default::default(),
                 instances: Slots::default(),
                 port_schedule: ports::Schedule::default(),
-                secret_targets: BTreeSet::new(),
+                secret_targets: BTreeMap::new(),
                 cold_secrets: BTreeMap::new(),
                 structural_reads: BTreeSet::new(),
                 structural_theme_schemas: [0; 4],
                 structural_paths: BTreeSet::new(),
                 has_structure: false,
-                branches: Vec::new(),
-                scopes: Vec::new(),
-                sparse_scopes: false,
+                branches: Slots::default(),
+                scopes: Slots::default(),
+                boundaries: Default::default(),
+                free: Default::default(),
                 dormant_children,
                 loop_reads: BTreeSet::new(),
                 loop_revisions: BTreeMap::new(),
-                loop_dags: Vec::new(),
+                loop_dags: Slots::default(),
                 structure_environment: environment,
                 structure_direction: tree.root_direction(),
                 virtual_revisions: virtual_sources
@@ -2268,17 +2288,51 @@ impl MountedBundle {
         self.host.inputs.effective_max_mount_nodes
     }
 
-    pub(super) fn staging_sandbox_max_mount_nodes(&self) -> usize {
-        mount_node_limit(self.host.inputs.max_mount_nodes, None).min(MAX_SANDBOX_MOUNT_NODES)
+    pub(super) fn staging_node_limit(&self, deferred_admission: bool) -> usize {
+        let admitted = self.max_mount_nodes();
+        if !deferred_admission || admitted == 0 {
+            return admitted;
+        }
+        // Deferred admission settles controller-owned dormancy (such as nested
+        // `keep_lifecycle: .destroy` panels) before enforcing the final budget
+        // in `admit_reconciliation`. Keep a bounded staging ceiling against DoS.
+        let floor = if self.bundle.sandbox.is_some() {
+            mount_node_limit(self.host.inputs.max_mount_nodes, None).min(MAX_SANDBOX_MOUNT_NODES)
+        } else {
+            DEFAULT_MAX_MOUNT_NODES
+        };
+        admitted.max(floor)
     }
 
-    fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
-        let limit = self.max_mount_nodes();
+    pub(super) fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
+        self.check_mount_nodes_with_limit(attempted, self.max_mount_nodes())
+    }
+
+    pub(super) fn check_mount_nodes_with_limit(
+        &self,
+        attempted: usize,
+        limit: usize,
+    ) -> Result<(), BundleError> {
         if attempted > limit {
             // Keep policy violations visible to sandbox validation and rollback callers.
             self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
         }
         MountLimitResource::Nodes.check(attempted, limit)
+    }
+
+    pub(super) fn check_mount_frames(&self, attempted: usize) -> Result<(), BundleError> {
+        self.check_mount_frames_with_limit(attempted, self.max_mount_nodes())
+    }
+
+    pub(super) fn check_mount_frames_with_limit(
+        &self,
+        attempted: usize,
+        limit: usize,
+    ) -> Result<(), BundleError> {
+        if attempted > limit {
+            self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
+        }
+        MountLimitResource::Frames.check(attempted, limit)
     }
 
     /// Returns the effective capability policy of this App mount.

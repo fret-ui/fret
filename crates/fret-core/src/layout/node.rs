@@ -51,6 +51,23 @@ impl SizingSlots {
         self.read(id).map(|slot| slot.lengths)
     }
 
+    pub(crate) fn hash_axes(&self, id: NodeId, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        if let Some((tags, values)) = self.columns.get(id.data().as_ffi() as u32) {
+            tags.hash(hasher);
+            for (tag, value) in tags.into_iter().zip(values) {
+                if tag != CompactAxisSizing::TAG_POOL {
+                    value.hash(hasher);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn same_axes(&self, a: NodeId, b: NodeId) -> bool {
+        let raw = |id: NodeId| self.columns.get(id.data().as_ffi() as u32);
+        raw(a) == raw(b) || self.read(a) == self.read(b)
+    }
+
     fn read(&self, id: NodeId) -> [AxisSlot; 2] {
         let Some((tags, payloads)) = self.columns.get(id.data().as_ffi() as u32) else {
             return [AxisSlot::default(); 2];

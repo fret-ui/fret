@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use slotmap::KeyData;
 use smallvec::SmallVec;
 
@@ -58,6 +59,7 @@ impl UiTree {
         let mut pending = SmallVec::<[NodeId; 16]>::new();
         pending.push(root);
         while let Some(node) = pending.pop() {
+            self.note(node, Caps::OCCUPANT);
             self.occupants.rotate_semantic_id(node);
             self.publish_semantic_identity(node);
             pending.extend_from_slice(self.children(node));
@@ -155,12 +157,13 @@ impl UiTree {
             node,
             epoch: old_epoch,
         };
+        self.note(node, Caps::OCCUPANT);
         let new_epoch = self.occupants.advance(node);
         self.forget_declarative_portal(node);
         if self.parked_panels.remove(node).is_some() {
             self.sync_item_group_for_child(node);
             self.scroll_changes.topology_changed();
-            self.invalidate_paint_order();
+            self.invalidate_branch_order(node);
             self.mark_subtree_paint(node);
         }
         self.observe_occupant_retired(old_occupant);
@@ -199,6 +202,7 @@ impl UiTree {
         }
         self.retire_active_descendant(node);
         // Refresh occupant-bound selector overrides even when the input state stayed the same.
+        self.note(node, Caps::STATE);
         self.pseudo_dirty.insert(node);
         self.publish_semantic_identity(node);
         self.invalidate_drop_destination(node);

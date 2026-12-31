@@ -30,7 +30,7 @@ pub(super) struct ReloadPlan {
     pub(super) retiring_roots: Vec<NodeId>,
     pub(super) retiring_scopes: BTreeSet<NodeId>,
     pub(super) scope_additions: usize,
-    pub(super) retiring_nodes: BTreeSet<NodeId>,
+    pub(super) retiring_nodes: FxHashSet<NodeId>,
     pub(super) retiring_host_attachments: BTreeSet<NodeId>,
     pub(super) reversing_exits: SmallVec<[NodeId; 4]>,
     pub(super) entering_exits: SmallVec<[NodeId; 4]>,
@@ -319,7 +319,7 @@ impl MountedBundle {
             selected_scopes
                 .into_iter()
                 .flat_map(|scopes| scopes.indices)
-                .flat_map(|&i| self.bundle.scopes[i].expansion.nodes.clone())
+                .flat_map(|&i| self.scope_members(i).nodes)
                 .chain(
                     selected_scopes
                         .is_none()
@@ -544,19 +544,23 @@ impl MountedBundle {
             })
         });
 
-        let mut retiring = BTreeSet::new();
+        let mut retiring = FxHashSet::default();
         let mut retiring_roots = Vec::new();
         let mut exit_removals = Vec::new();
         let mut pending = Vec::new();
         let mut closing = Vec::new();
         let mut frozen = FxHashSet::default();
         let choreography_targets: FxHashSet<_> = self.choreography_targets().collect();
-        let indices_by_id: FxHashMap<_, _> = affected()
-            .map(|index| {
-                let node = &self.bundle.nodes[index];
-                (node.node, node)
-            })
-            .collect();
+        // The live index already covers the full image. A scoped plan may only
+        // transfer ownership of nodes in its selected expansions.
+        let selected = selected_scopes.map(|_| affected().collect::<FxHashSet<_>>());
+        let prior_node = |id| {
+            let index = self.node_index(id)?;
+            if selected.as_ref().is_some_and(|set| !set.contains(&index)) {
+                return None;
+            }
+            self.bundle.nodes.get(index)
+        };
         for id in affected()
             .map(|index| self.bundle.nodes[index].node)
             .chain(retired_exit_nodes)
@@ -590,35 +594,43 @@ impl MountedBundle {
             }
             if !replacement
                 && !reset
-                && let Some(old) = indices_by_id.get(&id)
+                && let Some(old) = prior_node(id)
                 && (old.keyed_row || old.structural_branch)
                 && old.visible
                 && tree.bounds(id).is_some()
             {
-                let mut branch = vec![id];
+                // Reuse the retirement walk for the exit probe. Only a real exit
+                // needs owned snapshots. A host child can register an exit even
+                // when the authored root has no motion, so consult the live tree.
+                pending.push(id);
                 let mut cursor = 0;
-                while let Some(&node) = branch.get(cursor) {
-                    branch.extend_from_slice(tree.children(node));
+                let mut rescued = false;
+                let mut held = false;
+                let mut participants = Vec::new();
+                while let Some(&node) = pending.get(cursor) {
                     cursor += 1;
-                }
-                let participants = branch
-                    .iter()
-                    .copied()
-                    .filter(|&node| {
-                        tree.is_painted(node)
+                    if !rescued {
+                        held |= !choreography_targets.is_empty()
+                            && choreography_targets.contains(&node);
+                        if tree.can_retain_exit(node)
+                            && tree.is_painted(node)
                             && !tree.is_exiting_snapshot(node)
-                            && tree.can_retain_exit(node)
-                    })
-                    .collect::<Vec<_>>();
-                if (!participants.is_empty()
-                    || branch
+                        {
+                            participants.push(node);
+                        }
+                    }
+                    for &child in tree.children(node) {
+                        if retained.contains(&child) {
+                            rescued = true;
+                        } else {
+                            pending.push(child);
+                        }
+                    }
+                }
+                if !rescued && (held || !participants.is_empty()) {
+                    let nodes = pending
                         .iter()
-                        .any(|node| choreography_targets.contains(node)))
-                    && branch.iter().all(|node| !retained.contains(node))
-                {
-                    let nodes = branch
-                        .iter()
-                        .filter_map(|node| indices_by_id.get(node))
+                        .filter_map(|&node| prior_node(node))
                         .map(|node| ExitingNode {
                             identity: node.identity,
                             node: node.node,
@@ -626,7 +638,7 @@ impl MountedBundle {
                             projection: ProjectionOwnership::capture(node),
                         })
                         .collect();
-                    frozen.extend(branch);
+                    frozen.extend(pending.drain(..));
                     closing.push(RowExit {
                         root: id,
                         identity: old.identity,
@@ -634,8 +646,11 @@ impl MountedBundle {
                         participants,
                         motion: BTreeMap::new(),
                     });
-                    continue;
+                } else {
+                    retiring_roots.push(id);
+                    retiring.extend(pending.drain(..));
                 }
+                continue;
             }
             retiring_roots.push(id);
             pending.push(id);

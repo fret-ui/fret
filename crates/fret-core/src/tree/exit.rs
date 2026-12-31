@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use rustc_hash::FxHashSet;
 use slotmap::SparseSecondaryMap;
 
@@ -97,6 +98,16 @@ pub(super) struct ExitSnapshots {
 }
 
 impl UiTree {
+    #[cfg(debug_assertions)]
+    pub(crate) fn exit_retired(&self, id: NodeId) -> bool {
+        !self.exit_snapshots.tickets.contains_key(id)
+            && !self.exit_snapshots.roots.contains_key(id)
+            && !self.exit_snapshots.pop_anchors.contains_key(id)
+            && !self.exit_snapshots.frozen_flips.contains_key(id)
+            && !self.exit_snapshots.ancestor_flips.contains_key(id)
+            && !self.exit_snapshots.layers.contains_key(id)
+    }
+
     pub(crate) const EXIT_ALPHA_FLOOR: f32 = 1.0 / 255.0;
 
     pub(crate) fn exit_alpha_factor(&self, node: NodeId) -> Option<f32> {
@@ -146,6 +157,7 @@ impl UiTree {
             }
         );
         let changed = if in_flow {
+            self.note(id, Caps::PARKED_PANEL);
             self.parked_panels.insert(id, owner.epoch) != Some(owner.epoch)
         } else {
             self.parked_panels.remove(id).is_some()
@@ -252,6 +264,7 @@ impl UiTree {
             .as_mut()?
             .push(occupant, active_tracks)
             .ok()?;
+        self.note(root, Caps::EXIT);
         self.exit_snapshots.tickets.insert(root, id);
         self.set_pseudo_state(root, PseudoState::EXITING | PseudoState::ENDING, true);
         Some(id)
@@ -381,6 +394,7 @@ impl UiTree {
             .and_then(|bounds| self.measure_exit_surface_origin(owner.node, bounds));
         let ticket = self.set_panel_presence(owner, PanelPresence::ExitPaint)?;
         if let Some(pre_surface_origin) = pre_surface_origin {
+            self.note(owner.node, Caps::EXIT);
             self.exit_snapshots.pop_anchors.insert(
                 owner.node,
                 PopLayoutAnchor {
@@ -525,6 +539,7 @@ impl UiTree {
         // Freeze active ancestor and subtree FLIP visual transforms before retiring live tracks
         // so exiting snapshots hold their exact live frame-0 projection (translation & scale).
         if let Some(ancestor_flip) = self.ancestor_flip_affine(root) {
+            self.note(root, Caps::EXIT);
             self.exit_snapshots
                 .ancestor_flips
                 .insert(root, ancestor_flip);
@@ -535,6 +550,7 @@ impl UiTree {
                     && let Some((offset, size, mode)) =
                         tree.motion.flips.frozen_snapshot(node, node_bounds)
                 {
+                    tree.note(node, Caps::EXIT);
                     tree.exit_snapshots
                         .frozen_flips
                         .insert(node, FrozenExitFlip { offset, size, mode });
@@ -577,6 +593,7 @@ impl UiTree {
                     Some(())
                 });
             }
+            self.note(id, Caps::EXIT);
             self.exit_snapshots.layers.insert(
                 id,
                 FrozenLayer {
@@ -587,6 +604,7 @@ impl UiTree {
                 },
             );
         }
+        self.note(root, Caps::EXIT);
         self.exit_snapshots.roots.insert(root, bounds);
         if !self.layers.is_layer_root(root)
             && let Some(bounds) = bounds
@@ -611,6 +629,7 @@ impl UiTree {
             if tree.corner_radius_mode(node) != crate::CornerRadiusMode::Explicit
                 && !tree.frozen_corners.contains_key(node)
             {
+                tree.note(node, Caps::PAINT);
                 tree.frozen_corners
                     .insert(node, tree.resolved_corners(node));
                 tree.frozen_corner_smoothing

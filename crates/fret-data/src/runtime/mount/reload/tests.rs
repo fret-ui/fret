@@ -3,7 +3,79 @@
 use super::prior::{GLOBAL_PROBES, INDEX_BUILDS, SLOT_COMPARISONS};
 use super::*;
 
+mod initial;
 mod relink;
+
+#[test]
+fn cold_and_staged_projection_settle_lexical_arguments_and_live_bindings() {
+    let source = r#"@fret(1)
+tokens Palette as ui { amount: Ratio = 100% }
+component Child(rtl: Bool, amount: Ratio) {
+    let local: Bool = $view.is_rtl
+    let alpha: Ratio = $ui.amount
+    row {
+        text(rtl ? "rtl" : "ltr", opacity: amount)
+        text(local ? "rtl" : "ltr", opacity: alpha)
+    }
+}
+export component Main() {
+    col &parent(direction: .rtl) @theme(patch: { $ui.amount: 50% }) {
+        Child(rtl: $view.is_rtl, amount: $ui.amount)
+        text_input(w: 120px, h: 24px)
+    }
+}"#;
+    for rtl in [false, true] {
+        let source = if rtl {
+            source.to_owned()
+        } else {
+            source.replace("(direction: .rtl)", "")
+        };
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let check = |mount: &MountedBundle, tree: &UiTree| {
+            let parent = mount.named_node("parent").unwrap();
+            let row = tree.children(parent)[0];
+            assert_eq!(tree.children(row).len(), 2);
+            for &child in tree.children(row) {
+                assert_eq!(
+                    tree.style(child).unwrap().opacity.to_bits(),
+                    0.5_f32.to_bits()
+                );
+                assert_eq!(
+                    tree.text_content(child).unwrap().as_str(),
+                    if rtl { "rtl" } else { "ltr" }
+                );
+            }
+        };
+        check(&mount, &tree);
+        assert_eq!(mount.scratch.full_projections, if rtl { 2 } else { 1 });
+        let prepared = mount
+            .prepare_structure(
+                &mut tree,
+                &mut store,
+                None,
+                None,
+                BundleReconcile {
+                    force: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let ReloadPayload::Staged { candidate, staging } = &prepared.payload else {
+            panic!("expected a staged tree")
+        };
+        check(candidate, staging);
+        assert_eq!(candidate.scratch.full_projections, if rtl { 2 } else { 1 });
+        mount
+            .publish_reconciliation(*prepared, &mut tree, &mut store)
+            .unwrap();
+        check(&mount, &tree);
+    }
+}
 
 #[test]
 fn admission_buffers_survive_reentry_cancellation_and_unwinding() {
@@ -1590,7 +1662,7 @@ export component Main() {
             [2, 1]
         } else {
             // Force the enclosing loop to own the inner loops' invalidation.
-            for scope in &mut mount.bundle.scopes[1..] {
+            for scope in mount.bundle.scopes.iter_mut().skip(1) {
                 scope.local = false;
             }
             [1, 2]
@@ -2535,4 +2607,116 @@ export component Main() {
     assert_ne!(editor, next);
     assert!(tree.kind(editor).is_none());
     assert_eq!(tree.text_edit(next).unwrap().draft(), "initial");
+}
+
+#[test]
+#[cfg(feature = "source")]
+fn isolated_scopes_patch_only_their_own_slots_after_filtering() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly orders: List<Int>
+extern readonly shown: Bool
+extern readonly detail: Bool
+state hits: Int = 0
+component Label(value: Int) { text(f"{value}") }
+export component Main() {
+    col {
+        row &header {
+            text("start")
+            if shown { text("a")
+                if detail { text("b") } }
+            if detail { text("c") }
+            text("middle")
+            if shown { text &tap("d") { on click => set hits = hits + 1 } }
+            text("end")
+        }
+        col &table { for order in orders key order { Label(value: order) } }
+        text &stable(f"{hits}") { on click => set hits = hits + 1 }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["orders", "shown", "detail"].map(|s| store.path(s));
+    let items = |n: i64| UiValue::from((0..n).rev().map(UiValue::I64).collect::<Vec<_>>());
+    assert!(store.set(paths[0], items(2000)));
+    assert!(store.set(paths[1], false.into()));
+    assert!(store.set(paths[2], false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&paths),
+        )
+        .unwrap();
+    let header = mount.named_node("header").unwrap();
+    let table = mount.named_node("table").unwrap();
+    let stable = mount.named_node("stable").unwrap();
+    let token = mount.publication_owner().unwrap();
+    let route = store.bundle_route_generations(tree.id(), stable);
+    let id = tree.children(table)[1999];
+    let slot = mount.node_index(id).unwrap();
+    let frame = mount.bundle.nodes[slot].instance;
+    let node_ptr = std::ptr::from_ref(&mount.bundle.nodes[slot]);
+    let frame_ptr = std::ptr::from_ref(&mount.bundle.instances[frame]);
+    let dirty = mount.bundle.lifecycle.invalidation.as_ref().unwrap();
+    let argument = mount.bundle.instances[frame].actuals[0].slot;
+    let graph = dirty.value_step_address(frame, argument);
+    for (count, shown, detail, expected) in [
+        (2000, true, true, "startabcmiddledend"),
+        (2000, true, false, "startamiddledend"),
+        (17, false, true, "startcmiddleend"),
+        (17, true, true, "startabcmiddledend"),
+        (17, false, false, "startmiddleend"),
+        (850, true, false, "startamiddledend"),
+    ] {
+        if store.set(paths[0], items(count)) {
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(mount.bundle.nodes.live_len() < mount.bundle.nodes.len());
+        }
+        let _ = store.set(paths[1], shown.into());
+        let _ = store.set(paths[2], detail.into());
+        let plan = mount
+            .prepare_structure(
+                &mut tree,
+                &mut store,
+                None,
+                None,
+                BundleReconcile::default(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(plan.candidate().unwrap().bundle.nodes.len() <= 4);
+        mount
+            .publish_reconciliation(*plan, &mut tree, &mut store)
+            .unwrap();
+        assert_eq!(
+            tree.children(header)
+                .iter()
+                .map(|&id| tree.text_content(id).unwrap().as_str())
+                .collect::<String>(),
+            expected
+        );
+        assert_eq!(mount.node_index(id), Some(slot));
+        assert!(std::ptr::eq(node_ptr, &mount.bundle.nodes[slot]));
+        assert!(std::ptr::eq(frame_ptr, &mount.bundle.instances[frame]));
+        let dirty = mount.bundle.lifecycle.invalidation.as_ref().unwrap();
+        assert_eq!(graph, dirty.value_step_address(frame, argument));
+        assert_eq!(mount.publication_owner(), Some(token));
+        assert_eq!(store.bundle_route_generations(tree.id(), stable), route);
+        assert_eq!(mount.named_node("tap").is_some(), shown);
+        if shown {
+            let tap = mount.named_node("tap").unwrap();
+            assert!(mount.has_authored_event(tap, "click"));
+            assert!(tree.trigger(
+                tap,
+                &fret_core::EventKind::Click,
+                fret_core::ChangeSource::Mouse
+            ));
+            let _ = store.drain_actions(&mut tree);
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+    }
+    assert_eq!(tree.text_content(stable).unwrap().as_str(), "4");
 }

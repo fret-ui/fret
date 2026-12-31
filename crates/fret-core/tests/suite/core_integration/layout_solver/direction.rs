@@ -87,6 +87,31 @@ fn scoped_and_full_layout_restore_the_requested_direction_on_shared_nodes() {
 
 #[cfg(feature = "test-support")]
 #[test]
+fn clean_layout_bypasses_bulk_projection_and_single_line_flex_in_external_builds() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, topology(Row, Fr(1.), Fr(1.)));
+    for _ in 0..32 {
+        child(&mut tree, root, fixed(12., 15.));
+    }
+    let metrics = ViewportMetrics::new([512., 60.]);
+    let mut text = TextLayoutCache::new();
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        tree.layout(
+            LayoutPass::new(metrics)
+                .for_root(root, RootSizing::Surface)
+                .with_direction(direction),
+        );
+        // clean_layout_rects also checks that both optimization counters stayed at zero.
+        let clean = tree.clean_layout_rects(Some(root), metrics, &mut text, 1.);
+        assert_eq!(clean.len(), 33);
+        for (node, rect) in clean {
+            assert_eq!(tree.local_bounds(node), Some(rect));
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
 fn clean_layout_uses_current_root_language_unless_the_surface_overrode_it() {
     for override_direction in [false, true] {
         let mut tree = UiTree::new();

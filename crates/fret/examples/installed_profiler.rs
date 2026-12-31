@@ -68,13 +68,10 @@ fn main() {
         spans.push(*start);
     }
     assert!(remainder.is_empty());
-    // Native upload synchronization has its own Prepare before extraction.
+    // Native upload synchronization runs Prepare before the single Layout/Extract pass.
     let first = spans
         .split_inclusive(|span| *span == Record)
         .next()
         .unwrap();
-    assert_eq!(
-        first,
-        [Flush, Layout, Prepare, Layout, Extract, Prepare, Record]
-    );
+    assert_eq!(first, [Flush, Prepare, Layout, Extract, Prepare, Record]);
 }

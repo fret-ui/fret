@@ -4,6 +4,7 @@
 //! `O(1)` boundary updates on structural and visibility mutations, and zero implicit layout or
 //! z-index side effects.
 
+use crate::tree::NodeCapabilities as Caps;
 use smallvec::SmallVec;
 
 use crate::layout::{Display, Position};
@@ -106,6 +107,7 @@ impl UiTree {
             return false;
         }
         if enabled {
+            self.note(container, Caps::ITEM_GROUP);
             self.item_groups
                 .insert(container, ItemGroupBounds::default());
             // Release outer ownership before publishing the inner endpoints.
@@ -252,8 +254,10 @@ impl UiTree {
         for i in 0..self.children(parent).len() {
             let child = self.children(parent)[i];
             let slot = index.append(self.flow_contribution(child));
+            self.note(child, Caps::ITEM_GROUP);
             self.flow_slots.insert(child, slot);
         }
+        self.note(parent, Caps::ITEM_GROUP);
         self.flow_indices.insert(parent, index);
     }
 
@@ -295,6 +299,7 @@ impl UiTree {
         } else {
             let next = self.flow_contribution(child);
             let slot = self.flow_indices[parent].append(next);
+            self.note(child, Caps::ITEM_GROUP);
             self.flow_slots.insert(child, slot);
         }
         self.publish_flow(parent, None);
@@ -367,9 +372,5 @@ impl UiTree {
             state.set(PseudoState::LAST_ITEM, bounds.last == Some(id));
         }
         state
-    }
-
-    pub(crate) fn clear_item_group_on_remove(&mut self, id: NodeId) {
-        self.item_groups.remove(id);
     }
 }
