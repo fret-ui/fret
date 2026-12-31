@@ -3,6 +3,8 @@
 use super::prior::{GLOBAL_PROBES, INDEX_BUILDS, SLOT_COMPARISONS};
 use super::*;
 
+mod relink;
+
 #[test]
 fn admission_buffers_survive_reentry_cancellation_and_unwinding() {
     #[derive(Default)]

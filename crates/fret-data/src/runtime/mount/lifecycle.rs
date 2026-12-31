@@ -21,7 +21,6 @@ pub(super) struct EventSites {
     pub(super) event_sites: Vec<events::Site>,
     pub(super) event_positions: FxHashMap<usize, SmallVec<[usize; 1]>>,
     pub(super) event_scope: Option<events::Scope>,
-    pub(super) retired_frames: SmallVec<[usize; 16]>,
 }
 
 #[derive(Default)]
@@ -476,6 +475,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
         removed: &[usize],
+        frames: impl Iterator<Item = usize>,
     ) -> Result<(), BundleError> {
         let mut dirty = self
             .bundle
@@ -488,7 +488,7 @@ impl MountedBundle {
         let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.remove_nodes(self, removed);
         self.bundle.lifecycle.presentation_sites = sites;
-        self.remove_row_events(removed, tree, store);
+        self.remove_row_events(removed, frames, tree, store);
         let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
         lifecycle
             .control_changes

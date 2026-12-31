@@ -102,9 +102,11 @@ pub const MAX_CONFIGURABLE_MOUNT_NODES: usize = 4_194_304;
 const MAX_SANDBOX_MOUNT_NODES: usize = 32_768;
 
 fn mount_node_limit(configured: Option<usize>, sandbox: Option<&SandboxPolicy>) -> usize {
-    let ceiling = sandbox.map_or(MAX_CONFIGURABLE_MOUNT_NODES, |policy| {
-        policy.limits.max_nodes.min(MAX_SANDBOX_MOUNT_NODES)
-    });
+    let ceiling = sandbox
+        .filter(|policy| !policy.is_trusted())
+        .map_or(MAX_CONFIGURABLE_MOUNT_NODES, |policy| {
+            policy.limits.max_nodes.min(MAX_SANDBOX_MOUNT_NODES)
+        });
     configured.unwrap_or(DEFAULT_MAX_MOUNT_NODES).min(ceiling)
 }
 
@@ -1740,10 +1742,7 @@ impl FretBundle {
         // reload omits it. Keep the requested option separately for replay and comparison.
         let mut effective_max_mount_nodes = mount_node_limit(
             options.max_mount_nodes,
-            sandbox
-                .as_ref()
-                .map(|s| s.policy.as_ref())
-                .or(options.sandbox),
+            sandbox.as_ref().map(|s| s.policy.as_ref()),
         );
         if let Some((current, reconcile)) = prior
             && !reconcile.mode.replaces_image()

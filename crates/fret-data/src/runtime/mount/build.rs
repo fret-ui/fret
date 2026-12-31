@@ -3163,7 +3163,12 @@ impl<'a> Build<'a> {
         };
         let check_count = |mount: &MountedBundle, count| {
             MountLimitResource::check_bounded(count, max)?;
-            mount.check_mount_nodes(mount.bundle.nodes.len().saturating_add(count))
+            // Every iteration creates a frame, but its body may emit zero or many nodes.
+            let frames = mount.bundle.instances.len().saturating_add(count);
+            if frames > mount.max_mount_nodes() {
+                mount.check_sandbox_limit(crate::sandbox::SandboxLimit::Nodes, frames)?;
+            }
+            MountLimitResource::Frames.check(frames, mount.max_mount_nodes())
         };
         let (items, window) = if virtualized {
             let Some((
@@ -3213,7 +3218,7 @@ impl<'a> Build<'a> {
                 site.theme_parent,
                 Some(self.tree),
             );
-            let Some(items) = style::loop_items(&bundle, source, &inputs, self.tree, |count| {
+            let Some(items) = style::loop_items(&bundle, source, inputs, self.tree, |count| {
                 check_count(self.mount, count)
             })?
             else {
@@ -3768,7 +3773,7 @@ impl MountedBundle {
         self.bundle.structural_reads = self.collect_structure_reads(branch_dags.iter().copied());
         self.bundle.structural_reads.extend(&self.bundle.loop_reads);
         self.scratch.branch_probe = super::ports::BranchProbe::new(self, &branch_dags)?;
-        Ok(())
+        self.link_output_probe()
     }
 
     pub(super) fn check_virtual_item(&self, ty: u16, item: &UiValue) -> Result<(), BundleError> {

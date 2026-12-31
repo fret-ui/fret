@@ -1,6 +1,6 @@
 //! Shared eligibility checks for preserving a physical row across occupants.
 
-use super::super::{Instance, LiveBinding, MountedBundle, Retained, UiTree, dirty::Features};
+use super::super::{Instance, LiveBinding, Retained, UiTree, dirty::Features};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum RecycleMode {
@@ -16,7 +16,6 @@ impl RecycleMode {
 
     pub(super) fn accepts_frame_in_row(
         self,
-        mount: &MountedBundle,
         frame: &Instance,
         frames: &std::ops::Range<usize>,
     ) -> bool {
@@ -41,19 +40,13 @@ impl RecycleMode {
         if self == Self::VirtualRebind {
             return true;
         }
-        // Activation can replay ordinary value bindings in frame order. Context
-        // providers and keyed value watches need their original linker instead.
-        let replayable = |dag| {
-            !mount
-                .bundle
-                .rom
-                .reads_keyed_table(&mount.bundle.program, dag)
-        };
+        // Activation replays ordinary values. Keyed steps are also queued for
+        // capture by prepare_row_recycle before projection.
         frame.contexts.is_empty()
-            && frame.actuals.iter().all(|actual| replayable(actual.binding.dag))
-            && frame.live_bindings.iter().all(|live| {
-                matches!(live, LiveBinding::Value { binding, .. } if replayable(binding.dag))
-            })
+            && frame
+                .live_bindings
+                .iter()
+                .all(|live| matches!(live, LiveBinding::Value { .. }))
     }
 
     pub(super) fn accepts_node(self, tree: &UiTree, node: &Retained) -> bool {

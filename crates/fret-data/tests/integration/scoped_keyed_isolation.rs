@@ -413,3 +413,86 @@ fn viewport_driven_opening_still_requires_admission() {
         }
     }
 }
+
+#[test]
+fn viewport_effects_survive_keyed_and_presentation_relinks() {
+    let source = DASHBOARD
+        .replace(
+            "component Switch()",
+            "skin Badge { opacity: 0.25\n when .hover { opacity: 0.75 } }\ncomponent Switch()",
+        )
+        .replace(
+            "Switch &toggle()",
+            "frame &badge(skin: Badge)\n Switch &toggle()",
+        );
+    let next = FretBundle::compile_single_module_with_tags(
+        &source.replace(".hover", ".checked"),
+        CONTROLS,
+    )
+    .unwrap();
+    let order = (fret_loader::FIRST_NOMINAL_TYPE_ID..fret_loader::NULLABLE_TYPE_BIT)
+        .find(|&ty| next.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::Struct))
+        .unwrap();
+    for open in [false, true] {
+        let (mut mount, mut tree, mut store) = mount_dashboard(&source);
+        let paths = [
+            "page_kind",
+            "compare",
+            "bars",
+            "orders",
+            "checked",
+            "expanded",
+        ]
+        .map(|name| store.path(name));
+        let [.., trigger, popup] = controls(&mount, &tree);
+        let resize = |tree: &mut UiTree, mount: &MountedBundle, width| {
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([width, 400.]))
+                    .for_root(mount.root(), RootSizing::Surface),
+            );
+        };
+        if open {
+            change(&mut mount, &mut tree, &mut store, "expanded", true.into());
+        }
+        resize(&mut tree, &mount, 600.);
+        flush(&mut mount, &mut tree, &mut store);
+        let opening = tree.opening_id(popup);
+        assert_eq!(opening.is_some(), open);
+        for width in [700., 800.] {
+            resize(&mut tree, &mount, width);
+            if width == 700. {
+                assert_eq!(
+                    change(&mut mount, &mut tree, &mut store, "orders", orders(0..101)),
+                    0
+                );
+                assert_eq!(rows(&mount, &tree).len(), 101);
+            } else {
+                let generation = mount.structure_generation();
+                mount
+                    .reload(
+                        &next,
+                        "Main",
+                        &mut tree,
+                        &mut store,
+                        BundleMountOptions::default()
+                            .with_tags(CONTROLS)
+                            .with_extern_paths(&paths)
+                            .with_record_fields(&[(order, &["id", "title"])]),
+                    )
+                    .unwrap();
+                assert_eq!(mount.structure_generation(), generation);
+                assert_eq!(mount.last_flush_node_count(), 1);
+            }
+            assert_eq!(tree.opening_id(popup), opening);
+            let spec = mount.portal_spec(popup, &tree, &store).unwrap();
+            assert_eq!(spec.anchor, tree.occupant_id(trigger));
+            let expected = PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
+                main: width / 50.,
+                cross: 0.,
+            }])
+            .unwrap()
+            .with_anchor_projection(BehindPolicy::Hide, OffscreenPolicy::Visible);
+            assert_eq!(spec.floating.unwrap().policy.pipeline, expected);
+        }
+    }
+}

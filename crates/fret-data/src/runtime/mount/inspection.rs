@@ -268,6 +268,42 @@ pub(super) struct PublishedValue {
     pub(super) known: bool,
 }
 
+impl super::tables::MountNodeTables {
+    pub(super) fn rebase_property_reads(&mut self, id: NodeId, frames: &[Option<usize>]) -> bool {
+        let mut valid = true;
+        for samples in [&mut self.properties, &mut self.preview_properties] {
+            if let Some(samples) = samples.get_mut(&id) {
+                for sample in samples {
+                    valid &= sample.published.rebase_reads(frames);
+                }
+            }
+        }
+        if let Some(samples) = self.control_properties.get_mut(&id) {
+            for sample in samples {
+                valid &= sample.published.rebase_reads(frames);
+            }
+        }
+        valid
+    }
+}
+
+impl PublishedValue {
+    fn rebase_reads(&mut self, frames: &[Option<usize>]) -> bool {
+        for (frame, _) in &mut self.reads {
+            if let Some(old) = frame {
+                let Some(next) = frames[*old] else {
+                    self.reads.clear();
+                    self.known = false;
+                    self.value = None;
+                    return false;
+                };
+                *old = next;
+            }
+        }
+        true
+    }
+}
+
 pub(super) struct ControlProperty {
     pub(super) key: SmolStr,
     pub(super) active: bool,

@@ -412,6 +412,13 @@ impl MountedBundle {
         reconcile: BundleReconcile<'_>,
         selection: ScopeSelection<'_>,
     ) -> Result<Option<Box<PreparedReload>>, BundleError> {
+        if self
+            .bundle
+            .port_schedule
+            .outputs_changed(self, store, tree, options.environment)
+        {
+            return Ok(None);
+        }
         if let Some(plan) = self.prepare_keyed(tree, store, options, reconcile, selection)? {
             return Ok(Some(plan));
         }
@@ -597,15 +604,7 @@ impl MountedBundle {
         else {
             return Err(rom::INVALID.into());
         };
-        if let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() {
-            dirty.collect(self, store, tree);
-            dirty.collect_effects(self, tree);
-            self.bundle
-                .lifecycle
-                .queries
-                .collect_matches(tree, &mut dirty);
-            self.bundle.lifecycle.invalidation = Some(dirty);
-        }
+        self.collect_pending_invalidation(tree, store);
         plan.reverse_exits(self, tree);
         MountCommitPipeline::begin(self, tree, store);
         let scoped = plan.scoped.as_ref().ok_or(rom::INVALID)?;
@@ -794,6 +793,14 @@ impl MountedBundle {
             if nodes.old[index].is_some() {
                 if has_attachments && node.wire.is_present() {
                     relink.insert(old_node(index));
+                }
+                let lifecycle = &mut self.bundle.lifecycle;
+                if !lifecycle
+                    .tables
+                    .rebase_property_reads(node.node, &frames.old)
+                    && let Some(dirty) = &mut lifecycle.invalidation
+                {
+                    dirty.mark_node(index);
                 }
                 set_node_indices(node, old_frame, old_node);
             }

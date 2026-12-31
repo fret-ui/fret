@@ -644,7 +644,7 @@ impl MountedBundle {
             };
             if self.bundle.structural_virtual_rows.contains(&frame)
                 || self.bundle.port_schedule.touches_frame(frame)
-                || !mode.accepts_frame_in_row(self, instance, &row.frames)
+                || !mode.accepts_frame_in_row(instance, &row.frames)
             {
                 return Ok(None);
             }
@@ -861,20 +861,7 @@ impl MountedBundle {
         // Failed projection may already have captured the replacement's
         // keys. Relink against restored parameters on this cold error path.
         if let Some(previous) = self.bundle.lifecycle.invalidation.take() {
-            // The lexical linker identifies loop slots by their presence. Parked
-            // rows have no samples, but must still receive future item writes.
-            for &frame in &self.bundle.parked_frames {
-                let instance = &mut self.bundle.instances[frame];
-                if let Some(inputs) = instance.loop_inputs {
-                    for slot in [inputs.item, inputs.index].into_iter().flatten() {
-                        instance.parameters.insert(slot, UiValue::Null);
-                    }
-                }
-            }
             let mut restored = super::super::dirty::Invalidation::build(self, tree, store);
-            for &frame in &self.bundle.parked_frames {
-                self.bundle.instances[frame].parameters.clear();
-            }
             restored.inherit_pending(store, previous);
             self.bundle.lifecycle.invalidation = Some(restored);
         }
