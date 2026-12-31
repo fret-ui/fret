@@ -660,10 +660,7 @@ impl UiTree {
             ..LayoutState::default()
         };
         scratch.default_surface = self.layout.default_surface;
-        #[cfg(test)]
-        {
-            scratch.caches.reference_flex = true;
-        }
+        scratch.caches.reference_flex = true;
         for (_, offset) in &mut scratch.sticky_nodes {
             *offset = [0.0; 2];
         }
@@ -788,6 +785,9 @@ impl UiTree {
             );
             tree.refresh_sticky_offsets_in(|_, candidate| root == candidate, |_, _| {});
         }
+        // A clean solve is an independent oracle even in external test binaries.
+        let caches = &tree.layout.caches;
+        assert_eq!((caches.style_reuses, caches.fast_flex), (0, 0));
         tree.layout
             .nodes
             .keys()
@@ -1784,6 +1784,18 @@ struct SurfaceLayout {
     dirty_visuals: bool,
 }
 
+// Valid for one immutable view of StyleColumns and one viewport. Only
+// newly interned nodes become representatives, so no entry can be released
+// or redirected to a scratch style during this pass.
+#[derive(Clone, Copy)]
+struct Projection {
+    source: NodeId,
+    direction: Direction,
+    parent: ParentPlacement,
+    style: solve::StyleId,
+    units: UnitFlags,
+}
+
 struct LayoutSyncArgs<'a, TextUnits> {
     styles: &'a StyleColumns,
     layers: &'a LayerStack,
@@ -2466,12 +2478,15 @@ impl LayoutState {
                 nodes[node].direction = Some(direction);
                 nodes[node].queue_post(node, &mut self.changed);
                 pending.entry(node).or_default().style = true;
+                // Pending style roots already resolve from authored ancestors,
+                // independently of the order in which the stack is drained.
                 stack.extend(
                     children_of(lexical.1, node)
                         .iter()
                         .copied()
                         .filter(|&child| {
                             styles.layout[child].direction == LayoutDirection::Inherit
+                                && !pending.get(&child).is_some_and(|work| work.style)
                                 && scope.includes(nodes, layers, child)
                         }),
                 );
@@ -2512,6 +2527,10 @@ impl LayoutState {
         let solve_roots = &mut self.solve_roots;
         solve_roots.clear();
         let resize = changed_units.contains(UnitFlags::VIEWPORT);
+        let mut projections = [None::<Projection>; 128];
+        let bulk = pending.len() >= 16;
+        #[cfg(any(test, feature = "test-support"))]
+        let bulk = bulk && !self.caches.reference_flex;
         for (&node, work) in &*pending {
             if !scope.includes(nodes, layers, node) {
                 continue;
@@ -2543,34 +2562,69 @@ impl LayoutState {
                 } else {
                     gutters(entry.measured)
                 };
-                let (mut style, mut units, shared_tracks) = styles.to_taffy(
-                    (node, resolved.style(entry.style)),
-                    direction,
-                    viewport,
-                    active_gutters,
-                    parent,
-                    self.queries.value(node),
-                );
-                resolved.sync_calc_view(node, styles.calc_lengths(node).is_some(), viewport);
-                if !entry.contents
-                    && let Some(&sizing) = self.root_sizing.get(node)
-                {
-                    units |= sizing.apply(
-                        &mut style,
-                        viewport,
-                        entry.parent.is_some(),
-                        |handle, basis| resolved.calc(&styles.calcs, handle, basis),
-                    );
-                }
-                let style = SolverStyle::from_layout(style, shared_tracks);
-                entry.sync_dependencies(&style);
                 let had_style = entry.style != Default::default();
-                let (id, changed) = resolved.sync(
-                    node,
-                    entry.style,
-                    style,
-                    entry.flags.contains(LayoutFlags::STYLE_EDITED),
-                );
+                let bucket = (bulk
+                    && !had_style
+                    && !entry.contents
+                    && !self.root_sizing.contains_key(node)
+                    && !self.queries.has_value(node)
+                    && !styles.control_widths.contains_key(node)
+                    && styles.calc_lengths(node).is_none()
+                    && styles.grid_style(node).is_none()
+                    && active_gutters == [false; 2])
+                    .then(|| styles.layout_bucket(node) % projections.len());
+                let cached = bucket.and_then(|i| projections[i]).filter(|p| {
+                    p.direction == direction
+                        && p.parent == parent
+                        && styles.same_layout_columns(node, p.source)
+                });
+                let (id, changed, units) = if let Some(p) = cached {
+                    resolved.retain_interned(p.style);
+                    #[cfg(any(test, feature = "test-support"))]
+                    {
+                        self.caches.style_reuses += 1;
+                    }
+                    (p.style, true, p.units)
+                } else {
+                    let (mut style, mut units, shared_tracks) = styles.to_taffy(
+                        (node, resolved.style(entry.style)),
+                        direction,
+                        viewport,
+                        active_gutters,
+                        parent,
+                        self.queries.value(node),
+                    );
+                    resolved.sync_calc_view(node, styles.calc_lengths(node).is_some(), viewport);
+                    if !entry.contents
+                        && let Some(&sizing) = self.root_sizing.get(node)
+                    {
+                        units |= sizing.apply(
+                            &mut style,
+                            viewport,
+                            entry.parent.is_some(),
+                            |handle, basis| resolved.calc(&styles.calcs, handle, basis),
+                        );
+                    }
+                    let style = SolverStyle::from_layout(style, shared_tracks);
+
+                    let (id, changed) = resolved.sync(
+                        node,
+                        entry.style,
+                        style,
+                        entry.flags.contains(LayoutFlags::STYLE_EDITED),
+                    );
+                    if let Some(i) = bucket {
+                        projections[i] = Some(Projection {
+                            source: node,
+                            direction,
+                            parent,
+                            style: id,
+                            units,
+                        });
+                    }
+                    (id, changed, units)
+                };
+                entry.sync_dependencies(resolved.style(id));
                 entry.style = id;
                 resolved.sync_split_lead(node, id, self.split.is_lead(node), changed);
                 if had_style && changed {
