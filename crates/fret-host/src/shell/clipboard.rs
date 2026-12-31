@@ -321,6 +321,7 @@ impl ClipboardImage {
 #[derive(Default)]
 pub struct ClipboardService {
     standard: Option<arboard::Clipboard>,
+    local_offer: Option<Box<ClipboardOffer>>,
     #[cfg(target_os = "linux")]
     mime: linux::MimeClipboard,
 }
@@ -334,6 +335,15 @@ impl fmt::Debug for ClipboardService {
 }
 
 impl ClipboardService {
+    /// Isolate `write_offer` and `read_preferred` for headless replay. Direct system
+    /// operations (including `get_text` and `set_text`) still use the OS clipboard.
+    pub fn with_local_offers() -> Self {
+        Self {
+            local_offer: Some(Box::default()),
+            ..Self::default()
+        }
+    }
+
     /// Lists available types in preference order, skipping invalid or unavailable names.
     pub fn available_formats(&mut self, candidates: &[&str]) -> Vec<String> {
         #[cfg(target_os = "linux")]
@@ -367,6 +377,10 @@ impl ClipboardService {
     /// Publishes all representations together under one clipboard ownership change.
     pub fn write_offer(&mut self, offer: &ClipboardOffer) -> Result<(), ClipboardError> {
         offer.validate()?;
+        if let Some(slot) = &mut self.local_offer {
+            slot.as_mut().clone_from(offer);
+            return Ok(());
+        }
         if offer.binary.is_none() && offer.image.is_none() {
             if let Some(html) = &offer.html {
                 return self.set_html(html, offer.text.as_deref());
@@ -406,6 +420,23 @@ impl ClipboardService {
         preferred: &[&str],
         max_bytes: usize,
     ) -> Result<ClipboardPayload, ClipboardError> {
+        if let Some(offer) = &self.local_offer {
+            return negotiate(preferred, max_bytes, |mime, _| {
+                match mime {
+                    "text/plain" => offer.text.clone().map(ClipboardPayload::Text),
+                    "text/html" => offer.html.clone().map(ClipboardPayload::Html),
+                    "image/*" => offer.image.clone().map(ClipboardPayload::Image),
+                    _ => offer
+                        .binary()
+                        .filter(|(name, _)| *name == mime)
+                        .map(|(_, bytes)| ClipboardPayload::Binary {
+                            mime: mime.to_owned(),
+                            bytes: bytes.into(),
+                        }),
+                }
+                .ok_or(ClipboardError::ContentUnavailable)
+            });
+        }
         negotiate(preferred, max_bytes, |mime, limit| match mime {
             "text/plain" => self.get_text().map(ClipboardPayload::Text),
             "text/html" => self.get_html().map(ClipboardPayload::Html),

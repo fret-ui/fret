@@ -318,3 +318,41 @@ All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` e
 | `EditorSyntaxWrap200k.type_120hz` | 200k (3 sticky) | 30,122 B | 23,019 B | 494,567,424 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 132,368 B | **0 B** | 1,120 / 1,246 |
 | `EditorAiStream60Hz.stream_and_scroll` | 20k / 1,008 | 479,802 B | 68,916 B | 500,563,968 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 160,848 B | 140 B | 941 / 1,711 |
 | `EditorAiStream60Hz.resident_scroll_120hz` | 20k / 1,003 | **0 B** | 10,580 B | 500,678,656 | 4 | 2 / 0 / 1 / 0 / 0 / 0 | 154,960 B | **0 B** | 843 / 1,688 |
+
+## Rich block-document stress benchmarks (`RichDoc10k`, Plan 99-W4)
+
+The [rich document workload](../benches/fret-bench/src/fret/rich_doc.rs) in [editor-bench](../benches/fret-bench/src/bin/editor_bench.rs) uses the [native survey notebook](../crates/fret-host/examples/rich_document/document.rs). Its 10,000 heterogeneous blocks occupy 9,400 visible virtual rows because table cells share a row and collapsed toggles hide their children. The benchmark injects a real `TreeSitterGrammar` for Rust and serves 50 embedded `CodeBlock`s from a bounded `K = 16` pool.
+
+On an Apple M4 Pro (macOS, Metal offscreen `1280 × 800`, `Rgba8Unorm`, `1×`, scale `1.0`, Rust `1.100.0` `--release`, `FRET_BENCH_WARMUP=16`, `FRET_BENCH_SAMPLES=64`), **all four paced scenarios recorded 0 missed deadlines**. Resident scrolling used **0 B** of CPU allocations and **0 B** of atlas uploads. Sweeping across all 50 sections filled the pool (`16 / 16` live code-editor slots) and took **3.5762 ms** at p99. Rust uses Tree-sitter and Fret uses the built-in syntax provider. The Markdown stream ended at 10,015 blocks, 9,408 virtual rows, and 51 code blocks.
+
+### Reproduce the rich document stress run
+
+Run from the repository root in a POSIX shell.
+
+```bash
+FRET_BENCH_WORKLOAD=RichDoc10k FRET_BENCH_WARMUP=16 FRET_BENCH_SAMPLES=64 cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features editor --bin editor-bench
+```
+
+### Rich document frame times & stage breakdown (Apple M4 Pro, Metal, ms)
+
+All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` equals the maximum. The single cold frame includes `21.9294 ms` of setup for 10,000 blocks and `11.1018 ms` of `wgpu_prepare` (with warm Metal pipeline cache).
+
+| Scenario | Frames | Total p50 | Total p95 | Total p99 | Target Hz | Missed | `controls` | `layout_text` | `paint_extract` | `wgpu_prepare` | `wgpu_render` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `RichDoc10k.cold` | 1 | 45.8943 | 45.8943 | 45.8943 | — | — | 0.0003 / 0.0003 / 0.0003 | 5.6029 / 5.6029 / 5.6029 | 0.0775 / 0.0775 / 0.0775 | 11.1018 / 11.1018 / 11.1018 | 7.1732 / 7.1732 / 7.1732 |
+| `RichDoc10k.resident_scroll_120hz` | 64 | 1.4237 | 2.3615 | 2.4523 | 120 | 0 | 0.0000 / 0.0003 / 0.0004 | 0.0517 / 0.1703 / 0.1915 | 0.0414 / 0.1218 / 0.1327 | 0.2989 / 0.8350 / 0.8795 | 1.0393 / 1.2810 / 1.3945 |
+| `RichDoc10k.sweep_scroll_120hz` | 64 | 2.4064 | 2.9772 | 3.5762 | 120 | 0 | 0.0000 / 0.0001 / 0.0008 | 1.2134 / 1.5597 / 1.7016 | 0.0378 / 0.0538 / 0.0762 | 0.3433 / 0.4638 / 0.5396 | 0.8220 / 1.1335 / 1.5913 |
+| `RichDoc10k.type_and_undo_120hz` | 64 | 1.5673 | 2.9510 | 3.4544 | 120 | 0 | 0.0645 / 0.2260 / 0.3043 | 0.2238 / 0.5675 / 1.0163 | 0.0466 / 0.1245 / 0.1520 | 0.3299 / 0.7796 / 1.0846 | 0.8454 / 1.6867 / 1.7848 |
+| `RichDoc10k.stream_60hz` | 64 | 1.8870 | 2.8164 | 3.4627 | 60 | 0 | 0.0032 / 0.2653 / 0.4147 | 0.1652 / 0.6193 / 1.2435 | 0.0325 / 0.0506 / 0.0637 | 0.7320 / 1.0249 / 1.9903 | 0.8885 / 1.2808 / 1.5253 |
+
+### Rich document memory, allocation & GPU counters (Apple M4 Pro, Metal)
+
+`CPU max alloc` is the peak allocation on the measuring thread through paint extraction. `Median alloc` includes the renderer. `batch_breaks` follows `pipeline_kind / texture_or_atlas_page / overlap_order / transform_change / barrier / hardware_scissor`.
+
+| Scenario | Blocks / Rows (peak code slots) | `CPU max alloc` | `Median alloc` | `rss_bytes` | `draw_calls` | `batch_breaks` | Instance upload | Atlas upload | Glyphs / Quads |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |
+| `RichDoc10k.cold` | 10,000 / 9,400 (1/16) | 19,206,237 B | 34,258,555 B | 49,102,848 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 46,016 B | 41,009 B | 736 / 71 |
+| `RichDoc10k.resident_scroll_120hz` | 10,000 / 9,400 (1/16) | **0 B** | 13,580 B | 52,314,112 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 45,968 B | **0 B** | 737 / 72 |
+| `RichDoc10k.sweep_scroll_120hz` | 10,000 / 9,400 (16/16) | 2,743,209 B | 530,962 B | 58,867,712 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 66,752 B | 8,909 B | 1,179 / 70 |
+| `RichDoc10k.type_and_undo_120hz` | 10,000 / 9,400 (1/16) | 127,140 B | 91,627 B | 58,671,104 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 47,696 B | 2,347 B | 774 / 71 |
+| `RichDoc10k.stream_60hz` | 10,015 / 9,408 (2/16) | 789,524 B | 12,924 B | 58,966,016 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 68,992 B | 8,872 B | 1,218 / 47 |

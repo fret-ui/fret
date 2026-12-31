@@ -30,6 +30,8 @@ pub struct SlashCommandItem {
     pub keywords: Vec<String>,
     /// Operation to perform.
     pub action: SlashCommandAction,
+    /// Companion identity for this menu instance. Zero outside a menu.
+    pub sub_id: u32,
 }
 impl SlashCommandItem {
     /// Create a command searchable by its identifier and label.
@@ -42,6 +44,7 @@ impl SlashCommandItem {
             id: id.into(),
             label: label.into(),
             keywords: vec![],
+            sub_id: 0,
             action,
         }
     }
@@ -228,6 +231,7 @@ pub struct BlockDragProjection {
 #[derive(Default)]
 pub(super) struct Authoring {
     commands: Option<Vec<SlashCommandItem>>,
+    slash_menu_gen: u32,
     pub slash: Option<SlashMenuProjection>,
     pub(super) custom: Option<String>,
     handle: Option<DragHandleProjection>,
@@ -290,10 +294,16 @@ impl RichEditorView {
     pub fn set_slash_commands(&mut self, items: Vec<SlashCommandItem>) {
         self.authoring.commands = Some(items);
         if self.authoring.slash.is_some() {
-            self.refresh_slash();
+            self.refresh_slash(None);
         }
     }
-    pub(super) fn refresh_slash(&mut self) {
+    pub(super) fn slash_trigger(&self) -> Option<(Id, usize)> {
+        self.authoring
+            .slash
+            .as_ref()
+            .map(|m| (m.trigger_block, m.trigger_range.start))
+    }
+    pub(super) fn refresh_slash(&mut self, previous: Option<(Id, usize)>) {
         self.dismiss_slash_menu();
         if !self.focused || self.protected || self.is_composing() {
             return;
@@ -333,12 +343,24 @@ impl RichEditorView {
         let Ok((owner, parent)) = flow_owner(s, p.block()) else {
             return;
         };
-        let items = self
-            .authoring
-            .commands
-            .get_or_insert_with(commands)
+        let catalog = self.authoring.commands.get_or_insert_with(commands);
+        // Reserve a disjoint range per opening, even if the catalog changes.
+        // Filtering and backspace keep the same trigger and catalog offsets.
+        let generation = &mut self.authoring.slash_menu_gen;
+        if previous != Some((p.block(), start)) {
+            let Some(next) = generation
+                .checked_add(catalog.len() as u32)
+                .filter(|n| *n < 1 << 31)
+            else {
+                return;
+            };
+            *generation = next;
+        }
+        let base = u32::MAX - *generation;
+        let items = catalog
             .iter()
-            .filter(|item| {
+            .enumerate()
+            .filter(|(_, item)| {
                 let matches = |v: &str| v.to_lowercase().contains(&key);
                 (matches(&item.id)
                     || matches(&item.label)
@@ -364,7 +386,10 @@ impl RichEditorView {
                             .is_ok(),
                     }
             })
-            .cloned()
+            .map(|(index, item)| SlashCommandItem {
+                sub_id: base + index as u32,
+                ..item.clone()
+            })
             .collect::<Vec<_>>();
         if items.is_empty() {
             return;
@@ -589,18 +614,17 @@ impl RichEditorView {
         {
             return None;
         }
-        let coverage = self.coverage().ok()?;
-        if coverage.total == 0 {
-            return None;
-        }
         let bounds = self.flow.bounds;
         let first = self
             .flow
             .selection
             .iter()
             .filter_map(|r| r.intersection(bounds))
-            .min_by(|a, b| a.y.total_cmp(&b.y))
-            .unwrap_or(bounds);
+            .min_by(|a, b| a.y.total_cmp(&b.y))?;
+        let coverage = self.coverage().ok()?;
+        if coverage.total == 0 {
+            return None;
+        }
         Some(SelectionToolbarProjection {
             anchor_rect: place(bounds, first, 224., 38., true),
             bold: coverage.presence(&Mark::Bold),

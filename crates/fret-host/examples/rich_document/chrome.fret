@@ -1,0 +1,99 @@
+@fret(1)
+
+extern readonly status: String = "document.status"
+extern readonly palette: String = "document.palette"
+extern readonly rtl: Bool = "document.rtl"
+extern readonly streaming: Bool = "document.streaming"
+
+action theme_next() = "document.theme"
+action home() = "document.home"
+action section() = "document.section"
+action source() = "document.source"
+action tail() = "document.end"
+action stream() = "document.stream"
+action direction_toggle() = "document.direction"
+action undo() = "document.undo"
+action redo() = "document.redo"
+action copy() = "document.copy"
+action paste() = "document.paste"
+
+tokens NotebookTokens as book {
+    ink: Color = #effaf9
+    bar: Color = #132e37
+    hover: Color = #30505b
+    pressed: Color = #456874
+    focus: Color = #7eecd1
+    measure: Length = 924dp
+}
+
+skin ToolSkin {
+    pad_x: 10dp
+    h: clamp(32dp, .fit, .unbounded)
+    pad_y: 5dp
+    radius: 6dp
+    border: { width: 1dp, color: #0000 }
+    when .pressed {
+        bg: $book.pressed
+    } else when .hover {
+        bg: $book.hover
+    }
+    when .focus_visible {
+        border_color: $book.focus
+    }
+}
+
+component Tool(label: String) wraps headless::Button {
+    event activate()
+    row(align_x: .center, align_y: .center, skin: ToolSkin, a11y_label: label)
+        @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        text(label, selectable: false, font_weight: 500)
+    }
+}
+
+component Separator() {
+    frame(w: 1dp, h: 17dp, bg: #47616b, a11y: .decorative)
+}
+
+export component Chrome() {
+    col(w: 100vw, h: 100vh, align_x: .center, bg: palette == "Light" ? #f1f5f6 : #0d141b,
+        font_size: 14dp, color: $book.ink) {
+        row(w: 100%, wrap: true, pad_x: 20dp, pad_y: 12dp, gap: 5dp, align_y: .center, bg: $book.bar) {
+            row(pad_x: 10dp, gap: 10dp, align_y: .center) {
+                frame(w: 9dp, h: 9dp, radius: 5dp, bg: $book.focus, a11y: .decorative)
+                text("Field notes", font_weight: 700, font_size: 16dp, selectable: false)
+            }
+            Separator()
+            Tool &home_btn(label: "Top") { on activate => emit home() }
+            Tool &section_btn(label: "Next section") { on activate => emit section() }
+            Tool &source_btn(label: "Code") { on activate => emit source() }
+            Tool &end_btn(label: "End") { on activate => emit tail() }
+            Separator()
+            Tool &undo_btn(label: "Undo") { on activate => emit undo() }
+            Tool &redo_btn(label: "Redo") { on activate => emit redo() }
+            Tool &copy_btn(label: "Copy") { on activate => emit copy() }
+            Tool &paste_btn(label: "Paste") { on activate => emit paste() }
+            frame(w: 1fr, h: 1dp, a11y: .decorative)
+            Tool &theme_btn(label: palette) { on activate => emit theme_next() }
+            Tool &rtl_btn(label: rtl ? "RTL on" : "RTL") { on activate => emit direction_toggle() }
+            row(bg: #235655, radius: 6dp, color: $book.focus) {
+                Tool &stream_btn(label: streaming ? "Streaming…" : "Stream Markdown") {
+                    on activate => emit stream()
+                }
+            }
+        }
+        col(w: clamp(0dp, 100%, $book.measure), h: 1fr, pad_x: 24dp, pad_y: 18dp,
+            bg: palette == "Light" ? #ffffff : palette == "Dark" ? #16191f : #000000) {
+            render_slot &document_canvas(
+                key: "document", w: 100%, h: 1fr, focusable: true, hit: .opaque,
+                a11y_role: .textarea, a11y_label: "Survey notebook", readonly: false,
+            )
+            host_slot &document_a11y(key: "document_a11y", w: 0dp, h: 0dp, hit: .none,
+                a11y_role: .group, a11y_label: "Document structure")
+        }
+        row(w: 100%, pad_x: 24dp, pad_y: 10dp, gap: 12dp, align_y: .center, bg: $book.bar) {
+            text(status, font_size: 13dp, w: 1fr, selectable: false)
+            text("Type / for commands", font_size: 13dp, color: $book.focus, selectable: false)
+        }
+    }
+}

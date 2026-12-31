@@ -91,6 +91,7 @@ fn toolbar_covers_reversed_multi_leaf_selection_and_skips_code() {
     let mut v = view(vec![para("abc"), code("skip"), para("def")]);
     let (a, b) = (point(&v, 0, 1), point(&v, 2, 2));
     v.set_selection(b, a).unwrap();
+    v.prepare_frame(B, &mut TextLayoutCache::with_bundled_fonts());
     assert_eq!(v.selection_toolbar().unwrap().bold, MarkPresence::None);
     v.apply(Step::AddMark(
         a.block(),
@@ -120,6 +121,22 @@ fn toolbar_covers_reversed_multi_leaf_selection_and_skips_code() {
     assert!(nodes.iter().any(|i| i.node.role == Role::Toolbar));
     v.set_selection(point(&v, 1, 0), point(&v, 1, 3)).unwrap();
     assert!(v.selection_toolbar().is_none());
+}
+#[test]
+fn scrolling_selection_out_of_view_retires_toolbar() {
+    let mut v = view(vec![para("abc"); 50]);
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut nodes = vec![];
+    v.set_selection(point(&v, 0, 0), point(&v, 0, 3)).unwrap();
+    let selection = v.selection();
+    for visible in [true, false, true] {
+        v.jump_to_row(if visible { 0 } else { 30 });
+        v.prepare_frame(B, &mut cache);
+        assert_eq!(v.selection(), selection);
+        assert_eq!(v.selection_toolbar().is_some(), visible);
+        v.companion_semantics(&mut nodes);
+        assert_eq!(nodes.iter().any(|i| i.node.role == Role::Toolbar), visible);
+    }
 }
 #[test]
 fn reorder_both_directions_without_drag_allocations() {
@@ -398,4 +415,44 @@ fn overscan_grip_requires_positive_viewport_intersection() {
     v.prepare_frame(B, &mut cache);
     assert!(v.hover_block_at([32., B.y + 1.]).is_none());
     assert!(v.drag_handle().is_none());
+}
+
+#[test]
+fn slash_ids_follow_the_catalog_only_for_the_current_opening() {
+    use fret_core::semantics::SemanticsActions as Actions;
+    let mut v = view(vec![para("")]);
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    v.type_text("/").unwrap();
+    let menu = v.slash_menu().unwrap();
+    let id = menu.trigger_block;
+    let paragraph = menu.items[0].sub_id;
+    let divider = menu
+        .items
+        .iter()
+        .find(|item| item.id == "divider")
+        .unwrap()
+        .sub_id;
+    v.type_text("div").unwrap();
+    v.prepare_frame(B, &mut cache);
+    assert_eq!(v.slash_menu().unwrap().items[0].sub_id, divider);
+    assert!(
+        !v.apply_companion_sub_action(id, paragraph, Actions::ACTIVATE)
+            .unwrap()
+    );
+    v.key(RichKey::Backspace, false, &mut cache).unwrap();
+    v.type_text("v").unwrap();
+    assert_eq!(v.slash_menu().unwrap().items[0].sub_id, divider);
+    v.dismiss_slash_menu();
+    v.type_text(" /div").unwrap();
+    v.prepare_frame(B, &mut cache);
+    let fresh = v.slash_menu().unwrap().items[0].sub_id;
+    assert_ne!(fresh, divider);
+    assert!(
+        !v.apply_companion_sub_action(id, divider, Actions::ACTIVATE)
+            .unwrap()
+    );
+    assert!(
+        v.apply_companion_sub_action(id, fresh, Actions::ACTIVATE)
+            .unwrap()
+    );
 }

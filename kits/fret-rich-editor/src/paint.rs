@@ -248,13 +248,14 @@ impl RichEditorView {
             r.width = 2.;
             ctx.fill_rect(r, t.caret)
         }
-        if self.config.show_authoring_chrome && !self.protected && !self.is_composing() {
-            self.paint_chrome(&mut ctx);
-        }
         for layer in &self.layers {
             if layer.stage() == RichLayerStage::Overlay {
                 layer.paint(&query, &mut ctx)
             }
+        }
+        // Floating controls must occlude host widgets just as they do during hit testing.
+        if self.config.show_authoring_chrome && !self.protected && !self.is_composing() {
+            self.paint_chrome(&mut ctx);
         }
     }
 }
@@ -349,7 +350,7 @@ use fret_core::{
 pub(super) struct Chrome {
     card: Option<Rect>,
     rows: Vec<(Rect, MarkPresence)>,
-    labels: Vec<(String, ShapedParagraph, bool)>,
+    labels: Vec<(String, ShapedParagraph, bool, u32)>,
     toolbar: bool,
 }
 impl Chrome {
@@ -370,8 +371,13 @@ impl Chrome {
         if self.labels.len() == index {
             self.labels.push(Default::default())
         }
-        let (key, paragraph, toolbar) = &mut self.labels[index];
-        if key != text || *toolbar != self.toolbar || !paragraph.is_compatible_with(cache) {
+        let (key, paragraph, toolbar, density) = &mut self.labels[index];
+        if key != text
+            || *density != scale.to_bits()
+            || *toolbar != self.toolbar
+            || !paragraph.is_compatible_with(cache)
+        {
+            *density = scale.to_bits();
             *toolbar = self.toolbar;
             key.clear();
             key.push_str(text);
@@ -416,13 +422,7 @@ impl RichEditorView {
                     MarkPresence::None,
                 );
             }
-        } else if self
-            .flow
-            .selection
-            .iter()
-            .any(|r| r.intersection(self.flow.bounds).is_some())
-            && let Some(t) = self.selection_toolbar()
-        {
+        } else if let Some(t) = self.selection_toolbar() {
             let r = t.anchor_rect;
             chrome.card = Some(r);
             chrome.toolbar = true;
@@ -474,7 +474,7 @@ impl RichEditorView {
         let menu = self.authoring.slash.as_ref();
         let range = menu.map_or(0..chrome.rows.len(), |m| m.visible());
         for (row, index) in range.enumerate() {
-            let (label, p, _) = &chrome.labels[index];
+            let (label, p, ..) = &chrome.labels[index];
             let (r, mark) = if let Some(m) = menu {
                 (
                     m.row(row),
@@ -528,5 +528,39 @@ impl RichEditorView {
                 }
             });
         }
+    }
+}
+
+#[test]
+fn density_change_invalidates_menu_and_toolbar_labels() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let bounds = Rect::new(0., 0., 640., 480.);
+    for toolbar in [false, true] {
+        let doc = RichDocument::new(
+            doc::DocumentId(std::num::NonZeroU64::MIN),
+            Default::default(),
+            vec![doc::Block::default()],
+        )
+        .unwrap();
+        let mut v = RichEditorView::new(
+            doc,
+            RichEditorConfig::default().with(|c| c.show_authoring_chrome = true),
+            Default::default(),
+        );
+        if toolbar {
+            v.type_text("body").unwrap();
+            let id = v.selection().unwrap()[0].block();
+            v.set_selection(Point::new(id, 0), Point::new(id, 4))
+                .unwrap();
+        } else {
+            v.type_text("/").unwrap();
+        }
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(v.authoring.chrome.toolbar, toolbar);
+        assert!(!v.authoring.chrome.labels.is_empty());
+        v.set_scale_factor(2.);
+        assert!(v.authoring.chrome.labels.is_empty());
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(v.authoring.chrome.labels[0].3, 2f32.to_bits());
     }
 }

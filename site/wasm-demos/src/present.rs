@@ -16,25 +16,9 @@ mod canvas_device;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
 use crate::{
-    WebPlayer,
-    editor::PlaygroundEditor,
     error,
     frame::{CpuFrame, PresentableFrame, Size},
 };
-
-impl WebPlayer {
-    fn frame_for_present(&self) -> PresentableFrame<'_> {
-        let ui = &self.session;
-        PresentableFrame {
-            source: self.source_id,
-            size: ui.size,
-            painted: ui.painted,
-            list: &ui.list,
-            text: &ui.text,
-            damage: ui.paint.damage_region(),
-        }
-    }
-}
 
 #[wasm_bindgen]
 pub struct DrawStats {
@@ -70,20 +54,10 @@ impl CpuPresenter {
     pub fn invalidate(&mut self) {
         self.frame.last = None;
     }
-
-    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
-        self.present_frame(player.frame_for_present())
-    }
-
-    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
-        Ok(self
-            .present_frame(editor.frame_for_present())?
-            .map_or(0, |stats| stats.draw_calls))
-    }
 }
 
 impl CpuPresenter {
-    fn present_frame(
+    pub(crate) fn present_frame(
         &mut self,
         mut frame: PresentableFrame<'_>,
     ) -> Result<Option<DrawStats>, JsError> {
@@ -238,16 +212,6 @@ impl GpuPresenter {
     pub fn needs_retry(&self) -> bool {
         !self.configured || self.pass.has_deferred_glyphs()
     }
-
-    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
-        self.present_frame(player.frame_for_present())
-    }
-
-    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
-        Ok(self
-            .present_frame(editor.frame_for_present())?
-            .map_or(0, |stats| stats.draw_calls))
-    }
 }
 
 impl GpuPresenter {
@@ -316,7 +280,10 @@ impl GpuPresenter {
         })
     }
 
-    fn present_frame(&mut self, ui: PresentableFrame<'_>) -> Result<Option<DrawStats>, JsError> {
+    pub(crate) fn present_frame(
+        &mut self,
+        ui: PresentableFrame<'_>,
+    ) -> Result<Option<DrawStats>, JsError> {
         use wgpu::CurrentSurfaceTexture::*;
         self.shared.check()?;
         let current = (ui.source, ui.size, ui.painted);

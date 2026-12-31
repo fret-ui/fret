@@ -1,5 +1,25 @@
 use super::*;
 impl RichEditorView {
+    fn document_range(&self) -> Option<[Point; 2]> {
+        let state = self.state();
+        let start = first(state)?;
+        let last = state.editable_at(state.editable_count() - 1)?;
+        Some([start, Point::new(last.id(), last.end())])
+    }
+    fn covers_document(&self, [a, b]: [Point; 2]) -> bool {
+        self.document_range()
+            .is_some_and(|range| [a, b] == range || [b, a] == range)
+    }
+    pub(super) fn is_whole_document_selection(&self, [a, b]: [Point; 2]) -> bool {
+        self.whole_document_selected && self.covers_document([a, b])
+    }
+    /// Select the complete root forest, including descendants hidden by folding.
+    pub fn select_all(&mut self) -> Result<(), DocError> {
+        let [a, b] = self.document_range().ok_or(DocError::InvalidBoundary)?;
+        self.set_selection(a, b)?;
+        self.whole_document_selected = true;
+        Ok(())
+    }
     /// Install a directed, visible grapheme selection.
     pub fn set_selection(&mut self, a: Point, b: Point) -> Result<(), DocError> {
         self.update_selection(a, b, Default::default())
@@ -16,6 +36,7 @@ impl RichEditorView {
         for p in [a, b] {
             self.state().native_text().offsets(p)?;
         }
+        self.whole_document_selected = false;
         if a == b {
             nav.anchor_affinity = nav.affinity
         }
@@ -37,6 +58,7 @@ impl RichEditorView {
         self.selection.map(|[a, b]| DocSelection::Text(a, b))
     }
     pub(super) fn after_change(&mut self, old: &DocState, commit: &doc::Commit, undo: bool) {
+        self.whole_document_selected = false;
         self.reset_authoring();
         self.rebase_pending(old, commit, undo);
         self.shapes.remap(self.doc.state(), commit, undo);
@@ -63,6 +85,7 @@ impl RichEditorView {
     }
     /// Apply one structural or inline command in the document's undo history.
     pub fn apply(&mut self, step: Step) -> Result<(), DocError> {
+        self.whole_document_selected = false;
         self.record([step], |c, before| Ok(c.map_selection(before)))
     }
     pub(super) fn record(
@@ -92,6 +115,7 @@ impl RichEditorView {
         if self.is_composing() {
             return Err(DocError::StalePatch);
         }
+        self.whole_document_selected = false;
         self.replace(self.selection.ok_or(DocError::InvalidBoundary)?, text, None)
     }
     pub(super) fn replace(
@@ -127,6 +151,7 @@ impl RichEditorView {
         self.travel(false)
     }
     fn travel(&mut self, undo: bool) -> Result<bool, DocError> {
+        self.whole_document_selected = false;
         let was_composing = self.cancel_composition();
         let old = self.doc.snapshot();
         let commit = if undo {
@@ -149,6 +174,7 @@ impl RichEditorView {
             return Err(DocError::InvalidBoundary);
         }
         let (p, affinity, kind) = self.hit(pos).ok_or(DocError::InvalidBoundary)?;
+        self.whole_document_selected = false;
         let was_composing = self.cancel_composition();
         let n = self.state().block_by_id(p.block())?;
         if kind == HitKind::Control {

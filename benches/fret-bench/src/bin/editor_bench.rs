@@ -3,6 +3,8 @@
 
 #[path = "../fret/editor.rs"]
 mod editor;
+#[path = "../fret/rich_doc.rs"]
+mod rich_doc;
 use editor::{
     Ai, BUDGET, CATCHUP_STEPS, EDIT_LINE, EDIT_MODULE, STATIC_HUNKS, StreamCounts, SyntaxCounts,
     SyntaxMode, SyntaxTelemetry, rust_source, settle, syntax_view, type_rust,
@@ -1430,6 +1432,15 @@ fn main() {
             }
         }
     }
+    for case in rich_doc::CASES {
+        if wanted(case.id())
+            || filter
+                .as_deref()
+                .is_some_and(|prefix| !prefix.is_empty() && case.id().starts_with(prefix))
+        {
+            reports.push(rich_doc::run(case, &mut trace));
+        }
+    }
     assert!(!reports.is_empty(), "unknown FRET_BENCH_WORKLOAD");
     trace.write().expect("write Chrome trace");
     print_reports("editor-bench", &reports);
@@ -1445,6 +1456,59 @@ mod tests {
     fn cpu(_: &FrameOutput) -> (GpuMetrics, Instant, Instant) {
         let now = Instant::now();
         (GpuMetrics::default(), now, now)
+    }
+    #[test]
+    fn rich_document_scenes() {
+        use rich_doc::Case::*;
+        for case in rich_doc::CASES {
+            let mut scene = None;
+            let count = if case == Cold { 1 } else { 64 };
+            if case != Cold {
+                for i in 0..16 {
+                    rich_doc::frame(
+                        &mut scene,
+                        if case == Resident { Resident } else { Cold },
+                        i,
+                        count,
+                        cpu,
+                    );
+                }
+            }
+            for i in 0..count {
+                let (_, timeline, bytes) = rich_doc::frame(&mut scene, case, i, count, cpu);
+                let s = scene.as_ref().unwrap();
+                assert_eq!(timeline.setup.is_some(), case == Cold);
+                assert!(
+                    s.view.state().total_blocks() >= 10_000 && s.view.mounted_code_slots() <= 16
+                );
+                if case == Resident {
+                    assert_eq!(bytes, 0, "resident frame {i}");
+                }
+            }
+            let mut s = scene.unwrap();
+            s.verify(case);
+            if case == Cold {
+                let id = s.sources[0];
+                for _ in 0..256 {
+                    if !s.view.mounted(id).unwrap().background_pending() {
+                        break;
+                    }
+                    s.layout();
+                }
+                let code = s.view.mounted(id).unwrap();
+                assert!(code.grammar().create_session().is_some());
+                assert!(
+                    code.syntax_pass()
+                        .unwrap()
+                        .iter_spans()
+                        .any(|span| span.kind == HighlightTokenKind::Keyword)
+                );
+            }
+            if case == Sweep {
+                assert_eq!(s.view.mounted_code_slots(), 16);
+                assert!(s.view.mounted(s.sources[0]).is_none());
+            }
+        }
     }
     #[test]
     fn selection_and_pacing() {

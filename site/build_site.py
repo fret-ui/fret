@@ -75,6 +75,7 @@ DEMOS = (
     ("Live WASM demos", "demos/"),
     ("Pixel Art Water Tracker", "demos/water-tracker/"),
     ("Move Planner — Streaming UI", "demos/streaming-ui/"),
+    ("Rich Document Editor", "demos/rich-editor/"),
     ("Hot-reload playground", "demos/playground/"),
     ("Interactive component gallery", "demos/gallery/"),
     ("3D embedded sandbox", "demos/sandbox/"),
@@ -85,6 +86,7 @@ DEMOS = (
 PLAYER_BUNDLES = (
     ("water-tracker", "water_tracker_web"),
     ("streaming-ui", "streaming_ui_web"),
+    ("rich-editor", "rich_editor_web"),
     ("playground", "fret_web_player"),
     ("phantom-hud", "phantom_hud_web"),
     ("three-kingdoms", "three_kingdoms_web"),

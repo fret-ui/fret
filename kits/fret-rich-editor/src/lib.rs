@@ -35,7 +35,7 @@ mod theme;
 pub use a11y::CompanionSemanticItem;
 pub use authoring::*;
 pub use clipboard::*;
-pub use code_pool::PromotionOutcome;
+pub use code_pool::{BuiltinCodeSyntaxFactory, CodeSyntaxFactory, PromotionOutcome};
 pub use config::*;
 pub use extensions::*;
 pub use ime::ActiveNativeWindow;
@@ -68,7 +68,9 @@ pub struct RichEditorView {
     flow: layout::Flow,
     shapes: shaping::Shapes,
     pool: code_pool::Pool,
+    syntax_factory: Box<dyn CodeSyntaxFactory>,
     selection: Option<[Point; 2]>,
+    whole_document_selected: bool,
     nav: RichFlowNavigator,
     ime: ime::Session,
     tokens: a11y::A11yRunTokenTable,
@@ -111,7 +113,9 @@ impl RichEditorView {
             view_id: unique(),
             shapes: Default::default(),
             pool: Default::default(),
+            syntax_factory: Box::new(BuiltinCodeSyntaxFactory),
             selection,
+            whole_document_selected: false,
             nav: Default::default(),
             ime: Default::default(),
             tokens: Default::default(),
@@ -146,6 +150,31 @@ impl RichEditorView {
     /// Paint generation, independent of text shaping.
     pub fn paint_rev(&self) -> u64 {
         self.paint_rev
+    }
+    /// Update the device pixel ratio for paragraphs and mounted editors. Invalid scales use 1×.
+    pub fn set_scale_factor(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale > 0. {
+            scale
+        } else {
+            1.
+        };
+        if self.config.scale_factor == scale {
+            return;
+        }
+        self.config.scale_factor = scale;
+        self.authoring.chrome = Default::default();
+        for slot in &mut self.pool.slots {
+            let mut config = slot.view.config().clone();
+            config.scale_factor = scale;
+            slot.view.set_config(config);
+        }
+        self.flow.reset_metrics(self.doc.state());
+        self.flow.prepared = None;
+        self.flow.selection.clear();
+        self.flow.caret = None;
+        self.flow.items.clear();
+        self.shapes.entries.clear();
+        self.paint_rev += 1;
     }
     /// Replace colors without invalidating shaped paragraphs.
     pub fn set_theme(&mut self, theme: RichEditorTheme) {

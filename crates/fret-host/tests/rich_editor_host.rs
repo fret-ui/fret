@@ -1991,3 +1991,75 @@ fn companion_omits_link_group_until_the_link_scrolls_into_view() {
     assert_eq!(items[1].node.role, R::Link);
     assert_eq!(items[1].parent, Some((items[0].block_id, 0)));
 }
+
+#[test]
+fn keyboard_commits_run_authoring_reactions_but_native_insertion_is_literal() {
+    use fret_core::InputEvent;
+    use fret_host::text_surface::TextGesture;
+    let mut h = Host::new(vec![para(""), para(""), para("")]);
+    h.v.add_reaction(MarkdownShortcutReaction);
+    let type_keys = |h: &mut Host, index, keys: &[&str]| {
+        let point = h.point(index, 0);
+        h.v.set_selection(point, point).unwrap();
+        for &key in keys {
+            h.sync();
+            let event = InputEvent::TextCommit(key.into());
+            let ui = &mut h.ui;
+            h.bridge.observe_pre_dispatch(&ui.tree, &event);
+            let mut response = ui.controls.dispatch(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.root,
+                event.clone(),
+                Default::default(),
+            );
+            assert!(matches!(
+                h.bridge.route(ui, &event, &mut response, &mut h.v),
+                Some(TextGesture::InputApplied)
+            ));
+        }
+    };
+    type_keys(&mut h, 0, &["#", " "]);
+    assert_eq!(
+        h.v.state().editable_at(0).unwrap().kind(),
+        &BlockKind::Heading { level: 1 }
+    );
+    type_keys(&mut h, 1, &["/", "head"]);
+    assert_eq!(h.v.slash_menu().unwrap().query, "head");
+    let p = h.point(2, 0);
+    h.v.set_selection(p, p).unwrap();
+    h.sync();
+    h.apply(InsertText {
+        expected: h.stamp(),
+        text: "# ".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        h.v.state().editable_at(2).unwrap().kind(),
+        &BlockKind::Paragraph
+    );
+}
+
+#[test]
+fn typing_over_a_native_mark_requires_its_stamp_and_commits_literally() {
+    let mut h = Host::new(vec![para("")]);
+    h.v.add_reaction(MarkdownShortcutReaction);
+    h.sync();
+    let type_text = |expected| TypeText {
+        expected,
+        text: "# ".into(),
+        time_ns: 1,
+    };
+    let previous = h.stamp().composition;
+    h.mark("preedit", None);
+    let mut stale = h.stamp();
+    stale.composition = previous;
+    assert_eq!(
+        h.apply(type_text(stale)),
+        Err(TextInputError::StaleComposition)
+    );
+    assert!(h.v.is_composing());
+    h.apply(type_text(h.stamp())).unwrap();
+    assert!(!h.v.is_composing());
+    assert_eq!(h.v.state().export_blocks(), [para("# ")]);
+}

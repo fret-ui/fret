@@ -31,6 +31,10 @@ path = "src/water_tracker/main.rs"
 name = "streaming_ui_web"
 path = "src/streaming_ui/main.rs"
 
+[[bin]]
+name = "rich_editor_web"
+path = "src/rich_editor/main.rs"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 fret-compiler = { path = "../../crates/fret-compiler" }
@@ -45,6 +49,8 @@ fret-cpu = { path = "../../crates/fret-cpu" }
 fret-inspector = { path = "../../crates/fret-inspector" }
 fret-dockspace = { path = "../../kits/fret-dockspace" }
 fret-editor = { path = "../../kits/fret-editor" }
+fret-rich-doc = { path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
+fret-rich-editor = { path = "../../kits/fret-rich-editor" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
 js-sys = "0.3"
 png = "0.18"
@@ -64,6 +70,8 @@ fret-core = { path = "../../crates/fret-core" }
 fret-cpu = { path = "../../crates/fret-cpu" }
 fret-data = { path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 fret-editor = { path = "../../kits/fret-editor" }
+fret-rich-doc = { path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
+fret-rich-editor = { path = "../../kits/fret-rich-editor" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
 serde = { version = "1", features = ["derive"] }
 

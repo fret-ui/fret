@@ -17,6 +17,8 @@ mod allocations;
 #[cfg(target_arch = "wasm32")]
 mod input;
 #[cfg(target_arch = "wasm32")]
+mod player_present;
+#[cfg(target_arch = "wasm32")]
 mod present;
 
 #[cfg(target_arch = "wasm32")]

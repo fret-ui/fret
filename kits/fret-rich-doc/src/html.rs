@@ -428,69 +428,116 @@ pub fn import_html(input: &str, limits: DecodeLimits) -> Result<Vec<Block>> {
     out.finish()
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+struct Html {
+    text: String,
+    limit: usize,
 }
-fn inline(c: &InlineContent, out: &mut String) {
-    runs(c, false, |run| {
-        let span = match run {
-            Run::Text(s) => {
-                out.push_str(&escape(s).replace('\n', "<br>"));
-                return;
-            }
-            Run::Open(s) | Run::Close(s) => s,
-        };
-        let open = matches!(run, Run::Open(_));
-        let tag = match &span.mark {
-            MarkKind::Bold => "strong",
-            MarkKind::Italic => "em",
-            MarkKind::Code => "code",
-            MarkKind::Underline => "u",
-            MarkKind::Strike => "s",
-            MarkKind::TextColor(rgba) | MarkKind::Highlight(rgba) => {
-                if open {
-                    let key = if matches!(span.mark, MarkKind::Highlight(_)) {
-                        "background-color"
-                    } else {
-                        "color"
-                    };
-                    write!(out, "<span style=\"{key}:#{rgba:08x}\">").unwrap();
-                    return;
-                }
-                "span"
-            }
-            MarkKind::Link(url) => {
-                let Some(url) = safe_url(url) else { return };
-                if open {
-                    write!(out, "<a href=\"{}\">", escape(url)).unwrap();
-                    return;
-                }
-                "a"
-            }
-        };
-        if open {
-            write!(out, "<{tag}>").unwrap()
-        } else {
-            write!(out, "</{tag}>").unwrap()
+impl Write for Html {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if s.len() > self.limit - self.text.len() {
+            return Err(std::fmt::Error);
         }
+        self.text.push_str(s);
+        Ok(())
+    }
+}
+struct Escaped<'a>(&'a str, bool);
+impl std::fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut start = 0;
+        for (i, byte) in self.0.bytes().enumerate() {
+            let entity = match byte {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'"' => "&quot;",
+                b'\'' => "&#39;",
+                b'\n' if self.1 => "<br>",
+                _ => continue,
+            };
+            f.write_str(&self.0[start..i])?;
+            f.write_str(entity)?;
+            start = i + 1;
+        }
+        f.write_str(&self.0[start..])
+    }
+}
+fn inline(c: &InlineContent, out: &mut Html) -> std::fmt::Result {
+    if c.len() > out.limit - out.text.len() {
+        return Err(std::fmt::Error);
+    }
+    let mut result = Ok(());
+    runs(c, false, |run| {
+        if result.is_err() {
+            return;
+        }
+        result = render_run(run, out);
     });
+    result
+}
+fn render_run(run: Run<'_>, out: &mut Html) -> std::fmt::Result {
+    let span = match run {
+        Run::Text(s) => {
+            return write!(out, "{}", Escaped(s, true));
+        }
+        Run::Open(s) | Run::Close(s) => s,
+    };
+    let open = matches!(run, Run::Open(_));
+    let tag = match &span.mark {
+        MarkKind::Bold => "strong",
+        MarkKind::Italic => "em",
+        MarkKind::Code => "code",
+        MarkKind::Underline => "u",
+        MarkKind::Strike => "s",
+        MarkKind::TextColor(rgba) | MarkKind::Highlight(rgba) => {
+            if open {
+                let key = if matches!(span.mark, MarkKind::Highlight(_)) {
+                    "background-color"
+                } else {
+                    "color"
+                };
+                write!(out, "<span style=\"{key}:#{rgba:08x}\">")?;
+                return Ok(());
+            }
+            "span"
+        }
+        MarkKind::Link(url) => {
+            let Some(url) = safe_url(url) else {
+                return Ok(());
+            };
+            if open {
+                write!(out, "<a href=\"{}\">", Escaped(url, false))?;
+                return Ok(());
+            }
+            "a"
+        }
+    };
+    if open {
+        write!(out, "<{tag}>")?
+    } else {
+        write!(out, "</{tag}>")?
+    }
+    Ok(())
 }
 /// Render a validated flow as an escaped HTML fragment.
 pub fn export_blocks_html(blocks: &[Block]) -> String {
-    let mut out = String::new();
+    let mut out = Html {
+        text: String::new(),
+        limit: usize::MAX,
+    };
+    render_blocks(blocks, &mut out).unwrap();
+    out.text
+}
+fn render_blocks(blocks: &[Block], out: &mut Html) -> std::fmt::Result {
     let mut work: Vec<_> = blocks.iter().rev().map(|b| (b, false)).collect();
     while let Some((b, end)) = work.pop() {
         let (open, close) = match &b.kind {
             BlockKind::Paragraph => ("<p>", "</p>"),
             BlockKind::Heading { level } => {
                 if end {
-                    write!(out, "</h{level}>").unwrap()
+                    write!(out, "</h{level}>")?
                 } else {
-                    write!(out, "<h{level}>").unwrap()
+                    write!(out, "<h{level}>")?
                 }
                 ("", "")
             }
@@ -498,13 +545,13 @@ pub fn export_blocks_html(blocks: &[Block]) -> String {
             BlockKind::BulletListItem => ("<ul><li>", "</li></ul>"),
             BlockKind::OrderedListItem { start } => {
                 if !end {
-                    write!(out, "<ol start=\"{start}\"><li>").unwrap()
+                    write!(out, "<ol start=\"{start}\"><li>")?
                 }
                 ("", "</li></ol>")
             }
             BlockKind::TaskListItem { checked } => {
                 if !end {
-                    write!(out, "<ul><li data-checked=\"{checked}\">").unwrap()
+                    write!(out, "<ul><li data-checked=\"{checked}\">")?
                 }
                 ("", "</li></ul>")
             }
@@ -521,29 +568,30 @@ pub fn export_blocks_html(blocks: &[Block]) -> String {
                     write!(
                         out,
                         "<aside data-callout-tone=\"{}\" data-callout-icon=\"{}\"><p>",
-                        escape(tone),
-                        escape(icon)
-                    )
-                    .unwrap()
+                        Escaped(tone, false),
+                        Escaped(icon, false)
+                    )?
                 }
                 ("", "</aside>")
             }
             BlockKind::CodeBlock { language } => {
+                if b.content.len() > out.limit - out.text.len() {
+                    return Err(std::fmt::Error);
+                }
                 write!(
                     out,
                     "<pre><code class=\"language-{}\">{}</code></pre>",
-                    escape(language),
-                    escape(&b.content.text())
-                )
-                .unwrap();
+                    Escaped(language, false),
+                    Escaped(&b.content.text(), false)
+                )?;
                 continue;
             }
             BlockKind::Divider => {
-                out.push_str("<hr>");
+                out.write_str("<hr>")?;
                 continue;
             }
             BlockKind::CustomHostBlock { .. } => {
-                out.push_str("<p>�</p>");
+                out.write_str("<p>�</p>")?;
                 continue;
             }
             BlockKind::Table { .. } => ("<table><tbody>", "</tbody></table>"),
@@ -551,20 +599,20 @@ pub fn export_blocks_html(blocks: &[Block]) -> String {
             BlockKind::TableCell => ("<td>", "</td>"),
         };
         if end {
-            out.push_str(close);
+            out.write_str(close)?;
             continue;
         }
-        out.push_str(open);
-        inline(&b.content, &mut out);
+        out.write_str(open)?;
+        inline(&b.content, out)?;
         match b.kind {
-            BlockKind::Toggle { .. } => out.push_str("</summary>"),
-            BlockKind::Quote | BlockKind::Callout { .. } => out.push_str("</p>"),
+            BlockKind::Toggle { .. } => out.write_str("</summary>")?,
+            BlockKind::Quote | BlockKind::Callout { .. } => out.write_str("</p>")?,
             _ => {}
         }
         work.push((b, true));
         work.extend(b.children.iter().rev().map(|child| (child, false)));
     }
-    out
+    Ok(())
 }
 /// Render the entire structural document to HTML.
 pub fn export_html(doc: &DocState) -> String {
@@ -573,14 +621,20 @@ pub fn export_html(doc: &DocState) -> String {
 impl DocSlice {
     /// Render a rich fragment without host object payloads.
     pub fn to_html(&self) -> String {
+        self.to_html_bounded(usize::MAX).unwrap()
+    }
+    /// Stop before an escaped fragment would exceed the byte budget.
+    pub fn to_html_bounded(&self, max_bytes: usize) -> Option<String> {
+        let mut out = Html {
+            text: String::new(),
+            limit: max_bytes,
+        };
         match self {
-            Self::Inline(c) => {
-                let mut out = String::new();
-                inline(c, &mut out);
-                out
-            }
-            Self::Blocks(b) | Self::Fragment(b, _) => export_blocks_html(b),
+            Self::Inline(c) => inline(c, &mut out),
+            Self::Blocks(b) | Self::Fragment(b, _) => render_blocks(b, &mut out),
         }
+        .ok()?;
+        Some(out.text)
     }
     /// Import a single paragraph as an inline slice and other flows as blocks.
     pub fn from_html(input: &str, limits: DecodeLimits) -> Result<Self> {

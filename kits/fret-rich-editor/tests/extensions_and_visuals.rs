@@ -51,9 +51,11 @@ fn versioned_backfill() {
     }
     assert!(a.accept_height(second));
     assert!(!a.accept_height(second));
+    a.reprepare_geometry(B, &mut c);
     for h in [121., 122.] {
         let r = a.request_height(id).unwrap();
-        assert!(a.accept_height(r.with_height(h)))
+        assert!(a.accept_height(r.with_height(h)));
+        a.reprepare_geometry(B, &mut c);
     }
     let pending = a.request_height(id).unwrap().with_height(123.);
     assert!(!a.accept_height(pending));

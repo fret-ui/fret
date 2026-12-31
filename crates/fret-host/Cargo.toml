@@ -76,6 +76,11 @@ required-features = ["backend-wgpu"]
 test = true
 
 [[example]]
+name = "rich_document"
+required-features = ["backend-wgpu"]
+test = true
+
+[[example]]
 name = "streaming_ui"
 required-features = ["backend-wgpu"]
 test = true
@@ -190,8 +195,8 @@ fret-datetime = { path = "../../kits/fret-datetime" }
 fret-devtools = { workspace = true }
 fret-dopesheet = { path = "../../kits/fret-dopesheet" }
 fret-test = { path = "../../kits/fret-test", default-features = false }
-fret-rich-doc = { path = "../../kits/fret-rich-doc" }
-fret-rich-editor = { path = "../../kits/fret-rich-editor" }
+fret-rich-doc = { version = "0.1.0", path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"] }
+fret-rich-editor = { version = "0.1.0", path = "../../kits/fret-rich-editor" }
 fret-editor = { version = "0.1.0", path = "../../kits/fret-editor" }
 fret-game = { path = "../../kits/fret-game" }
 fret-graph = { path = "../../kits/fret-graph" }

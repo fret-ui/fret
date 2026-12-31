@@ -38,6 +38,7 @@ SHOWCASES = {
 NATIVE_DEMOS = {"enterprise_dashboard", "node_graph", "table_showcase", "dopesheet_editor"}
 WEB_NATIVE_COMMANDS = {
     "water_tracker": "cargo run -p fret-host --example water_tracker",
+    "rich-editor": "cargo run -p fret-host --example rich_document",
     "studio": "cargo run -p fret-host --example editor",
     "three-kingdoms": "cargo run -p fret-host --example three_kingdoms_menu",
     "streaming_ui": "cargo run -p fret-host --example streaming_ui",
@@ -62,6 +63,10 @@ REQUIRED_FILES = (
     "demos/phantom-hud/index.html",
     "demos/three-kingdoms/index.html",
     "demos/studio/index.html",
+    "demos/rich-editor/index.html",
+    "demos/rich-editor/rich-editor.js",
+    "demos/rich-editor/rich-editor.css",
+    "media/rich_document_showcase.png",
     "demos/water-tracker/index.html",
     "demos/water-tracker/water-tracker.js",
     "demos/water-tracker/scene.fret",
@@ -131,7 +136,7 @@ REQUIRED_FILES = (
 
 # Gzip byte ceilings for the optimized release binaries, allowing roughly 6-10%
 # growth over the measured @fret(1) v1 post-Plan-86 baseline
-# (fret_web_player: 5,856,778 B; studio_web: 507,401 B;
+# (fret_web_player: 5,856,778 B;
 # phantom_hud_web: 5,063,850 B; three_kingdoms_web: 5,119,505 B).
 # Sandbox, Playground and the game demos include the source compiler. Playground
 # also serves the Gallery.
@@ -140,7 +145,10 @@ WASM_BUNDLES = {
     "demos/playground/pkg/fret_web_player": 6_200_000,
     "demos/phantom-hud/pkg/phantom_hud_web": 5_450_000,
     "demos/three-kingdoms/pkg/three_kingdoms_web": 5_500_000,
-    "demos/studio/pkg/studio_web": 560_000,
+    # Release + wasm-bindgen + wasm-opt. Studio measured 769,187 B (Rust 1.100.0).
+    # The rich editor measured 1,596,711 B (Rust 1.101.0).
+    "demos/studio/pkg/studio_web": 820_000,
+    "demos/rich-editor/pkg/rich_editor_web": 1_740_000,
     # Release + wasm-bindgen gzip before wasm-opt: 5,457,049 and 5,659,140 bytes.
     "demos/water-tracker/pkg/water_tracker_web": 6_000_000,
     "demos/streaming-ui/pkg/streaming_ui_web": 6_230_000,
@@ -403,7 +411,7 @@ def verify_demo_hub(page: Page, errors: list[str]) -> None:
             errors.append(f"Missing or invalid demo preview for {key}")
         previews.update(images)
     if len(previews) != len(DEMOS) - 1:
-        errors.append("The eight demo cards must have distinct preview images")
+        errors.append("The web demo cards must have distinct preview images")
     if (page.card_categories.keys() != page.card_backends.keys()
             or set(page.card_categories.values()) != {"apps", "studio", "games", "rendering"}):
         errors.append("Every Demo Hub showcase must belong to a filter category")
@@ -468,6 +476,8 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "demos/index.html": {"demo-grid", *SHOWCASES, "demo-filter", "filter-count", "filter-empty",
                              "reset-filters", "starters", "capabilities", "copy-status"},
         "index.html": {"showcases", *SHOWCASES},
+        "demos/rich-editor/index.html": {"main", "fallback", "surface", "keys", "controls", "document", "theme",
+                                         "direction", "stream", "editor-input", "telemetry", "capability"},
         "demos/water-tracker/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
                                            "add", "undo", "reset", "shake", "motion", "volume"},
         "demos/streaming-ui/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
@@ -672,6 +682,9 @@ def verify(dist: Path, require_wasm: bool) -> list[str]:
                 errors.append("index.html #fret-snippet must match a fenced Fret example in README.md")
         original = (README.parent / "site/index.html").read_text(encoding="utf-8")
         rendered = files["index.html"].read_text(encoding="utf-8")
+        expected = f"Browse {len(DEMOS) - 1} Live Demos"
+        if expected not in original or expected not in rendered:
+            errors.append(f"index.html must advertise the current demo count with '{expected}'")
         for language in ("fret", "rust"):
             pattern = rf'<code id="{language}-snippet">(.*?)</code>'
             raw = re.search(pattern, original, re.DOTALL)

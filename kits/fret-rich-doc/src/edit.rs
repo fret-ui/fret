@@ -329,6 +329,53 @@ impl Candidate {
         }
         self.state.build(nodes)
     }
+    // Preserve per-root mapping and recovery tokens, but build the final
+    // sibling index and visible row replacement only once.
+    pub(crate) fn replace_roots(&mut self, mut blocks: Vec<Block>) -> Result<DocPoint> {
+        if blocks.is_empty() {
+            blocks.push(Block::default());
+        }
+        self.state.check_insert_blocks(ParentId::Root, &blocks)?;
+        let old = self.state.clone();
+        let old_rows = old.visible_row_count() as usize;
+        self.execute(|candidate| {
+            let mut removed = Vec::with_capacity(old.total_blocks() as usize);
+            candidate
+                .state
+                .detach(Some(old.root_page.clone()), true, &mut removed);
+            candidate.touched.extend_from_slice(&removed);
+            let mut nodes = Vec::with_capacity(blocks.len());
+            for (index, b) in blocks.into_iter().enumerate() {
+                let node = candidate.create(b, None)?;
+                candidate
+                    .mapping
+                    .push(StepMap::InsertSubtree(node.id, ParentId::Root, index));
+                nodes.push(node);
+            }
+            let list = candidate.state.build(nodes)?;
+            candidate.state.install(ParentId::Root, list)?;
+            let end =
+                candidate.gap(ParentId::Root, candidate.state.child_count(ParentId::Root)?)?;
+            // Detachment emits preorder, so each removed subtree occupies one slice.
+            let mut rest = removed.as_slice();
+            while let Some(&id) = rest.first() {
+                let (subtree, tail) = rest.split_at(old.block_by_id(id)?.subtree_len() as usize);
+                candidate
+                    .mapping
+                    .push(StepMap::DeleteSubtree(id, subtree.into(), end));
+                rest = tail;
+            }
+            Ok(())
+        })?;
+        let new_rows = self.state.visible_row_count() as usize;
+        let rows = ChangeDesc::from_edits(
+            old_rows,
+            [fret_editor_core::ChangeSpec::replace(0, old_rows, new_rows)],
+        )
+        .map_err(|_| Schema)?;
+        compose_rows(&mut self.rows, Some(rows))?;
+        self.gap(ParentId::Root, self.state.child_count(ParentId::Root)?)
+    }
     fn change(&mut self, mut n: BlockNode) -> Result<()> {
         n.content_stamp = self.state.counters.stamp()?;
         self.touched.push(n.id);

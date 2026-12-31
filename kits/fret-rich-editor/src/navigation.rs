@@ -165,6 +165,9 @@ impl RichEditorView {
         cache: &mut TextLayoutCache,
     ) -> Result<(), DocError> {
         use RichKey::*;
+        if !matches!(key, Delete | Backspace) {
+            self.whole_document_selected = false;
+        }
         if self.slash_menu_key(key)? {
             return Ok(());
         }
@@ -175,12 +178,12 @@ impl RichEditorView {
         if key == Enter && (self.is_composing() || self.run_reactions(ReactionTrigger::Enter)?) {
             return Ok(());
         }
-        let filtering = key == Backspace && self.authoring.slash.is_some();
+        let previous = self.slash_trigger();
         if self.cancel_composition() {
             self.flush_pending_stream();
         }
         if !self.layout_current() && self.flow.bounds.width > 0. {
-            self.prepare_frame(self.flow.bounds, cache);
+            self.reprepare_geometry(self.flow.bounds, cache);
         }
         let [anchor, p] = self.selection.ok_or(DocError::InvalidBoundary)?;
         let id = p.block();
@@ -209,7 +212,7 @@ impl RichEditorView {
                 return self.apply(Step::SplitBlock(id, p.offset(), 0));
             }
             Delete | Backspace => {
-                if anchor == p {
+                if anchor == p && !self.is_whole_document_selection([anchor, p]) {
                     if (!forward && p.offset() == 0) || (forward && p.offset() == n.end()) {
                         let Some(q) = neighbor(self.state(), p, forward) else {
                             return Ok(());
@@ -226,12 +229,12 @@ impl RichEditorView {
                         n.prev_editable_offset(p.offset())
                     };
                     self.replace([p, Point::new(id, q)], "", None)?;
-                    if filtering {
-                        self.refresh_slash();
+                    if key == Backspace && previous.is_some() {
+                        self.refresh_slash(previous);
                     }
                     return Ok(());
                 }
-                return self.insert_text("");
+                return self.delete_selection();
             }
             _ => {}
         }

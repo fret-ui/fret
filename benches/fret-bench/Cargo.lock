@@ -3170,6 +3170,8 @@ dependencies = [
  "fret-host",
  "fret-loader",
  "fret-render",
+ "fret-rich-doc",
+ "fret-rich-editor",
  "fret-wgpu",
  "gpui",
  "memory-stats",
@@ -3446,6 +3448,30 @@ dependencies = [
  "skrifa 0.50.0",
  "smallvec",
  "zeno",
+]
+
+[[package]]
+name = "fret-rich-doc"
+version = "0.1.0"
+dependencies = [
+ "fret-editor-core",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "smol_str 0.3.7",
+ "thiserror 2.0.24",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fret-rich-editor"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-render",
+ "fret-rich-doc",
 ]
 
 [[package]]

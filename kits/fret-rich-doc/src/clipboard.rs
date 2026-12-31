@@ -1,24 +1,96 @@
 use super::*;
+use serde::ser::{SerializeSeq, Serializer};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor},
 };
-use std::fmt;
+use std::{fmt, io};
 // Flat preorder records decouple JSON recursion from document depth and keep
 // allocator state, ropes and persistent storage out of the wire contract.
 #[derive(Serialize)]
-struct Envelope {
+struct Envelope<'a> {
     version: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     edges: Option<SliceEdges>,
-    slice: Slice,
+    slice: WireSlice<'a>,
 }
 #[derive(Serialize)]
+enum WireSlice<'a> {
+    Inline(WireContent<'a>),
+    Blocks(WireBlocks<'a>),
+}
+#[derive(Serialize)]
+struct WireContent<'a> {
+    text: String,
+    objects: &'a InlineObjects,
+    marks: &'a [MarkSpan],
+}
+impl Serialize for InlineObjects {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(None)?;
+        self.visit(|pos, obj| seq.serialize_element(&(pos, obj)))?;
+        seq.end()
+    }
+}
+struct WireAttrs<'a>(&'a std::collections::BTreeMap<SmolStr, String>);
+impl Serialize for WireAttrs<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(k, v)| (k.as_str(), v)))
+    }
+}
+struct WireBlocks<'a>(&'a [Block], DecodeLimits);
+impl Serialize for WireBlocks<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct WireRecord<'a> {
+            kind: &'a BlockKind,
+            attrs: WireAttrs<'a>,
+            content: WireContent<'a>,
+            children: usize,
+        }
+        let mut seq = serializer.serialize_seq(None)?;
+        let mut remaining = self.1.max_blocks;
+        let mut stack = vec![self.0.iter()];
+        while let Some(iter) = stack.last_mut() {
+            let Some(block) = iter.next() else {
+                stack.pop();
+                continue;
+            };
+            if remaining == 0 || block.content.len() > self.1.max_bytes {
+                return Err(serde::ser::Error::custom("clipboard limit exceeded"));
+            }
+            remaining -= 1;
+            seq.serialize_element(&WireRecord {
+                kind: &block.kind,
+                attrs: WireAttrs(&block.attrs),
+                content: WireContent::encode(&block.content),
+                children: block.children.len(),
+            })?;
+            if !block.children.is_empty() {
+                stack.push(block.children.iter());
+            }
+        }
+        seq.end()
+    }
+}
+struct CappedWriter(Vec<u8>, usize);
+impl io::Write for CappedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.1 - self.0.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 enum Slice {
     Inline(Content),
     Blocks(Vec<Record>),
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     kind: BlockKind,
@@ -26,7 +98,7 @@ struct Record {
     content: Content,
     children: usize,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Content {
     text: String,
@@ -142,14 +214,16 @@ fn read_slice(bytes: &[u8], max_blocks: usize) -> serde_json::Result<(Slice, Opt
     decoder.end()?;
     Ok(slice)
 }
-impl Content {
-    fn encode(i: &InlineContent) -> Self {
+impl<'a> WireContent<'a> {
+    fn encode(i: &'a InlineContent) -> Self {
         Self {
             text: i.text(),
-            objects: i.objects().entries(),
-            marks: i.marks().spans().to_vec(),
+            objects: i.objects(),
+            marks: i.marks().spans(),
         }
     }
+}
+impl Content {
     fn decode(self) -> Result<InlineContent> {
         InlineContent::from_parts(&self.text, self.objects, self.marks)
     }
@@ -176,31 +250,28 @@ fn read_block(records: &mut std::vec::IntoIter<Record>, depth: u16, max: u16) ->
 impl DocSlice {
     /// Encode a deterministic versioned envelope.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        self.encode_bounded(DecodeLimits::UNBOUNDED)
+    }
+    /// Stream the versioned envelope within the receiving decoder's limits.
+    pub fn encode_bounded(&self, limits: DecodeLimits) -> Result<Vec<u8>> {
         let slice = match self {
-            Self::Inline(c) => Slice::Inline(Content::encode(c)),
+            Self::Inline(c) => {
+                if c.len() > limits.max_bytes {
+                    return Err(DocError::Clipboard);
+                }
+                WireSlice::Inline(WireContent::encode(c))
+            }
             Self::Blocks(blocks) | Self::Fragment(blocks, _) => {
+                if blocks.len() > limits.max_blocks {
+                    return Err(DocError::Clipboard);
+                }
                 for b in blocks {
                     if !b.kind.flow() {
                         return Err(Schema);
                     }
-                    b.validate(1, 64)?;
+                    b.validate(1, limits.max_depth)?;
                 }
-                let mut work: Vec<_> = blocks.iter().rev().collect();
-                let mut records = vec![];
-                while let Some(b) = work.pop() {
-                    records.push(Record {
-                        kind: b.kind.clone(),
-                        attrs: b
-                            .attrs
-                            .iter()
-                            .map(|(k, v)| (k.to_string(), v.clone()))
-                            .collect(),
-                        content: Content::encode(&b.content),
-                        children: b.children.len(),
-                    });
-                    work.extend(b.children.iter().rev())
-                }
-                Slice::Blocks(records)
+                WireSlice::Blocks(WireBlocks(blocks, limits))
             }
         };
         let edges = match self {
@@ -210,12 +281,17 @@ impl DocSlice {
             }
             _ => None,
         };
-        serde_json::to_vec(&Envelope {
-            version: if edges.is_some() { 2 } else { 1 },
-            edges,
-            slice,
-        })
-        .map_err(|_| DocError::Clipboard)
+        let mut out = CappedWriter(Vec::new(), limits.max_bytes);
+        serde_json::to_writer(
+            &mut out,
+            &Envelope {
+                version: if edges.is_some() { 2 } else { 1 },
+                edges,
+                slice,
+            },
+        )
+        .map_err(|_| DocError::Clipboard)?;
+        Ok(out.0)
     }
     /// Decode a bounded envelope, checking version, grid shape and inline invariants.
     pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<Self> {
@@ -253,6 +329,37 @@ impl DocSlice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_encoders_accept_exact_limits_and_reject_expansion() {
+        let slice = DocSlice::Blocks(vec![
+            Block::new(BlockKind::Quote, "<&\n")
+                .with_children(vec![Block::new(BlockKind::Paragraph, "\0\"中")]),
+        ]);
+        let mut limits = DecodeLimits::default();
+        let encoded = slice.encode().unwrap();
+        limits.max_bytes = encoded.len();
+        limits.max_blocks = 2;
+        limits.max_depth = 2;
+        assert_eq!(slice.encode_bounded(limits).unwrap(), encoded);
+        limits.max_bytes -= 1;
+        assert_eq!(slice.encode_bounded(limits), Err(DocError::Clipboard));
+        limits.max_bytes += 1;
+        limits.max_blocks = 1;
+        assert_eq!(slice.encode_bounded(limits), Err(DocError::Clipboard));
+        limits.max_blocks = 2;
+        limits.max_depth = 1;
+        assert_eq!(slice.encode_bounded(limits), Err(DocError::Depth));
+        #[cfg(feature = "html")]
+        {
+            let html = slice.to_html();
+            assert!(html.contains("&lt;&amp;<br>"));
+            assert!(slice.to_html_bounded(html.len() - 1).is_none());
+            assert_eq!(slice.to_html_bounded(html.len()), Some(html));
+        }
+        let text = slice.plain_text();
+        assert!(slice.plain_text_bounded(text.len() - 1).is_none());
+        assert_eq!(slice.plain_text_bounded(text.len()), Some(text));
+    }
     #[test]
     fn record_limit_precedes_parsing_the_next_payload() {
         let encoded = DocSlice::Blocks(vec![Block::default()]).encode().unwrap();

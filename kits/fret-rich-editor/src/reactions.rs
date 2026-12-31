@@ -157,13 +157,14 @@ impl RichEditorView {
         if self.is_composing() {
             return Err(DocError::StalePatch);
         }
+        self.whole_document_selected = false;
         if text.is_empty() {
             return Ok(());
         }
-        let continuing = self.authoring.slash.is_some();
+        let previous = self.slash_trigger();
         self.insert_text(text)?;
-        if continuing || text.contains('/') {
-            self.refresh_slash();
+        if previous.is_some() || text.contains('/') {
+            self.refresh_slash(previous);
         }
         self.run_reactions(ReactionTrigger::Typed(text))?;
         Ok(())

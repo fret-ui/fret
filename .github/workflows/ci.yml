@@ -219,8 +219,13 @@ jobs:
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-lsp --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
 
-      - name: Check all web player targets
-        run: cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
+      - name: Check and lint all web player targets
+        run: |
+          cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
+          cargo clippy --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
+
+      - name: Test the rich editor web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin rich_editor_web
 
       - uses: ./.github/actions/install-wasm-tools
 

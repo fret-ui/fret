@@ -45,6 +45,14 @@ impl Default for DecodeLimits {
     }
 }
 
+impl DecodeLimits {
+    const UNBOUNDED: Self = Self {
+        max_bytes: usize::MAX,
+        max_blocks: usize::MAX,
+        max_depth: 64,
+    };
+}
+
 macro_rules! identifier {
     ($name:ident,$description:literal) => {
         #[doc=$description]

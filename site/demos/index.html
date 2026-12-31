@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Demos &amp; Examples · Fret</title>
-  <meta name="description" content="Try eight WebAssembly demos, run four native examples, or start building a Fret app, studio tool, or game HUD.">
+  <meta name="description" content="Try nine WebAssembly demos, run four native examples, or start building a Fret app, studio tool, or game HUD.">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
   <link rel="stylesheet" href="../assets/style.css">
@@ -42,7 +42,7 @@
     <div class="showcase-head">
       <div>
         <h1>Demos <em>&amp; examples</em></h1>
-        <p>Try eight WebAssembly demos in your browser or run four native examples.</p>
+        <p>Try nine WebAssembly demos in your browser or run four native examples.</p>
       </div>
       <a class="quiet-link" href="#starters">Jump to starters <span aria-hidden="true">↓</span></a>
     </div>
@@ -67,7 +67,7 @@
           <button class="pill" type="button" data-filter="native" aria-pressed="false" aria-controls="demo-grid">Native</button>
         </div>
       </div>
-      <p class="filter-count" id="filter-count" role="status">12 showcases</p>
+      <p class="filter-count" id="filter-count" role="status">13 showcases</p>
     </div>
     <div class="filter-empty group" id="filter-empty" hidden>
       <p>No showcases match this category and runtime.</p>
@@ -163,6 +163,29 @@
           <div class="demo-foot">
             <a class="btn btn-primary btn-sm" href="./streaming-ui/">Open demo<span class="visually-hidden"> for Move Planner — Streaming UI</span> <span aria-hidden="true">→</span></a>
             <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/streaming_ui">View source <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </article>
+
+      <article class="demo-card" id="rich-editor" data-category="apps" data-backend="both">
+        <a class="demo-thumb" href="./rich-editor/" tabindex="-1">
+          <img src="../media/rich_document_showcase.png" width="1280" height="800" loading="lazy" alt="Coastal survey notebook with a field note, coverage chart, table and Rust code">
+        </a>
+        <div class="demo-body">
+          <div class="demo-meta">
+            <span class="badge badge-accent">WebGPU</span>
+            <span class="badge badge-blue">Canvas2D</span>
+            <span class="demo-category">Apps</span>
+          </div>
+          <h2>Rich Document Editor</h2>
+          <p>Edit a survey notebook, stream a Markdown bulletin or scroll through 10,000 blocks.</p>
+          <div class="cmd-chip">
+            <code>cargo run -p fret-host <span>--example</span> rich_document</code>
+            <button type="button" class="copy-command" hidden>Copy</button>
+          </div>
+          <div class="demo-foot">
+            <a class="btn btn-primary btn-sm" href="./rich-editor/">Open demo<span class="visually-hidden"> for Rich Document Editor</span> <span aria-hidden="true">→</span></a>
+            <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/rich_document">View source <span aria-hidden="true">↗</span></a>
           </div>
         </div>
       </article>

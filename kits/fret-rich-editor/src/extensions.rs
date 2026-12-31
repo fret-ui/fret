@@ -18,6 +18,20 @@ pub trait RichEditorLayer {
 #[derive(Debug, Clone, Copy)]
 pub struct RichLayoutQuery<'a>(pub(super) &'a RichEditorView);
 impl RichLayoutQuery<'_> {
+    /// Mounted host widgets in the prepared window, including overscan.
+    /// Returns each widget's own measured rectangle, excluding adjacent IME gap preedit.
+    pub fn host_blocks(&self) -> impl Iterator<Item = (Id, Rect)> + '_ {
+        self.0.flow.items.iter().filter_map(|i| {
+            let receipt = self.0.flow.hosts.get(&i.id)?;
+            let h = receipt.height_px;
+            let y = if i.gap == Some(0) {
+                i.rect.y + (i.rect.height - h).max(0.)
+            } else {
+                i.rect.y
+            };
+            Some((i.id, Rect::new(i.rect.x, y, i.rect.width, h)))
+        })
+    }
     /// Prepared leaf or shared grid row bounds.
     pub fn block_rect(&self, id: Id) -> Option<Rect> {
         let i = self

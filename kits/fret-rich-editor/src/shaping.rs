@@ -450,6 +450,7 @@ impl RichEditorView {
             && preview.is_none()
             && !e.key.mounted
             && !key.mounted
+            && e.key.direction == key.direction
             && e.key.private == key.private
             && e.key.scope == key.scope
             && e.key.dictionary == key.dictionary

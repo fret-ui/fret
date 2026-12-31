@@ -342,7 +342,7 @@ pub fn profile_with(
 ) -> Report {
     let mut frames = Vec::with_capacity(samples);
     let mut gpu_metrics = GpuMetrics::default();
-    let mut pacer = hz.map(FramePacer::new);
+    let mut pacer = hz.map(|hz| FramePacer::new_with_warmup(hz, warmup));
     let mut report = sample_with(
         id,
         "ABI v1 input through offscreen completion",
@@ -404,6 +404,32 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deadlines_and_percentiles_use_the_same_sample_window() {
+        for warmup in [0, 1, 16, 17] {
+            let mut trace = ChromeTraceRecorder::default();
+            let report = profile_with("test", warmup, 3, Some(10000), &mut trace, |i| {
+                // Synthetic completion makes every paced frame late, independent of OS scheduling.
+                let start = Instant::now() + std::time::Duration::from_secs(60);
+                let timeline = timeline(start);
+                ProfiledFrame {
+                    measurement: Measurement {
+                        ms: i as f64,
+                        gpu: None,
+                        allocations: 0,
+                        bytes: 0,
+                    },
+                    bounds: start..timeline.wgpu_render.end,
+                    timeline,
+                    gpu: GpuMetrics::default(),
+                    cpu_allocated_bytes: 0,
+                }
+            });
+            let profile = report.profile().unwrap();
+            assert_eq!(profile.pacing.as_ref().unwrap()["missed_deadlines"], 3);
+            assert_eq!(profile.stage_breakdown.total.p50_ms, (warmup + 1) as f64);
+        }
+    }
     #[test]
     fn nearest_ranks_exclude_warmup() {
         let origin = Instant::now();
