@@ -150,7 +150,7 @@ impl MountedBundle {
         scope: usize,
         row: &Row,
     ) -> Option<Vec<(Option<usize>, DisplayTemplate)>> {
-        let frame = &self.bundle.instances[row.frame];
+        let frame = &self.bundle.instances[row.frames[0]];
         let anchor = &self.bundle.scopes[scope];
         let owner = &self.bundle.rom.owners[&frame.owner];
         let body = anchor.flat_body(owner)?;
@@ -179,7 +179,7 @@ impl MountedBundle {
         for (offset, &index) in row.nodes.iter().enumerate() {
             let node = &self.bundle.nodes[index];
             if !body.contains(&(node.record as usize))
-                || node.instance != row.frame
+                || node.instance != row.frames[0]
                 || !node.plain_display()
                 || !node.positional
                 || node.structural_branch
@@ -198,7 +198,7 @@ impl MountedBundle {
                         .is_some_and(|i| offsets.contains_key(&i))
                 })
                 || node.props.iter().any(|p| {
-                    p.instance != row.frame || p.directive.is_some() || !p.guards.is_empty()
+                    p.instance != row.frames[0] || p.directive.is_some() || !p.guards.is_empty()
                 })
                 || site_identity(
                     &self.bundle.program,
@@ -273,7 +273,7 @@ impl MountedBundle {
         let Some(template) = self.display_template(tree, scope, row) else {
             return Ok(None);
         };
-        let frame = &self.bundle.instances[row.frame];
+        let frame = &self.bundle.instances[row.frames[0]];
         let inputs = frame.loop_inputs.ok_or(rom::INVALID)?;
         if inputs.parent != live.outer
             || inputs.source != Some(live.dags[0])
@@ -283,7 +283,7 @@ impl MountedBundle {
             return Ok(None);
         }
         let count = template.len().saturating_mul(scratch.entering.len());
-        if !self.check_row_capacity(live, scratch, count)? {
+        if !self.check_row_capacity(live, scratch, count, scratch.entering.len())? {
             return Ok(None);
         }
         // Each repetition is disjoint, under the same parent. Check the shape once.
@@ -323,7 +323,8 @@ impl MountedBundle {
                 )?);
             }
         }
-        let Some(events) = self.prepare_display_events(&row.nodes, row.frame, &nodes, &frames)?
+        let Some(events) =
+            self.prepare_display_events(&row.nodes, row.frames[0], &nodes, &frames)?
         else {
             return Ok(None);
         };
@@ -391,7 +392,7 @@ impl MountedBundle {
                     .insert(&mut live.vacant_frames, instance);
                 rows.push(Row {
                     key: scratch.keys[ordinal],
-                    frame: actual,
+                    frames: smallvec::smallvec![actual],
                     ..Default::default()
                 });
                 if actual != frame {
@@ -438,7 +439,7 @@ impl MountedBundle {
                 }
                 self.bundle
                     .instances
-                    .remove(&mut live.vacant_frames, row.frame);
+                    .remove(&mut live.vacant_frames, row.frames[0]);
             }
             // Appended slots now belong to the free lists, so the old dense
             // preorder ranges cannot be used by scoped reconciliation.
