@@ -255,9 +255,14 @@ impl Node {
 
 /// Balanced R-tree over paint bounds. Branches put their greatest-key child last
 /// so the LIFO search can find a pruning key early.
+///
+/// Coalesced homogeneous run leaves reuse `children[0..2]` as `(member_start, member_count)` into
+/// `leaf_members` so overlap queries remain exact for non-rectangular unions (e.g. L-shapes and
+/// diagonal wire polylines) while keeping the tree compact.
 #[derive(Debug, Default)]
 struct BoundsTree {
     nodes: Vec<Node>,
+    leaf_members: Vec<Bounds>,
     root: Option<u32>,
     max_leaf: u32,
     search: Vec<u32>,
@@ -268,20 +273,65 @@ struct BoundsTree {
 impl BoundsTree {
     fn clear(&mut self) {
         self.nodes.clear();
+        self.leaf_members.clear();
         self.root = None;
         self.search.clear();
         self.baseline = None;
     }
 
+    fn leaf_overlaps_bounds(&self, node: &Node, query: Bounds) -> bool {
+        if !node.bounds.overlaps(query) {
+            return false;
+        }
+        let count = node.children[1] as usize;
+        if count == 0 {
+            return true;
+        }
+        let start = node.children[0] as usize;
+        self.leaf_members[start..start + count]
+            .iter()
+            .any(|member| member.overlaps(query))
+    }
+
+    fn leaf_overlaps_slice(&self, node: &Node, union_bounds: Bounds, items: &[Item]) -> bool {
+        if !node.bounds.overlaps(union_bounds) {
+            return false;
+        }
+        if items.len() <= 1 {
+            return self.leaf_overlaps_bounds(node, union_bounds);
+        }
+        let count = node.children[1] as usize;
+        if count == 0 {
+            return items.iter().any(|item| node.bounds.overlaps(item.bounds));
+        }
+        let start = node.children[0] as usize;
+        let members = &self.leaf_members[start..start + count];
+        items.iter().any(|item| {
+            node.bounds.overlaps(item.bounds)
+                && members.iter().any(|member| member.overlaps(item.bounds))
+        })
+    }
+
     fn max_overlap(&mut self, bounds: Bounds) -> Option<Key> {
-        let mut best = self
-            .baseline
-            .filter(|_| bounds.overlaps(self.baseline_bounds));
+        self.max_overlap_slice(bounds, &[])
+    }
+
+    fn max_overlap_slice(&mut self, bounds: Bounds, items: &[Item]) -> Option<Key> {
+        let mut best = self.baseline.filter(|_| {
+            if items.len() <= 1 {
+                bounds.overlaps(self.baseline_bounds)
+            } else {
+                bounds.overlaps(self.baseline_bounds)
+                    && items
+                        .iter()
+                        .any(|item| item.bounds.overlaps(self.baseline_bounds))
+            }
+        });
         let Some(root) = self.root else {
             return best;
         };
         let max = &self.nodes[self.max_leaf as usize];
-        if bounds.overlaps(max.bounds) {
+        if self.leaf_overlaps_slice(max, bounds, items) {
             return best.max(Some(max.max_key));
         }
         if !bounds.overlaps(self.nodes[root as usize].bounds) {
@@ -295,7 +345,9 @@ impl BoundsTree {
                 continue;
             }
             if node.is_leaf() {
-                best = Some(node.max_key);
+                if self.leaf_overlaps_slice(node, bounds, items) {
+                    best = Some(node.max_key);
+                }
             } else {
                 self.search
                     .extend(node.children().iter().copied().filter(|&index| {
@@ -333,11 +385,33 @@ impl BoundsTree {
             }
         }
         let key = key.after(self.max_overlap(bounds));
+        self.insert_leaf_node(bounds, key, [0; MAX_CHILDREN])
+    }
+
+    fn insert_run(&mut self, bounds: Bounds, items: &[Item], key: Key) -> Key {
+        if bounds.is_empty() {
+            return key;
+        }
+        if items.len() <= 1 {
+            return self.insert(bounds, key, false);
+        }
+        let key = key.after(self.max_overlap_slice(bounds, items));
+        let member_start = self.leaf_members.len() as u32;
+        self.leaf_members
+            .extend(items.iter().map(|item| item.bounds));
+        let member_count = items.len() as u32;
+        let mut children = [0; MAX_CHILDREN];
+        children[0] = member_start;
+        children[1] = member_count;
+        self.insert_leaf_node(bounds, key, children)
+    }
+
+    fn insert_leaf_node(&mut self, bounds: Bounds, key: Key, children: [u32; MAX_CHILDREN]) -> Key {
         let leaf = self.push_node(Node {
             bounds,
             max_key: key,
             child_count: 0,
-            children: [0; MAX_CHILDREN],
+            children,
         });
         let Some(root) = self.root else {
             self.root = Some(leaf);
@@ -703,12 +777,25 @@ impl Batcher {
                 if run_end - offset >= COALESCE_RUN_THRESHOLD {
                     let mut chunk = offset;
                     while chunk < run_end {
-                        let chunk_end = (chunk + COALESCE_CHUNK_LEN).min(run_end);
-                        let mut bounds = Bounds::EMPTY;
-                        for entry in &items[chunk..chunk_end] {
-                            bounds = bounds.union(entry.bounds);
+                        let mut bounds = items[chunk].bounds;
+                        let mut chunk_end = chunk + 1;
+                        let limit = (chunk + COALESCE_CHUNK_LEN).min(run_end);
+                        // Only coalesce consecutive items that touch or overlap the running chunk
+                        // so disjoint sparse clusters cannot synthesize a false bridge over a gap.
+                        while chunk_end < limit {
+                            let next_bounds = items[chunk_end].bounds;
+                            if !bounds.is_empty()
+                                && !next_bounds.is_empty()
+                                && !bounds.overlaps(next_bounds)
+                            {
+                                break;
+                            }
+                            bounds = bounds.union(next_bounds);
+                            chunk_end += 1;
                         }
-                        let key = self.tree.insert(bounds, ordering, false);
+                        let key = self
+                            .tree
+                            .insert_run(bounds, &items[chunk..chunk_end], ordering);
                         self.keys
                             .push((key, (start + chunk) as u32, (chunk_end - chunk) as u32));
                         chunk = chunk_end;
@@ -716,10 +803,15 @@ impl Batcher {
                     offset = run_end;
                     continue;
                 }
+                // Insert short runs in one pass without rescanning the suffix.
+                for (idx, entry) in items[offset..run_end].iter().enumerate() {
+                    let key = self.tree.insert(entry.bounds, ordering, false);
+                    self.keys.push((key, (start + offset + idx) as u32, 1));
+                }
+                offset = run_end;
+                continue;
             }
-            let key = self
-                .tree
-                .insert(item.bounds, ordering, item.key.opaque_cover);
+            let key = self.tree.insert(item.bounds, ordering, true);
             self.keys.push((key, (start + offset) as u32, 1));
             offset += 1;
         }
@@ -1358,11 +1450,109 @@ mod tests {
                 .copied()
                 .eq(1001..=1200)
         );
-        // Coalesced 256-item chunks keep the R-tree tiny instead of inserting 1,201 individual leaves.
+        // Contiguous overlapping runs (20 wire rows + 10 card rows) coalesce without bridging the
+        // 4px gaps between rows, keeping the R-tree tiny instead of inserting 1,201 individual leaves.
         assert!(
-            batcher.tree.nodes.len() < 32,
+            batcher.tree.nodes.len() < 64,
             "expected compact coalesced R-tree, got {} nodes",
             batcher.tree.nodes.len()
         );
+    }
+
+    #[test]
+    fn sparse_alternating_long_runs_do_not_create_false_overlap_batches() {
+        let mut batcher = Batcher::default();
+        batcher.begin();
+        for _ in 0..50 {
+            for j in 0..64 {
+                let x = if j % 2 == 0 { 0.0 } else { 20.0 };
+                batcher.push(
+                    BatchKey::new(Draw(DrawPipeline::Custom(1)), 0),
+                    Bounds::from_rect(Rect::new(x, 0.0, 1.0, 4.0)),
+                );
+            }
+            batcher.push(
+                BatchKey::new(Draw(DrawPipeline::Custom(2)), 0),
+                Bounds::from_rect(Rect::new(10.0, 0.0, 1.0, 4.0)),
+            );
+        }
+        batcher.finish();
+        assert_eq!(batcher.permutation.len(), 50 * 65);
+        assert_eq!(
+            batcher.batches.len(),
+            2,
+            "sparse alternating runs must not synthesize false overlap across empty gap"
+        );
+    }
+
+    #[test]
+    fn coalesce_threshold_boundaries_preserve_overlap_order() {
+        for run_len in [1usize, 63, 64, 65, 255, 256, 257] {
+            let mut batcher = Batcher::default();
+            batcher.begin();
+            let bg = Bounds::from_rect(Rect::new(0.0, 0.0, 600.0, 40.0));
+            batcher.push(BatchKey::new(Draw(DrawPipeline::Quad), 0), bg);
+            for i in 0..run_len {
+                let x = i as f32 * 2.0;
+                batcher.push(
+                    BatchKey::new(Draw(DrawPipeline::Custom(3)), 0),
+                    Bounds::from_rect(Rect::new(x, 4.0, 6.0, 8.0)),
+                );
+            }
+            batcher.push(BatchKey::new(Draw(DrawPipeline::Quad), 0), bg);
+            batcher.finish();
+            assert_eq!(batcher.permutation.len(), run_len + 2);
+            assert_eq!(batcher.batches.len(), 3);
+            assert_eq!(batcher.permutation[0], 0);
+            assert!(
+                batcher.permutation[1..=run_len]
+                    .iter()
+                    .copied()
+                    .eq(1..=run_len as u32)
+            );
+            assert_eq!(batcher.permutation[run_len + 1], (run_len + 1) as u32);
+        }
+    }
+
+    #[test]
+    fn l_shaped_overlapping_long_runs_do_not_create_false_corner_overlap() {
+        for run_len in [1usize, 63, 64, 65, 255, 256, 257] {
+            for corner_first in [false, true] {
+                let mut batcher = Batcher::default();
+                batcher.begin();
+                for _ in 0..8 {
+                    if corner_first {
+                        batcher.push(
+                            BatchKey::new(Draw(DrawPipeline::Custom(2)), 0),
+                            Bounds::from_rect(Rect::new(10.0, 10.0, 2.0, 2.0)),
+                        );
+                    }
+                    for j in 0..run_len {
+                        let rect = if j % 2 == 0 {
+                            Rect::new(0.0, 0.0, 20.0, 2.0)
+                        } else {
+                            Rect::new(0.0, 0.0, 2.0, 20.0)
+                        };
+                        batcher.push(
+                            BatchKey::new(Draw(DrawPipeline::Custom(1)), 0),
+                            Bounds::from_rect(rect),
+                        );
+                    }
+                    if !corner_first {
+                        batcher.push(
+                            BatchKey::new(Draw(DrawPipeline::Custom(2)), 0),
+                            Bounds::from_rect(Rect::new(10.0, 10.0, 2.0, 2.0)),
+                        );
+                    }
+                }
+                batcher.finish();
+                assert_eq!(batcher.permutation.len(), 8 * (run_len + 1));
+                assert_eq!(
+                    batcher.batches.len(),
+                    2,
+                    "L-shaped run (len={run_len}, corner_first={corner_first}) must not synthesize false corner overlap"
+                );
+            }
+        }
     }
 }

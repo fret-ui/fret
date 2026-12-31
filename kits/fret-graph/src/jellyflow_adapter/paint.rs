@@ -27,6 +27,10 @@ pub const GRAPH_GRID_SHADER_WGSL: &str = r"
     return fret_quad_vertex(v, i, 0.0);
 }
 
+fn fret_round_half_away(v: vec2f) -> vec2f {
+    return sign(v) * floor(abs(v) + vec2f(0.5));
+}
+
 @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
     let item = fret_instances[input.instance];
     let clip_cov = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
@@ -37,14 +41,19 @@ pub const GRAPH_GRID_SHADER_WGSL: &str = r"
 
     let pos = input.unit * item.bounds.zw;
     let origin = p0.xy;
-    let step_px = max(p0.z, 1.0);
+    let step_int = max(p0.z, 1.0);
+    let step_frac = p1.w;
+    let step_px = step_int + step_frac;
     let size = p0.w;
     let scale = max(p1.z, 0.25);
 
-    let cell = round((pos - origin) / step_px);
-    let raw_center = origin + cell * step_px;
+    let cell = fret_round_half_away((pos - origin) / step_px);
+    // Evaluate origin + cell * step_frac first in a single FMA before adding exact integer
+    // cell * step_int in a second FMA so Metal fast-math cannot fold step_frac back into step_px
+    // or lose low bits of origin against large integer coordinates.
+    let raw_center = fma(cell, vec2f(step_int), fma(cell, vec2f(step_frac), origin));
     let half = size * 0.5;
-    let snapped_tl = round((raw_center - vec2f(half)) * scale) / scale;
+    let snapped_tl = fret_round_half_away((raw_center - vec2f(half)) * scale) / scale;
     let center = snapped_tl + vec2f(half);
 
     let dist = length(pos - center);
@@ -61,11 +70,49 @@ pub const GRAPH_GRID_SHADER_WGSL: &str = r"
 ";
 
 /// WGSL source (append after `fret_render::QUAD_SHADER_PRELUDE`) that renders oriented graph
-/// wire and minimap edge segments in a single batched draw call with analytical SDF anti-aliasing
-/// and per-pixel linear-RGB gradient interpolation, eliminating per-segment `PushTransform` breaks.
+/// wire and minimap edge segments in a single batched draw call with tight oriented-quad vertex
+/// expansion, analytical SDF anti-aliasing, independent start/end cap modes (butt, round, or
+/// half-open angle-bisector miter/seam), and premultiplied linear-RGB gradient interpolation.
 pub const GRAPH_WIRE_SHADER_WGSL: &str = r"
 @vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
-    return fret_quad_vertex(v, i, 0.0);
+    let item = fret_instances[i];
+    let p0 = fret_material_payload_vec4(item, 0u);
+    let p1 = fret_material_payload_vec4(item, 1u);
+    let a = p0.xy;
+    let b = p0.zw;
+    let ab = b - a;
+    let len = max(length(ab), 1e-4);
+    let dir = ab / len;
+    let norm = vec2f(-dir.y, dir.x);
+    let half_w = p1.x;
+    let pad = half_w + 1.0 / max(p1.y, 0.25);
+    let start_extra = select(0.0, half_w * abs(p1.z - 10.0), p1.z >= 1.5);
+    let end_extra = select(0.0, half_w * abs(p1.w - 10.0), p1.w >= 1.5);
+    let unit = vec2f(f32(v >> 1u), f32(v & 1u));
+    let along = mix(-pad - start_extra, len + pad + end_extra, unit.x);
+    let across = mix(-pad, pad, unit.y);
+    let point = a + dir * along + norm * across;
+    return fret_vertex(point, unit, i);
+}
+
+fn wire_cap_sd(
+    axial: f32,
+    side: f32,
+    half_w: f32,
+    perp: f32,
+    sd_line: f32,
+    mode: f32,
+    is_start: bool,
+) -> f32 {
+    // mode < 0.5: AA butt cap; 0.5..1.5: round join; >= 1.5: half-open bisector miter/seam with k = mode - 10.0.
+    let q = vec2f(axial, sd_line);
+    let sd_butt = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0);
+    let sd_round = length(vec2f(max(axial, 0.0), perp)) - half_w;
+    let k = mode - 10.0;
+    let signed_plane = select(axial + k * side, -axial + k * side, is_start);
+    let seam_out = select(signed_plane >= 0.0, signed_plane < 0.0, is_start);
+    let sd_seam = select(sd_line, 1e4, seam_out);
+    return select(select(sd_butt, sd_round, mode >= 0.5), sd_seam, mode >= 1.5);
 }
 
 @fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
@@ -76,7 +123,7 @@ pub const GRAPH_WIRE_SHADER_WGSL: &str = r"
     let col_a = fret_material_payload_vec4(item, 2u);
     let col_b = fret_material_payload_vec4(item, 3u);
 
-    let pos = item.bounds.xy + input.unit * item.bounds.zw;
+    let pos = input.point;
     let a = p0.xy;
     let b = p0.zw;
     let ab = b - a;
@@ -84,20 +131,23 @@ pub const GRAPH_WIRE_SHADER_WGSL: &str = r"
     let dir = ab / len;
     let pa = pos - a;
     let proj = dot(pa, dir);
+    let side = -pa.x * dir.y + pa.y * dir.x;
     let t = clamp(proj / len, 0.0, 1.0);
     let half_w = p1.x;
     let scale = max(p1.y, 0.25);
 
-    let sd_round = length(pa - ab * t) - half_w;
-    let perp = abs(pa.x * dir.y - pa.y * dir.x);
-    let q = vec2f(abs(proj - len * 0.5) - len * 0.5, perp - half_w);
-    let sd_butt = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0);
-    let sd = select(sd_butt, sd_round, p1.z >= 0.5);
+    let perp = abs(side);
+    let sd_line = perp - half_w;
+    let sd_start = wire_cap_sd(-proj, side, half_w, perp, sd_line, p1.z, true);
+    let sd_end = wire_cap_sd(proj - len, side, half_w, perp, sd_line, p1.w, false);
+    let sd = max(sd_start, sd_end);
 
     let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0);
-    let col = mix(col_a, col_b, t);
-    let alpha = col.a * stroke_cov * clip_cov;
-    return fret_target_color(vec4f(col.rgb * alpha, alpha));
+    // Interpolate in premultiplied linear RGBA so transparent endpoints never bleed chroma.
+    let premul_a = vec4f(col_a.rgb * col_a.a, col_a.a);
+    let premul_b = vec4f(col_b.rgb * col_b.a, col_b.a);
+    let premul = mix(premul_a, premul_b, t);
+    return fret_target_color(premul * (stroke_cov * clip_cov));
 }
 ";
 
@@ -486,15 +536,21 @@ fn grid(out: &mut DrawList, panel: Rect, paint: GraphPaint, view: jellyflow::Vie
             axis_origin_and_phase(view.pan.x, panel.width),
             axis_origin_and_phase(view.pan.y, panel.height),
         ) {
+            let mut exact_step = f64::from(paint.grid_spacing) * f64::from(view.zoom);
+            while exact_step < 14.0 {
+                exact_step *= 2.0;
+            }
+            let step_int = exact_step.floor();
+            let step_frac = (exact_step - step_int) as f32;
             let floats = [
                 ox,
                 oy,
-                layer.step_px,
+                step_int as f32,
                 size,
                 px,
                 py,
                 scale,
-                0.0,
+                step_frac,
                 paint.grid_minor.r,
                 paint.grid_minor.g,
                 paint.grid_minor.b,
@@ -639,7 +695,8 @@ pub(super) fn minimap(
                     end: xy(b),
                     width: 1.0,
                     scale,
-                    round_caps: false,
+                    start_cap: WireCap::Butt,
+                    end_cap: WireCap::Butt,
                     start_color: palette.edge,
                     end_color: palette.edge,
                 },
@@ -801,12 +858,14 @@ fn fade(mut color: Color, opacity: f32) -> Color {
 pub(super) fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     let inv = 1.0 - t;
-    Color::from_linear(
-        a.r * inv + b.r * t,
-        a.g * inv + b.g * t,
-        a.b * inv + b.b * t,
-        a.a * inv + b.a * t,
-    )
+    let alpha = a.a * inv + b.a * t;
+    if alpha <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let pr = a.r * a.a * inv + b.r * b.a * t;
+    let pg = a.g * a.a * inv + b.g * b.a * t;
+    let pb = a.b * a.a * inv + b.b * b.a * t;
+    Color::from_linear(pr / alpha, pg / alpha, pb / alpha, alpha)
 }
 
 fn stroke(color: Color, width: f32) -> Stroke {
@@ -858,13 +917,41 @@ fn triangle(out: &mut DrawList, points: [[f32; 2]; 3], color: Color) {
     polygon(out, &points, color);
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum WireCap {
+    Butt,
+    Round,
+    /// Half-open angle-bisector plane (`k = 0.0` is a perpendicular collinear seam).
+    Miter(f32),
+}
+
+impl WireCap {
+    const MAX_MITER_K: f32 = 1.25;
+
+    fn encode(self) -> f32 {
+        match self {
+            Self::Butt => 0.0,
+            Self::Round => 1.0,
+            Self::Miter(k) => 10.0 + k.clamp(-Self::MAX_MITER_K, Self::MAX_MITER_K),
+        }
+    }
+
+    fn extra_extent(self, half_w: f32) -> f32 {
+        match self {
+            Self::Miter(k) => half_w * k.abs().min(Self::MAX_MITER_K),
+            Self::Butt | Self::Round => 0.0,
+        }
+    }
+}
+
 pub(super) struct WireSegmentDesc {
     pub material: MaterialId,
     pub start: [f32; 2],
     pub end: [f32; 2],
     pub width: f32,
     pub scale: f32,
-    pub round_caps: bool,
+    pub start_cap: WireCap,
+    pub end_cap: WireCap,
     pub start_color: Color,
     pub end_color: Color,
 }
@@ -880,7 +967,12 @@ pub(super) fn wire_segment(out: &mut DrawList, seg: WireSegmentDesc) {
         return;
     }
     let scale = seg.scale.clamp(0.25, 8.0);
-    let pad = half_w + 1.0 / scale;
+    let pad = half_w
+        + 1.0 / scale
+        + seg
+            .start_cap
+            .extra_extent(half_w)
+            .max(seg.end_cap.extra_extent(half_w));
     let min_x = seg.start[0].min(seg.end[0]) - pad;
     let min_y = seg.start[1].min(seg.end[1]) - pad;
     let max_x = seg.start[0].max(seg.end[0]) + pad;
@@ -896,8 +988,8 @@ pub(super) fn wire_segment(out: &mut DrawList, seg: WireSegmentDesc) {
         seg.end[1],
         half_w,
         scale,
-        if seg.round_caps { 1.0 } else { 0.0 },
-        0.0,
+        seg.start_cap.encode(),
+        seg.end_cap.encode(),
         seg.start_color.r,
         seg.start_color.g,
         seg.start_color.b,

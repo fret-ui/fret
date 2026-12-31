@@ -138,7 +138,11 @@ impl Offscreen {
         self.size = size;
     }
 
-    pub fn register_quad_material(&mut self, name: &str, wgsl: &str) -> fret_render::MaterialId {
+    pub fn register_quad_material(
+        &mut self,
+        name: &str,
+        wgsl: &str,
+    ) -> Option<fret_render::MaterialId> {
         fret_wgpu::register_quad_material(&self.device, &mut self.renderer, name, wgsl)
     }
 

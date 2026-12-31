@@ -389,7 +389,10 @@ entry = "src/workbench.fret"
     let mut app = Example::read("node_graph/app.rs");
     app.take_before("use super::{Result, jellyflow};", "use fret_base::");
     app.replace("paint::PaintOverlay, ", "");
-    app.replace("GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, ", "");
+    app.replace(
+        "GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL,\n    GRAPH_WIRE_SHADER_WGSL, ",
+        "",
+    );
     app.take_before("use fret_host::{", "use fret_render::Color;");
     app.replace("    preview: Option<Sphere>,\n", "");
     app.replace("            preview: None,\n", "");

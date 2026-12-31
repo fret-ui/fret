@@ -5,7 +5,7 @@
 .node-graph .flagship-hint { background: var(--demo-panel); }
 .node-graph #backend-toggle, .node-graph #telemetry { margin-inline-start: auto; }
 .node-graph #viewport { overflow-x: auto; overscroll-behavior-inline: contain; }
-.node-graph #surface { min-width: 1040px; height: clamp(860px, 76vh, 1080px); user-select: none; }
+.node-graph #surface { min-width: 1040px; height: clamp(860px, 76vh, 1080px); user-select: none; touch-action: none; }
 .node-graph #surface:focus-visible { outline: 2px solid var(--accent); }
 .node-graph .example-source {
   display: flex;
@@ -21,8 +21,4 @@
 @container (max-width: 620px) {
   .node-graph #backend-toggle, .node-graph #telemetry { margin-inline-start: 0; }
   .node-graph .control-group { gap: 8px; }
-}
-
-@media (pointer: coarse) {
-  .node-graph #surface { touch-action: pan-y; }
 }

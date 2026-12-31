@@ -1554,22 +1554,29 @@ fn uniform_halo_crossings_avoid_clip_polygons_and_keep_zero_allocs() {
         max_crossings: 8,
     };
     let mut f = Fixture::new(profile);
+    f.bridge.set_minimap_visible(false);
+    let mut paint = fret_graph::GraphPaint::dark();
+    paint.show_grid = false;
+    f.bridge.set_paint(paint);
     f.bridge = f.bridge.with_edge_style(|_, _, _, _| {
         Some(
-            fret_graph::EdgeInk::gradient(
-                Color::from_srgb8(244, 114, 182, 255),
-                Color::from_srgb8(167, 139, 250, 255),
-            )
-            .with_target_marker(EdgeMarkerKind::None),
+            fret_graph::EdgeInk::solid(Color::from_srgb8(255, 16, 16, 255))
+                .with_width(6.0)
+                .with_target_marker(EdgeMarkerKind::None),
         )
     });
+    f.frame();
     let mut draw = DrawList::new();
-    let mut record = || {
-        draw.clear();
-        f.bridge.record_sandwich(&mut draw, |_, _, _| {});
-    };
-    record();
-    assert_eq!(measure_allocations(record).1, 0);
+    draw.clear();
+    f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    assert_eq!(
+        measure_allocations(|| {
+            draw.clear();
+            f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+        })
+        .1,
+        0
+    );
     let polygon_clips = draw
         .commands()
         .iter()
@@ -1580,12 +1587,52 @@ fn uniform_halo_crossings_avoid_clip_polygons_and_keep_zero_allocs() {
         "uniform Halo-crossing wires must emit zero polygon clip changes"
     );
     let feathered = draw.commands().iter().any(|cmd| {
-        matches!(cmd, DrawCmd::SdfQuad { fill, .. } if fill.a > 0. && fill.a < 0.95 && fill.r > 0.1)
+        matches!(cmd, DrawCmd::SdfQuad { fill, .. }
+            if fill.r > 0.9 && fill.g < 0.05 && fill.b < 0.05 && fill.a > 0.05 && fill.a < 0.95)
     });
     assert!(
         feathered,
         "uniform Halo-crossing wires must preserve feathered translucent alpha around crossings"
     );
+
+    // On the batched GPU wire path, verify Halo ramps encode Seam/Butt caps (never Round caps
+    // invading a crossing gap) and preserve endpoint alpha interpolation with zero allocs.
+    paint.wire_material = Some(fret_render::MaterialId(77));
+    f.bridge.set_paint(paint);
+    f.frame();
+    draw.clear();
+    f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    assert_eq!(
+        measure_allocations(|| {
+            draw.clear();
+            f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+        })
+        .1,
+        0
+    );
+    let mut saw_gpu_fade = false;
+    for cmd in draw.commands() {
+        if let DrawCmd::CustomMaterial {
+            material, payload, ..
+        } = cmd
+            && *material == fret_render::MaterialId(77)
+        {
+            let bytes = draw.material_payload(*payload).unwrap();
+            let floats: [f32; 16] = std::array::from_fn(|i| {
+                f32::from_le_bytes(bytes[i * 4..(i + 1) * 4].try_into().unwrap())
+            });
+            let (start_cap, end_cap, alpha_a, alpha_b) =
+                (floats[6], floats[7], floats[11], floats[15]);
+            if alpha_a == 0.0 || alpha_b == 0.0 || (alpha_a - alpha_b).abs() > 0.1 {
+                saw_gpu_fade = true;
+                assert!(
+                    (start_cap - 1.0).abs() > 0.1 && (end_cap - 1.0).abs() > 0.1,
+                    "Halo fade ramp must not use Round caps (start={start_cap}, end={end_cap})"
+                );
+            }
+        }
+    }
+    assert!(saw_gpu_fade, "expected GPU Halo fade ramp segments");
 }
 
 #[test]
@@ -1733,5 +1780,115 @@ fn batched_wire_material_eliminates_per_segment_transforms_and_keeps_zero_allocs
     assert!(
         wire_materials > 0,
         "expected batched wire CustomMaterial commands"
+    );
+}
+
+#[test]
+fn hit_test_stays_valid_on_hover_and_invalidates_on_viewport_or_document_change() {
+    let mut f = Fixture::new(instant());
+    let first_node = *f.bridge.frame().unwrap().foreground_nodes.first().unwrap();
+    let node_local = jellyflow::ViewPoint::new(
+        first_node.screen_top_left.x + first_node.screen_size.width * 0.5,
+        first_node.screen_top_left.y + first_node.screen_size.height * 0.5,
+    );
+    let bg_local = jellyflow::ViewPoint::new(8.0, 8.0);
+    assert!(matches!(
+        f.bridge.hit_test(node_local),
+        Some(jellyflow::HitTarget::Node(id)) if id == first_node.id
+    ));
+    assert_eq!(
+        f.bridge.hit_test(bg_local),
+        Some(jellyflow::HitTarget::Background)
+    );
+
+    // Pure hover move dirties visual state (frame() becomes None) without invalidating hit_test.
+    let hover_pt = [f.bounds.x + node_local.x, f.bounds.y + node_local.y];
+    let mv = PointerPhase::Move([0.0, 0.0]).at(PointerId::Mouse, hover_pt);
+    let resp = f.ui.dispatch(mv.clone());
+    let root = f.ui.root();
+    f.bridge
+        .handle_input(&mut f.ui.tree, root, &mv, &resp, f.now, false);
+    assert!(f.bridge.frame().is_none());
+    assert!(matches!(
+        f.bridge.hit_test(node_local),
+        Some(jellyflow::HitTarget::Node(id)) if id == first_node.id
+    ));
+
+    // Same-frame viewport change invalidates published hit_test instead of misreporting Background.
+    let zoomed = jellyflow::ViewportTransform::new(CanvasPoint::new(20.0, 10.0), 1.25).unwrap();
+    f.bridge.set_viewport(&mut f.ui.tree, zoomed);
+    assert_eq!(f.bridge.hit_test(node_local), None);
+    f.frame();
+    assert!(f.bridge.hit_test(bg_local).is_some());
+
+    // Toggling minimap visibility in either direction invalidates published hit_test immediately
+    // so the old minimap/background occluder layout cannot be misreported before the next frame.
+    f.bridge.set_minimap_visible(false);
+    assert_eq!(f.bridge.hit_test(bg_local), None);
+    f.frame();
+    assert!(f.bridge.hit_test(bg_local).is_some());
+    f.bridge.set_minimap_visible(true);
+    assert_eq!(f.bridge.hit_test(bg_local), None);
+    f.frame();
+    assert!(f.bridge.hit_test(bg_local).is_some());
+
+    // Replacing the document also invalidates published hit_test until the next frame publishes.
+    let _ = f.bridge.replace_graph(&mut f.ui.tree, Graph::new());
+    assert_eq!(f.bridge.hit_test(bg_local), None);
+}
+
+#[test]
+fn cpu_wire_gradient_interpolates_premultiplied_without_transparent_chroma_bleed() {
+    let mut profile = instant();
+    profile.scene.edge_crossings = EdgeCrossingPolicy::None;
+    let mut graph = Graph::new();
+    let a = graph.add_node(
+        Node::new("Op", CanvasPoint::new(20.0, 80.0), "A".to_owned())
+            .with_fixed_size(CanvasSize::new(20.0, 20.0)),
+    );
+    let b = graph.add_node(
+        Node::new("Op", CanvasPoint::new(220.0, 80.0), "B".to_owned())
+            .with_fixed_size(CanvasSize::new(20.0, 20.0)),
+    );
+    graph.add_edge(
+        Edge::between_nodes(a, b)
+            .with_route(EdgeRoute::Straight)
+            .with_target_marker(EdgeMarkerKind::None),
+    );
+    let mut f = Fixture::with_graph(profile, graph, a);
+    f.bridge.set_minimap_visible(false);
+    let mut paint = GraphPaint::dark();
+    paint.show_grid = false;
+    f.bridge.set_paint(paint);
+    f.bridge = f.bridge.with_edge_style(|_, _, _, _| {
+        Some(
+            fret_graph::EdgeInk::gradient(
+                Color::from_linear(1.0, 0.0, 0.0, 1.0),
+                Color::from_linear(0.0, 0.0, 1.0, 0.0),
+            )
+            .with_width(6.0)
+            .with_target_marker(EdgeMarkerKind::None),
+        )
+    });
+    f.frame();
+    let mut draw = DrawList::new();
+    f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    let mut saw_translucent_red = false;
+    for cmd in draw.commands() {
+        if let DrawCmd::SdfQuad { fill, .. } = cmd
+            && fill.r > 0.8
+            && fill.a > 0.1
+            && fill.a < 0.9
+        {
+            saw_translucent_red = true;
+            assert!(
+                fill.b < 1e-4,
+                "premultiplied linear gradient leaked transparent blue chroma: {fill:?}"
+            );
+        }
+    }
+    assert!(
+        saw_translucent_red,
+        "expected translucent CPU gradient segments along wire"
     );
 }

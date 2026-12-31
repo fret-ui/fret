@@ -22,7 +22,7 @@ use fret_graph::{
     jellyflow::{
         CanvasEngine, CanvasPoint, CanvasProfile, CanvasRect, CanvasSize, Edge, EdgeCrossingPolicy,
         EdgeId, EdgeMarkerKind, EdgeRoute, EdgeVisualRole, Graph, GraphStore, MotionProfile, Node,
-        NodeId as GraphNodeId, NodeLod, OffscreenIndicatorPolicy, Port, PortDirection,
+        NodeId as GraphNodeId, NodeLod, OffscreenIndicatorPolicy, Port, PortDirection, PortId,
         ViewportTransform,
     },
 };
@@ -52,12 +52,22 @@ enum Case {
     PanGpu,
     PanCpuFallback,
     ZoomLodSweep,
+    ZoomCpuFallback,
     DragNode,
+    DragNodeCpuFallback,
 }
 
 use Case::*;
 
-const CASES: [Case; 5] = [Cold, PanGpu, PanCpuFallback, ZoomLodSweep, DragNode];
+const CASES: [Case; 7] = [
+    Cold,
+    PanGpu,
+    PanCpuFallback,
+    ZoomLodSweep,
+    ZoomCpuFallback,
+    DragNode,
+    DragNodeCpuFallback,
+];
 
 impl Case {
     fn id(self) -> &'static str {
@@ -66,7 +76,9 @@ impl Case {
             PanGpu => "NodeGraph500.pan_120hz",
             PanCpuFallback => "NodeGraph500.pan_cpu_fallback_120hz",
             ZoomLodSweep => "NodeGraph500.zoom_120hz",
+            ZoomCpuFallback => "NodeGraph500.zoom_cpu_fallback_120hz",
             DragNode => "NodeGraph500.drag_node_120hz",
+            DragNodeCpuFallback => "NodeGraph500.drag_node_cpu_fallback_120hz",
         }
     }
 
@@ -82,7 +94,7 @@ impl Case {
     }
 
     fn uses_gpu_materials(self) -> bool {
-        !matches!(self, PanCpuFallback)
+        !matches!(self, PanCpuFallback | ZoomCpuFallback | DragNodeCpuFallback)
     }
 }
 
@@ -136,13 +148,16 @@ fn build_shader_graph() -> (Graph<NodeMeta, (), ()>, GraphNodeId) {
     for g in 0..10usize {
         let gx = (g % 5) as f32 * 1160.0 - 24.0;
         let gy = (g / 5) as f32 * 1440.0 - 32.0;
-        let id = graph.add_node(Node::container_frame(
-            "Group",
-            CanvasRect::new(CanvasPoint::new(gx, gy), CanvasSize::new(1110.0, 1380.0)),
-            NodeMeta {
-                lane: (g % 5) as u8,
-            },
-        ));
+        let id = graph.add_node(
+            Node::container_frame(
+                "Group",
+                CanvasRect::new(CanvasPoint::new(gx, gy), CanvasSize::new(1110.0, 1380.0)),
+                NodeMeta {
+                    lane: (g % 5) as u8,
+                },
+            )
+            .with_id(GraphNodeId::from_u64(1 + g as u64)),
+        );
         groups.push(id);
     }
 
@@ -152,6 +167,7 @@ fn build_shader_graph() -> (Graph<NodeMeta, (), ()>, GraphNodeId) {
 
     for row in 0..ROWS {
         for col in 0..COLS {
+            let idx = row * COLS + col;
             let group = groups[(row / 10) * 5 + (col / 5)];
             let x = col as f32 * 232.0 + if row % 2 == 1 { 42.0 } else { 0.0 };
             let y = row as f32 * 142.0;
@@ -162,11 +178,18 @@ fn build_shader_graph() -> (Graph<NodeMeta, (), ()>, GraphNodeId) {
                     lane: ((col + row) % 5) as u8,
                 },
             )
+            .with_id(GraphNodeId::from_u64(100 + idx as u64))
             .with_fixed_size(CanvasSize::new(164.0, 88.0))
             .with_container(group);
             let id = graph.add_node(node);
-            let p_in = graph.add_port(Port::new(id, "in", PortDirection::In));
-            let p_out = graph.add_port(Port::new(id, "out", PortDirection::Out));
+            let p_in = graph.add_port(
+                Port::new(id, "in", PortDirection::In)
+                    .with_id(PortId::from_u64(10_000 + (idx * 2) as u64)),
+            );
+            let p_out = graph.add_port(
+                Port::new(id, "out", PortDirection::Out)
+                    .with_id(PortId::from_u64(10_000 + (idx * 2 + 1) as u64)),
+            );
             nodes.push(id);
             in_ports.push(p_in);
             out_ports.push(p_out);
@@ -174,7 +197,8 @@ fn build_shader_graph() -> (Graph<NodeMeta, (), ()>, GraphNodeId) {
     }
 
     // Two deterministic wires per node (horizontal neighbor + diagonal cross-row wire)
-    // guarantee dense Halo crossings across every camera window.
+    // with stable EdgeIds guarantee identical crossing order and Halo gaps across paired runs.
+    let mut edge_seq = 0u64;
     for row in 0..ROWS {
         for col in 0..COLS {
             let i = row * COLS + col;
@@ -184,8 +208,10 @@ fn build_shader_graph() -> (Graph<NodeMeta, (), ()>, GraphNodeId) {
             let target_a = diag_row * COLS + next_col;
             let target_b = cross_row * COLS + ((col + 2) % COLS);
             for target in [target_a, target_b] {
+                edge_seq += 1;
                 graph.add_edge(
                     Edge::between_ports(nodes[i], out_ports[i], nodes[target], in_ports[target])
+                        .with_id(EdgeId::from_u64(100_000 + edge_seq))
                         .with_route(EdgeRoute::shader_noodle())
                         .with_target_marker(EdgeMarkerKind::None),
                 );
@@ -266,14 +292,19 @@ impl Scene {
 
         let (graph, drag_target) = build_shader_graph();
         let mut profile = CanvasProfile::shader_graph().with_motion(MotionProfile::instant());
-        profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
+        profile.scene.edge_crossings = EdgeCrossingPolicy::Halo {
+            width_px: 14.0,
+            max_crossings: 256,
+        };
         profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
         profile.scene.compact_zoom = Some(0.72);
         profile.scene.overview_zoom = Some(0.32);
 
         let mut engine = CanvasEngine::new(profile);
         let initial_viewport = match case {
-            DragNode => ViewportTransform::new(CanvasPoint::new(-260.0, -180.0), 1.0).unwrap(),
+            DragNode | DragNodeCpuFallback => {
+                ViewportTransform::new(CanvasPoint::new(-260.0, -180.0), 1.0).unwrap()
+            }
             _ => ViewportTransform::new(CanvasPoint::new(-420.0, -240.0), 0.92).unwrap(),
         };
         engine.set_viewport(initial_viewport);
@@ -374,14 +405,15 @@ impl Scene {
         match self.case {
             Cold => {}
             PanGpu | PanCpuFallback => {
-                // Smooth figure-8 pan across dense crossing region.
-                let phase = (i as f32) * 0.09;
+                // Smooth figure-8 pan across dense crossing region; completes one full Lissajous
+                // orbit within the 16-frame warmup window so steady-state buffers never regrow.
+                let phase = (i as f32) * (std::f32::consts::TAU / 16.0);
                 let pan_x = -620.0 + phase.cos() * 260.0;
-                let pan_y = -360.0 + (phase * 1.5).sin() * 190.0;
+                let pan_y = -360.0 + (phase * 2.0).sin() * 190.0;
                 let vp = ViewportTransform::new(CanvasPoint::new(pan_x, pan_y), 0.92).unwrap();
                 self.bridge.set_viewport(&mut self.tree, vp);
             }
-            ZoomLodSweep => {
+            ZoomLodSweep | ZoomCpuFallback => {
                 // Sweep continuously from Full (1.15) -> Compact (0.60) -> Overview (0.22) -> Full.
                 let t = (i % 64) as f32 / 63.0;
                 let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
@@ -391,7 +423,7 @@ impl Scene {
                 let vp = ViewportTransform::new(CanvasPoint::new(pan_x, pan_y), zoom).unwrap();
                 self.bridge.set_viewport(&mut self.tree, vp);
             }
-            DragNode => {
+            DragNode | DragNodeCpuFallback => {
                 if !self.drag_active {
                     let frame = self.bridge.frame().expect("warm frame before drag");
                     let target = frame
@@ -409,7 +441,9 @@ impl Scene {
                     self.drag_pos = start;
                     self.drag_active = true;
                 } else {
-                    let phase = (i as f32) * 0.16;
+                    // Complete one full drag orbit within the 16-frame warmup window so
+                    // steady-state crossing counts stay bounded across all measured frames.
+                    let phase = (i as f32) * (std::f32::consts::TAU / 16.0);
                     let dx = phase.cos() * 14.0;
                     let dy = phase.sin() * 10.0;
                     self.drag_pos[0] += dx;
@@ -563,7 +597,14 @@ fn run(case: Case, trace: &mut ChromeTraceRecorder) -> Report {
     let mut gpu = Offscreen::new(SIZE, false).expect("offscreen wgpu adapter");
     let grid_material = gpu.register_quad_material(GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL);
     let wire_material = gpu.register_quad_material(GRAPH_WIRE_MATERIAL, GRAPH_WIRE_SHADER_WGSL);
-    let mut scene = Scene::new(case, Some(grid_material), Some(wire_material));
+    if case.uses_gpu_materials() {
+        assert!(
+            grid_material.is_some() && wire_material.is_some(),
+            "{}: expected GPU quad materials to register",
+            case.id()
+        );
+    }
+    let mut scene = Scene::new(case, grid_material, wire_material);
     let (warm, count) = if case == Cold {
         (0, 1)
     } else {
@@ -615,7 +656,10 @@ fn run(case: Case, trace: &mut ChromeTraceRecorder) -> Report {
         assert_eq!(scene.max_material_commands, 0);
         assert_eq!(profile.gpu_metrics.custom_materials, 0);
     }
-    if matches!(case, PanGpu | PanCpuFallback | DragNode) {
+    if matches!(
+        case,
+        PanGpu | PanCpuFallback | DragNode | DragNodeCpuFallback
+    ) {
         assert_eq!(
             scene.max_paint_allocated_bytes,
             0,
@@ -623,7 +667,7 @@ fn run(case: Case, trace: &mut ChromeTraceRecorder) -> Report {
             case.id()
         );
     }
-    if case == ZoomLodSweep && count >= 64 {
+    if matches!(case, ZoomLodSweep | ZoomCpuFallback) && count >= 64 {
         assert!(
             scene.seen_full && scene.seen_compact && scene.seen_overview,
             "{}: zoom sweep must exercise Full, Compact, and Overview LODs",
@@ -665,14 +709,14 @@ mod tests {
         let mut gpu_scene = Scene::new(PanGpu, Some(MaterialId(7)), Some(MaterialId(8)));
         let mut cpu_scene = Scene::new(PanCpuFallback, None, None);
 
-        for i in 0..8 {
+        for i in 0..16 {
             gpu_scene.frame(i, fake_gpu);
             cpu_scene.frame(i, fake_gpu);
         }
         gpu_scene.reset_observations();
         cpu_scene.reset_observations();
 
-        for i in 8..24 {
+        for i in 16..32 {
             gpu_scene.frame(i, fake_gpu);
             gpu_scene.observe();
             cpu_scene.frame(i, fake_gpu);
@@ -707,45 +751,102 @@ mod tests {
 
     #[test]
     fn zoom_sweep_hits_all_three_lods_without_polygon_clips() {
-        let mut scene = Scene::new(ZoomLodSweep, Some(MaterialId(7)), Some(MaterialId(8)));
-        for i in 0..64 {
-            scene.frame(i, fake_gpu);
-            scene.observe();
+        for (case, grid, wire) in [
+            (ZoomLodSweep, Some(MaterialId(7)), Some(MaterialId(8))),
+            (ZoomCpuFallback, None, None),
+        ] {
+            let mut scene = Scene::new(case, grid, wire);
+            assert!(matches!(
+                scene.bridge.engine().profile().scene.edge_crossings,
+                EdgeCrossingPolicy::Halo { .. }
+            ));
+            for i in 0..64 {
+                scene.frame(i, fake_gpu);
+                scene.observe();
+            }
+            assert!(scene.seen_full && scene.seen_compact && scene.seen_overview);
+            assert_eq!(scene.max_wire_polygon_clips, 0);
+            assert!(scene.max_crossing_gaps > 0);
+            if case.uses_gpu_materials() {
+                assert!(scene.max_push_transforms <= 2);
+            } else {
+                assert!(scene.max_push_transforms > 2_000);
+            }
         }
-        assert!(scene.seen_full && scene.seen_compact && scene.seen_overview);
-        assert_eq!(scene.max_wire_polygon_clips, 0);
-        assert!(scene.max_push_transforms <= 2);
-        assert!(scene.max_crossing_gaps > 0);
     }
 
     #[test]
     fn drag_node_reroutes_wires_live_without_polygon_clips() {
-        let mut scene = Scene::new(DragNode, Some(MaterialId(7)), Some(MaterialId(8)));
-        let before = scene
-            .bridge
-            .frame()
-            .unwrap()
-            .foreground_nodes
-            .iter()
-            .find(|n| n.id == scene.drag_target)
-            .unwrap()
-            .screen_top_left;
-        for i in 0..24 {
-            scene.frame(i, fake_gpu);
-            scene.observe();
+        for (case, grid, wire) in [
+            (DragNode, Some(MaterialId(7)), Some(MaterialId(8))),
+            (DragNodeCpuFallback, None, None),
+        ] {
+            let mut scene = Scene::new(case, grid, wire);
+            let before = scene
+                .bridge
+                .frame()
+                .unwrap()
+                .foreground_nodes
+                .iter()
+                .find(|n| n.id == scene.drag_target)
+                .unwrap()
+                .screen_top_left;
+            for i in 0..24 {
+                scene.frame(i, fake_gpu);
+                scene.observe();
+            }
+            let after = scene
+                .bridge
+                .frame()
+                .unwrap()
+                .foreground_nodes
+                .iter()
+                .find(|n| n.id == scene.drag_target)
+                .unwrap()
+                .screen_top_left;
+            assert!(scene.bridge.engine().has_active_gesture());
+            assert_ne!(after, before);
+            assert_eq!(scene.max_wire_polygon_clips, 0);
+            assert!(scene.max_crossing_gaps > 0);
         }
-        let after = scene
-            .bridge
-            .frame()
-            .unwrap()
-            .foreground_nodes
-            .iter()
-            .find(|n| n.id == scene.drag_target)
-            .unwrap()
-            .screen_top_left;
-        assert!(scene.bridge.engine().has_active_gesture());
-        assert_ne!(after, before);
-        assert_eq!(scene.max_wire_polygon_clips, 0);
-        assert!(scene.max_crossing_gaps > 0);
+    }
+
+    #[test]
+    fn paired_gpu_and_cpu_fallback_workloads_process_identical_crossings() {
+        for (gpu_case, cpu_case, frames) in [
+            (PanGpu, PanCpuFallback, 24),
+            (ZoomLodSweep, ZoomCpuFallback, 24),
+            (DragNode, DragNodeCpuFallback, 20),
+        ] {
+            let mut gpu_scene = Scene::new(gpu_case, Some(MaterialId(7)), Some(MaterialId(8)));
+            let mut cpu_scene = Scene::new(cpu_case, None, None);
+            for i in 0..frames {
+                gpu_scene.frame(i, fake_gpu);
+                cpu_scene.frame(i, fake_gpu);
+                let gf = gpu_scene.bridge.frame().expect("gpu frame");
+                let cf = cpu_scene.bridge.frame().expect("cpu frame");
+                let g_nodes: Vec<_> = gf.foreground_nodes.iter().map(|n| n.id).collect();
+                let c_nodes: Vec<_> = cf.foreground_nodes.iter().map(|n| n.id).collect();
+                assert_eq!(g_nodes, c_nodes, "{gpu_case:?} frame {i} visible nodes");
+                let g_gaps: Vec<_> = gf
+                    .edge_plan
+                    .resting_edges
+                    .iter()
+                    .chain(&gf.edge_plan.elevated_edges)
+                    .map(|e| (e.view_edge, gf.edge_plan.crossing_gaps(e).to_vec()))
+                    .collect();
+                let c_gaps: Vec<_> = cf
+                    .edge_plan
+                    .resting_edges
+                    .iter()
+                    .chain(&cf.edge_plan.elevated_edges)
+                    .map(|e| (e.view_edge, cf.edge_plan.crossing_gaps(e).to_vec()))
+                    .collect();
+                assert_eq!(
+                    g_gaps, c_gaps,
+                    "{gpu_case:?} frame {i} crossing gap assignment diverged from fallback"
+                );
+            }
+        }
     }
 }

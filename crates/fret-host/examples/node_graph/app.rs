@@ -806,20 +806,20 @@ impl HostApp for Workbench {
         _: &mut TextLayoutCache,
     ) -> FrameRequests {
         if self.paint.grid_material.is_none() {
-            self.paint.grid_material = Some(fret_wgpu::register_quad_material(
+            self.paint.grid_material = fret_wgpu::register_quad_material(
                 &gpu.device,
                 &mut gpu.renderer,
                 GRAPH_GRID_MATERIAL,
                 GRAPH_GRID_SHADER_WGSL,
-            ));
+            );
         }
         if self.paint.wire_material.is_none() {
-            self.paint.wire_material = Some(fret_wgpu::register_quad_material(
+            self.paint.wire_material = fret_wgpu::register_quad_material(
                 &gpu.device,
                 &mut gpu.renderer,
                 GRAPH_WIRE_MATERIAL,
                 GRAPH_WIRE_SHADER_WGSL,
-            ));
+            );
         }
         self.preview
             .get_or_insert_with(|| Sphere::new(&gpu.device, &mut gpu.renderer))

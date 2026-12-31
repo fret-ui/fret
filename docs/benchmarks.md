@@ -356,3 +356,56 @@ All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` e
 | `RichDoc10k.sweep_scroll_120hz` | 10,000 / 9,400 (16/16) | 2,743,209 B | 530,962 B | 58,867,712 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 66,752 B | 8,909 B | 1,179 / 70 |
 | `RichDoc10k.type_and_undo_120hz` | 10,000 / 9,400 (1/16) | 127,140 B | 91,627 B | 58,671,104 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 47,696 B | 2,347 B | 774 / 71 |
 | `RichDoc10k.stream_60hz` | 10,015 / 9,408 (2/16) | 789,524 B | 12,924 B | 58,966,016 | 5 | 3 / 0 / 1 / 0 / 0 / 0 | 68,992 B | 8,872 B | 1,218 / 47 |
+
+## Node graph stress benchmarks (`NodeGraph500`)
+
+The [graph-bench](../benches/fret-bench/src/bin/graph_bench.rs) harness (`--features graph`) stresses `fret-graph` and `fret-wgpu` on a deterministic **500-node, 1,000-wire shader graph** (stable `NodeId`/`PortId`/`EdgeId` assignments so paired workloads execute the exact same crossing order and Halo gaps) with 10 container groups, gradient shader noodles, explicit `EdgeCrossingPolicy::Halo { width_px: 14.0, max_crossings: 256 }` crossing fades, live minimap projection, and offscreen indicators (`1280 × 800`, `Rgba8Unorm`, `1×`, scale `1.0`).
+
+**Both paths render on the same Apple M4 Pro Metal GPU through `Offscreen::render_stamped()` and `WgpuUiRenderer`.** The benchmark isolates the primitive-generation and material path: GPU custom procedural materials — single-quad procedural dot grid (`GRAPH_GRID_MATERIAL`), transform-free oriented-quad analytical SDF wires (`GRAPH_WIRE_MATERIAL`) with independent `Butt`/`Round`/`Miter` caps, `fret-wgpu` custom-material caching, and exact-member homogeneous R-tree run coalescing — versus the portable primitive fallback (`grid_material: None`, `wire_material: None`, per-dot `SdfQuad`s + per-segment `PushTransform` wires) on `Rust 1.100.0`, `--release`, `FRET_BENCH_WARMUP=16`, `FRET_BENCH_SAMPLES=64`.
+
+### GPU materials vs. portable primitive fallback on Metal (`--release`)
+
+| Workload | Metric | Portable primitive fallback (`SdfQuad` dots + transform wires on Metal) | GPU materials (`GRAPH_GRID_MATERIAL` + `GRAPH_WIRE_MATERIAL` on Metal) | Improvement |
+| --- | --- | ---: | ---: | --- |
+| `NodeGraph500.pan_120hz` (`235` peak Halo gaps) | Draw calls / `transform_change` breaks | 11,711 / 11,705 | **10 / 0** | **1,171× fewer draw calls**; `0` transform breaks |
+| `NodeGraph500.pan_120hz` | Total p50 / p95 / p99 (120 Hz missed) | 15.3613 / 16.7712 / 17.9895 ms (64/64) | **4.7407 / 6.1489 / 6.3487 ms (0/64)** | **2.83× faster p99**; `64 -> 0` missed deadlines |
+| `NodeGraph500.pan_120hz` | `wgpu_prepare` p95 / median full-frame alloc | 8.1521 ms / 4,073,816 B | **1.2633 ms / 16,512 B** | **6.45× faster prepare**; **247× less alloc** |
+| `NodeGraph500.zoom_120hz` (`133` peak Halo gaps, Full → Compact → Overview) | Draw calls / Total p99 (120 Hz missed) | 38,489 / 56.6782 ms (64/64) | **13 / 7.7392 ms (1/64)** | **2,961× fewer draws**; **7.32× faster p99**; `64 -> 1` missed |
+| `NodeGraph500.zoom_120hz` | `wgpu_prepare` p95 / `wgpu_render` p95 | 29.2187 ms / 20.8202 ms | **2.5275 ms / 2.1673 ms** | **11.6× faster prepare**; **9.61× faster render** |
+| `NodeGraph500.drag_node_120hz` (`121` peak Halo gaps) | Draw calls / Total p99 (`CPU max alloc`, missed) | 10,043 / 15.2953 ms (`0 B`, 64/64) | **9 / 6.3540 ms (`0 B`, 0/64)** | **1,116× fewer draws**; **2.41× faster p99**; `64 -> 0` missed |
+
+### Reproduce the node graph stress run
+
+Run from the repository root in a POSIX shell:
+
+```bash
+FRET_BENCH_WARMUP=16 FRET_BENCH_SAMPLES=64 cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features graph --bin graph-bench
+```
+
+### Node graph frame times & stage breakdown (Apple M4 Pro, Metal, ms)
+
+All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` equals the maximum. In this headless stress scene, `layout_text` measures Jellyflow frame planning (`bridge.update_frame` on fixed-size nodes with an empty measurement callback, excluding retained Fret card widgets and Parley text layout). Uniform Halo-crossing wires emit `0` polygon clips across every workload.
+
+| Scenario | Frames | Total p50 | Total p95 | Total p99 | Target Hz | Missed | `layout_text` | `paint_extract` | `wgpu_prepare` | `wgpu_render` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `NodeGraph500.cold` | 1 | 17.3833 | 17.3833 | 17.3833 | — | — | 1.4043 / 1.4043 / 1.4043 | 0.5707 / 0.5707 / 0.5707 | 7.6079 / 7.6079 / 7.6079 | 7.7714 / 7.7714 / 7.7714 |
+| `NodeGraph500.pan_120hz` | 64 | 4.7407 | 6.1489 | 6.3487 | 120 | 0 | 1.0470 / 1.2152 / 1.4222 | 0.4649 / 0.5427 / 0.5545 | 1.0470 / 1.2633 / 1.2991 | 2.0576 / 3.4849 / 3.6311 |
+| `NodeGraph500.pan_cpu_fallback_120hz` | 64 | 15.3613 | 16.7712 | 17.9895 | 120 | 64 | 0.7236 / 0.8270 / 0.8554 | 0.7110 / 0.7710 / 0.7869 | 7.8219 / 8.1521 / 8.2408 | 6.0668 / 7.4659 / 8.6621 |
+| `NodeGraph500.zoom_120hz` | 64 | 4.6554 | 7.2830 | 7.7392 | 120 | 1 | 1.1305 / 1.6707 / 1.6923 | 0.6513 / 1.4155 / 1.4631 | 1.2442 / 2.5275 / 2.7541 | 1.7046 / 2.1673 / 2.3856 |
+| `NodeGraph500.zoom_cpu_fallback_120hz` | 64 | 25.9633 | 53.5825 | 56.6782 | 120 | 64 | 0.8701 / 1.5949 / 1.6243 | 1.1479 / 2.5592 / 2.6093 | 14.3158 / 29.2187 / 29.6656 | 10.0102 / 20.8202 / 23.1588 |
+| `NodeGraph500.drag_node_120hz` | 64 | 4.9879 | 5.9062 | 6.3540 | 120 | 0 | 0.9190 / 1.0880 / 1.1300 | 0.5192 / 0.6311 / 0.6380 | 0.9043 / 1.0729 / 1.1027 | 2.4489 / 3.3967 / 3.4211 |
+| `NodeGraph500.drag_node_cpu_fallback_120hz` | 64 | 13.5909 | 14.9460 | 15.2953 | 120 | 64 | 0.6210 / 0.6727 / 0.7398 | 0.6967 / 0.7305 / 0.7601 | 6.6100 / 6.8673 / 7.0428 | 5.5138 / 6.6601 / 6.9509 |
+
+### Node graph memory, allocation & GPU counters (Apple M4 Pro, Metal)
+
+`Paint max alloc` tracks peak CPU allocations during `extract_draw_list_with_overlay` (grid, wires, cards, minimap, and indicators). `Median full-frame alloc` includes input, frame planning, paint extraction, and GPU prepare/render. Each GPU counter (`draw_calls`, `batch_breaks`, `Instance upload`, `Quads`, `Custom materials`) reports the independent maximum observed across measured samples (`profile.rs`), so peak counters on dynamic LOD sweeps need not come from the same single frame. `batch_breaks` follows `pipeline_kind / texture_or_atlas_page / overlap_order / transform_change / barrier / hardware_scissor`.
+
+| Scenario | Material path (Metal) | `Paint max alloc` | `CPU max alloc` | `Median full-frame alloc` | `rss_bytes` | `draw_calls` | `batch_breaks` | Instance upload | Quads / Custom materials |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| `NodeGraph500.cold` | GPU materials | 2,619,308 B | 4,068,328 B | 16,585,403 B | 58,916,864 | 10 | 5 / 0 / 3 / 0 / 3 / 0 | 550,192 B | 609 / 5,004 |
+| `NodeGraph500.pan_120hz` | GPU materials | **0 B** | 1,280 B | 16,512 B | 60,391,424 | **10** | 5 / 0 / 3 / **0** / 3 / 0 | 560,528 B | 622 / 5,173 |
+| `NodeGraph500.pan_cpu_fallback_120hz` | Primitive fallback | **0 B** | 1,280 B | 4,073,816 B | 108,167,168 | 11,711 | 2 / 0 / 2 / 11,705 / 3 / 0 | 1,060,016 B | 14,470 / 0 |
+| `NodeGraph500.zoom_120hz` | GPU materials | 4,063,232 B | 4,199,800 B | 17,896 B | 86,343,680 | **13** | 7 / 0 / 4 / **0** / 3 / 0 | 2,507,952 B | 1,044 / 24,896 |
+| `NodeGraph500.zoom_cpu_fallback_120hz` | Primitive fallback | 7,864,320 B | 7,951,240 B | 8,137,112 B | 226,803,712 | 38,489 | 3 / 0 / 3 / 38,481 / 3 / 0 | 2,822,128 B | 41,613 / 0 |
+| `NodeGraph500.drag_node_120hz` | GPU materials | **0 B** | **0 B** | 15,080 B | 158,810,112 | **9** | 4 / 0 / 3 / **0** / 3 / 0 | 474,848 B | 597 / 4,531 |
+| `NodeGraph500.drag_node_cpu_fallback_120hz` | Primitive fallback | **0 B** | **0 B** | 4,074,712 B | 181,305,344 | 10,043 | 2 / 0 / 2 / 10,037 / 3 / 0 | 752,544 B | 12,416 / 0 |

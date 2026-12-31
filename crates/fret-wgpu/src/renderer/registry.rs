@@ -349,6 +349,13 @@ impl WgpuUiRenderer {
         self.material_names.get(name).copied()
     }
 
+    /// Reports whether `name` already has a registered pipeline for `target`.
+    pub fn has_material_for_target(&self, name: &str, target: PassTargetKey) -> bool {
+        self.material_names
+            .get(name)
+            .is_some_and(|&id| self.materials.contains_key(&(id, target)))
+    }
+
     /// Looks up a managed glyph material independently of quad names.
     pub fn glyph_material_id(&self, name: &str) -> Option<MaterialId> {
         self.glyph_material_names.get(name).copied()

@@ -61,6 +61,7 @@ struct Snapshot<'a> {
     nodes: usize,
     edges: usize,
     selected: usize,
+    active_node_announcement: &'a str,
     undo_len: usize,
     can_undo: bool,
     can_redo: bool,
@@ -72,6 +73,28 @@ struct Snapshot<'a> {
     wgsl: &'a str,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HudKey {
+    zoom_pct: u32,
+    lod: u8,
+    nodes: usize,
+    edges: usize,
+    selected: usize,
+    theme: &'static str,
+    announcement_rev: u64,
+}
+
+#[derive(Serialize)]
+struct HudTelemetry<'a> {
+    zoom_pct: u32,
+    lod: &'a str,
+    nodes: usize,
+    edges: usize,
+    selected: usize,
+    theme: &'static str,
+    active_node_announcement: Option<&'a str>,
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct NodeGraphWeb {
     app: Workbench,
@@ -80,10 +103,16 @@ pub struct NodeGraphWeb {
     source: u64,
     size: Size,
     epoch: u64,
+    last_raf_ns: Option<u64>,
     painted: u64,
     wake: WakeDemand,
     background_pan: Option<PointerId>,
     damage: DamageRegion,
+    announcement_key: Option<(usize, Option<CardId>, bool)>,
+    announcement: String,
+    announcement_rev: u64,
+    last_hud_key: Option<HudKey>,
+    last_sent_announcement_rev: u64,
 }
 
 impl NodeGraphWeb {
@@ -165,7 +194,7 @@ impl NodeGraphWeb {
         app.publish(&mut store);
         let mut paint = PaintCache::new();
         paint.enable_damage_tracking();
-        Ok(Self {
+        let mut web = Self {
             app,
             ui: HostedSurface {
                 tree,
@@ -180,16 +209,25 @@ impl NodeGraphWeb {
             source: next_frame_source_id(),
             size: Size::with_max_edge(1440., 860., 1., 4096),
             epoch: 0,
+            last_raf_ns: None,
             painted: 0,
             wake: WakeDemand::ContinuousFrame,
             background_pan: None,
             damage: DamageRegion::FULL,
-        })
+            announcement_key: None,
+            announcement: String::new(),
+            announcement_rev: 0,
+            last_hud_key: None,
+            last_sent_announcement_rev: 0,
+        };
+        web.refresh_announcement();
+        Ok(web)
     }
 
-    fn set_grid_material(&mut self, material: Option<MaterialId>) {
-        if self.app.paint.grid_material != material {
-            self.app.paint.grid_material = material;
+    pub(super) fn set_gpu_materials(&mut self, grid: Option<MaterialId>, wire: Option<MaterialId>) {
+        if self.app.paint.grid_material != grid || self.app.paint.wire_material != wire {
+            self.app.paint.grid_material = grid;
+            self.app.paint.wire_material = wire;
             self.ui.tree.mark_dirty(self.app.pane, DirtyFlags::PAINT);
         }
     }
@@ -213,12 +251,8 @@ impl NodeGraphWeb {
                 };
                 let bridge = &self.app.bridge;
                 if r.contains(point[0], point[1])
-                    && let Some(frame) = bridge.frame()
-                    && frame.hit_plan.pick(
-                        bridge.engine().view(),
-                        bridge.store(),
-                        ViewPoint::new(point[0] - r.x, point[1] - r.y),
-                    ) == jellyflow::HitTarget::Background
+                    && bridge.hit_test(ViewPoint::new(point[0] - r.x, point[1] - r.y))
+                        == Some(jellyflow::HitTarget::Background)
                 {
                     let _ = self.ui.tree.set_focus_for_seat(
                         self.ui.root,
@@ -299,6 +333,72 @@ impl NodeGraphWeb {
         }
     }
 
+    fn refresh_announcement(&mut self) {
+        let doc = self.app.bridge.store();
+        let view = self.app.bridge.engine().view();
+        let selected = view.selection().nodes.len() + view.selection().edges.len();
+        let active_id = self.app.selected();
+        let active_node = active_id.and_then(|id| doc.graph().nodes.get(&id));
+        let key = (selected, active_id, active_node.is_some_and(|n| n.muted));
+        if self.announcement_key == Some(key) {
+            return;
+        }
+        self.announcement_key = Some(key);
+        self.announcement.clear();
+        use std::fmt::Write as _;
+        match (selected, active_node) {
+            (0, _) => self.announcement.push_str("No selection"),
+            (1, Some(node)) => {
+                let muted = if node.muted { ", muted" } else { "" };
+                let _ = write!(
+                    self.announcement,
+                    "{} ({}{})",
+                    node.data,
+                    node.kind.as_str(),
+                    muted
+                );
+            }
+            (count, Some(node)) => {
+                let _ = write!(
+                    self.announcement,
+                    "{count} items selected, active: {} ({})",
+                    node.data,
+                    node.kind.as_str()
+                );
+            }
+            (count, None) => {
+                let _ = write!(self.announcement, "{count} items selected");
+            }
+        }
+        self.announcement_rev += 1;
+    }
+
+    fn hud_key(&self) -> (HudKey, &'static str) {
+        let doc = self.app.bridge.store();
+        let view = self.app.bridge.engine().view();
+        let zoom = view.viewport().zoom;
+        let (lod_id, lod_str) = match zoom {
+            z if z < 0.32 => (2u8, "overview"),
+            z if z < 0.72 => (1u8, "compact"),
+            _ => (0u8, "full"),
+        };
+        let key = HudKey {
+            zoom_pct: (zoom * 100.).round() as u32,
+            lod: lod_id,
+            nodes: doc
+                .graph()
+                .nodes
+                .values()
+                .filter(|n| !n.is_container)
+                .count(),
+            edges: doc.graph().edges.len(),
+            selected: view.selection().nodes.len() + view.selection().edges.len(),
+            theme: self.app.theme,
+            announcement_rev: self.announcement_rev,
+        };
+        (key, lod_str)
+    }
+
     fn snapshot(&self) -> Snapshot<'_> {
         let doc = self.app.bridge.store();
         let view = self.app.bridge.engine().view();
@@ -310,6 +410,7 @@ impl NodeGraphWeb {
                 .and_then(UiValue::as_str)
                 .unwrap_or_default()
         };
+        let selected = view.selection().nodes.len() + view.selection().edges.len();
         Snapshot {
             zoom_pct: (view.viewport().zoom * 100.).round() as u32,
             lod: value("graph.lod"),
@@ -320,7 +421,8 @@ impl NodeGraphWeb {
                 .filter(|n| !n.is_container)
                 .count(),
             edges: doc.graph().edges.len(),
-            selected: view.selection().nodes.len() + view.selection().edges.len(),
+            selected,
+            active_node_announcement: &self.announcement,
             undo_len: doc.undo_len(),
             can_undo: doc.can_undo(),
             can_redo: doc.can_redo(),
@@ -356,6 +458,15 @@ impl NodeGraphWeb {
             self.ui
                 .tree
                 .mark_dirty(self.ui.root, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+    }
+    /// Advances the host monotonic clock before dispatching input out of a parked idle state
+    /// without altering the frame-to-frame RAF delta tracked by [`Self::tick`].
+    pub fn sync_clock(&mut self, now_ms: f64) {
+        if now_ms.is_finite() && now_ms >= 0.0 {
+            let now = (now_ms * 1e6) as u64;
+            self.ui.tree.sample_frame_time(now);
+            self.ui.controls.sample_timer_time(&self.ui.tree, now);
         }
     }
     pub fn command(&mut self, id: &str) {
@@ -436,8 +547,18 @@ impl NodeGraphWeb {
     pub fn tick(&mut self, now_ms: f64) -> Result<Option<f64>, String> {
         self.epoch += 1;
         let ui = &mut self.ui;
-        let now = (now_ms * 1e6) as u64;
-        let dt = (now.saturating_sub(ui.tree.frame_monotonic_ns()) as f32 * 1e-9).min(0.05);
+        let raw_now = if now_ms.is_finite() && now_ms >= 0.0 {
+            (now_ms * 1e6) as u64
+        } else {
+            self.last_raf_ns
+                .unwrap_or_else(|| ui.tree.frame_monotonic_ns())
+        };
+        let raf_now = self.last_raf_ns.map_or(raw_now, |prev| prev.max(raw_now));
+        let dt = self.last_raf_ns.map_or(0.0, |prev| {
+            (raf_now.saturating_sub(prev) as f32 * 1e-9).min(0.05)
+        });
+        self.last_raf_ns = Some(raf_now);
+        let now = raf_now.max(ui.tree.frame_monotonic_ns());
         let input = SurfaceFrameInput::new(ui.root, self.size.viewport(), self.size.scale, dt)
             .with_clock(FrameClockSample {
                 frame_epoch: self.epoch,
@@ -471,6 +592,7 @@ impl NodeGraphWeb {
                 ui.paint.damage_region()
             };
         }
+        self.refresh_announcement();
         self.wake = result.wake.combine(self.app.bridge.wake_demand());
         // The first layout resolves the retained card measurements. Publish
         // those positions and the settled status on the following frame.
@@ -489,6 +611,35 @@ impl NodeGraphWeb {
     #[cfg(target_arch = "wasm32")]
     pub fn telemetry(&self) -> Result<JsValue, JsError> {
         serde_wasm_bindgen::to_value(&self.snapshot()).map_err(crate::error)
+    }
+
+    fn take_hud_telemetry(&mut self) -> Option<HudTelemetry<'_>> {
+        let (key, lod) = self.hud_key();
+        if self.last_hud_key == Some(key) {
+            return None;
+        }
+        self.last_hud_key = Some(key);
+        let announcement = (self.last_sent_announcement_rev != self.announcement_rev).then(|| {
+            self.last_sent_announcement_rev = self.announcement_rev;
+            self.announcement.as_str()
+        });
+        Some(HudTelemetry {
+            zoom_pct: key.zoom_pct,
+            lod,
+            nodes: key.nodes,
+            edges: key.edges,
+            selected: key.selected,
+            theme: key.theme,
+            active_node_announcement: announcement,
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn poll_hud_telemetry(&mut self) -> Result<JsValue, JsError> {
+        match self.take_hud_telemetry() {
+            Some(hud) => serde_wasm_bindgen::to_value(&hud).map_err(crate::error),
+            None => Ok(JsValue::NULL),
+        }
     }
 }
 
@@ -686,6 +837,168 @@ mod tests {
         assert!(g.snapshot().nodes < 9);
     }
     #[test]
+    fn same_frame_hover_before_background_drag_still_pans() {
+        let mut g = graph();
+        g.command("motion");
+        settle(&mut g);
+        // Hover over a node without ticking so bridge.frame() becomes dirty/None,
+        // then move to background and press Primary before the next animation frame.
+        let node_pt = local(&g, 150., 160.);
+        let bg_start = local(&g, 35., 25.);
+        let bg_end = local(&g, 95., 65.);
+        g.pointer(
+            "pointermove",
+            "mouse",
+            1,
+            -1,
+            &[node_pt[0], node_pt[1], 0., 0.],
+            0,
+        )
+        .unwrap();
+        assert!(
+            g.app.bridge.frame().is_none(),
+            "hover move should queue a bridge redraw before the next RAF"
+        );
+        g.pointer(
+            "pointerdown",
+            "mouse",
+            1,
+            0,
+            &[bg_start[0], bg_start[1], 0., 0.],
+            0,
+        )
+        .unwrap();
+        g.pointer(
+            "pointermove",
+            "mouse",
+            1,
+            0,
+            &[bg_end[0], bg_end[1], 60., 40.],
+            0,
+        )
+        .unwrap();
+        g.pointer(
+            "pointerup",
+            "mouse",
+            1,
+            0,
+            &[bg_end[0], bg_end[1], 0., 0.],
+            0,
+        )
+        .unwrap();
+        settle(&mut g);
+        assert_eq!(
+            g.app.bridge.engine().viewport().pan,
+            CanvasPoint::new(60., 40.)
+        );
+    }
+    #[test]
+    fn sync_clock_prevents_stale_settle_deadline_after_long_park() {
+        let mut g = graph();
+        assert!(g.snapshot().wake_parked);
+        // Simulate 30 seconds of parked idle time before a wheel zoom arrives.
+        let wake_ms = (g.epoch + 1) as f64 * 20. + 30_000.;
+        g.sync_clock(wake_ms);
+        let center = local(&g, 300., 220.);
+        assert!(g.wheel(center[0], center[1], 0., -120., 0).unwrap());
+        let delay = g.tick(wake_ms + 4.).unwrap();
+        assert!(
+            delay.is_some(),
+            "settle/motion wake after syncing clock should not immediately expire on stale time"
+        );
+        // Advance monotonically past the zoom animation from wake_ms until parked.
+        let mut t_ms = wake_ms + 20.;
+        for _ in 0..120 {
+            if g.tick(t_ms).unwrap().is_none() {
+                break;
+            }
+            t_ms += 20.;
+        }
+        assert!(g.snapshot().wake_parked);
+        let before = g.snapshot().active_node_announcement.to_owned();
+        let rev_before = g.announcement_rev;
+        assert!(before.contains("PBR Shader"));
+        assert!(g.take_hud_telemetry().is_some());
+        t_ms += 20.;
+        g.tick(t_ms).unwrap();
+        assert_eq!(
+            g.announcement_rev, rev_before,
+            "unchanged selection must not rebuild cached announcement"
+        );
+        assert!(
+            g.take_hud_telemetry().is_none(),
+            "unchanged HUD state must skip telemetry serialization"
+        );
+        g.window_focus(true).unwrap();
+        g.key_down("Tab", "Tab", 0, false).unwrap();
+        g.key_up("Tab", "Tab", 0).unwrap();
+        t_ms += 20.;
+        g.tick(t_ms).unwrap();
+        let after = g.snapshot().active_node_announcement.to_owned();
+        assert_ne!(before, after);
+        assert!(g.announcement_rev > rev_before);
+        assert!(!after.is_empty());
+        assert!(
+            g.take_hud_telemetry()
+                .and_then(|hud| hud.active_node_announcement)
+                == Some(after.as_str())
+        );
+    }
+    #[test]
+    fn continuous_input_sync_clock_preserves_raf_frame_dt_and_stale_zoom_hit_does_not_pan() {
+        let mut g = graph();
+        let base_ms = (g.epoch + 1) as f64 * 20.;
+        g.tick(base_ms).unwrap();
+        let motion_before = g.ui.tree.motion_time();
+        // Inject a large sync_clock lead between two 16ms RAF ticks:
+        // tick(base) -> sync_clock(base+28) -> tick(base+16) -> tick(base+32)
+        // Each RAF frame must advance motion_time by 16ms rather than 28ms then 4ms.
+        g.sync_clock(base_ms + 28.0);
+        g.tick(base_ms + 16.0).unwrap();
+        let step1_ms = (g.ui.tree.motion_time() - motion_before).as_secs_f64() * 1000.0;
+        let after_step1 = g.ui.tree.motion_time();
+        g.tick(base_ms + 32.0).unwrap();
+        let step2_ms = (g.ui.tree.motion_time() - after_step1).as_secs_f64() * 1000.0;
+        assert!(
+            (step1_ms - 16.0).abs() < 0.5 && (step2_ms - 16.0).abs() < 0.5,
+            "sync_clock skewed per-frame RAF dt: step1={step1_ms:.2}ms step2={step2_ms:.2}ms"
+        );
+
+        // Same-frame viewport change invalidates published hit_test so clicking a node before
+        // the next RAF never gets rewritten into a background pan.
+        g.command("motion");
+        settle(&mut g);
+        let node_pt = local(&g, 150., 160.);
+        let zoomed = jellyflow::ViewportTransform::new(CanvasPoint::new(0., 0.), 1.1).unwrap();
+        g.app.bridge.set_viewport(&mut g.ui.tree, zoomed);
+        assert!(
+            g.app.bridge.hit_test(ViewPoint::new(150., 160.)).is_none(),
+            "viewport divergence must invalidate hit_test instead of reporting Background"
+        );
+        g.pointer(
+            "pointerdown",
+            "mouse",
+            1,
+            0,
+            &[node_pt[0], node_pt[1], 0., 0.],
+            0,
+        )
+        .unwrap();
+        assert!(
+            g.background_pan.is_none(),
+            "stale hit plan after same-frame zoom must not engage background_pan"
+        );
+        g.pointer(
+            "pointerup",
+            "mouse",
+            1,
+            0,
+            &[node_pt[0], node_pt[1], 0., 0.],
+            0,
+        )
+        .unwrap();
+    }
+    #[test]
     fn stepper_updates_shader_and_cached_pixels() {
         let mut g = graph();
         let initial = g.sphere.rgba.clone();
@@ -731,7 +1044,7 @@ mod tests {
         use fret_render::DrawCmd;
         let mut g = graph();
         let cpu_count = g.ui.list.commands().len();
-        g.set_grid_material(Some(MaterialId(17)));
+        g.set_gpu_materials(Some(MaterialId(17)), Some(MaterialId(18)));
         settle(&mut g);
         let commands = g.ui.list.commands();
         assert_eq!(
@@ -740,15 +1053,30 @@ mod tests {
                 .filter(|c| matches!(
                     c,
                     DrawCmd::CustomMaterial {
+                        material,
                         vertex_count: 4,
                         ..
-                    }
+                    } if *material == MaterialId(17)
                 ))
                 .count(),
             1
         );
+        assert!(
+            commands
+                .iter()
+                .filter(|c| matches!(
+                    c,
+                    DrawCmd::CustomMaterial {
+                        material,
+                        vertex_count: 4,
+                        ..
+                    } if *material == MaterialId(18)
+                ))
+                .count()
+                > 20
+        );
         assert!(commands.len() + 1000 < cpu_count);
-        g.set_grid_material(None);
+        g.set_gpu_materials(None, None);
         settle(&mut g);
         assert_eq!(g.ui.list.commands().len(), cpu_count);
         assert_eq!(g.snapshot().material_rev, 1);
@@ -756,7 +1084,7 @@ mod tests {
     #[test]
     fn canvas_rasterizes_workbench() -> Result<()> {
         let mut g = graph();
-        g.set_grid_material(None);
+        g.set_gpu_materials(None, None);
         let mut cpu = CpuFrame::default();
         cpu.register_texture(SPHERE, g.sphere.texture()?);
         assert!(cpu.render(&mut g.frame())?.unwrap() > 100);

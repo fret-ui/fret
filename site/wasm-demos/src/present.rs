@@ -169,29 +169,7 @@ pub struct GpuPresenter {
 #[wasm_bindgen]
 impl GpuPresenter {
     pub async fn create(canvas: HtmlCanvasElement) -> Result<GpuPresenter, JsError> {
-        let (instance, surface, adapter, device, queue) = canvas_device::create(canvas).await?;
-        let lost = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&lost);
-        device.set_device_lost_callback(move |_, _| signal.store(true, Relaxed));
-        let device_error = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&device_error);
-        device.on_uncaptured_error(Arc::new(move |_| signal.store(true, Relaxed)));
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
-        let shared = Rc::new(SharedGpuState {
-            instance,
-            adapter,
-            device,
-            queue,
-            renderer: RefCell::new(renderer),
-            lost,
-            device_error,
-        });
-        let presenter = Self::bind(shared, surface)?;
-        if let Some(failure) = validation.pop().await {
-            return Err(error(failure));
-        }
-        Ok(presenter)
+        Self::create_with_wake(canvas, None).await
     }
 
     pub fn create_shared(&self, canvas: HtmlCanvasElement) -> Result<GpuPresenter, JsError> {
@@ -215,6 +193,60 @@ impl GpuPresenter {
 }
 
 impl GpuPresenter {
+    #[allow(dead_code)]
+    pub(crate) async fn create_with_wake(
+        canvas: HtmlCanvasElement,
+        on_invalidate: Option<js_sys::Function>,
+    ) -> Result<GpuPresenter, JsError> {
+        let (instance, surface, adapter, device, queue) = canvas_device::create(canvas).await?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let notified = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&lost);
+        let wake_once = Arc::clone(&notified);
+        let wake_lost = on_invalidate.clone();
+        device.set_device_lost_callback(move |_, _| {
+            signal.store(true, Relaxed);
+            if !wake_once.swap(true, Relaxed)
+                && let Some(callback) = wake_lost.as_ref()
+            {
+                let _ = callback.call0(&JsValue::NULL);
+            }
+        });
+        let device_error = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&device_error);
+        let wake_once = notified;
+        let wake_error = on_invalidate;
+        device.on_uncaptured_error(Arc::new(move |_| {
+            signal.store(true, Relaxed);
+            if !wake_once.swap(true, Relaxed)
+                && let Some(callback) = wake_error.as_ref()
+            {
+                let _ = callback.call0(&JsValue::NULL);
+            }
+        }));
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
+        let shared = Rc::new(SharedGpuState {
+            instance,
+            adapter,
+            device,
+            queue,
+            renderer: RefCell::new(renderer),
+            lost,
+            device_error,
+        });
+        let presenter = Self::bind(shared, surface)?;
+        if let Some(failure) = validation.pop().await {
+            return Err(error(failure));
+        }
+        Ok(presenter)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn check_device(&self) -> Result<(), JsError> {
+        self.shared.check()
+    }
+
     // Setup can span async texture validation, before any secondary surface shares the device.
     #[allow(dead_code)]
     pub(crate) fn setup_resources(
