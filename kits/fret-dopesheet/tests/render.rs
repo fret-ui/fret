@@ -411,6 +411,58 @@ fn split_captures() {
 }
 
 #[test]
+fn split_gpu_replaces_per_edge_transforms_and_cpu_fallback_restores_pixels() {
+    use fret_canvas::{CanvasMaterials, SdfCurveInstance, SegmentInstance};
+    use fret_render::{DrawCmd, MaterialId};
+    let ws = scene(SPLIT);
+    let mut renderer = DopesheetRenderer::default();
+    let mut list = DrawList::new();
+    render(&ws, &mut renderer, &mut list);
+    let stock = pixels(&list);
+    renderer.gpu.materials = CanvasMaterials::default()
+        .with_curve(MaterialId(1))
+        .with_segment(MaterialId(2));
+    render(&ws, &mut renderer, &mut list);
+    assert!(list.is_balanced());
+    let mut transforms = 0;
+    let mut curves = 0;
+    let mut segments = 0;
+    for cmd in list.commands() {
+        match cmd {
+            DrawCmd::PushTransform(_) => transforms += 1,
+            DrawCmd::CustomMaterial {
+                material, payload, ..
+            } => {
+                let size = list.material_payload(*payload).unwrap().len();
+                match *material {
+                    MaterialId(1) => {
+                        assert_eq!(size, SdfCurveInstance::BYTE_SIZE);
+                        curves += 1;
+                    }
+                    MaterialId(2) => {
+                        assert_eq!(size, SegmentInstance::BYTE_SIZE);
+                        segments += 1;
+                    }
+                    _ => panic!("unexpected material"),
+                }
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(transforms, 1, "only the enclosing pane translates");
+    assert!(curves > 0 && segments > ws.snapshot().tangent_handles.len());
+    renderer.gpu.materials = CanvasMaterials::default();
+    render(&ws, &mut renderer, &mut list);
+    assert!(
+        !list
+            .commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::CustomMaterial { .. }))
+    );
+    assert!(pixels(&list) == stock);
+}
+
+#[test]
 fn warmed_projection_and_replay_allocate_nothing() {
     for mode in [SPLIT, ViewMode::DopeSheet, GRAPH] {
         let mut ws = scene(mode);

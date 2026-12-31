@@ -107,6 +107,7 @@ pub struct Offscreen {
     renderer: WgpuUiRenderer,
     state: UiPassState,
     ring: StagingRing,
+    scale_factor: f32,
     size: [u32; 2],
 }
 
@@ -135,8 +136,16 @@ impl Offscreen {
             renderer,
             state,
             ring,
+            scale_factor: 1.0,
             size,
         })
+    }
+
+    /// Keep the physical attachment size and scale the logical viewport.
+    pub fn with_scale_factor(mut self, scale: f32) -> Self {
+        assert!(scale.is_finite() && scale > 0.0);
+        self.scale_factor = scale;
+        self
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {
@@ -226,10 +235,21 @@ impl Offscreen {
         size: [u32; 2],
         allocations: &mut FrameAllocations,
     ) -> (GpuMetrics, Instant, Instant) {
-        let (stats, prepared, completed) = self
+        let (stats, prepared, _, completed) = self
             .try_render_frame(frame, size, Some(allocations))
             .unwrap_or_else(|error| panic!("render offscreen UI: {error}"));
         (stats.into(), prepared, completed)
+    }
+
+    /// Host timestamps after preparation, queue submission and device completion.
+    pub fn render_with_submission(
+        &mut self,
+        frame: &FrameOutput,
+    ) -> (GpuMetrics, Instant, Instant, Instant) {
+        let (stats, prepared, submitted, completed) = self
+            .try_render_frame(frame, self.size, None)
+            .unwrap_or_else(|error| panic!("render offscreen UI: {error}"));
+        (stats.into(), prepared, submitted, completed)
     }
 
     fn try_render_frame(
@@ -237,7 +257,7 @@ impl Offscreen {
         frame: &FrameOutput,
         size: [u32; 2],
         mut allocations: Option<&mut FrameAllocations>,
-    ) -> Result<(FrameStats, Instant, Instant), OffscreenError> {
+    ) -> Result<(FrameStats, Instant, Instant, Instant), OffscreenError> {
         let (stats, prepared, submission) =
             match self.submit_frame(frame, size, allocations.as_deref_mut()) {
                 Ok(done) => done,
@@ -247,6 +267,7 @@ impl Offscreen {
                     return Err(error);
                 }
             };
+        let submitted = Instant::now();
         measure_stage(allocations.map(|a| &mut a.wgpu_render), || {
             self.device.poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),
@@ -255,7 +276,7 @@ impl Offscreen {
             self.ring.recall()?;
             Ok::<_, OffscreenError>(())
         })?;
-        Ok((stats, prepared, Instant::now()))
+        Ok((stats, prepared, submitted, Instant::now()))
     }
 
     fn submit_frame(
@@ -269,9 +290,9 @@ impl Offscreen {
             move || {
                 self.resize(size);
                 let surface = UiSurface::Offscreen {
-                    width: self.size[0] as f32,
-                    height: self.size[1] as f32,
-                    scale_factor: 1.0,
+                    width: self.size[0] as f32 / self.scale_factor,
+                    height: self.size[1] as f32 / self.scale_factor,
+                    scale_factor: self.scale_factor,
                 };
                 let mut pass_target = PassTargetKey::new(FORMAT);
                 if self.depth.is_some() {
@@ -340,6 +361,7 @@ impl Offscreen {
 
     fn render_frame(&mut self, frame: &FrameOutput) -> (FrameStats, Instant, Instant) {
         self.try_render_frame(frame, self.size, None)
+            .map(|(stats, prepared, _, completed)| (stats, prepared, completed))
             .unwrap_or_else(|error| panic!("render offscreen UI: {error}"))
     }
 
@@ -350,7 +372,7 @@ impl Offscreen {
             "device_type": format!("{:?}", self.adapter.device_type),
             "adapter_driver": self.adapter.driver,
             "adapter_driver_info": self.adapter.driver_info,
-            "attachment": "Rgba8Unorm, 1x, scale 1.0",
+            "attachment": format!("Rgba8Unorm, 1x, scale {:?}", self.scale_factor),
             "depth_attachment": self.depth.is_some().then_some("Depth32Float"),
         })
     }

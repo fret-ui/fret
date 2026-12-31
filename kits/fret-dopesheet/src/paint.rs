@@ -8,7 +8,7 @@ use dopesheet::{
     },
 };
 use fret_base::OccupantId;
-use fret_canvas::{Painter2D, PathBuilder, Stroke};
+use fret_canvas::{CanvasMaterials, Painter2D, PathBuilder, SegmentCap, SegmentInstance, Stroke};
 use fret_core::{
     NodeId, UiTree,
     paint::{PaintOverlay, PaintOverlayContext},
@@ -26,6 +26,82 @@ mod graph;
 mod sheet;
 
 const TOLERANCE: f32 = 0.25;
+
+/// Renderer-local registrations and physical pixel settings. Defaults to portable painting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct DopesheetGpuConfig {
+    /// Optional canvas GPU material IDs. Missing registrations use portable primitives.
+    pub materials: CanvasMaterials,
+    /// Physical pixels per logical pixel for antialiasing and subpixel attenuation.
+    pub scale_factor: f32,
+    /// Bump when recreating the renderer or switching to or from CPU painting.
+    pub generation: u64,
+    /// Maximum clipped cubic bounding box area in physical pixels before flattening.
+    pub max_cubic_sdf_area_px: f32,
+}
+
+impl Default for DopesheetGpuConfig {
+    fn default() -> Self {
+        Self {
+            materials: CanvasMaterials::default(),
+            scale_factor: 1.0,
+            generation: 0,
+            max_cubic_sdf_area_px: 120_000.0,
+        }
+    }
+}
+
+impl DopesheetGpuConfig {
+    /// Use registrations belonging to the active renderer.
+    #[must_use]
+    pub const fn with_materials(mut self, materials: CanvasMaterials) -> Self {
+        self.materials = materials;
+        self
+    }
+
+    /// Set the surface's physical scale.
+    #[must_use]
+    pub const fn with_scale_factor(mut self, scale_factor: f32) -> Self {
+        self.scale_factor = scale_factor;
+        self
+    }
+
+    /// Identify a new renderer even when it reuses material IDs.
+    #[must_use]
+    pub const fn with_generation(mut self, generation: u64) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    /// Set the cubic overdraw budget. Zero always selects chords.
+    #[must_use]
+    pub const fn with_max_cubic_sdf_area_px(mut self, area: f32) -> Self {
+        self.max_cubic_sdf_area_px = area;
+        self
+    }
+
+    fn sanitized(mut self) -> Self {
+        self.scale_factor = if self.scale_factor.is_finite() && self.scale_factor > 0.0 {
+            self.scale_factor.clamp(0.25, 8.0)
+        } else {
+            1.0
+        };
+        self.max_cubic_sdf_area_px = if self.max_cubic_sdf_area_px.is_finite() {
+            self.max_cubic_sdf_area_px.max(0.0)
+        } else {
+            Self::default().max_cubic_sdf_area_px
+        };
+        self
+    }
+
+    fn line(self, out: &mut DrawList, a: [f32; 2], b: [f32; 2], color: Color, width: f32) {
+        let stroke = Stroke { width, color };
+        if !self.polyline(out, &[a, b], stroke) {
+            Painter2D::emit_segments(out, [[a, b]], stroke);
+        }
+    }
+}
 
 /// Host-provided waveforms, thumbnails or other media inside timeline clips.
 pub trait DopesheetClipPainter {
@@ -46,6 +122,8 @@ pub trait DopesheetClipPainter {
 pub struct DopesheetRenderer {
     /// Palette and dimensions applied on the next paint.
     pub style: DopesheetStyle,
+    /// Opt into registered GPU materials for this surface.
+    pub gpu: DopesheetGpuConfig,
     /// Optional host work interval, independent of the transport loop.
     pub work_range: Option<TickRange>,
     layers: RetainedLayers,
@@ -58,6 +136,7 @@ impl fmt::Debug for DopesheetRenderer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DopesheetRenderer")
             .field("style", &self.style)
+            .field("gpu", &self.gpu)
             .field("work_range", &self.work_range)
             .field("has_clip_painter", &self.media.is_some())
             .finish_non_exhaustive()
@@ -67,6 +146,8 @@ impl fmt::Debug for DopesheetRenderer {
 #[derive(Clone, Copy, PartialEq)]
 struct PaintFrame {
     document: InstanceId,
+    gpu: DopesheetGpuConfig,
+    visible: Rect,
     viewport: Viewport2D,
     style: DopesheetStyle,
     work_range: Option<TickRange>,
@@ -145,7 +226,10 @@ impl DopesheetRenderer {
         let graph = panes
             .graph
             .and_then(|(top, bottom)| canvas.intersection(Rect::new(0.0, top, w, bottom - top)));
+        let gpu = self.gpu.sanitized();
         let frame = PaintFrame {
+            gpu,
+            visible,
             document: doc.instance_id(),
             viewport: *viewport,
             style,
@@ -181,7 +265,7 @@ impl DopesheetRenderer {
                 sheet::content(base, snapshot, style);
                 base.push(DrawCmd::PopClip);
                 clip(&mut layers.details, area);
-                sheet::details(&mut layers.details, snapshot, style);
+                sheet::details(&mut layers.details, snapshot, style, gpu);
                 layers.details.push(DrawCmd::PopClip);
             }
             if let Some(area) = graph {
@@ -192,12 +276,13 @@ impl DopesheetRenderer {
                     base,
                     snapshot,
                     doc,
-                    style,
+                    &frame,
+                    area,
                     &mut self.painter,
                     &mut self.path,
                 );
                 axes::value_labels(base, ticks, snapshot.y_axis_info.unit, area, style);
-                graph::controls(base, snapshot, style);
+                graph::controls(base, snapshot, style, gpu);
                 base.push(DrawCmd::PopClip);
                 if sheet.is_some() {
                     quad(base, Rect::new(0.0, area.y - 1.0, w, 2.0), style.divider);
@@ -215,7 +300,7 @@ impl DopesheetRenderer {
                 clip(out, area);
                 sheet::ghosts(out, snapshot, style, doc, viewport);
                 if let Some(cage) = snapshot.retime_cage_px {
-                    retime_cage(out, cage, false, style);
+                    retime_cage(out, cage, false, style, gpu);
                 }
                 out.push(DrawCmd::PopClip);
             }
@@ -223,7 +308,7 @@ impl DopesheetRenderer {
                 clip(out, area);
                 graph::ghosts(out, snapshot, style, doc, viewport);
                 if let Some(cage) = snapshot.retime_cage_px {
-                    retime_cage(out, cage, true, style);
+                    retime_cage(out, cage, true, style, gpu);
                 }
                 out.push(DrawCmd::PopClip);
             }
@@ -359,6 +444,7 @@ fn retime_cage(
     cage: dopesheet::view::VisibleRetimeCage,
     graph: bool,
     style: DopesheetStyle,
+    gpu: DopesheetGpuConfig,
 ) {
     let range = if graph {
         cage.y_range_px
@@ -378,11 +464,11 @@ fn retime_cage(
         ([left, top], [left, bottom]),
         ([right, top], [right, bottom]),
     ] {
-        line(out, a, b, color, width);
+        gpu.line(out, a, b, color, width);
     }
     let pivot = cage.pivot_x_px;
     if left < pivot && pivot < right {
-        line(
+        gpu.line(
             out,
             [pivot, top],
             [pivot, bottom],
@@ -456,9 +542,6 @@ fn polygon(out: &mut DrawList, points: &[[f32; 2]], color: Color) {
         out.push(DrawCmd::PopClip);
     }
 }
-fn line(out: &mut DrawList, a: [f32; 2], b: [f32; 2], color: Color, width: f32) {
-    Painter2D::emit_segments(out, [[a, b]], Stroke { width, color });
-}
 
 #[cfg(test)]
 mod tests {
@@ -469,6 +552,110 @@ mod tests {
         model::{CurveKey, CurveTrack, TrackKind},
         view::{UpdatedLayers, ViewMode},
     };
+    use fret_render::MaterialId;
+
+    fn materials() -> CanvasMaterials {
+        CanvasMaterials::default()
+            .with_curve(MaterialId(1))
+            .with_segment(MaterialId(2))
+    }
+
+    #[test]
+    fn cubic_budget_uses_visible_physical_area_and_rebinds_reused_material_ids() {
+        use dopesheet::view::VisibleCurveSegment;
+        let mut doc = TimelineDoc::new(DocId(12));
+        let track_id = doc
+            .add_track(None, TrackKind::Curve(CurveTrack::default()))
+            .unwrap();
+        let viewport = Viewport2D {
+            mode: ViewMode::GraphEditor {
+                y_mode: Default::default(),
+            },
+            ..Default::default()
+        };
+        let mut snapshot = TimelineViewSnapshot::default();
+        snapshot
+            .curve_segments
+            .push(VisibleCurveSegment::CubicBezier {
+                track_id,
+                p0: [10., 40.],
+                p1: [80., 450.],
+                p2: [840., 50.],
+                p3: [900., 460.],
+                color_token: 0,
+                selected: false,
+            });
+        let mut renderer = DopesheetRenderer::default();
+        let mut list = DrawList::new();
+        let mut paint = |gpu, width| {
+            renderer.gpu = gpu;
+            list.clear();
+            renderer.render_snapshot(
+                &snapshot,
+                &doc,
+                &viewport,
+                Rect::new(0., 0., width, 480.),
+                1.,
+                &mut list,
+            );
+            let mut counts = [0usize; 2];
+            for cmd in list.commands() {
+                if let DrawCmd::CustomMaterial {
+                    material,
+                    payload,
+                    vertex_count,
+                    ..
+                } = cmd
+                {
+                    assert_eq!(*vertex_count, 4);
+                    counts[material.0 as usize - 1] += 1;
+                    assert!(list.material_payload(*payload).is_some());
+                }
+            }
+            if counts != [0, 0] {
+                assert!(
+                    !renderer
+                        .layers
+                        .base
+                        .commands()
+                        .iter()
+                        .any(|c| matches!(c, DrawCmd::PushTransform(_)))
+                );
+            }
+            (renderer.layers.base.cache_key(), counts)
+        };
+        let gpu = DopesheetGpuConfig::default().with_materials(materials());
+        let (base, counts) = paint(gpu, 960.);
+        assert!(counts[0] == 0 && counts[1] > 1);
+        assert_eq!(paint(gpu, 960.).0, base);
+        let gpu = gpu.with_generation(1);
+        assert_ne!(paint(gpu, 960.).0, base);
+        assert_eq!(paint(gpu, 100.).1, [1, 0]);
+        assert!(paint(gpu, 960.).1[1] > 1);
+        let gpu = gpu.with_max_cubic_sdf_area_px(500_000.);
+        assert_eq!(paint(gpu, 960.).1, [1, 0]);
+        assert!(paint(gpu.with_scale_factor(2.), 960.).1[1] > 1);
+        let segments = CanvasMaterials::default().with_segment(MaterialId(2));
+        assert!(paint(gpu.with_materials(segments), 960.).1[1] > 1);
+        let curves = CanvasMaterials::default().with_curve(MaterialId(1));
+        let curve_only = gpu.with_materials(curves);
+        assert_eq!(paint(curve_only, 960.).1, [1, 0]);
+        assert_eq!(
+            paint(curve_only.with_max_cubic_sdf_area_px(0.), 960.).1,
+            [0, 0]
+        );
+        assert_eq!(
+            paint(gpu.with_materials(CanvasMaterials::default()), 960.).1,
+            [0, 0]
+        );
+        assert!(
+            list.commands()
+                .iter()
+                .filter(|c| matches!(c, DrawCmd::PushTransform(_)))
+                .count()
+                > 1
+        );
+    }
 
     #[test]
     fn changing_only_the_axis_unit_repaints_labels_without_allocating() {
@@ -510,6 +697,12 @@ mod tests {
 
     #[test]
     fn playhead_only_frames_rebuild_no_static_or_overlay_commands_and_allocate_nothing() {
+        for materials in [CanvasMaterials::default(), materials()] {
+            scrub(materials);
+        }
+    }
+
+    fn scrub(materials: CanvasMaterials) {
         let viewport = Viewport2D {
             mode: ViewMode::Split {
                 split_ratio: 0.5,
@@ -528,6 +721,9 @@ mod tests {
         let mut session = DopesheetSession::from_doc(doc, viewport).unwrap();
         let mut renderer = DopesheetRenderer::default();
         let mut list = DrawList::new();
+        renderer.gpu = DopesheetGpuConfig::default()
+            .with_materials(materials)
+            .with_scale_factor(2.0);
         let pane = Rect::new(0.0, 0.0, 960.0, 480.0);
         let mut frame = |renderer: &mut DopesheetRenderer, session: &DopesheetSession| {
             list.clear();
@@ -546,6 +742,15 @@ mod tests {
         assert!(!snapshot.curve_segments.is_empty());
         let initial = snapshot.layer_revisions;
         frame(&mut renderer, &session);
+        assert_eq!(
+            renderer
+                .layers
+                .base
+                .commands()
+                .iter()
+                .any(|c| matches!(c, DrawCmd::CustomMaterial { .. })),
+            !materials.is_empty()
+        );
         let base = renderer.layers.base.cache_key();
         let details = renderer.layers.details.cache_key();
         let overlay = renderer.layers.overlay.cache_key();
