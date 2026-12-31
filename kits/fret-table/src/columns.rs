@@ -252,7 +252,7 @@ impl Table {
         let (columns, schema) = ColumnBindings::new(columns, &mut self.fields)?;
         self.prepare_rows();
         self.freeze_cell_region();
-        let previous = self.selected_cell_candidates();
+        let previous = self.cell_order_before_removal(|key| columns.get(&key.column).is_none());
         self.engine
             .clear_measured_column_widths()
             .expect("validated column schema");
@@ -261,7 +261,7 @@ impl Table {
             .expect("validated column schema");
         self.columns = columns;
         self.last_scroll_x = None;
-        self.retain_selected_cells(&previous);
+        self.retain_selected_cells(previous);
         self.invalidate_row_measurements();
         self.geometry_changed(true);
         Ok(())
@@ -532,7 +532,6 @@ impl Table {
         }
         self.prepare_rows();
         self.freeze_cell_region();
-        let previous = self.selected_cell_candidates();
         let changed = self
             .engine
             .apply_column_layout(&ColumnLayoutPatch {
@@ -564,7 +563,7 @@ impl Table {
             }
             self.columns.revisions.fill(TransactionId::allocate());
             self.last_scroll_x = None;
-            self.retain_selected_cells(&previous);
+            self.retain_selected_cells(None);
             self.sync_column_measurements();
             self.geometry_changed(true);
         }

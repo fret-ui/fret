@@ -143,7 +143,7 @@ impl Table {
             match marquee.target {
                 MarqueeTarget::Rows => self.selected_rows.clear(&mut self.row_selection_delta),
                 MarqueeTarget::Cells => {
-                    self.cell_regions.clear_committed();
+                    self.cell_regions.clear();
                     self.selected_cells.clear(&mut self.cell_selection_delta);
                 }
             }
@@ -167,7 +167,7 @@ impl Table {
     }
 
     pub(crate) fn preview_marquee_with<'a>(
-        &mut self,
+        &'a mut self,
         seat: SeatId,
         marquee: TableMarquee,
         row_eligible: impl Fn(&RowKey) -> bool,
@@ -243,13 +243,17 @@ impl Table {
                         seat,
                         rows.clone(),
                         ranges.clone(),
-                        denied_rows.filter(|row| in_rows(row)),
-                        denied_cells.filter(|key| {
-                            in_rows(&key.row)
-                                && columns.rank(&key.column).is_some_and(|rank| {
-                                    ranges.iter().any(|span| span.contains(&rank))
-                                })
-                        }),
+                        denied_rows
+                            .chain(&self.disabled_rows)
+                            .filter(|row| in_rows(row)),
+                        denied_cells
+                            .chain(&self.mounted_disabled_cells)
+                            .filter(|key| {
+                                in_rows(&key.row)
+                                    && columns.rank(&key.column).is_some_and(|rank| {
+                                        ranges.iter().any(|span| span.contains(&rank))
+                                    })
+                            }),
                     );
                 }
             }

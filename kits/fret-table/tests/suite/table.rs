@@ -2043,3 +2043,60 @@ fn disabled_cells_mask_both_explicit_and_virtual_selections() {
     table.cancel_marquee(SeatId(2), drag.target);
     assert_eq!(table.selected_cell_count(), 4);
 }
+
+#[test]
+fn replacing_a_marquee_discards_every_seats_preview() {
+    let mut table = Table::new(vec![ColumnDef::new("x", 40.)]).unwrap();
+    table
+        .set_rows(["a", "b", "c"].map(Row::new).into())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let drag = |y| TableMarquee {
+        target: MarqueeTarget::Cells,
+        start: [0., y],
+        end: [40., y + 24.],
+    };
+    table.preview_marquee(SeatId(1), drag(0.));
+    table.preview_marquee(SeatId(2), drag(24.));
+    assert_eq!(table.selected_cell_count(), 2);
+    assert!(table.select_marquee(drag(48.), false));
+    table.finish_marquee(SeatId(1), MarqueeTarget::Cells);
+    table.cancel_marquee(SeatId(2), MarqueeTarget::Cells);
+    let pairs = table.selected_cells().collect::<Vec<_>>();
+    assert_eq!(pairs.len(), table.selected_cell_count());
+    assert_eq!(pairs, [("c", "x")]);
+}
+
+#[test]
+fn deleting_an_explicit_cell_anchor_reanchors_into_the_surviving_region() {
+    for delete_row in [true, false] {
+        let column = |key: &str| ColumnDef::new(key, 40.);
+        let mut table = Table::new(["x", "y", "z"].map(column).into()).unwrap();
+        table
+            .set_rows(["a", "b", "c"].map(Row::new).into())
+            .unwrap();
+        table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+        // The cursor belongs to an explicit addition just before the region.
+        assert!(table.select_marquee(
+            TableMarquee {
+                target: MarqueeTarget::Cells,
+                start: [40., 24.],
+                end: [120., 72.],
+            },
+            false
+        ));
+        if delete_row {
+            assert!(table.select_cell("a", "z", false, true));
+            table.set_rows(["b", "c"].map(Row::new).into()).unwrap();
+        } else {
+            assert!(table.select_cell("b", "x", false, true));
+            table.set_columns(["y", "z"].map(column).into()).unwrap();
+        }
+        let anchor = table.cell_selection_anchor(SeatId::PRIMARY).unwrap();
+        assert_eq!((anchor.row.as_str(), anchor.column.as_str()), ("b", "y"));
+        assert!(table.select_cell("c", "z", true, false));
+        let pairs = table.selected_cells().collect::<Vec<_>>();
+        assert_eq!(pairs.len(), table.selected_cell_count());
+        assert_eq!(pairs, [("b", "y"), ("b", "z"), ("c", "y"), ("c", "z")]);
+    }
+}

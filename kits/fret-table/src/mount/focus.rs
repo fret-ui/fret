@@ -549,7 +549,11 @@ impl MountedTable {
         key: &CellKey,
         op: SelectionOp,
     ) -> bool {
-        if op == SelectionOp::Extend {
+        // A resident target can be re-enabled between reconciliation and dispatch.
+        if op == SelectionOp::Extend
+            || self.table.disabled_rows.contains(&key.row)
+            || self.table.mounted_disabled_cells.contains(key)
+        {
             self.snapshot_slot_eligibility(access.tree);
         }
         let (rows, cells, row_eligibility, cell_eligibility) = (

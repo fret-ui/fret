@@ -141,7 +141,7 @@ impl Table {
             self.prepare_engine();
         }
         self.freeze_cell_region();
-        let previous_cells = self.selected_cell_candidates();
+        let previous_cells = self.cell_order_before_removal(|key| raw.get(&key.row).is_none());
         let previous_rows = std::mem::take(&mut self.projected_rows);
         self.projected_data_count = 0;
         let anchor = self.reading_position();
@@ -164,7 +164,7 @@ impl Table {
             |_, _| true,
         );
         self.row_selection_delta.clear();
-        self.retain_selected_cells(&previous_cells);
+        self.retain_selected_cells(previous_cells);
         Ok(())
     }
 
@@ -430,8 +430,8 @@ impl Table {
                 .find_map(|index| self.row_index(&rows.get(index)?.key));
             (next, anchor)
         });
+        self.invalidate_row_eligibility();
         let source = RowSource::new(&self.raw, &self.fields, &self.filters);
-        self.row_count_cache.take();
         self.projected_data_count = bind_rows(
             &mut self.projected_rows,
             &mut self.group_ranks,

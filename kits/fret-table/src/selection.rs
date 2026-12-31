@@ -7,7 +7,8 @@ use fret_core::{
 
 use crate::{
     CellKey, RowKey, SelectionMode, SelectionOp, Table,
-    rows::{data_index, data_keys, row_topology},
+    cell_regions::CellOrder,
+    rows::{data_keys, row_topology},
 };
 
 /// Borrowed row selection with lazy membership resolved against the prepared table.
@@ -368,23 +369,7 @@ impl Table {
         self.cell_selection_delta.clear();
     }
 
-    pub(crate) fn selected_cell_candidates(&self) -> Vec<CellKey> {
-        let columns = self.column_view();
-        let position = |key: &CellKey| {
-            let row = self.data_index(&key.row)?;
-            Some((row, columns.rank(&key.column)?))
-        };
-        let mut keys: Vec<_> = self
-            .selected_cells
-            .iter()
-            .filter(|key| position(key).is_some())
-            .cloned()
-            .collect();
-        keys.sort_unstable_by_key(position);
-        keys
-    }
-
-    pub(crate) fn retain_selected_cells(&mut self, previous: &[CellKey]) {
+    pub(crate) fn retain_selected_cells(&mut self, previous: Option<CellOrder>) {
         self.cell_regions.retain(&self.raw, &self.columns);
         self.row_count_cache.take();
         self.disabled_rows.retain(|key| self.raw.get(key).is_some());
@@ -393,33 +378,39 @@ impl Table {
         };
         self.disabled_cells.retain(exists);
         self.mounted_disabled_cells.retain(exists);
-        let keys = self.selected_cell_candidates();
-        let (raw, view) = (&self.raw, self.engine.prepared());
-        let columns = self.columns.view(self.engine.solved_columns());
-        let eligibility = |key: &CellKey| {
-            use ItemEligibility as E;
-            if data_index(raw, view, &key.row).is_some() && columns.rank(&key.column).is_some() {
-                E::EXISTS | E::VISIBLE | E::SELECTABLE
-            } else if raw.get(&key.row).is_some() && self.columns.get(&key.column).is_some() {
-                E::EXISTS
-            } else {
-                E::empty()
-            }
+        // SelectionCore owns explicit keys only. Resolve missing endpoints against
+        // the full union after pruning, including cells held solely by regions.
+        let topology = CellSelection {
+            keys: &[],
+            eligibility: |key: &CellKey| {
+                if exists(key) {
+                    ItemEligibility::EXISTS
+                } else {
+                    ItemEligibility::empty()
+                }
+            },
         };
-        let previous = CellSelection {
-            keys: previous,
-            eligibility,
-        };
-        let current = CellSelection {
-            keys: &keys,
-            eligibility,
-        };
+        let mut affected = Vec::new();
         self.selected_cells.retain_with_topology(
-            &previous,
-            &current,
+            &topology,
+            &topology,
             &mut self.cell_selection_delta,
-            |_, _| true,
+            |seat, _| {
+                affected.push(seat);
+                false
+            },
         );
+        for seat in affected {
+            let mut cursor = self.selected_cells.cursor(seat).unwrap().clone();
+            for endpoint in [&mut cursor.anchor, &mut cursor.range_head] {
+                if let Some(key) = endpoint
+                    && !exists(key)
+                {
+                    *endpoint = previous.as_ref().and_then(|order| order.nearest(self, key));
+                }
+            }
+            self.selected_cells.set_cursor(seat, cursor);
+        }
         self.cell_selection_delta.clear();
     }
 }
@@ -500,6 +491,7 @@ fn selecting_a_region_does_not_allocate_cell_vectors_or_deltas() {
     assert_eq!(table.selected_cells.len(), 0);
     assert_eq!(table.cell_selection_delta.added.capacity(), 0);
     assert_eq!(table.cell_selection_delta.removed.capacity(), 0);
+    table.cell_regions.assert_no_exclusion_storage();
     assert_eq!(table.selected_cell_count(), 100_000);
 }
 

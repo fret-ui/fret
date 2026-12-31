@@ -366,6 +366,8 @@ impl MountedTable {
                     return;
                 };
                 rect.end = viewport.content_point(point);
+                // Synchronize live restrictions before merging the offscreen vetoes.
+                self.snapshot_slot_eligibility(tree);
                 let seat = lease.seat();
                 let access = self.interaction(tree, tree.interaction_root(self.root), seat);
                 let (rows, cells, row_eligibility, cell_eligibility) = (
