@@ -338,17 +338,33 @@ impl MountedBundle {
                     }
                     BuiltinProp::Bg => {
                         let color = value.as_color()?;
-                        if node.defaults.style.pointer_filter
-                            == fret_core::PointerFilter::IgnoreSelf
-                            && (tree.style(id)?.background.a > 0.0) != (color.a > 0.0)
-                            && !node
-                                .props
-                                .iter()
-                                .any(|p| p.binding.key == PropKey::Builtin(BuiltinProp::Hit))
-                        {
-                            return None;
-                        }
                         if previous != Some(&UiValue::Color(color)) {
+                            if node.defaults.style.pointer_filter
+                                == fret_core::PointerFilter::IgnoreSelf
+                            {
+                                let prev_visible = match previous {
+                                    Some(UiValue::Color(prev)) => prev.a > 0.0,
+                                    _ => tree.style(id)?.background.a > 0.0,
+                                };
+                                let explicit_hit = node
+                                    .props
+                                    .iter()
+                                    .find(|p| p.binding.key == PropKey::Builtin(BuiltinProp::Hit))
+                                    .and_then(|p| super::super::rom::literal(bundle, p.binding.dag))
+                                    .is_some_and(|c| {
+                                        matches!(
+                                            c.value,
+                                            crate::runtime::bundle::ConstantValue::Bits(bits)
+                                                if bits == blake3_64(b"opaque")
+                                                    || bits == blake3_64(b"force")
+                                                    || bits == blake3_64(b"passthrough")
+                                                    || bits == blake3_64(b"none")
+                                        )
+                                    });
+                                if prev_visible != (color.a > 0.0) && !explicit_hit {
+                                    return None;
+                                }
+                            }
                             patch.background = Some((slot, color));
                         }
                     }

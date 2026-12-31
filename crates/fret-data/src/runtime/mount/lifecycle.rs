@@ -170,10 +170,13 @@ impl NodeLifecycle {
                 let pure_display = node.plain_display()
                     && node.input_role.is_none()
                     && ctx.tree.text_edit(id).is_none()
-                    && ctx
-                        .tree
-                        .style(id)
-                        .is_none_or(|s| s.focus_mode == fret_core::FocusMode::None)
+                    && ctx.tree.focus_mode(id) == fret_core::FocusMode::None
+                    && !node.props.iter().any(|p| {
+                        p.binding.key
+                            == crate::runtime::mount::style::PropKey::Builtin(
+                                fret_loader::schema::BuiltinProp::TabIndex,
+                            )
+                    })
                     && !tables
                         .control_properties
                         .get(&id)

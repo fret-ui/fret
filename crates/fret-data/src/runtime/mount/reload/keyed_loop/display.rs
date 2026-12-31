@@ -119,7 +119,9 @@ impl MountedBundle {
                                 && self.bundle.program.dag(dag).is_some_and(|d| {
                                     d.sources().len() == 0
                                         && d.ops.as_chunks::<8>().0.iter().all(|op| match op[0] {
-                                            OP_LOAD_PSEUDO_STATE => op[2..6] != [0; 4],
+                                            OP_LOAD_PSEUDO_STATE => {
+                                                op[2..6] != [0; 4] && op[6..8] == [0, 0]
+                                            }
                                             OP_CONST_SCALAR | OP_PURE_ARITH | OP_BRANCH_FALSE
                                             | OP_PHI_MERGE | OP_SELECT => true,
                                             _ => false,

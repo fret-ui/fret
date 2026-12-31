@@ -780,3 +780,53 @@ fn display_body_rejects_unknown_constructs_and_native_port_payloads() {
     owner.records[i].flags &= !rom::NODE_TEXT;
     assert!(!owner.supports_display_body(body));
 }
+
+#[test]
+fn direct_text_bg_with_auto_hit_still_updates_pointer_filter() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly alert: Bool
+export component Main() {
+    col { text &label("Label", hit: .auto, bg: alert ? #ff0000 : #00000000) }
+}"#,
+    )
+    .unwrap();
+    let mut fast = Scene::new(&bundle, "alert", false.into());
+    let mut full = Scene::new(&bundle, "alert", false.into());
+    full.force_cascade();
+    for alert in [true, false, true] {
+        fast.update(alert.into());
+        full.update(alert.into());
+        fast.check(&mut full);
+    }
+}
+
+#[test]
+fn recycled_control_focus_mode_and_tab_index_rows_reset_sessions() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for item in items key item {
+        row { text(f"ctrl {item}") }
+        row(tab_index: 0) { text(f"tab {item}") }
+        row { text("Plain") }
+    } }
+}"#,
+    )
+    .unwrap();
+    let mut scene = Scene::new(&bundle, "items", int_items(&[1]));
+    let children = scene.tree.children(scene.table()).to_vec();
+    let (ctrl_row, tab_row) = (children[0], children[1]);
+    scene
+        .tree
+        .set_control_focus_mode(ctrl_row, Some(fret_core::FocusMode::All));
+    let _ = scene.mount.take_delta(&mut scene.store);
+    let plan = scene.prepare(&[2]);
+    scene.publish(*plan);
+    let mut reset = scene.mount.take_delta(&mut scene.store).sessions_reset;
+    reset.sort_unstable();
+    let mut expected = vec![ctrl_row, tab_row];
+    expected.sort_unstable();
+    assert_eq!(reset, expected);
+}
