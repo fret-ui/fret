@@ -752,11 +752,11 @@ impl Default for FixedResults {
 /// Taffy's nine intrinsic probe slots. Equal results share storage after each leaf is measured.
 #[derive(Debug, Default)]
 pub(super) struct LayoutCaches {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) reference_flex: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) style_reuses: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fast_flex: usize,
     #[cfg(test)]
     probes: usize,
@@ -1827,12 +1827,12 @@ impl Solve<'_> {
             // The intrinsic algorithm accounts for content contributions above a grow item's basis.
             *available = AvailableSpace::MaxContent;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.caches.reference_flex {
             return compute_flexbox_layout(self, id, input);
         }
         if let Some(output) = single_line::compute(self, id, input) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             {
                 self.caches.fast_flex += 1;
             }
@@ -3917,30 +3917,140 @@ and here"
             }
             (tree, root)
         };
+        let mutate = |tree: &mut UiTree, root, round: usize| {
+            use crate::layout::LayoutDirection;
+            for (i, row) in tree.children(root).to_vec().into_iter().enumerate() {
+                if round == 3 && i % 7 == 0 {
+                    assert!(tree.remove_subtree(row));
+                    continue;
+                }
+                if !(i + round).is_multiple_of(3) {
+                    continue;
+                }
+                tree.node_mut(row)
+                    .unwrap()
+                    .edit_style(|s| {
+                        s.padding.start = Length::Px(3.5 + round as f32);
+                        s.padding.end = Length::Px(1.25);
+                        s.direction = [
+                            LayoutDirection::Ltr,
+                            LayoutDirection::Rtl,
+                            LayoutDirection::Inherit,
+                        ][(i / 3) % 3];
+                        s.align_items = if i % 2 == 0 {
+                            AlignItems::START
+                        } else {
+                            AlignItems::STRETCH
+                        };
+                    })
+                    .unwrap();
+                let child = tree.children(row)[0];
+                tree.node_mut(child)
+                    .unwrap()
+                    .edit_style(|s| {
+                        s.margin.start = Length::Px(2.75);
+                        s.margin.end = Length::Percent(1.);
+                        s.width = Length::Px(22. + round as f32);
+                    })
+                    .unwrap();
+                // Cold projection under different retained parents.
+                if round == 2 {
+                    tree.spawn_child(
+                        row,
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| {
+                            s.width = Length::Px(9.);
+                            s.margin.start = Length::Px(1.5);
+                        }),
+                    )
+                    .unwrap();
+                }
+            }
+        };
         let (mut tree, root) = build();
-        let (mut reference, _) = build();
-        reference.layout.caches.reference_flex = true;
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(ttf_noto_sans::REGULAR);
         let metrics = ViewportMetrics::new([412., 240.]);
-        for (target, budget) in [(&mut tree, 8 * 1024 * 1024), (&mut reference, 0)] {
-            let mut text = TextLayoutCache::with_budget(budget);
-            text.register_font_bytes(ttf_noto_sans::REGULAR);
-            target.layout(LayoutPass::new(metrics).with_text(&mut text, 1.25));
-        }
-        assert!(
-            tree.layout.caches.style_reuses >= 200,
-            "{}",
-            tree.layout.caches.style_reuses
-        );
-        assert_eq!(reference.layout.caches.style_reuses, 0);
-        assert!(tree.scroll_limit(root)[1] > 0.);
-        for id in tree.node_ids() {
-            assert_eq!(tree.bounds(id), reference.bounds(id), "{id:?}");
-            assert_eq!(
-                tree.layout.nodes[id].measured, reference.layout.nodes[id].measured,
-                "{id:?}"
+        use Direction::{Ltr, Rtl};
+        for (round, direction) in [Ltr, Ltr, Rtl, Rtl, Ltr].into_iter().enumerate() {
+            if round != 0 {
+                mutate(&mut tree, root, round);
+            }
+            tree.layout(
+                LayoutPass::new(metrics)
+                    .with_direction(direction)
+                    .with_text(&mut text, 1.25),
             );
-            assert_eq!(tree.scroll_limit(id), reference.scroll_limit(id), "{id:?}");
+
+            // Replay edits on a fresh tree so no retained result can mask a stale projection.
+            let (mut reference, root_id) = build();
+            reference.layout.caches.reference_flex = true;
+            for edit in 1..=round {
+                mutate(&mut reference, root_id, edit);
+            }
+            let mut uncached = TextLayoutCache::with_budget(0);
+            uncached.register_font_bytes(ttf_noto_sans::REGULAR);
+            reference.layout(
+                LayoutPass::new(metrics)
+                    .with_direction(direction)
+                    .with_text(&mut uncached, 1.25),
+            );
+            assert!(
+                tree.layout.caches.style_reuses >= 200,
+                "{}",
+                tree.layout.caches.style_reuses
+            );
+            assert_eq!(reference.layout.caches.style_reuses, 0);
+            assert_eq!(reference.layout.caches.fast_flex, 0);
+            assert!(tree.scroll_limit(root)[1] > 0.);
+            assert!(tree.node_ids().eq(reference.node_ids()));
+            for id in tree.node_ids() {
+                assert_eq!(
+                    tree.resolved_layout_direction(id),
+                    reference.resolved_layout_direction(id),
+                    "round {round}, {id:?}"
+                );
+                let actual = tree.layout.nodes[id].measured;
+                let expected = reference.layout.nodes[id].measured;
+                assert_eq!(actual, expected, "round {round}, {id:?}");
+                assert_eq!(
+                    layout_bits(actual),
+                    layout_bits(expected),
+                    "round {round}, {id:?}"
+                );
+                let bounds = |tree: &UiTree| {
+                    tree.bounds(id)
+                        .map(|r| [r.x, r.y, r.width, r.height].map(f32::to_bits))
+                };
+                assert_eq!(bounds(&tree), bounds(&reference), "round {round}, {id:?}");
+                assert_eq!(
+                    tree.scroll_limit(id).map(f32::to_bits),
+                    reference.scroll_limit(id).map(f32::to_bits),
+                    "round {round}, {id:?}"
+                );
+            }
         }
+    }
+
+    fn layout_bits(layout: super::Layout) -> ([u32; 6], [[u32; 4]; 4]) {
+        let geometry = [
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+            layout.scrollbar_size.width,
+            layout.scrollbar_size.height,
+        ];
+        let edges = [
+            layout.border,
+            layout.padding,
+            layout.margin,
+            layout.scrollable_overflow_rect.rect(),
+        ];
+        (
+            geometry.map(f32::to_bits),
+            edges.map(|e| [e.left, e.right, e.top, e.bottom].map(f32::to_bits)),
+        )
     }
 
     #[test]

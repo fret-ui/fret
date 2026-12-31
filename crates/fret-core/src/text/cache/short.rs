@@ -180,6 +180,11 @@ impl ShortLayouts {
     }
 
     #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.slots.iter().all(Option::is_none)
+    }
+
+    #[cfg(test)]
     fn get(
         &mut self,
         slot: usize,
@@ -198,24 +203,27 @@ impl ShortLayouts {
         layout: &Arc<TextLayout>,
     ) {
         let bytes = layout_bytes(layout);
-        if slot >= self.slot_count
-            || bytes.saturating_add(key_bytes(text, style)) > self.entry_limit()
-        {
+        let key = key_bytes(text, style);
+        if slot >= self.slot_count || bytes.saturating_add(key) > self.entry_limit() {
             return;
         }
         let scale = layout.scale();
-        let i = self.admit(slot, text, style, scale);
+        let existing = self.index(slot, text, style, scale);
+        let remaining = self.payload_budget() - bytes;
+        // Preflight both the key and shape before either clock can evict a
+        // resident. A glyph eviction cannot reclaim bytes owned by keys.
+        let new_key = if existing.is_some() { 0 } else { key };
+        if self.used_bytes - self.shape_bytes + new_key > remaining {
+            return;
+        }
+        let i = existing.unwrap_or_else(|| self.admit(slot, text, style, scale));
         if self.slots[i]
             .as_ref()
             .is_some_and(|line| line.shape.is_some())
         {
             return;
         }
-        let remaining = self.payload_budget() - bytes;
         self.trim_shapes(remaining);
-        if self.used_bytes > remaining {
-            return;
-        }
         let Some(line) = &mut self.slots[i] else {
             unreachable!()
         };
@@ -250,13 +258,16 @@ impl ShortLayouts {
         &mut self,
         home: usize,
         input: super::MeasureInput<'_>,
-    ) -> &mut SharedLine {
-        let i = self.admit(home, input.text, input.style, input.scale);
+        admit: bool,
+    ) -> Option<&mut SharedLine> {
+        let i = self
+            .index(home, input.text, input.style, input.scale)
+            .or_else(|| admit.then(|| self.admit(home, input.text, input.style, input.scale)))?;
         let Some(line) = &mut self.slots[i] else {
             unreachable!()
         };
         line.touched = true;
-        line
+        Some(line)
     }
 
     fn admit(
@@ -266,9 +277,6 @@ impl ShortLayouts {
         style: ResolvedTextStyle<'_>,
         scale: f32,
     ) -> usize {
-        if let Some(i) = self.index(home, text, style, scale) {
-            return i;
-        }
         if self.slots.is_empty() {
             self.slots.reserve_exact(self.slot_count);
             self.slots.resize_with(self.slot_count, || None);
@@ -577,6 +585,54 @@ mod tests {
                 );
                 assert!(cache.entries.used_bytes() <= cache.entry_budget());
             }
+        }
+    }
+
+    #[test]
+    fn keys_that_leave_too_little_room_for_a_shape_preserve_the_visible_set() {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut pool = ShortLayouts::new(64 * 1024);
+        let style = TextStyle::default();
+        let style = style.resolved(16.);
+        for i in 0..10 {
+            let label = format!("{i}{}", "x".repeat(3600));
+            let home = pool.metrics_slot(&label, style, 1.).unwrap();
+            pool.admit(home, &label, style, 1.);
+        }
+        let visible = shaped(&mut cache, "visible", style);
+        let slot = pool.slot("visible", style, 1.).unwrap();
+        pool.insert(slot, "visible", style, &visible);
+        let candidate = "y".repeat(120);
+        let layout = shaped(&mut cache, &candidate, style);
+        let home = pool.slot(&candidate, style, 1.).unwrap();
+        assert!(layout_bytes(&layout) + key_bytes(&candidate, style) <= pool.entry_limit());
+        assert!(pool.used_bytes - pool.shape_bytes + layout_bytes(&layout) > pool.payload_budget());
+        for existing in [false, true] {
+            if existing {
+                pool.admit(home, &candidate, style, 1.);
+            }
+            let before = (
+                pool.used_bytes,
+                pool.shape_bytes,
+                pool.hand,
+                pool.shape_hand,
+            );
+            pool.insert(home, &candidate, style, &layout);
+            assert_eq!(
+                (
+                    pool.used_bytes,
+                    pool.shape_bytes,
+                    pool.hand,
+                    pool.shape_hand
+                ),
+                before
+            );
+            assert!(pool.get(home, &candidate, style, 1.).is_none());
+            assert!(Arc::ptr_eq(
+                &pool.get(slot, "visible", style, 1.).unwrap(),
+                &visible
+            ));
         }
     }
 

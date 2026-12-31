@@ -660,10 +660,7 @@ impl UiTree {
             ..LayoutState::default()
         };
         scratch.default_surface = self.layout.default_surface;
-        #[cfg(test)]
-        {
-            scratch.caches.reference_flex = true;
-        }
+        scratch.caches.reference_flex = true;
         for (_, offset) in &mut scratch.sticky_nodes {
             *offset = [0.0; 2];
         }
@@ -788,6 +785,9 @@ impl UiTree {
             );
             tree.refresh_sticky_offsets_in(|_, candidate| root == candidate, |_, _| {});
         }
+        // A clean solve is an independent oracle even in external test binaries.
+        let caches = &tree.layout.caches;
+        assert_eq!((caches.style_reuses, caches.fast_flex), (0, 0));
         tree.layout
             .nodes
             .keys()
@@ -2529,7 +2529,7 @@ impl LayoutState {
         let resize = changed_units.contains(UnitFlags::VIEWPORT);
         let mut projections = [None::<Projection>; 128];
         let bulk = pending.len() >= 16;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let bulk = bulk && !self.caches.reference_flex;
         for (&node, work) in &*pending {
             if !scope.includes(nodes, layers, node) {
@@ -2580,7 +2580,7 @@ impl LayoutState {
                 });
                 let (id, changed, units) = if let Some(p) = cached {
                     resolved.retain_interned(p.style);
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "test-support"))]
                     {
                         self.caches.style_reuses += 1;
                     }

@@ -651,7 +651,7 @@ fn distinct_labels_keep_metrics_across_glyph_eviction_and_new_nodes() {
 }
 
 #[test]
-fn shared_metrics_respect_privacy_exact_width_style_and_font_scope() {
+fn shared_metrics_respect_exact_width_style_and_font_scope() {
     use crate::text::{Alignment, LineHeight};
     let mut tree = UiTree::new();
     let mut cache = TextLayoutCache::new();
@@ -664,35 +664,6 @@ fn shared_metrics_respect_privacy_exact_width_style_and_font_scope() {
         )
     };
     let style = TextStyle::default();
-    let resolved = style.resolved(10.);
-    let width = AvailableSpace::Definite(95.);
-    for presentation in [
-        TextPresentation {
-            editable: true,
-            ..Default::default()
-        },
-        TextPresentation {
-            revealed: true,
-            ..Default::default()
-        },
-        TextPresentation {
-            mask: Some('*'),
-            ..Default::default()
-        },
-        TextPresentation::default(),
-    ] {
-        cache.measure_leaf(
-            key(),
-            label.as_str().into(),
-            resolved,
-            (width, 1.),
-            (presentation, None, true, false),
-        );
-        let pool = &mut cache.shaper.short_layouts;
-        let slot = pool.metrics_slot(&label, resolved, 1.).unwrap();
-        assert!(pool.find(slot, &label, resolved, 1.).is_none());
-        assert_eq!(cache.measured.len(), 0);
-    }
     let mut probe = |cache: &mut TextLayoutCache, style: &TextStyle, width, scale| {
         let before = cache.shape_count();
         let size = cache.measure_intrinsic(
@@ -725,4 +696,240 @@ fn shared_metrics_respect_privacy_exact_width_style_and_font_scope() {
     cache.register_font_bytes(ttf_noto_sans::REGULAR);
     assert_ne!(cache.font_db_rev(), rev);
     assert_eq!(probe(&mut cache, &style, 95., 1.25).0, 1);
+}
+
+#[test]
+fn private_presentations_and_exclusive_probes_never_share_drafts_or_hints() {
+    let public = TextPresentation::default();
+    let mut tree = UiTree::new();
+    let long = "abc def ghi jkl ".repeat(21);
+    let masked = TextPresentation {
+        mask: Some('*'),
+        ..public
+    };
+    let revealed = TextPresentation {
+        revealed: true,
+        ..public
+    };
+    let editable = TextPresentation {
+        editable: true,
+        ..public
+    };
+    for (presentation, hint, editor, overlay) in [
+        (masked, None, false, false),
+        (revealed, None, false, false),
+        (editable, None, false, false),
+        (masked, None, true, false),
+        (revealed, None, true, false),
+        (editable, None, true, false),
+        (public, None, true, false),
+        (public, None, false, true),
+        (public, Some("hint"), false, false),
+    ] {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        for (label, alignment) in [
+            ("draft", Alignment::Center),
+            (long.as_str(), Alignment::Start),
+        ] {
+            let style = TextStyle::default().with(|s| s.alignment = alignment);
+            let style = style.resolved(10.);
+            let id = tree.spawn(NodeKind::Text(label.into()), NodeStyle::default());
+            cache.measure_leaf(
+                (tree.id(), id),
+                label.into(),
+                style,
+                (AvailableSpace::Definite(95.), 1.),
+                (presentation, hint, editor, overlay),
+            );
+            assert_eq!(cache.measured.len(), 0);
+            assert_eq!(cache.shaper.templates.bytes(), 0);
+            let pool = &mut cache.shaper.short_layouts;
+            assert!(pool.is_empty());
+            for value in [label, "hint"] {
+                let slot = pool.metrics_slot(value, style, 1.).unwrap();
+                assert!(pool.shape(slot, value, style, 1.).is_none());
+                assert!(pool.find(slot, value, style, 1.).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_alphabetic_measurements_reuse_warmed_storage_without_allocations() {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("".into()), NodeStyle::default());
+    let key = (tree.id(), id);
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let style = TextStyle::default();
+    let style = style.resolved(14.);
+    let labels: Vec<_> = (0..256)
+        .map(|i| {
+            format!(
+                "Author {}{}",
+                char::from(b'A' + (i / 16) as u8),
+                char::from(b'A' + (i % 16) as u8)
+            )
+        })
+        .collect();
+    let probe = |cache: &mut TextLayoutCache, label: &str| {
+        let size = cache.measure_intrinsic(key, label, style, AvailableSpace::Definite(240.), 1.);
+        assert!(size.0 > 0. && size.1 > 0.);
+    };
+    for label in &labels[..32] {
+        probe(&mut cache, label);
+    }
+    let report = allocation_counter::measure(|| {
+        for label in &labels[32..] {
+            probe(&mut cache, label);
+        }
+    });
+    assert_eq!((report.count_total, report.bytes_total), (0, 0));
+    let pool = &mut cache.shaper.short_layouts;
+    for label in &labels[32..] {
+        let slot = pool.metrics_slot(label, style, 1.).unwrap();
+        assert!(pool.find(slot, label, style, 1.).is_none());
+    }
+}
+
+#[test]
+fn changing_parley_measurements_limit_admission_but_keep_shared_hits() {
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(font_test_data::AHEM);
+    let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+    let style = style.resolved(14.);
+    let [first, second] = [(); 2].map(|_| {
+        (
+            tree.id(),
+            tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+        )
+    });
+    let probe = |cache: &mut TextLayoutCache, key, label: &str| {
+        cache.measure_intrinsic(key, label, style, AvailableSpace::Definite(240.), 1.)
+    };
+    for label in ["start", "next", "later", "changing"] {
+        probe(&mut cache, first, label);
+        probe(&mut cache, second, "stable");
+    }
+    let pool = &mut cache.shaper.short_layouts;
+    let home = pool.metrics_slot("changing", style, 1.).unwrap();
+    assert!(pool.find(home, "changing", style, 1.).is_none());
+    let before = cache.shape_count();
+    assert_eq!(
+        probe(&mut cache, first, "stable"),
+        probe(&mut cache, second, "stable")
+    );
+    // Both original spellings were admitted before the node started churning.
+    // Hits still update its local measurements without allocating another key.
+    let report = allocation_counter::measure(|| {
+        for label in ["start", "next", "stable"].into_iter().cycle().take(96) {
+            assert!(probe(&mut cache, first, label).0 > 0.);
+        }
+    });
+    assert_eq!((report.count_total, report.bytes_total), (0, 0));
+    assert_eq!(cache.shape_count(), before);
+}
+
+#[test]
+fn long_measurements_read_visible_shapes_without_admitting_their_own() {
+    let mut tree = UiTree::new();
+    let mut cache = TextLayoutCache::new();
+    let mut oracle = TextLayoutCache::with_budget(0);
+    for c in [&mut cache, &mut oracle] {
+        c.register_font_bytes(ttf_noto_sans::REGULAR);
+    }
+    let label = "abc def ghi jkl ".repeat(10);
+    assert_eq!(label.len(), 160);
+    let mut key = || {
+        (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        )
+    };
+    let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+    let style = style.resolved(14.);
+    let scale = 1.25;
+    let slot = cache
+        .shaper
+        .short_layouts
+        .slot(&label, style, scale)
+        .unwrap();
+    cache.measure_intrinsic(
+        key(),
+        label.as_str(),
+        style,
+        AvailableSpace::Definite(240.),
+        scale,
+    );
+    assert!(
+        cache
+            .shaper
+            .short_layouts
+            .find(slot, &label, style, scale)
+            .unwrap()
+            .shape
+            .is_none()
+    );
+    assert!(
+        !cache
+            .shape_glyph_runs(key(), &label, style, Some(185.), scale)
+            .is_empty()
+    );
+    assert!(
+        cache
+            .shaper
+            .short_layouts
+            .shape(slot, &label, style, scale)
+            .is_some()
+    );
+    let before = cache.shape_count();
+    for width in [95., 112., 320., 128., 95.] {
+        let key = key();
+        let width = AvailableSpace::Definite(width);
+        let measured = cache
+            .measure_plain(key, label.as_str().into(), style, width, scale)
+            .unwrap();
+        let expected = oracle.measure_presented(
+            key,
+            label.as_str().into(),
+            style,
+            (width, scale),
+            TextPresentation::default(),
+            (false, true, false),
+        );
+        assert_eq!(bits(measured), bits(expected));
+        assert_eq!(measured.lines, expected.lines);
+        assert_eq!(cache.shape_count(), before);
+        assert!(cache.entries.get(key).is_none());
+    }
+}
+
+#[test]
+fn clearing_digit_templates_returns_their_budget_immediately() {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("Order 123".into()), NodeStyle::default());
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    for action in 0..3 {
+        cache.measure_intrinsic(
+            (tree.id(), id),
+            "Order 123",
+            TextStyle::default().resolved(14.),
+            AvailableSpace::Definite(180.),
+            1.,
+        );
+        assert!(cache.shaper.templates.bytes() > 0);
+        match action {
+            0 => cache.clear(),
+            1 => {
+                cache.font_collection_mut();
+            }
+            _ => cache.bump_font_revision(),
+        }
+        assert_eq!(cache.shaper.templates.bytes(), 0);
+        assert_eq!(cache.entries.budget(), cache.entry_budget());
+        assert_eq!(cache.entries.budget(), cache.shared_budget);
+    }
 }

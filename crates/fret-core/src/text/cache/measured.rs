@@ -403,10 +403,17 @@ pub(super) struct MeasuredEntry {
     style: Arc<TextStyle>,
     font_rev: u64,
     scale: f32,
+    changing_misses: u8,
     pub(super) metrics: Metrics,
 }
 
 impl MeasuredEntry {
+    pub(super) fn changing_misses(&self, input: MeasureInput<'_>, miss: bool) -> u8 {
+        self.changing_misses.saturating_add(u8::from(
+            miss && self.text.as_slice() != input.text.as_bytes(),
+        ))
+    }
+
     pub(super) fn matches(&self, input: MeasureInput<'_>) -> bool {
         self.font_rev == input.font_rev
             && self.scale == input.scale
@@ -419,6 +426,7 @@ impl MeasuredEntry {
         key: LayoutKey,
         input: MeasureInput<'_>,
         metrics: Metrics,
+        changing_misses: u8,
     ) -> bool {
         if let Some(entry) = entries.get_mut(key).filter(|entry| entry.matches(input)) {
             entry.metrics = metrics;
@@ -450,6 +458,7 @@ impl MeasuredEntry {
                 style,
                 font_rev: input.font_rev,
                 scale: input.scale,
+                changing_misses,
                 metrics,
             },
             payload_bytes,
@@ -578,7 +587,7 @@ mod tests {
                     (
                         TextPresentation::default(),
                         PrepareUse {
-                            home: None,
+                            measurement: None,
                             shared: false,
                             numeric_width: None,
                         },
@@ -696,7 +705,7 @@ mod tests {
                     (
                         TextPresentation::default(),
                         PrepareUse {
-                            home: None,
+                            measurement: None,
                             shared: false,
                             numeric_width: None,
                         },
