@@ -1400,12 +1400,11 @@ fn collect_skins(
     Ok(())
 }
 
-// Primitive list inputs already have the VM's stored representation. Preserve
-// their Arc after the usual privacy and exact element type checks.
+// Read direct lists through the same privacy boundary as expression inputs.
 pub(super) fn loop_items(
     bundle: &FretBundle,
     id: u32,
-    input: &Inputs<'_>,
+    mut input: Inputs<'_>,
     tree: &mut UiTree,
     check_count: impl Fn(usize) -> Result<(), BundleError>,
 ) -> Result<Option<std::sync::Arc<[UiValue]>>, BundleError> {
@@ -1414,8 +1413,8 @@ pub(super) fn loop_items(
         && dag.ops[0] == OP_LOAD_EXTERN
         && let Some(src) = dag.sources().next()
         && let Some(ty) = bundle.child_type(src.ty, 0)
-        && let Some(vm::Input::Ui(UiValue::List(items))) = vm::VmInputs::load(
-            input,
+        && let Some(vm::Input::Ui(value)) = vm::VmInputs::load(
+            &input,
             vm::Source {
                 dag_id: id,
                 kind: dag.kind,
@@ -1428,25 +1427,37 @@ pub(super) fn loop_items(
         )
         .map(|loaded| loaded.value)
     {
-        // Reject oversized externs before the VM's independent stored-value budget
-        // can turn a failed conversion into an absent loop source.
+        // An unseeded host path can contain Null even for a required extern.
+        let items = match value {
+            UiValue::Null => return Ok(None),
+            UiValue::List(items) => items,
+            _ => return Err(super::mount_error("E205", "expected a list loop source")),
+        };
+        // Externs already own their storage. Validate each row against the host
+        // schema without spending the expression encoder's budget on the list.
         check_count(items.len())?;
-        if matches!(
-            ty,
-            fret_loader::TY_INT_ID | fret_loader::TY_U64_ID | fret_loader::TY_STRING_ID
-        ) && items.iter().all(|v| {
-            matches!(
-                (ty, v),
-                (fret_loader::TY_INT_ID, UiValue::I64(_))
-                    | (fret_loader::TY_U64_ID, UiValue::U64(_))
-                    | (fret_loader::TY_STRING_ID, UiValue::Str(_))
-            )
-        }) {
+        if items
+            .iter()
+            .all(|item| vm::accepts_ui(bundle, &input, ty, item))
+        {
             return Ok(Some(items.clone()));
         }
+        return Err(super::mount_error(
+            "E205",
+            "loop item does not match the declared list type",
+        ));
     }
-    let Some(UiValue::List(items)) = owned_dag(bundle, id, input, tree) else {
-        return Ok(None);
+    input.propagate_computed_faults = true;
+    let items = match owned_result(bundle, id, &input, &mut vm::Scratch::Live(tree)) {
+        Ok(UiValue::List(items)) => items,
+        Ok(UiValue::Null) | Err(vm::VmFault::MissingInput) => return Ok(None),
+        Ok(_) => return Err(super::mount_error("E205", "expected a list loop source")),
+        Err(fault) => {
+            return Err(BundleError::Runtime {
+                code: "E205",
+                message: fault.message(),
+            });
+        }
     };
     check_count(items.len())?;
     Ok(Some(items))

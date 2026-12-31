@@ -139,6 +139,177 @@ export component Main() {
     }
 }"#;
 
+    #[test]
+    fn explicit_trust_matches_default_without_relaxing_a_restricted_mount() {
+        let bundle = FretBundle::compile_single_module(LIST).unwrap();
+        let trusted = SandboxPolicy::trusted();
+        let namespace = MountId("mod.budget".into());
+        let mut restricted = SandboxPolicy::for_mount(namespace.clone());
+        restricted.limits.max_nodes = 2;
+        let small =
+            FretBundle::compile_single_module("@fret(1)\nexport component Main() { row &kept }")
+                .unwrap();
+        let large = FretBundle::compile_single_module(
+            "@fret(1)\nexport component Main() { col { row; row } }",
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let paths = [store.path("items")];
+        assert!(store.set(paths[0], rows(4097)));
+        for sandbox in [None, Some(&trusted)] {
+            let options = BundleMountOptions::default()
+                .with_extern_paths(&paths)
+                .with(|o| o.sandbox = sandbox);
+            assert_eq!(options.effective_max_mount_nodes(), DEFAULT_MAX_MOUNT_NODES);
+            let mut mount = bundle
+                .mount("Main", &mut tree, &mut store, options)
+                .unwrap();
+            assert_eq!(tree.children(mount.named_node("list").unwrap()).len(), 4097);
+            assert!(mount.sandbox_policy().is_none());
+            mount
+                .reload(&bundle, "Main", &mut tree, &mut store, options)
+                .unwrap();
+        }
+        let options = BundleMountOptions::default().with(|o| {
+            o.namespace = Some(&namespace);
+            o.sandbox = Some(&restricted);
+        });
+        assert_eq!(options.effective_max_mount_nodes(), 2);
+        let mut mount = small.mount("Main", &mut tree, &mut store, options).unwrap();
+        let kept = mount.named_node("kept").unwrap();
+        let replacement = options.with(|o| o.sandbox = Some(&trusted));
+        mount
+            .reload(&small, "Main", &mut tree, &mut store, replacement)
+            .unwrap();
+        assert_eq!(mount.sandbox_policy().unwrap().limits.max_nodes, 2);
+        let error = mount
+            .reload(&large, "Main", &mut tree, &mut store, replacement)
+            .unwrap_err();
+        assert!(
+            matches!(error,BundleError::Sandbox(issue) if issue.kind == fret_data::ValidationKind::Limit(fret_data::SandboxLimit::Nodes))
+        );
+        assert_eq!(mount.named_node("kept"), Some(kept));
+    }
+
+    #[test]
+    fn loop_frames_and_emitted_nodes_have_independent_limits() {
+        for (body, count, expected) in [
+            ("if item == 0 { row }", 2, 2),
+            ("if item < 0 { row }", 2, 1),
+            ("row; row", 0, 1),
+            ("row; row", 1, 3),
+        ] {
+            let source = LIST.replace(
+                "for item in items key item { row }",
+                &format!("row; for item in items key item {{ {body} }}"),
+            );
+            let bundle = FretBundle::compile_single_module(&source).unwrap();
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let paths = [store.path("items")];
+            assert!(store.set(paths[0], rows(count)));
+            let result = bundle.mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_extern_paths(&paths)
+                    .with_max_mount_nodes(3),
+            );
+            if expected + 1 > 3 {
+                assert_limit(result.unwrap_err(), MountLimitResource::Nodes, 4, 3);
+                assert_eq!(tree.len(), 0);
+            } else {
+                let mount = result.unwrap();
+                assert_eq!(
+                    tree.children(mount.named_node("list").unwrap()).len(),
+                    expected
+                );
+            }
+        }
+    }
+
+    const ORDERS: &str = r#"@fret(1)
+struct Order { id: Int, title: String }
+extern readonly orders: List<Order>
+export component Main() {
+    col &list { for order in orders key order.id { text(order.title) } }
+}"#;
+
+    fn orders(count: i64) -> UiValue {
+        (0..count)
+            .map(|id| UiValue::List([UiValue::I64(id), UiValue::from("Order")].into()))
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    #[test]
+    fn large_extern_records_mount_and_grow_without_expression_storage() {
+        let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let paths = [store.path("orders")];
+        assert!(store.set(paths[0], orders(25_000)));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&paths),
+            )
+            .unwrap();
+        let list = mount.named_node("list").unwrap();
+        assert_eq!(tree.children(list).len(), 25_000);
+        for count in [2, 25_001] {
+            assert!(store.set(paths[0], orders(count)));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let children = tree.children(list);
+            assert_eq!(children.len(), count as usize);
+            assert_eq!(
+                tree.text_content(*children.last().unwrap())
+                    .unwrap()
+                    .as_str(),
+                "Order"
+            );
+        }
+    }
+
+    #[test]
+    fn computed_loop_bounds_error_preserves_previous_rows_and_recovers() {
+        let source = ORDERS.replace("in orders key", "in (use_orders ? orders : other) key").replace("export component", "extern readonly use_orders: Bool\nextern readonly other: List<Order>\nexport component");
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let paths = ["orders", "use_orders", "other"].map(|name| store.path(name));
+        assert!(store.set(paths[0], orders(1)));
+        assert!(store.set(paths[1], true.into()));
+        assert!(store.set(paths[2], orders(0)));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&paths),
+            )
+            .unwrap();
+        let list = mount.named_node("list").unwrap();
+        let prior = tree.children(list).to_vec();
+        assert_eq!(prior.len(), 1);
+        assert!(store.set(paths[0], orders(25_000)));
+        let error = mount.flush(&mut tree, &mut store).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                BundleError::Runtime {
+                    message: "expression projection is out of bounds or uninitialized",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(tree.children(list), prior);
+        assert!(store.set(paths[0], orders(2)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.children(list).len(), 2);
+    }
+
     fn rows(count: i64) -> UiValue {
         (0..count).map(UiValue::I64).collect::<Vec<_>>().into()
     }
@@ -170,7 +341,7 @@ export component Main() {
                 options.with_max_mount_nodes(100),
             )
             .unwrap_err();
-        assert_limit(error, MountLimitResource::Nodes, 35_001, 100);
+        assert_limit(error, MountLimitResource::Frames, 35_002, 100);
         assert_eq!(tree.len(), 0);
         let mount = bundle
             .mount("Main", &mut tree, &mut store, options)

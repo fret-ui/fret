@@ -372,9 +372,9 @@ impl MountedBundle {
             return Ok(None);
         }
         let input = style::Inputs::app(self, store, Some(live.outer), anchor.parent, Some(tree));
-        let Some(items) = style::loop_items(&self.bundle.program, source, &input, tree, |count| {
+        let Some(items) = style::loop_items(&self.bundle.program, source, input, tree, |count| {
             MountLimitResource::check_bounded(count, live.max)?;
-            self.check_mount_nodes(count)
+            MountLimitResource::Frames.check(count, self.max_mount_nodes())
         })?
         else {
             return Ok(None);
@@ -884,7 +884,7 @@ impl MountedBundle {
                 return Err(rom::INVALID.into());
             }
         }
-        let events = candidate.prepare_row_events(&nodes, &frames)?;
+        let events = candidate.prepare_row_events(prefix, &nodes, &frames)?;
         Ok(RowInsertion {
             image: candidate.bundle,
             staging,
@@ -1034,6 +1034,12 @@ impl MountedBundle {
         }
         let mut relink_values = false;
         let end = first + live.rows.iter().map(|r| r.roots.len()).sum::<usize>();
+        if !scratch.leaving.is_empty()
+            || !scratch.entering.is_empty()
+            || !scratch.recycled.is_empty()
+        {
+            self.collect_pending_invalidation(tree, store);
+        }
         let mut live = self.bundle.scopes[scope].keyed.take().ok_or(rom::INVALID)?;
         // Restore the anchor before propagating any failure, including a
         // defensive error from the tree after admission.
@@ -1057,7 +1063,11 @@ impl MountedBundle {
                         }
                     }
                 }
-                self.retire_keyed_nodes(tree, store, removed)?;
+                let frames = scratch
+                    .leaving
+                    .iter()
+                    .flat_map(|&old| live.rows[old].frames.iter().copied());
+                self.retire_keyed_nodes(tree, store, removed, frames)?;
                 tree.remove_child_subtrees(live.parent, &scratch.retiring)
                     .map_err(tree_error)?;
                 let mut removed_arguments = false;

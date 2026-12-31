@@ -314,6 +314,10 @@ fn update_prompt(
 }
 
 impl SandboxPolicy {
+    pub(crate) fn is_trusted(&self) -> bool {
+        self.trusted
+    }
+
     /// Bounds source parsing and computed replacement fragments.
     pub fn with_parse_limits(mut self, limits: ParseLimits) -> Self {
         self.parse_limits = limits;

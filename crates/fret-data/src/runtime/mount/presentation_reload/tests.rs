@@ -647,3 +647,71 @@ export component Main() {
     // Persistent `.checked` is not auto-gated by `.disabled` after swapping ROM.
     assert_eq!(tree.style(sample).unwrap().opacity, 0.75);
 }
+
+#[test]
+fn token_and_skin_edits_reach_nodes_across_the_u16_boundary() {
+    assert!(Sites::default().affected(&[], true, false).is_none());
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+tokens Palette { alpha: Number = 0.25 }
+skin Badge { opacity: 0.5
+    when .hover { opacity: 0.75 }
+}
+export component Main() {
+    col {
+        for item in items key item { row }
+        frame &before(opacity: $Palette.alpha)
+        frame &edge(skin: Badge)
+        row; row; row
+        frame &after(opacity: $Palette.alpha)
+        frame &wide(skin: Badge)
+    }
+}"#;
+    let changed = source.replace("0.25", "0.125");
+    let [bundle, token, skin] = [
+        source.to_owned(),
+        changed.clone(),
+        changed.replace(".hover", ".checked"),
+    ]
+    .map(|s| FretBundle::compile_single_module(&s).unwrap());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = [store.path("items")];
+    assert!(
+        store.set(
+            paths[0],
+            (0..65_529)
+                .map(crate::UiValue::I64)
+                .collect::<Vec<_>>()
+                .into()
+        )
+    );
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let [before, edge, after, wide] =
+        ["before", "edge", "after", "wide"].map(|name| mount.named_node(name).unwrap());
+    assert_eq!(
+        [before, edge, after, wide].map(|id| mount.node_index(id).unwrap()),
+        [65_530, 65_531, 65_535, 65_536]
+    );
+    for id in [edge, wide] {
+        tree.set_pseudo_state(id, fret_core::PseudoState::CHECKED, true);
+    }
+    mount.flush(&mut tree, &mut store).unwrap();
+    for (next, ids, expected) in [
+        (&token, [before, after], 0.125),
+        (&skin, [edge, wide], 0.75),
+    ] {
+        let plan = mount
+            .prepare_presentation_reload(next, "Main", &tree, &store, options)
+            .unwrap();
+        assert_eq!(plan.nodes.len(), 2);
+        mount
+            .publish_presentation_reload(plan, &mut tree, &mut store)
+            .unwrap();
+        for id in ids {
+            assert_eq!(tree.style(id).unwrap().opacity, expected);
+        }
+    }
+}

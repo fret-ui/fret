@@ -80,6 +80,19 @@ impl Features {
 }
 
 impl MountedBundle {
+    // Drain the old subscriptions while their target ordinals still name the live slots.
+    pub(super) fn collect_pending_invalidation(&mut self, tree: &mut UiTree, store: &DataStore) {
+        if let Some(mut dirty) = self.bundle.lifecycle.invalidation.take() {
+            dirty.collect(self, store, tree);
+            dirty.collect_effects(self, tree);
+            self.bundle
+                .lifecycle
+                .queries
+                .collect_matches(tree, &mut dirty);
+            self.bundle.lifecycle.invalidation = Some(dirty);
+        }
+    }
+
     fn skin_ids(&self, dag: u32) -> SmallVec<[u32; 4]> {
         use crate::runtime::bundle::ConstantValue::Bits;
         use fret_loader::{OP_CONST_SCALAR, TY_U64_ID};
@@ -374,8 +387,13 @@ impl KeyedReaders {
                     .unwrap_or(ordinal);
                 mount.bundle.nodes.get(node).map(|node| node.instance)
             };
+            // Each virtual row parks and reactivates every frame in its range,
+            // including component calls with no loop inputs of their own.
             if let Some(frame) = frame
-                && mount.bundle.instances[frame].loop_inputs.is_some()
+                && std::iter::successors(Some(frame), |&i| {
+                    mount.bundle.instances[i].caller.map(|(parent, _)| parent)
+                })
+                .any(|i| mount.bundle.instances[i].loop_inputs.is_some())
             {
                 self.rows.entry(frame).or_default().push(target);
             }
@@ -3274,6 +3292,17 @@ impl Invalidation {
         }
     }
 
+    pub(super) fn pending_value_paths(&self, store: &DataStore, paths: &FxHashSet<PathId>) -> bool {
+        self.work.values.first(0, 0).is_some()
+            || store
+                .staged_paths_since(0)
+                .any(|path| paths.contains(&path))
+            || self
+                .subscription
+                .as_ref()
+                .is_none_or(|sub| sub.any_pending(store, |path| paths.contains(&path)))
+    }
+
     // Changed host samples must participate in controller convergence, even
     // when the structural edit itself is in an unrelated branch.
     pub(super) fn pending_native_outputs(&self, mount: &MountedBundle, store: &DataStore) -> bool {
@@ -3518,6 +3547,9 @@ impl Invalidation {
             self.inherit_scope_work(store, previous, Some, Some);
             return;
         }
+        self.effects.portal_queue = previous.effects.portal_queue;
+        self.effects.focus_queue = previous.effects.focus_queue;
+        self.effects.placement_viewport = previous.effects.placement_viewport;
         self.work = previous.work;
         self.view = previous.view;
         self.layout = previous.layout;
@@ -4076,4 +4108,135 @@ fn growing_a_smaller_range_preserves_pending_high_ordinals() {
     assert_eq!(work.pop_from(0), Some(2));
     assert_eq!(work.pop_from(0), Some(8192));
     assert_eq!(work.pop_from(0), None);
+}
+
+#[test]
+#[cfg(feature = "source")]
+fn parked_component_watches_and_forwarded_inputs_survive_relink() {
+    use super::{BundleMountOptions, PreparedBundleUpdate, UiValue};
+    use crate::patch::{VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize};
+    let source = r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly levels: KeyedTable<Int, Number>
+component Child(level: Number, id: Int) { text(f"{id}", opacity: level) }
+component Item(value: Int) {
+    row(h: 20px, opacity: lookup(levels, value) ?? 1.0) {
+        Child(level: lookup(levels, value) ?? 1.0, id: value)
+    }
+}
+skin Badge { opacity: 0.25
+    when .hover { opacity: 0.75 }
+}
+export component Main() {
+    col {
+        frame(skin: Badge)
+        scroll_view &list(w: 100px, h: 40px) {
+            for item in @virtual(rows, extent: 20px, capacity: 2, overscan: 0) { Item(value: item) }
+        }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let next = FretBundle::compile_single_module(&source.replace(".hover", ".checked")).unwrap();
+    let snapshot = |revision, range| {
+        VirtualAdapterSnapshot::new(
+            1,
+            revision,
+            (0..4)
+                .map(|id| (crate::ValueKey::U64(id), UiValue::I64(id as i64)))
+                .collect(),
+            range,
+            VirtualRowSize::Fixed(20.),
+        )
+        .unwrap()
+        .with_order_revision(1)
+    };
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 0..2)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = [store.path("levels")];
+    let table = store.create_keyed_table();
+    store.set_keyed_table(paths[0], table).unwrap();
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            options.with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let spare = tree.children(list)[1];
+    let child = tree.children(spare)[0];
+    let watch_count = |mount: &MountedBundle| {
+        mount
+            .bundle
+            .lifecycle
+            .invalidation
+            .as_ref()
+            .unwrap()
+            .readers
+            .keyed
+            .targets
+            .values()
+            .filter(|w| !w.is_empty())
+            .count()
+    };
+    assert_eq!(watch_count(&mount), 4);
+    for (revision, range) in [(2, 0..1), (3, 0..2), (4, 2..4)] {
+        mount
+            .stage_virtual_adapter("rows", snapshot(revision, range))
+            .unwrap();
+        let plan = mount
+            .prepare_bundle_structure(
+                &mut tree,
+                &mut store,
+                Some(mount.requested_adapters()),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        assert!(
+            matches!(plan, Some(PreparedBundleUpdate::Window(_))),
+            "revision {revision}"
+        );
+        mount.publish_update(&mut tree, &mut store, plan).unwrap();
+        if revision == 2 {
+            assert_eq!(watch_count(&mount), 2);
+            store
+                .upsert_keyed_entry(table, 1i64.into(), UiValue::F64(0.5))
+                .unwrap();
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(mount.last_flush_node_count(), 0);
+            let plan = mount
+                .prepare_replacement(
+                    &next,
+                    "Main",
+                    &mut tree,
+                    &mut store,
+                    options,
+                    Default::default(),
+                )
+                .unwrap();
+            assert!(matches!(plan, PreparedBundleUpdate::Presentation(_)));
+            mount
+                .publish_update(&mut tree, &mut store, Some(plan))
+                .unwrap();
+            assert_eq!(watch_count(&mount), 2);
+        } else {
+            assert_eq!(watch_count(&mount), 4);
+            let key = if revision == 3 { 1 } else { 3 };
+            assert_eq!(tree.text_content(child).unwrap().as_str(), key.to_string());
+            if revision == 3 {
+                assert_eq!(tree.style(child).unwrap().opacity, 0.5);
+            }
+            store
+                .upsert_keyed_entry(table, i64::from(key).into(), UiValue::F64(0.75))
+                .unwrap();
+            mount.flush(&mut tree, &mut store).unwrap();
+            for id in [spare, child] {
+                assert_eq!(tree.style(id).unwrap().opacity, 0.75);
+            }
+        }
+    }
 }
