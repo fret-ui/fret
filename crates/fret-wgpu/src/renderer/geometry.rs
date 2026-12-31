@@ -154,6 +154,78 @@ fn next_run(runs: &mut &[super::GlyphRunPaint], command: usize) -> super::GlyphR
     Default::default()
 }
 
+// For flat screen paint the batcher's sort key reduces to (overlap order, pipeline).
+// If no earlier, higher pipeline overlaps a lower one, every overlap order is zero.
+// Retain exact trace bounds but omit the spatial index in that case. Bound both
+// scratch and comparisons, falling back to the normal tree on the first conflict.
+#[derive(Debug, Default)]
+pub(super) struct FlatOrder {
+    pending: Vec<(DrawPipeline, Bounds, bool)>,
+    highest: Option<DrawPipeline>,
+    comparisons_left: usize,
+}
+
+impl FlatOrder {
+    const MAX_ITEMS: usize = 1024;
+
+    fn begin(&mut self, eligible: bool) {
+        self.pending.clear();
+        self.highest = eligible.then_some(DrawPipeline::SimpleQuad);
+        self.comparisons_left = Self::MAX_ITEMS * 8;
+    }
+
+    fn defer(&mut self, key: BatchKey, bounds: Bounds) -> bool {
+        let Draw(
+            pipeline @ (DrawPipeline::SimpleQuad | DrawPipeline::Quad | DrawPipeline::Glyph(_)),
+        ) = key.op
+        else {
+            return false;
+        };
+        if self.pending.len() == Self::MAX_ITEMS || key.transform != 0 {
+            return false;
+        }
+        debug_assert_eq!(
+            key,
+            BatchKey {
+                opaque_cover: key.opaque_cover,
+                ..BatchKey::new(key.op, 0)
+            }
+        );
+        if Some(pipeline) < self.highest {
+            let Some(left) = self.comparisons_left.checked_sub(self.pending.len()) else {
+                return false;
+            };
+            self.comparisons_left = left;
+            if self.pending.iter().any(|&(prior, rect, _)| {
+                prior > pipeline
+                    && rect.min[0] < bounds.max[0]
+                    && rect.max[0] > bounds.min[0]
+                    && rect.min[1] < bounds.max[1]
+                    && rect.max[1] > bounds.min[1]
+            }) {
+                return false;
+            }
+        } else {
+            self.highest = Some(pipeline);
+        }
+        self.pending.push((pipeline, bounds, key.opaque_cover));
+        true
+    }
+
+    fn flush(&mut self, batcher: &mut super::Batcher, independent: bool) {
+        self.highest = None;
+        for (pipeline, bounds, opaque_cover) in self.pending.drain(..) {
+            let mut key = BatchKey::new(Draw(pipeline), 0);
+            key.opaque_cover = opaque_cover;
+            if independent {
+                batcher.push_with_visible_bounds(key, Bounds::default(), bounds);
+            } else {
+                batcher.push(key, bounds);
+            }
+        }
+    }
+}
+
 impl WgpuUiRenderer {
     /// Without glyph storage, only measure clips and compositing attachments.
     /// Use the same transform, snapping, padding and layer rules in both modes.
@@ -199,6 +271,17 @@ impl WgpuUiRenderer {
         geometry.shading_extent = pass.pixel_extent;
         geometry.shaded_pixels = 0;
         geometry.batcher.begin();
+        geometry.flat_order.begin(
+            !measure
+                && !pass.signature.world_space
+                && pass.signature.sandbox.is_none()
+                && !list.debug_labels_enabled()
+                && list.summary().is_some_and(|summary| {
+                    summary.has_public_text_runs()
+                        && !summary.has_private_text_runs()
+                        && !summary.has_layers_or_blurs()
+                }),
+        );
         geometry.private_run = None;
         if !measure && list.debug_labels_enabled() {
             let labels = geometry.labels.get_or_insert_with(Box::default);
@@ -255,6 +338,9 @@ impl WgpuUiRenderer {
                 .and_then(|scale| screen_snap(scale, matrix, list.pixel_origin()))
         };
         let mut snap = scope_snap(IDENTITY, snap_mode);
+        let root_raster = raster;
+        let root_distance = distance;
+        let root_snap = snap;
         let mut glyph_position = 0;
         let mut runs = pass.runs.as_deref().unwrap_or_default();
         for (cmd_index, cmd) in list.commands().iter().enumerate() {
@@ -1059,6 +1145,12 @@ impl WgpuUiRenderer {
                         let contour = list
                             .resolve_clip(shape, snap)
                             .ok_or(RenderError::InvalidDrawPayload)?;
+                        // Hard clips often start from the same parent for paint and rings.
+                        // A chain identifies one immutable record within this walk.
+                        let shared_parent = contour.hard
+                            && clip.chain == host_clip.chain
+                            && clip.rect == host_clip.rect
+                            && clip.path_depth == host_clip.path_depth;
                         clip = geometry.clip_shape(
                             clip,
                             contour,
@@ -1067,7 +1159,9 @@ impl WgpuUiRenderer {
                             screen_scale,
                             limits.max_clip_paths,
                         )?;
-                        if contour.hard {
+                        if shared_parent {
+                            host_clip = clip;
+                        } else if contour.hard {
                             host_clip = geometry.clip_shape(
                                 host_clip,
                                 contour,
@@ -1132,7 +1226,15 @@ impl WgpuUiRenderer {
                         .transform_stack
                         .pop()
                         .ok_or(RenderError::UnbalancedDrawList)?;
-                    if !hidden {
+                    if !hidden
+                        && interned_transform == Some(0)
+                        && snap_mode == fret_render::SnapMode::Pixel
+                    {
+                        pure_translation = Some([0.0; 2]);
+                        raster = root_raster;
+                        distance = root_distance;
+                        snap = root_snap;
+                    } else if !hidden {
                         pure_translation = pure_translation_xy(world);
                         raster = scope_raster(world);
                         distance = glyph_distance(world, world_space);
@@ -1225,6 +1327,7 @@ impl WgpuUiRenderer {
         {
             return Err(RenderError::UnbalancedDrawList);
         }
+        geometry.flat_order.flush(&mut geometry.batcher, true);
         geometry.finalize_layers(scale, pass.pixel_extent, pass.max_texture_dimension)?;
         stats.set_draw_coverage(pass.pixel_extent, geometry.shaded_pixels);
         Ok(stats)
@@ -1300,6 +1403,7 @@ impl Geometry {
             visible,
             clip_rect: clip.rect,
         });
+        self.flat_order.flush(&mut self.batcher, false);
         self.batcher.push(
             BatchKey::new(PreparedOp::RenderSlot(index), transform),
             visible,
@@ -1511,11 +1615,15 @@ impl Geometry {
             debug_assert_eq!(run.key, key);
             run.bounds = run.bounds.union(visible);
             run.count += 1;
-        } else if let Some(ordering) = ordering {
+        } else if self.flat_order.highest.is_none()
+            || ordering.is_some()
+            || !self.flat_order.defer(key, visible)
+        {
+            if self.flat_order.highest.is_some() {
+                self.flat_order.flush(&mut self.batcher, false);
+            }
             self.batcher
-                .push_with_visible_bounds(key, ordering, visible);
-        } else {
-            self.batcher.push(key, visible);
+                .push_with_visible_bounds(key, ordering.unwrap_or(visible), visible);
         }
         let clip = if private_scissor || matches!(key.op, Draw(DrawPipeline::Custom(_))) {
             self.materialize_clip(clip.chain)
@@ -1530,6 +1638,54 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_order_matches_the_tree_across_overlap_and_budget_fallbacks() {
+        use DrawPipeline::{Glyph, Quad, SimpleQuad};
+        let mut geometry = Geometry::default();
+        let mut reference = super::super::Batcher::default();
+        for (count, overlap) in [(40, false), (40, true), (200, false), (40, false)] {
+            reference.begin();
+            geometry.batcher.begin();
+            geometry.flat_order.begin(true);
+            geometry.instances.clear();
+            let mut push = |pipeline, x, width| {
+                let rect = Bounds::from_rect(Rect::new(x, 0., width, 10.));
+                let mut key = BatchKey::new(Draw(pipeline), 0);
+                key.opaque_cover = pipeline == SimpleQuad;
+                reference.push(key, rect);
+                geometry.push_visible(
+                    key,
+                    ClipState::new(Bounds::UNBOUNDED),
+                    rect,
+                    None,
+                    |_, _| [0_u32; 4],
+                );
+            };
+            push(SimpleQuad, 0., 5000.);
+            for i in 0..count {
+                let x = i as f32 * 20.;
+                push(Glyph(0), x, 10.);
+                push(Quad, x + if overlap && i == 20 { 9. } else { 10. }, 10.);
+            }
+            assert_eq!(
+                geometry.flat_order.highest.is_some(),
+                !overlap && count == 40
+            );
+            geometry.flat_order.flush(&mut geometry.batcher, true);
+            geometry.batcher.finish();
+            reference.finish();
+            assert_eq!(geometry.batcher.permutation, reference.permutation);
+            assert!(geometry.batcher.trace().eq(reference.trace()));
+            let batches = |b: &super::super::Batcher| {
+                b.batches
+                    .iter()
+                    .map(|batch| (batch.key, batch.start, batch.end))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(batches(&geometry.batcher), batches(&reference));
+        }
+    }
 
     #[test]
     fn glyph_run_cursor_matches_binary_search_for_sparse_dense_and_empty_overrides() {

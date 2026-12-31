@@ -2,13 +2,13 @@
 #![forbid(unsafe_code)]
 use fret_base::{BaseRuntime, CONTROL_TAGS};
 use fret_bench::{
-    Report,
-    fret_support::{
-        FrameOutput, compile_fretb,
-        offscreen::{Offscreen, capture_if_requested, check_glyphs},
-    },
+    Gpu, Report,
+    fret_support::{FrameOutput, compile_fretb},
     print_reports,
-    profile::{ChromeTraceRecorder, FrameTimeline, GpuMetrics, measure_frame, profile_with},
+    profile::{
+        self, ChromeTraceRecorder, FrameAllocations, FrameTimeline, GpuMetrics, measure_stages,
+        profile_with,
+    },
     samples, wanted, warmup,
 };
 use fret_core::{
@@ -30,6 +30,113 @@ mod parity;
 #[path = "../fret/stress.rs"]
 mod stress;
 const SIZE: [u32; 2] = [1280, 800];
+
+use offscreen::{Offscreen, capture_if_requested, check_glyphs};
+
+// The shared offscreen API returns timestamps only. Compile the same fixture here
+// so we can count both sides of ring.finish without exposing its private GPU state.
+pub mod offscreen {
+    include!("../fret/offscreen.rs");
+
+    impl Offscreen {
+        pub(super) fn profile_frame(
+            &mut self,
+            frame: &FrameOutput,
+            size: [u32; 2],
+            allocations: &mut super::FrameAllocations,
+        ) -> (GpuMetrics, Instant, Instant) {
+            let (staged, mut encoder, view, depth, queue, device, ring) =
+                allocations.wgpu_prepare.measure(|| {
+                    self.resize(size);
+                    let surface = UiSurface::Offscreen {
+                        width: size[0] as f32,
+                        height: size[1] as f32,
+                        scale_factor: 1.,
+                    };
+                    let mut target = PassTargetKey::new(FORMAT);
+                    if self.depth.is_some() {
+                        target = target.with_depth_format(DEPTH);
+                    }
+                    self.ring.begin_frame().unwrap();
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    let staged = self
+                        .renderer
+                        .prepare_with_ring(
+                            &mut self.state,
+                            &frame.list,
+                            target,
+                            surface,
+                            &frame.text,
+                            FrameRingUpload {
+                                encoder: &mut encoder,
+                                ring: &mut self.ring,
+                            },
+                        )
+                        .unwrap();
+                    self.ring.finish(&mut encoder).unwrap();
+                    (
+                        staged,
+                        encoder,
+                        &self.view,
+                        &self.depth,
+                        &self.queue,
+                        &self.device,
+                        &mut self.ring,
+                    )
+                });
+            let stats = staged.stats();
+            let prepared = Instant::now();
+            allocations.wgpu_render.measure(|| {
+                let submission = staged
+                    .submit_with_recording::<RenderError>(|renderer, recording| {
+                        {
+                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: depth.as_ref().map(|(view, _)| {
+                                    wgpu::RenderPassDepthStencilAttachment {
+                                        view,
+                                        depth_ops: Some(wgpu::Operations {
+                                            load: wgpu::LoadOp::Clear(1.0),
+                                            store: wgpu::StoreOp::Discard,
+                                        }),
+                                        stencil_ops: None,
+                                    }
+                                }),
+                                ..Default::default()
+                            });
+                            if let Some((_, pipeline)) = depth {
+                                pass.set_pipeline(pipeline);
+                                pass.draw(0..3, 0..1);
+                            }
+                            renderer.render_screen(
+                                recording.state(),
+                                &mut UiRenderPass::new(&mut pass, size),
+                            )?;
+                        }
+                        Ok(Some(queue.submit([encoder.finish()])))
+                    })
+                    .unwrap()
+                    .expect("offscreen submission");
+                device
+                    .poll(wgpu::PollType::Wait {
+                        submission_index: Some(submission),
+                        timeout: None,
+                    })
+                    .unwrap();
+                ring.recall().unwrap();
+            });
+            (stats.into(), prepared, Instant::now())
+        }
+    }
+}
 
 struct Scene {
     tree: UiTree,
@@ -166,26 +273,26 @@ impl Scene {
         gpu: &mut Offscreen,
         work: &mut impl Work,
         i: usize,
-    ) -> (GpuMetrics, FrameTimeline, u64) {
-        let mut stamps = None;
-        let cpu = allocation_counter::measure(|| {
-            let start = Instant::now();
-            work.input(self, i);
-            let input = Instant::now();
-            work.controls(self, i);
-            let controls = Instant::now();
+        stages: &mut FrameAllocations,
+    ) -> (GpuMetrics, FrameTimeline) {
+        let start = Instant::now();
+        stages.input.measure(|| work.input(self, i));
+        let input = Instant::now();
+        stages.controls.measure(|| work.controls(self, i));
+        let controls = Instant::now();
+        stages.vm_flush.measure(|| {
             work.publish(self);
             self.flush();
-            let flushed = Instant::now();
-            self.layout();
-            let laid_out = Instant::now();
-            self.output.paint(&mut self.tree, self.mount.root());
-            stamps = Some((start, input, controls, flushed, laid_out, Instant::now()));
         });
-        let (start, input, controls, flushed, laid_out, painted) = stamps.unwrap();
+        let flushed = Instant::now();
+        stages.layout_text.measure(|| self.layout());
+        let laid_out = Instant::now();
+        stages
+            .paint_extract
+            .measure(|| self.output.paint(&mut self.tree, self.mount.root()));
+        let painted = Instant::now();
         let resize = Instant::now();
-        gpu.resize(self.size);
-        let (metrics, prepared, completed) = gpu.render_stamped(&self.output);
+        let (metrics, prepared, completed) = gpu.profile_frame(&self.output, self.size, stages);
         let timeline = FrameTimeline {
             setup: None,
             input: start..input,
@@ -196,10 +303,13 @@ impl Scene {
             wgpu_prepare: resize..prepared,
             wgpu_render: prepared..completed,
         };
-        (metrics, timeline, cpu.bytes_total)
+        (metrics, timeline)
     }
 }
 trait Work {
+    fn direction(&self, _i: usize) -> Option<&'static str> {
+        None
+    }
     fn input(&mut self, _scene: &mut Scene, _i: usize) {}
     fn controls(&mut self, _scene: &mut Scene, _i: usize) {}
     fn publish(&mut self, _scene: &mut Scene) {}
@@ -215,14 +325,16 @@ fn run(
     hz: Option<u32>,
 ) -> Report {
     let report = profile_with(id, warmup(), samples(), hz, trace, |i| {
-        let measured = measure_frame(|| scene.frame(gpu, work, i));
+        let measured = measure_stages(work.direction(i), |stages| {
+            scene.frame(gpu, work, i, stages)
+        });
         work.check(scene, i);
         measured
     });
     check_glyphs(&scene.output.list);
     assert!(report.profile().unwrap().gpu_metrics.glyph_instances > 0);
     capture_if_requested(gpu, &id.replace('.', "-"));
-    report.with_details(scene.details(gpu))
+    report
 }
 fn main() {
     let mut trace = ChromeTraceRecorder::from_env();

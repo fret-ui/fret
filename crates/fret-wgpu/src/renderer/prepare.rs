@@ -2456,6 +2456,147 @@ fn prepare_config_accepts_local_inputs_in_helpers() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn moving_hud_rebuilds_exact_batches_without_allocating_after_warmup() {
+    use fret_render::{ClipShape, Color, Corners, QuadPaint, SnapMode};
+
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm)
+        .with_depth_format(wgpu::TextureFormat::Depth32Float);
+    let surface = UiSurface::Offscreen {
+        width: 1280.,
+        height: 800.,
+        scale_factor: 1.,
+    };
+    let (mut glyph, fonts) = test_glyph_and_fonts();
+    glyph.key.size_px_q4 = 16 * 16;
+    glyph.y = 18.;
+    let digits: [_; 6] = std::array::from_fn(|i| fret_render::PositionedGlyph {
+        x: i as f32 * 16.,
+        ..glyph
+    });
+    let mut list = DrawList::new();
+    let mut expected = [None, None];
+    for frame in 0..36 {
+        // Alternate two moving snapshots. Keep the scope, force a new list revision.
+        let phase = frame % 2;
+        list.clear();
+        list.push_quad(
+            Rect::new(0., 0., 1280., 220.),
+            Color::BLACK,
+            Default::default(),
+            1.,
+            Default::default(),
+        );
+        for i in 0..40 {
+            let x = (i % 5) as f32 * 250.;
+            let y = (i / 5) as f32 * 25.;
+            list.push_glyph_run_at(&digits[..5 + usize::from(i < 25)], Color::WHITE, (x, y));
+            list.push_quad(
+                Rect::new(x + 110., y, 80. + phase as f32, 8.),
+                Color::WHITE,
+                Default::default(),
+                1.,
+                QuadPaint::default().with(|p| p.corners = Corners::all(4.)),
+            );
+        }
+        for i in 0..128 {
+            let mut matrix = IDENTITY;
+            matrix[3][0] = (i % 16) as f32 * 77. + phase as f32 + 0.25;
+            matrix[3][1] = 260. + (i / 16) as f32 * 66. + 0.5;
+            list.push_transform_with_snap(matrix, SnapMode::Preserve);
+            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                0., 0., 46., 24.,
+            ))));
+            list.push_glyph_run(&digits[..3], Color::WHITE);
+            list.push(DrawCmd::PopClip);
+            list.push(DrawCmd::PopTransform);
+        }
+        if frame < 2 {
+            // Unknown summaries must use the general overlap tree. Capture one
+            // reference per phase including all uploaded words and trace bounds.
+            let _ = list.commands_mut();
+        }
+        let before = renderer.collections;
+        let actual = allocation_counter::measure(|| {
+            let stats = renderer
+                .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
+                .unwrap();
+            assert_eq!(
+                (
+                    stats.glyph_instances,
+                    stats.quad_instances,
+                    stats.clip_changes,
+                    stats.draw_calls
+                ),
+                (609, 41, 256, 3)
+            );
+            assert!(stats.instance_upload_bytes > 0);
+            if frame > 0 {
+                assert_eq!(
+                    (stats.atlas_rasterizations, stats.atlas_upload_bytes),
+                    (0, 0)
+                );
+            }
+        });
+        assert_eq!(renderer.collections, before + 1);
+        assert_eq!(state.glyph_pins.pages.len(), 1);
+        let geometry = &state.geometry;
+        assert_eq!(geometry.transforms, [IDENTITY]);
+        assert_eq!(geometry.gpu_clips.len(), 128);
+        let batcher = &geometry.batcher;
+        let batches = batcher
+            .batches
+            .iter()
+            .map(|b| (b.key.op, b.start, b.end))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            batches,
+            [
+                (Draw(DrawPipeline::SimpleQuad), 0, 1),
+                (Draw(DrawPipeline::Quad), 1, 41),
+                (Draw(DrawPipeline::Glyph(0)), 41, 650)
+            ]
+        );
+        let buffers = &state.frame_buffers;
+        let uploads = &buffers.uploads;
+        let snapshot = (
+            uploads.instances.words.clone(),
+            uploads.clips.words.clone(),
+            batcher.permutation.clone(),
+            batcher.trace().collect::<Vec<_>>(),
+        );
+        assert_eq!(
+            &snapshot,
+            expected[phase].get_or_insert_with(|| snapshot.clone())
+        );
+        queue.submit([]);
+        // Replay precisely the same raw queue writes, excluding all Fret work.
+        let raw = allocation_counter::measure(|| {
+            upload_ranges(buffers, &mut |buffer, offset, bytes| {
+                queue
+                    .write_buffer_with(buffer, offset, NonZeroU64::new(bytes.len() as u64).unwrap())
+                    .unwrap()
+                    .slice(..)
+                    .copy_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+        });
+        queue.submit([]);
+        if frame >= 4 {
+            assert_eq!(
+                (actual.count_total, actual.bytes_total),
+                (raw.count_total, raw.bytes_total),
+                "HUD frame {frame}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
     use crate::{StagingRing, staging::tests::RawCopyBaseline};
     use fret_render::{Color, Rect};

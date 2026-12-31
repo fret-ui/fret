@@ -176,6 +176,8 @@ impl BaseRuntime {
     pub(super) fn recycle_mount_delta(&mut self, instance: InstanceId, delta: MountDelta) {
         if let Some(mounted) = self.mount_controls.get_mut(&instance) {
             mounted.delta = delta;
+        } else {
+            self.scratch.unowned_delta = delta;
         }
     }
 
@@ -187,6 +189,9 @@ impl BaseRuntime {
         instance: InstanceId,
         settlements: &[EditSettlement],
     ) {
+        if self.active_mount_controls(instance).is_none() {
+            return;
+        }
         let mut pending = std::mem::take(&mut self.scratch.value_output);
         let mut seen = std::mem::take(&mut self.scratch.value_output_seen);
         let mut collect = |id| {

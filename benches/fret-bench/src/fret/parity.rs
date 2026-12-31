@@ -148,6 +148,13 @@ struct Interaction {
     search_widths: [Option<f32>; 2],
 }
 impl Work for Interaction {
+    fn direction(&self, i: usize) -> Option<&'static str> {
+        match self.mode {
+            "click_filter" => Some(["shrink", "restore"][i % 2]),
+            "resize" => Some(["down", "up"][i % 2]),
+            _ => None,
+        }
+    }
     fn input(&mut self, s: &mut Scene, i: usize) {
         let even = i.is_multiple_of(2);
         match self.mode {
@@ -247,16 +254,16 @@ fn startup(bytes: &[u8], trace: &mut ChromeTraceRecorder) -> Report {
     let mut state = None;
     let mut load_ms = 0.;
     let report = profile_with("ParityStartupIdle", 0, 1, None, trace, |_| {
-        measure_frame(|| {
+        measure_stages(None, |stages| {
             let start = Instant::now();
             let mut s = app(bytes, 30);
             load_ms = start.elapsed().as_secs_f64() * 1000.;
             let mut gpu = Offscreen::new(SIZE, false).unwrap();
             let setup = start..Instant::now();
-            let (metrics, mut timeline, cpu_bytes) = s.frame(&mut gpu, &mut (), 0);
+            let (metrics, mut timeline) = s.frame(&mut gpu, &mut (), 0, stages);
             timeline.setup = Some(setup);
             state = Some((s, gpu));
-            (metrics, timeline, cpu_bytes)
+            (metrics, timeline)
         })
     });
     let (mut s, gpu) = state.unwrap();
@@ -276,7 +283,7 @@ fn startup(bytes: &[u8], trace: &mut ChromeTraceRecorder) -> Report {
     details["wake_demand"] = json!(format!("{:?}", wake(0)));
     check_app(&mut s);
     capture_if_requested(&gpu, "ParityStartupIdle");
-    report.with_details(details)
+    report.with_profile_details(details)
 }
 macro_rules! app_cases {
     ($name:literal,$n:literal) => {
@@ -376,7 +383,7 @@ pub(super) fn run_all(reports: &mut Vec<Report>, trace: &mut ChromeTraceRecorder
             }
             details["model_rows"] = json!(n);
             details["live_rows"] = json!(rows.len());
-            reports.push(report.with_details(details));
+            reports.push(report.with_profile_details(details));
         }
     }
 }

@@ -28,6 +28,64 @@ fn mount_blueprint(
 }
 
 #[test]
+fn controller_free_flush_skips_property_and_session_reconciliation_until_attachment() {
+    let mut source = String::from(
+        r#"@fret(1)
+extern enabled: Bool
+extern attach: Bool
+export component Main() { col &panel {
+    if attach { toggle(key: "switch", value: enabled) { row @wire(headless::Toggle::Trigger) } }
+"#,
+    );
+    source.push_str(&"row(opacity: enabled ? 1.0 : 0.5)\n".repeat(256));
+    source.push_str("} }");
+    let (mut base, mut tree, mut store, mut mounted) = mount(&source);
+    let enabled = store.path("enabled");
+    let attach = store.path("attach");
+    let nodes = tree.children(mounted.named_node("panel").unwrap()).to_vec();
+    assert_eq!(nodes.len(), 256);
+    let mut churn = MountDelta {
+        props_changed: nodes.clone(),
+        sessions_reset: nodes.clone(),
+        ..Default::default()
+    };
+    for value in [true, false, true] {
+        assert!(store.set(enabled, value.into()));
+        base.flush_bundle(&mut tree, &mut store, &mut mounted)
+            .unwrap();
+        assert!(base.controls.is_empty());
+        assert_eq!(base.scratch.unowned_delta.props_changed.len(), nodes.len());
+        for &node in &nodes {
+            assert_eq!(
+                tree.style(node).unwrap().opacity,
+                if value { 1.0 } else { 0.5 }
+            );
+        }
+        base.reconcile(&mut tree, &mut store, &mounted, &churn);
+        assert_eq!(base.scratch.control_nodes_visited, 0);
+    }
+    assert!(store.set(attach, true.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mounted)
+        .unwrap();
+    let root = tree.find_by_key(mounted.root(), "switch").unwrap();
+    let id = base.control(root).unwrap();
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::Bool(true)
+    );
+    churn.sessions_reset.push(root);
+    base.reconcile(&mut tree, &mut store, &mounted, &churn);
+    assert!(base.scratch.control_nodes_visited > 0);
+    assert!(store.set(enabled, false.into()));
+    base.flush_bundle(&mut tree, &mut store, &mut mounted)
+        .unwrap();
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::Bool(false)
+    );
+}
+
+#[test]
 fn keyed_parts_preserve_identity_and_expose_only_text() {
     for (literal, expected) in [
         (r#""7""#, RowKey::from("7")),

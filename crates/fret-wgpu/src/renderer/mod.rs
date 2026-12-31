@@ -648,6 +648,7 @@ struct Geometry {
     backdrops: Vec<BackdropDraw>,
     render_slots: Vec<RenderSlotEntry>,
     batcher: Batcher,
+    flat_order: geometry::FlatOrder,
     instances: instances::Instances,
     gpu_clips: Vec<clip::GpuClip>,
     shading_extent: [u32; 2],

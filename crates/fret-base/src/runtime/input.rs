@@ -259,11 +259,13 @@ impl BaseRuntime {
                     .chain(&delta.sessions_reset)
                     .copied(),
             ) {
-                let role = mount.input_seat_role(node);
-                let inherited = tree
-                    .parent(node)
-                    .and_then(|parent| mount.input_seat_role(parent));
-                if role.is_some() && (node == root || role != inherited) {
+                if let Some(role) = mount.input_seat_role(node)
+                    && (node == root
+                        || tree
+                            .parent(node)
+                            .and_then(|parent| mount.input_seat_role(parent))
+                            != Some(role))
+                {
                     changed |= self
                         .seat_scopes
                         .entry(instance)

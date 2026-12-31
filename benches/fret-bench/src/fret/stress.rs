@@ -130,7 +130,7 @@ fn list(id: &'static str, rows: usize, trace: &mut ChromeTraceRecorder) -> Repor
         json!((fling.inertial > 0).then_some(fling.tick_max_bytes));
     details["zero_allocation_budget_met"] =
         json!(report.profile().unwrap().zero_allocation_frames == samples());
-    report.with_details(details)
+    report.with_profile_details(details)
 }
 const STUDIO: &str = r#"@fret(1)
 extern readonly rows: VirtualAdapter<Int>
@@ -259,7 +259,7 @@ fn studio(trace: &mut ChromeTraceRecorder) -> Report {
     details["final_split_px"] = json!(width);
     details["model_rows"] = json!(10_000);
     details["scrub_updates_including_warmup"] = json!(work.changes);
-    report.with_details(details)
+    report.with_profile_details(details)
 }
 const SLOTS: usize = 128;
 const CHANNELS: usize = 40;
@@ -391,7 +391,7 @@ fn hud(trace: &mut ChromeTraceRecorder) -> Report {
     details["cpu_budget_ms"] = json!(1.0);
     details["cpu_p95_through_prepare_met"] =
         json!(profile.stage_breakdown.cpu_through_prepare.p95_ms <= 1.0);
-    report.with_details(details)
+    report.with_profile_details(details)
 }
 fn check_document(s: &Scene) {
     let columns = s.tree.children(s.node("document"));
@@ -434,19 +434,19 @@ export component Main() {
     );
     let mut gpu = Offscreen::new(SIZE, false).unwrap();
     let cold = profile_with("ColdTextSpike.cold", 0, 1, None, trace, |i| {
-        measure_frame(|| s.frame(&mut gpu, &mut (), i))
+        measure_stages(None, |stages| s.frame(&mut gpu, &mut (), i, stages))
     });
     check_document(&s);
     let profile = cold.profile().unwrap();
     assert!(profile.gpu_metrics.atlas_upload_bytes > 0);
     let first = profile.stage_breakdown.total.p50_ms;
-    reports.push(cold.with_details(s.details(&gpu)));
+    reports.push(cold.with_profile_details(s.details(&gpu)));
     let warm = run("ColdTextSpike.warm", trace, &mut s, &mut gpu, &mut (), None);
     let mut details = s.details(&gpu);
     check_document(&s);
     details["cold_minus_warm_median_ms"] =
         json!(first - warm.profile().unwrap().stage_breakdown.total.p50_ms);
-    reports.push(warm.with_details(details));
+    reports.push(warm.with_profile_details(details));
 }
 pub(super) fn run_all(reports: &mut Vec<Report>, trace: &mut ChromeTraceRecorder) {
     for (id, rows) in [("ParityList10k", 10_000), ("ParityList1m", 1_000_000)] {
