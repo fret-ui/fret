@@ -1653,11 +1653,14 @@ impl Link<'_> {
         (scope, subject): (Option<usize>, Option<usize>),
         target: Target,
     ) -> bool {
+        let rom = layer.map_or(self.mount.bundle.rom.as_ref(), |l| &l.rom);
+        if bundle.constant_dag(dag) && rom.split_lets(bundle, dag).is_empty() {
+            return false;
+        }
         let id = dag;
         let Some(root) = bundle.dag(id) else {
             return false;
         };
-        let rom = layer.map_or(self.mount.bundle.rom.as_ref(), |l| &l.rom);
         if rom.reads_keyed_table(bundle, id) {
             let keyed = &mut self.readers.keyed;
             let watches = keyed.targets.entry(target).or_default();

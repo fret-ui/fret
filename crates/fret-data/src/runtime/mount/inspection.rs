@@ -531,6 +531,11 @@ impl MountedBundle {
                     .filter(|sample| sample.active)
                     .map(|sample| sample.key.as_str()),
             )
+            .chain(
+                self.deferred_display(id)
+                    .into_iter()
+                    .flat_map(style::InitialPlan::names),
+            )
     }
     pub(crate) fn virtual_row(
         &self,
@@ -782,6 +787,15 @@ impl MountedBundle {
         name: &str,
     ) -> Option<&UiValue> {
         let published = self.active_sample(id, name)?;
+        self.candidate_sample(previous, store, published)
+    }
+
+    pub(super) fn candidate_sample<'a>(
+        &self,
+        previous: Option<&super::reload::PriorState<'_>>,
+        store: &DataStore,
+        published: &'a PublishedValue,
+    ) -> Option<&'a UiValue> {
         let origins = self.walk_property_reads(&mut published.reads.clone());
         let public = origins.known
             && origins.targets.into_iter().all(|target| {
@@ -843,6 +857,11 @@ impl MountedBundle {
         let Some(tag) = self.tag(id) else {
             return false;
         };
+        if let Some(plan) = self.deferred_display(id) {
+            return plan
+                .names()
+                .any(|key| style::property_matches(tag, name, key));
+        }
         self.bundle
             .lifecycle
             .tables

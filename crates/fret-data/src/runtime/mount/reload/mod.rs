@@ -417,9 +417,16 @@ impl<'a> BundleCandidate<'a> {
 
     pub(crate) fn property(self, store: &DataStore, staged: NodeId, name: &str) -> Option<UiValue> {
         if let Some(prepared) = self.prepared {
-            self.mount()
-                .candidate_property(Some(&prepared.prior(self.current)), store, staged, name)
-                .cloned()
+            let prior = prepared.prior(self.current);
+            if let Some(value) = self.mount().deferred_sample(self.tree, store, staged, name) {
+                self.mount()
+                    .candidate_sample(Some(&prior), store, &value)
+                    .cloned()
+            } else {
+                self.mount()
+                    .candidate_property(Some(&prior), store, staged, name)
+                    .cloned()
+            }
         } else {
             self.current
                 .projected_property(self.tree, store, staged, name)

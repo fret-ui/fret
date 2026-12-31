@@ -2,6 +2,8 @@
 
 mod computed;
 mod direct;
+mod display;
+pub(in crate::runtime::mount) use display::InitialPlan;
 mod media;
 pub(in crate::runtime::mount) use direct::{Capture, DirectPlan};
 mod pass;
@@ -1606,6 +1608,7 @@ pub(super) fn plain_gates_pass(
 }
 
 struct ProjectedBinding<'a> {
+    linked: Option<&'a display::Declaration>,
     capture: Capture,
     binding: Binding,
     name: &'a str,
@@ -1700,4 +1703,10 @@ mod fault_tests {
         assert_eq!(history.count, 320);
         assert_eq!(history.samples.len(), 64);
     }
+}
+
+#[cfg(all(test, feature = "source"))]
+thread_local! {
+    pub(in crate::runtime::mount) static FORCE_CASCADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::runtime::mount) static TRACE_PROJECTIONS: std::cell::RefCell<Option<Vec<(u64,bool)>>> = const { std::cell::RefCell::new(None) };
 }
