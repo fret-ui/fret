@@ -17,7 +17,7 @@ type Key = (u64, u32);
 #[derive(Clone, Default)]
 struct Row {
     key: Key,
-    frame: usize,
+    frames: SmallVec<[usize; 2]>,
     nodes: SmallVec<[usize; 8]>,
     roots: SmallVec<[usize; 1]>,
 }
@@ -69,12 +69,18 @@ impl RetainedKeyedLoop {
     ) {
         self.outer = frames(self.outer);
         for row in &mut self.rows {
-            row.frame = frames(row.frame);
+            for frame in &mut row.frames {
+                *frame = frames(*frame);
+            }
             for i in row.nodes.iter_mut().chain(&mut row.roots) {
                 *i = nodes(*i);
             }
         }
     }
+    pub(super) fn roots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows.iter().flat_map(|row| row.roots.iter().copied())
+    }
+
     pub(super) fn reanchor(
         &mut self,
         parent: NodeId,
@@ -123,8 +129,13 @@ impl RetainedKeyedLoop {
     ) {
         let last = self.rows.len() - 1;
         let row = &mut self.rows[last];
-        row.frame = frames.start;
-        self.flat &= frames.len() == 1;
+        // The row event patcher installs handlers but cannot allocate or
+        // transfer private state paths. Those require scoped event admission.
+        self.flat &= frames.clone().skip(1).all(|i| {
+            let instance = &mount.bundle.instances[i];
+            instance.values.is_empty() && instance.channels.is_empty()
+        });
+        row.frames.extend(frames);
         for i in nodes {
             let node = &mount.bundle.nodes[i];
             if node.parent == parent {
@@ -228,7 +239,7 @@ impl KeyedLoopScratch {
         }
         self.leaving.extend(self.lookup.values().copied());
         // Retire slots in page order, independent of the user's most recent sort.
-        self.leaving.sort_unstable_by_key(|&i| rows[i].frame);
+        self.leaving.sort_unstable_by_key(|&i| rows[i].frames[0]);
     }
 }
 
@@ -319,17 +330,13 @@ impl MountedBundle {
             .parent
             .map_or(self.bundle.root, |id| self.bundle.nodes[id].node);
         if live.parent != parent
-            || anchor.enclosing().is_some()
             || !self.bundle.virtual_windows.is_empty()
             || self.bundle.sandbox.is_some()
             || !self.bundle.dormant_children.is_empty()
             || !self.bundle.choreography.is_empty()
             || !self.scratch.row_exits.is_empty()
             || !self.scratch.exit_removals.is_empty()
-            || !self.bundle.rom.attachments.is_empty()
             || self.host.environment != options.environment
-            || !self.bundle.port_schedule.is_empty()
-            || !self.bundle.lifecycle.structure.portal_sites.is_empty()
             || live.node_keys
             || self
                 .bundle
@@ -426,8 +433,7 @@ impl MountedBundle {
                 .bundle
                 .scopes
                 .iter()
-                .enumerate()
-                .any(|(i, s)| i != scope && s.parent == anchor.parent)
+                .any(|s| !s.expansion.scopes.contains(&scope) && s.parent == anchor.parent)
         {
             return Ok(None);
         }
@@ -436,7 +442,6 @@ impl MountedBundle {
             && (!live.flat
                 || nested
                 || self.bundle.lifecycle.queries.has_subscribers()
-                || !self.bundle.lifecycle.structure.decorator_sites.is_empty()
                 || self.nearest_theme_index(anchor.parent).is_some())
         {
             return Ok(None);
@@ -444,7 +449,7 @@ impl MountedBundle {
         if nested || !live.flat {
             for (i, old) in scratch.prior.iter().enumerate() {
                 let Some(old) = *old else { return Ok(None) };
-                let frame = &self.bundle.instances[live.rows[old].frame];
+                let frame = &self.bundle.instances[live.rows[old].frames[0]];
                 if index_slot.is_some() && i != old
                     || item_slot.is_some_and(|s| frame.parameters.get(&s) != Some(&items[i]))
                 {
@@ -542,26 +547,20 @@ impl MountedBundle {
                     .keyed
                     .as_ref()
                     .is_some_and(|k| k.flat && k.rows.len() == scratch.entering.len())
-                || candidate
-                    .bundle
-                    .nodes
-                    .iter()
-                    .any(|node| node.has_lexical_style())
+                || !candidate.isolated_candidate()
+                || self.scope_changes_external_links(selection, &candidate)
                 || candidate.has_container_readers()
-                || !candidate
-                    .bundle
-                    .lifecycle
-                    .structure
-                    .decorator_sites
-                    .is_empty()
-                || !candidate.bundle.lifecycle.structure.portal_sites.is_empty()
-                || !candidate.bundle.port_schedule.is_empty()
                 || !candidate.bundle.lifecycle.events.event_sites.is_empty()
                     && !self.has_event_handlers()
             {
                 return Ok(None);
             }
-            if !self.check_row_capacity(live, scratch, candidate.bundle.nodes.len())? {
+            if !self.check_row_capacity(
+                live,
+                scratch,
+                candidate.bundle.nodes.len(),
+                candidate.bundle.instances.len() - selection.frames.len(),
+            )? {
                 return Ok(None);
             }
             Some(Box::new(Insertion::Staged(self.prepare_row_insertion(
@@ -594,27 +593,36 @@ impl MountedBundle {
         live: &RetainedKeyedLoop,
         scratch: &KeyedLoopScratch,
         count: usize,
+        entering_frames: usize,
     ) -> Result<bool, BundleError> {
+        let leaving_frames: usize = scratch
+            .leaving
+            .iter()
+            .map(|&i| live.rows[i].frames.len())
+            .sum();
         let limit = self.max_mount_nodes();
         MountLimitResource::Nodes.check(
             (self.bundle.nodes.live_len() - scratch.removed.len()).saturating_add(count),
             limit,
         )?;
         MountLimitResource::Frames.check(
-            self.bundle.instances.live_len() - scratch.leaving.len() + scratch.entering.len(),
+            self.bundle.instances.live_len() - leaving_frames + entering_frames,
             limit,
         )?;
         // Compact through normal reconciliation if different loops have
         // traded enough capacity to exhaust the bounded ordinal space.
         Ok(self.bundle.nodes.len() + count
             <= limit + scratch.removed.len() + live.vacant_nodes.len()
-            && self.bundle.instances.len() + scratch.entering.len()
-                <= limit + scratch.leaving.len() + live.vacant_frames.len())
+            && self.bundle.instances.len() + entering_frames
+                <= limit + leaving_frames + live.vacant_frames.len())
     }
 
     fn keyed_template(&self, live: &RetainedKeyedLoop) -> Option<SiteIdentity> {
         let row = live.rows.first()?;
-        let instance = &self.bundle.instances[row.frame];
+        if row.frames.len() != 1 {
+            return None;
+        }
+        let instance = &self.bundle.instances[row.frames[0]];
         let inputs = instance.loop_inputs?;
         if inputs.duplicate_group {
             return None;
@@ -653,13 +661,14 @@ impl MountedBundle {
     }
 
     fn can_recycle_keyed(&self, tree: &UiTree, row: &Row, parent: NodeId) -> bool {
-        let frame = &self.bundle.instances[row.frame];
-        !row.roots.is_empty()
+        let frame = &self.bundle.instances[row.frames[0]];
+        row.frames.len() == 1
+            && !row.roots.is_empty()
             && RecycleMode::KeyedSwap.accepts_frame(frame)
             && row.nodes.iter().all(|&index| {
                 let node = &self.bundle.nodes[index];
                 let id = node.node;
-                node.instance == row.frame
+                node.instance == row.frames[0]
                     && RecycleMode::KeyedSwap.accepts_node(tree, node)
                     && tree.parent(id)
                         == Some(if row.roots.contains(&index) {
@@ -670,7 +679,7 @@ impl MountedBundle {
                         })
                     && tree.children(id).iter().all(|&child| {
                         self.node_index(child)
-                            .is_some_and(|i| self.bundle.nodes[i].instance == row.frame)
+                            .is_some_and(|i| self.bundle.nodes[i].instance == row.frames[0])
                     })
             })
     }
@@ -688,7 +697,7 @@ impl MountedBundle {
         for i in 0..scratch.leaving.len() {
             let old = scratch.leaving[i];
             let row = &live.rows[old];
-            let instance = &self.bundle.instances[row.frame];
+            let instance = &self.bundle.instances[row.frames[0]];
             if let Some(&(ordinal, _)) = scratch.entering.get(scratch.recycled.len())
                 && self.can_recycle_keyed(tree, row, live.parent)
                 && row_identity(template, row.key) == instance.identity
@@ -831,8 +840,9 @@ impl MountedBundle {
             .ok_or(rom::INVALID)?
             .rows;
         let prefix = frames.len();
+        let frame_count: usize = rows.iter().map(|row| row.frames.len()).sum();
         if rows.len() != scratch.entering.len()
-            || candidate.bundle.instances.len() != prefix + rows.len()
+            || candidate.bundle.instances.len() != prefix + frame_count
             || !candidate.bundle.lifecycle.events.event_sites.is_empty()
                 && !self.has_event_handlers()
         {
@@ -843,9 +853,9 @@ impl MountedBundle {
             self.bundle.instances.upcoming(
                 leaving
                     .clone()
-                    .map(|row| row.frame)
+                    .flat_map(|row| row.frames.iter().copied())
                     .chain(live.vacant_frames.iter().rev().copied()),
-                rows.len(),
+                frame_count,
             ),
         );
         let nodes = self.bundle.nodes.upcoming(
@@ -891,6 +901,7 @@ impl MountedBundle {
         &mut self,
         insertion: RowInsertion,
         live: &mut RetainedKeyedLoop,
+        relink_values: &mut bool,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<Vec<Row>, BundleError> {
@@ -945,7 +956,12 @@ impl MountedBundle {
             debug_assert_eq!(slot, frames[index]);
         }
         for row in &mut rows {
-            row.frame = frames[row.frame];
+            for frame in &mut row.frames {
+                *frame = frames[*frame];
+            }
+            if row.frames.len() > 1 && !*relink_values {
+                *relink_values = !self.patch_row_arguments(&row.frames, live.slots, true);
+            }
             for node in row.nodes.iter_mut().chain(&mut row.roots) {
                 *node = nodes[*node];
             }
@@ -1016,6 +1032,7 @@ impl MountedBundle {
         {
             return Err(rom::INVALID.into());
         }
+        let mut relink_values = false;
         let end = first + live.rows.iter().map(|r| r.roots.len()).sum::<usize>();
         let mut live = self.bundle.scopes[scope].keyed.take().ok_or(rom::INVALID)?;
         // Restore the anchor before propagating any failure, including a
@@ -1043,19 +1060,31 @@ impl MountedBundle {
                 self.retire_keyed_nodes(tree, store, removed)?;
                 tree.remove_child_subtrees(live.parent, &scratch.retiring)
                     .map_err(tree_error)?;
+                let mut removed_arguments = false;
                 for &old in &scratch.leaving {
                     let row = &live.rows[old];
+                    if row.frames.len() > 1 && !relink_values {
+                        removed_arguments = true;
+                        relink_values = !self.patch_row_arguments(&row.frames, live.slots, false);
+                    }
                     for &index in row.nodes.iter().rev() {
                         self.bundle.nodes.remove(&mut live.vacant_nodes, index);
                     }
+                    for &frame in row.frames.iter().rev() {
+                        self.bundle.instances.remove(&mut live.vacant_frames, frame);
+                    }
+                }
+                if removed_arguments && !relink_values {
                     self.bundle
-                        .instances
-                        .remove(&mut live.vacant_frames, row.frame);
+                        .port_schedule
+                        .remove_vacant_arguments(&self.bundle.instances);
                 }
             }
             let mut added = insertion
                 .map(|insert| match *insert {
-                    Insertion::Staged(insert) => self.insert_rows(insert, &mut live, tree, store),
+                    Insertion::Staged(insert) => {
+                        self.insert_rows(insert, &mut live, &mut relink_values, tree, store)
+                    }
                     Insertion::Display(insert) => {
                         self.insert_display_rows(insert, &mut live, tree, store, scratch, &items)
                     }
@@ -1077,9 +1106,9 @@ impl MountedBundle {
                 tree.retire_reset_occupants(&scratch.retiring);
                 for pair in &scratch.recycled {
                     let row = &mut live.rows[pair.old];
-                    let table_reader = self.prepare_row_recycle(row.frame);
+                    let table_reader = self.prepare_row_recycle(row.frames[0]);
                     row.key = scratch.keys[pair.ordinal];
-                    let instance = &mut self.bundle.instances[row.frame];
+                    let instance = &mut self.bundle.instances[row.frames[0]];
                     instance.identity = pair.identity;
                     if let Some(inputs) = &mut instance.loop_inputs {
                         inputs.row_key =
@@ -1114,7 +1143,7 @@ impl MountedBundle {
             for (ordinal, old) in scratch.prior.iter().enumerate() {
                 let row = if let Some(old) = *old {
                     let row = std::mem::take(&mut live.rows[old]);
-                    self.patch_row(row.frame, live.slots, &items[ordinal], ordinal);
+                    self.patch_row(row.frames[0], live.slots, &items[ordinal], ordinal);
                     row
                 } else {
                     added.next().ok_or(rom::INVALID)?
@@ -1146,24 +1175,47 @@ impl MountedBundle {
             let key_read = self.bundle.scopes[scope].expansion.loops.start + 1;
             if key_read < self.bundle.scopes[scope].expansion.loops.end {
                 self.bundle.loop_dags[key_read].instance =
-                    live.rows.first().map_or(live.outer, |row| row.frame);
+                    live.rows.first().map_or(live.outer, |row| row.frames[0]);
             }
             Ok(())
         })();
         let emptied = live.rows.is_empty() && !scratch.leaving.is_empty();
         self.bundle.scopes[scope].keyed = Some(live);
         result?;
-        // Flat rows share one selector template. Its last reader disappeared.
-        if emptied && self.bundle.structural_theme_schemas != [0; 4] {
+        // Value targets precede node targets in the invalidation graph. A
+        // component argument can change that offset even with no port reads.
+        if relink_values {
+            self.relink_ports(|i| i, |i| i)?;
+            self.link_structure()?;
+            let pending = self
+                .bundle
+                .lifecycle
+                .invalidation
+                .take()
+                .ok_or(rom::INVALID)?;
+            self.bind_invalidation(tree, store);
+            self.bundle
+                .lifecycle
+                .invalidation
+                .as_mut()
+                .ok_or(rom::INVALID)?
+                .inherit_scope_work(store, pending, Some, |i| {
+                    self.bundle.instances.get(i).map(|_| i)
+                });
+        } else if emptied && self.bundle.structural_theme_schemas != [0; 4] {
             self.link_structure()?;
         }
-        self.bundle.sparse_scopes |= !scratch.leaving.is_empty()
-            || !scratch.entering.is_empty()
-            || scratch
-                .prior
-                .iter()
-                .enumerate()
-                .any(|(i, old)| *old != Some(i));
+        // A permutation changes sibling ranks, but leaves every expansion
+        // range dense. Only membership edits can punch holes in those ranges.
+        if !scratch.leaving.is_empty() || !scratch.entering.is_empty() {
+            self.bundle.sparse_scopes = true;
+            let mut enclosing = self.bundle.scopes[scope].enclosing();
+            while let Some(index) = enclosing {
+                let ancestor = &mut self.bundle.scopes[index];
+                ancestor.keyed = None;
+                enclosing = ancestor.enclosing();
+            }
+        }
         drop(lease);
         self.bundle.structure_generation = self.bundle.structure_generation.wrapping_add(1);
         let dirty = self

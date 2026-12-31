@@ -37,6 +37,8 @@ mod rich_text;
 #[cfg(feature = "source")]
 mod row_publication;
 #[cfg(feature = "source")]
+mod scoped_keyed_isolation;
+#[cfg(feature = "source")]
 mod source_compile;
 #[cfg(feature = "source")]
 mod theme_selection;

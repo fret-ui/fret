@@ -1231,15 +1231,19 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
         let dirty = self.bundle.lifecycle.invalidation.as_ref();
-        if dirty.is_some_and(|dirty| {
-            // Standalone flushes can close a layer in the same update as a
-            // structural change, before any exit snapshot exists.
-            dirty.has_dynamic_attachment()
-                || dirty.needs_portal_admission(self, tree, store, environment)
-        }) || selection.frames.iter().any(|&frame| {
-            let instance = &self.bundle.instances[frame];
-            reads_lexical_direction(&self.bundle.program, instance, |anchor| anchor.is_some())
-        }) {
+        if self.links_touch_scope(selection)
+            || dirty.is_some_and(|dirty| {
+                // Standalone flushes can close a layer in the same update as a
+                // structural change, before any exit snapshot exists.
+                dirty.pending_native_outputs(self, store)
+                    || dirty.has_dynamic_attachment()
+                    || dirty.needs_portal_admission(self, tree, store, environment)
+            })
+            || selection.frames.iter().any(|&frame| {
+                let instance = &self.bundle.instances[frame];
+                reads_lexical_direction(&self.bundle.program, instance, |anchor| anchor.is_some())
+            })
+        {
             return false;
         }
         selection.indices.iter().all(|&scope| {
