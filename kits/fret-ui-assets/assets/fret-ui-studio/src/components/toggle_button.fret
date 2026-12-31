@@ -3,13 +3,17 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
+
 import { StudioIconButtonSkin } from "./icon_button.fret"
 
-skin ToggleSkin {
+export skin StudioToggleButtonSkin {
     ...StudioIconButtonSkin
     @transition(prop: .bg, duration: 0ms, curve: .linear)
+    @transition(prop: .color, duration: 0ms, curve: .linear)
     when .checked {
         bg: $StudioTokens.accent.subtle
+        color: $StudioTokens.accent.text
         when .high_contrast { border_color: $StudioTokens.border.strong }
         when .hover { bg: $StudioTokens.surface.selected_secondary }
         when .pressed {
@@ -22,7 +26,7 @@ skin ToggleSkin {
 
 skin ToggleIconSkin(disabled: Bool = false) {
     color: $StudioTokens.text.secondary
-    when .hover && !disabled && !.checked { color: $StudioTokens.text.primary }
+    when (.hover || .pressed) && !disabled && !.checked { color: $StudioTokens.text.primary }
     when .checked && !disabled { color: $StudioTokens.accent.text }
     when disabled { color: $StudioTokens.text.disabled }
 }
@@ -38,7 +42,8 @@ export component ToggleButton(
     event change(checked: Bool)
 
     row &trigger(
-        skin: ToggleSkin,
+        skin: StudioToggleButtonSkin,
+        size: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
         align_x: .center,
         align_y: .center,
         ...root,
@@ -57,7 +62,7 @@ export component ToggleButton(
             )
                 @wire(headless::Toggle::Icon)
                 as export part icon = root: Skin<Paint>
-                @visual_from(&trigger, .hover, .checked)
+                @visual_from(&trigger, .hover, .pressed, .checked)
         }
     }
 }

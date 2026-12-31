@@ -5,14 +5,23 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { IconButton } from "../icon_button.fret"
 
-import { DisclosureSkin, InspectorChevronMotion } from "../inspector_section.fret"
+import {
+    DisclosureSkin,
+    InspectorChevron,
+    InspectorTitleSkin,
+    StudioInspectorSectionSkin,
+    StudioInspectorSectionHeaderSkin,
+} from "../inspector_section.fret"
 
 context section_label: String = ""
+
+context section_heading_level: Int? = null
 
 context section_motion: Duration = 0ms
 
 export component InspectorSectionRoot(
     label: String = t("fret-ui-studio-inspector"),
+    heading_level: Int? = null,
     default_expanded: Bool = true,
     inout? expanded: Bool,
     can_reset: Bool = false,
@@ -23,11 +32,9 @@ export component InspectorSectionRoot(
     event toggle(expanded: Bool)
     event reset()
     let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration
+    let has_trailing = has_slot(tools) || can_reset
     col(
-        w: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
+        skin: StudioInspectorSectionSkin,
         ...root,
         disabled: disabled,
         open <=>? expanded,
@@ -36,20 +43,21 @@ export component InspectorSectionRoot(
         reveal_duration: duration,
     ) as export part studio_inspector_section_root: Skin<Paint> {
         provide section_label: label
+        provide section_heading_level: heading_level
         provide section_motion: duration
         on open_change(open) => emit self::toggle(open)
         row(
-            w: 1fr,
-            align_y: .center,
-            pad_end: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_color: $StudioTokens.border.default,
+            skin: StudioInspectorSectionHeaderSkin,
+            pad_end: has_trailing ? $StudioTokens.space.sm : 0dp,
         ) {
             slot trigger {
                 InspectorSectionTrigger()
             }
-            slot tools
+            if has_slot(tools) {
+                row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                    slot tools
+                }
+            }
             if can_reset {
                 IconButton(
                     label: t("fret-ui-studio-reset-label", args: { label: label }),
@@ -70,37 +78,12 @@ export component InspectorSectionTrigger(
 ) wraps headless::Collapsible::Trigger {
     consume section_label as label
     consume section_motion as duration
-    row &trigger(
-        w: 1fr,
-        display: as_child ? .contents : .auto,
-        align_y: .center,
-        pad_start: $StudioTokens.space.sm,
-        skin: DisclosureSkin,
-        ...root,
-        a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    row(display: as_child ? .contents : .auto, skin: DisclosureSkin, ...root, a11y_label: label)
+        state_scope inspector_trigger
+        as export part trigger: Skin<Paint> {
         if !as_child {
-            stack(size: 16dp, hit: .none, a11y: .decorative)
-                as export part studio_inspector_section_trigger: Skin<Paint, Motion> {
-                icon(
-                    $Icons.chevron_right,
-                    size: 16dp,
-                    skin: InspectorChevronMotion(duration: duration),
-                    mirror_rtl: true,
-                    a11y: .decorative,
-                ) {
-                    when &trigger.open { opacity: 0.0 }
-                }
-                icon(
-                    $Icons.chevron_down,
-                    size: 16dp,
-                    skin: InspectorChevronMotion(duration: duration),
-                    a11y: .decorative,
-                    opacity: 0.0,
-                ) {
-                    when &trigger.open { opacity: 1.0 }
-                }
-            }
+            InspectorChevron(duration: duration)
+                as export part studio_inspector_section_trigger = chevrons: Skin<Paint, Motion>
         }
         slot {
             InspectorSectionTitle()
@@ -110,13 +93,24 @@ export component InspectorSectionTrigger(
 
 export component InspectorSectionTitle(...root: Props<Layout, Paint, Typography>) {
     consume section_label as label
-    text(label, w: 1fr, truncate: true, font_weight: 600, ...root)
-        as export part studio_inspector_section_title: Skin<Paint, Typography>
+    consume section_heading_level as level
+    text(
+        label,
+        skin: InspectorTitleSkin,
+        role: level != null ? .heading : .auto,
+        heading_level: level,
+        ...root,
+    ) as export part studio_inspector_section_title: Skin<Paint, Typography>
 }
 
 export component InspectorSectionTools(...root: Props<Layout, Paint, A11y>) {
-    row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, ...root)
-        as export part studio_inspector_section_tools: Skin<Paint> {
+    row(
+        w: .fit,
+        align_y: .center,
+        gap: $StudioTokens.space.xs,
+        ...root,
+        display: has_slot() ? .auto : .none,
+    ) as export part studio_inspector_section_tools: Skin<Paint> {
         slot
     }
 }

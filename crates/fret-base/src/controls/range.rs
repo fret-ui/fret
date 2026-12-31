@@ -695,18 +695,32 @@ struct ScrollBar {
 #[derive(Debug)]
 struct ScrollOverlay {
     visibility: Visibility,
+    env_high_contrast: bool,
+    last_high_contrast: bool,
     held: [bool; 2],
     idle: [Duration; 2],
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Visibility {
     Always,
     Hover,
     Scrolling,
+    Never,
 }
 
 impl ScrollOverlay {
+    fn high_contrast(&self, tree: &UiTree, root: NodeId) -> bool {
+        tree.theme_high_contrast(root) || self.env_high_contrast
+    }
+
+    pub(crate) fn contrast_changed(&mut self, tree: &UiTree, root: NodeId) -> bool {
+        let high_contrast = self.high_contrast(tree, root);
+        let changed = self.last_high_contrast != high_contrast;
+        self.last_high_contrast = high_contrast;
+        changed
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Scroll overlay projection receives both tracked parts and their axis metrics"
@@ -721,19 +735,33 @@ impl ScrollOverlay {
         moved: bool,
         dragging: bool,
     ) {
+        let high_contrast = self.high_contrast(tree, root);
+        self.last_high_contrast = high_contrast;
         if track.is_none() && thumb.is_none() {
             self.observe(index, Scroll::default(), false, false);
             return;
         }
-        let held = match self.visibility {
-            Visibility::Always => true,
-            Visibility::Hover => tree.pseudo_state(root).contains(P::HOVERED),
-            Visibility::Scrolling => track
-                .into_iter()
-                .chain(thumb)
-                .any(|node| tree.pseudo_state(node).contains(P::HOVERED)),
-        } || thumb
-            .is_some_and(|node| tree.pseudo_state(node).contains(P::FOCUS_VISIBLE))
+        if self.visibility == Visibility::Never {
+            self.held[index] = false;
+            self.idle[index] = SCROLL_HIDDEN;
+            let separate_thumb =
+                thumb.filter(|&node| track.is_none() || tree.parent(node) != track);
+            for bar in track.into_iter().chain(separate_thumb) {
+                project_scroll_opacity(tree, bar, 0.0);
+            }
+            return;
+        }
+        let held = high_contrast
+            || match self.visibility {
+                Visibility::Always => true,
+                Visibility::Hover => tree.pseudo_state(root).contains(P::HOVERED),
+                Visibility::Scrolling => track
+                    .into_iter()
+                    .chain(thumb)
+                    .any(|node| tree.pseudo_state(node).contains(P::HOVERED)),
+                Visibility::Never => false,
+            }
+            || thumb.is_some_and(|node| tree.pseudo_state(node).contains(P::FOCUS_VISIBLE))
             || dragging;
         self.observe(index, scroll, moved, held);
         let opacity = self.opacity(index, tree.reduced_motion());
@@ -938,13 +966,33 @@ impl Range {
     }
 
     pub(super) fn sync_reveal_contrast(&mut self, tree: &UiTree, store: &DataStore, root: NodeId) {
+        let high_contrast =
+            crate::controls::surface_high_contrast(tree, store, super::presenting_root(tree, root));
         if let Model::Split(split) = &mut self.model {
-            split.env_high_contrast = crate::controls::surface_high_contrast(
+            split.env_high_contrast = high_contrast;
+        }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.env_high_contrast = high_contrast;
+        }
+    }
+
+    pub(crate) fn sync_overlay_contrast(
+        &mut self,
+        tree: &UiTree,
+        store: Option<&DataStore>,
+        root: NodeId,
+    ) -> bool {
+        let Some(overlay) = &mut self.overlay else {
+            return false;
+        };
+        if let Some(store) = store {
+            overlay.env_high_contrast = crate::controls::surface_high_contrast(
                 tree,
                 store,
                 super::presenting_root(tree, root),
             );
         }
+        overlay.visibility != Visibility::Never && overlay.contrast_changed(tree, root)
     }
 
     pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
@@ -959,11 +1007,14 @@ impl Range {
                 let visibility = match visibility.as_deref() {
                     Some("hover") => Visibility::Hover,
                     Some("scrolling") => Visibility::Scrolling,
+                    Some("never") => Visibility::Never,
                     _ => Visibility::Always,
                 };
                 self.overlay
                     .get_or_insert(ScrollOverlay {
                         visibility,
+                        env_high_contrast: false,
+                        last_high_contrast: false,
                         held: [false; 2],
                         idle: [SCROLL_HIDDEN; 2],
                     })
@@ -2226,6 +2277,9 @@ impl BaseRuntime {
         {
             tree.watch_theme_contrast(control.root, false);
             split.bind(tree, bindings);
+            range.sync_reveal_contrast(tree, store, control.root);
+        } else if matches!(range.model, Model::Bar(_) | Model::Area(_)) {
+            tree.watch_theme_contrast(control.root, false);
             range.sync_reveal_contrast(tree, store, control.root);
         }
     }

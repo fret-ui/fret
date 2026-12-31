@@ -7,6 +7,8 @@ import { FocusOutlineSkin } from "./chrome.fret"
 
 export enum ScrollOrientation { Horizontal, Vertical, Both }
 
+export enum ScrollBarPlacement { Overlay, Gutter }
+
 export struct ScrollBounce {
     enabled: Bool
     resistance: Ratio
@@ -116,6 +118,7 @@ export component ScrollArea(
     label: String = t("fret-ui-app-scroll-area"),
     orientation: ScrollOrientation = .Vertical,
     visibility: Visibility = .scrolling,
+    placement: ScrollBarPlacement = .Overlay,
     reverse: Bool = false,
     pad: Length = 0dp,
     content_padding: String = "none",
@@ -131,6 +134,8 @@ export component ScrollArea(
     let resolved_pad = pad != 0dp ? pad : legacy_padding
     let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
     let track_end_pad = radii::radius_md() == 0dp ? $AppTokens.space.hairline : $AppTokens.space.xs
+    let reserve_y = placement == .Gutter && orientation != .Horizontal && visibility != .never
+    let reserve_x = placement == .Gutter && orientation != .Vertical && visibility != .never
     stack(
         key: "scroll_area",
         w: 100%,
@@ -159,7 +164,10 @@ export component ScrollArea(
                 flow(
                     w: orientation == .Vertical ? 100% : .fit,
                     h: orientation == .Horizontal ? 100% : .fit,
-                    pad: resolved_pad,
+                    pad_start: resolved_pad,
+                    pad_top: resolved_pad,
+                    pad_end: reserve_y ? resolved_pad + track_size : resolved_pad,
+                    pad_bottom: reserve_x ? resolved_pad + track_size : resolved_pad,
                     dir: orientation == .Horizontal ? .row : .col,
                     wrap: false,
                     reverse: reverse,
@@ -231,7 +239,7 @@ export component ScrollArea(
                 anchor: .bottom_end,
                 hit: .none,
                 a11y: .decorative,
-                opacity: scroll.can_scroll_x && scroll.can_scroll_y ? 1.0 : 0.0,
+                opacity: visibility != .never && scroll.can_scroll_x && scroll.can_scroll_y ? 1.0 : 0.0,
                 skin: ScrollCornerSkin,
             ) as export part corner: Skin<Paint>
         }

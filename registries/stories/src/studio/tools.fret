@@ -120,7 +120,7 @@ export component Story() {
         }
         studio::DevTools(h: 160dp)
         studio::DevToolsElement()
-        studio::StudioScrollArea(label: "Activity", h: 48dp, visibility: .Always) {
+        studio::StudioScrollArea(label: "Activity", h: 48dp, visibility: .always) {
             fill {
                 studio::LogRow(entry: { level: .Info, message: "Scene loaded", time: "00:00" })
                 studio::LogRow(entry: { level: .Info, message: "Preview ready", time: "00:01" })

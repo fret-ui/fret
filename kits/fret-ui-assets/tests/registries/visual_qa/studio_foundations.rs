@@ -266,7 +266,7 @@ fn wheel(ui: &mut FretTester, view: NodeId) {
 #[test]
 fn overlay_tracks_follow_hover_scroll_and_direction() {
     for (direction, lang) in [(Direction::Ltr, "ltr"), (Direction::Rtl, "rtl")] {
-        for policy in ["Overlay", "Always", "Hover", "Scrolling"] {
+        for policy in ["always", "hover", "scrolling", "never"] {
             let mut ui = SceneBuilder::new(
                 &format!(
                     r#"@fret(1)
@@ -288,7 +288,7 @@ export component Scene() {{
             assert_eq!(visual(&ui, view).width, 180.0);
             assert_eq!(
                 opacity(&ui),
-                if policy == "Always" { 1.0 } else { 0.0 },
+                if policy == "always" { 1.0 } else { 0.0 },
                 "{policy}"
             );
             let point = center(visual(&ui, view));
@@ -296,27 +296,84 @@ export component Scene() {{
             ui.pump(Duration::from_millis(16)).unwrap();
             assert_eq!(
                 opacity(&ui),
-                if policy == "Scrolling" { 0.0 } else { 1.0 },
+                if matches!(policy, "always" | "hover") {
+                    1.0
+                } else {
+                    0.0
+                },
                 "{policy}"
             );
             wheel(&mut ui, view);
-            assert_eq!(opacity(&ui), 1.0);
             assert_eq!(
-                visual(&ui, track).x,
-                if lang == "rtl" { 0.0 } else { 172.0 }
+                opacity(&ui),
+                if policy == "never" { 0.0 } else { 1.0 },
+                "{policy}"
             );
-            assert_eq!(
-                visual(&ui, keyed(&ui, "studio_scroll_area_horizontal_track")).y,
-                92.0
-            );
-            assert!(visual(&ui, keyed(&ui, "studio_scroll_area_thumb")).height >= 24.0);
+            if policy != "never" {
+                assert_eq!(
+                    visual(&ui, track).x,
+                    if lang == "rtl" { 0.0 } else { 172.0 }
+                );
+                assert_eq!(
+                    visual(&ui, keyed(&ui, "studio_scroll_area_horizontal_track")).y,
+                    92.0
+                );
+                assert!(visual(&ui, keyed(&ui, "studio_scroll_area_thumb")).height >= 24.0);
+            }
             let _ = ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [-10.0, -10.0]));
             settle(&mut ui);
             assert_eq!(
                 opacity(&ui),
-                if policy == "Always" { 1.0 } else { 0.0 },
+                if policy == "always" { 1.0 } else { 0.0 },
                 "{policy}"
             );
+        }
+    }
+}
+
+#[test]
+fn gutter_placement_reserves_track_inset_without_overlap_in_app_and_studio() {
+    for (name, package, vp_key, track_key, expected_track) in [
+        ("ScrollArea", "app", "scroll_area_viewport", "scroll_area_track", 10.0),
+        (
+            "StudioScrollArea",
+            "studio",
+            "studio_scroll_area_viewport",
+            "studio_scroll_area_track",
+            8.0,
+        ),
+    ] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let source = format!(
+                r#"@fret(1)
+import {{ {name} }} from "@fret_ui/{package}"
+export component Scene() {{
+    {name}(w: 180dp, h: 100dp, visibility: .always, placement: .Gutter) {{
+        frame(key: "content_item", w: 100%, h: 400dp)
+    }}
+}}
+"#
+            );
+            let ui = SceneBuilder::new(&source, [180, 100])
+                .direction(direction)
+                .mount();
+            let view = visual(&ui, keyed(&ui, vp_key));
+            let content = visual(&ui, keyed(&ui, "content_item"));
+            let track = visual(&ui, keyed(&ui, track_key));
+            assert_eq!(view.width, 180.0, "{name} {direction:?}");
+            assert_eq!(
+                content.width,
+                180.0 - expected_track,
+                "{name} {direction:?}"
+            );
+            assert_eq!(track.width, expected_track, "{name} {direction:?}");
+            if direction == Direction::Rtl {
+                assert_eq!(track.x, 0.0, "{name} rtl");
+                assert_eq!(content.x, expected_track, "{name} rtl");
+            } else {
+                assert_eq!(content.x, 0.0, "{name} ltr");
+                assert_eq!(track.x, content.width, "{name} ltr");
+            }
         }
     }
 }
@@ -326,7 +383,7 @@ fn horizontal_scroll_reverses_content_without_a_vertical_track() {
     let source = r#"@fret(1)
 import { StudioScrollArea } from "@fret_ui/studio"
 export component Scene() {
-    StudioScrollArea(orientation: .Horizontal, visibility: .Always, reverse: true, w: 160dp, h: 72dp) {
+    StudioScrollArea(orientation: .Horizontal, visibility: .always, reverse: true, w: 160dp, h: 72dp) {
         fill {
             frame(key: "first", w: 128dp, h: 48dp)
             frame(key: "last", w: 128dp, h: 48dp)
@@ -352,8 +409,8 @@ export component Scene() {
 #[test]
 fn studio_scroll_panes_share_the_full_viewport() {
     const SCENE: &str = r#"@fret(1)
-import { StudioScrollArea, StudioScrollVisibility, StudioTokens, slate_dark } from "@fret_ui/studio"
-component Pane(title: String, visibility: StudioScrollVisibility) {
+import { StudioScrollArea, StudioTokens, slate_dark } from "@fret_ui/studio"
+component Pane(title: String, visibility: Visibility) {
     col(w: 1fr, h: 100%, bg: $StudioTokens.surface.panel, radius: $StudioTokens.radius.md) {
         row(w: 100%, pad: 10dp, bg: $StudioTokens.surface.section) {
             text(title, font_weight: 600)
@@ -372,8 +429,8 @@ component Pane(title: String, visibility: StudioScrollVisibility) {
 }
 export component Scene() {
     row(w: 100vw, h: 100vh, pad: 16dp, gap: 12dp, bg: $StudioTokens.surface.frame, color: $StudioTokens.text.primary, text_style: $StudioTokens.font.body) @theme(apply: slate_dark) {
-        Pane(title: "Overlay", visibility: .Overlay)
-        Pane(title: "Always", visibility: .Always)
+        Pane(title: "Overlay", visibility: .hover)
+        Pane(title: "Always", visibility: .always)
     }
 }
 "#;
@@ -394,7 +451,7 @@ fn minimum_thumb_length_tracks_hud_scale_on_both_axes() {
         r#"@fret(1)
 import { StudioScrollArea } from "@fret_ui/studio"
 export component Scene() {
-    StudioScrollArea(w: 180dp, h: 120dp, orientation: .Both, visibility: .Always) {
+    StudioScrollArea(w: 180dp, h: 120dp, orientation: .Both, visibility: .always) {
         fill { frame(w: 4000dp, h: 4000dp) }
     }
 }

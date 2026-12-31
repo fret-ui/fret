@@ -1,6 +1,4 @@
 @fret(1)
-import { ColorChip } from "./color_picker_popover.fret"
-
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
@@ -15,6 +13,22 @@ export(package) context studio_aligned_labels: Bool = false
 
 export(package) context studio_label_ratio: Ratio = 0.38
 
+export skin StudioPropertyRowSkin {
+    w: 1fr
+    h: .fit
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+}
+
+export skin StudioColorSwatchSkin {
+    w: 24dp
+    h: 14dp
+    radius: .concentric
+    bg_clip: .padding_box
+    overflow: .clip
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.strong }
+}
+
 export(package) skin InspectorSurfaceSkin {
     bg: $StudioTokens.surface.panel
     color: $StudioTokens.text.primary
@@ -27,13 +41,29 @@ export(package) skin PropertyLabelSkin(modified: Bool = false, disabled: Bool = 
     when disabled || .disabled { color: $StudioTokens.text.disabled }
 }
 
-fn keyframe_ink(keyframe_state: KeyframeState) -> Color {
+export(package) fn keyframe_ink(keyframe_state: KeyframeState) -> Color {
     match keyframe_state {
         .Keyed => $StudioTokens.keyframe.keyed,
         .Animated => $StudioTokens.keyframe.animated,
         .Driven => $StudioTokens.keyframe.driven,
         .None => $StudioTokens.keyframe.none,
     }
+}
+
+fn swatch_alpha_checks(light: Color, dark: Color) -> Gradient {
+    linear_gradient(
+        0deg,
+        [
+            (light, 0.0),
+            (light, 0.25),
+            (dark, 0.25),
+            (dark, 0.5),
+            (light, 0.5),
+            (light, 0.75),
+            (dark, 0.75),
+            (dark, 1.0),
+        ],
+    )
 }
 
 export component PropertyGroup(
@@ -56,8 +86,11 @@ export component PropertyGroup(
             label,
             w: 1fr,
             pad_start: $StudioTokens.space.sm,
+            pad_end: $StudioTokens.space.sm,
             bg: $StudioTokens.surface.section,
             font_weight: 600,
+            line_height: $StudioTokens.font.leading_snug,
+            letter_spacing: $StudioTokens.font.tracking_tight,
             truncate: true,
             color: $StudioTokens.text.primary,
         ) as export part group_label: Skin<Paint, Typography>
@@ -85,7 +118,7 @@ component KeyframeDiamond(label: String, mark: KeyframeState) {
         w: 9dp,
         h: 9dp,
         transform: { rotate: 45deg },
-        bg: mark == .Keyed ? keyframe_ink(mark) : #0000,
+        bg: mark == .Keyed ? keyframe_ink(mark) : .transparent,
         border: { width: 1.5dp, color: keyframe_ink(mark) },
         hit: .none,
         a11y_role: .status,
@@ -169,8 +202,11 @@ export component PropertyRow(
     // Round the required inline space up to a static container query band.
     let editor_min = max(216dp, 180dp * $view.text_a11y_scale) + action_budget + $StudioTokens.space.sm
     let inline_min = editor_min + min(220dp, max(72dp, editor_min * ratio / max(0.1, 1.0 - ratio)))
+    let large_text = $view.text_a11y_scale >= 1.5
 
-    col &property(w: 1fr, h: .fit, ...root) as export part property: Skin<Paint> {
+    col &property(skin: StudioPropertyRowSkin, ...root)
+        state_scope property_row
+        as export part property: Skin<Paint> {
         let show_actions = read_only || overridden || modified || keyed || $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
         stack(w: 1fr) @container(axis: .inline) {
             flow(
@@ -190,7 +226,13 @@ export component PropertyRow(
                         pad_bottom: action_extent
                     }
                 }
-                when channels == 3 && $view.w >= 360dp {
+                when channels != 3 && large_text && container.w < 380dp {
+                    dir: .col
+                    align_y: .start
+                    pad_end: 0dp
+                    pad_bottom: 0dp
+                }
+                when channels == 3 {
                     when (container.w >= 360dp && inline_min <= 360dp) || (
                         container.w >= 420dp && inline_min <= 420dp
                     ) || (container.w >= 480dp && inline_min <= 480dp) || (
@@ -207,8 +249,12 @@ export component PropertyRow(
                     gap: $StudioTokens.space.sm,
                     pad_start: label_indent + $StudioTokens.space.sm,
                     border_start_width: 2px,
-                    border_start_color: overridden ? $StudioTokens.override.bar : #0000,
+                    border_start_color: overridden ? $StudioTokens.override.bar : .transparent,
                 ) as export part label_column: Skin<Paint> {
+                    when large_text && container.w < 380dp {
+                        w: 100%
+                        pad_end: revealed_extent
+                    }
                     slot override_marker
                     slot label {
                         text(
@@ -245,8 +291,9 @@ export component PropertyRow(
                         when container.w < 224dp || (container.w < 280dp && accessory_min > 224dp) || (
                             container.w < 380dp && accessory_min > 280dp
                         ) || (container.w < 560dp && accessory_min > 380dp) { anchor: .bottom_end }
+                        when large_text && container.w < 380dp { anchor: .top_end }
                     }
-                    when .hover || .focused || .selected || .active {
+                    when .hover || .focused || .selected || .active || scope::property_row.focus_within {
                         opacity: 1.0;
                         hit: .passthrough
                     }
@@ -367,20 +414,48 @@ export component ColorField(
 ) wraps headless::Button {
     event activate()
 
-    row(
+    let check_dark = $StudioTokens.surface.input
+    let check_light = mix_color(check_dark, $StudioTokens.text.primary, 0.18)
+
+    flow(
         w: 1fr,
+        dir: .row,
+        wrap: true,
+        align_x: .start,
         align_y: .center,
         skin: StudioButtonSkin,
+        h: clamp(
+            max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4),
+            .fit,
+            96dp,
+        ),
+        pad_start: $StudioTokens.space.md,
+        pad_end: $StudioTokens.space.md,
+        pad_y: 0.1875rem,
         ...root,
         disabled: disabled,
         a11y_label: f"{label}: {caption}",
         a11y_description: reason,
     ) as export part picker: Skin<Paint> {
         on press => emit self::activate()
-        ColorChip(color: swatch) as export part swatch = swatch: Skin<Paint>
+        stack(skin: StudioColorSwatchSkin, hit: .none, a11y: .decorative) {
+            col(w: 1fr, h: 1fr) {
+                frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_light, check_dark)) {}
+                frame(w: 1fr, h: 1fr, bg: swatch_alpha_checks(check_dark, check_light)) {}
+            }
+            frame(
+                w: 1fr,
+                h: 1fr,
+                radius: .concentric,
+                bg: swatch,
+                bg_clip: .padding_box,
+                hit: .none,
+                a11y: .decorative,
+            ) as export part swatch: Skin<Paint> {}
+        }
         text(
             caption,
-            w: 1fr,
+            w: clamp(3.5rem, 1fr, .unbounded),
             truncate: true,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
         ) as export part caption: Skin<Paint, Typography>
@@ -390,8 +465,10 @@ export component ColorField(
                 font_size: $StudioTokens.font.size_sm,
                 font_weight: 600,
                 pad_x: $StudioTokens.space.sm,
-                radius: $StudioTokens.radius.xs,
+                pad_y: 1dp,
+                radius: .concentric,
                 bg: $StudioTokens.status.warning_tint,
+                bg_clip: .padding_box,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.status.warning,
             )
         }
@@ -437,7 +514,7 @@ export component AssetReferenceField(
         text(
             caption,
             w: 1fr,
-            truncate: true,
+            truncate: .middle,
             direction: .ltr,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
         ) as export part caption: Skin<Paint, Typography>

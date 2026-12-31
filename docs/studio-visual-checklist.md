@@ -45,26 +45,26 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## 1. Workbench Chrome, Docking & Navigation
 
-- [x] **`WorkbenchTitlebar`** *(Plan 71 RTX 4090 verified)* — Clean title/document/action alignment, touch-safe targets, crisp light/dark/HC/RTL overflow handling.
-- [x] **`DockTabBar`** *(Plan 71 RTX 4090 verified)* — Crisp tab strip without nested double-boxes, clean active tab top/bottom indicator, subtle close button reveal, pinned-tab affordance, overflow menu reachable.
-- [x] **`SplitPanel`** *(Plan 71 RTX 4090 verified)* — Crisp 1px hairline divider at rest with clear hover/drag highlight, axis resize cursor, double-click reset.
-- [x] **`StatusBar`** *(Plan 71 RTX 4090 verified)* — Quiet single-line bottom strip, tabular metrics, crisp separators.
-- [x] **`MenuBar`** *(Plan 71 RTX 4090 verified)* — Tight desktop menu rhythm, clean active trigger pill, safe submenu navigation.
-- [x] **`ToolStrip`** *(Plan 71 RTX 4090 verified)* — Crisp tool mode pills (Move/Rotate/Scale), readable shortcut hints in Dark/Light/HC, zero noisy chrome.
-- [x] **`IconButton` / `ToggleButton`** *(Plan 71 RTX 4090 verified)* — Concentric `24/28dp` square targets, explicit `color:` inheritance across hover/selected/disabled/HC.
-- [x] **`Breadcrumb`** *(Plan 71 RTX 4090 verified)* — Compact muted path ancestors, sharp current segment, LTR-isolated asset paths.
-- [x] **`StudioScrollArea`** *(Plan 71 RTX 4090 verified)* — Overlay/thin scrollbars synchronized with single source of truth, zero layout shift.
+- [x] **`WorkbenchTitlebar`** — Converged facade + compound on `WorkbenchTitlebarSkin` / `WorkbenchTitlebarActionsSkin`, unbroken 1px bottom hairline under menus, native `truncate: .middle` document paths, `has_slot` tools collapse, touch-safe targets across Dark/Slate/Light/HC/RTL/2×.
+- [x] **`DockTabBar`** — Converged facade + compound on `DockTabBarHeaderSkin` / `DockTabSkin` / `DockCloseSkin` / `DockDirtyDotSkin` / `DockReorderGripSkin`, Zed single-owner `border_end` hairline, `state_scope dock_tab` (`.focus_within` safe) dirty/close exclusivity, circular `corner_smoothing: 0.0` dirty dot, container-scoped `DockTabBarTools`, reduced-motion/HC FLIP guards.
+- [x] **`SplitPanel`** — Exported `SplitHandleSkin` with axis resize cursors, 1px hairline + 11dp hit slop, `quiet_handle` hover/focus discoverability, double-click reset.
+- [x] **`StatusBar`** — Exported `StatusBarSkin` / `StatusBarMetricSkin` / `StatusBarChordSkin`, elastic `Kbd` chord pills (zero clipping at 2× RTL), tabular LTR metrics, container-scoped priority yielding.
+- [x] **`MenuBar`** — Converged facade + compound on `StudioMenuBarSkin` / `StudioMenuTriggerSkin`, `has_slot` trailing/leading collapse, clean transparent disabled triggers, hover sibling switch, safe submenu navigation.
+- [x] **`ToolStrip`** — Exported `StudioToolItemSkin` / `StudioToolJoinedSkin`, contiguous `@item_group` mode pills with zero double interior borders, crisp 1px separators, priority overflow, LTR shortcuts, multi-line narrow tooltips.
+- [x] **`IconButton` / `ToggleButton`** — Exported `StudioButtonSkin` / `StudioIconButtonSkin` / `StudioToggleButtonSkin`, coarse `>= 44dp` target parity, `bg_clip: .padding_box`, explicit `color:` inheritance across hover/checked/disabled/HC.
+- [x] **`Breadcrumb`** — Exported `StudioBreadcrumbLinkSkin` / `StudioBreadcrumbCurrentSkin`, single-line `wrap: false` with native `truncate: .middle` shrinking ancestors + crisp selectable `aria_current: .page` current segment, 2× accessibility wrap, LTR paths with RTL-mirrored chevrons.
+- [x] **`StudioScrollArea`** — Exported `StudioScrollViewportSkin` / `StudioScrollTrackSkin` / `StudioScrollThumbSkin`, `Props<Layout - pad>` viewport partition, unified built-in `Visibility` (`.always` / `.hover` / `.scrolling` / `.never` with automatic High Contrast discoverability) × orthogonal `ScrollBarPlacement` (`.Overlay` / `.Gutter`), circular thumbs (`corner_smoothing: 0.0`), zero layout shift.
 
 ---
 
 ## 2. Inspector, Numeric Scrubbers & Reference Fields
 
 - [x] **`WorkbenchInspector` / `PropertyInspector`** *(Plan 71 RTX 4090 verified)* — Removed stray vertical hairline under Inspector header; crisp `38%/62%` column alignment; zero overflow at narrow dock widths.
-- [x] **`InspectorSection`** *(Plan 71 RTX 4090 verified)* — Quiet collapsible header with crisp chevron, clean bottom hairline, consistent inner padding.
-- [x] **`PropertyGroup` / `PropertyRow`** *(Plan 71 RTX 4090 verified)* — Balanced label/control baseline, clear override bar + hover reset affordance, diamond keyframe icon, read-only lock + copy affordance.
-- [x] **`ScrubNumber`** *(Plan 71 RTX 4090 verified)* — Clean subtle range fill bar without stray bottom underline artifact, crisp click-to-edit vs drag-to-scrub states, `Mixed` consensus badge, `tabular-nums`.
-- [x] **`Vec2Row` / `Vec3Row` / `Vec4Row`** *(Plan 71 RTX 4090 verified)* — Crisp `2.5–3dp` X/Y/Z/W left color hairlines (no full-box neon tint), shared numeric baseline, proportional-link affordance.
-- [x] **`ColorField`** *(Plan 71 RTX 4090 verified)* — Crisp swatch border, readable HDR/EV badge in Light/Dark/HC, clean alpha checkerboard contrast.
+- [x] **`InspectorSection`** — Converged facade + compound on `StudioInspectorSectionSkin` / `StudioInspectorSectionHeaderSkin`, optional `heading_level: 1..=6` projection, `has_slot` empty tools collapse, unified 14dp chevron, clean bottom hairline.
+- [x] **`PropertyGroup` / `PropertyRow`** — Exported `StudioPropertyRowSkin` / `StudioColorSwatchSkin`, `state_scope property_row` quiet progressive disclosure, container-scoped narrow 2× label stacking while keeping 1× `.split_lead` column-divider sync, override bar + diamond keyframe + read-only copy affordance.
+- [x] **`ScrubNumber`** — Exported `StudioInputSkin` / `StudioScrubNumberSkin` (`bg_clip: .padding_box`), desktop `.default` stepper cursor, `@item_group` joined steppers, full-height stretch 3dp axis bars with zero bottom notch, `Mixed` zero-width guard, `tabular-nums`, and range-bar HC/focus-inset parity.
+- [x] **`Vec2Row` / `Vec3Row` / `Vec4Row`** — Flat unified responsive breakpoints, `export on` forwarding, crisp 3dp X/Y/Z/W axis hairlines, proportional-link HC contrast, single-receipt multi-axis scrub.
+- [x] **`ColorField`** — Concentric `StudioColorSwatchSkin` over alpha checkerboard, elastic narrow-2× flow with concentric `HDR` badge, crisp Light/Dark/Slate/HC contrast.
 - [x] **`ColorPickerPopover` / `WorkbenchColorPicker` / `ColorPickerPalette`** *(Plan 71 RTX 4090 verified)* — Crisp SV square/hue/alpha handles, accurate RTL marker alignment, active mode never overridden by hover, unbounded HDR/EV numeric parity.
 - [x] **`AssetReferenceField` / `EntityReferenceField`** *(Plan 71 RTX 4090 verified)* — Dashed outline when unassigned, selectable diagnostic path, clean picker/clear triggers.
 - [x] **`AssetPickerPopover` / `AssetPickerRow`** *(Plan 71 RTX 4090 verified)* — Crisp search header, clear thumbnail + metadata hierarchy, explicit hover/selected contrast.
@@ -86,7 +86,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 ## 4. Command, Context Menus & Specialized Editors
 
 - [x] **`CommandPalette` (`CommandGroup` / `CommandOption` / `CommandSeparator`)** *(Plan 71 RTX 4090 verified)* — Neutral graphite monochrome modal matching Plan 65 `cmdk++` polish (live bold match highlights, leading icons, `Kbd` pills, breadcrumbs).
-- [x] **`ContextMenu` / `Submenu`** *(Plan 71 RTX 4090 verified)* — Compact desktop menu item height, clean icon/check alignment, trailing shortcuts, crisp border & shadow.
+- [x] **`ContextMenu` / `Submenu`** — Converged facade + compound on `StudioMenuSurfaceSkin` / `StudioMenuRowSkin` / `StudioMenuCheckSkin` / `StudioMenuHeadingSkin` / `StudioMenuShortcutSkin`, quiet resting checked/radio rows with crisp accent marks, flat borderless submenu triggers, concentric row radii, tabular LTR shortcuts, preserved mount-time `default_checked` ownership.
 - [x] **`DopesheetEditor`** *(Plan 71 RTX 4090 verified)* — Upgraded to `dopesheet v0.5.0` (`LayerRevisions` playhead-only fast path, 1-2-5 `ValueAxis` ticks, variable row heights, Retime Cage, clean Dark/Light/HC themes, zero clipping at `2×` text scale).
 - [x] **`TimelineEditor` / `DopeSheet` / `CurveEditor`** *(Plan 71 RTX 4090 verified)* — Clean ruler ticks, crisp keyframe diamonds, subtle grid hairlines, explicit drag/press feedback.
 - [x] **`CanvasEditors` / `BezierCurve` / `GradientRamp`** *(Plan 71 RTX 4090 verified)* — Crisp control handles, clear selected handle ring, accurate color stops.

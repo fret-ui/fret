@@ -15,6 +15,21 @@ import { Breadcrumb, BreadcrumbItem } from "../breadcrumb.fret"
 
 import { StatusBarChord } from "./status_bar.fret"
 
+export skin WorkbenchTitlebarSkin {
+    w: 1fr
+    align_y: .center
+    bg: $StudioTokens.surface.frame
+    box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.border.subtle }
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+}
+
+export skin WorkbenchTitlebarActionsSkin {
+    w: .fit
+    h: 1fr
+    align_y: .center
+}
+
 export component WorkbenchTitlebarRoot(
     title: String = t("fret-ui-studio-workbench"),
     menus: List<MenuItem> = [],
@@ -33,26 +48,24 @@ export component WorkbenchTitlebarRoot(
     event command(key: RowKey)
     event check(request: MenuCheckRequest)
     event navigate(key: RowKey)
-    event minimize()
-    event maximize()
-    event close()
-    event restore()
     let chrome_min = controls ? studio_target($env.pointer_coarse, 32dp) : 32dp
 
     row(
-        w: 1fr,
+        skin: WorkbenchTitlebarSkin,
         h: max(chrome_min, max($StudioDensityTokens.density.chrome, 1.75rem)),
         pad_start: safe_leading,
         pad_end: safe_trailing,
-        align_y: .center,
-        bg: $StudioTokens.surface.frame,
-        box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.border.subtle },
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
         ...root,
     ) as export part studio_workbench_titlebar_root: Skin<Paint> @container(axis: .inline) {
         if len(menus) > 0 {
-            MenuBar(menus: menus, w: .fit, h: 1fr, wrap: false, border_bottom_width: 0px) {
+            MenuBar(
+                menus: menus,
+                w: .fit,
+                h: 1fr,
+                wrap: false,
+                bg: .transparent,
+                border_bottom_width: 0px,
+            ) {
                 on select(key) => emit self::command(key)
                 on check(request) => emit self::check(request)
             }
@@ -70,7 +83,9 @@ export component WorkbenchTitlebarRoot(
                 WorkbenchTitlebarDocument(title: title)
             }
         }
-        slot tools
+        if has_slot(tools) {
+            slot tools
+        }
         if controls {
             WorkbenchTitlebarActions(
                 maximized: maximized,
@@ -79,18 +94,22 @@ export component WorkbenchTitlebarRoot(
                 maximize_label: maximize_label,
                 close_label: close_label,
             ) {
-                on minimize => emit self::minimize()
-                on maximize => emit self::maximize()
-                on restore => emit self::restore()
-                on close => emit self::close()
+                export part { maximize }
+                export on { minimize, maximize, restore, close }
             }
         }
     }
 }
 
 export component WorkbenchTitlebarDragRegion() {
-    row(key: "titlebar-drag", w: 1fr, h: 1fr, align_y: .center, hit: .passthrough)
-        as export part studio_workbench_titlebar_drag_region: Skin<Paint> {
+    row(
+        key: "titlebar-drag",
+        w: 1fr,
+        h: 1fr,
+        pad_x: $StudioTokens.space.sm,
+        align_y: .center,
+        hit: .passthrough,
+    ) as export part studio_workbench_titlebar_drag_region: Skin<Paint> {
         slot
     }
 }
@@ -100,7 +119,8 @@ export component WorkbenchTitlebarDocument(title: String) {
         title,
         w: 1fr,
         text_align: .center,
-        truncate: true,
+        truncate: .middle,
+        line_height: $StudioTokens.font.leading_snug,
         color: $StudioTokens.text.secondary,
         hit: .none,
     ) as export part studio_workbench_titlebar_document: Skin<Paint, Typography>
@@ -110,11 +130,20 @@ export component WorkbenchTitlebarTools(
     pending_chord: String? = null,
     chord_feedback: String? = null,
 ) {
-    row(w: .fit, align_y: .center, gap: $StudioTokens.space.md, pad_x: $StudioTokens.space.sm)
-        as export part studio_workbench_titlebar_tools: Skin<Paint> {
-        slot
-        slot chord {
-            StatusBarChord(pending_chord: pending_chord, chord_feedback: chord_feedback)
+    let show_chord = (pending_chord ?? "") != "" || (chord_feedback ?? "") != ""
+    if has_slot() || has_slot(chord) || show_chord {
+        row(
+            w: clamp(0dp, .fit, 1fr),
+            align_y: .center,
+            gap: $StudioTokens.space.md,
+            pad_x: $StudioTokens.space.sm,
+        ) as export part studio_workbench_titlebar_tools: Skin<Paint> {
+            slot
+            if has_slot(chord) || show_chord {
+                slot chord {
+                    StatusBarChord(pending_chord: pending_chord, chord_feedback: chord_feedback)
+                }
+            }
         }
     }
 }
@@ -130,9 +159,10 @@ export component WorkbenchTitlebarActions(
     event minimize()
     event maximize()
     event close()
-    let control_width = studio_target($env.pointer_coarse, 40dp)
     event restore()
-    row(w: .fit, h: 1fr, ...root) as export part studio_workbench_titlebar_actions: Skin<Paint> {
+    let control_width = studio_target($env.pointer_coarse, 40dp)
+    row(skin: WorkbenchTitlebarActionsSkin, ...root)
+        as export part studio_workbench_titlebar_actions: Skin<Paint> {
         IconButton(
             key: "titlebar-minimize",
             label: minimize_label,
@@ -148,7 +178,7 @@ export component WorkbenchTitlebarActions(
             icon: $Icons.copy,
             w: control_width,
             h: 1fr,
-        ) {
+        ) as export part maximize = trigger: Skin<Paint> {
             on activate => {
                 if maximized {
                     emit self::restore()

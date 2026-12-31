@@ -3,19 +3,18 @@ import { NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
-import { StudioDensityTokens } from "../../themes/density.fret"
-
 import {
     MenuItem,
     MenuPresentation,
     MenuCheckRequest,
     MenuFlyout,
+    StudioMenuTriggerSkin,
     menu_trigger,
     plugin_option,
     PluginMenu,
 } from "../context_menu.fret"
 
-import { MenuTriggerSkin } from "../context_menu.fret"
+import { StudioMenuBarSkin } from "../menu_bar.fret"
 
 import { ContextMenuAction, MenuPopupSurface } from "./context_menu.fret"
 
@@ -37,31 +36,32 @@ export component MenuBarRoot(
     event check(request: MenuCheckRequest)
 
     flow(
-        w: 1fr,
-        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
+        skin: StudioMenuBarSkin,
         wrap: true,
         align_y: .center,
-        pad_x: $StudioTokens.space.sm,
-        gap: $StudioTokens.space.xs,
-        bg: $StudioTokens.surface.frame,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        border_bottom_width: $StudioTokens.border.divider_width,
-        border_bottom_color: $StudioTokens.border.subtle,
         ...root,
         value: 0u64,
         a11y_label: label,
     ) as export part studio_menu_bar_root: Skin<Paint> {
         on select(key) => {
             if let k = key {
-                emit self::select(k)
+                if len(menus) == 0 && len(plugin_menus) == 0 {
+                    emit self::select(k)
+                }
             }
         }
         if let name = icon_name {
-            NamedIcon(name: name, color: $StudioTokens.text.primary, a11y: .decorative)
+            NamedIcon(
+                name: name,
+                size: $StudioTokens.control.icon_size,
+                color: $StudioTokens.text.primary,
+                a11y: .decorative,
+            )
         }
         provide bar_group: group
-        slot
+        if has_slot() {
+            slot
+        }
         for item, index in menus key item.id {
             let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
             MenuFlyout(
@@ -86,6 +86,11 @@ export component MenuBarRoot(
             ) @wire(headless::MenuBar::Entry) {
                 on select(key) => emit self::select(key)
                 on fallback(key) => emit self::fallback(key)
+            }
+        }
+        if has_slot(trailing) {
+            row(w: flex_fit(1), align_x: .end, align_y: .center, gap: $StudioTokens.space.sm) {
+                slot trailing
             }
         }
     }
@@ -130,13 +135,15 @@ export component MenuBarTrigger(
 ) wraps headless::Menu::Trigger {
     row(
         w: .fit,
-        skin: MenuTriggerSkin,
+        skin: StudioMenuTriggerSkin,
         align_y: .center,
-        pad_x: $StudioTokens.space.md,
         ...root,
         item_key: item_key,
         a11y_label: label,
     ) as export part trigger: Skin<Paint> {
+        if has_slot(leading) {
+            slot leading
+        }
         slot {
             text(label) as export part studio_menu_bar_trigger: Skin<Paint, Typography>
         }
@@ -154,6 +161,7 @@ export component MenuBarItem(
     item_key: RowKey,
     shortcut: String = "",
     disabled: Bool = false,
+    destructive: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Menu::Entry {
@@ -163,6 +171,7 @@ export component MenuBarItem(
         item_key: item_key,
         shortcut: shortcut,
         disabled: disabled,
+        destructive: destructive,
         close_on_select: close_on_select,
         ...root,
     ) as export part entry = entry {

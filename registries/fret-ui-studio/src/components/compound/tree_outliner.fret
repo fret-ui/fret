@@ -107,7 +107,7 @@ export component TreeOutlinerRoot(
                         host_slot(w: 1fr, h: .fit, key: "outliner-content")
                             @wire(headless::TreeView::Content)
                         stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
-                            StudioCollectionScrollBar(label: label, visibility: .Overlay)
+                            StudioCollectionScrollBar(label: label, visibility: .hover)
                         }
                     }
                 }

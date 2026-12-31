@@ -1,5 +1,11 @@
 @fret(1)
-import { ToolItem, ToolGroupItem, ToolOverflow, tool_selected } from "../tool_strip.fret"
+import {
+    ToolItem,
+    ToolGroupItem,
+    ToolOverflow,
+    StudioToolDividerSkin,
+    tool_selected,
+} from "../tool_strip.fret"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
@@ -13,23 +19,32 @@ context strip_active: RowKey? = null
 
 context strip_compact: Bool = false
 
+context strip_joined: Bool = false
+
 export component ToolStripRoot(
     label: String = t("fret-ui-studio-viewport-tools"),
+    icon_names: List<String?> = [],
+    bindings: List<ShortcutBinding> = [],
     tools: List<ToolItem> = [],
     active_key: RowKey? = null,
     exclusive: Bool = false,
     vertical: Bool = false,
     compact: Bool = false,
     priority_count: Int = -1,
+    overflow_label: String = t("fret-ui-studio-more-tools"),
     separator_before: List<RowKey> = [],
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Toolbar {
     event activate(RowKey)
+    let overflow = !vertical && priority_count >= 0 && priority_count < len(tools)
+    let joined = exclusive && len(separator_before) == 0
+
     flow(
         w: vertical ? .fit : 1fr,
         h: .fit,
         dir: vertical ? .col : .row,
         wrap: false,
+        align_y: vertical ? .start : .center,
         gap: $StudioTokens.space.sm,
         a11y_label: label,
         ...root,
@@ -39,25 +54,48 @@ export component ToolStripRoot(
         provide strip_exclusive: exclusive
         provide strip_active: active_key
         provide strip_compact: compact
+        provide strip_joined: false
         slot {
-            for item, index in tools key item.id {
-                row(w: .fit) {
-                    when !vertical && priority_count >= 0 && index >= priority_count {
-                        when container.w < 320dp { display: .none }
-                    }
-                    ToolStripItem(
-                        item: item,
-                        separator_before: separator_before,
-                        first: index == 0,
-                    ) {
-                        on activate(key) => emit self::activate(key)
+            flow(
+                w: vertical ? .fit : (overflow ? clamp(0dp, .fit, 1fr) : 1fr),
+                h: .fit,
+                dir: vertical ? .col : .row,
+                wrap: false,
+                gap: joined ? 0dp : $StudioTokens.space.sm,
+            ) @item_group {
+                when overflow && priority_count == 0 { when container.w < 320dp { display: .none } }
+                for item, index in tools key item.id {
+                    row(w: .fit) state_scope studio_tool_slot {
+                        when overflow && index >= priority_count {
+                            when container.w < 320dp { display: .none }
+                        }
+                        ToolGroupItem(
+                            item: item,
+                            icon_name: index < len(icon_names) ? icon_names[index] : null,
+                            binding: index < len(bindings) ? bindings[index] : {},
+                            selected: tool_selected(item, exclusive, active_key),
+                            exclusive: exclusive,
+                            compact: compact,
+                            vertical: vertical,
+                            separator_before: separator_before,
+                            first: index == 0,
+                            joined: joined,
+                        ) @wire(headless::Toolbar::Item) {
+                            on activate => emit self::activate(item.id)
+                        }
                     }
                 }
             }
-            if !vertical && priority_count >= 0 && priority_count < len(tools) {
+            if overflow {
                 row(w: .fit) {
                     when container.w >= 320dp { display: .none }
-                    ToolStripOverflow(tools: tools, first: priority_count) {
+                    ToolStripOverflow(
+                        tools: tools,
+                        icon_names: icon_names,
+                        bindings: bindings,
+                        first: priority_count,
+                        label: overflow_label,
+                    ) {
                         on activate(key) => emit self::activate(key)
                     }
                 }
@@ -66,10 +104,19 @@ export component ToolStripRoot(
     }
 }
 
-export component ToolStripGroup(...root: Props<Layout, Paint, A11y>) {
+export component ToolStripGroup(joined: Bool? = null, ...root: Props<Layout, Paint, A11y>) {
     consume strip_vertical as vertical
-    flow(w: .fit, h: .fit, dir: vertical ? .col : .row, gap: $StudioTokens.space.sm, ...root)
-        as export part studio_tool_strip_group: Skin<Paint> {
+    consume strip_exclusive as exclusive
+    let is_joined = joined ?? exclusive
+    flow(
+        w: .fit,
+        h: .fit,
+        dir: vertical ? .col : .row,
+        wrap: false,
+        gap: is_joined ? 0dp : $StudioTokens.space.sm,
+        ...root,
+    ) @item_group as export part studio_tool_strip_group: Skin<Paint> {
+        provide strip_joined: is_joined
         slot
     }
 }
@@ -87,7 +134,8 @@ export component ToolStripItem(
     consume strip_active as active
     consume strip_exclusive as exclusive
     consume strip_compact as compact
-    row(w: .fit, ...root) as export part item: Skin<Paint> {
+    consume strip_joined as joined
+    row(w: .fit, ...root) state_scope studio_tool_slot as export part item: Skin<Paint> {
         slot {
             for current in [item] key current.id {
                 ToolGroupItem(
@@ -100,6 +148,7 @@ export component ToolStripItem(
                     vertical: vertical,
                     separator_before: separator_before,
                     first: first,
+                    joined: joined,
                 ) as export part studio_tool_strip_item: Skin<Paint> {
                     on activate => emit self::activate(current.id)
                 }
@@ -111,9 +160,9 @@ export component ToolStripItem(
 export component ToolStripDivider() {
     consume strip_vertical as vertical
     frame(
-        w: vertical ? 24dp : 1px,
-        h: vertical ? 1px : 24dp,
-        bg: $StudioTokens.border.separator,
+        w: vertical ? 24dp : $StudioTokens.border.divider_width,
+        h: vertical ? $StudioTokens.border.divider_width : 24dp,
+        skin: StudioToolDividerSkin,
         hit: .none,
         a11y: .decorative,
     ) as export part studio_tool_strip_divider: Skin<Paint> {}
@@ -121,6 +170,8 @@ export component ToolStripDivider() {
 
 export component ToolStripOverflow(
     tools: List<ToolItem>,
+    icon_names: List<String?> = [],
+    bindings: List<ShortcutBinding> = [],
     first: Int = 0,
     label: String = t("fret-ui-studio-more-tools"),
     ...root: Props<Layout, Paint, A11y>,
@@ -130,6 +181,8 @@ export component ToolStripOverflow(
     consume strip_exclusive as exclusive
     ToolOverflow(
         tools: tools,
+        icon_names: icon_names,
+        bindings: bindings,
         first: first,
         label: label,
         active_key: active,

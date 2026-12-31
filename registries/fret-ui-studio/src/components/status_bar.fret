@@ -9,7 +9,7 @@ import { StudioDensityTokens } from "../themes/density.fret"
 
 export enum StatusTone { Neutral, Info, Success, Warning, Danger }
 
-fn status_ink(tone: StatusTone) -> Color {
+export(package) fn status_ink(tone: StatusTone) -> Color {
     match tone {
         .Info => $StudioTokens.status.info,
         .Success => $StudioTokens.status.success,
@@ -19,17 +19,33 @@ fn status_ink(tone: StatusTone) -> Color {
     }
 }
 
-skin StatusBarSkin(tone: StatusTone = .Neutral) {
+export skin StatusBarSkin(tone: StatusTone = .Neutral) {
     h: clamp($StudioDensityTokens.density.status, .fit, 56dp)
     gap: $StudioTokens.space.md
     pad_start: $StudioTokens.space.md
     pad_end: $StudioTokens.space.md
+    pad_y: $StudioTokens.space.xs
     bg: $StudioTokens.surface.frame
     border_top_width: $StudioTokens.border.divider_width
     border_color: $StudioTokens.border.separator
     color: status_ink(tone)
     text_style: $StudioTokens.font.body
     font_size: $StudioTokens.font.size_sm
+    line_height: $StudioTokens.font.leading_snug
+}
+
+export skin StatusBarMetricSkin {
+    font_numeric: .tabular
+    direction: .ltr
+    color: $StudioTokens.text.secondary
+    line_height: $StudioTokens.font.leading_snug
+}
+
+export skin StatusBarChordSkin {
+    w: clamp(0dp, .fit, 1fr)
+    direction: .ltr
+    align_y: .center
+    gap: $StudioTokens.space.sm
 }
 
 export component StatusBar(
@@ -46,14 +62,17 @@ export component StatusBar(
     let has_pending_chord = (pending_chord ?? "") != ""
     let has_chord_feedback = (chord_feedback ?? "") != ""
     row &status_bar(w: 100%, skin: StatusBarSkin(tone: tone), align_y: .center, ...root)
+        @container(axis: .inline)
         as export part status: Skin<Paint, Typography> {
         if let name = icon_name {
             NamedIcon(name: name, color: status_ink(tone), a11y: .decorative)
         }
         text(
             label,
-            w: 1fr,
+            w: clamp(2rem, 1fr, .unbounded),
+            max_lines: 1,
             truncate: true,
+            line_height: $StudioTokens.font.leading_snug,
             color: status_ink(tone),
             selectable: true,
             a11y_role: .status,
@@ -63,52 +82,57 @@ export component StatusBar(
         if frame != null {
             text(
                 t("fret-ui-studio-frame", args: { label: f"{frame ?? 0.0:.0}" }),
-                font_numeric: .tabular,
-                direction: .ltr,
-                color: $StudioTokens.text.secondary,
+                skin: StatusBarMetricSkin,
+                max_lines: 1,
                 truncate: true,
-            ) as export part frame: Skin<Paint, Typography>
+            ) as export part frame: Skin<Paint, Typography> {
+                when container.w < 24rem { display: .none }
+            }
         }
         if fps != null {
             text(
                 t("fret-ui-studio-fps", args: { label: f"{fps ?? 0.0:.1}" }),
-                font_numeric: .tabular,
-                direction: .ltr,
-                color: $StudioTokens.text.secondary,
+                skin: StatusBarMetricSkin,
+                max_lines: 1,
                 truncate: true,
-            ) as export part fps: Skin<Paint, Typography>
+            ) as export part fps: Skin<Paint, Typography> {
+                when container.w < 24rem { display: .none }
+            }
         }
         if metric != "" {
-            text(
-                metric,
-                font_numeric: .tabular,
-                direction: .ltr,
-                color: $StudioTokens.text.secondary,
-                truncate: true,
-                selectable: true,
-            ) as export part metric: Skin<Paint, Typography>
+            text(metric, skin: StatusBarMetricSkin, max_lines: 1, truncate: true, selectable: true)
+                as export part metric: Skin<Paint, Typography> {
+                when (has_pending_chord || has_chord_feedback) && container.w < 24rem {
+                    display: .none
+                }
+            }
         }
         if has_pending_chord || has_chord_feedback {
-            row(
-                w: .fit,
-                align_y: .center,
-                gap: $StudioTokens.space.sm,
-                a11y_role: .status,
-                a11y_live: .polite,
-            ) as export part chord_status: Skin<Paint, Typography> {
+            row(skin: StatusBarChordSkin, a11y_role: .status, a11y_live: .polite)
+                as export part chord_status: Skin<Paint, Typography> {
                 if has_pending_chord {
-                    Kbd(chord: pending_chord, active: true, h: 18dp, pad_y: 0dp)
+                    Kbd(
+                        chord: pending_chord,
+                        active: true,
+                        h: clamp(18dp, .fit, 48dp),
+                        pad_y: 0.125rem,
+                        letter_spacing: $StudioTokens.font.tracking_widest,
+                    )
                 }
                 if has_chord_feedback {
                     text(
                         chord_feedback ?? "",
                         color: has_pending_chord ? $StudioTokens.accent.text : $StudioTokens.status.warning,
+                        line_height: $StudioTokens.font.leading_snug,
+                        max_lines: 1,
                         truncate: true,
                         selectable: true,
                     ) as export part chord_feedback: Skin<Paint, Typography>
                 }
             }
         }
-        slot trailing
+        if has_slot(trailing) {
+            slot trailing
+        }
     }
 }

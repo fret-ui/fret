@@ -3,15 +3,16 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import {
-    StudioPopupSkin,
-    studio_popup_enter,
-    studio_popup_exit,
-} from "../asset_picker_popover.fret"
+import { studio_popup_enter, studio_popup_exit } from "../asset_picker_popover.fret"
+
+import { StudioCollectionScrollBar } from "../scroll_area.fret"
 
 import {
-    MenuRowSkin,
-    MenuTriggerSkin,
+    StudioMenuSurfaceSkin,
+    StudioMenuRowSkin,
+    StudioMenuTriggerSkin,
+    StudioMenuCheckSkin,
+    StudioMenuShortcutSkin,
     MenuCheckRequest,
     PluginMenu,
     MenuEntry,
@@ -72,9 +73,9 @@ export component ContextMenuPopupRoot(
         }
         slot target
         slot {
-            ContextMenuPopupContent() {
+            ContextMenuPopupContent(a11y_label: label) {
                 for entry, index in plugin_menus key entry.id {
-                    col(w: 1fr, h: .fit, key: f"entry-{index}") {
+                    col(w: 1fr, h: .fit, radius: .concentric, key: f"entry-{index}") {
                         if len(entry.items) > 0 {
                             MenuFlyout(
                                 item: plugin_option(entry),
@@ -100,7 +101,12 @@ export component ContextMenuPopupRoot(
                 }
                 for entry, index in items key entry.id {
                     let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-                    col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
+                    col(
+                        w: 1fr,
+                        h: .fit,
+                        radius: .concentric,
+                        key: f"entry-{len(plugin_menus) + index}",
+                    ) {
                         if len(entry.items) > 0 {
                             MenuFlyout(
                                 item: leaf(entry),
@@ -147,17 +153,22 @@ export component ContextMenuPopupContent(...root: Props<Layout, Paint, A11y>) wr
     }
 }
 
-export(package) component MenuPopupSurface(...root: Props<Layout, Paint, A11y>) {
-    scroll_view(
-        w: clamp(min(192dp, 100vw), .fit, min(320dp, 100vw)),
-        h: clamp(0dp, .fit, 320dp),
+export(package) component MenuPopupSurface(
+    label: String = t("fret-ui-studio-context-menu"),
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    scroll_view &panel(
+        w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
+        h: clamp(0dp, .fit, 296dp),
         axis: .y,
         overscroll: .contain,
-        skin: StudioPopupSkin,
+        skin: StudioMenuSurfaceSkin,
         focusable: false,
+        a11y_label: label,
         ...root,
     )
         as export part content: Skin<Paint, Motion>
+        @portal_host(space: .local, clip: .surface, modal: .surface)
         @animation(
             frames: studio_popup_enter,
             duration: $StudioTokens.motion.popup_enter,
@@ -173,6 +184,9 @@ export(package) component MenuPopupSurface(...root: Props<Layout, Paint, A11y>) 
             phase: .exit,
         ) {
         slot
+        stack(size: 100%, hit: .passthrough) @portal(to: &panel) {
+            StudioCollectionScrollBar(label: label)
+        }
     }
 }
 
@@ -186,9 +200,15 @@ export component ContextMenuSubmenu(
     event open_change(Bool)
     event dismiss()
     event select(RowKey)
-    col(w: 1fr, h: .fit, ...root, value: item_key, open <=>? open, disabled: disabled)
-        @wire(headless::Menu::Entry)
-        as export part entry: Skin<Paint> {
+    col(
+        w: 1fr,
+        h: .fit,
+        radius: .concentric,
+        ...root,
+        value: item_key,
+        open <=>? open,
+        disabled: disabled,
+    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()
         on select(key) => {
@@ -199,16 +219,27 @@ export component ContextMenuSubmenu(
         row(
             w: 1fr,
             align_y: .center,
-            skin: MenuTriggerSkin(nested: true),
+            skin: StudioMenuTriggerSkin(nested: true),
             item_key: item_key,
             a11y_label: label,
+            disabled: disabled,
         ) @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger: Skin<Paint> {
-            text(label, w: 1fr, truncate: true)
-                as export part studio_context_menu_submenu: Skin<Paint, Typography>
-            icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            ) as export part studio_context_menu_submenu: Skin<Paint, Typography>
+            icon(
+                $Icons.chevron_right,
+                size: $StudioTokens.control.icon_size,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                mirror_rtl: true,
+                a11y: .decorative,
+            )
         }
         slot content {
-            MenuPopupSurface() @wire(headless::Menu::Content) {
+            MenuPopupSurface(label: label) @wire(headless::Menu::Content) {
                 fill => slot
             }
         }
@@ -220,6 +251,7 @@ export component ContextMenuAction(
     item_key: RowKey,
     shortcut: String = "",
     disabled: Bool = false,
+    destructive: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItem {
@@ -227,7 +259,7 @@ export component ContextMenuAction(
 
     row &entry(
         w: 1fr,
-        skin: MenuRowSkin,
+        skin: StudioMenuRowSkin(destructive: destructive),
         align_y: .center,
         gap: $StudioTokens.space.sm,
         pad_x: $StudioTokens.space.sm,
@@ -241,12 +273,25 @@ export component ContextMenuAction(
     ) as export part entry: Skin<Paint> {
         on select => emit self::select(item_key)
 
+        if has_slot(leading) {
+            slot leading
+        }
         slot {
-            text(label, w: 1fr, truncate: true)
-                as export part studio_context_menu_action: Skin<Paint, Typography>
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
+            ) as export part studio_context_menu_action: Skin<Paint, Typography>
         }
         if shortcut != "" {
-            text(shortcut, direction: .ltr)
+            text(
+                shortcut,
+                w: clamp(0dp, .fit, min(8rem, 50%)),
+                truncate: true,
+                skin: StudioMenuShortcutSkin,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+            ) as export part shortcut: Skin<Paint, Typography>
         }
     }
 }
@@ -258,6 +303,7 @@ export component ContextMenuCheck(
     default_checked: Bool = false,
     shortcut: String = "",
     disabled: Bool = false,
+    destructive: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemCheckbox {
@@ -265,7 +311,7 @@ export component ContextMenuCheck(
     event check(MenuCheckRequest)
     row &entry(
         w: 1fr,
-        skin: MenuRowSkin,
+        skin: StudioMenuRowSkin(destructive: destructive),
         align_y: .center,
         gap: $StudioTokens.space.sm,
         pad_x: $StudioTokens.space.sm,
@@ -280,16 +326,29 @@ export component ContextMenuCheck(
     ) as export part entry: Skin<Paint> {
         on change(value) => emit self::check({ key: item_key, checked: value == true })
         on click => emit self::select(item_key)
-        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative)
-            @wire(headless::MenuItemCheckbox::Indicator) {
-            when &entry.checked { opacity: 1.0 }
-        }
+        icon(
+            $Icons.check,
+            size: $StudioTokens.control.icon_size,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
+            skin: StudioMenuCheckSkin,
+            a11y: .decorative,
+        ) @wire(headless::MenuItemCheckbox::Indicator) as export part indicator: Skin<Paint>
         slot {
-            text(label, w: 1fr, truncate: true)
-                as export part studio_context_menu_check: Skin<Paint, Typography>
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
+            ) as export part studio_context_menu_check: Skin<Paint, Typography>
         }
         if shortcut != "" {
-            text(shortcut, direction: .ltr)
+            text(
+                shortcut,
+                w: clamp(0dp, .fit, min(8rem, 50%)),
+                truncate: true,
+                skin: StudioMenuShortcutSkin,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+            ) as export part shortcut: Skin<Paint, Typography>
         }
     }
 }
@@ -302,6 +361,7 @@ export component ContextMenuRadio(
     group: String,
     shortcut: String = "",
     disabled: Bool = false,
+    destructive: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemRadio {
@@ -309,7 +369,7 @@ export component ContextMenuRadio(
     event check(MenuCheckRequest)
     row &entry(
         w: 1fr,
-        skin: MenuRowSkin,
+        skin: StudioMenuRowSkin(destructive: destructive),
         align_y: .center,
         gap: $StudioTokens.space.sm,
         pad_x: $StudioTokens.space.sm,
@@ -326,16 +386,31 @@ export component ContextMenuRadio(
     ) as export part entry: Skin<Paint> {
         on change(value) => emit self::check({ key: item_key, checked: value == true })
         on click => emit self::select(item_key)
-        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative)
-            @wire(headless::MenuItemRadio::Indicator) {
-            when &entry.checked { opacity: 1.0 }
-        }
+        icon(
+            path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
+            view_box: (0.0, 0.0, 24.0, 24.0),
+            stroke_width: 0px,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
+            size: $StudioTokens.control.icon_size,
+            skin: StudioMenuCheckSkin,
+            a11y: .decorative,
+        ) @wire(headless::MenuItemRadio::Indicator) as export part indicator: Skin<Paint>
         slot {
-            text(label, w: 1fr, truncate: true)
-                as export part studio_context_menu_radio: Skin<Paint, Typography>
+            text(
+                label,
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
+            ) as export part studio_context_menu_radio: Skin<Paint, Typography>
         }
         if shortcut != "" {
-            text(shortcut, direction: .ltr)
+            text(
+                shortcut,
+                w: clamp(0dp, .fit, min(8rem, 50%)),
+                truncate: true,
+                skin: StudioMenuShortcutSkin,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+            ) as export part shortcut: Skin<Paint, Typography>
         }
     }
 }

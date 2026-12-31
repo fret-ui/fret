@@ -55,11 +55,6 @@ export component Vec2Row(
     can_copy: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event reset()
-    event keyframe()
-    event copy()
-    event toggle_proportional()
-
     state coordinates: Vec2 = {}
 
     VectorRow(
@@ -105,10 +100,7 @@ export component Vec2Row(
         ...root,
     ) as export part vector = vector: Skin<Paint> {
         export part axes = axes: Skin<Paint>
-        on reset => emit self::reset()
-        on keyframe => emit self::keyframe()
-        on copy => emit self::copy()
-        on toggle_proportional => emit self::toggle_proportional()
+        export on { reset, keyframe, copy, toggle_proportional }
     }
 }
 
@@ -154,11 +146,6 @@ export component Vec4Row(
     can_copy: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event reset()
-    event keyframe()
-    event copy()
-    event toggle_proportional()
-
     state coordinates: Vec4 = {}
 
     VectorRow(
@@ -208,9 +195,6 @@ export component Vec4Row(
         ...root,
     ) as export part vector = vector: Skin<Paint> {
         export part axes = axes: Skin<Paint>
-        on reset => emit self::reset()
-        on keyframe => emit self::keyframe()
-        on copy => emit self::copy()
-        on toggle_proportional => emit self::toggle_proportional()
+        export on { reset, keyframe, copy, toggle_proportional }
     }
 }

@@ -79,7 +79,7 @@ fn scroll_area_uses_the_viewport_offset_for_wheel_drag_keys_and_semantics() {
 
 #[test]
 fn scroll_area_overlay_visibility_preserves_native_scrolling_and_fades() {
-    for visibility in ["always", "hover", "scrolling"] {
+    for visibility in ["always", "hover", "scrolling", "never"] {
         let source = SCROLL.replace(
             "min_thumb_length: 20",
             &format!("min_thumb_length: 20, visibility: .{visibility}"),
@@ -94,7 +94,7 @@ fn scroll_area_overlay_visibility_preserves_native_scrolling_and_fades() {
         ui.layout();
         assert_eq!(
             ui.tree.style(track).unwrap().opacity,
-            f32::from(visibility != "scrolling")
+            f32::from(matches!(visibility, "always" | "hover"))
         );
         assert!(ui.dispatch(InputEvent::Wheel {
             id: PointerId::Mouse,
@@ -102,20 +102,79 @@ fn scroll_area_overlay_visibility_preserves_native_scrolling_and_fades() {
             delta: [0.0, 30.0],
             modifiers: Modifiers::default(),
         }));
-        assert_eq!(ui.tree.style(track).unwrap().opacity, 1.0);
+        assert_eq!(
+            ui.tree.style(track).unwrap().opacity,
+            f32::from(visibility != "never")
+        );
+        if visibility == "never" {
+            assert_eq!(
+                ui.tree.style(track).unwrap().pointer_filter,
+                fret_core::PointerFilter::IgnoreTree
+            );
+            assert!(ui.tree.scroll_offset(ui.node("shelf"))[1] > 0.0);
+        }
         ui.motion([40.0, 45.0], [40.0, 215.0]);
         ui.layout();
         ui.runtime
             .advance(&mut ui.tree, &mut ui.store, 1, Duration::from_millis(700));
         near(
             f64::from(ui.tree.style(track).unwrap().opacity),
-            if visibility == "always" { 1.0 } else { 0.5 },
+            match visibility {
+                "always" => 1.0,
+                "never" => 0.0,
+                _ => 0.5,
+            },
         );
         ui.runtime
             .advance(&mut ui.tree, &mut ui.store, 2, Duration::from_millis(100));
         assert_eq!(
             ui.tree.style(track).unwrap().opacity,
             f32::from(visibility == "always")
+        );
+    }
+}
+
+#[test]
+fn scroll_area_high_contrast_forces_discoverable_scrollbars_except_never() {
+    for visibility in ["hover", "scrolling", "never"] {
+        let source = SCROLL.replace(
+            "min_thumb_length: 20",
+            &format!("min_thumb_length: 20, visibility: .{visibility}"),
+        );
+        let mut ui = Surface::new(&source, &[]);
+        let track = ui.node("latitude");
+        assert_eq!(ui.tree.style(track).unwrap().opacity, 0.0, "{visibility}");
+
+        let mut hc_env =
+            fret_data::SurfaceEnvironment::new(ViewportMetrics::new([320.0, 220.0]), 1.0, 1.0);
+        hc_env.high_contrast = true;
+        ui.store
+            .set_surface_environment(&ui.tree, ui.mount.root(), hc_env);
+        ui.mount.flush(&mut ui.tree, &mut ui.store).unwrap();
+        ui.runtime
+            .reconcile_bundle(&mut ui.tree, &mut ui.store, &mut ui.mount);
+        ui.layout();
+        assert_eq!(
+            ui.tree.style(track).unwrap().opacity,
+            f32::from(visibility != "never"),
+            "hc on: {visibility}"
+        );
+
+        let mut normal_env =
+            fret_data::SurfaceEnvironment::new(ViewportMetrics::new([320.0, 220.0]), 1.0, 1.0);
+        normal_env.high_contrast = false;
+        ui.store
+            .set_surface_environment(&ui.tree, ui.mount.root(), normal_env);
+        ui.mount.flush(&mut ui.tree, &mut ui.store).unwrap();
+        ui.runtime
+            .reconcile_bundle(&mut ui.tree, &mut ui.store, &mut ui.mount);
+        ui.layout();
+        ui.runtime
+            .advance(&mut ui.tree, &mut ui.store, 1, Duration::from_millis(900));
+        assert_eq!(
+            ui.tree.style(track).unwrap().opacity,
+            0.0,
+            "hc off restored: {visibility}"
         );
     }
 }

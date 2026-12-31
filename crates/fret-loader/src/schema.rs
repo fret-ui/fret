@@ -2044,7 +2044,7 @@ pub mod controller_keywords {
     /// Allowed values of `activation`.
     pub const ACTIVATION: &[&str] = &["automatic", "manual"];
     /// Allowed values of `visibility`.
-    pub const VISIBILITY: &[&str] = &["always", "hover", "scrolling"];
+    pub const VISIBILITY: &[&str] = &["always", "hover", "scrolling", "never"];
     /// Allowed values of `pattern`.
     pub const PATTERN: &[&str] = &["numeric", "alphanumeric", "any"];
     /// Allowed values of `selection_fallback`.

@@ -7,17 +7,48 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
+export skin StudioInspectorSectionSkin {
+    w: 1fr
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+}
+
+export skin StudioInspectorSectionHeaderSkin {
+    w: 1fr
+    align_y: .center
+    gap: $StudioTokens.space.xs
+    bg: $StudioTokens.surface.section
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.default
+}
+
+export(package) skin InspectorTitleSkin {
+    w: 1fr
+    truncate: true
+    font_weight: 600
+    line_height: $StudioTokens.font.leading_snug
+    letter_spacing: $StudioTokens.font.tracking_tight
+    color: $StudioTokens.text.primary
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
 export(package) skin DisclosureSkin {
-    h: clamp($StudioDensityTokens.density.section, .fit, 60dp)
+    w: 1fr
+    align_y: .center
+    pad_start: $StudioTokens.space.sm
+    pad_end: $StudioTokens.space.sm
+    pad_y: 0.25rem
+    h: clamp($StudioDensityTokens.density.section, .fit, 72dp)
     gap: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
     color: $StudioTokens.text.primary
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover { bg: $StudioTokens.surface.hover }
     when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
+    else when .hover { bg: $StudioTokens.surface.hover }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -25,11 +56,38 @@ export(package) skin DisclosureSkin {
             color: $StudioTokens.focus.color,
         }
     }
+    when .disabled { color: $StudioTokens.text.disabled }
 }
 
-export(package) skin InspectorChevronMotion(duration: Duration) {
+skin InspectorChevronMotion(duration: Duration) {
     when duration != 0ms && !.high_contrast && !.reduced_motion {
         @transition(prop: .opacity, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    }
+}
+
+export(package) component InspectorChevron(duration: Duration) {
+    stack(size: $StudioTokens.control.icon_size, hit: .none, a11y: .decorative)
+        as export part chevrons: Skin<Paint, Motion> {
+        icon(
+            $Icons.chevron_right,
+            size: $StudioTokens.control.icon_size,
+            skin: InspectorChevronMotion(duration: duration),
+            mirror_rtl: true,
+            a11y: .decorative,
+        ) {
+            when scope::inspector_trigger.open { opacity: 0.0 }
+            when scope::inspector_trigger.disabled { color: $StudioTokens.text.disabled }
+        }
+        icon(
+            $Icons.chevron_down,
+            size: $StudioTokens.control.icon_size,
+            skin: InspectorChevronMotion(duration: duration),
+            opacity: 0.0,
+            a11y: .decorative,
+        ) {
+            when scope::inspector_trigger.open { opacity: 1.0 }
+            when scope::inspector_trigger.disabled { color: $StudioTokens.text.disabled }
+        }
     }
 }
 
@@ -37,6 +95,7 @@ export component InspectorSection(
     label: String = t("fret-ui-studio-inspector"),
     icon: String = "",
     can_reset: Bool = false,
+    heading_level: Int? = null,
     default_expanded: Bool = true,
     inout? expanded: Bool,
     reveal_duration: Duration = 0ms,
@@ -47,11 +106,9 @@ export component InspectorSection(
     event reset()
 
     let duration = $env.prefers_reduced_motion || $env.prefers_high_contrast || $StudioTokens.high_contrast ? 0ms : reveal_duration
+    let has_trailing = has_slot(tools) || has_slot(reset) || can_reset || has_slot(actions)
     col &section(
-        w: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
+        skin: StudioInspectorSectionSkin,
         ...root,
         disabled: disabled,
         open <=>? expanded,
@@ -61,42 +118,14 @@ export component InspectorSection(
     ) as export part section: Skin<Paint> {
         on open_change(open) => emit self::toggle(open)
         row(
-            w: 1fr,
-            align_y: .center,
-            pad_end: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
-            border_bottom_width: $StudioTokens.border.divider_width,
-            border_color: $StudioTokens.border.default,
+            skin: StudioInspectorSectionHeaderSkin,
+            pad_end: has_trailing ? $StudioTokens.space.sm : 0dp,
         ) {
-            row &trigger(
-                w: 1fr,
-                align_y: .center,
-                pad_start: $StudioTokens.space.sm,
-                skin: DisclosureSkin,
-                a11y_label: label,
-            ) @wire(headless::Collapsible::Trigger) as export part trigger: Skin<Layout, Paint> {
-                stack(w: 14dp, h: 14dp, hit: .none, a11y: .decorative) {
-                    icon(
-                        $Icons.chevron_right,
-                        size: $StudioTokens.control.icon_size,
-                        skin: InspectorChevronMotion(duration: duration),
-                        mirror_rtl: true,
-                        a11y: .decorative,
-                    ) @visual_from(&trigger, .open, .disabled) {
-                        when .open { opacity: 0.0 }
-                        when .disabled { color: $StudioTokens.text.disabled }
-                    }
-                    icon(
-                        $Icons.chevron_down,
-                        size: $StudioTokens.control.icon_size,
-                        skin: InspectorChevronMotion(duration: duration),
-                        opacity: 0.0,
-                        a11y: .decorative,
-                    ) @visual_from(&trigger, .open, .disabled) {
-                        when .open { opacity: 1.0 }
-                        when .disabled { color: $StudioTokens.text.disabled }
-                    }
-                }
+            row &trigger(skin: DisclosureSkin, a11y_label: label)
+                @wire(headless::Collapsible::Trigger)
+                state_scope inspector_trigger
+                as export part trigger: Skin<Layout, Paint> {
+                InspectorChevron(duration: duration)
                 slot leading {
                     if icon != "" {
                         NamedIcon(
@@ -108,15 +137,16 @@ export component InspectorSection(
                 }
                 text(
                     label,
-                    w: 1fr,
-                    truncate: true,
-                    font_weight: 600,
-                    color: $StudioTokens.text.primary,
-                ) @visual_from(&trigger, .disabled) {
-                    when .disabled { color: $StudioTokens.text.disabled }
+                    skin: InspectorTitleSkin,
+                    role: heading_level != null ? .heading : .auto,
+                    heading_level: heading_level,
+                )
+            }
+            if has_slot(tools) {
+                row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                    slot tools
                 }
             }
-            slot tools
             slot reset {
                 if can_reset {
                     IconButton(

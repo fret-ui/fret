@@ -273,7 +273,7 @@ fn studio_scroll_area_preserves_the_custom_viewport_and_its_chrome() {
 import { StudioScrollArea, studio_dark, studio_high_contrast } from "@fret_ui/studio"
 export component Scene() {
     col(size: 100%, pad: 12px) @theme(apply: PALETTE) {
-        StudioScrollArea(w: 192px, h: 96px, visibility: .Always) {
+        StudioScrollArea(w: 192px, h: 96px, visibility: .always) {
             fill viewport {
                 scroll_view(key: "custom_viewport", size: 100%, axis: .y) @wire(headless::ScrollArea::Viewport) {
                     frame(w: 100%, h: 240px, bg: #e6c76a)
@@ -318,16 +318,13 @@ export component Scene() {
 
 #[test]
 fn two_axis_tracks_reserve_the_logical_end_corner_in_both_registries() {
-    for (name, package, visibility) in [
-        ("ScrollArea", "app", ".always"),
-        ("StudioScrollArea", "studio", ".Always"),
-    ] {
+    for (name, package) in [("ScrollArea", "app"), ("StudioScrollArea", "studio")] {
         let source = format!(
             r#"@fret(1)
 import {{ {name} }} from "@fret_ui/{package}"
 export component Scene() {{
     col(size: 100%, pad: 12px) {{
-        {name}(w: 192px, h: 96px, orientation: .Both, visibility: {visibility}) {{
+        {name}(w: 192px, h: 96px, orientation: .Both, visibility: .always) {{
             frame(w: 480px, h: 260px, bg: #e6c76a)
         }}
     }}
@@ -671,7 +668,7 @@ export component Scene() {
     col(size: 100%, gap: 8px) {
         app::ScrollArea(w: 180px, h: 70px, scroll_bounce: config) { frame(h: 200px) }
         studio::StudioScrollArea(w: 180px, h: 70px, scroll_bounce: config) { frame(h: 200px) }
-        studio::StudioScrollArea(w: override_bounce ? 212px : 180px, h: override_bounce ? 88px : 70px, scroll_bounce: config, visibility: .Always) {
+        studio::StudioScrollArea(w: override_bounce ? 212px : 180px, h: override_bounce ? 88px : 70px, scroll_bounce: config, visibility: .always) {
             fill viewport(bounce: settings) {
                 scroll_view(key: "resizing", size: 100%, axis: .y, scroll_bounce: settings) @wire(headless::ScrollArea::Viewport) { frame(w: 100%, h: 200px, bg: #445566) }
             }
@@ -764,7 +761,7 @@ export component Scene() {
         (
             "studio_scroll_area_viewport",
             "studio_scroll_area_viewport",
-            "StudioScrollArea(size: 240dp, visibility: .Always) { frame(h: 600dp) }",
+            "StudioScrollArea(size: 240dp, visibility: .always) { frame(h: 600dp) }",
         ),
         (
             "tab",

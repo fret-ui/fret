@@ -15,7 +15,7 @@ import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "./scroll_ar
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
+import { StudioButtonSkin } from "./icon_button.fret"
 
 import { StudioPopupSkin, studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
@@ -85,8 +85,24 @@ export struct MenuCheckRequest {
     checked: Bool
 }
 
-export(package) skin MenuTriggerSkin(nested: Bool = false) {
+export skin StudioMenuSurfaceSkin {
+    ...StudioPopupSkin
+    ...StudioScrollViewportSkin
+    gap: $StudioTokens.space.xs
+    bg_clip: .padding_box
+    font_family: $StudioTokens.font.ui
+    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+    when .high_contrast {
+        box_shadow: null
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioMenuTriggerSkin(nested: Bool = false) {
     ...StudioButtonSkin
+    bg: .transparent
+    border_color: .transparent
     h: clamp(
         max($StudioDensityTokens.density.row, $StudioTokens.font.size_md * 1.4),
         .fit,
@@ -94,33 +110,98 @@ export(package) skin MenuTriggerSkin(nested: Bool = false) {
     )
     match nested {
         false => {
+            pad_start: $StudioTokens.space.lg
+            pad_end: $StudioTokens.space.lg
             radius: $StudioTokens.radius.md
-            border_color: #0000
-            when !.hover && !.pressed && !.open { bg: #0000 }
             when .high_contrast { border_color: $StudioTokens.border.strong }
         },
         true => {
             pad_start: $StudioTokens.space.sm
             pad_end: $StudioTokens.space.sm
+            radius: .concentric
             h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
+            when .high_contrast && (.hover || .open || .pressed) {
+                border_color: $StudioTokens.border.strong
+            }
         },
     }
     when .open && !.pressed { bg: $StudioTokens.surface.hover }
 }
 
-export(package) skin MenuRowSkin(destructive: Bool = false) {
-    ...StudioSelectionSkin
+export skin StudioMenuRowSkin(destructive: Bool = false) {
     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    radius: .concentric
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: .transparent
+    color: $StudioTokens.text.primary
+    cursor: .default
+    border: { width: $StudioTokens.border.control_width, color: .transparent }
     when destructive && !.disabled { color: $StudioTokens.status.danger }
-    when destructive && .hover && !.selected && !.checked && !.pressed {
-        bg: $StudioTokens.status.danger_tint
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover || .focused {
+        bg: destructive ? $StudioTokens.status.danger_tint : $StudioTokens.surface.hover
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast && (.hover || .focused || .pressed) {
+        border_color: $StudioTokens.border.strong
     }
 }
 
-skin MenuCheckSkin {
+export skin StudioMenuCheckSkin {
     opacity: 0
     when .checked { opacity: 1 }
     when .disabled { color: $StudioTokens.text.disabled }
+}
+
+export skin StudioMenuHeadingSkin {
+    w: 1fr
+    pad_x: $StudioTokens.space.sm
+    pad_y: $StudioTokens.space.sm
+    font_size: $StudioTokens.font.size_sm
+    font_weight: 600
+    line_height: $StudioTokens.font.leading_snug
+    letter_spacing: $StudioTokens.font.tracking_tight
+    color: $StudioTokens.text.muted
+    when .high_contrast { color: $StudioTokens.text.secondary }
+}
+
+export skin StudioMenuShortcutSkin {
+    text_align: .end
+    direction: .ltr
+    font_numeric: .tabular
+    font_size: $StudioTokens.font.size_sm
+    font_family: $StudioTokens.font.mono
+    line_height: $StudioTokens.font.leading_none
+    letter_spacing: $StudioTokens.font.tracking_widest
+    color: $StudioTokens.text.secondary
+    when .disabled { color: $StudioTokens.text.disabled }
+}
+
+export(package) skin MenuTriggerSkin(nested: Bool = false) {
+    ...StudioMenuTriggerSkin(nested: nested)
+}
+
+export(package) skin MenuRowSkin(destructive: Bool = false) {
+    ...StudioMenuRowSkin(destructive: destructive)
 }
 
 component MenuCaption(
@@ -152,7 +233,13 @@ component MenuCaption(
             )
         }
         if disabled && disabled_reason != null {
-            col(w: fit ? .fit : 1fr, h: .fit, gap: 4dp, pad_y: 3dp, line_height: 1.4x) {
+            col(
+                w: fit ? .fit : 1fr,
+                h: .fit,
+                gap: $StudioTokens.space.sm,
+                pad_y: $StudioTokens.control.padding_y,
+                line_height: $StudioTokens.font.line_height,
+            ) {
                 text(label, w: 1fr, truncate: true, color: $StudioTokens.text.disabled)
                 text(
                     disabled_reason ?? "",
@@ -177,13 +264,9 @@ component MenuCaption(
                 keys,
                 a11y_label: spoken,
                 a11y: spoken == "" ? .decorative : .auto,
-                w: fit ? .fit : clamp(0dp, 8rem, 60%),
-                text_align: .end,
+                w: fit ? .fit : clamp(0dp, .fit, min(8rem, 50%)),
                 truncate: true,
-                direction: .ltr,
-                font_numeric: .tabular,
-                font_size: $StudioTokens.font.size_sm,
-                font_family: $StudioTokens.font.mono,
+                skin: StudioMenuShortcutSkin,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
             ) as export part shortcut: Skin<Paint, Typography>
         }
@@ -194,6 +277,7 @@ component MenuCaption(
             icon(
                 $Icons.chevron_right,
                 size: $StudioTokens.control.icon_size,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 mirror_rtl: true,
                 a11y: .decorative,
             )
@@ -223,6 +307,7 @@ component MenuOptionCaption(
     )
 }
 
+// Preserve mount-time default_checked across subsequent list re-projections.
 component CheckMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
@@ -236,7 +321,7 @@ component CheckMenuOption(
     row(
         w: 1fr,
         align_y: .center,
-        skin: MenuRowSkin(destructive: item.destructive),
+        skin: StudioMenuRowSkin(destructive: item.destructive),
         ...root,
         item_key: item.id,
         a11y_label: item.label,
@@ -265,7 +350,8 @@ component CheckMenuOption(
         icon(
             $Icons.check,
             size: $StudioTokens.control.icon_size,
-            skin: MenuCheckSkin,
+            color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
+            skin: StudioMenuCheckSkin,
             a11y: .decorative,
         ) @wire(headless::MenuItemCheckbox::Indicator) as export part indicator: Skin<Paint>
         MenuOptionCaption(item: item, presentation: presentation)
@@ -285,7 +371,7 @@ component RadioMenuOption(
     row(
         w: 1fr,
         align_y: .center,
-        skin: MenuRowSkin(destructive: item.destructive),
+        skin: StudioMenuRowSkin(destructive: item.destructive),
         ...root,
         item_key: item.id,
         a11y_label: item.label,
@@ -311,9 +397,9 @@ component RadioMenuOption(
             path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
             view_box: (0.0, 0.0, 24.0, 24.0),
             stroke_width: 0px,
-            color: $StudioTokens.accent.text,
+            color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.accent.text,
             size: $StudioTokens.control.icon_size,
-            skin: MenuCheckSkin,
+            skin: StudioMenuCheckSkin,
             a11y: .decorative,
         ) @wire(headless::MenuItemRadio::Indicator) as export part indicator: Skin<Paint>
         MenuOptionCaption(item: item, presentation: presentation)
@@ -363,7 +449,7 @@ export(package) component ActionMenuOption(
     row(
         w: 1fr,
         align_y: .center,
-        skin: MenuRowSkin(destructive: item.destructive),
+        skin: StudioMenuRowSkin(destructive: item.destructive),
         ...root,
         item_key: item.id,
         a11y_label: item.label,
@@ -399,13 +485,7 @@ export(package) component MenuLeaf(
             a11y_role: .separator,
         ) {}
     } else if item.kind == .Heading {
-        text(
-            item.label,
-            w: 1fr,
-            pad: $StudioTokens.space.sm,
-            font_weight: 600,
-            color: $StudioTokens.text.secondary,
-        )
+        text(item.label, skin: StudioMenuHeadingSkin)
     } else if item.kind == .Checkbox || item.kind == .Radio {
         if let checked = item.checked {
             CheckableMenuOption(
@@ -449,10 +529,11 @@ export(package) component MenuFlyout(
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
     col(w: .fit, ...root, open <=>? open, disabled: item.disabled, menu_group: menu_group) {
+        when nested { radius: .concentric }
         row(
             w: nested ? 1fr : clamp($StudioDensityTokens.density.row * 2, .fit, 100vw),
             align_y: .center,
-            skin: MenuTriggerSkin(nested: nested),
+            skin: StudioMenuTriggerSkin(nested: nested),
             item_key: item.id,
             a11y_label: item.label,
             a11y_description: item.disabled ? presentation.disabled_reason : null,
@@ -477,7 +558,7 @@ export(package) component MenuFlyout(
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
-            skin: StudioPopupSkin,
+            skin: StudioMenuSurfaceSkin,
             a11y_label: item.label,
         )
             @wire(headless::Menu::Content)
@@ -509,7 +590,7 @@ export(package) component MenuFlyout(
                 }
                 if rem > 0 {
                     for entry, index in plugin_menus key entry.id {
-                        col(w: 1fr, h: .fit, key: f"entry-{index}") {
+                        col(w: 1fr, h: .fit, radius: .concentric, key: f"entry-{index}") {
                             if len(entry.items) > 0 {
                                 MenuFlyout(
                                     item: plugin_option(entry),
@@ -535,7 +616,12 @@ export(package) component MenuFlyout(
                     }
                     for entry, index in items key entry.id {
                         let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-                        col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
+                        col(
+                            w: 1fr,
+                            h: .fit,
+                            radius: .concentric,
+                            key: f"entry-{len(plugin_menus) + index}",
+                        ) {
                             if len(entry.items) > 0 {
                                 MenuFlyout(
                                     item: leaf(entry),
@@ -669,13 +755,6 @@ export component Submenu(
     }
 }
 
-skin StudioMenuViewportSkin {
-    ...StudioPopupSkin
-    ...StudioScrollViewportSkin
-    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
-    when .high_contrast { box_shadow: null }
-}
-
 export component ContextMenu(
     label: String = t("fret-ui-studio-context-menu"),
     show_trigger: Bool = true,
@@ -707,9 +786,12 @@ export component ContextMenu(
         placement_point: placement_point,
     ) {
         if show_trigger {
-            row(skin: MenuTriggerSkin, align_y: .center, a11y_label: label, disabled: disabled)
-                @wire(headless::ContextMenu::Trigger)
-                as export part trigger: Skin<Paint> {
+            row(
+                skin: StudioMenuTriggerSkin,
+                align_y: .center,
+                a11y_label: label,
+                disabled: disabled,
+            ) @wire(headless::ContextMenu::Trigger) as export part trigger: Skin<Paint> {
                 on context_menu => {
                     if !disabled {
                         emit self::open()
@@ -729,8 +811,7 @@ export component ContextMenu(
             focusable: false,
             w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
-            skin: StudioMenuViewportSkin,
-            font_family: $StudioTokens.font.ui,
+            skin: StudioMenuSurfaceSkin,
             a11y_label: label,
         )
             @wire(headless::ContextMenu::Content)
@@ -753,7 +834,7 @@ export component ContextMenu(
             on dismiss => emit self::dismiss()
             slot items {
                 for entry, index in plugin_menus key entry.id {
-                    col(w: 1fr, h: .fit, key: f"entry-{index}") {
+                    col(w: 1fr, h: .fit, radius: .concentric, key: f"entry-{index}") {
                         if len(entry.items) > 0 {
                             MenuFlyout(
                                 item: plugin_option(entry),
@@ -779,7 +860,12 @@ export component ContextMenu(
                 }
                 for entry, index in items key entry.id {
                     let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-                    col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
+                    col(
+                        w: 1fr,
+                        h: .fit,
+                        radius: .concentric,
+                        key: f"entry-{len(plugin_menus) + index}",
+                    ) {
                         if entry.separator {
                             frame(
                                 w: 1fr,

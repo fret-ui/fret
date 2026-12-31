@@ -1800,7 +1800,9 @@ pub(super) fn control_keyword_value(key: PropKey, value: vm::ValueRef<'_>) -> Op
             fret_loader::schema::controller_keywords::SORTABLE_DISPLACEMENT
         }
         PropKey::Keyword(ControlKeyword::Activation) => &["automatic", "manual"],
-        PropKey::Keyword(ControlKeyword::Visibility) => &["always", "hover", "scrolling"],
+        PropKey::Keyword(ControlKeyword::Visibility) => {
+            fret_loader::schema::controller_keywords::VISIBILITY
+        }
         PropKey::Keyword(ControlKeyword::Pattern) => &["numeric", "alphanumeric", "any"],
         PropKey::Keyword(ControlKeyword::SelectionFallback) => &["adjacent", "recent"],
         PropKey::Keyword(ControlKeyword::KeepLifecycle) => &["keep", "release", "destroy"],

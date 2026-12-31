@@ -15,6 +15,18 @@ import {
     PluginMenu,
 } from "./context_menu.fret"
 
+export skin StudioMenuBarSkin {
+    w: 1fr
+    h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded)
+    pad_x: $StudioTokens.space.sm
+    gap: $StudioTokens.space.xs
+    bg: $StudioTokens.surface.frame
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    border_bottom: { width: $StudioTokens.border.divider_width, color: $StudioTokens.border.subtle }
+    when .high_contrast { border_bottom_color: $StudioTokens.border.strong }
+}
+
 export component MenuBar(
     label: String = t("fret-ui-studio-main-menu"),
     icon_name: String? = null,
@@ -30,23 +42,15 @@ export component MenuBar(
     event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    flow(
-        w: 1fr,
-        h: clamp($StudioDensityTokens.density.chrome, .fit, .unbounded),
-        wrap: true,
-        align_y: .center,
-        pad_x: $StudioTokens.space.sm,
-        gap: $StudioTokens.space.xs,
-        bg: $StudioTokens.surface.frame,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        border_bottom_width: $StudioTokens.border.divider_width,
-        border_bottom_color: $StudioTokens.border.subtle,
-        ...root,
-        a11y_label: label,
-    ) as export part menu_bar: Skin<Paint> {
+    flow(skin: StudioMenuBarSkin, wrap: true, align_y: .center, ...root, a11y_label: label)
+        as export part menu_bar: Skin<Paint> {
         if let name = icon_name {
-            NamedIcon(name: name, color: $StudioTokens.text.primary, a11y: .decorative)
+            NamedIcon(
+                name: name,
+                size: $StudioTokens.control.icon_size,
+                color: $StudioTokens.text.primary,
+                a11y: .decorative,
+            )
         }
         for item, index in menus key item.id {
             let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
@@ -72,6 +76,11 @@ export component MenuBar(
             ) @wire(headless::MenuBar::Entry) {
                 on select(key) => emit self::select(key)
                 on fallback(key) => emit self::fallback(key)
+            }
+        }
+        if has_slot(trailing) {
+            row(w: flex_fit(1), align_x: .end, align_y: .center, gap: $StudioTokens.space.sm) {
+                slot trailing
             }
         }
     }

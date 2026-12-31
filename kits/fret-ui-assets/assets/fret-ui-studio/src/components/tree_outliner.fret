@@ -690,7 +690,7 @@ export component TreeOutliner(
                         }
                         if !suspended {
                             stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
-                                StudioCollectionScrollBar(label: label, visibility: .Overlay)
+                                StudioCollectionScrollBar(label: label, visibility: .hover)
                             }
                         }
                     }

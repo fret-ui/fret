@@ -15,7 +15,7 @@ import { Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioIconButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
-import { StudioPopupSkin } from "./asset_picker_popover.fret"
+import { StudioMenuSurfaceSkin } from "./context_menu.fret"
 
 export struct ToolItem {
     id: RowKey
@@ -35,7 +35,7 @@ export(package) fn tool_selected(item: ToolItem, exclusive: Bool, active_key: Ro
     exclusive || item.checked == null ? item.id == active_key : item.checked == true
 }
 
-skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
+export skin StudioToolItemSkin(selected: Bool = false, compact: Bool = false) {
     pad_start: $StudioTokens.space.md
     pad_end: $StudioTokens.space.md
     gap: $StudioTokens.space.md
@@ -43,7 +43,9 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
     corner_smoothing: $StudioTokens.radius.smoothing
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
     bg: $StudioTokens.action.idle
+    bg_clip: .padding_box
     color: $StudioTokens.text.secondary
+    cursor: .default
     when selected {
         when compact && $StudioTokens.border.choice_focus_width > 0dp {
             border_color: $StudioTokens.accent.text
@@ -64,6 +66,60 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
         }
     }
     when .disabled { color: $StudioTokens.text.disabled }
+    when .disabled && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast { bg_clip: .border_box }
+}
+
+skin StudioToolJoinedBaseSkin {
+    radius: 0dp
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.surface.control
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.subtle }
+    when .hover { z_index: 1 }
+    when .focus_visible { z_index: 10 }
+    when .disabled && .focus_visible { z_index: 10 }
+    when .high_contrast { border_color: $StudioTokens.border.strong }
+}
+
+export skin StudioToolJoinedSkin(vertical: Bool = false) {
+    ...StudioToolJoinedBaseSkin
+    match vertical {
+        false => {
+            when .first_item { radius_start: $StudioTokens.radius.md }
+            when .last_item { radius_end: $StudioTokens.radius.md }
+            when !.first_item { border_start_width: 0px }
+        },
+        true => {
+            when .first_item { radius_top: $StudioTokens.radius.md }
+            when .last_item { radius_bottom: $StudioTokens.radius.md }
+            when !.first_item { border_top_width: 0px }
+        },
+    }
+}
+
+export(package) skin StudioToolDividerSkin {
+    bg: $StudioTokens.border.separator
+    when .high_contrast { bg: $StudioTokens.border.strong }
+}
+
+skin ToolTooltipSkin {
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg: $StudioTokens.surface.overlay
+    bg_clip: .padding_box
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+        box_shadow: null
+    }
 }
 
 component ToolCaption(
@@ -81,8 +137,12 @@ component ToolCaption(
             a11y: .decorative,
         )
     } else if let icon = item.icon {
-        icon(icon, size: compact ? 16dp : $StudioTokens.control.icon_size, a11y: .decorative)
-            as part glyph: Skin<Paint>
+        icon(
+            icon,
+            size: compact ? 16dp : $StudioTokens.control.icon_size,
+            color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+            a11y: .decorative,
+        ) as part glyph: Skin<Paint>
     }
     if !compact || (item.icon == null && icon_name == null) {
         text(
@@ -98,6 +158,7 @@ component ToolCaption(
                     a11y: binding.chord.key == "" ? .decorative : .auto,
                     direction: .ltr,
                     font_numeric: .tabular,
+                    font_size: $StudioTokens.font.size_sm,
                     color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 )
             }
@@ -111,6 +172,8 @@ component ToolButton(
     binding: ShortcutBinding,
     selected: Bool,
     compact: Bool,
+    joined: Bool = false,
+    vertical: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Button {
     event activate()
@@ -130,13 +193,30 @@ component ToolButton(
         align_y: .center,
         item_key: item.id,
         arg: item.id,
-        skin: ToolItemSkin(selected: selected, compact: compact),
+        skin: [
+            StudioToolItemSkin(selected: selected, compact: compact),
+            joined ? StudioToolJoinedBaseSkin : null,
+        ],
         ...root,
         disabled: item.disabled,
         a11y_label: item.label,
         a11y_description: item.shortcut,
         a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        when joined && !vertical && scope::studio_tool_slot.first_item {
+            radius_start: $StudioTokens.radius.md
+        }
+        when joined && !vertical && scope::studio_tool_slot.last_item {
+            radius_end: $StudioTokens.radius.md
+        }
+        when joined && !vertical && !scope::studio_tool_slot.first_item { border_start_width: 0px }
+        when joined && vertical && scope::studio_tool_slot.first_item {
+            radius_top: $StudioTokens.radius.md
+        }
+        when joined && vertical && scope::studio_tool_slot.last_item {
+            radius_bottom: $StudioTokens.radius.md
+        }
+        when joined && vertical && !scope::studio_tool_slot.first_item { border_top_width: 0px }
         on press => emit self::activate()
         ToolCaption(
             binding: binding,
@@ -154,6 +234,8 @@ component ToolToggle(
     binding: ShortcutBinding,
     selected: Bool,
     compact: Bool,
+    joined: Bool = false,
+    vertical: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Toggle {
     event activate()
@@ -173,11 +255,30 @@ component ToolToggle(
             ),
             align_x: .center,
             align_y: .center,
-            skin: ToolItemSkin(selected: selected, compact: compact),
+            skin: [
+                StudioToolItemSkin(selected: selected, compact: compact),
+                joined ? StudioToolJoinedBaseSkin : null,
+            ],
             a11y_label: item.label,
             a11y_description: item.shortcut,
             a11y_keyshortcuts: binding.chord.key == "" ? null : shortcut_keys(binding),
         ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint> {
+            when joined && !vertical && scope::studio_tool_slot.first_item {
+                radius_start: $StudioTokens.radius.md
+            }
+            when joined && !vertical && scope::studio_tool_slot.last_item {
+                radius_end: $StudioTokens.radius.md
+            }
+            when joined && !vertical && !scope::studio_tool_slot.first_item {
+                border_start_width: 0px
+            }
+            when joined && vertical && scope::studio_tool_slot.first_item {
+                radius_top: $StudioTokens.radius.md
+            }
+            when joined && vertical && scope::studio_tool_slot.last_item {
+                radius_bottom: $StudioTokens.radius.md
+            }
+            when joined && vertical && !scope::studio_tool_slot.first_item { border_top_width: 0px }
             ToolCaption(
                 binding: binding,
                 item: item,
@@ -209,12 +310,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
             align_y: .center,
             gap: $StudioTokens.space.lg,
             pad: $StudioTokens.space.md,
-            radius: $StudioTokens.radius.xs,
-            bg: $StudioTokens.surface.overlay,
-            border: {
-                width: $StudioTokens.border.control_width,
-                color: $StudioTokens.border.control,
-            },
+            skin: ToolTooltipSkin,
             hit: .none,
         ) @wire(headless::Tooltip::Content) {
             text(item.label, color: $StudioTokens.text.primary)
@@ -247,8 +343,9 @@ component BoundaryExtent(
     stack(
         w: .fit,
         h: .fit,
+        skin: stroke ? StudioToolDividerSkin : null,
+        bg: stroke ? $StudioTokens.border.separator : .transparent,
         ...root,
-        bg: stroke ? $StudioTokens.border.strong : #00000000,
         hit: .none,
         a11y: .decorative,
     ) {
@@ -270,6 +367,7 @@ export(package) component ToolGroupItem(
     vertical: Bool,
     separator_before: List<RowKey>,
     first: Bool,
+    joined: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event activate()
@@ -286,7 +384,7 @@ export(package) component ToolGroupItem(
                 id: item.id,
                 boundaries: separator_before,
                 vertical: false,
-                size: 2dp,
+                size: $StudioTokens.border.divider_width,
                 stroke: true,
             ) as export part divider: Skin<Paint>
             BoundaryExtent(
@@ -310,7 +408,7 @@ export(package) component ToolGroupItem(
                     id: item.id,
                     boundaries: separator_before,
                     vertical: true,
-                    size: 2dp,
+                    size: $StudioTokens.border.divider_width,
                     stroke: true,
                 )
                 BoundaryExtent(
@@ -329,6 +427,8 @@ export(package) component ToolGroupItem(
                         binding: binding,
                         selected: selected,
                         compact: compact,
+                        joined: joined,
+                        vertical: vertical,
                     ) {
                         on activate => emit self::activate()
                     }
@@ -339,6 +439,8 @@ export(package) component ToolGroupItem(
                         binding: binding,
                         selected: selected,
                         compact: compact,
+                        joined: joined,
+                        vertical: vertical,
                     ) {
                         on activate => emit self::activate()
                     }
@@ -359,6 +461,7 @@ component OverflowCheckbox(
     row(
         w: 1fr,
         skin: StudioSelectionSkin(selected: selected),
+        radius: .concentric,
         h: clamp(
             studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
             .fit,
@@ -396,6 +499,7 @@ component OverflowRadio(
     row(
         w: 1fr,
         skin: StudioSelectionSkin(selected: selected),
+        radius: .concentric,
         h: clamp(
             studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
             .fit,
@@ -435,6 +539,7 @@ component OverflowTool(
     row(
         w: 1fr,
         skin: StudioSelectionSkin(selected: selected),
+        radius: .concentric,
         h: clamp(
             studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
             .fit,
@@ -496,7 +601,7 @@ export(package) component ToolOverflow(
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
-            skin: StudioPopupSkin,
+            skin: StudioMenuSurfaceSkin,
             a11y_label: label,
         ) @wire(headless::Menu::Content) {
             for item, index in tools key item.id {
@@ -552,6 +657,7 @@ export component ToolStrip(
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Toolbar {
     event activate(RowKey)
+    let joined = exclusive && len(separator_before) == 0
 
     col &toolbar(
         w: 1fr,
@@ -562,33 +668,47 @@ export component ToolStrip(
         orientation: vertical ? .vertical : .horizontal,
     ) as export part toolbar: Skin<Layout, Paint, A11y> {
         if vertical {
-            flow(w: 1fr, h: .fit, dir: .col, wrap: true, gap: $StudioTokens.space.sm)
+            flow(w: 1fr, h: .fit, dir: .col, wrap: true, gap: joined ? 0dp : $StudioTokens.space.sm)
+                @item_group
                 as export part tools: Skin<Layout> {
                 for item, index in tools key item.id {
-                    ToolGroupItem(
-                        item: item,
-                        binding: index < len(bindings) ? bindings[index] : {},
-                        icon_name: index < len(icon_names) ? icon_names[index] : null,
-                        selected: tool_selected(item, exclusive, active_key),
-                        exclusive: exclusive,
-                        compact: compact,
-                        vertical: vertical,
-                        separator_before: separator_before,
-                        first: index == 0,
-                    ) @wire(headless::Toolbar::Item) {
-                        on activate => emit self::activate(item.id)
+                    row(w: .fit) state_scope studio_tool_slot {
+                        ToolGroupItem(
+                            item: item,
+                            binding: index < len(bindings) ? bindings[index] : {},
+                            icon_name: index < len(icon_names) ? icon_names[index] : null,
+                            selected: tool_selected(item, exclusive, active_key),
+                            exclusive: exclusive,
+                            compact: compact,
+                            vertical: vertical,
+                            separator_before: separator_before,
+                            first: index == 0,
+                            joined: joined,
+                        ) @wire(headless::Toolbar::Item) {
+                            on activate => emit self::activate(item.id)
+                        }
                     }
                 }
             }
-            slot trailing
+            if has_slot(trailing) {
+                slot trailing
+            }
         } else {
-            row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm) {
+            row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm)
+                @container(axis: .inline) {
                 let overflow = priority_count >= 0 && priority_count < len(tools)
-                flow(w: 1fr, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.sm)
-                    as export part tools: Skin<Layout>
-                    @container(axis: .inline) {
+                flow(
+                    w: overflow ? clamp(0dp, .fit, 1fr) : 1fr,
+                    h: .fit,
+                    dir: .row,
+                    wrap: true,
+                    gap: joined ? 0dp : $StudioTokens.space.sm,
+                ) @item_group as export part tools: Skin<Layout> {
+                    when overflow && priority_count == 0 {
+                        when container.w < 320dp { display: .none }
+                    }
                     for item, index in tools key item.id {
-                        row(w: .fit) {
+                        row(w: .fit) state_scope studio_tool_slot {
                             when overflow && index >= priority_count {
                                 when container.w < 320dp { display: .none }
                             }
@@ -602,29 +722,32 @@ export component ToolStrip(
                                 vertical: false,
                                 separator_before: separator_before,
                                 first: index == 0,
+                                joined: joined,
                             ) @wire(headless::Toolbar::Item) {
                                 on activate => emit self::activate(item.id)
                             }
                         }
                     }
-                    if overflow {
-                        row(w: .fit) {
-                            when container.w >= 320dp { display: .none }
-                            ToolOverflow(
-                                label: overflow_label,
-                                tools: tools,
-                                icon_names: icon_names,
-                                bindings: bindings,
-                                first: priority_count,
-                                exclusive: exclusive,
-                                active_key: active_key,
-                            ) @wire(headless::Toolbar::Item) {
-                                on activate(key) => emit self::activate(key)
-                            }
+                }
+                if overflow {
+                    row(w: .fit) {
+                        when container.w >= 320dp { display: .none }
+                        ToolOverflow(
+                            label: overflow_label,
+                            tools: tools,
+                            icon_names: icon_names,
+                            bindings: bindings,
+                            first: priority_count,
+                            exclusive: exclusive,
+                            active_key: active_key,
+                        ) @wire(headless::Toolbar::Item) {
+                            on activate(key) => emit self::activate(key)
                         }
                     }
                 }
-                slot trailing
+                if has_slot(trailing) {
+                    slot trailing
+                }
             }
         }
     }

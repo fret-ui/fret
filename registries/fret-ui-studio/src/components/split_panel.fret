@@ -3,21 +3,22 @@ import { StudioTokens } from "../themes/dark.fret"
 
 export enum SplitOrientation { Horizontal, Vertical }
 
-skin SplitHandleSkin(vertical: Bool) {
+export skin SplitHandleSkin(vertical: Bool = false) {
     border_color: $StudioTokens.border.separator
     border_top_width: vertical ? $StudioTokens.border.divider_width : 0px
     border_start_width: vertical ? 0px : $StudioTokens.border.divider_width
-    when .hover {
+    cursor: vertical ? .row_resize : .col_resize
+    when .pressed || .active {
+        border_color: $StudioTokens.focus.color
+        @transition(prop: .border_color, duration: 0ms, curve: .linear)
+    }
+    else when .hover {
         border_color: $StudioTokens.accent.text
         @transition(
             prop: .border_color,
             duration: $StudioTokens.motion.hover_duration,
             curve: .ease_out,
         )
-    }
-    when .pressed || .active {
-        border_color: $StudioTokens.focus.color
-        @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
     when .focus_visible {
         outline: {
@@ -26,7 +27,11 @@ skin SplitHandleSkin(vertical: Bool) {
             color: $StudioTokens.focus.color,
         }
     }
-    when .disabled { border_color: $StudioTokens.border.subtle }
+    when .disabled {
+        border_color: $StudioTokens.border.subtle
+        cursor: .default
+    }
+    when .reduced_motion { @transition(prop: .border_color, duration: 0ms, curve: .linear) }
 }
 
 export component SplitPanel(
@@ -67,15 +72,15 @@ export component SplitPanel(
             as export part first: Skin<Paint> {
             slot first
         }
+        // Only the physical divider participates in layout. Slop extends into both panes.
         stack &handle(
             w: vertical ? 1fr : $StudioTokens.border.divider_width,
             h: vertical ? $StudioTokens.border.divider_width : 1fr,
             hit_slop: handle_hit_slop,
-            cursor: vertical ? .row_resize : .col_resize,
+            opacity: quiet_handle ? 0.0 : 1.0,
             a11y_label: label,
             skin: SplitHandleSkin(vertical: vertical),
         ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {
-            when quiet_handle { opacity: 0.0 }
             when .hover || .active || .pressed || .focus_visible { opacity: 1.0 }
         }
         col(w: 1fr, h: 1fr, overflow: .clip, hit: .passthrough)

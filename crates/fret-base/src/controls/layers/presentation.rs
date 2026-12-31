@@ -1749,6 +1749,18 @@ impl BaseRuntime {
                 changed.push(id);
             }
         }
+        for &id in &self.index.ranges {
+            let Some(control) = self.controls.get_mut(id) else {
+                continue;
+            };
+            let root = control.root;
+            let Behavior::Range(range) = &mut control.behavior else {
+                continue;
+            };
+            if range.sync_overlay_contrast(tree, store, root) {
+                changed.push(id);
+            }
+        }
         for &id in &changed {
             self.project(tree, id);
         }
