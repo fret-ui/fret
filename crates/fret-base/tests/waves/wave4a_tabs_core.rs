@@ -1418,3 +1418,136 @@ fn manual_tab_rejection_releases_the_removed_selection_fallback_once() {
     );
     assert!(ui.actions().is_empty());
 }
+
+fn limited_tabs(source: &str) -> TestUi {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let namespace = fret_data::MountId("mod.limited_tabs".into());
+    let mut policy = fret_data::SandboxPolicy::for_mount(namespace.clone());
+    policy.limits.max_nodes = 12;
+    let mut mount = fret_data::BlueprintDraft::new(parse_blueprint(source).unwrap())
+        .mount_with_tags(
+            &mut tree,
+            &mut store,
+            "Main",
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
+            &policy,
+            fret_base::CONTROL_TAGS,
+        )
+        .unwrap();
+    let mut base = BaseRuntime::default();
+    base.attach(&mut tree, &mut store, &mount).unwrap();
+    base.flush(&mut tree, &mut store, &mut mount).unwrap();
+    TestUi {
+        tree,
+        store,
+        base,
+        mount,
+    }
+}
+
+const LIMITED_PANELS: &str = r#"
+    tabs(key: "tabs", default_value: "a", keep_lifecycle: .destroy) {
+        row(key: "a", disabled: DISABLED) @wire(headless::Tabs::Tab)
+        row(key: "b") @wire(headless::Tabs::Tab)
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) {
+            for id in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] key id {
+                text("Large")
+            }
+        }
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) {
+            text("Live", key: "small")
+        }
+    }
+"#;
+
+#[test]
+fn reload_settles_toggle_output_before_admitting_destroy_panels() {
+    let mut ui = limited_tabs("@fret(1)\nexport component Main() { row }");
+    let source = r#"@fret(1)
+export component Main() {
+    toggle &gate(key: "gate", value: true) {
+        row(key: "trigger") @wire(headless::Toggle::Trigger)
+    }
+    PANELS
+}"#
+    .replace("PANELS", LIMITED_PANELS)
+    .replace("DISABLED", "&gate.value");
+    ui.base
+        .reload(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.mount,
+            parse_blueprint(&source).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ui.value(), &UiValue::from("b"));
+    let small = ui.node("small");
+    let occupant = ui.tree.occupant_id(small).unwrap();
+    assert!(ui.tree.children(ui.node("panel-a")).is_empty());
+    let over_budget = source
+        .replace("value: true", "value: false")
+        .replace("default_value: \"a\"", "value: \"a\"");
+    let error = ui
+        .base
+        .reload(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.mount,
+            parse_blueprint(&over_budget).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, "Nodes limit of 12 exceeded");
+    assert_eq!(ui.value(), &UiValue::from("b"));
+    assert_eq!(ui.tree.occupant_id(ui.node("small")), Some(occupant));
+}
+
+#[test]
+fn keep_panel_can_contain_its_own_tab_across_structural_reload() {
+    let source = r#"@fret(1)
+export component Main() {
+    tabs(key: "tabs", default_value: "a", keep_lifecycle: .keep) {
+        col(key: "panel", item_key: "a") @wire(headless::Tabs::Panel) {
+            row &header(key: "a") @wire(headless::Tabs::Tab)
+        }
+    }
+}"#;
+    let mut ui = TestUi::new(source);
+    let tab = ui.node("a");
+    let next = source.replace(
+        "row &header(key: \"a\")",
+        "text(\"Body\", key: \"body\")\n            row &header(key: \"a\")",
+    );
+    ui.base
+        .reload(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.mount,
+            parse_blueprint(&next).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ui.node("a"), tab);
+    assert_eq!(ui.tree.parent(ui.node("body")), Some(ui.node("panel")));
+    assert_eq!(ui.value(), &UiValue::from("a"));
+}
+
+#[test]
+fn update_defers_new_destroy_panels_when_a_branch_reveals_tabs() {
+    let source = r#"@fret(1)
+export component Main() {
+    state show: Bool = false
+    col {
+        if show { PANELS }
+    }
+}"#
+    .replace("PANELS", LIMITED_PANELS)
+    .replace("DISABLED", "true");
+    let mut ui = limited_tabs(&source);
+    assert!(ui.tree.find_by_key(ui.mount.root(), "tabs").is_none());
+    ui.set("show", true);
+    assert_eq!(ui.value(), &UiValue::from("b"));
+    assert!(ui.tree.children(ui.node("panel-a")).is_empty());
+    assert_eq!(ui.tree.parent(ui.node("small")), Some(ui.node("panel-b")));
+}

@@ -883,8 +883,8 @@ impl Link<'_> {
         target: Target,
     ) {
         let mut pending: SmallVec<[_; 8]> = dags.into_iter().collect();
-        let origins = self.mount.walk_property_reads(
-            &mut pending
+        let origins = self.mount.walk_structural_reads(
+            &pending
                 .iter()
                 .map(|&(frame, _, dag)| (frame, dag))
                 .collect(),

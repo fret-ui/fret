@@ -1099,7 +1099,11 @@ fn prepare_bundle_candidate(
                 || next_outputs.is_some()
                 || store.value_revision() != revision
             {
-                reviewed.extend(deferred);
+                // A controller output may still disable the initially selected tab.
+                // Keep its body out of the candidate until selection inputs settle.
+                if next_outputs.is_none() && store.value_revision() == revision {
+                    reviewed.extend(deferred);
+                }
                 dormant = next.or(dormant);
                 if let Some(samples) = next_outputs {
                     outputs = samples;

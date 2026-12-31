@@ -578,32 +578,33 @@ export component TabsClose<K>(
         ...root,
     ) as export part close: Skin<Paint> {
         // A selected high-contrast tab uses the accent surface.
-        when .high_contrast && !underline && .active && (.disabled || (!.hover && !.pressed)) {
+        when .high_contrast && !underline && .active && !.hover && !.pressed {
             color: brand::solid_ink()
         }
         when .high_contrast && !underline && .active && .focus_visible {
             outline: { width: 2px, color: brand::solid_ink() }
         }
-        when .hover {
+        when .hover && !.disabled {
             bg: $AppTokens.surface.hover
             color: $AppTokens.text.primary
         }
-        when .pressed {
+        when .pressed && !.disabled {
             bg: $AppTokens.surface.pressed
             color: $AppTokens.text.primary
         }
-        when .disabled { color: $AppTokens.text.disabled }
+        when .disabled {
+            color: $AppTokens.text.disabled
+            when .high_contrast && !underline && .active { color: brand::solid_ink() }
+        }
         slot {
             icon(
                 $Icons.close,
                 key: "close_icon",
                 size: min(0.75rem, 16dp),
                 anchor: .center,
+                color: .inherit,
                 a11y: .decorative,
-            ) {
-                when &close_button.hover || &close_button.pressed { color: $AppTokens.text.primary }
-                when &close_button.disabled { color: $AppTokens.text.disabled }
-            }
+            )
         }
     }
 }

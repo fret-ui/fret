@@ -607,6 +607,35 @@ impl RawLintEntry {
     }
 }
 
+// Parse once per clause using the same grammar for admission and matching.
+// A wildcard is equality on the specified prefix (zero components for `*`).
+pub(crate) fn parse_version_clause(clause: &str) -> Option<(&str, SemVer, usize)> {
+    let clause = clause.trim();
+    if clause == "*" {
+        return Some(("=", [0; 3], 0));
+    }
+    let end = clause.find(|ch: char| !matches!(ch, '<' | '>' | '=' | '^' | '~'))?;
+    let (op, spelling) = clause.split_at(end);
+    if !matches!(op, "" | "=" | "<" | ">" | "<=" | ">=" | "^" | "~") {
+        return None;
+    }
+    let spelling = spelling.trim();
+    let prefix = spelling
+        .strip_suffix(".*")
+        .or_else(|| spelling.strip_suffix(".x"));
+    let value = prefix.unwrap_or(spelling);
+    let components = value.split('.').count();
+    let base = if components == 1 {
+        [value.parse().ok()?, 0, 0]
+    } else {
+        parse_semver(value)?
+    };
+    if prefix.is_some() {
+        return (matches!(op, "" | "=") && components < 3).then_some(("=", base, components));
+    }
+    Some((op, base, components))
+}
+
 /// Validated dependency entry from `[dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencySpec {
@@ -616,6 +645,67 @@ pub struct DependencySpec {
 }
 
 impl DependencySpec {
+    /// Creates a version requirement, returning `None` for unsupported SemVer syntax.
+    pub fn from_version(version: impl Into<String>) -> Option<Self> {
+        Self::checked(Some(version.into()), None, false).ok()
+    }
+
+    /// Creates a relative dependency path. Resolution checks containment and
+    /// symlinks against the supplied workspace or package filesystem.
+    pub fn from_path(path: impl Into<String>) -> Option<Self> {
+        Self::checked(None, Some(path.into()), false).ok()
+    }
+
+    /// Inherits the named dependency from the enclosing workspace.
+    pub const fn from_workspace() -> Self {
+        Self {
+            version: None,
+            path: None,
+            workspace: true,
+        }
+    }
+
+    /// Sets a version constraint on a direct dependency. Returns `None` for an
+    /// inherited dependency or a malformed requirement.
+    pub fn with_version(self, version: impl Into<String>) -> Option<Self> {
+        Self::checked(Some(version.into()), self.path, self.workspace).ok()
+    }
+
+    fn checked(
+        version: Option<String>,
+        path: Option<String>,
+        workspace: bool,
+    ) -> Result<Self, (&'static str, &'static str)> {
+        if workspace {
+            return (version.is_none() && path.is_none())
+                .then_some(Self::from_workspace())
+                .ok_or((
+                    "E608",
+                    "workspace inheritance cannot override version or path",
+                ));
+        }
+        if version.is_none() && path.is_none() {
+            return Err(("E608", "expected a version, path or workspace inheritance"));
+        }
+        if version.as_deref().is_some_and(|v| {
+            v.split(',')
+                .any(|clause| parse_version_clause(clause).is_none())
+        }) {
+            return Err(("E609", "invalid dependency version requirement"));
+        }
+        if path
+            .as_deref()
+            .is_some_and(|p| p.trim().is_empty() || p.starts_with('/') || !valid_path(p))
+        {
+            return Err(("E604", "invalid relative dependency path"));
+        }
+        Ok(Self {
+            version,
+            path,
+            workspace,
+        })
+    }
+
     /// Optional SemVer requirement string.
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
@@ -872,19 +962,36 @@ impl PackageManifest {
     }
 }
 
-fn convert_dep(dep: RawDependency) -> DependencySpec {
-    match dep {
-        RawDependency::Version(v) => DependencySpec {
-            version: Some(v),
-            path: None,
-            workspace: false,
-        },
-        RawDependency::Table(t) => DependencySpec {
-            version: t.version,
-            path: t.path,
-            workspace: t.workspace.unwrap_or(false),
-        },
-    }
+fn dependencies(
+    entries: BTreeMap<String, RawDependency>,
+    manifest: &str,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) -> BTreeMap<String, DependencySpec> {
+    entries
+        .into_iter()
+        .filter_map(|(name, raw)| {
+            let result = match raw {
+                RawDependency::Version(version) => {
+                    DependencySpec::checked(Some(version), None, false)
+                }
+                RawDependency::Table(t) => {
+                    DependencySpec::checked(t.version, t.path, t.workspace.unwrap_or(false))
+                }
+            };
+            match result {
+                Ok(spec) => Some((name, spec)),
+                Err((code, message)) => {
+                    diagnostics.push(CompilerDiagnostic::error(
+                        code,
+                        manifest,
+                        None,
+                        format!("dependency `{name}`: {message}"),
+                    ));
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 type LintEntries = Vec<(String, LintSetting)>;
@@ -994,11 +1101,7 @@ impl ManifestLints {
         self.workspace = Some((path.to_owned(), lint_entries(ws.lints)));
         WorkspaceManifest {
             members: ws.members,
-            dependencies: ws
-                .dependencies
-                .into_iter()
-                .map(|(k, v)| (k, convert_dep(v)))
-                .collect(),
+            dependencies: dependencies(ws.dependencies, path, diagnostics),
             lints: self.workspace_config(options, diagnostics),
         }
     }
@@ -1293,11 +1396,7 @@ pub(crate) fn parse_manifest_tracked(
     };
     let lints = inputs.package_config(&manifest_path, options, &mut diagnostics);
 
-    let dependencies = raw
-        .dependencies
-        .into_iter()
-        .map(|(k, v)| (k, convert_dep(v)))
-        .collect();
+    let dependencies = dependencies(raw.dependencies, &manifest_path, &mut diagnostics);
 
     let manifest = PackageManifest {
         name: pkg.name,

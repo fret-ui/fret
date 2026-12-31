@@ -758,6 +758,46 @@ fn viewport_size(tree: &UiTree, parent: NodeId) -> [f32; 2] {
         .map_or([0.0; 2], |rect| [rect.width, rect.height])
 }
 
+impl Constraints {
+    fn new(
+        tree: &UiTree,
+        store: &DataStore,
+        parent: NodeId,
+        hud_factor: f32,
+        environment: Option<crate::SurfaceEnvironment>,
+        view: ([Option<VirtualAxis>; 2], [f32; 2]),
+        estimate: [Option<f32>; 2],
+    ) -> Self {
+        let (axes, size) = view;
+        let cross = if axes[0] == Some(VirtualAxis::Row) {
+            size[1]
+        } else {
+            size[0]
+        };
+        let locale = tree
+            .root_locale()
+            .map(|locale| blake3_64(locale.as_bytes()));
+        Constraints {
+            cross,
+            // A fixed pixel estimate can survive a density change, but
+            // measured rows can contain scaled dp and rem descendants.
+            hud_factor,
+            scale: environment.map_or([1.0, 1.0, 1.0, 16.0], |env| {
+                [
+                    env.scale, // Text shaping quantizes row heights in physical pixels.
+                    env.effective_hud_scale(),
+                    env.font_scale,
+                    env.viewport.root_font_size,
+                ]
+            }),
+            estimate,
+            locale,
+            catalog: super::dirty::LocaleKey::sample(store),
+            direction: style::layout_direction(tree, parent),
+        }
+    }
+}
+
 impl WindowGeometry {
     fn estimate(&self, axis: VirtualAxis) -> Option<f32> {
         self.constraints.as_ref()?.estimate[usize::from(axis == VirtualAxis::Column)]
@@ -769,10 +809,29 @@ impl WindowGeometry {
         axis: VirtualAxis,
         index: usize,
     ) -> Result<f64, BundleError> {
+        self.checked_offset(
+            snapshot,
+            axis,
+            index,
+            self.provider_measurements,
+            self.estimate(axis),
+            true,
+        )
+    }
+
+    fn checked_offset(
+        &self,
+        snapshot: &VirtualAdapterSnapshot,
+        axis: VirtualAxis,
+        index: usize,
+        provider: bool,
+        estimate: Option<f32>,
+        measured: bool,
+    ) -> Result<f64, BundleError> {
         let mut start = snapshot
-            .axis_offset(axis, index, self.provider_measurements, self.estimate(axis))
+            .axis_offset(axis, index, provider, estimate)
             .ok_or_else(geometry_error)?;
-        if axis == VirtualAxis::Row {
+        if measured && axis == VirtualAxis::Row {
             start += self.measured.prefix_delta(index);
         }
         if (start as f32).is_finite() && start >= 0.0 {
@@ -1546,6 +1605,67 @@ impl VirtualWindow {
 }
 
 impl MountedBundle {
+    // The last prefix includes off-screen tracks. Test it with the same
+    // constraints and measurement policy as projection, before retiring rows.
+    pub(super) fn validate_window_geometry(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        window: &VirtualWindow,
+        geometry: &WindowGeometry,
+        snapshot: &VirtualAdapterSnapshot,
+    ) -> Result<(), BundleError> {
+        let Some(index) = window.parent else {
+            return Ok(());
+        };
+        let parent = self.bundle.nodes[index].node;
+        let axes = window.scroll_axes(&self.bundle.nodes, tree).mapping;
+        let size = viewport_size(tree, parent);
+        let estimate = match geometry.admitted_estimate {
+            Some(estimate) => estimate,
+            None => resolve_extents(
+                self,
+                store,
+                tree,
+                window.extents,
+                index,
+                self.host.environment,
+                size,
+            )?,
+        };
+        let hud_factor = style::hud_factor_in(
+            &self.bundle.nodes,
+            self.bundle.root_style.scale,
+            Some(index),
+        );
+        let constraints = Constraints::new(
+            tree,
+            store,
+            parent,
+            hud_factor,
+            self.host.environment,
+            (axes, size),
+            estimate,
+        );
+        let reset = geometry
+            .constraints
+            .as_ref()
+            .is_some_and(|old| old.cross > 0. && old != &constraints);
+        let provider = !reset && (geometry.revision.is_none() || geometry.provider_measurements);
+        for axis in axes.into_iter().flatten() {
+            let count = axis_count(snapshot, axis);
+            geometry.checked_offset(
+                snapshot,
+                axis,
+                count,
+                provider,
+                estimate[usize::from(axis == VirtualAxis::Column)],
+                !reset,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn admit_virtual_extents(
         &mut self,
         staging: &mut UiTree,
@@ -1747,41 +1867,24 @@ impl MountedBundle {
                 };
                 let geometry = &mut window.geometry;
                 geometry.sync_feedback_frame(tree);
-                let environment = self.host.environment;
-                let cross = if axes[0] == Some(VirtualAxis::Row) {
-                    size[1]
-                } else {
-                    size[0]
-                };
-                let locale = tree
-                    .root_locale()
-                    .map(|locale| blake3_64(locale.as_bytes()));
                 let estimate = match geometry.admitted_estimate.take() {
                     Some(estimate) => estimate,
                     None => resolved_estimate.unwrap_or([None; 2]),
                 };
-                let constraints = Constraints {
-                    cross,
-                    // A fixed pixel estimate can survive a density change, but
-                    // measured rows can contain scaled dp and rem descendants.
-                    hud_factor: style::hud_factor_in(
-                        &self.bundle.nodes,
-                        self.bundle.root_style.scale,
-                        Some(parent_index),
-                    ),
-                    scale: environment.map_or([1.0, 1.0, 1.0, 16.0], |env| {
-                        [
-                            env.scale, // Text shaping quantizes row heights in physical pixels.
-                            env.effective_hud_scale(),
-                            env.font_scale,
-                            env.viewport.root_font_size,
-                        ]
-                    }),
+                let hud_factor = style::hud_factor_in(
+                    &self.bundle.nodes,
+                    self.bundle.root_style.scale,
+                    Some(parent_index),
+                );
+                let constraints = Constraints::new(
+                    tree,
+                    store,
+                    parent,
+                    hud_factor,
+                    self.host.environment,
+                    (axes, size),
                     estimate,
-                    locale,
-                    catalog: super::dirty::LocaleKey::sample(store),
-                    direction: style::layout_direction(tree, parent),
-                };
+                );
                 let revision = super::adapter_revision(snapshot);
                 let revision_changed = geometry.projected_revision != Some(revision);
                 if geometry.revision != Some(revision) {

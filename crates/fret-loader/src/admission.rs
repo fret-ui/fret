@@ -213,7 +213,11 @@ impl PoolRelocationBase {
             };
         }
         Ok(Self {
-            static_ink_base: add!(static_ink_base, 1 << 30),
+            static_ink_base: self
+                .static_ink_base
+                .checked_add(counts.static_ink_base)
+                .filter(|&n| n < crate::INK_SENTINEL_PREFIX)
+                .ok_or(LoadError::QuotaExceededFailClosed)?,
             static_grad_base: add!(static_grad_base, 1 << 29),
             bg_image_base: add!(bg_image_base, u32::MAX),
             text_metrics_base: add!(text_metrics_base, u32::MAX),
@@ -253,7 +257,7 @@ fn relocation_checks_each_pool_at_its_index_limit() {
             );
         }};
     }
-    check!(static_ink_base, 1 << 30);
+    check!(static_ink_base, 0x3fff_feff);
     check!(static_grad_base, 1 << 29);
     check!(bg_image_base, u32::MAX);
     check!(text_metrics_base, u32::MAX);

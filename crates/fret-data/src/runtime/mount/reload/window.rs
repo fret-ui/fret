@@ -791,7 +791,6 @@ impl MountedBundle {
         }
         for &index in &row.roots {
             tree.set_slot_hidden(self.bundle.nodes[index].node, true);
-            self.bundle.virtual_row_roots.remove(&index);
         }
         for &(index, _) in &scratch.recycled_nodes[row.nodes.clone()] {
             self.park_virtual_node(tree, store, index)?;
@@ -881,8 +880,18 @@ impl MountedBundle {
             .adapters
             .as_deref()
             .ok_or(rom::INVALID)?;
-        let next_gen = next_adapters.get(&id).ok_or(rom::INVALID)?.generation();
-        let next_rev = super::super::adapter_revision(next_adapters.get(&id).ok_or(rom::INVALID)?);
+        let next = next_adapters.get(&id).ok_or(rom::INVALID)?;
+        let next_gen = next.generation();
+        let next_rev = super::super::adapter_revision(next);
+        if let Some(windows) = self.bundle.virtual_windows.get(&id) {
+            for (window, update) in windows.iter().zip(&scratch.windows) {
+                let geometry = match &update.geometry {
+                    GeometryUpdate::Replace(next) => next.as_ref(),
+                    _ => &window.geometry,
+                };
+                self.validate_window_geometry(tree, store, window, geometry, next)?;
+            }
+        }
         // Focus/IME can change between admission and commit. Never retire a
         // newly pinned row on the strength of an earlier admission.
         for row in scratch
@@ -1078,22 +1087,6 @@ impl MountedBundle {
                         row
                     } else {
                         let slot = &spares[planned.prior_slot - active];
-                        for index in slot
-                            .nodes
-                            .clone()
-                            .filter(|&i| self.bundle.nodes[i].parent == window.parent)
-                        {
-                            self.bundle.virtual_row_roots.insert(
-                                index,
-                                super::super::build::VirtualRowRoot {
-                                    adapter: id.clone(),
-                                    generation: next_gen,
-                                    frame: slot.frames.start,
-                                    region: planned.occupant.region(window.budget),
-                                    occupant: planned.occupant.clone(),
-                                },
-                            );
-                        }
                         VirtualRow {
                             frames: slot.frames.clone(),
                             nodes: slot.nodes.clone(),

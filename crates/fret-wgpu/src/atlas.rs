@@ -1472,7 +1472,9 @@ impl GlyphAtlas {
         };
         let hint_independent = bitmap.hint_independent;
         let spread = bitmap.distance_spread;
-        self.scratch.copy_baked_pixels(&bitmap);
+        self.scratch
+            .copy_baked_pixels(&bitmap)
+            .ok_or(RenderError::InvalidFont(font_id))?;
         let extent = self.page_extent(device, kind);
         self.store_image(device, extent, kind, mask_kind, bounds, on_exhaustion)
             .map(|tile| {
@@ -1967,6 +1969,35 @@ mod tests {
     use fret_render::{DrawList, GlyphKey};
     #[cfg(not(target_arch = "wasm32"))]
     use skrifa::{FontRef, MetadataProvider};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn clearing_an_unregistered_reclaim_wake_is_allocation_free() {
+        let reclaim = Reclaim::default();
+        let allocations = allocation_counter::measure(|| {
+            reclaim.set_reclaim_wake(None);
+            reclaim.signal();
+        });
+        assert!(reclaim.pending.load(Ordering::Acquire));
+        assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    }
+
+    #[test]
+    fn reclaim_registration_replaces_and_clears_the_published_callback() {
+        let reclaim = Reclaim::default();
+        let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        for amount in [1, 10] {
+            let calls = Arc::clone(&calls);
+            reclaim.set_reclaim_wake(Some(Arc::new(move || {
+                calls.fetch_add(amount, Ordering::Relaxed);
+            })));
+            reclaim.signal();
+            reclaim.pending.store(false, Ordering::Release);
+        }
+        reclaim.set_reclaim_wake(None);
+        reclaim.signal();
+        assert_eq!(calls.load(Ordering::Relaxed), 11);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

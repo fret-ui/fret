@@ -5,6 +5,11 @@
 ///
 /// ```
 /// let _ = fret::compiler::CompileOptions::default();
+/// use fret::compiler::{DependencySpec, WorkspaceManifest};
+/// let mut workspace = WorkspaceManifest::default();
+/// let shared = DependencySpec::from_path("widgets").unwrap().with_version("^1").unwrap();
+/// workspace.dependencies.insert("widgets".into(), shared);
+/// assert_eq!(workspace.dependencies["widgets"].path(), Some("widgets"));
 /// ```
 ///
 /// ```compile_fail,E0639

@@ -2862,3 +2862,52 @@ export component Scene() {
 
 #[path = "app_perfection.rs"]
 mod app_perfection;
+
+#[test]
+fn selected_segmented_tab_preserves_disabled_close_contrast() {
+    let source = r#"@fret(1)
+import { AppTokens, TabsRoot, TabsScrollArea, TabsList, TabsTrigger, TabsClose, high_contrast } from "@fret_ui/app"
+export component Scene() {
+    col(size: 100%, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: high_contrast) {
+        TabsRoot::<String>(default_selected: "billing", variant: .Segmented) {
+            TabsScrollArea {
+                TabsList {
+                    TabsTrigger(value: "billing", label: "Billing", closable: true) {
+                        fill close { TabsClose(value: "billing", label: "Billing", disabled: true) }
+                    }
+                }
+            }
+        }
+    }
+}"#;
+    let ui = SceneBuilder::new(source, [300, 100]).mount();
+    let close = keyed(&ui, "tab_close");
+    let icon = keyed(&ui, "close_icon");
+    assert!(
+        ui.tree
+            .pseudo_state(keyed(&ui, "tab"))
+            .contains(PseudoState::SELECTED)
+    );
+    assert!(ui.tree.pseudo_state(close).contains(PseudoState::DISABLED));
+    assert_eq!(ui.tree.state_attr(close, "data-active"), Some("true"));
+    let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+    save_fixture_capture(&image, "disabled-close.png");
+    let rect = required_bounds(&ui, icon);
+    let paper = pixel_luminance(image.pixel(rect.x as u32, rect.y as u32).unwrap());
+    let contrast = (rect.y.ceil() as u32..(rect.y + rect.height).floor() as u32)
+        .flat_map(|y| {
+            (rect.x.ceil() as u32..(rect.x + rect.width).floor() as u32).map(move |x| (x, y))
+        })
+        .map(|(x, y)| contrast_ratio(pixel_luminance(image.pixel(x, y).unwrap()), paper))
+        .fold(1.0, f32::max);
+    assert!(
+        contrast >= 4.5,
+        "disabled close contrast {contrast:.2}:1, button {:?}, icon {:?}",
+        ui.tree.node_foreground(close),
+        ui.tree.node_foreground(icon)
+    );
+    assert_eq!(
+        ui.tree.node_foreground(close),
+        ui.tree.node_foreground(icon)
+    );
+}

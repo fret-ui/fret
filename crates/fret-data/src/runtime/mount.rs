@@ -1425,6 +1425,7 @@ struct MountedImage {
     parked_frames: FxHashSet<usize>,
     structural_virtual_rows: BTreeSet<usize>,
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
+    // Physical roots survive parking. Inspection gates access through live_node_index.
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
     structure_generation: u64,
     root_style: RootStyle,
@@ -1450,6 +1451,8 @@ struct MountScratch {
     updating_theme: bool,
     updating_environment: bool,
     children_dirty: bool,
+    // Only present on intermediate candidates. Their controller anatomy is incomplete.
+    deferred_parts: Vec<usize>,
     staged_text_hashes: SmallVec<[(NodeId, u64); 4]>,
     property_scratch: Vec<inspection::PropertySample>,
     preview_paint: Vec<fret_core::MotionSampleLease>,

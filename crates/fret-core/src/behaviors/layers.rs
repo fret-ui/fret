@@ -200,8 +200,18 @@ records! {
         links: FxHashMap<NodeId, LayerLinks>,
         pub(super) outside_exempt: FxHashSet<NodeId>,
         dismiss_attempts: Vec<DismissAttempt>,
+        retirement: Option<Box<RetirementScratch>>,
         pub(super) next_command_openers: FxHashMap<NodeId, (OccupantId, Arc<CommandContext>)>,
     }
+}
+
+// Keep the common small batch inline. Larger virtual windows reuse spills
+// without splitting a single focus recovery into multiple transitions.
+#[derive(Debug, Default)]
+struct RetirementScratch {
+    roots: SmallVec<[NodeId; 8]>,
+    pending: SmallVec<[NodeId; 8]>,
+    visited: FxHashSet<NodeId>,
 }
 
 #[derive(Debug)]
@@ -2526,17 +2536,30 @@ impl UiTree {
     /// Cancels sessions in recycled subtrees and recovers focus once, outside the entire batch.
     /// Then use [`Self::retire_reset_occupant`] for each slot whose occupant is being replaced.
     pub fn reset_interactive_subtrees(&mut self, roots: impl IntoIterator<Item = NodeId>) {
-        let roots: SmallVec<[_; 8]> = roots
-            .into_iter()
-            .filter(|&id| self.kind(id).is_some())
-            .collect();
-        if !roots.is_empty() {
-            self.on_lifecycle_transition(Transition::SubtreesRecycled(&roots));
+        let mut batch = self
+            .layers
+            .retirement
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.roots))
+            .unwrap_or_default();
+        batch.extend(roots.into_iter().filter(|&id| self.kind(id).is_some()));
+        if !batch.is_empty() {
+            self.on_lifecycle_transition(Transition::SubtreesRecycled(&batch));
+        }
+        if batch.spilled() {
+            batch.clear();
+            self.layers.retirement.get_or_insert_default().roots = batch;
         }
     }
 
     pub(crate) fn retire_subtrees(&mut self, roots: &[NodeId], recycle: bool) {
-        let mut pending: SmallVec<[_; 8]> = SmallVec::from_slice(roots);
+        let mut pending = self
+            .layers
+            .retirement
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.pending))
+            .unwrap_or_default();
+        pending.extend_from_slice(roots);
         let mut small_reset: SmallVec<[NodeId; 16]> = SmallVec::new();
         let mut large_reset: Option<FxHashSet<NodeId>> = None;
         let has_open_layers = !self.layers.open.is_empty();
@@ -2576,7 +2599,12 @@ impl UiTree {
                 small_reset.push(id);
                 true
             } else {
-                let mut set = FxHashSet::default();
+                let mut set = self
+                    .layers
+                    .retirement
+                    .as_mut()
+                    .map(|s| std::mem::take(&mut s.visited))
+                    .unwrap_or_default();
                 set.extend(small_reset.drain(..));
                 set.insert(id);
                 large_reset = Some(set);
@@ -2588,6 +2616,9 @@ impl UiTree {
                     pending.extend(layers);
                 }
             }
+        }
+        if pending.spilled() {
+            self.layers.retirement.get_or_insert_default().pending = pending;
         }
         let is_reset = |id: NodeId| -> bool {
             match &large_reset {
@@ -2693,6 +2724,10 @@ impl UiTree {
             self.restore_focus(surface, seat, id, unavailable, |tree, node| {
                 is_reset(node) || tree.is_within(node, unavailable)
             });
+        }
+        if let Some(mut visited) = large_reset {
+            visited.clear();
+            self.layers.retirement.get_or_insert_default().visited = visited;
         }
     }
 }
