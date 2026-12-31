@@ -464,6 +464,7 @@ fn dopesheet(out: &Path) {
     editor.take_before("use dockspace::", "use fret_base::");
     editor.take_before("use fret_canvas::", "use fret_core::");
     editor.replace("    behaviors::KeepLifecycle,\n", "");
+    editor.replace("PlaybackIntervals,\n        ", "");
     editor.replace("text::{Blob, TextLayoutCache}", "text::TextLayoutCache");
     editor.replace("patch::MountOptions,", "");
     editor.replace("BlueprintError, DataStore", "DataStore");

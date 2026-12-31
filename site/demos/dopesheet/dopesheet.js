@@ -64,8 +64,9 @@ function draw(now) {
 
 async function switchTo(name, reason) {
   toggle.disabled = true;
+  const reused = backends.has(name);
   try {
-    if (!backends.has(name)) {
+    if (!reused) {
       const element = canvas();
       const renderer = name === 'WebGPU'
         ? await wasm.DopesheetGpu.create(element, wake)
@@ -90,6 +91,7 @@ async function switchTo(name, reason) {
         if (backend === dead) backend = undefined;
         dead.renderer.free();
       }
+      if (reused && !signal.aborted) return switchTo('WebGPU', reason);
       return switchTo('Canvas2D', error);
     }
     fallback(error);

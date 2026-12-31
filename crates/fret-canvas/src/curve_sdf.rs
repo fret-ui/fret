@@ -168,6 +168,35 @@ impl SdfCurveInstance {
         .is_ok()
     }
 
+    /// Emits a curve whose rasterized quad is intersected with `clip_rect`, keeping
+    /// shader fragment work within the visible region while evaluating exact world coordinates.
+    pub fn emit_clipped_with_opacity(
+        self,
+        out: &mut DrawList,
+        material: MaterialId,
+        scale_factor: f32,
+        clip_rect: Rect,
+        opacity: f32,
+    ) -> bool {
+        if !opacity.is_finite() || opacity <= 0.0 {
+            return false;
+        }
+        let Some(clipped) = self
+            .bounds(scale_factor)
+            .and_then(|bounds| bounds.intersection(clip_rect))
+        else {
+            return false;
+        };
+        out.try_push_material(
+            clipped,
+            material,
+            &self.material_payload(),
+            opacity.min(1.0),
+            4,
+        )
+        .is_ok()
+    }
+
     /// CPU oracle for the shader's piecewise analytic stroke. Each quadratic is evaluated at
     /// all stationary distances and endpoints. For ordinary surface sizes the cubic reduction
     /// has at most 1/32 physical pixel of error. Subdivision is capped for extreme coordinates.

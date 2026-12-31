@@ -1,4 +1,3 @@
-#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #![forbid(unsafe_code)]
 
 #[cfg(any(test, target_arch = "wasm32"))]

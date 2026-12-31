@@ -292,3 +292,31 @@ fn blur_rolls_back_in_flight_drag_and_releases_capture() {
     assert_eq!(first_key(&web), [x, y]);
     assert!(!web.app.session.can_undo());
 }
+
+#[test]
+fn seeking_while_playing_resets_raf_baseline() {
+    let mut web = studio();
+    let r = canvas(&web);
+    let seconds = |w: &DopesheetWeb| w.app.session.playhead().to_f64() / SECOND as f64;
+    web.command("play").unwrap();
+    assert!(web.snapshot().playing);
+    web.tick(12_000.).unwrap();
+    web.tick(12_020.).unwrap();
+
+    // Seek directly on the ruler while playback is active.
+    let target_x = r.x + r.width * 0.5;
+    let ruler_y = r.y + 10.;
+    send(&mut web, "pointerdown", [target_x, ruler_y]);
+    send(&mut web, "pointerup", [target_x, ruler_y]);
+    assert!(web.snapshot().playing);
+    let seeked = seconds(&web);
+    assert!((seeked - 2.5).abs() < 0.02);
+
+    // First RAF after seeking re-anchors the clock instead of jumping by pre-seek elapsed time.
+    web.tick(12_100.).unwrap();
+    assert!((seconds(&web) - seeked).abs() < 1e-6);
+
+    // Subsequent RAF advances cleanly from the seeked playhead.
+    web.tick(12_120.).unwrap();
+    assert!((seconds(&web) - seeked - 0.02).abs() < 1e-5);
+}

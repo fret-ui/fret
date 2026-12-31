@@ -430,23 +430,23 @@ All times are milliseconds (`p50 / p95 / p99`). With 64 measured frames, `p99` e
 
 ## Dopesheet & F-curve stress benchmarks (`DopesheetDenseCurves` / `DopesheetScrubReplay`)
 
-The [dopesheet-bench](../benches/fret-bench/src/bin/dopesheet_bench.rs) harness stresses `fret-dopesheet`, `fret-canvas::gpu`, and `fret-wgpu` on a dense split-view animation scene (`1280 × 720` logical, `2560 × 1440` physical @ DPR `2.0`, `Rgba8Unorm`, `Rust 1.100.0`, `--release`, `64` samples) combining **9,392–10,322 visible `CubicBezier` F-curves**, `Line` & `Step` tracks, high-density zoomed-out `m4_strips` with `envelope()` column coalescing (`231–255` coalesced columns/frame), and modifier-attached `Polyline` envelopes.
+The [dopesheet-bench](../benches/fret-bench/src/bin/dopesheet_bench.rs) harness (`--features dopesheet`) stresses `fret-dopesheet`, `fret-canvas::gpu`, and `fret-wgpu` on a dense split-view animation scene (`1280 × 720` logical, `2560 × 1440` physical @ DPR `2.0`, `Rgba8Unorm`, `Rust 1.100.0`, `--release`, `64` samples) combining **9,392 (`DopesheetDenseCurves`) and 10,322 (`DopesheetScrubReplay`) last-frame visible `CubicBezier` F-curves**, `Line` & `Step` tracks, high-density zoomed-out `m4_strips` with `envelope()` column coalescing (`231–255` coalesced columns on the last frame), and modifier-attached `Polyline` envelopes.
 
 **Both paths render on the same Apple M4 Pro Metal GPU.** The GPU materials path registers `fret_canvas::gpu::{CANVAS_CURVE_MATERIAL, CANVAS_SEGMENT_MATERIAL}` (`SdfCurveInstance` with exact derivative-root tight bounds + physical-area overdraw guard, and transform-free oriented-quad `SegmentInstance`), keeping adaptive ruler ticks, value grid, and numeric labels on standard 64 B `SimpleQuad` batching; the stock fallback uses `CanvasMaterials::default()` (per-chord `PushTransform` + `SdfQuad` + `Icon` joins).
 
 ### GPU materials vs. stock fallback on Metal (`--release`, 2560 × 1440 @ DPR 2.0)
 
-| Workload | Material path (Metal) | Draw calls | `DrawList` cmds | `PushTransform` | `paint` p50 | `wgpu_prepare` p50 | `submit` p50 | `wait` p50 | **Total p50** | Speedup |
+| Workload | Material path (Metal) | Peak draw calls | Last-frame cmds | `PushTransform` | `paint` p50 | `wgpu_prepare` p50 | `submit` p50 | `wait` p50 | **Total p50** | Speedup |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `DopesheetDenseCurves` | Stock fallback | 59,085 | 196,363 | 51,209 | 5.663 ms | 90.255 ms | 18.647 ms | 14.568 ms | 136.048 ms | 1.00× |
 | `DopesheetDenseCurves` | **GPU materials** | **7** (**8,440× fewer**) | **36,861** | **1** | **1.868 ms** | **9.626 ms** | **0.130 ms** | **4.143 ms** | **17.847 ms** | **7.62×** |
 | `DopesheetScrubReplay` | Stock fallback | 59,085 | 211,388 | 55,309 | 1.638 ms | 88.742 ms | 19.235 ms | 12.796 ms | 122.189 ms | 1.00× |
 | `DopesheetScrubReplay` | **GPU materials** | **7** (**8,440× fewer**) | **39,539** | **1** | **0.366 ms** | **9.971 ms** | **0.138 ms** | **3.711 ms** | **14.220 ms** | **8.59×** |
 
-During `DopesheetScrubReplay.gpu`, CPU allocations on the measuring thread stay at **`0 B`** (`cpu_max_allocated_bytes = 0`), cached-layer replay including material payload copy drops **4.48×** (`1.638 -> 0.366 ms`), and incremental GPU instance upload is **`272 B`**. Tight cubic extrema bounds reduce shaded cubic bounding-box area from `3.29M px²` (control hull) to `2.90M px²` across the dense scene.
+During `DopesheetScrubReplay.gpu`, warmed session projection + paint/replay extraction allocates **`0 B`** on the measuring thread (`cpu_max_allocated_bytes = 0`, excluding `wgpu` driver/prepare overhead), cached-layer replay including material payload copy drops **4.48×** (`1.638 -> 0.366 ms`), and incremental GPU instance upload is **`272 B`**. Tight cubic extrema bounds reduce last-frame shaded cubic bounding-box area from `3.29M px²` (control hull) to `2.90M px²`.
 
 ### Reproduce the dopesheet stress run
 
 ```bash
-cargo run --manifest-path benches/fret-bench/Cargo.toml --release --bin dopesheet-bench
+cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features dopesheet --bin dopesheet-bench
 ```

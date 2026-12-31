@@ -93,6 +93,11 @@ impl DopesheetGpuConfig {
         let Some(material) = self.materials.curve else {
             return false;
         };
+        // Round caps on split inflection spans double-blend translucent or hairline strokes;
+        // route those through half-open mitered chords instead.
+        if stroke.color.a < 1.0 || stroke.width * scale < 1.0 {
+            return false;
+        }
         let Some(curve) =
             SdfCurveInstance::new(points, stroke.width, StrokeLineCap::Round, stroke.color)
         else {
@@ -105,7 +110,7 @@ impl DopesheetGpuConfig {
             return true;
         };
         clipped.width * clipped.height * scale * scale <= self.max_cubic_sdf_area_px
-            && curve.emit_with_opacity(out, material, scale, 1.0)
+            && curve.emit_clipped_with_opacity(out, material, scale, clipped, 1.0)
     }
 }
 
@@ -405,6 +410,53 @@ mod tests {
                     expected.map(f32::to_le_bytes).as_flattened()[..]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn cubic_clips_emitted_quad_and_routes_translucent_or_hairline_to_chords() {
+        let gpu = DopesheetGpuConfig::default()
+            .with_materials(
+                CanvasMaterials::default()
+                    .with_curve(MaterialId(1))
+                    .with_segment(MaterialId(2)),
+            )
+            .with_scale_factor(2.0);
+        let points = [[10., 40.], [80., 200.], [440., 60.], [500., 220.]];
+        let pane = Rect::new(0., 0., 120., 300.);
+
+        // Opaque non-hairline cubic emits one clipped curve quad bounded inside `pane`.
+        let mut out = DrawList::new();
+        assert!(gpu.cubic(
+            &mut out,
+            points,
+            Stroke {
+                width: 2.0,
+                color: Color::WHITE,
+            },
+            pane,
+        ));
+        assert_eq!(out.commands().len(), 1);
+        let DrawCmd::CustomMaterial { bounds, .. } = out.commands()[0] else {
+            panic!("expected clipped cubic material");
+        };
+        assert!(bounds.x >= pane.x && bounds.x + bounds.width <= pane.x + pane.width);
+        assert!(bounds.y >= pane.y && bounds.y + bounds.height <= pane.y + pane.height);
+
+        // Translucent or sub-pixel (< 1 physical px) cubics decline round-capped SDF emission.
+        for stroke in [
+            Stroke {
+                width: 2.0,
+                color: faded(Color::WHITE, 0.5),
+            },
+            Stroke {
+                width: 0.25,
+                color: Color::WHITE,
+            },
+        ] {
+            out.clear();
+            assert!(!gpu.cubic(&mut out, points, stroke, pane));
+            assert!(out.commands().is_empty());
         }
     }
 }
