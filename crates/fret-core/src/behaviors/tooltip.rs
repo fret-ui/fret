@@ -533,7 +533,7 @@ impl UiTree {
         if self.tooltips.providers.get(&anchor).map(|p| p.spec) == spec {
             return Ok(());
         }
-        self.remove_tooltip_provider(anchor, spec.map(|tip| tip.content));
+        self.remove_tooltip_for_anchor(anchor, anchor, spec.map(|tip| tip.content));
         if let Some(provider) = provider {
             self.set_layer_hidden(provider.spec.content, true);
             self.note(anchor, Caps::INPUT);
@@ -594,11 +594,20 @@ impl UiTree {
 
     pub(crate) fn remove_tooltip(&mut self, node: NodeId) {
         self.retire_tooltip_surface(node);
-        self.remove_tooltip_provider(node, None);
+        // A node may simultaneously serve as tooltip content for one anchor
+        // and as the anchor providing a tooltip to another content node.
+        if let Some(&anchor) = self.tooltips.anchors.get(&node) {
+            self.remove_tooltip_for_anchor(anchor, node, None);
+        }
+        self.remove_tooltip_for_anchor(node, node, None);
     }
 
-    fn remove_tooltip_provider(&mut self, node: NodeId, retained: Option<NodeId>) {
-        let anchor = self.tooltips.anchors.get(&node).copied().unwrap_or(node);
+    fn remove_tooltip_for_anchor(
+        &mut self,
+        anchor: NodeId,
+        removing: NodeId,
+        retained: Option<NodeId>,
+    ) {
         if let Some(provider) = self.tooltips.providers.remove(&anchor) {
             self.tooltips.anchors.remove(&provider.spec.content);
             if let Some(root) = self.layers.surface(provider.spec.content)
@@ -612,7 +621,7 @@ impl UiTree {
                 self.close_tooltip(root, shown);
             }
             let content = provider.spec.content;
-            if retained != Some(content) && node != content {
+            if retained != Some(content) && removing != content {
                 if provider.owned {
                     let _ = self.remove_subtree(content);
                 } else if self.layers.is_closed(content)
@@ -1367,5 +1376,42 @@ mod tests {
             Effects::One(TooltipEffect::Open { .. })
         ));
         assert!(matches!(state, TooltipPhase::Opening { .. }));
+    }
+
+    #[test]
+    fn removing_dual_role_tooltip_content_and_provider_retires_both_relations() {
+        use super::*;
+        let mut tree = UiTree::new();
+        let a = tree.spawn(crate::NodeKind::Box, Default::default());
+        let b = tree.spawn(crate::NodeKind::Box, Default::default());
+        let c = tree.spawn(crate::NodeKind::Box, Default::default());
+        tree.set_tooltip(b, Some(Tooltip::new(c))).unwrap();
+        tree.set_tooltip(a, Some(Tooltip::new(b))).unwrap();
+        assert!(tree.has_tooltip(a));
+        assert!(tree.has_tooltip(b));
+
+        assert!(tree.remove_subtree(b));
+        assert!(!tree.has_tooltip(a));
+        assert!(!tree.has_tooltip(b));
+        #[cfg(debug_assertions)]
+        assert!(tree.tooltip_retired(b));
+        assert!(tree.kind(a).is_some());
+        assert!(tree.kind(c).is_some());
+
+        // Replacing b's own tooltip must not break a -> b, and deleting an owned child cleans it up.
+        let root = tree.spawn(crate::NodeKind::Box, Default::default());
+        let a2 = tree
+            .spawn_child(root, crate::NodeKind::Box, Default::default())
+            .unwrap();
+        let b2 = tree
+            .spawn_child(root, crate::NodeKind::Box, Default::default())
+            .unwrap();
+        tree.set_tooltip(a2, Some(Tooltip::new(b2))).unwrap();
+        tree.set_tooltip_text(b2, Some("nested")).unwrap();
+        assert!(tree.has_tooltip(a2));
+        assert!(tree.has_tooltip(b2));
+        assert!(tree.remove_subtree(root));
+        assert!(tree.tooltips.providers.is_empty());
+        assert!(tree.tooltips.anchors.is_empty());
     }
 }

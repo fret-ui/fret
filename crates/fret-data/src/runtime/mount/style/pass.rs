@@ -1139,10 +1139,10 @@ impl MountedBundle {
         // Texture samples stay current in a hidden subtree. Run the same cascade
         // as for a visible texture node with its presentation suppressed.
         let present = !hidden_by_parent && gates_pass(self, &retained.gates, store, tree, index);
-        if self.bundle.nodes[index]
+        let has_command_context = self.bundle.nodes[index]
             .features
-            .has(Features::COMMAND_CONTEXT)
-        {
+            .has(Features::COMMAND_CONTEXT);
+        if has_command_context && (!present || tree.is_exiting_snapshot(node)) {
             self.refresh_command_context(index, tree, store, present);
         }
         if self.bundle.nodes[index].exiting {
@@ -1179,6 +1179,9 @@ impl MountedBundle {
             && !computed.contains_key(&node)
             && self.publish_direct(index, tree, store)?
         {
+            if has_command_context {
+                self.refresh_command_context(index, tree, store, true);
+            }
             #[cfg(test)]
             {
                 self.scratch.direct_nodes += 1;
@@ -1187,6 +1190,9 @@ impl MountedBundle {
         }
         self.refresh_theme(index, store, tree)?;
         self.refresh_hud_scale(index, store, tree);
+        if has_command_context && present {
+            self.refresh_command_context(index, tree, store, true);
+        }
         let previous_presence = self.published_presence(index);
         let retained = &self.bundle.nodes[index];
         let mut controller_properties = retained.captures_control_properties().then(|| {

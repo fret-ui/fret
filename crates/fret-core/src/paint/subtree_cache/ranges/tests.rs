@@ -1317,3 +1317,90 @@ fn large_list_reuses_sibling_index_and_permuted_row_spans() {
         .unwrap();
     draw(&mut frame, &tree);
 }
+
+#[test]
+fn large_surface_lazy_subtree_cache_invalidates_inherited_text_decoration_on_lexical_parent_change()
+{
+    use crate::text::{TextDecorationLine, TextDecorationOverride};
+    let box_style = |w, h| {
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(w);
+            s.height = Length::Px(h);
+            s.flex_shrink = 0.;
+        })
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, box_style(200., 128.));
+    let decorated_host = tree
+        .spawn_child(root, NodeKind::Box, box_style(1., 1.))
+        .unwrap();
+    tree.set_node_text_decoration(
+        decorated_host,
+        Some(TextDecorationOverride {
+            line: Some(TextDecorationLine::UNDERLINE),
+            ..Default::default()
+        }),
+    );
+    let owner = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            box_style(200., 120.).with(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.overflow_y = Overflow::Scroll;
+                s.clip_children = true;
+            }),
+        )
+        .unwrap();
+    let mut first_row = None;
+    for row_idx in 0..2_100 {
+        let row = tree
+            .spawn_child(owner, NodeKind::Box, box_style(200., 20.))
+            .unwrap();
+        if row_idx == 0 {
+            first_row = Some(row);
+        }
+        let mut cursor = row;
+        for _ in 0..6 {
+            cursor = tree
+                .spawn_child(cursor, NodeKind::Box, box_style(180., 16.))
+                .unwrap();
+        }
+        let _ = tree
+            .spawn_child(
+                cursor,
+                NodeKind::Text("hello".into()),
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(100.);
+                    s.height = Length::Px(16.);
+                    s.text_color = Color::BLACK;
+                }),
+            )
+            .unwrap();
+    }
+    let first_row = first_row.unwrap();
+    let mut frame = CheckedFrame::default();
+    frame.text.register_font_bytes(font_test_data::AHEM);
+    frame.cache.enable_damage_tracking();
+    frame.cache.set_verify_cache(true);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200., 128.])).with_text(&mut frame.text, 1.));
+
+    let extract_internal = |frame: &mut CheckedFrame, tree: &UiTree| {
+        paint::extract_draw_list_unobserved(
+            tree,
+            root,
+            &mut frame.text,
+            &mut frame.cache,
+            1.,
+            &mut frame.out,
+        );
+    };
+    extract_internal(&mut frame, &tree);
+    assert!(frame.cache.orders[&(tree.id(), root)].nodes.len() > 16_384);
+    // Attach lexical parent carrying TextDecorationOverride and verify cache matches uncached draw list.
+    assert!(tree.set_node_theme_parent(first_row, Some(decorated_host)));
+    extract_internal(&mut frame, &tree);
+    // Detach lexical parent and verify reverse transition also invalidates cached subtree.
+    assert!(tree.set_node_theme_parent(first_row, None));
+    extract_internal(&mut frame, &tree);
+}

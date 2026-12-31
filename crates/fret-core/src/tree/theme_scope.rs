@@ -1685,7 +1685,11 @@ impl UiTree {
 
     pub(super) fn refresh_theme_subtree_if_used(&mut self, root: NodeId) {
         let theme = &self.theme_scopes;
-        if theme.anchors.is_empty() && theme.typography.is_empty() && theme.layout.is_empty() {
+        if theme.anchors.is_empty()
+            && theme.typography.is_empty()
+            && theme.layout.is_empty()
+            && self.text_decoration_overrides.is_empty()
+        {
             return;
         }
         // Physical moves can precede the authored reparent during reconciliation.
@@ -1709,6 +1713,7 @@ impl UiTree {
         {
             self.mark_theme_geometry_spine(parent);
         }
+        let has_text_decorations = !self.text_decoration_overrides.is_empty();
         self.walk_theme_subtree(root, |tree, id| {
             if tree.is_exiting_snapshot(id) {
                 return false;
@@ -1717,10 +1722,16 @@ impl UiTree {
             if geometry {
                 tree.refresh_theme_geometry(id, None);
             }
+            if has_text_decorations && tree.text_content(id).is_some() {
+                tree.band_geometry_changed(id);
+                tree.mark_subtree_paint(id);
+            }
             true
         });
         if !self.theme_scopes.lexical_parents.is_empty()
-            && (!self.theme_scopes.typography.is_empty() || !self.theme_scopes.hosts.is_empty())
+            && (!self.theme_scopes.typography.is_empty()
+                || !self.theme_scopes.hosts.is_empty()
+                || has_text_decorations)
         {
             // Only the outermost physical projection edges under this root
             // can lead to descendants missed by the lexical walk.
@@ -1746,6 +1757,10 @@ impl UiTree {
                     tree.refresh_typography_node(id, geometry);
                     if geometry {
                         tree.refresh_theme_geometry(id, None);
+                    }
+                    if has_text_decorations && tree.text_content(id).is_some() {
+                        tree.band_geometry_changed(id);
+                        tree.mark_subtree_paint(id);
                     }
                     true
                 });

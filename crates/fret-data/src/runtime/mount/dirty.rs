@@ -741,6 +741,26 @@ struct Link<'a> {
     virtual_rows: BTreeSet<usize>,
 }
 
+fn mod_binding_needs_density(key: PropKey) -> bool {
+    matches!(
+        key,
+        PropKey::Builtin(
+            BuiltinProp::Outline
+                | BuiltinProp::TextOutline
+                | BuiltinProp::TextShadow
+                | BuiltinProp::TextDecorationThickness
+                | BuiltinProp::TextUnderlineOffset
+                | BuiltinProp::BoxShadow
+                | BuiltinProp::DropShadow
+                | BuiltinProp::FilterBlur
+                | BuiltinProp::BackdropBlur
+                | BuiltinProp::X
+                | BuiltinProp::Y
+                | BuiltinProp::Transform
+        )
+    )
+}
+
 fn push<T: Copy + Eq + std::hash::Hash>(list: &mut EdgeSet<T>, target: T) {
     if list.last() != Some(&target) {
         list.push(target);
@@ -1347,17 +1367,7 @@ impl Link<'_> {
                         for address in typography::metric_tokens(&layer.bundle, binding) {
                             self.layer_token(layer, address, scope, target);
                         }
-                        if matches!(
-                            binding.key,
-                            PropKey::Builtin(
-                                BuiltinProp::Outline
-                                    | BuiltinProp::TextOutline
-                                    | BuiltinProp::TextShadow
-                                    | BuiltinProp::TextDecorationThickness
-                                    | BuiltinProp::TextUnderlineOffset
-                                    | BuiltinProp::BoxShadow
-                            )
-                        ) {
+                        if mod_binding_needs_density(binding.key) {
                             self.readers.add_units(DENSITY, target);
                         }
                     }
@@ -1382,6 +1392,9 @@ impl Link<'_> {
                         if let Some(frames) = layer.rom.owners.get(&track.frames) {
                             for binding in &frames.bindings {
                                 dag(self, binding.dag);
+                                if mod_binding_needs_density(binding.key) {
+                                    self.readers.add_units(DENSITY, target);
+                                }
                             }
                         }
                     }

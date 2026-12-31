@@ -2703,6 +2703,7 @@ fn publish_clean_bounds(tree: &mut UiTree) {
         let entry = &mut tree.layout.nodes[node];
         entry.post = PostState::Clean;
         if !entry.flags.contains(LayoutFlags::EXITING) {
+            tree.links[node].note(crate::tree::NodeCapabilities::LAID_OUT);
             tree.spatial.write(node, layout_rect(entry.measured));
         }
     }

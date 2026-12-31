@@ -277,6 +277,7 @@ struct Build<'a> {
     prior_state: Option<&'a super::reload::PriorState<'a>>,
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
     entering: Option<&'a [(usize, u32)]>,
+    deferred_admission: bool,
     scoped: bool,
     non_isolated: bool,
     seeded_entry: bool,
@@ -947,7 +948,7 @@ impl<'a> Build<'a> {
             retained_output: _,
             controller_outputs: _,
             input_seats: _,
-            admission: _,
+            admission,
             restricted_interaction: _,
             edit_pins,
             window_only: _,
@@ -974,10 +975,25 @@ impl<'a> Build<'a> {
             prior_state: prior.filter(|_| !reset),
             prior_layout: prior.zip(prior_tree),
             entering: scopes.and_then(|s| s.entering),
+            deferred_admission: admission == super::ReconcileAdmission::Deferred,
             scoped: scopes.is_some(),
             non_isolated: false,
             seeded_entry: scopes.is_some(),
         }
+    }
+
+    fn staging_limit(&self) -> usize {
+        self.mount.staging_node_limit(self.deferred_admission)
+    }
+
+    fn check_staging_nodes(&self, attempted: usize) -> Result<(), BundleError> {
+        self.mount
+            .check_mount_nodes_with_limit(attempted, self.staging_limit())
+    }
+
+    fn check_staging_frames(&self, attempted: usize) -> Result<(), BundleError> {
+        self.mount
+            .check_mount_frames_with_limit(attempted, self.staging_limit())
     }
 
     fn check_scoped_isolation(&mut self, node: Option<usize>) -> bool {
@@ -1177,7 +1193,7 @@ impl<'a> Build<'a> {
         provided: &[(&str, UiValue)],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
+        self.check_staging_frames(id + 1)?;
         let definition = self
             .mount
             .bundle
@@ -1941,7 +1957,7 @@ impl<'a> Build<'a> {
         actuals: &[ParameterBinding],
     ) -> Result<usize, BundleError> {
         let id = self.mount.bundle.instances.len();
-        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
+        self.check_staging_frames(id + 1)?;
         let original = self
             .mount
             .bundle
@@ -2264,8 +2280,7 @@ impl<'a> Build<'a> {
             .program
             .string(record.handle)
             .map(SmolStr::new);
-        self.mount
-            .check_mount_nodes(self.mount.bundle.nodes.len() + 1)?;
+        self.check_staging_nodes(self.mount.bundle.nodes.len() + 1)?;
         let bundle = self.mount.bundle.program.clone();
         let symbol = bundle.string(record.symbol).ok_or(rom::INVALID)?;
         let controller = site.controller.map(|(tag, _)| tag);
@@ -3214,14 +3229,12 @@ impl<'a> Build<'a> {
             reload: loop_identity,
             streaming: scoped_identity(streaming_loop_identity, record.streaming_site),
         };
+        let staging_limit = self.staging_limit();
         let check_count = |mount: &MountedBundle, count| {
             MountLimitResource::check_bounded(count, max)?;
             // Every iteration creates a frame, but its body may emit zero or many nodes.
             let frames = mount.bundle.instances.len().saturating_add(count);
-            if frames > mount.max_mount_nodes() {
-                mount.check_sandbox_limit(crate::sandbox::SandboxLimit::Nodes, frames)?;
-            }
-            MountLimitResource::Frames.check(frames, mount.max_mount_nodes())
+            mount.check_mount_frames_with_limit(frames, staging_limit)
         };
         let (items, window) = if virtualized {
             let Some((
@@ -3403,7 +3416,7 @@ impl<'a> Build<'a> {
                     UiValue::I64(i64::try_from(ordinal).map_err(|_| rom::INVALID)?),
                 )
             };
-        MountLimitResource::Frames.check(id + 1, self.mount.max_mount_nodes())?;
+        self.check_staging_frames(id + 1)?;
         let outer = self
             .mount
             .bundle
@@ -3529,9 +3542,10 @@ impl<'a> Build<'a> {
             };
             usize::try_from(n as i64).map_err(|_| rom::INVALID.into())
         };
-        let limit = self.mount.max_mount_nodes();
-        let capacity = integer("@virtual:capacity", limit)?;
-        MountLimitResource::VirtualCapacity.check(capacity, limit)?;
+        let admitted_limit = self.mount.max_mount_nodes();
+        let staging_limit = self.staging_limit();
+        let capacity = integer("@virtual:capacity", admitted_limit)?;
+        MountLimitResource::VirtualCapacity.check(capacity, staging_limit)?;
         let grid = binding("@virtual:col_extent").is_some();
         let budget = WindowBudget {
             rows: integer("@virtual:rows", capacity)?,

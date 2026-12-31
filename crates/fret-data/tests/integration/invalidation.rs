@@ -302,3 +302,49 @@ export component Main() {
         );
     }
 }
+
+#[test]
+fn same_node_dynamic_theme_updates_command_context_on_the_same_flush() {
+    use fret_core::{ContextLookup, SeatId};
+
+    let source = r#"@fret(1)
+extern readonly switched: Bool
+tokens Palette { enabled: Bool = true }
+theme warm for Palette { enabled = true }
+theme cool for Palette { enabled = false }
+export component Main() {
+    col &host @theme(apply: switched ? cool : warm) {
+        command_context { entity: $Palette.enabled }
+        row &child(focus_mode: .all) {}
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let switched = store.path("switched");
+    assert!(store.set(switched, false.into()));
+    let extern_paths = [switched];
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&extern_paths),
+        )
+        .unwrap();
+    let root = mount.root();
+    let child = mount.named_node("child").unwrap();
+    let entity = |tree: &UiTree| {
+        tree.capture_command_context(root, SeatId::PRIMARY, Some(child))
+            .unwrap()
+            .slot_typed("entity", UiValue::as_bool)
+    };
+    assert_eq!(entity(&tree), ContextLookup::Found(true));
+
+    assert!(store.set(switched, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(entity(&tree), ContextLookup::Found(false));
+
+    assert!(store.set(switched, false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(entity(&tree), ContextLookup::Found(true));
+}

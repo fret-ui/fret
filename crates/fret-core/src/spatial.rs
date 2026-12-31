@@ -1731,6 +1731,7 @@ impl UiTree {
                 self.motion.glide_starts.remove(&id);
             }
         }
+        self.note(id, Caps::LAID_OUT);
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);

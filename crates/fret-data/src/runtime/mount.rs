@@ -2269,13 +2269,51 @@ impl MountedBundle {
         self.host.inputs.effective_max_mount_nodes
     }
 
-    fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
-        let limit = self.max_mount_nodes();
+    pub(super) fn staging_node_limit(&self, deferred_admission: bool) -> usize {
+        let admitted = self.max_mount_nodes();
+        if !deferred_admission || admitted == 0 {
+            return admitted;
+        }
+        // Deferred admission settles controller-owned dormancy (such as nested
+        // `keep_lifecycle: .destroy` panels) before enforcing the final budget
+        // in `admit_reconciliation`. Keep a bounded staging ceiling against DoS.
+        let floor = if self.bundle.sandbox.is_some() {
+            MAX_SANDBOX_MOUNT_NODES
+        } else {
+            DEFAULT_MAX_MOUNT_NODES
+        };
+        admitted.max(floor)
+    }
+
+    pub(super) fn check_mount_nodes(&self, attempted: usize) -> Result<(), BundleError> {
+        self.check_mount_nodes_with_limit(attempted, self.max_mount_nodes())
+    }
+
+    pub(super) fn check_mount_nodes_with_limit(
+        &self,
+        attempted: usize,
+        limit: usize,
+    ) -> Result<(), BundleError> {
         if attempted > limit {
             // Keep policy violations visible to sandbox validation and rollback callers.
             self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
         }
         MountLimitResource::Nodes.check(attempted, limit)
+    }
+
+    pub(super) fn check_mount_frames(&self, attempted: usize) -> Result<(), BundleError> {
+        self.check_mount_frames_with_limit(attempted, self.max_mount_nodes())
+    }
+
+    pub(super) fn check_mount_frames_with_limit(
+        &self,
+        attempted: usize,
+        limit: usize,
+    ) -> Result<(), BundleError> {
+        if attempted > limit {
+            self.check_sandbox_limit(SandboxLimit::Nodes, attempted)?;
+        }
+        MountLimitResource::Frames.check(attempted, limit)
     }
 
     /// Returns the effective capability policy of this App mount.

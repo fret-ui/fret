@@ -474,6 +474,7 @@ bitflags! {
         const PAINT = 1 << 20;
         const SCROLL = 1 << 21;
         const SURFACE = 1 << 22;
+        const LAID_OUT = 1 << 23;
     }
 }
 
@@ -486,7 +487,7 @@ pub(crate) struct NodeLinks {
 }
 
 impl NodeLinks {
-    fn capabilities(&self) -> Caps {
+    pub(crate) fn capabilities(&self) -> Caps {
         Caps::from_bits_retain(self.capabilities.load(Ordering::Relaxed))
     }
 

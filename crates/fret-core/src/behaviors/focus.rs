@@ -2145,7 +2145,13 @@ impl UiTree {
         );
         let distance = |id| {
             let [cx, cy] = self.center(id);
-            Some((false, (cx - x).powi(2) + (cy - y).powi(2)))
+            // Prefer surviving candidates that already have committed layout geometry
+            // over freshly spawned nodes sitting unlaid-out at their parent's origin.
+            let unlaid_out = !self
+                .links
+                .get(id)
+                .is_some_and(|links| links.capabilities().contains(Caps::LAID_OUT));
+            Some((unlaid_out, (cx - x).powi(2) + (cy - y).powi(2)))
         };
         let mut next = None;
         let mut exhausted_scope = None;
@@ -2166,8 +2172,8 @@ impl UiTree {
                     .iter()
                     .copied()
                     .filter(|&id| restorable(id))
-                    .filter_map(|id| Some((distance(id)?.1, id)))
-                    .min_by(|(lhs, _), (rhs, _)| lhs.total_cmp(rhs))
+                    .filter_map(|id| Some((distance(id)?, id)))
+                    .min_by(|(lhs, _), (rhs, _)| lhs.0.cmp(&rhs.0).then(lhs.1.total_cmp(&rhs.1)))
                     .map(|(_, id)| id)
             } else {
                 self.nearest_focus(eligible, distance)
@@ -3005,5 +3011,41 @@ mod tests {
             })
             .collect();
         assert_eq!(blurs, vec![(first, ActionId(1), surface_a)]);
+    }
+
+    #[test]
+    fn distance_focus_recovery_prefers_laid_out_survivor_over_unlaid_out_spawned_child() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let container = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let focusable = NodeStyle::default().with(|s| s.focus_mode = FocusMode::All);
+        let focused = tree
+            .spawn_child(container, NodeKind::Box, focusable.clone())
+            .unwrap();
+        let survivor = tree
+            .spawn_child(container, NodeKind::Box, focusable.clone())
+            .unwrap();
+
+        tree.set_bounds(root, crate::Rect::new(0.0, 0.0, 1000.0, 600.0));
+        tree.set_bounds(container, crate::Rect::new(400.0, 100.0, 400.0, 200.0));
+        tree.set_bounds(focused, crate::Rect::new(400.0, 100.0, 20.0, 20.0));
+        tree.set_bounds(survivor, crate::Rect::new(400.0, 120.0, 20.0, 20.0));
+        assert!(tree.set_focus_in(root, focused));
+
+        // Spawn a new focusable child directly under container without layout yet:
+        // its unlaid-out center falls at parent origin (400, 100), closer to (410, 110)
+        // than survivor (410, 130), yet recovery must prefer the laid-out survivor.
+        let freshly_spawned = tree
+            .spawn_child(container, NodeKind::Box, focusable)
+            .unwrap();
+        assert!(
+            !tree.links[freshly_spawned]
+                .capabilities()
+                .contains(Caps::LAID_OUT)
+        );
+        assert!(tree.remove_subtree(focused));
+        assert_eq!(tree.focused_for_seat(SeatId::PRIMARY), Some(survivor));
     }
 }
