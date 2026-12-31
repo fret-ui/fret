@@ -227,6 +227,9 @@ jobs:
       - name: Test the rich editor web wrapper natively
         run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin rich_editor_web
 
+      - name: Test the node graph web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin node_graph_web
+
       - uses: ./.github/actions/install-wasm-tools
 
       - uses: actions/setup-node@v6

@@ -302,32 +302,115 @@ fn streaming_ui(out: &Path) {
     for name in ["fret-ui-app", "fret-ui-icons"] {
         let root = format!("registries/{name}");
         println!("cargo:rerun-if-changed=../../{root}");
-        registry_files(&root, &mut files);
+        registry_files(&root, &mut |path| {
+            if !path.ends_with("/InterVariable.ttf") && !path.ends_with(".lock") {
+                files.push(format!(r#"({path:?}, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", {path:?})))"#));
+            }
+        });
     }
     files.sort_unstable();
     fs::write(out.join("registry.rs"), format!("&[{}]", files.join(",\n"))).unwrap();
 }
 
-fn registry_files(directory: &str, files: &mut Vec<String>) {
+fn registry_files(directory: &str, visit: &mut impl FnMut(&str)) {
     for entry in fs::read_dir(Path::new("../..").join(directory)).unwrap() {
         let entry = entry.unwrap();
         let path = format!("{directory}/{}", entry.file_name().to_str().unwrap());
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
-            registry_files(&path, files);
-        } else if kind.is_file()
-            && !path.ends_with("/InterVariable.ttf")
-            && !path.ends_with(".lock")
-        {
-            files.push(format!(r#"({path:?}, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", {path:?})))"#));
+            registry_files(&path, visit);
+        } else if kind.is_file() {
+            visit(&path);
         }
     }
+}
+
+fn node_graph(out: &Path) {
+    use fret_data::asset::AssetProvider;
+    let mut package = fret_compiler::MemoryPackageFs::new();
+    let assets = fret_ui_assets::BuiltinAssetProvider::new();
+    for id in ["@fret_ui/app", "@fret_ui/studio", "@fret_ui/icons"] {
+        let name = assets.package_roots().package_directory(id).unwrap();
+        let root = format!("registries/{name}");
+        println!("cargo:rerun-if-changed=../../{root}");
+        registry_files(&root, &mut |path| {
+            package.insert_bytes(path, fs::read(Path::new("../..").join(path)).unwrap());
+        });
+    }
+    let workbench = "../../crates/fret-host/examples/node_graph/workbench.fret";
+    println!("cargo:rerun-if-changed={workbench}");
+    package.insert_bytes("graph/src/workbench.fret", fs::read(workbench).unwrap());
+    package.insert_text(
+        "graph/fret.toml",
+        r#"[package]
+name = "host_example"
+version = "1.0.0"
+role = "app"
+entry = "src/workbench.fret"
+[dependencies]
+"@fret_ui/studio" = { path = "../registries/fret-ui-studio" }
+"@fret_ui/icons" = { path = "../registries/fret-ui-icons" }
+"#,
+    );
+    let tags = [fret_base::CONTROL_TAGS, &[fret_graph::GRAPH_CANVAS_TAG]].concat();
+    let names = fret_data::blueprint::host_tag_names(&tags);
+    let output = fret_compiler::compile_package_with_host_tags(
+        &package,
+        "graph",
+        None,
+        &Default::default(),
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    assert!(
+        output.diagnostics.is_empty(),
+        "workbench.fret: {:?}",
+        output.diagnostics
+    );
+    fs::write(
+        out.join("node_graph_workbench.fretb"),
+        output.fretb.expect("workbench bundle"),
+    )
+    .unwrap();
+
+    // SVG payloads are separate from the verified bundle's digest table.
+    let icons = output
+        .icon_assets
+        .iter()
+        .map(|(digest, bytes)| format!("({digest:?}, &{bytes:?})"))
+        .collect::<Vec<_>>();
+    fs::write(
+        out.join("graph_icons.rs"),
+        format!("&[{}]", icons.join(",\n")),
+    )
+    .unwrap();
+
+    // Keep the catalog, card projections, commands and publication hook in the native example.
+    // The web host supplies its own event loop and a portable texture producer.
+    let mut app = Example::read("node_graph/app.rs");
+    app.take_before("use super::{Result, jellyflow};", "use fret_base::");
+    app.replace("paint::PaintOverlay, ", "");
+    app.replace("GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, ", "");
+    app.take_before("use fret_host::{", "use fret_render::Color;");
+    app.replace("    preview: Option<Sphere>,\n", "");
+    app.replace("            preview: None,\n", "");
+    app.take_before(
+        "impl HostApp for Workbench {",
+        "    fn flush_surface_mounts(",
+    );
+    app.replace(
+        "    fn flush_surface_mounts(\n        &mut self,\n        _: SurfaceId,",
+        "impl Workbench {\n    fn flush_surface_mounts(&mut self,",
+    );
+    app.take_before("    fn on_actions(", "}\n\nfn fade(");
+    app.truncate_before("// The interactive window and offscreen captures");
+    fs::write(out.join("workbench.rs"), app.source).unwrap();
 }
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let out = env::var_os("OUT_DIR").expect("Cargo output directory");
     let out = Path::new(&out);
+    node_graph(out);
     water_tracker(out);
     streaming_ui(out);
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {

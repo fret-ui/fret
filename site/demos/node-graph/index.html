@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Node Graph · Fret</title>
+  <meta name="description" content="Wire a shader graph, change material parameters and preview the result with WebGPU or Canvas2D.">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <link rel="stylesheet" href="./node-graph.css">
+  <script src="../../assets/theme.js" defer></script>
+  <script type="module" src="./node-graph.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../../">Overview</a>
+        <a aria-current="page" href="../../demos/">Demos</a>
+        <a href="../../demos/gallery/">Gallery</a>
+        <a href="../../demos/playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap flagship node-graph" id="main" tabindex="-1">
+    <header class="flagship-head">
+      <h1>Node Graph</h1>
+      <p>Drag a wire from a socket, then change Roughness to see the highlights and generated WGSL update.</p>
+    </header>
+    <section class="flagship-frame" aria-label="Shader Studio">
+      <div class="flagship-status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status" role="status">Live editing requires JavaScript and WebAssembly.</span>
+        <span id="telemetry"></span>
+      </div>
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/node_graph_showcase.png" width="1440" height="860" alt="Shader nodes connected by colored wires alongside a purple material preview and its WGSL code">
+        <figcaption>Shader Studio · Native workbench preview</figcaption>
+      </figure>
+      <div id="workbench" hidden>
+        <div class="flagship-toolbar" id="controls">
+          <div class="control-group" role="group" aria-label="Graph view">
+            <label for="theme">Theme</label>
+            <select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="contrast">High contrast</option></select>
+            <button class="btn btn-sm" type="button" id="fit">Fit View</button>
+            <button class="btn btn-sm" type="button" id="reset">Reset</button>
+            <button class="btn btn-sm" type="button" id="inspect">Show inspector</button>
+          </div>
+          <button class="btn btn-sm" type="button" id="backend-toggle">Switch renderer</button>
+        </div>
+        <div id="viewport">
+          <div class="flagship-canvas" id="surface" tabindex="0" role="application" aria-label="Interactive shader graph" aria-describedby="keys"></div>
+        </div>
+        <p class="flagship-hint" id="keys">Drag a node to move it. Drag the background to pan. Scroll or pinch to zoom. Use <kbd>Tab</kbd> to navigate, <kbd>0</kbd> for 100%, <kbd>Shift</kbd> + <kbd>0</kbd> to fit and <kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>Z</kbd> to undo. Press <kbd>Esc</kbd> to leave the canvas.</p>
+      </div>
+    </section>
+    <footer class="example-source">
+      <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/node_graph">View source ↗</a>
+      <code>cargo run -p fret-host --example node_graph</code>
+    </footer>
+  </main>
+</body>
+</html>

@@ -35,9 +35,10 @@ SHOWCASES = {
     "water_tracker": "https://x.com/AadiChowdhury7/status/2134355586468684206",
     "streaming_ui": "https://openai.com/index/how-we-built-intelligent-ui/",
 }
-NATIVE_DEMOS = {"enterprise_dashboard", "node_graph", "table_showcase", "dopesheet_editor"}
+NATIVE_DEMOS = {"enterprise_dashboard", "table_showcase", "dopesheet_editor"}
 WEB_NATIVE_COMMANDS = {
     "water_tracker": "cargo run -p fret-host --example water_tracker",
+    "node-graph": "cargo run -p fret-host --example node_graph",
     "rich-editor": "cargo run -p fret-host --example rich_document",
     "studio": "cargo run -p fret-host --example editor",
     "three-kingdoms": "cargo run -p fret-host --example three_kingdoms_menu",
@@ -63,6 +64,9 @@ REQUIRED_FILES = (
     "demos/phantom-hud/index.html",
     "demos/three-kingdoms/index.html",
     "demos/studio/index.html",
+    "demos/node-graph/index.html",
+    "demos/node-graph/node-graph.js",
+    "demos/node-graph/node-graph.css",
     "demos/rich-editor/index.html",
     "demos/rich-editor/rich-editor.js",
     "demos/rich-editor/rich-editor.css",
@@ -149,6 +153,8 @@ WASM_BUNDLES = {
     # The rich editor measured 1,596,711 B (Rust 1.101.0).
     "demos/studio/pkg/studio_web": 820_000,
     "demos/rich-editor/pkg/rich_editor_web": 1_740_000,
+    # Node Graph measured 4,670,489 B (Rust 1.100.0, wasm-opt 134, no source features).
+    "demos/node-graph/pkg/node_graph_web": 5_138_000,
     # Release + wasm-bindgen gzip before wasm-opt: 5,457,049 and 5,659,140 bytes.
     "demos/water-tracker/pkg/water_tracker_web": 6_000_000,
     "demos/streaming-ui/pkg/streaming_ui_web": 6_230_000,
@@ -478,6 +484,8 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "index.html": {"showcases", *SHOWCASES},
         "demos/rich-editor/index.html": {"main", "fallback", "surface", "keys", "controls", "document", "theme",
                                          "direction", "stream", "editor-input", "telemetry", "capability"},
+        "demos/node-graph/index.html": {"main", "fallback", "surface", "keys", "controls", "theme", "fit", "reset",
+                                        "backend-toggle", "telemetry", "status", "capability"},
         "demos/water-tracker/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
                                            "add", "undo", "reset", "shake", "motion", "volume"},
         "demos/streaming-ui/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
