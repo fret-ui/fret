@@ -5,10 +5,12 @@ use std::ops::Range;
 use fret_canvas::AxisTransform;
 use smol_str::SmolStr;
 
+/// Upper bound on marks emitted for one ruler projection.
 pub const MAX_RULER_TICKS: usize = 512;
 pub(crate) const MIN_ZOOM: f64 = 1e-6;
 pub(crate) const MAX_ZOOM: f64 = 1e9;
 
+/// Ordered interval in timeline seconds with finite duration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeRange {
     start: f64,
@@ -16,29 +18,38 @@ pub struct TimeRange {
 }
 
 impl TimeRange {
+    /// Accepts equal endpoints but rejects reversed or nonfinite spans.
     pub fn new(start: f64, end: f64) -> Option<Self> {
         (start <= end && (end - start).is_finite()).then_some(Self { start, end })
     }
 
+    /// Earlier endpoint in seconds.
     pub fn start(self) -> f64 {
         self.start
     }
 
+    /// Later endpoint in seconds.
     pub fn end(self) -> f64 {
         self.end
     }
 
+    /// Elapsed seconds between the endpoints.
     pub fn duration(self) -> f64 {
         self.end - self.start
     }
 }
 
+/// Frame frequency used for ruler labels and grid snapping.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum FrameRate {
+    /// Use 24 frames per second.
     Fps24,
+    /// Use 30 frames per second by default.
     #[default]
     Fps30,
+    /// Use 60 frames per second.
     Fps60,
+    /// Use a positive finite frame frequency, falling back to 30 otherwise.
     Custom(f64),
 }
 
@@ -72,12 +83,17 @@ impl FrameRate {
     }
 }
 
+/// Regular time grid used to round edit positions.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum TimeSnapMode {
+    /// Keep the input time unchanged.
     #[default]
     None,
+    /// Round to the nearest frame at the active rate.
     WholeFrames,
+    /// Divide each frame into this many equal parts, with zero disabling snapping.
     SubFrame(u32),
+    /// Round to multiples of a positive finite interval in seconds.
     Seconds(f64),
 }
 
@@ -85,10 +101,15 @@ pub enum TimeSnapMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct TimelineSnapTargets {
+    /// Regular grid that competes with other enabled targets.
     pub grid: TimeSnapMode,
+    /// Consider timeline marker positions as snap candidates.
     pub markers: bool,
+    /// Consider the current playback cursor as a snap candidate.
     pub playhead: bool,
+    /// Consider nearby key times as snap candidates.
     pub neighboring_keys: bool,
+    /// Maximum screen distance in pixels, with zero disabling target snapping.
     pub tolerance_px: f64,
 }
 
@@ -142,18 +163,26 @@ pub(crate) fn snap_interval(value: f64, step: f64) -> f64 {
     }
 }
 
+/// Text format for major ruler marks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RulerLabel {
+    /// Show non-drop-frame minutes, seconds and frames.
     #[default]
     Timecode,
+    /// Show the signed frame number.
     Frames,
 }
 
+/// One frame-aligned mark projected onto the horizontal ruler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RulerTick {
+    /// Time represented by the mark in seconds.
     pub time_secs: f64,
+    /// Horizontal surface coordinate in pixels.
     pub screen_x: f64,
+    /// Signed frame index at the active frame rate.
     pub frame: i64,
+    /// Whether the mark is a primary ruler division.
     pub major: bool,
     /// Only major ticks carry labels.
     pub label: SmolStr,
@@ -187,6 +216,7 @@ impl Default for TimeAxisTransform {
 }
 
 impl TimeAxisTransform {
+    /// Sets the time at screen x zero and the bounded horizontal zoom.
     pub fn new(time_at_zero: f64, pixels_per_second: f64) -> Self {
         let origin = if time_at_zero.is_nan() {
             0.0
@@ -201,14 +231,17 @@ impl TimeAxisTransform {
         Self(AxisTransform::new(origin, zoom, MIN_ZOOM..=MAX_ZOOM).expect("valid time axis"))
     }
 
+    /// Returns the current horizontal scale in pixels per timeline second.
     pub fn pixels_per_second(self) -> f64 {
         self.0.zoom()
     }
 
+    /// Projects timeline seconds to a horizontal pixel coordinate.
     pub fn time_to_screen(self, time_secs: f64) -> f64 {
         self.0.domain_to_screen(time_secs)
     }
 
+    /// Converts a horizontal pixel coordinate back to timeline seconds.
     pub fn screen_to_time(self, screen_x: f64) -> f64 {
         self.0.screen_to_domain(screen_x)
     }
@@ -233,6 +266,7 @@ impl TimeAxisTransform {
         self.0.fit(time.start..time.end, screen)
     }
 
+    /// Returns the ordered time span covered by a horizontal pixel interval, if valid.
     pub fn visible_time(self, screen: Range<f64>) -> Option<TimeRange> {
         TimeRange::new(
             self.screen_to_time(screen.start),
@@ -240,6 +274,7 @@ impl TimeAxisTransform {
         )
     }
 
+    /// Generates frame-aligned marks and major labels up to `MAX_RULER_TICKS`.
     pub fn ruler_ticks(
         self,
         screen: Range<f64>,

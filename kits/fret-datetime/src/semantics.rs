@@ -17,6 +17,7 @@ use crate::{
 pub(crate) const CELL_STATES: PseudoState = PseudoState::SELECTED.union(PseudoState::DISABLED);
 pub(crate) const DATE_INPUT_STATES: PseudoState = PseudoState::OPEN.union(PseudoState::INVALID);
 
+/// Describes grid dimensions, selection mode and the active descendant for accessibility.
 pub fn calendar_grid(
     label: SmolStr,
     rows: usize,
@@ -82,6 +83,7 @@ pub(crate) fn calendar_cell_with_access(
     semantics
 }
 
+/// Describes a labeled month or year cell and its availability.
 pub fn calendar_period(period: &CalendarPeriod, label: SmolStr) -> ControlSemantics {
     let mut state = PseudoState::empty();
     state.set(PseudoState::DISABLED, period.is_disabled);
@@ -100,6 +102,7 @@ pub fn calendar_period(period: &CalendarPeriod, label: SmolStr) -> ControlSemant
     }
 }
 
+/// Exposes the date draft, validation and popup relationship to assistive technology.
 pub fn date_picker_input(state: &DatePickerState, dialog: Option<NodeId>) -> ControlSemantics {
     let open = state.is_open();
     let mut pseudo = PseudoState::empty();
@@ -124,6 +127,7 @@ pub fn date_picker_input(state: &DatePickerState, dialog: Option<NodeId>) -> Con
     }
 }
 
+/// Assigns the dialog role to the calendar popup.
 pub fn date_picker_dialog() -> ControlSemantics {
     ControlSemantics {
         role: SemanticsRole::Dialog,
@@ -131,6 +135,7 @@ pub fn date_picker_dialog() -> ControlSemantics {
     }
 }
 
+/// Exposes a clock segment as a spin button with numeric step and localized text.
 pub fn time_segment(value: &SegmentValue) -> ControlSemantics {
     spin_button(
         f64::from(value.value),
@@ -141,6 +146,7 @@ pub fn time_segment(value: &SegmentValue) -> ControlSemantics {
     )
 }
 
+/// Exposes a date spin button using the placeholder seed when no digits are present.
 pub fn date_segment(value: &DateSegmentValue, placeholder_value: i16) -> ControlSemantics {
     // Core exposes numeric limits and value as one record. Empty segments expose the
     // stepping seed numerically and announce their placeholder through value text.

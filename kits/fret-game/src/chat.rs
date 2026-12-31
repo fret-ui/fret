@@ -19,18 +19,25 @@ pub const CHAT_JUMP_LATEST_KEY: &str = "hud-chat-jump-latest";
 
 const DEFAULT_BOTTOM_EPSILON: f32 = 2.0;
 
+/// Passive overlay timing after a chat message arrives.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChatTiming {
+    /// Seconds of renewed visibility before fading out.
     pub hold_seconds: f32,
+    /// Seconds for opacity to rise from zero to full.
     pub fade_in_seconds: f32,
+    /// Seconds for opacity to fall from full to zero.
     pub fade_out_seconds: f32,
 }
 
+/// Visibility and input routing for one seat's chat overlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChatProjection {
+    /// Current fade multiplier from zero to one.
     pub opacity: f32,
     /// Interactive chat stays open beneath another layer, which then owns routing.
     pub open: bool,
+    /// Passes pointer input only while chat owns the active layer.
     pub pointer_filter: PointerFilter,
 }
 
@@ -174,18 +181,22 @@ impl ChatScrollState {
         self
     }
 
+    /// Reports whether new messages should keep the viewport at the bottom.
     pub fn pinned_to_bottom(&self) -> bool {
         self.pinned_to_bottom
     }
 
+    /// Returns the message identity anchoring the scrolled viewport, if any.
     pub fn anchor_message_id(&self) -> Option<&RowKey> {
         self.anchor_message_id.as_ref()
     }
 
+    /// Returns the most recent known message identity.
     pub fn latest_message_id(&self) -> Option<&RowKey> {
         self.latest_message_id.as_ref()
     }
 
+    /// Returns the number of arrivals awaiting attention while scrolled up.
     pub fn unread_count(&self) -> u32 {
         self.unread_count
     }
@@ -473,6 +484,7 @@ pub struct ChatOverlay {
 }
 
 impl ChatOverlay {
+    /// Binds a closed layer and disables pointer hits until chat becomes active.
     pub fn new(
         tree: &mut UiTree,
         stack: &ActivatableStack,
@@ -627,6 +639,7 @@ impl ChatOverlay {
         }
     }
 
+    /// Projects opacity and stack-based pointer routing for the primary seat.
     pub fn project(&self, stack: &ActivatableStack) -> ChatProjection {
         self.project_for_seat(stack, SeatId::PRIMARY)
     }

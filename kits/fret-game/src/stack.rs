@@ -43,18 +43,25 @@ pub fn modal_input(event: InputEvent) -> InputEvent {
     }
 }
 
+/// Determines which systems receive input while a HUD layer is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
+    /// Route directly to gameplay.
     GameOnly,
+    /// Offer input to the UI first and pass unhandled input to gameplay.
     GameAndUi,
+    /// Keep input within the UI.
     UiOnly,
 }
 
 /// A cursor lock request for the host to apply on the presenting surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorLock {
+    /// Allow free cursor movement outside the surface.
     Unlocked,
+    /// Restrict the cursor to the surface bounds.
     Confined,
+    /// Request a fixed cursor position for relative movement.
     Locked,
 }
 
@@ -62,7 +69,9 @@ bitflags! {
     /// The camera look axes permitted by the current game UI layer.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct CameraLookMask: u8 {
+        /// Permit horizontal camera rotation.
         const YAW = 1 << 0;
+        /// Permit vertical camera rotation.
         const PITCH = 1 << 1;
     }
 }
@@ -70,21 +79,27 @@ bitflags! {
 /// Input intent for the active game UI layer. The host applies cursor and camera requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputRoutePolicy {
+    /// Destination and priority for incoming events.
     pub mode: InputMode,
+    /// Optional host request for cursor capture on the presenting surface.
     pub cursor_lock: Option<CursorLock>,
+    /// Axes on which the host may continue rotating the camera.
     pub camera_look: CameraLookMask,
 }
 
 impl InputRoutePolicy {
+    /// Route to gameplay with both camera axes enabled.
     pub const GAME_ONLY: Self = Self {
         mode: InputMode::GameOnly,
         cursor_lock: None,
         camera_look: CameraLookMask::all(),
     };
+    /// Give the UI first refusal while allowing both camera axes.
     pub const GAME_AND_UI: Self = Self {
         mode: InputMode::GameAndUi,
         ..Self::GAME_ONLY
     };
+    /// Keep input in the UI and suppress camera look.
     pub const UI_ONLY: Self = Self {
         mode: InputMode::UiOnly,
         cursor_lock: None,
@@ -102,14 +117,19 @@ impl From<InputRoutePolicy> for CoreRoutePolicy {
     }
 }
 
+/// Failure to register a HUD scope or change its active layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum StackError {
+    /// The HUD root or its registered scope is unavailable.
     #[error("the HUD's active stack scope is unavailable")]
     HudUnavailable,
+    /// The HUD already has an active stack scope.
     #[error("the HUD already owns an active stack scope")]
     HudAlreadyRegistered,
+    /// The proposed layer is not a live branch of this HUD.
     #[error("the layer must be a live branch in the HUD scope")]
     InvalidLayer,
+    /// The same layer is already present on the stack.
     #[error("the layer is already on the stack")]
     LayerAlreadyOpen,
 }
@@ -160,7 +180,10 @@ pub enum CancelOutcome {
     /// A child handled Back or deferred it for confirmation.
     ChildRoute(BackDisposition),
     /// A Core interaction claimed Cancel. `attempts` counts matching receipts, including pending or rejected requests.
-    Dismissed { attempts: u32 },
+    Dismissed {
+        /// Number of matching dismissal receipts, including pending or rejected requests.
+        attempts: u32,
+    },
     /// No presentation claimed the input, so the current seat's stack was popped.
     Popped(Option<NodeId>),
 }
@@ -181,6 +204,7 @@ pub struct ActivatableStack {
 }
 
 impl ActivatableStack {
+    /// Registers a live HUD as a stack scope with the given base routing policy.
     pub fn new(
         tree: &mut UiTree,
         hud: NodeId,
@@ -206,6 +230,7 @@ impl ActivatableStack {
         })
     }
 
+    /// Returns the primary seat's top layer or the HUD root when empty.
     pub fn active_node(&self) -> NodeId {
         self.active_node_for_seat(SeatId::PRIMARY)
     }
@@ -217,6 +242,7 @@ impl ActivatableStack {
             .map_or(self.hud.node, |stack| stack.active_node(self.hud.node))
     }
 
+    /// Returns the effective routing policy for the primary seat.
     pub fn input_route_policy(&self) -> InputRoutePolicy {
         self.input_route_policy_for_seat(SeatId::PRIMARY)
     }
@@ -284,6 +310,7 @@ impl ActivatableStack {
         self.push_layer_for_seat(tree, seat, root, policy, None)
     }
 
+    /// Removes the primary seat's top layer and returns its node when present.
     pub fn pop(&mut self, tree: &mut UiTree) -> Result<Option<NodeId>, StackError> {
         self.pop_for_seat(tree, SeatId::PRIMARY)
     }
@@ -795,14 +822,21 @@ pub(crate) fn set_pointer_filter(tree: &mut UiTree, root: OccupantId, filter: Po
     }
 }
 
+/// Device family used to resolve visual and accessible action hints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PromptDevice {
+    /// Look up keyboard and mouse hints.
     #[default]
     KeyboardMouse,
+    /// Look up Xbox controller artwork.
     GamepadXbox,
+    /// Look up PlayStation controller artwork.
     GamepadPlayStation,
+    /// Look up Nintendo Switch button artwork.
     GamepadSwitch,
+    /// Look up Steam Deck button artwork.
     GamepadSteamDeck,
+    /// Look up touchscreen gesture hints.
     Touch,
 }
 
@@ -823,7 +857,9 @@ impl PromptDevice {
 /// Host-provided visual asset and accessible text IDs for an action binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputPrompt {
+    /// Asset identifier for the visible key or button hint.
     pub visual_id: SmolStr,
+    /// Text identifier for announcing the same action to assistive technology.
     pub accessible_id: SmolStr,
 }
 
@@ -852,6 +888,7 @@ impl ActivatableStack {
     }
 }
 
+/// Stores per-device action hints with context-specific overrides and global fallbacks.
 #[derive(Debug, Default)]
 pub struct InputActionBar {
     global: Prompts,
@@ -859,6 +896,7 @@ pub struct InputActionBar {
 }
 
 impl InputActionBar {
+    /// Registers a contextual or global hint and returns any previous value for that key.
     pub fn bind(
         &mut self,
         context: Option<ContextTag>,

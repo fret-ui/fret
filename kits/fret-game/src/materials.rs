@@ -7,21 +7,26 @@
 /// `DrawList::push_material`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialUniforms {
+    /// Inline storage whose first `len` bytes form the shader payload.
     pub bytes: [u8; 64],
+    /// Payload size in bytes. Callers must keep this at or below 64.
     pub len: u8,
 }
 
 impl MaterialUniforms {
+    /// Borrows the payload prefix. Panics if `len` exceeds the 64-byte buffer.
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
     }
 
+    /// Returns the declared payload size in bytes.
     #[inline]
     pub const fn len(&self) -> usize {
         self.len as usize
     }
 
+    /// Reports whether the material has a zero-length payload.
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -31,19 +36,26 @@ impl MaterialUniforms {
 /// Uniform slot descriptor for `.fret` material properties and binary payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialUniformSlot {
+    /// Shader parameter identified by this slot.
     pub name: &'static str,
     /// Empty for binary slots written by the host.
     pub fret_property: &'static str,
+    /// Start of the slot relative to the payload in bytes.
     pub byte_offset: u8,
+    /// Number of payload bytes reserved for the parameter.
     pub byte_len: u8,
 }
 
 /// Host-registerable custom material recipe with its aligned uniform table and WGSL source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameMaterialRecipe {
+    /// Material identifier used for host registration and lookup.
     pub id: &'static str,
+    /// Size of the aligned uniform payload in bytes.
     pub payload_bytes: u8,
+    /// Layout of shader parameters within the payload.
     pub uniforms: &'static [MaterialUniformSlot],
+    /// Shader source to register with the rendering backend.
     pub wgsl: &'static str,
 }
 
@@ -67,6 +79,7 @@ pub struct SegmentedGaugeParams {
 }
 
 impl SegmentedGaugeParams {
+    /// Packs clamped gauge fractions, segment count and colors into 64 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0u8; 64];
         write_f32(&mut bytes, 0, finite_clamp(self.fill, 0.0, 0.0, 1.0));
@@ -85,7 +98,7 @@ impl SegmentedGaugeParams {
     }
 }
 
-/// Aligned 64-byte uniform parameters for [`MASKED_RETICLE`].
+/// Uniform parameters for the 48-byte [`MASKED_RETICLE`] payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MaskedReticleParams {
     /// Dynamic reticle spread radius in normalized UV `[0.02, 0.45]`.
@@ -103,6 +116,7 @@ pub struct MaskedReticleParams {
 }
 
 impl MaskedReticleParams {
+    /// Packs reticle geometry, hit feedback and colors into 48 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0u8; 64];
         write_f32(&mut bytes, 0, finite_clamp(self.spread, 0.02, 0.02, 0.45));
@@ -123,7 +137,7 @@ impl MaskedReticleParams {
     }
 }
 
-/// Aligned 64-byte uniform parameters for [`RADIAL_SWEEP`].
+/// Uniform parameters for the 48-byte [`RADIAL_SWEEP`] payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RadialSweepParams {
     /// Sweep progress in `[0, 1]` (clockwise from `start_angle_rad`).
@@ -141,6 +155,7 @@ pub struct RadialSweepParams {
 }
 
 impl RadialSweepParams {
+    /// Packs sweep progress, angles, radii and colors into 48 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0u8; 64];
         let inner = finite_clamp(self.inner_radius, 0.0, 0.0, 0.49);
@@ -372,6 +387,7 @@ fn fret_radial_sweep(uv: vec2<f32>, params: RadialSweep) -> vec4<f32> {
 pub struct UiParticlesParams {
     /// Index of the first 64-byte particle in the bound storage buffer.
     pub base_particle: u32,
+    /// Number of consecutive storage records available from `base_particle`.
     pub particle_count: u32,
     /// Optional additional edge fade for soft discs in normalized radius units.
     pub softness: f32,
@@ -380,6 +396,7 @@ pub struct UiParticlesParams {
 }
 
 impl UiParticlesParams {
+    /// Encodes the particle span, edge softness and shader time into 16 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0; 64];
         bytes[0..4].copy_from_slice(&self.base_particle.to_le_bytes());
@@ -390,6 +407,7 @@ impl UiParticlesParams {
     }
 }
 
+/// Byte layout of the four parameters used for particle vertex pulling.
 pub const UI_PARTICLES_PARAMS: &[MaterialUniformSlot] = &[
     MaterialUniformSlot {
         name: "base_particle",

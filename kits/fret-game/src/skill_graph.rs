@@ -8,11 +8,17 @@ use smallvec::SmallVec;
 
 use crate::unit_direction;
 
+/// Stable identity for a navigable skill independent of its screen position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SkillNodeId(pub u64);
+pub struct SkillNodeId(
+    /// Unique graph key used to break navigation ties in ascending order.
+    pub u64,
+);
 
+/// Skill location in the graph's data coordinate system.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkillNode {
+    /// Unique key referenced by graph edges and focus requests.
     pub id: SkillNodeId,
     /// Data coordinates, with positive Y down as in [`ViewPanner`].
     pub position: [f32; 2],
@@ -21,7 +27,9 @@ pub struct SkillNode {
 /// A traversable connection. `from` to `to` sets the stroke direction for paint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillEdge {
+    /// Node where the painted stroke starts.
     pub from: SkillNodeId,
+    /// Node where the painted stroke ends.
     pub to: SkillNodeId,
 }
 
@@ -31,6 +39,7 @@ struct NodeState {
     neighbors: SmallVec<[SkillNodeId; 4]>,
 }
 
+/// Retains graph connectivity, navigation focus and the canvas view transform.
 #[derive(Debug)]
 pub struct SkillGraphView {
     panner: ViewPanner,
@@ -83,24 +92,29 @@ impl SkillGraphView {
         })
     }
 
+    /// Borrows the transform mapping graph data to the viewport.
     pub fn panner(&self) -> &ViewPanner {
         &self.panner
     }
 
+    /// Allows the host to adjust canvas pan and zoom in place.
     pub fn panner_mut(&mut self) -> &mut ViewPanner {
         &mut self.panner
     }
 
+    /// Projects a known node to finite screen coordinates, returning `None` otherwise.
     pub fn screen_position(&self, id: SkillNodeId) -> Option<[f64; 2]> {
         let position = self.nodes.get(&id)?.position.map(f64::from);
         let screen = self.panner.data_to_screen(position);
         screen.into_iter().all(f64::is_finite).then_some(screen)
     }
 
+    /// Returns the current navigation target, if the graph has nodes.
     pub fn focused(&self) -> Option<SkillNodeId> {
         self.focused
     }
 
+    /// Focuses a known skill and returns false for an unknown identity.
     pub fn focus(&mut self, id: SkillNodeId) -> bool {
         if !self.nodes.contains_key(&id) {
             return false;
@@ -109,6 +123,7 @@ impl SkillGraphView {
         true
     }
 
+    /// Takes one directional step toward the best-aligned connected skill.
     pub fn navigate_dpad(&mut self, direction: NavDirection) -> Option<SkillNodeId> {
         self.navigate_stick(match direction {
             NavDirection::Up => [0.0, -1.0],

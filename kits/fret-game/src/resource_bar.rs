@@ -3,12 +3,19 @@
 use crate::{seconds, unit};
 use fret_core::WakeDemand;
 
+/// Law governing how the delayed damage fill catches up after its hold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TrailDecay {
     /// Removes this fraction of the full bar per second.
-    Linear { units_per_second: f32 },
+    Linear {
+        /// Fraction of full capacity removed from the trail each second.
+        units_per_second: f32,
+    },
     /// Halves the gap between the ghost and current fill after this many seconds.
-    Exponential { half_life_secs: f32 },
+    Exponential {
+        /// Seconds required to halve the remaining gap.
+        half_life_secs: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,6 +25,7 @@ enum Trail {
     Decaying,
 }
 
+/// Tracks normalized resource fill, delayed damage, preview and shield layers.
 #[derive(Debug, Clone)]
 pub struct ResourceBar {
     current: f32,
@@ -33,10 +41,13 @@ pub struct ResourceBar {
     reduced_motion: bool,
 }
 
+/// Layer endpoints and damage feedback for painting one resource bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ResourceBarProjection {
+    /// Immediate resource fraction after clamping to the unit interval.
     pub current: f32,
+    /// Delayed fill endpoint that trails losses and follows gains immediately.
     pub ghost_trail: f32,
     /// The clamped endpoint if the previewed change is applied.
     pub preview: f32,
@@ -106,6 +117,7 @@ impl ResourceBar {
         }
     }
 
+    /// Clamps the new fill and starts damage feedback on a decrease when motion is enabled.
     pub fn set_current(&mut self, ratio: f32) {
         let next = unit(ratio);
         if self.reduced_motion || next > self.current {
@@ -121,6 +133,7 @@ impl ResourceBar {
         self.clear_settled_damage();
     }
 
+    /// Stages a signed change between minus and plus one full bar for preview.
     pub fn set_preview_delta(&mut self, delta: f32) {
         self.preview_delta = if delta.is_nan() {
             0.0
@@ -129,10 +142,12 @@ impl ResourceBar {
         };
     }
 
+    /// Sets the independent shield overlay as a clamped fraction of full capacity.
     pub fn set_shield(&mut self, ratio: f32) {
         self.shield = unit(ratio);
     }
 
+    /// Advances the hit flash, hold and trail decay by elapsed seconds.
     pub fn tick(&mut self, dt: f32) {
         let dt = f64::from(seconds(dt));
         self.flash_remaining = (self.flash_remaining - dt).max(0.0);
@@ -193,6 +208,7 @@ impl ResourceBar {
         }
     }
 
+    /// Returns current paint fractions without advancing any timers.
     pub fn project(&self) -> ResourceBarProjection {
         ResourceBarProjection {
             current: self.current,
@@ -252,6 +268,7 @@ pub struct VitalBarFills {
 }
 
 impl VitalBarFills {
+    /// Binds distinct sibling fills beneath a root with numeric semantics.
     pub fn bind(
         tree: &fret_core::UiTree,
         root: fret_core::NodeId,

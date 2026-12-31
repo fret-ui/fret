@@ -40,16 +40,22 @@ mod tags;
 pub use tags::GAME_TAGS;
 use tags::{COMBAT_FEED, COMPASS, DAMAGE, FILL_PARTS, RESOURCE, SLOT, THREATS, WORLD_MARKERS};
 
+/// Reason a HUD controller cannot bind to the authored tree.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum HudMountError {
+    /// The tracked mount, tree and store do not share a live binding.
     #[error("HUD binding requires its live, tracked blueprint mount and its owning tree and store")]
     WrongMount,
+    /// The node does not carry a live registered game tag.
     #[error("node {0:?} is not a live, registered game tag")]
     UnknownTag(NodeId),
+    /// A required named part is absent from the HUD.
     #[error("missing HUD part {0}")]
     MissingPart(&'static str),
+    /// A slot lacks a nonnegative integer `item_key`.
     #[error("HUD slot {0:?} needs a nonnegative integer item_key")]
     InvalidSlot(NodeId),
+    /// Two authored slots claim the same index.
     #[error("HUD slot index {0} is used more than once")]
     DuplicateSlot(usize),
 }
@@ -751,6 +757,7 @@ impl GameHudMount {
         true
     }
 
+    /// Rotates mounted threat indicators around their centers relative to camera forward.
     pub fn project_threats(
         &self,
         tree: &mut UiTree,
@@ -1158,6 +1165,7 @@ pub struct CastProgressMount {
 }
 
 impl CastProgressMount {
+    /// Binds a live numeric progress bar to a distinct descendant fill node.
     pub fn bind(tree: &UiTree, bar: NodeId, fill: NodeId) -> Option<Self> {
         tree.authored_semantics(bar)?.numeric?;
         if bar == fill || !is_descendant_of(tree, fill, bar) {

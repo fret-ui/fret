@@ -5,17 +5,25 @@ use smol_str::SmolStr;
 
 use crate::{TrackId, model::NumericTrack};
 
+/// Key payload independent of its identity and absolute time.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TimelineKeyValue {
+    /// Numeric sample with editable interpolation metadata.
     Curve {
+        /// Curve ordinate at the key time.
         value: f32,
+        /// Rule for linking or deriving the two tangent handles.
         mode: TangentMode,
+        /// Incoming handle offset in seconds and value units.
         in_tangent: [f64; 2],
+        /// Outgoing handle offset in seconds and value units.
         out_tangent: [f64; 2],
         /// Holds the outgoing segment until the next key.
         held: bool,
     },
+    /// Discrete occurrence with no numeric ordinate.
     Event {
+        /// Text to display for the inserted event.
         label: SmolStr,
     },
 }
@@ -68,11 +76,14 @@ impl TimelineKeyValue {
     }
 }
 
+/// Copied key retaining its source track and relative timing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipboardKey {
+    /// Source track used to match the paste destination.
     pub track: TrackId,
     /// Seconds from the earliest copied key, in the shared timeline time space.
     pub time_offset: f64,
+    /// Payload to insert under a newly allocated identity.
     pub value: TimelineKeyValue,
 }
 
@@ -83,6 +94,7 @@ pub struct TimelineClipboard {
 }
 
 impl TimelineClipboard {
+    /// Borrows the copied keys with their offsets relative to the earliest key.
     pub fn keys(&self) -> &[ClipboardKey] {
         &self.keys
     }

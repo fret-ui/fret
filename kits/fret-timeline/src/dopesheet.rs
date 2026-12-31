@@ -7,20 +7,25 @@ use fret_render::Rect;
 
 use crate::{TimeAxisTransform, TimelineController, TimelineSelectId, TimelineTrack};
 
+/// Borrowed track and row geometry for a visible dope sheet entry.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackRow<'a> {
     /// Index in the expanded track order, independent of recycling and scroll.
     pub index: usize,
+    /// Model row whose keys are projected here.
     pub track: &'a TimelineTrack,
+    /// Row rectangle in surface pixels.
     pub bounds: Rect,
 }
 
 impl TrackRow<'_> {
+    /// Returns the vertical center line for drawing and picking keys.
     pub fn key_y(self) -> f32 {
         self.bounds.y + self.bounds.height * 0.5
     }
 }
 
+/// Virtualized projection of timeline tracks into horizontal key rows.
 #[derive(Debug)]
 pub struct DopeSheet<'a> {
     timeline: &'a TimelineController,
@@ -32,14 +37,17 @@ impl<'a> DopeSheet<'a> {
         Self { timeline, bounds }
     }
 
+    /// Borrows the horizontal transform shared with the curve editor.
     pub fn time_axis(&self) -> &'a TimeAxisTransform {
         self.timeline.time_axis()
     }
 
+    /// Returns the sheet viewport in surface coordinates.
     pub fn bounds(&self) -> Rect {
         self.bounds
     }
 
+    /// Returns the half-open span of expanded row indices intersecting the viewport.
     pub fn visible_range(&self) -> Range<usize> {
         self.timeline
             .snapshot

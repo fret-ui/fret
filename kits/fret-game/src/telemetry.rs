@@ -14,12 +14,16 @@ struct Threat {
     remaining: f32,
 }
 
+/// Camera-relative direction and fading intensity of one threat slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThreatProjection {
     /// Clockwise from the camera's horizontal forward direction, in radians.
     pub bearing_rad: f32,
+    /// Highest normalized strength among hits merged into the slot.
     pub strength: f32,
+    /// Saturating count of hits accumulated in this direction.
     pub hits: u32,
+    /// Fraction of the refreshed lifetime still remaining.
     pub alpha: f32,
 }
 
@@ -30,12 +34,14 @@ pub struct ThreatRing {
 }
 
 impl ThreatRing {
+    /// Allocates a fixed number of reusable directional threat slots.
     pub fn new(capacity: usize) -> Self {
         Self {
             slots: vec![None; capacity].into_boxed_slice(),
         }
     }
 
+    /// Returns the slot count including vacant entries.
     pub fn capacity(&self) -> usize {
         self.slots.len()
     }
@@ -96,6 +102,7 @@ impl ThreatRing {
         Some(index)
     }
 
+    /// Advances expiry by elapsed seconds and frees exhausted slots.
     pub fn tick(&mut self, dt: f32) {
         let dt = seconds(dt);
         for slot in &mut self.slots {
@@ -128,6 +135,7 @@ impl ThreatRing {
         })
     }
 
+    /// Projects one active slot against a valid horizontal camera heading.
     pub fn project(&self, slot: usize, camera_forward: [f32; 3]) -> Option<ThreatProjection> {
         self.projections(camera_forward).nth(slot).flatten()
     }
@@ -141,20 +149,29 @@ fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
     a[0] * b[0] + a[1] * b[1]
 }
 
+/// Combat result used to choose the reticle's hit feedback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitmarkerKind {
+    /// Indicate a standard successful hit.
     Normal,
+    /// Emphasize a critical hit.
     Crit,
+    /// Indicate an impact against armor.
     Armor,
+    /// Signal a confirmed elimination.
     Kill,
 }
 
+/// Visual treatment and remaining opacity of an active hit marker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HitmarkerProjection {
+    /// Combat result selecting the marker artwork.
     pub kind: HitmarkerKind,
+    /// Fraction of the marker's original lifetime remaining.
     pub alpha: f32,
 }
 
+/// Timed hit confirmation that fades linearly until expiry.
 #[derive(Debug, Clone, Copy)]
 pub struct Hitmarker {
     kind: HitmarkerKind,
@@ -163,6 +180,7 @@ pub struct Hitmarker {
 }
 
 impl Hitmarker {
+    /// Starts a marker only for a positive finite duration in seconds.
     pub fn new(kind: HitmarkerKind, lifetime_secs: f32) -> Option<Self> {
         let total_secs = seconds(lifetime_secs);
         (total_secs > 0.0).then_some(Self {
@@ -172,10 +190,12 @@ impl Hitmarker {
         })
     }
 
+    /// Subtracts elapsed seconds without extending the fade past expiry.
     pub fn tick(&mut self, dt: f32) {
         self.remaining_secs = (self.remaining_secs - seconds(dt)).max(0.0);
     }
 
+    /// Returns the current marker and opacity while its lifetime remains positive.
     pub fn project(&self) -> Option<HitmarkerProjection> {
         (self.remaining_secs > 0.0).then_some(HitmarkerProjection {
             kind: self.kind,
@@ -184,6 +204,7 @@ impl Hitmarker {
     }
 }
 
+/// Camera-space muzzle displacement and depth for correcting aim parallax.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MuzzleParallax {
     /// Camera-space offset from the center ray, in +X right and +Y up coordinates.
@@ -192,21 +213,25 @@ pub struct MuzzleParallax {
     pub forward_depth: f32,
 }
 
+/// Screen geometry and optional hit feedback for a reticle skin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReticleProjection {
     /// Radius in logical pixels for the supplied angular half-spread.
     pub spread_radius: f32,
     /// Logical pixel offset from viewport center, with +Y down.
     pub center_offset: [f32; 2],
+    /// Active hit confirmation, omitted after its fade completes.
     pub hitmarker: Option<HitmarkerProjection>,
 }
 
+/// Projects weapon spread and muzzle offset while retaining transient hit feedback.
 #[derive(Debug, Default)]
 pub struct DynamicReticle {
     hitmarker: Option<Hitmarker>,
 }
 
 impl DynamicReticle {
+    /// Replaces the active confirmation only when the requested lifetime is valid.
     pub fn show_hit(&mut self, kind: HitmarkerKind, lifetime_secs: f32) -> bool {
         let Some(hit) = Hitmarker::new(kind, lifetime_secs) else {
             return false;
@@ -215,6 +240,7 @@ impl DynamicReticle {
         true
     }
 
+    /// Advances the hit fade by elapsed seconds and removes expired feedback.
     pub fn tick(&mut self, dt: f32) {
         if let Some(hit) = &mut self.hitmarker {
             hit.tick(dt);

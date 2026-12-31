@@ -1,4 +1,7 @@
 //! Fret language and queries for Tree-sitter hosts.
+
+#![warn(missing_docs)]
+
 use tree_sitter_language::LanguageFn;
 
 unsafe extern "C" {

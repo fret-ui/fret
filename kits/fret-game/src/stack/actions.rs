@@ -9,9 +9,12 @@ use smol_str::SmolStr;
 
 use super::{ActivatableStack, InputMode, PromptDevice, StackError};
 
+/// Keyboard or gamepad press that can invoke a layer action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionTrigger {
+    /// Match a key press with the configured modifiers.
     Keyboard(KeyStroke),
+    /// Match a gamepad button press by key code.
     Gamepad(KeyCode),
 }
 
@@ -74,7 +77,9 @@ impl ActionTrigger {
 /// How an unmatched press reaches the next lower layer. UI-only routes always stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionPropagation {
+    /// Stop unmatched presses at this layer.
     ConsumeLayer,
+    /// Offer unmatched presses to lower layers unless routing is UI-only.
     FallthroughToLower,
 }
 
@@ -85,12 +90,14 @@ pub struct LayerActionPolicy {
 }
 
 impl LayerActionPolicy {
+    /// Overrides the default scope-based propagation decision.
     pub const fn new(propagation: ActionPropagation) -> Self {
         Self {
             propagation: Some(propagation),
         }
     }
 
+    /// Returns the explicit override or `None` to follow the presentation scope.
     pub fn propagation(self) -> Option<ActionPropagation> {
         self.propagation
     }
@@ -120,6 +127,7 @@ pub struct LayerActionBinding {
 }
 
 impl LayerActionBinding {
+    /// Creates an enabled binding that accepts initial presses only.
     pub fn new(action: ActionId, trigger: ActionTrigger) -> Self {
         Self {
             action,
@@ -131,45 +139,55 @@ impl LayerActionBinding {
         }
     }
 
+    /// Controls whether repeated presses can trigger the action.
     #[must_use]
     pub fn with_repeat(mut self, repeat: bool) -> Self {
         self.repeat = repeat;
         self
     }
 
+    /// Controls whether the binding participates in action matching.
     #[must_use]
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
     }
 
+    /// Sets the display text for this action's prompt.
     #[must_use]
     pub fn with_label(mut self, label: impl Into<SmolStr>) -> Self {
         self.label = Some(label.into());
         self
     }
 
+    /// Assigns a group label for organizing action prompts.
     #[must_use]
     pub fn with_group(mut self, group: impl Into<SmolStr>) -> Self {
         self.group = Some(group.into());
         self
     }
 
+    /// Returns the host action identifier dispatched on a match.
     pub fn action(&self) -> ActionId {
         self.action
     }
+    /// Borrows the key stroke or gamepad button used for matching.
     pub fn trigger(&self) -> &ActionTrigger {
         &self.trigger
     }
+    /// Reports whether this binding can currently match input.
     pub fn enabled(&self) -> bool {
         self.enabled
     }
+    /// Reports whether held-key repeats are accepted.
     pub fn repeat(&self) -> bool {
         self.repeat
     }
+    /// Returns the optional display text for the action hint.
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }
+    /// Returns the optional group used to organize this prompt.
     pub fn group(&self) -> Option<&str> {
         self.group.as_deref()
     }
@@ -183,22 +201,31 @@ pub struct ActionPrompt<'a> {
 }
 
 impl<'a> ActionPrompt<'a> {
+    /// Identifies the layer contributing the effective prompt.
     pub fn layer(&self) -> NodeId {
         self.layer
     }
+    /// Borrows the binding that owns this visible hint.
     pub fn binding(&self) -> &'a LayerActionBinding {
         self.binding
     }
 }
 
+/// Result of routing a press from the top layer toward the HUD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionDispatchOutcome {
+    /// An enabled binding claimed the press.
     Matched {
+        /// Layer that supplied the matching binding.
         layer: NodeId,
+        /// Host action to dispatch for the matched trigger.
         action: ActionId,
+        /// Device family responsible for the press.
         device: ActiveInputDevice,
     },
+    /// Layer policy stopped the search before a match.
     Suppressed {
+        /// Layer whose policy prevented further propagation.
         by_layer: NodeId,
     },
     /// No action claimed the input, including releases and editor-owned keys.
@@ -269,6 +296,7 @@ impl ActivatableStack {
         Ok(true)
     }
 
+    /// Sets how a live layer handles presses that match none of its bindings.
     pub fn set_layer_action_policy(
         &mut self,
         tree: &mut UiTree,
@@ -309,6 +337,7 @@ impl ActivatableStack {
         found
     }
 
+    /// Removes every trigger for the action on this layer and reports whether any existed.
     pub fn unregister_layer_action(&mut self, layer: NodeId, action: ActionId) -> bool {
         let Some(bindings) = self.layer_bindings_mut(layer) else {
             return false;

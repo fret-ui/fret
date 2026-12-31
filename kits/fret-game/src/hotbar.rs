@@ -4,25 +4,34 @@ use std::num::NonZeroU16;
 
 use crate::{seconds, unit};
 
+/// Geometry used by the skin to display cooldown progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CooldownFill {
+    /// Sweep around the center of a slot.
     Radial,
+    /// Advance along a straight track.
     Linear,
 }
 
+/// Charge availability and visual feedback for one hotbar slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CooldownProjection {
+    /// Shape used to paint the cooldown fraction.
     pub fill: CooldownFill,
     /// Progress toward the next charge, with `1.0` when all charges are available.
     pub recharge_progress: f32,
     /// Progress through the global cooldown, with `1.0` when it is idle.
     pub gcd_progress: f32,
+    /// Charges currently available before applying the global cooldown.
     pub charges: u16,
+    /// Number of charges held at full recharge.
     pub max_charges: NonZeroU16,
+    /// Whether a charge can be spent with the current global cooldown.
     pub ready: bool,
     blocking: f32,
     /// Strength from `1.0` at the transition to ready down to `0.0` at the end of the pulse.
     pub ready_pulse: f32,
+    /// Whether this slot is the hotbar's current choice.
     pub selected: bool,
 }
 
@@ -55,6 +64,7 @@ pub struct CooldownSlot {
 }
 
 impl CooldownSlot {
+    /// Starts fully charged with recharge and ready pulse durations in seconds.
     pub fn new(
         fill: CooldownFill,
         max_charges: NonZeroU16,
@@ -89,10 +99,12 @@ impl CooldownSlot {
         true
     }
 
+    /// Advances recharge and ready feedback by elapsed seconds without a global cooldown.
     pub fn tick(&mut self, dt: f32) {
         self.advance_with_gcd(f64::from(seconds(dt)), 0.0);
     }
 
+    /// Projects a standalone slot without selection or global cooldown blocking.
     pub fn project(&self) -> CooldownProjection {
         self.project_with_gcd(0.0, 0.0, false)
     }
@@ -172,6 +184,7 @@ pub struct Hotbar {
 }
 
 impl Hotbar {
+    /// Creates an unselected bar with a shared cooldown duration in seconds.
     pub fn new(slots: Vec<CooldownSlot>, gcd_seconds: f32) -> Self {
         Self {
             slots,
@@ -181,6 +194,7 @@ impl Hotbar {
         }
     }
 
+    /// Returns the selected zero-based slot index, if any.
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
@@ -194,6 +208,7 @@ impl Hotbar {
         true
     }
 
+    /// Spends a charge and starts the shared cooldown only if the slot can activate.
     pub fn try_use(&mut self, index: usize) -> bool {
         if self.gcd_remaining > 0.0 || !self.slots.get_mut(index).is_some_and(CooldownSlot::try_use)
         {
@@ -203,6 +218,7 @@ impl Hotbar {
         true
     }
 
+    /// Advances all slot timers and the shared cooldown by elapsed seconds.
     pub fn tick(&mut self, dt: f32) {
         let dt = f64::from(seconds(dt));
         for slot in &mut self.slots {
@@ -211,6 +227,7 @@ impl Hotbar {
         self.gcd_remaining = (self.gcd_remaining - dt).max(0.0);
     }
 
+    /// Combines a slot's charge state with selection and shared cooldown, if the index exists.
     pub fn project(&self, index: usize) -> Option<CooldownProjection> {
         self.slots.get(index).map(|slot| {
             slot.project_with_gcd(

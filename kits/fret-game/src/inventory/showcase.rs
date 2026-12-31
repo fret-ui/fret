@@ -24,6 +24,7 @@ fn cell(row: usize, column: usize) -> GridCell {
     GridCell { row, column }
 }
 
+/// Builds the showcase cell's spoken item name and grid coordinates.
 pub fn cell_label(position: GridCell, item: Option<u64>) -> String {
     let name = match item {
         Some(BLADE) => "Relay blade",
@@ -85,6 +86,7 @@ impl TransactionSink<InventoryMove> for InventoryServer {
     }
 }
 
+/// Interactive inventory example with a simulated host for accepting or rejecting moves.
 #[derive(Debug)]
 pub struct InventoryShowcase {
     seat: SeatId,
@@ -96,6 +98,7 @@ pub struct InventoryShowcase {
 }
 
 impl InventoryShowcase {
+    /// Seeds the example grid for one seat and publishes its initial state.
     pub fn mount(store: &mut DataStore, seat: SeatId) -> Self {
         let placements = [
             (BLADE, InventoryPlacement::new(cell(0, 3), [2, 3])),
@@ -125,19 +128,24 @@ impl InventoryShowcase {
         showcase
     }
 
+    /// Borrows the live example grid for inspecting placement and cursor state.
     pub fn grid(&self) -> &InventoryGrid {
         &self.inventory
     }
+    /// Returns moves accepted by the simulated host in submission order.
     pub fn commits(&self) -> &[InventoryMove] {
         &self.server.commits
     }
+    /// Counts submissions to the simulated host, including rejected moves.
     pub fn attempts(&self) -> usize {
         self.server.attempts
     }
+    /// Controls whether the simulated host refuses subsequent moves.
     pub fn set_reject_moves(&mut self, reject: bool) {
         self.server.reject = reject;
     }
 
+    /// Refreshes cell, preview and status data for the authored showcase.
     pub fn publish(&self, store: &mut DataStore) {
         let preview = self.inventory.preview();
         let selected = preview.map(|draft| draft.item).or_else(|| {

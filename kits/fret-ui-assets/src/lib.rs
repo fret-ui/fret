@@ -1,5 +1,7 @@
 //! Embedded `.fret` packages for App, Game, Studio, catalog stories, and shared assets.
 
+#![warn(missing_docs)]
+
 use std::sync::OnceLock;
 
 use fret_data::asset::{
@@ -144,9 +146,13 @@ pub mod app_core {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 pub struct AssetBundleManifest {
+    /// Revision of the manifest format understood by consumers.
     pub schema_version: u32,
+    /// Name shared by releases of this bundle.
     pub bundle_id: String,
+    /// Release version of the bundled assets.
     pub version: String,
+    /// Packages shipped together, ordered by ID in the built-in bundle.
     pub packages: Vec<PackageManifest>,
 }
 
@@ -163,10 +169,13 @@ impl AssetBundleManifest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 pub struct PackageManifest {
+    /// Scoped root used to resolve imports such as `@fret_ui/app`.
     pub package_id: String,
+    /// Fingerprints and metadata for the files in this package.
     pub assets: Vec<AssetEntry>,
     /// Fret crates supplying controller tags used by this package's authored templates.
     pub required_kits: Vec<String>,
+    /// Canonical URIs of localization resources in this package.
     pub l10n_uris: Vec<String>,
     /// Both standalone sprite images and atlas descriptors.
     pub sprite_uris: Vec<String>,
@@ -178,7 +187,9 @@ pub struct PackageManifest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 pub struct AssetEntry {
+    /// Package-qualified path used to fetch these bytes.
     pub uri: String,
+    /// Role of the file in the package.
     pub kind: AssetKind,
     /// Lowercase SHA-256 hex digest.
     pub content_hash: String,
@@ -186,6 +197,7 @@ pub struct AssetEntry {
     /// Encoded as a decimal string in the manifest so all 64 bits survive a JSON round-trip.
     #[cfg_attr(feature = "manifest-json", serde(with = "decimal_u64"))]
     pub revision: u64,
+    /// Size of the exact payload covered by `content_hash`, in bytes.
     pub byte_len: usize,
 }
 
@@ -212,11 +224,17 @@ mod decimal_u64 {
 #[cfg_attr(feature = "manifest-json", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "manifest-json", serde(rename_all = "snake_case"))]
 pub enum AssetKind {
+    /// Authored `.fret` module containing UI declarations.
     Blueprint,
+    /// Localized messages for a package.
     Localization,
+    /// Standalone image used by a sprite.
     Sprite,
+    /// Descriptor mapping sprite regions into a shared image.
     Atlas,
+    /// Embedded cue resource for host playback.
     Cue,
+    /// File without a more specific catalog role.
     Other,
 }
 
@@ -227,6 +245,7 @@ pub struct BuiltinAssetProvider {
 }
 
 impl BuiltinAssetProvider {
+    /// Creates a provider sharing the process-wide table of built-in package roots.
     pub fn new() -> Self {
         static ROOTS: OnceLock<PackageRoots> = OnceLock::new();
         let roots = ROOTS.get_or_init(|| {

@@ -33,15 +33,20 @@ pub use pointer::TimelinePointerOutcome;
 use pointer::{PointerGesture, PointerGestureBegin};
 use transport::TransportDrag;
 
+/// Arrangement of the two projections of the shared timeline.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineMode {
+    /// Show only the row-based key view.
     #[default]
     DopeSheet,
+    /// Show only numeric curves and handles.
     CurveEditor,
+    /// Show both panes with a common time axis.
     Split,
 }
 
 impl TimelineMode {
+    /// Returns the case-sensitive mode name published to skins.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DopeSheet => "DopeSheet",
@@ -54,30 +59,44 @@ impl TimelineMode {
 /// The pane receiving input. Split mode routes each gesture to one of its two panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelinePane {
+    /// Route input to track rows and key positions.
     DopeSheet,
+    /// Route input to numeric curves and tangent handles.
     CurveEditor,
 }
 
+/// Edge dragged when scaling a selection about its opposite edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScaleHandle {
+    /// Drag the earliest time while keeping the latest fixed.
     Start,
+    /// Drag the latest time while keeping the earliest fixed.
     End,
 }
 
+/// Playhead update delivered during a scrub gesture.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrubEvent {
+    /// Identity shared by all updates from this scrub.
     pub id: TransactionId,
+    /// Current stage of the scrub transaction.
     pub phase: EditPhase,
+    /// Resulting playhead position in timeline seconds.
     pub time_secs: f64,
 }
 
+/// Notification identifying the gesture that was cancelled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TimelineCancel {
+    /// A key or tangent edit was rolled back.
     Edit(TransactionId),
+    /// A playhead drag ended with a cancellation event.
     Scrub(ScrubEvent),
+    /// A range, loop or marker gesture was cancelled.
     Transport(TransportGesture),
 }
 
+/// Coordinates selection, viewport transforms and edit sessions across both panes.
 #[derive(Debug)]
 pub struct TimelineController {
     pub(crate) snapshot: TimelineSnapshot,
@@ -182,6 +201,7 @@ struct DragKey {
 }
 
 impl TimelineController {
+    /// Starts an idle controller over the supplied track and transport snapshot.
     pub fn new(snapshot: TimelineSnapshot) -> Self {
         let playhead = snapshot
             .loop_region()
@@ -215,6 +235,7 @@ impl TimelineController {
         }
     }
 
+    /// Borrows the current model, including live gesture previews.
     pub fn snapshot(&self) -> &TimelineSnapshot {
         &self.snapshot
     }
@@ -285,42 +306,52 @@ impl TimelineController {
         Ok(true)
     }
 
+    /// Borrows the horizontal mapping shared by both panes.
     pub fn time_axis(&self) -> &TimeAxisTransform {
         &self.time_axis
     }
 
+    /// Allows the host to pan or zoom the shared horizontal axis.
     pub fn time_axis_mut(&mut self) -> &mut TimeAxisTransform {
         &mut self.time_axis
     }
 
+    /// Borrows the curve editor's vertical mapping.
     pub fn value_axis(&self) -> &ValueAxisTransform {
         &self.value_axis
     }
 
+    /// Allows the host to pan or zoom the curve value axis.
     pub fn value_axis_mut(&mut self) -> &mut ValueAxisTransform {
         &mut self.value_axis
     }
 
+    /// Borrows the tracks and keys selected across both panes.
     pub fn selection(&self) -> &SelectionCore<TimelineSelectId> {
         &self.selection
     }
 
+    /// Chooses which timeline panes to present.
     pub fn set_mode(&mut self, mode: TimelineMode) {
         self.mode = mode;
     }
 
+    /// Returns the active pane arrangement.
     pub fn mode(&self) -> TimelineMode {
         self.mode
     }
 
+    /// Sets the frequency used for frame snapping and ruler labels.
     pub fn set_frame_rate(&mut self, rate: FrameRate) {
         self.frame_rate = rate;
     }
 
+    /// Returns the rate used to convert seconds into frames.
     pub fn frame_rate(&self) -> FrameRate {
         self.frame_rate
     }
 
+    /// Reports whether a time grid or proximity target can currently snap edits.
     pub fn snap_enabled(&self) -> bool {
         match self.magnets {
             None => self.snap.enabled(),
@@ -349,6 +380,7 @@ impl TimelineController {
         true
     }
 
+    /// Chooses how numeric curve values are quantized during edits.
     pub fn set_value_snap_mode(&mut self, snap: ValueSnapMode) {
         self.value_snap = snap;
     }
@@ -390,10 +422,12 @@ impl TimelineController {
         true
     }
 
+    /// Returns the vertical displacement of track rows in pixels.
     pub fn scroll_offset(&self) -> f64 {
         self.scroll
     }
 
+    /// Changes group expansion while idle, preserving the reading position where possible.
     pub fn set_track_collapsed(&mut self, group: TrackId, collapsed: bool) -> bool {
         if self.session.is_active() {
             return false;
@@ -414,14 +448,17 @@ impl TimelineController {
         true
     }
 
+    /// Projects virtualized key rows into the given surface rectangle.
     pub fn dope_sheet(&self, bounds: Rect) -> DopeSheet<'_> {
         DopeSheet::new(self, bounds)
     }
 
+    /// Projects curves using the track viewport height in pixels to determine visible rows.
     pub fn curve_editor(&self, bounds: Rect, track_viewport_height: f64) -> CurveEditor<'_> {
         CurveEditor::new(self, bounds, track_viewport_height)
     }
 
+    /// Returns the playback cursor position in seconds.
     pub fn playhead(&self) -> f64 {
         self.playhead
     }
@@ -447,10 +484,12 @@ impl TimelineController {
         true
     }
 
+    /// Identifies the gesture currently holding the edit session, if any.
     pub fn active_transaction(&self) -> Option<TransactionId> {
         self.session.active_tx()
     }
 
+    /// Returns the current stage of the shared gesture session.
     pub fn edit_phase(&self) -> Option<EditPhase> {
         self.session.phase()
     }
@@ -480,6 +519,7 @@ impl TimelineController {
         Ok(self.scrub_event(id, EditPhase::Begin))
     }
 
+    /// Moves a matching scrub to a snapped, loop-constrained horizontal position.
     pub fn scrub_to(&mut self, id: TransactionId, screen_x: f64) -> Option<ScrubEvent> {
         if !matches!(self.session.baseline(), Some((_, Gesture::Scrub { .. }))) {
             return None;
@@ -491,6 +531,7 @@ impl TimelineController {
         })
     }
 
+    /// Ends a matching scrub and emits its final playhead position.
     pub fn commit_scrub(&mut self, id: TransactionId) -> Option<ScrubEvent> {
         if !matches!(self.session.baseline(), Some((_, Gesture::Scrub { .. }))) {
             return None;
@@ -533,6 +574,7 @@ impl TimelineController {
         true
     }
 
+    /// Clears both track and key selections and invalidates cached selected rows.
     pub fn clear_selection(&mut self) {
         self.selection.clear(&mut self.selection_delta);
         self.invalidate_selected_rows();
@@ -708,6 +750,7 @@ impl TimelineController {
         Ok(transaction)
     }
 
+    /// Returns the time span of selected keys on expanded, unlocked tracks.
     pub fn selected_time_range(&self) -> Option<TimeRange> {
         key_extent(self.selection.iter().filter_map(|&id| self.drag_key(id)))
     }
@@ -924,6 +967,7 @@ impl TimelineController {
         ))
     }
 
+    /// Updates interpolation for the key owned by a matching tangent gesture.
     pub fn set_tangent_mode(&mut self, id: TransactionId, mode: CurveTangentMode) -> bool {
         let Some((track, key, _)) = self.tangent_target(id) else {
             return false;

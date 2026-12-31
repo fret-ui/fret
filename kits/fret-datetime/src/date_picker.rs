@@ -13,19 +13,26 @@ use crate::{
     calendar::add_days, edit::PickerSession,
 };
 
+/// Validation feedback for the current text or calendar selection.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DatePickerValidation {
+    /// No validation error is currently reported.
     #[default]
     Valid,
+    /// A parse or selection rule rejected the candidate.
     Invalid(DateValidationError),
 }
 
 /// Civil-date shortcuts calculated from the host's injected current date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatePreset {
+    /// Select today alone, including a one-day range in range mode.
     Today,
+    /// Select today and the preceding six days.
     Last7Days,
+    /// Select today and the preceding twenty-nine days.
     Last30Days,
+    /// Select the full calendar quarter containing today.
     ThisQuarter,
 }
 
@@ -75,11 +82,13 @@ pub struct DatePickerOpenRequest {
 }
 
 impl DatePickerOpenRequest {
+    /// Returns whether the host should show the popup.
     pub fn open(self) -> bool {
         self.open
     }
 }
 
+/// Coordinates editable date text, a calendar popup and a shared selection transaction.
 #[derive(Debug)]
 pub struct DatePickerState {
     calendar: CalendarState,
@@ -96,6 +105,7 @@ pub struct DatePickerState {
 }
 
 impl DatePickerState {
+    /// Initializes the draft from the calendar, clearing any unfinished range.
     pub fn new(mut calendar: CalendarState, format: DateFormatSpec) -> Self {
         let mut value = calendar.selection();
         if matches!(value, CalendarSelection::RangePending(_)) {
@@ -117,26 +127,32 @@ impl DatePickerState {
         }
     }
 
+    /// Borrows the popup calendar including its provisional selection.
     pub fn calendar(&self) -> &CalendarState {
         &self.calendar
     }
 
+    /// Changes the date used for highlighting and relative presets.
     pub fn set_today(&mut self, today: Option<Date>) {
         self.calendar.set_today(today);
     }
 
+    /// Returns the accepted selection before any pending edits.
     pub fn value(&self) -> CalendarSelection {
         self.edit.accepted()
     }
 
+    /// Returns the text currently shown in the picker.
     pub fn draft(&self) -> &str {
         &self.draft
     }
 
+    /// Reports the current popup visibility before pending host decisions.
     pub fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Returns the outstanding visibility request for a controlled popup.
     pub fn open_request(&self) -> Option<DatePickerOpenRequest> {
         self.open_request
     }
@@ -199,18 +215,22 @@ impl DatePickerState {
         Some(PickerUpdate::handled())
     }
 
+    /// Reports whether an IME preedit session is active.
     pub fn is_composing(&self) -> bool {
         self.preedit.is_some()
     }
 
+    /// Returns the most recent validation feedback for the draft.
     pub fn validation(&self) -> DatePickerValidation {
         self.validation
     }
 
+    /// Borrows the selection transaction shared by text and calendar input.
     pub fn edit_session(&self) -> &EditSession<CalendarSelection, CalendarSelection> {
         self.edit.session()
     }
 
+    /// Marks focus as inside the composite picker.
     pub fn focus(&mut self) {
         self.focused = true;
     }
@@ -268,6 +288,7 @@ impl DatePickerState {
         self.observe_input(candidate, update)
     }
 
+    /// Saves the draft when IME composition starts.
     pub fn begin_composition(&mut self) {
         self.focus();
         if self.preedit.is_none() {
@@ -283,6 +304,7 @@ impl DatePickerState {
         self.input(text)
     }
 
+    /// Discards preedit text and restores the previous draft or formatted selection.
     pub fn cancel_composition(&mut self) {
         if let Some((draft, was_text)) = self.preedit.take() {
             self.draft_is_text = was_text;
@@ -294,6 +316,7 @@ impl DatePickerState {
         }
     }
 
+    /// Opens the popup or requests host approval unless composition is active.
     pub fn open_calendar(&mut self) -> PickerUpdate<CalendarSelection> {
         if self.is_composing() {
             return PickerUpdate::ignored();
@@ -377,10 +400,12 @@ impl DatePickerState {
         self.apply_calendar(|calendar| calendar.handle_key(key, modifiers, rtl))
     }
 
+    /// Routes a day activation through the popup's selection rules.
     pub fn click_date(&mut self, date: Date) -> PickerUpdate<CalendarSelection> {
         self.apply_calendar(|calendar| calendar.click_date(date))
     }
 
+    /// Applies a shortcut when today is known and the selection is allowed.
     pub fn apply_preset(&mut self, preset: DatePreset) -> PickerUpdate<CalendarSelection> {
         self.apply_calendar(|calendar| preset.activate(calendar))
     }
@@ -393,6 +418,7 @@ impl DatePickerState {
             .is_some_and(|selection| self.validate(selection).is_ok())
     }
 
+    /// Updates or clears the calendar's provisional range endpoint.
     pub fn hover_date(&mut self, date: Option<Date>) {
         if self.open && !self.is_composing() {
             self.calendar.hover_date(date);
@@ -410,6 +436,7 @@ impl DatePickerState {
         self.handle_calendar_action(action)
     }
 
+    /// Attempts to finish entry, reporting invalid drafts and ignoring active composition.
     pub fn commit(&mut self) -> PickerUpdate<CalendarSelection> {
         if self.is_composing() {
             return PickerUpdate::ignored();
@@ -427,6 +454,7 @@ impl DatePickerState {
         }
     }
 
+    /// Discards the draft or requests dismissal first when the host controls visibility.
     pub fn revert(&mut self) -> PickerUpdate<CalendarSelection> {
         if self.open && self.open_binding.is_some() {
             self.request_open(false, true);

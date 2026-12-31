@@ -18,25 +18,39 @@ use super::{
     TimelineController, TimelinePane, key_extent,
 };
 
+/// Keyboard command context for one seat and one timeline pane.
 #[derive(Debug, Clone, Copy)]
 pub struct TimelineKeyInput<'a> {
+    /// Logical key to interpret as an editing command.
     pub key: &'a KeyCode,
+    /// Modifier state used to distinguish shortcuts.
     pub modifiers: Modifiers,
+    /// Input seat to attribute the command to.
     pub seat: SeatId,
+    /// View whose selection and navigation rules apply.
     pub pane: TimelinePane,
+    /// Receiving pane's rectangle in surface coordinates.
     pub bounds: Rect,
 }
 
+/// Result of routing a keyboard command, including any host receipt.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TimelineKeyOutcome<Receipt> {
+    /// No timeline command claimed this key.
     Ignored,
+    /// The key was consumed without a more specific result.
     Handled,
+    /// The command stopped an active gesture.
     Cancelled(TimelineCancel),
+    /// The command moved the playback cursor to this time in seconds.
     Playhead(f64),
     /// Request a play/pause change from the host transport.
     TogglePlayback,
+    /// The viewport was adjusted to frame timeline content.
     Framed,
+    /// Number of keys copied to the timeline clipboard.
     Copied(usize),
+    /// The host accepted the edit and returned this receipt.
     Committed(Receipt),
 }
 
@@ -221,10 +235,12 @@ impl TimelineController {
         self.invalidate_selected_rows();
     }
 
+    /// Borrows the payload available for a subsequent paste.
     pub fn clipboard(&self) -> &TimelineClipboard {
         &self.clipboard
     }
 
+    /// Replaces the paste payload without changing track contents.
     pub fn set_clipboard(&mut self, clipboard: TimelineClipboard) {
         self.clipboard = clipboard;
     }
@@ -279,6 +295,7 @@ impl TimelineController {
         self.insert_batch(seat, TimelineEdit::InsertKeys, drafts, sink)
     }
 
+    /// Proposes removal of editable selected keys on behalf of the primary seat.
     pub fn delete_selected_keys<S: TransactionSink<TimelineTransaction>>(
         &mut self,
         sink: &mut S,
@@ -286,6 +303,7 @@ impl TimelineController {
         self.delete_selected_keys_for_seat(SeatId::PRIMARY, sink)
     }
 
+    /// Proposes a single deletion for the given seat, returning no receipt for an empty edit.
     pub fn delete_selected_keys_for_seat<S: TransactionSink<TimelineTransaction>>(
         &mut self,
         seat: SeatId,
