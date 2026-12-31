@@ -412,6 +412,12 @@ pub(super) fn needs_compositing_preflight(
     retained_layers: Option<&LayerState>,
     retained_backdrop: bool,
 ) -> bool {
+    if list
+        .summary()
+        .is_some_and(|summary| !summary.may_need_compositing_preflight())
+    {
+        return false;
+    }
     let limits = pass.signature.admission;
     let max_extent = pass.max_texture_dimension;
     let surface_fits = pass.pixel_extent.into_iter().all(|side| side <= max_extent);

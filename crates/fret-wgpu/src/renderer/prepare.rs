@@ -953,18 +953,24 @@ impl WgpuUiRenderer {
             target
         };
         use fret_render::GlyphRunSource;
+        let summary = list.summary();
         let public = state.sandbox.is_none()
-            && (!list.icons().is_empty()
-                || (!list.glyphs().is_empty()
-                    && list.commands().iter().any(|cmd| {
-                        matches!(
-                            cmd,
-                            DrawCmd::GlyphRun {
-                                source: GlyphRunSource::Text { .. } | GlyphRunSource::Icon { .. },
-                                ..
-                            }
-                        )
-                    })));
+            && summary.map_or_else(
+                || {
+                    (!list.glyphs().is_empty() || !list.icons().is_empty())
+                        && list.commands().iter().any(|cmd| {
+                            matches!(
+                                cmd,
+                                DrawCmd::GlyphRun {
+                                    source: GlyphRunSource::Text { .. }
+                                        | GlyphRunSource::Icon { .. },
+                                    ..
+                                }
+                            )
+                        })
+                },
+                |summary| summary.has_public_text_runs() || summary.has_icon_runs(),
+            );
         let maintenance = !public
             && state.sandbox.is_none()
             && list.glyphs().is_empty()
@@ -1253,60 +1259,14 @@ impl WgpuUiRenderer {
                 && (!frame.has_private_text || frame.private_atlas.content == private_atlas.content)
                 && self.resources_current(&state.revisions)
         });
-        let mut faces = super::warmup::Faces::default();
-        if public && let Some(fonts) = fonts {
-            // Resolve public runs first so private-only IDs never enter the shared table.
-            for private in [false, true] {
-                for cmd in list.commands() {
-                    if let DrawCmd::GlyphRun {
-                        source,
-                        color,
-                        stroke_width,
-                        flags,
-                        ..
-                    } = *cmd
-                        && super::instances::unit_opacity(color.a) != 0.0
-                    {
-                        let (start, count) = match source {
-                            GlyphRunSource::Text { start, count } if !private => (start, count),
-                            GlyphRunSource::PrivateText { start, count } if private => {
-                                (start, count)
-                            }
-                            _ => continue,
-                        };
-                        if let Some(run) = list
-                            .glyphs()
-                            .get(start as usize..start.saturating_add(count) as usize)
-                        {
-                            if let Some(samples) = list.glyph_modulations(source) {
-                                let fill = stroke_width == 0.0 && !flags.tint_color_glyphs();
-                                for (glyph, sample) in run.iter().zip(samples) {
-                                    if super::instances::unit_opacity(sample.apply(color, fill).a)
-                                        != 0.0
-                                    {
-                                        faces.add(fonts, std::slice::from_ref(glyph), !private);
-                                    }
-                                }
-                            } else {
-                                faces.add(fonts, run, !private);
-                            }
-                        }
-                    }
-                }
-            }
-        }
         let unresolved_font = Cell::new(false);
-        let resolve = |id| {
-            let source = if public {
-                faces.source(id)
-            } else {
-                fonts.and_then(|resolver| resolver.resolve_font(id))
-            };
+        let track = |source: Option<_>| {
             if source.is_none() {
                 unresolved_font.set(true);
             }
             source
         };
+        let resolve_local = |id| track(fonts.and_then(|resolver| resolver.resolve_font(id)));
         if let Some(sandbox) = &mut state.sandbox {
             self.validate_attachment_size(pass.pixel_extent)?;
             self.validate_target(target)?;
@@ -1317,7 +1277,12 @@ impl WgpuUiRenderer {
             }
         }
         let (admitted, mut admitted_pins) = if offsets.is_empty() {
-            match self.preflight_compositing(state, list, &mut pass, (&resolve, on_glyph_miss))? {
+            match self.preflight_compositing(
+                state,
+                list,
+                &mut pass,
+                (&resolve_local, on_glyph_miss),
+            )? {
                 Some((stats, pins)) => (Some(stats), Some(pins)),
                 None => (None, None),
             }
@@ -1370,15 +1335,74 @@ impl WgpuUiRenderer {
 
         geometry.texture_flags.clear();
         if public {
-            for cmd in list.commands() {
-                if let DrawCmd::Sprite { texture, .. } | DrawCmd::ExternalTexture { texture, .. } =
-                    *cmd
-                    && let Ok(flags) = self.texture_flags(texture, &mut state.revisions)
-                {
-                    geometry.texture_flags.insert(texture, flags);
+            let mut register = |id| {
+                if let Ok(flags) = self.texture_flags(id, &mut state.revisions) {
+                    geometry.texture_flags.insert(id, flags);
+                }
+            };
+            if let Some(ids) = summary.and_then(|s| s.texture_ids()) {
+                for &id in ids {
+                    register(id);
+                }
+            } else {
+                for cmd in list.commands() {
+                    if let DrawCmd::Sprite { texture, .. }
+                    | DrawCmd::ExternalTexture { texture, .. } = *cmd
+                    {
+                        register(texture);
+                    }
                 }
             }
         }
+        let mut faces = self.faces.take();
+        if public
+            && let Some(fonts) = fonts
+            && summary.is_none_or(|s| s.has_public_text_runs() || s.has_private_text_runs())
+        {
+            for cmd in list.commands() {
+                let DrawCmd::GlyphRun {
+                    source,
+                    color,
+                    stroke_width,
+                    flags,
+                    ..
+                } = *cmd
+                else {
+                    continue;
+                };
+                if super::instances::unit_opacity(color.a) == 0.0 {
+                    continue;
+                }
+                let (start, count, shared) = match source {
+                    GlyphRunSource::Text { start, count } => (start, count, true),
+                    GlyphRunSource::PrivateText { start, count } => (start, count, false),
+                    GlyphRunSource::Icon { .. } => continue,
+                };
+                let Some(run) = list
+                    .glyphs()
+                    .get(start as usize..start.saturating_add(count) as usize)
+                else {
+                    continue;
+                };
+                if let Some(samples) = list.glyph_modulations(source) {
+                    let fill = stroke_width == 0.0 && !flags.tint_color_glyphs();
+                    for (glyph, sample) in run.iter().zip(samples) {
+                        if super::instances::unit_opacity(sample.apply(color, fill).a) != 0.0 {
+                            faces.add(fonts, std::slice::from_ref(glyph), shared);
+                        }
+                    }
+                } else {
+                    faces.add(fonts, run, shared);
+                }
+            }
+        }
+        let resolve = |id| {
+            if public {
+                track(faces.source(id))
+            } else {
+                resolve_local(id)
+            }
+        };
         let cache = public.then(|| self.atlas.clone());
         let mut shared = cache.as_ref().map(|cache| {
             cache.prepare(
@@ -1392,26 +1416,22 @@ impl WgpuUiRenderer {
             pass.public_atlas = a.revisions();
             faces.remember(a, list.font_scope());
         }
-        let mut stats = match admitted {
+        let collected = match admitted {
             Some(stats) => Ok(stats),
             None if !offsets.is_empty() => {
                 geometry.collect_scroll_quads(list, &pass, &mut state.frame_buffers, offsets)
             }
-            None => self.collect(
+            None => self.walk_geometry(
                 geometry,
                 list,
                 &mut pass,
                 &mut state.revisions,
                 (&resolve, on_glyph_miss),
-                Some((
-                    pins,
-                    state.sandbox.as_deref_mut(),
-                    &mut state.glyph_ink,
-                    shared.as_deref_mut(),
-                )),
+                Some((pins, None, &mut state.glyph_ink, shared.as_deref_mut())),
             ),
-        }
-        .inspect_err(|_| {
+        };
+        self.faces = faces.recycle();
+        let mut stats = collected.inspect_err(|_| {
             geometry.batcher.invalidate();
             pins.clear();
         })?;
@@ -1813,7 +1833,7 @@ impl WgpuUiRenderer {
         list: &DrawList,
         pass: &mut PreparedPass,
         fonts: (
-            &impl Fn(u32) -> Option<fret_render::FontSource<'a>>,
+            &dyn Fn(u32) -> Option<fret_render::FontSource<'a>>,
             GlyphMissHandler,
         ),
     ) -> Result<Option<(FrameStats, Vec<crate::atlas::GlyphPagePin>)>, RenderError> {
@@ -1861,11 +1881,21 @@ impl WgpuUiRenderer {
         } else {
             None
         };
-        let glyphs = state
-            .sandbox
-            .as_deref_mut()
-            .map(|sandbox| (&mut pins, Some(sandbox), &mut state.glyph_ink, None));
-        let collected = self.collect(&mut geometry, list, pass, &mut revisions, fonts, glyphs);
+        // Ordinary text must pass attachment admission before even a cache lookup.
+        // Probe conservative layer bounds without building a second instance stream.
+        let probe = state.sandbox.is_none()
+            && list.summary().map_or_else(
+                || !list.glyphs().is_empty() || !list.icons().is_empty(),
+                |s| s.has_public_text_runs() || s.has_private_text_runs() || s.has_icon_runs(),
+            );
+        let glyphs = (!probe).then_some((
+            &mut pins,
+            state.sandbox.as_deref_mut(),
+            &mut state.glyph_ink,
+            None,
+        ));
+        let collected =
+            self.walk_geometry(&mut geometry, list, pass, &mut revisions, fonts, glyphs);
         if let Some(sandbox) = state.sandbox.as_deref_mut() {
             sandbox.public.clear_superseded_pins();
             if let Some(private) = &mut sandbox.private {
@@ -1897,10 +1927,7 @@ impl WgpuUiRenderer {
             Ok(stats)
         });
         let result = match checked {
-            Ok(stats)
-                if pass.signature.sandbox.is_some()
-                    || (list.glyphs().is_empty() && list.icons().is_empty()) =>
-            {
+            Ok(stats) if !probe => {
                 std::mem::swap(&mut geometry, &mut state.geometry);
                 std::mem::swap(&mut revisions, &mut state.revisions);
                 Ok(Some((stats, std::mem::take(&mut pins))))
@@ -2512,21 +2539,11 @@ fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
-    use fret_render::{
-        Color, FontSource, GlyphKey, GlyphRunSource, PositionedGlyph, font_resolver,
-    };
+fn test_glyph_and_fonts() -> (fret_render::PositionedGlyph, impl FontResolver) {
+    use fret_render::{FontSource, GlyphKey, PositionedGlyph, font_resolver};
     use skrifa::{FontRef, MetadataProvider};
-    let (adapter, device, queue) = super::noop_device();
-    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
-    let surface = UiSurface::Offscreen {
-        width: 128.,
-        height: 128.,
-        scale_factor: 1.,
-    };
     let data = font_test_data::AHEM;
-    let fonts = font_resolver(|_| {
+    let fonts = font_resolver(move |_| {
         Some(FontSource {
             data,
             index: 0,
@@ -2549,6 +2566,21 @@ fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
         x: 8.,
         y: 48.,
     };
+    (glyph, fonts)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
+    use fret_render::{Color, GlyphRunSource};
+    let (adapter, device, queue) = super::noop_device();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 128.,
+        height: 128.,
+        scale_factor: 1.,
+    };
+    let (glyph, fonts) = test_glyph_and_fonts();
     let mut list = DrawList::new();
     list.append_glyphs_at(&[glyph], [0.; 2]);
     list.push_glyph_pass(
@@ -2666,4 +2698,137 @@ fn clipped_layer_with_an_icon_collects_once_when_admission_fits() {
     assert!(state.prepared.is_some());
     assert_eq!(state.last_stats(), stats);
     assert_eq!(state.layer_count(), 1);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn compositing_preflight_commits_glyphs_once_and_preserves_the_last_frame_on_rejection() {
+    use fret_render::{Color, Icon, IconPath, IconStyle, LayerEffect, Rect, UvRect};
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let target = PassTargetKey::new(format);
+    renderer.capabilities.isolated_layer_format = Some(format);
+    renderer
+        .pipelines
+        .insert(target, super::PipelineSet::default());
+    let surface = UiSurface::Offscreen {
+        width: 128.,
+        height: 128.,
+        scale_factor: 1.,
+    };
+    let mut state = renderer.create_pass_state();
+    let texture = TextureId(4);
+    renderer
+        .register_external_texture(
+            texture,
+            crate::ExternalTextureDesc::from_texture(
+                crate::test_support::texture(
+                    &device,
+                    8,
+                    8,
+                    format,
+                    wgpu::TextureUsages::TEXTURE_BINDING,
+                ),
+                crate::ColorTransfer::Linear,
+                crate::AlphaMode::Straight,
+                crate::TextureSamplerDesc::LINEAR,
+            ),
+        )
+        .unwrap();
+    let (glyph, fonts) = test_glyph_and_fonts();
+    let mut list = DrawList::new();
+    let bounds = Rect::new(0., 0., 80., 80.);
+    let effect = list.push_layer_effect(LayerEffect::default().with_blur(2.));
+    list.push(DrawCmd::PushLayer {
+        bounds,
+        opacity: 1.,
+        blend_mode: BlendMode::SrcOver,
+        effect: Some(effect),
+    });
+    list.push_glyph_run(&[glyph], Color::WHITE);
+    list.push_icon(
+        &Icon::new([IconPath::new("M2 2H22V22H2Z", IconStyle::Fill)]),
+        bounds,
+        Color::WHITE,
+    );
+    list.push_external_texture(
+        bounds,
+        texture,
+        UvRect::FULL,
+        Color::WHITE,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopLayer);
+    let stats = renderer
+        .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
+        .unwrap();
+    assert_eq!(
+        (
+            stats.glyph_instances,
+            state.layer_count(),
+            renderer.collections
+        ),
+        (2, 1, 1)
+    );
+    assert!(super::admission::needs_compositing_preflight(
+        &list,
+        state.prepared.as_ref().unwrap(),
+        None,
+        false
+    ));
+    // Only the layer barrier is needed to size the candidate, even with textures.
+    assert_eq!(renderer.admission_geometry.instances.len(), 1);
+    let pins = state.glyph_pins.clone();
+    assert!(!pins.pages.is_empty());
+    let binding = state.revisions.textures[&texture].binding.clone().unwrap();
+    let transforms = state.geometry.transforms.as_ptr();
+    let signature = state.prepared.as_ref().unwrap().signature;
+    renderer.set_gpu_admission_limits(super::GpuAdmissionLimits {
+        max_blur_radius: 1,
+        ..Default::default()
+    });
+    let mut rejected = list.clone();
+    rejected.commands_mut()[3] = DrawCmd::PopLayer;
+    rejected.commands_mut()[4] = list.commands()[1].clone();
+    assert!(matches!(
+        renderer.prepare(&mut state, &queue, &rejected, target, surface),
+        Err(RenderError::GpuAdmissionExceeded {
+            resource: super::GpuAdmissionResource::BlurRadius,
+            ..
+        })
+    ));
+    assert_eq!(renderer.collections, 1);
+    assert_eq!(state.prepared.as_ref().unwrap().signature, signature);
+    assert_eq!(state.geometry.transforms.as_ptr(), transforms);
+    assert!(Arc::ptr_eq(
+        state.revisions.textures[&texture].binding.as_ref().unwrap(),
+        &binding
+    ));
+    assert!(Arc::ptr_eq(&state.glyph_pins, &pins));
+    assert_eq!(state.last_stats(), stats);
+    renderer.set_gpu_admission_limits(Default::default());
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            let stats = renderer
+                .prepare(&mut state, &queue, &list, target, surface)
+                .unwrap();
+            assert_eq!(
+                state.prepare_reuse_outcome(),
+                Some(PrepareReuseOutcome::Hit)
+            );
+            assert_eq!(
+                (stats.atlas_upload_bytes, stats.instance_upload_bytes),
+                (0, 0)
+            );
+        }
+    });
+    assert_eq!(renderer.collections, 1);
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    drop(pins);
+    let capacity = state.glyph_pins.pages.capacity();
+    let release = allocation_counter::measure(|| state.release_prepared_atlas_pins());
+    assert_eq!(release.count_total, 0, "{release:?}");
+    assert!(state.glyph_pins.pages.is_empty());
+    assert_eq!(state.glyph_pins.pages.capacity(), capacity);
 }

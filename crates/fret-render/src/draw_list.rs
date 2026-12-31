@@ -424,11 +424,81 @@ impl DrawDebugMarkers {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct CommandFlags {
+    public_text: bool,
+    private_text: bool,
+    icons: bool,
+    compositing: bool,
+    texture_overflow: bool,
+    dirty: bool,
+}
+
+/// Command presence hints for backends. Side-table entries alone do not count as draws.
+#[doc(hidden)]
+#[derive(Debug, Default, Clone)]
+pub struct DrawListSummary {
+    flags: CommandFlags,
+    textures: Vec<TextureId>,
+}
+
+impl DrawListSummary {
+    fn record(&mut self, command: &DrawCmd) {
+        match *command {
+            DrawCmd::GlyphRun { source, .. } => match source {
+                GlyphRunSource::Text { .. } => self.flags.public_text = true,
+                GlyphRunSource::PrivateText { .. } => self.flags.private_text = true,
+                GlyphRunSource::Icon { .. } => self.flags.icons = true,
+            },
+            DrawCmd::PushClip(_) | DrawCmd::PushLayer { .. } | DrawCmd::BackdropBlur { .. } => {
+                self.flags.compositing = true;
+            }
+            DrawCmd::Sprite { texture, paint, .. }
+            | DrawCmd::ExternalTexture { texture, paint, .. } => {
+                // Rounded textures can consume clip budget even without an explicit clip.
+                self.flags.compositing |= paint.is_some();
+                // Bound push cost even for streams of entirely distinct textures.
+                const MAX_TEXTURES: usize = 32;
+                if !self.flags.texture_overflow && !self.textures.contains(&texture) {
+                    if self.textures.len() == MAX_TEXTURES {
+                        self.flags.texture_overflow = true;
+                    } else {
+                        self.textures.push(texture);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn has_public_text_runs(&self) -> bool {
+        self.flags.public_text
+    }
+
+    pub fn has_private_text_runs(&self) -> bool {
+        self.flags.private_text
+    }
+
+    pub fn has_icon_runs(&self) -> bool {
+        self.flags.icons
+    }
+
+    pub fn may_need_compositing_preflight(&self) -> bool {
+        self.flags.compositing
+    }
+
+    /// First-use order, or None when the bounded table overflowed.
+    pub fn texture_ids(&self) -> Option<&[TextureId]> {
+        (!self.flags.texture_overflow).then_some(&self.textures)
+    }
+}
+
 /// Flat, reusable frame draw list. Calling [`DrawList::clear`] preserves heap capacity
 /// so steady-state frames incur zero heap allocations.
 #[derive(Debug)]
 pub struct DrawList {
     commands: Vec<DrawCmd>,
+    summary: DrawListSummary,
     glyphs: Vec<PositionedGlyph>,
     glyph_modulations: Vec<GlyphModulation>,
     icons: Vec<Icon>,
@@ -500,6 +570,7 @@ impl Clone for DrawList {
     fn clone(&self) -> Self {
         Self {
             commands: self.commands.clone(),
+            summary: self.summary.clone(),
             glyphs: self.glyphs.clone(),
             glyph_modulations: self.glyph_modulations.clone(),
             icons: self.icons.clone(),
@@ -536,6 +607,7 @@ impl DrawList {
     pub fn with_capacity(commands: usize, glyphs: usize) -> Self {
         Self {
             commands: Vec::with_capacity(commands),
+            summary: DrawListSummary::default(),
             glyphs: Vec::with_capacity(glyphs),
             glyph_modulations: Vec::new(),
             icons: Vec::new(),
@@ -574,6 +646,12 @@ impl DrawList {
     #[inline]
     pub fn commands(&self) -> &[DrawCmd] {
         &self.commands
+    }
+
+    /// In-place edits leave the summary unknown until the next clear.
+    #[doc(hidden)]
+    pub fn summary(&self) -> Option<&DrawListSummary> {
+        (!self.summary.flags.dirty).then_some(&self.summary)
     }
 
     /// Returns the positioned glyph storage referenced by glyph-run commands.
@@ -1110,7 +1188,12 @@ impl DrawList {
         transform: Option<([[f32; 4]; 4], SnapMode)>,
         map_slot: impl FnMut(u32) -> u32,
     ) -> Result<(), DrawListReplayError> {
-        self.replay(source, transform, map_slot)
+        let flags = self.summary.flags;
+        let textures = self.summary.textures.len();
+        self.replay(source, transform, map_slot).inspect_err(|_| {
+            self.summary.flags = flags;
+            self.summary.textures.truncate(textures);
+        })
     }
 
     /// Pushes a column-major transform for subsequent draws.
@@ -1131,6 +1214,7 @@ impl DrawList {
     /// Borrows the commands for in-place edits and invalidates the current revision.
     pub fn commands_mut(&mut self) -> &mut [DrawCmd] {
         self.bump_revision();
+        self.summary.flags.dirty = true;
         &mut self.commands
     }
 
@@ -1234,6 +1318,8 @@ impl DrawList {
         self.revision_base = self.revision();
         self.bump_revision();
         self.commands.clear();
+        self.summary.flags = CommandFlags::default();
+        self.summary.textures.clear();
         if let Some(markers) = &mut self.debug_markers {
             markers.clear();
         }
@@ -1541,12 +1627,14 @@ impl DrawList {
     /// Appends a command in paint order. Any side-table references belong to this list.
     #[inline]
     pub fn push(&mut self, cmd: DrawCmd) {
+        self.summary.record(&cmd);
         self.commands.push(cmd);
     }
 
     /// Appends commands in paint order and invalidates the revision if any were appended.
     pub fn extend_commands(&mut self, commands: impl IntoIterator<Item = DrawCmd>) {
-        self.commands.extend(commands);
+        self.commands
+            .extend(commands.into_iter().inspect(|cmd| self.summary.record(cmd)));
     }
 
     /// Appends a filled glyph run at the supplied pen positions.
@@ -1647,7 +1735,7 @@ impl DrawList {
         stroke_width: f32,
         flags: GlyphRunFlags,
     ) {
-        self.commands.push(DrawCmd::GlyphRun {
+        self.push(DrawCmd::GlyphRun {
             source,
             color,
             offset,
@@ -1822,6 +1910,84 @@ fn hash_texture(
 mod tests {
     use super::*;
     use crate::{Gradient, GradientColorSpace, types::GlyphKey};
+
+    #[test]
+    fn command_summary_tracks_push_extend_replay_and_in_place_edits() {
+        let mut list = DrawList::new();
+        let bounds = Rect::new(0., 0., 16., 16.);
+        let icon = Icon::new([crate::IconPath::new("M0 0H8V8Z", crate::IconStyle::Fill)]);
+        list.append_icon(&icon, bounds);
+        assert!(!list.summary().unwrap().has_icon_runs());
+        list.push_glyph_run(&[], Color::WHITE);
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText { start: 0, count: 0 },
+            Color::WHITE,
+            [0.; 2],
+            0.,
+        );
+        list.push_icon(&icon, bounds, Color::WHITE);
+        list.push_sprite(
+            bounds,
+            TextureId(7),
+            UvRect::FULL,
+            Color::WHITE,
+            TexturePaint::default(),
+        );
+        list.push_external_texture(
+            bounds,
+            TextureId(7),
+            UvRect::FULL,
+            Color::WHITE,
+            Corners::default(),
+        );
+        list.push_external_texture(
+            bounds,
+            TextureId(2),
+            UvRect::FULL,
+            Color::WHITE,
+            Corners::all(2.),
+        );
+        let check = |list: &DrawList| {
+            let summary = list.summary().unwrap();
+            assert!(summary.has_public_text_runs() && summary.has_private_text_runs());
+            assert!(summary.has_icon_runs() && summary.may_need_compositing_preflight());
+            assert_eq!(summary.texture_ids().unwrap(), [TextureId(7), TextureId(2)]);
+        };
+        check(&list);
+        check(&list.clone());
+        let mut copy = DrawList::new();
+        copy.extend_commands(list.commands().iter().cloned());
+        check(&copy);
+        copy.commands_mut().fill(DrawCmd::PopClip);
+        copy.push(DrawCmd::PopTransform);
+        assert!(copy.summary().is_none() && copy.clone().summary().is_none());
+        let capacity = copy.summary.textures.capacity();
+        copy.recycle_frame();
+        assert_eq!(copy.summary.textures.capacity(), capacity);
+        copy.append_remapped(&list, None, |slot| slot).unwrap();
+        check(&copy);
+        copy.clear();
+        list.push(DrawCmd::PopClip);
+        let key = copy.cache_key();
+        assert!(copy.append_remapped(&list, None, |slot| slot).is_err());
+        assert_eq!(key, copy.cache_key());
+        let summary = copy.summary().unwrap();
+        assert!(!summary.has_public_text_runs() && !summary.has_private_text_runs());
+        assert!(!summary.has_icon_runs() && !summary.may_need_compositing_preflight());
+        assert!(summary.texture_ids().unwrap().is_empty());
+        for id in 0..64 {
+            copy.push_sprite(
+                bounds,
+                TextureId(id),
+                UvRect::FULL,
+                Color::WHITE,
+                TexturePaint::default(),
+            );
+        }
+        assert!(copy.summary().unwrap().texture_ids().is_none());
+        copy.clear();
+        assert!(copy.summary().unwrap().texture_ids().unwrap().is_empty());
+    }
 
     #[test]
     fn glyph_flags_survive_replay_and_distinguish_cached_frames() {

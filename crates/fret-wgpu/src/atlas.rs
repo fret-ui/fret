@@ -356,22 +356,28 @@ impl GlyphPins {
         }
         self.retired.store(true, Ordering::Release);
     }
+
+    /// Only the last owner may release pages and reuse the pin buffer.
+    pub(crate) fn release_retired(&mut self) {
+        if !std::mem::take(self.retired.get_mut()) {
+            return;
+        }
+        // Release the entire pass before a reentrant wake can trim either atlas.
+        let mut signals = [None, None];
+        for pin in self.pages.drain(..) {
+            if let Some(signal) = pin.retire_pages {
+                signals[usize::from(pin.private)] = Some(signal);
+            }
+        }
+        for signal in signals.into_iter().flatten() {
+            signal.signal();
+        }
+    }
 }
 
 impl Drop for GlyphPins {
     fn drop(&mut self) {
-        if self.retired.load(Ordering::Acquire) {
-            // Release the entire pass before a reentrant wake can trim either atlas.
-            let mut signals = [None, None];
-            for pin in self.pages.drain(..) {
-                if let Some(signal) = pin.retire_pages {
-                    signals[usize::from(pin.private)] = Some(signal);
-                }
-            }
-            for signal in signals.into_iter().flatten() {
-                signal.signal();
-            }
-        }
+        self.release_retired();
     }
 }
 
@@ -983,7 +989,7 @@ impl GlyphAtlas {
         device: &wgpu::Device,
         (font_scope, glyph, paint): (FontScope, PositionedGlyph, GlyphTilePaint),
         (raster, distance, snap): (GlyphRaster, GlyphDistance, fret_render::SnapMode),
-        (fonts, on_miss): (&impl Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
+        (fonts, on_miss): (&dyn Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
         (pins, ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
         mut visible: impl FnMut(Rect) -> bool,
     ) -> Result<Option<Tile>, RenderError> {
