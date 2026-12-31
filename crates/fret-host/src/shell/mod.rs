@@ -506,6 +506,8 @@ records! {
         #[cfg(feature = "external-driver")]
         driver_time: Option<automation::DriverTime>,
         pending_environment: Option<environment::NativeSurfaceEnvironment>,
+        synced_store: Option<(fret_data::store::StoreId, u64)>,
+        layout_scroll_revision: u64,
         window_environment: Option<environment::AppliedWindowEnvironment>,
         completed_frame_epoch: u64,
         published_actions: Vec<PublishedAction>,
@@ -557,6 +559,8 @@ impl HostedSurface {
         self.active_touches.clear();
         self.accessibility_scroll = Default::default();
         self.pending_environment = None;
+        self.synced_store = None;
+        self.layout_scroll_revision = 0;
         self.window_environment = None;
         self.published_actions.clear();
         self.delivered_edits = EditLeases::default();
@@ -686,6 +690,8 @@ impl HostedSurface {
                 #[cfg(feature = "external-driver")]
                 driver_time: None,
                 pending_environment: None,
+                synced_store: None,
+                layout_scroll_revision: 0,
                 window_environment: None,
                 completed_frame_epoch: 0,
                 published_actions: Vec::new(),
@@ -1056,7 +1062,9 @@ impl HostedSurface {
             &mut context,
             AppLayout::solve,
             AppLayout::feedback,
-        )
+        )?;
+        self.layout_scroll_revision = self.tree.scroll_revision();
+        Ok(())
     }
 
     /// Enable coarse source annotations on subsequent GPU captures.
@@ -1409,6 +1417,7 @@ impl HostedSurface {
             },
         )?;
         drop(phase);
+        self.layout_scroll_revision = self.tree.scroll_revision();
         #[cfg(feature = "devtools")]
         if let Some((layout, paint)) = layout_started.zip(paint_started) {
             self.inspector.record_paint(

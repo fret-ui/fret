@@ -1142,6 +1142,7 @@ impl<A: HostApp> Driver<A> {
             let Some((stamp, event, edit)) = window.next_appkit_input(surface, ui) else {
                 return;
             };
+            self.flush_wheel(events);
             self.dispatch_to(
                 events,
                 id,
@@ -1169,6 +1170,7 @@ impl<A: HostApp> Driver<A> {
         native_selection: Option<[usize; 2]>,
         clauses: &[fret_core::text::PreeditClause],
     ) {
+        self.flush_wheel(event_loop);
         if id == HostWindowId::PRIMARY
             && !matches!(ime, Ime::Disabled)
             && self

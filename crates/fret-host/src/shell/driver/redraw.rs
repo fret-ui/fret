@@ -3193,8 +3193,8 @@ impl<A: HostApp> Driver<A> {
     }
 
     pub(super) fn wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.flush_continuous_input(event_loop);
         self.resolve_exit(event_loop);
-        self.flush_mouse_motion(event_loop);
         self.flush_dock_desktop_motion(event_loop);
         let now = Instant::now();
         let raw_release_wait = self.flush_native_releases(event_loop, now);

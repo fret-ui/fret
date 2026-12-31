@@ -79,8 +79,8 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
     assert!(!normal.needs_layout(&ui.tree, &mut text));
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
-    assert_eq!(app.flushes, 2);
-    assert_eq!(app.feedback_checks, 2);
+    assert_eq!(app.flushes, 1);
+    assert_eq!(app.feedback_checks, 1);
 
     ui.tree
         .node_mut(child)
@@ -92,6 +92,8 @@ fn input_layout_tracks_pending_geometry_independent_of_paint_invalidation() {
     ui.prepare_input_layout(SurfaceId::ROOT, &movement, normal, &mut text, &mut app)
         .unwrap();
     assert_eq!(ui.tree.bounds(child).unwrap().width, 48.0);
+    assert_eq!(app.flushes, 2);
+    assert_eq!(app.feedback_checks, 2);
     assert!(!normal.needs_layout(&ui.tree, &mut text));
 
     let resized = frame(SurfaceCoordinates::new([400, 180], 1.0, 1.0));

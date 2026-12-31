@@ -8,7 +8,7 @@ mod surface_dispatch;
 #[cfg(target_os = "windows")]
 mod windows_ime;
 
-pub(super) use decode::{PendingRawRelease, RawReleaseWait};
+pub(super) use decode::{PendingRawRelease, RawReleaseWait, WheelBatch};
 #[cfg(test)]
 pub(super) use decode::{native_touch_input, wheel_phase};
 pub(in crate::session) use dock_router::{DockGestures, DockScroll};
@@ -335,6 +335,11 @@ impl<A: HostApp> Driver<A> {
         native: WindowId,
         mut event: WindowEvent,
     ) {
+        if let Some(batch) = &self.pending_wheel
+            && !batch.accepts(self.session.native.get(&native).copied(), &event)
+        {
+            self.flush_wheel(event_loop);
+        }
         if matches!(event, WindowEvent::Destroyed) {
             if let Some(&id) = self.session.native.get(&native) {
                 self.window_destroyed(event_loop, id);
@@ -671,7 +676,7 @@ impl<A: HostApp> Driver<A> {
         events: &dyn ActiveEventLoop,
         id: HostWindowId,
     ) {
-        self.flush_mouse_motion(events);
+        self.flush_continuous_input(events);
         self.cancel_scaled_pointer_sequences(events, id);
         if id == HostWindowId::PRIMARY {
             self.cancel_dock_scroll(events, None);

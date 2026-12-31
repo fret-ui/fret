@@ -407,7 +407,9 @@ impl GpuOwnership {
 
     pub fn initial_instance(&self) -> Option<wgpu::Instance> {
         match self {
-            Self::Owned(_) => Some(wgpu::Instance::default()),
+            Self::Owned(_) => Some(wgpu::Instance::new(
+                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+            )),
             Self::External { startup, .. } => Some(startup.as_ref()?.instance.clone()),
         }
     }
