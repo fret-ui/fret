@@ -110,6 +110,8 @@ export tokens GameTokens as hud {
     tracking_wide: NonPercentLength = 0.05rem
     label: TextStyle = { font_size: $hud.label_size, line_height: $hud.line_height }
     title: TextStyle = { font_size: $hud.title_size, line_height: $hud.line_height }
+    // Keep light-surface cue selection independent of the viewport and system color scheme.
+    light_surface: Bool = false
 }
 
 // In linear light a white scene leaks through even a 90% scrim. Protect type

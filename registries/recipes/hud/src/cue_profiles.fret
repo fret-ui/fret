@@ -1,4 +1,6 @@
 @fret(1)
+import { GameTokens } from "@fret_ui/game"
+
 export enum HudCueProfile { Click, Radial }
 
 /// Host-supplied feedback for a confirmed activation. Omit it to keep the recipe silent.
@@ -10,14 +12,35 @@ export struct HudFeedback {
 export tokens HudCueTokens as cue {
     click: Color = #B9E9DC
     radial: Color = #D1C7FF
+    on_light {
+        click: Color = #163D33
+        radial: Color = #43285F
+    }
 }
 
 export theme accessible for HudCueTokens {
     click = #FFFFFF
     radial = #FFE986
+    on_light {
+        click = #102119
+        radial = #31165D
+    }
 }
 
 export theme parchment for HudCueTokens {
-    click = #1B5E4F
+    click = #124F40
     radial = #49307E
+    on_light {
+        click = $cue.click
+        radial = $cue.radial
+    }
+}
+
+// Token defaults are static across schemas. Resolve the surface at the point of use.
+export(package) fn click_ink() -> Color {
+    $GameTokens.light_surface ? $HudCueTokens.on_light.click : $HudCueTokens.click
+}
+
+export(package) fn radial_ink() -> Color {
+    $GameTokens.light_surface ? $HudCueTokens.on_light.radial : $HudCueTokens.radial
 }

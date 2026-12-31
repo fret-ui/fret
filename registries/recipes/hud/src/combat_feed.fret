@@ -16,10 +16,13 @@ export skin CombatFeedRowSkin {
     line_height: $GameTokens.leading_snug
     bg: hud_backing($GameTokens.panel)
     bg_clip: .padding_box
-    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    border: { width: $GameTokens.outline_width, color: .transparent }
     radius: $GameTokens.radius / 2
     corner_smoothing: $GameTokens.radius_smoothing
-    when .high_contrast { bg_clip: .border_box }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $GameTokens.outline
+    }
 }
 
 export component CombatFeed(

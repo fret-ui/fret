@@ -102,6 +102,7 @@ export component ScoreboardHeading(
             color: $GameTokens.ink,
             heading: true,
             role: .heading,
+            heading_level: 2,
             pad_x: $GameTokens.space_sm,
         ) as export part game_scoreboard_title: Skin<Paint, Typography>
         slot {
@@ -138,13 +139,13 @@ export component ScoreboardTeamSection(
             corner_smoothing: $GameTokens.radius_smoothing,
             pad_x: $GameTokens.space_sm,
             pad_y: $GameTokens.space_xs,
-            role: .row,
         ) as export part game_scoreboard_team: Skin<Paint, Typography> {
             frame(size: 6dp, bg: ink, transform: { rotate: 45deg }, hit: .none, a11y: .decorative)
             HudLabel(
                 label: f"{team.affiliation} · {team.label}",
                 w: 1fr,
-                role: .cell,
+                role: .heading,
+                heading_level: 3,
                 color: ink,
                 font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
                 letter_spacing: $GameTokens.tracking_wide,

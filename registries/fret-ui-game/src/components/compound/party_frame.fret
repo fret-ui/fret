@@ -17,6 +17,7 @@ export struct PartyMember {
     shield: Number = 0.0
     leader: Bool = false
     downed: Bool = false
+    targeted: Bool = false
 }
 
 context party_compact: Bool = false

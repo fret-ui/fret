@@ -10,6 +10,8 @@ import {
     hud_backing,
 } from "@fret_ui/game"
 
+import { click_ink } from "./cue_profiles.fret"
+
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
 export struct QuestObjective {
@@ -104,7 +106,7 @@ component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?, feedback
         cue_haptic: feedback?.haptic ?? .light,
         selected: quest.tracked,
         a11y_label: f"{label}: {quest.label}",
-        color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
+        color: cue == HudCueProfile::Click && quest.tracked ? click_ink() : $GameTokens.ink,
     ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on change => emit self::toggle()
         text(label, a11y: .decorative)
@@ -149,6 +151,7 @@ export component QuestTracker(
             font_size: $GameTokens.font_size.caption * scale,
             letter_spacing: $GameTokens.tracking_wide,
             role: .heading,
+            heading_level: 2,
         ) as export part heading: Skin<Paint, Typography>
         for quest in quests key quest.id {
             let has_objectives = len(quest.objectives) > 0

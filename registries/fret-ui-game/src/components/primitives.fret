@@ -351,6 +351,7 @@ export component ObjectiveBannerHeading(...root: Props<Layout, Paint, Typography
             text(
                 title,
                 role: .heading,
+                heading_level: 2,
                 color: $GameTokens.ink,
                 w: 1fr,
                 font_size: dense ? $GameTokens.font_size.caption : $GameTokens.font_size.body,
@@ -361,7 +362,14 @@ export component ObjectiveBannerHeading(...root: Props<Layout, Paint, Typography
                 truncate: true,
             )
         } else {
-            HudLabel(label: title, color: $GameTokens.ink, heading: true, role: .heading, w: 1fr)
+            HudLabel(
+                label: title,
+                color: $GameTokens.ink,
+                heading: true,
+                role: .heading,
+                heading_level: 2,
+                w: 1fr,
+            )
         }
         HudLabel(
             label: status,

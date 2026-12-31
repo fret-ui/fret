@@ -60,6 +60,7 @@ export component SeatModalHost(
                 bg: opaque_scrim ? $GameTokens.curtain : $GameTokens.scrim,
                 hit: .opaque,
                 layer: .modal,
+                typography_boundary: .reset,
                 open: true,
                 dismiss_on_escape: dismiss_on_escape,
                 dismiss_on_backdrop: false,
@@ -88,6 +89,7 @@ export component SeatModalHost(
                             label: title,
                             heading: true,
                             role: .heading,
+                            heading_level: 2,
                             line_height: $GameTokens.leading_snug,
                             letter_spacing: $GameTokens.tracking_tight,
                         )

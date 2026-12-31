@@ -28,6 +28,7 @@ export component TypewriterDialog(
 
     col &dialog(
         skin: HudPanelSkin,
+        typography_boundary: .reset,
         w: clamp(0dp, 100%, 560dp * $GameViewportTokens.scale),
         bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
             $GameTokens.panel,
@@ -61,6 +62,8 @@ export component TypewriterDialog(
             if speaker != "" {
                 HudLabel(
                     label: speaker,
+                    role: .heading,
+                    heading_level: 2,
                     color: $GameTokens.accent,
                     font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
                     font_weight: 700,
