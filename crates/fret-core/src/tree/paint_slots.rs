@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::mem;
 
 use fret_render::{
@@ -148,6 +149,7 @@ impl UiTree {
         if self.kind(id).is_none() || self.is_exiting_snapshot(id) {
             return false;
         }
+        self.note(id, Caps::PAINT);
         let changed = super::update_sparse(
             &mut self.themed_backgrounds,
             id,
@@ -340,6 +342,7 @@ impl UiTree {
                         .resolve(self.paint_ink(resolve(entry.template.tint), entry.template.tint)),
                 )
             });
+            self.note(id, Caps::PAINT);
             self.frozen_backgrounds
                 .insert(id, FrozenBackground { gradient, image });
         }

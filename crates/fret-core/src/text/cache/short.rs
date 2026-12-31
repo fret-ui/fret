@@ -14,6 +14,7 @@ const MIN_SLOT_BYTES: usize = 3_584;
 const MAX_SLOT_BYTES: usize = 96 * 1024;
 
 pub(super) struct SharedLine {
+    pub(super) range: Option<super::measured::SameLines>,
     pub(super) metrics: super::measured::Metrics,
     pub(super) width: super::WidthKey,
     pub(super) canonical: Option<f32>,
@@ -166,6 +167,7 @@ impl ShortLayouts {
         }
         let Some(slot) = free else { return };
         self.slots[slot] = Some(SharedLine {
+            range: None,
             bucket: home as u16,
             next: std::mem::replace(&mut self.heads[home], slot as u16),
             metrics: Default::default(),

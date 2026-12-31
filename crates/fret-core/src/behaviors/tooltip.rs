@@ -1,5 +1,6 @@
 //! Clock-driven tooltip behavior for native and embedded surfaces.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::time::Duration;
 
 use rustc_hash::FxHashMap;
@@ -535,6 +536,8 @@ impl UiTree {
         self.remove_tooltip_provider(anchor, spec.map(|tip| tip.content));
         if let Some(provider) = provider {
             self.set_layer_hidden(provider.spec.content, true);
+            self.note(anchor, Caps::INPUT);
+            self.note(provider.spec.content, Caps::INPUT);
             self.tooltips.anchors.insert(provider.spec.content, anchor);
             self.tooltips.providers.insert(anchor, provider);
             self.tooltips.rescan = true;
@@ -580,6 +583,13 @@ impl UiTree {
             provider.owned = true;
         }
         Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn tooltip_retired(&self, id: NodeId) -> bool {
+        !self.tooltips.providers.contains_key(&id)
+            && !self.tooltips.anchors.contains_key(&id)
+            && !self.tooltips.surfaces.contains_key(&id)
     }
 
     pub(crate) fn remove_tooltip(&mut self, node: NodeId) {
@@ -956,6 +966,7 @@ impl UiTree {
             },
         );
         let shown = surface.shown().is_some();
+        self.note(root, Caps::INPUT);
         self.tooltips.store(root, surface);
         shown
     }
@@ -983,6 +994,7 @@ impl UiTree {
         surface.elapsed_ns = 0;
         let closed =
             self.apply_tooltip_event(root, &mut surface, TooltipEvent::Dismiss(suppressed_hover));
+        self.note(root, Caps::INPUT);
         self.tooltips.store(root, surface);
         closed
     }
@@ -1123,6 +1135,7 @@ impl UiTree {
             .collect();
         surface.elapsed_ns = 0;
         self.apply_tooltip_event(root, &mut surface, TooltipEvent::Dismiss(suppressed_hover));
+        self.note(root, Caps::INPUT);
         self.tooltips.store(root, surface);
     }
 
@@ -1139,6 +1152,7 @@ impl UiTree {
         let now = self.frame_monotonic_ns.unwrap_or(surface.elapsed_ns);
         let dwell_start = self.frame_monotonic_ns.unwrap_or(before);
         let changed = self.tick_surface_tooltip(root, now, dwell_start, &mut surface);
+        self.note(root, Caps::INPUT);
         self.tooltips.store(root, surface);
         changed
     }

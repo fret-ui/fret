@@ -5,6 +5,7 @@ use super::state::{
     Timeline,
 };
 use super::{Animation, AnimationIterations, CurveTrack, MotionProperty};
+use crate::tree::NodeCapabilities as Caps;
 use crate::{ChangeSource, EventKind, NodeId, PseudoState, SeatId, UiTree};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -90,6 +91,7 @@ impl UiTree {
             animation.valid() && animation.iterations != AnimationIterations::Infinite
         });
         if let Some(animation) = valid {
+            self.note(id, Caps::MOTION);
             let slots = self
                 .motion
                 .nodes
@@ -122,6 +124,7 @@ impl UiTree {
         if self.kind(id).is_none() || !enabled && !self.motion.nodes.contains_key(&id) {
             return;
         }
+        self.note(id, Caps::MOTION);
         self.motion.nodes.entry(id).or_default().exit_transition = enabled;
         self.motion.prune_idle(id);
     }
@@ -205,6 +208,7 @@ impl UiTree {
         seat: SeatId,
     ) -> bool {
         self.invalidate_exit(id);
+        self.note(id, Caps::EXIT);
         self.motion
             .transition_epochs
             .insert(id, crate::tree::next_identity());

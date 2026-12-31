@@ -1,6 +1,8 @@
 mod geometry;
 mod pipeline;
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::tree::NodeCapabilities as Caps;
 use bitflags::bitflags;
 use fret_render::{Homography2d, Rect};
 
@@ -552,13 +554,11 @@ impl UiTree {
         } else {
             PlacementPipeline::default()
         };
-        let measurement = entry.floating.map_or_else(
-            || {
-                if overlay {
-                    MeasurementPolicy::SinglePass
-                } else {
-                    MeasurementPolicy::FitAvailable
-                }
+        let measurement = entry.floating.map_or(
+            if overlay {
+                MeasurementPolicy::SinglePass
+            } else {
+                MeasurementPolicy::FitAvailable
             },
             |spec| spec.measurement,
         );
@@ -822,9 +822,11 @@ impl UiTree {
             placed.map_or(PlacementStatus::Unprojectable, PlacementStatus::Placed),
         );
         if let Some((placed, bounds)) = placed.zip(self.local_bounds(root)) {
+            self.note(root, Caps::PAINT);
             self.layer_projections
                 .insert(root, placed.projection(bounds));
             if let Some((arrow, projection)) = self.arrow_projection(root, placed) {
+                self.note(arrow, Caps::PAINT);
                 self.layer_projections.insert(arrow, projection);
             }
         }

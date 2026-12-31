@@ -1,6 +1,7 @@
 mod mount_scope;
 mod opening;
 mod portal;
+use crate::tree::NodeCapabilities as Caps;
 pub use mount_scope::MountTimer;
 pub use opening::{
     FloatingSpec, OpenPresentation, OpeningId, PresentationDestination, PresentationSeat,
@@ -593,6 +594,7 @@ impl UiTree {
                 if self.parent(surface).is_some() || self.layers.is_layer_root(surface) {
                     return Err(TreeError::InvalidLayer);
                 }
+                self.note(surface, Caps::MOUNT);
                 self.layers.world_overlay_hosts.insert(surface);
                 if self
                     .layers
@@ -671,6 +673,7 @@ impl UiTree {
     /// Marks a routed region as exempt from dismissal by outside press or wheel.
     pub fn set_outside_dismiss_exempt(&mut self, id: NodeId, exempt: bool) {
         if exempt && self.kind(id).is_some() {
+            self.note(id, Caps::FOCUS);
             self.layers.outside_exempt.insert(id);
         } else {
             self.layers.outside_exempt.remove(&id);
@@ -843,6 +846,7 @@ impl UiTree {
         {
             return false;
         }
+        self.note(root, Caps::FOCUS);
         self.layers
             .next_command_openers
             .insert(root, (target, opener));
@@ -934,6 +938,7 @@ impl UiTree {
         }
         self.register_retained_scope(root, ScopeKind::Overlay, None, Default::default());
         self.scope_tree.deactivate(root, ScopeKind::Overlay);
+        self.note(root, Caps::FOCUS);
         self.layers.roots.insert(root, None);
         if self.parent(root).is_some() {
             self.reparent_layer_layout(root, None);
@@ -1140,6 +1145,7 @@ impl UiTree {
         {
             scope.overlays -= 1;
         }
+        self.note(root, Caps::FOCUS);
         self.layers.roots.insert(root, None);
         if was_portal {
             self.set_theme_portal_root(root, false);
@@ -1339,6 +1345,16 @@ impl UiTree {
                 });
             }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn layer_registrations_retired(&self, id: NodeId) -> bool {
+        !self.layers.mounts.contains_key(&id)
+            && !self.layers.world_overlay_hosts.contains(&id)
+            && !self.layers.roots.contains_key(&id)
+            && !self.layers.declarative_portals.contains_key(&id)
+            && !self.layers.next_command_openers.contains_key(&id)
+            && !self.layers.outside_exempt.contains(&id)
     }
 
     fn layers_changed(&mut self, root: NodeId) {
@@ -2602,7 +2618,7 @@ impl UiTree {
                 if is_reset(entry.layer.root) || !Self::layer_survives_opener_removal(entry) {
                     continue;
                 }
-                if entry.layer.anchor.is_some_and(&is_reset) {
+                if entry.layer.anchor.is_some_and(is_reset) {
                     entry.layer.anchor = None;
                 }
                 detach_openers.push(entry.layer.root);
@@ -2661,7 +2677,7 @@ impl UiTree {
             SmallVec::new()
         };
         for &(seat, _, _) in &focused {
-            if self.focused_for_seat(seat).is_some_and(&is_reset) {
+            if self.focused_for_seat(seat).is_some_and(is_reset) {
                 self.clear_focus_for_seat(seat);
             }
         }

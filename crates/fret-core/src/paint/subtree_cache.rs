@@ -13,7 +13,9 @@ pub(super) use replay::{Capture, RichCache, Stamp};
 
 const MIN_NODES: usize = 8;
 const MAX_NODES: usize = 256;
-const MAX_SURFACE_NODES: usize = 16_384;
+// Bound eager selection and plain storage. Larger surfaces select
+// candidates on demand after clipping has skipped hidden rows.
+pub(super) const MAX_SURFACE_NODES: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct FrameInputs {
@@ -154,6 +156,10 @@ fn rect_bits(rect: Rect) -> [u32; 4] {
 }
 
 impl SubtreeCache {
+    pub(super) fn lazy_candidate(surface: usize, len: usize) -> bool {
+        surface > MAX_SURFACE_NODES && (MIN_NODES..=MAX_NODES).contains(&len)
+    }
+
     pub(super) fn select(nodes: &mut [PaintNode]) {
         if nodes.len() > MAX_SURFACE_NODES {
             return;
@@ -242,6 +248,9 @@ impl SubtreeCache {
         }
         let offset = previous.map_or(self.samples.len(), |slice| slice.offset);
         let end = offset + nodes.len();
+        if end > MAX_SURFACE_NODES {
+            return Outcome::Unsupported;
+        }
         let reason = previous.map_or_else(
             || self.initial_reason(),
             |slice| {

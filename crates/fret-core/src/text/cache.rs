@@ -81,6 +81,16 @@ type WidthKey = Option<u32>;
 // adding and subtracting padding and borders. Keep the actual cache key exact.
 const LAYOUT_WIDTH_FLOAT_TOLERANCE: f32 = 1e-3;
 
+// Ellipsis clamps the measured advance to the exact physical width even
+// when Parley's tolerant break limit admits the final cluster.
+fn fits_single_line(width: f32, advance: f32, ellipsis: bool) -> bool {
+    if ellipsis {
+        width >= advance
+    } else {
+        width + LAYOUT_WIDTH_FLOAT_TOLERANCE >= advance
+    }
+}
+
 pub(super) fn logical_measure_width(physical: f32, scale: f32) -> f32 {
     let logical = physical / scale;
     if logical.is_finite() && scale.is_finite() && scale > 0.0 && logical * scale < physical {
@@ -264,6 +274,7 @@ records! {
 
 #[derive(Debug)]
 struct ProbeLayout {
+    same_lines: Option<measured::SameLines>,
     layout: Arc<TextLayout>,
     width: WidthKey,
     cap_trim: Option<CapTrim>,
@@ -333,7 +344,7 @@ impl CachedTextLayout {
                 return self.line_width.flatten();
             }
             width.map(|width| width * scale).filter(|&width| depends_on_width && width.is_finite()
-                && self.canonical_width.is_none_or(|canonical| width + LAYOUT_WIDTH_FLOAT_TOLERANCE < canonical))
+                && self.canonical_width.is_none_or(|canonical| !fits_single_line(width, canonical, self.style.text_overflow.is_ellipsis())))
                 .map(|width| width.max(0.0).to_bits())
         };
     }
@@ -370,11 +381,6 @@ impl CachedTextLayout {
             })
         });
         self.run_revision = crate::tree::next_identity();
-        self.same_lines = if self.shareable {
-            measured::SameLines::new(&self.layout, width, self.style())
-        } else {
-            None
-        };
         self.line_width = Some(width);
         self.cap_trim = cap_trim;
     }
@@ -945,6 +951,7 @@ struct TextShaper {
     scratch: LayoutContext<Brush>,
     dictionary_provider: Option<Arc<dyn DictionaryProvider + Send + Sync>>,
     probe_layout: TextLayout,
+    reflow_advances: Vec<u32>,
     font_db_rev: u64,
     by_face: FxHashMap<u64, SmallVec<[u32; 1]>>,
     instances: super::font_db::FontInstancePages,
@@ -977,6 +984,7 @@ impl TextShaper {
             scratch: LayoutContext::new(),
             dictionary_provider: None,
             probe_layout: TextLayout::new(),
+            reflow_advances: Vec::new(),
             fallbacks: Default::default(),
             font_db_rev: 0,
             shape_count: 0,
@@ -1436,6 +1444,7 @@ impl TextShaper {
             entry.layout_bytes = layout_bytes(&shared.layout);
             entry.layout = Arc::clone(&shared.layout);
             entry.canonical_width = shared.canonical;
+            entry.same_lines = shared.range;
             let width = shared.width;
             let trim = self.layout_trim(entry, &entry.layout);
             entry.set_line_width(width, trim);
@@ -1639,6 +1648,29 @@ impl TextShaper {
         layout.set_alignment(style.alignment, Default::default());
     }
 
+    fn reflow_owned(&mut self, entry: &mut CachedTextLayout, width: WidthKey) -> bool {
+        let Some(layout) = Arc::get_mut(&mut entry.layout) else {
+            return false;
+        };
+        entry.same_lines = measured::SameLines::reflow(
+            &mut self.reflow_advances,
+            layout,
+            width,
+            &entry.style,
+            entry.shareable.then(|| {
+                entry
+                    .map
+                    .as_deref()
+                    .map_or(entry.text.as_str(), DisplayMap::text)
+            }),
+            entry.line_width == Some(None)
+                || entry.same_lines.is_some_and(measured::SameLines::verified),
+        );
+        let cap_trim = self.layout_trim(entry, &entry.layout);
+        entry.set_line_width(width, cap_trim);
+        true
+    }
+
     fn reflow(&mut self, entry: &mut CachedTextLayout, width: WidthKey) {
         if entry.line_width == Some(width) {
             return;
@@ -1651,12 +1683,7 @@ impl TextShaper {
                 .as_ref()
                 .is_some_and(|rich| !rich.spans.is_empty())
         });
-        if previous_width.is_none()
-            && let Some(layout) = Arc::get_mut(&mut entry.layout)
-        {
-            break_text_lines(layout, width);
-            let cap_trim = self.layout_trim(entry, &entry.layout);
-            entry.set_line_width(width, cap_trim);
+        if previous_width.is_none() && self.reflow_owned(entry, width) {
             return;
         }
         self.reflow_probe(entry, width);
@@ -1664,6 +1691,7 @@ impl TextShaper {
             return;
         };
         let cap_trim = probe.cap_trim;
+        std::mem::swap(&mut entry.same_lines, &mut probe.same_lines);
         if let Some(previous_width) = previous_width {
             std::mem::swap(&mut entry.layout, &mut probe.layout);
             probe.width = previous_width;
@@ -1684,6 +1712,7 @@ impl TextShaper {
             {
                 shared.layout = Arc::clone(&entry.layout);
                 shared.width = width;
+                shared.range = entry.same_lines;
             }
         }
     }
@@ -1693,19 +1722,12 @@ impl TextShaper {
         entry: &'a mut CachedTextLayout,
         width: WidthKey,
     ) -> (&'a TextLayout, Option<CapTrim>) {
-        if entry.line_width != Some(width) {
-            if entry.glyph_key.is_some() {
-                // Keep the last displayed line breaks during Taffy's intrinsic width probes.
-                let probe = self.reflow_probe(entry, width);
-                return (&probe.layout, probe.cap_trim);
-            }
-            let Some(layout) = Arc::get_mut(&mut entry.layout) else {
-                let probe = self.reflow_probe(entry, width);
-                return (&probe.layout, probe.cap_trim);
-            };
-            break_text_lines(layout, width);
-            let cap_trim = self.layout_trim(entry, &entry.layout);
-            entry.set_line_width(width, cap_trim);
+        // Preserve displayed breaks while Taffy probes intrinsic widths.
+        if entry.line_width != Some(width)
+            && (entry.glyph_key.is_some() || !self.reflow_owned(entry, width))
+        {
+            let probe = self.reflow_probe(entry, width);
+            return (&probe.layout, probe.cap_trim);
         }
         (&entry.layout, entry.cap_trim)
     }
@@ -1715,14 +1737,35 @@ impl TextShaper {
         entry: &'a mut CachedTextLayout,
         width: WidthKey,
     ) -> &'a ProbeLayout {
-        let mut layout = match entry.probe.take() {
+        let (mut layout, verified) = match entry.probe.take() {
             Some(probe) if probe.width == width => return entry.probe.insert(probe),
-            Some(probe) => probe.layout,
-            None => Arc::clone(&entry.layout),
+            Some(probe) => (
+                probe.layout,
+                probe.width.is_none()
+                    || probe.same_lines.is_some_and(measured::SameLines::verified),
+            ),
+            None => (
+                Arc::clone(&entry.layout),
+                entry.line_width == Some(None)
+                    || entry.same_lines.is_some_and(measured::SameLines::verified),
+            ),
         };
-        break_text_lines(Arc::make_mut(&mut layout), width);
+        let same_lines = measured::SameLines::reflow(
+            &mut self.reflow_advances,
+            Arc::make_mut(&mut layout),
+            width,
+            &entry.style,
+            entry.shareable.then(|| {
+                entry
+                    .map
+                    .as_deref()
+                    .map_or(entry.text.as_str(), DisplayMap::text)
+            }),
+            verified,
+        );
         let cap_trim = self.layout_trim(entry, &layout);
         entry.probe.insert(ProbeLayout {
+            same_lines,
             layout,
             width,
             cap_trim,
@@ -3005,8 +3048,8 @@ impl TextLayoutCache {
                 && let Some(measured) = self.measured.get((tree.id(), id)).filter(|entry| entry.matches(input))
                 && let Some(size) = measured.metrics.get(AvailableSpace::Definite(bounds.width), input.scale)
             {
-                let block = size.first_line.map_or_else(
-                    || TextBlock { height: size.size.1, top_trim: 0.0 },
+                let block = size.first_line.map_or(
+                    TextBlock { height: size.size.1, top_trim: 0.0 },
                     |first| first.block,
                 );
                 let origin = align.origin(bounds, [0.0; 2], snap, block, false);
@@ -3166,17 +3209,15 @@ impl TextLayoutCache {
         {
             let key = entry.width_key(Some(width), input.scale);
             let layout = if entry.line_width == Some(key) {
-                Some(&entry.layout)
+                entry.same_lines.map(|range| (&entry.layout, range))
             } else {
                 entry
                     .probe
                     .as_ref()
                     .filter(|probe| probe.width == key)
-                    .map(|probe| &probe.layout)
+                    .and_then(|probe| probe.same_lines.map(|range| (&probe.layout, range)))
             };
-            if let Some(layout) = layout
-                && let Some(range) = measured::SameLines::new(layout, key, input.style)
-            {
+            if let Some((layout, range)) = layout {
                 metrics.same_lines = Some((range, size));
                 wrapped = Some((layout, key));
             }
@@ -3189,6 +3230,7 @@ impl TextLayoutCache {
             if let Some((layout, width)) = wrapped {
                 shared.layout = Arc::clone(layout);
                 shared.width = width;
+                shared.range = metrics.same_lines.map(|(range, _)| range);
             }
             shared.metrics = metrics;
         }

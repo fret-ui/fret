@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::ops::Range;
 
 use fret_render::{Color, DrawList, Rect};
@@ -578,6 +579,7 @@ impl UiTree {
             {
                 *authored = SmolStr::default();
             }
+            self.note(id, Caps::TEXT);
             Some(self.text_edits.entry(id)?.or_insert_with(|| if secret { TextEditState::new_secret(epoch, &initial) } else { TextEditState::new(epoch, initial, share_source) }))
         };
         pub(crate) fn current_text_edit(&self, id: NodeId) -> Option<&TextEditState> = {
@@ -631,6 +633,7 @@ impl UiTree {
         edit.reinitialize(epoch);
         self.sync_text_draft(node);
         if editing {
+            self.note(node, Caps::TEXT);
             self.finished_editing.insert(node);
         }
     }
@@ -834,6 +837,7 @@ impl UiTree {
         if !enabled {
             self.text_edits.remove(id);
         }
+        self.note(id, Caps::TEXT);
         self.finished_editing.insert(id);
         true
     }
@@ -1157,6 +1161,7 @@ impl UiTree {
                 let epoch = self
                     .occupant_epoch(id)
                     .ok_or(crate::TreeError::MissingNode)?;
+                self.note(id, Caps::TEXT);
                 self.text_edits
                     .insert(id, TextEditState::new_secret(epoch, text));
             }
@@ -1190,6 +1195,7 @@ impl UiTree {
                 {
                     *authored = SmolStr::default();
                 }
+                self.note(id, Caps::TEXT);
                 self.text_edits
                     .insert(id, TextEditState::new_secret(epoch, text));
                 self.sync_text_draft(id);

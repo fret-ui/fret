@@ -33,8 +33,11 @@ impl NumericLine {
             AvailableSpace::MinContent => !style.wraps(),
             AvailableSpace::Definite(width) => {
                 (!style.wraps() && !style.text_overflow.is_ellipsis())
-                    || (width * self.scale).max(0.0) + super::LAYOUT_WIDTH_FLOAT_TOLERANCE
-                        >= self.advance
+                    || super::fits_single_line(
+                        (width * self.scale).max(0.0),
+                        self.advance,
+                        style.text_overflow.is_ellipsis(),
+                    )
             }
         }
     }

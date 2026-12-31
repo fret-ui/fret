@@ -3,6 +3,7 @@
 use super::MotionProperty;
 use super::state::{MotionOverride, Sample};
 use crate::motion_api::MotionSampleLease;
+use crate::tree::NodeCapabilities as Caps;
 use crate::value::update;
 use crate::{DirtyFlags, NodeId, OccupantId, PseudoState, UiTree};
 use smallvec::SmallVec;
@@ -56,6 +57,7 @@ impl UiTree {
             return None;
         }
         let serial = NonZeroU64::new(crate::tree::next_identity())?;
+        self.note(id, Caps::MOTION);
         let player = self
             .motion
             .nodes

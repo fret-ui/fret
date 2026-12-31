@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::time::Duration;
 
 use fret_render::{Affine2d, Rect};
@@ -378,6 +379,15 @@ impl Flip {
 }
 
 impl LayoutTransitions {
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.specs.contains_key(&id)
+            && !self.tracks.contains_key(&id)
+            && !self.shared_elements.contains_key(&id)
+            && !self.pending_arrivals.contains_key(&id)
+            && !self.exit_generations.contains_key(&id)
+    }
+
     pub(super) fn remove(&mut self, id: NodeId) {
         self.specs.remove(&id);
         self.tracks.remove(&id);
@@ -542,6 +552,7 @@ impl UiTree {
             return;
         }
         if let Some(spec) = spec.filter(|spec| valid_duration(spec.duration)) {
+            self.note(id, Caps::MOTION);
             let changed = self.motion.flips.specs.insert(id, (spec, mode)).is_none();
             if changed && self.shared_element_key(id).is_some() {
                 self.band_geometry_changed(id);
@@ -565,6 +576,7 @@ impl UiTree {
         if let Some(key) = key
             && let Some(occupant) = self.occupant_epoch(id)
         {
+            self.note(id, Caps::MOTION);
             self.motion.flips.shared_elements.insert(
                 id,
                 SharedElementBinding {
@@ -850,6 +862,7 @@ impl UiTree {
     }
 
     fn queue_pending_shared_arrival(&mut self, id: NodeId, from_empty_or_hidden: bool) {
+        self.note(id, Caps::MOTION);
         self.motion
             .flips
             .pending_arrivals
@@ -1002,6 +1015,7 @@ impl UiTree {
         }
         self.motion.flips.departures = departures;
         if captured {
+            self.note(root, Caps::MOTION);
             self.motion.flips.exit_generations.insert(root, generation);
         }
     }
@@ -1380,6 +1394,7 @@ impl UiTree {
             if !self.motion.flips.contains(id) {
                 self.band_geometry_changed(id);
             }
+            self.note(id, Caps::MOTION);
             self.motion.flips.tracks.insert(
                 id,
                 Flip {

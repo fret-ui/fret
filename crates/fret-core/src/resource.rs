@@ -1,5 +1,6 @@
 //! Caller-resolved paint resources.
 
+use crate::tree::NodeCapabilities as Caps;
 use std::sync::{Arc, Weak};
 
 use fret_render::{Color, MaterialId, NineSliceInsets, TextureId, UvRect};
@@ -202,6 +203,7 @@ impl UiTree {
         lease: Option<MaterialPaintLease>,
     ) -> Result<bool, TreeError> {
         self.kind(node).ok_or(TreeError::MissingNode)?;
+        self.note(node, Caps::PAINT);
         let changed = crate::tree::update_sparse(&mut self.material_paint_leases, node, lease);
         if changed {
             self.mark_dirty(node, DirtyFlags::PAINT);
@@ -224,6 +226,7 @@ impl UiTree {
         let mut changed = if resource == TextureResource::default() {
             self.texture_resources.remove(id).is_some()
         } else if self.texture_resources.get(id) != Some(&resource) {
+            self.note(id, Caps::PAINT);
             self.texture_resources.insert(id, resource);
             true
         } else {
@@ -263,6 +266,7 @@ impl UiTree {
             if previous.and_then(|binding| binding.asset.as_deref()) != asset {
                 changed = true;
                 if let Some(asset) = asset {
+                    self.note(id, Caps::PAINT);
                     self.atlas_regions.insert(
                         id,
                         SpriteAtlasBinding {
@@ -322,6 +326,7 @@ impl UiTree {
             }
             changed
         } else if metadata.is_some() {
+            self.note(id, Caps::PAINT);
             self.atlas_regions.insert(
                 id,
                 SpriteAtlasBinding {

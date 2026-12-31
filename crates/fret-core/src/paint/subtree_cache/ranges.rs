@@ -22,11 +22,22 @@ mod tests;
 #[derive(Debug, Default)]
 pub(in super::super) struct ClipChildBands {
     stamp: Option<BandStamp>,
+    // Preorder offsets are valid only for the order that produced this index.
+    spans: rustc_hash::FxHashMap<NodeId, OrderSpan>,
     local: rustc_hash::FxHashMap<NodeId, LocalBands<LocalKey>>,
     #[cfg(test)]
     evaluations: usize,
     stack: Vec<PaintFrame>,
     groups: rustc_hash::FxHashMap<usize, ClipGroup>,
+}
+
+// Group starts are absolute. Row offsets are relative to the group, so
+// inserting a sibling before a viewport only changes one base address.
+#[derive(Debug, Clone, Copy)]
+struct OrderSpan {
+    group: Option<NodeId>,
+    start: usize,
+    revision: u64,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -60,11 +71,32 @@ struct PaintFrame {
 #[derive(Debug, Default)]
 struct ClipGroup {
     active: bool,
+    key: Option<LocalKey>,
     starts: Vec<usize>,
     intervals: ChildBands,
 }
 
 impl ClipChildBands {
+    pub(in super::super) fn span(
+        &self,
+        order: Option<u64>,
+        id: NodeId,
+        revisions: &rustc_hash::FxHashMap<NodeId, u64>,
+    ) -> Option<usize> {
+        if Some(self.stamp?.order) != order {
+            return None;
+        }
+        let span = self.spans.get(&id)?;
+        if revisions.get(&id) != Some(&span.revision) {
+            return None;
+        }
+        let base = match span.group {
+            Some(group) => self.spans.get(&group)?.start,
+            None => 0,
+        };
+        Some(base + span.start)
+    }
+
     pub(in super::super) fn refresh(
         &mut self,
         tree: &UiTree,
@@ -84,36 +116,33 @@ impl ClipChildBands {
             snapped: tree.screen_snap(root).is_some(),
             fonts,
         };
-        if self.stamp == Some(stamp) {
-            return 0;
-        }
         #[cfg(test)]
         {
             self.evaluations = 0;
         }
-        let mut revisions = tree.paint_band_revisions();
-        if let Some(old) = self.stamp {
-            if old.fonts != fonts
-                || old.scale_bits != stamp.scale_bits
-                || old.root_font_size_bits != stamp.root_font_size_bits
-                || old.snapped != stamp.snapped
-                || old.global != stamp.global
-            {
-                self.local.clear();
-            } else if old.order != stamp.order {
-                revisions.retain(|id, _| {
-                    tree.parent(*id)
-                        .is_some_and(|p| tree.children(p).len() >= BAND_THRESHOLD)
-                });
-                if revisions.capacity() > revisions.len().max(8) * 4 {
-                    revisions.shrink_to_fit();
-                }
-                self.local.retain(|id, _| revisions.contains_key(id));
-                if self.local.capacity() > self.local.len().max(8) * 4 {
-                    self.local.shrink_to_fit();
-                }
-            }
+        if self.stamp == Some(stamp) {
+            return 0;
         }
+        let mut revisions = tree.paint_band_revisions();
+        let compatible = self.stamp.is_some_and(|old| {
+            old.fonts == fonts
+                && old.scale_bits == stamp.scale_bits
+                && old.root_font_size_bits == stamp.root_font_size_bits
+                && old.snapped == stamp.snapped
+                && old.global == stamp.global
+        });
+        if !compatible {
+            self.local.clear();
+        }
+        // Entries are generational. Compact on contraction, never sweep every row
+        // simply because an unrelated branch changed order.
+        if self.spans.len() > nodes.len() || self.local.len() > nodes.len() {
+            self.spans.clear();
+            self.local.clear();
+            self.spans.shrink_to_fit();
+            self.local.shrink_to_fit();
+        }
+        let reuse_groups = compatible && !self.spans.is_empty();
         for group in self.groups.values_mut() {
             group.active = false;
         }
@@ -121,6 +150,7 @@ impl ClipChildBands {
         let surface = tree.layout_surface_root(root);
         // Preorder gives us the end of each branch. Close frames bottom-up so
         // nested groups consume the same child envelope as their parent.
+        let mut indexed_nodes = nodes.len();
         let mut i = 0;
         while let Some(node) = nodes.get(i) {
             let id = node.id;
@@ -128,39 +158,84 @@ impl ClipChildBands {
                 || tree.styles.clip_axes(id).contains(&true)
                 || tree.node_scrolls(id);
             let indexed = clipped && node.end > i + 1 && tree.children(id).len() >= BAND_THRESHOLD;
-            if indexed {
-                let group = self.groups.entry(i + 1).or_default();
-                group.active = true;
-                group.starts.clear();
-                group.intervals.clear();
-            }
             let rect = tree.local_bounds(id).unwrap_or_default();
             let local =
                 !indexed && node.end > i + 1 && self.stack.last().is_some_and(|p| p.indexed);
-            let key = local.then(|| LocalKey {
+            let key = (local || indexed).then(|| LocalKey {
                 revision: *revisions
                     .entry(id)
                     .or_insert_with(crate::tree::next_identity),
                 size: [rect.width, rect.height],
                 nodes: node.end - i,
             });
-            let (band, cached) = BandFrame::begin(&self.local, id, indexed, key, rect, |rect| {
-                if !clipped {
-                    return None;
-                }
-                #[cfg(test)]
-                {
-                    self.evaluations += 1;
-                }
-                paint_envelope(tree, surface, id, rect, scale, fonts)
+            let previous = key.and_then(|key| {
+                let parent = self.stack.last().filter(|_| local);
+                self.spans.insert(
+                    id,
+                    OrderSpan {
+                        group: parent.map(|p| nodes[p.index].id),
+                        start: i - parent.map_or(0, |p| p.index),
+                        revision: key.revision,
+                    },
+                )
             });
+            let mut reuse = false;
+            if indexed {
+                // Move an intact index with its viewport. A different group
+                // may already have claimed its old position in this pass.
+                if let Some(old) = previous
+                    && old.group.is_none()
+                    && old.start != i
+                    && self
+                        .groups
+                        .get(&(old.start + 1))
+                        .is_some_and(|g| !g.active && g.key == key)
+                    && let Some(group) = self.groups.remove(&(old.start + 1))
+                {
+                    self.groups.insert(i + 1, group);
+                }
+                let group = self.groups.entry(i + 1).or_default();
+                group.active = true;
+                // Nested groups must contribute their envelopes to the outer
+                // group. Only a standalone index can skip this bottom-up walk.
+                reuse = reuse_groups && group.key == key && !self.stack.iter().any(|p| p.indexed);
+                if reuse {
+                    indexed_nodes -= node.end - i - 1;
+                } else {
+                    group.key = key;
+                    group.starts.clear();
+                    group.intervals.clear();
+                    if let Some(parent) = self.stack.iter().rev().find(|p| p.indexed)
+                        && let Some(outer) = self.groups.get_mut(&(parent.index + 1))
+                    {
+                        outer.key = None;
+                    }
+                }
+            }
+            let (band, cached) = BandFrame::begin(
+                &self.local,
+                id,
+                indexed,
+                key.filter(|_| local),
+                rect,
+                |rect| {
+                    if !clipped {
+                        return None;
+                    }
+                    #[cfg(test)]
+                    {
+                        self.evaluations += 1;
+                    }
+                    paint_envelope(tree, surface, id, rect, scale, fonts)
+                },
+            );
             self.stack.push(PaintFrame {
                 band,
                 index: i,
                 clipped,
-                indexed,
+                indexed: indexed && !reuse,
             });
-            i = if cached { node.end } else { i + 1 };
+            i = if cached || reuse { node.end } else { i + 1 };
             while let Some(frame) = self.stack.pop_if(|frame| nodes[frame.index].end == i) {
                 let edges = frame.band.finish(
                     &mut self.local,
@@ -169,13 +244,13 @@ impl ClipChildBands {
                 );
                 if frame.indexed {
                     let group = self.groups.entry(frame.index + 1).or_default();
-                    group.starts.push(i);
+                    group.starts.push(i - (frame.index + 1));
                     crate::spatial::shrink_sparse(&mut group.starts);
                     group.intervals.finish();
                 }
                 if let Some(parent) = self.stack.last().filter(|p| p.indexed) {
                     let group = self.groups.entry(parent.index + 1).or_default();
-                    group.starts.push(frame.index);
+                    group.starts.push(frame.index - (parent.index + 1));
                     group.intervals.push(edges);
                 }
             }
@@ -184,7 +259,11 @@ impl ClipChildBands {
         if self.groups.capacity() > self.groups.len() * 4 {
             self.groups.shrink_to_fit();
         }
-        nodes.len()
+        indexed_nodes
+    }
+
+    pub(in super::super) fn indexed(&self, first_child: usize) -> bool {
+        self.groups.contains_key(&first_child)
     }
 
     pub(in super::super) fn enter(
@@ -203,7 +282,7 @@ impl ClipChildBands {
         let visible = group.intervals.window(y - fringe, y + clip.height + fringe);
         Some(ClipCursor {
             key: index,
-            end: *group.starts.last()?,
+            end: index + *group.starts.last()?,
             visible,
             child: 0,
         })
@@ -227,7 +306,7 @@ impl ClipCursor {
         index: usize,
     ) -> (usize, usize) {
         let group = &bands.groups[&self.key];
-        if group.starts[self.child] != index {
+        if self.key + group.starts[self.child] != index {
             return (index, 0);
         }
         let mut next = self.child;
@@ -246,7 +325,7 @@ impl ClipCursor {
         }
         let skipped = next - self.child;
         self.child = (next + 1).min(group.starts.len() - 1);
-        (group.starts[next], skipped)
+        (self.key + group.starts[next], skipped)
     }
 }
 
@@ -576,18 +655,31 @@ impl PaintOrder {
         if ranges.index == Some(index) {
             return;
         }
+        let changed_order = ranges.index.is_none_or(|old| old.0 != index.0);
         ranges.index = Some(index);
-        ranges.has_scroll = false;
-        let sizes = &mut self.subtrees.rich.sizes;
-        sizes.clear();
-        for (i, node) in self.nodes.iter().enumerate() {
-            ranges.has_scroll |= node.has_children && tree.node_scrolls(node.id);
-            if node.cache_candidate {
-                sizes.insert(node.id, node.end - i);
+        // A large surface may have a port. The scroll path validates it before admission.
+        let eager = self
+            .nodes
+            .first()
+            .is_some_and(|n| n.end <= super::MAX_SURFACE_NODES);
+        ranges.has_scroll = !eager
+            || self
+                .nodes
+                .iter()
+                .any(|node| node.has_children && tree.node_scrolls(node.id));
+        if changed_order {
+            let sizes = &mut self.subtrees.rich.sizes;
+            sizes.clear();
+            if eager {
+                for (i, node) in self.nodes.iter().enumerate() {
+                    if node.cache_candidate {
+                        sizes.insert(node.id, node.end - i);
+                    }
+                }
             }
-        }
-        if sizes.capacity() > sizes.len().saturating_mul(4) {
-            sizes.shrink_to_fit();
+            if sizes.capacity() > sizes.len().saturating_mul(4) {
+                sizes.shrink_to_fit();
+            }
         }
         let live = self.nodes.len();
         if !ranges.has_scroll || (live <= super::MAX_NODES && ranges.bounds.len() > live) {

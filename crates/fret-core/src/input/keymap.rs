@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -411,6 +412,14 @@ impl Keymap {
         self.policy = policy;
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn retired(&self, id: NodeId) -> bool {
+        !self.contexts.contains_key(id)
+            && !self.mounts.contains_key(&id)
+            && self.commands.retired(id)
+            && self.feedback.iter().all(|entry| entry.surface != id)
+    }
+
     pub(super) fn has_pending_chords(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -762,6 +771,7 @@ impl UiTree {
             let hover_first = bindings
                 .iter()
                 .any(|binding| binding.route == KeyRoutePolicy::HoverThenFocus);
+            self.note(mount_root, Caps::INPUT);
             let keymap = &mut self.input.keymap;
             let previous = keymap.mounts.insert(
                 mount_root,
@@ -827,6 +837,7 @@ impl UiTree {
                 {
                     return;
                 }
+                self.note(node, Caps::INPUT);
                 self.input.keymap.contexts.insert(
                     node,
                     KeyContext {
@@ -1873,6 +1884,7 @@ impl UiTree {
         self.input.keymap.clear_seat_feedback(surface, seat);
         let timeout = self.input.keymap.chord_timeout(complete.is_some());
         let deadline = self.input.keymap.now().saturating_add(timeout);
+        self.note(surface, Caps::INPUT);
         self.input.keymap.pending.push(PendingChord {
             context,
             _timer: timer,

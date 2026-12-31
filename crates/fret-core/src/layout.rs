@@ -2148,10 +2148,16 @@ impl LayoutState {
     }
 
     pub(crate) fn retire_surface(&mut self, root: NodeId) -> bool {
-        self.placement_work.remove(&root);
-        self.surface_geometry.remove(root);
-        self.surface_layout.remove(root);
-        self.surfaces.remove(root).is_some()
+        if !self.placement_work.is_empty() {
+            self.placement_work.remove(&root);
+        }
+        if !self.surface_geometry.is_empty() {
+            self.surface_geometry.remove(root);
+        }
+        if !self.surface_layout.is_empty() {
+            self.surface_layout.remove(root);
+        }
+        !self.surfaces.is_empty() && self.surfaces.remove(root).is_some()
     }
 
     pub(crate) fn spawn(&mut self, id: NodeId, parent: Option<NodeId>) {
@@ -2177,26 +2183,48 @@ impl LayoutState {
                 self.split
                     .update_parents(&self.nodes, Some(parent), before, Default::default());
             }
-            self.split.remove(id);
+            if !self.split.is_empty() {
+                self.split.remove(id);
+            }
             self.queries.remove(id);
             self.styles.remove(id, node.style);
             self.caches.remove(id, &mut node);
         }
-        self.measured_text_envelopes.remove(&id);
-        self.children.remove(id);
+        if !self.measured_text_envelopes.is_empty() {
+            self.measured_text_envelopes.remove(&id);
+        }
+        if !self.children.is_empty() {
+            self.children.remove(id);
+        }
         if !self.flattened.is_empty() {
             self.flattened.remove(id);
         }
-        self.roots.remove(&id);
-        self.pending.remove(&id);
-        self.relative.remove(&id);
-        self.parent_placements.remove(id);
+        if !self.roots.is_empty() {
+            self.roots.remove(&id);
+        }
+        if !self.pending.is_empty() {
+            self.pending.remove(&id);
+        }
+        if !self.relative.is_empty() {
+            self.relative.remove(&id);
+        }
+        if !self.parent_placements.is_empty() {
+            self.parent_placements.remove(id);
+        }
         self.retire_surface(id);
-        self.root_sizing.remove(id);
-        self.reveal_natural_boxes.remove(id);
-        self.reveal_start_extents.remove(id);
-        self.sticky_nodes.remove(id);
-        if self.resize_observers.remove(id).is_some() {
+        if !self.root_sizing.is_empty() {
+            self.root_sizing.remove(id);
+        }
+        if !self.reveal_natural_boxes.is_empty() {
+            self.reveal_natural_boxes.remove(id);
+        }
+        if !self.reveal_start_extents.is_empty() {
+            self.reveal_start_extents.remove(id);
+        }
+        if !self.sticky_nodes.is_empty() {
+            self.sticky_nodes.remove(id);
+        }
+        if !self.resize_observers.is_empty() && self.resize_observers.remove(id).is_some() {
             self.resized_nodes.retain(|(node, _)| *node != id);
         }
     }

@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::iter::successors;
 
 use fret_render::{Affine2d, Rect};
@@ -255,6 +256,32 @@ impl FocusAddress {
 }
 
 impl FocusState {
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.candidates.contains(&id)
+            && !self.autofocus.contains(&id)
+            && !self.rules.contains_key(&id)
+            && !self.logical_items.contains_key(&id)
+            && !self.logical_cursors.contains_key(&id)
+            && !self.logical_targets.contains_key(&id)
+            && self.logical_requests.values().all(|request| {
+                let origin = &request.origin;
+                origin.owner.node != id
+                    && origin.surface.node != id
+                    && origin.focus.is_none_or(|focus| focus.node != id)
+            })
+            && self
+                .restores
+                .iter()
+                .all(|request| request.owner != id && request.surface != id)
+            && self.seats.iter().all(|(_, seat)| {
+                seat.surface != Some(id)
+                    && seat.target != Some(id)
+                    && !seat.remembered.contains_key(&id)
+                    && !seat.history.iter().any(|item| item.node == id)
+            })
+    }
+
     /// Discards retained addresses after lifecycle handling clears or recovers live focus.
     pub(crate) fn retire_occupant(&mut self, node: NodeId) {
         self.logical_items.remove(&node);
@@ -523,6 +550,7 @@ impl UiTree {
         if let Some(occupant) = self.occupant_id(node)
             && let Some(owner) = self.occupant_id(owner)
         {
+            self.note(node, Caps::FOCUS);
             self.focus.logical_items.insert(
                 node,
                 LogicalFocusItem {
@@ -575,6 +603,7 @@ impl UiTree {
             })
         });
         if let Some(target) = target {
+            self.note(from, Caps::FOCUS);
             let links = self.focus.logical_targets.entry(from).or_default();
             if let Some((_, previous)) = links.iter_mut().find(|(candidate, _)| *candidate == step)
             {
@@ -605,6 +634,8 @@ impl UiTree {
         origin.focus?;
         let id = crate::tree::next_identity();
         self.cancel_nav_continuation(surface, seat);
+        self.note(surface, Caps::FOCUS);
+        self.note(owner, Caps::FOCUS);
         self.focus.logical_requests.insert(
             seat,
             LogicalFocusRequest {
@@ -887,6 +918,7 @@ impl UiTree {
         seats: impl IntoIterator<Item = (SeatId, LogicalFocusRow)>,
     ) {
         let occupant = self.occupant_id(owner);
+        self.note(owner, Caps::FOCUS);
         let cursors = self.focus.logical_cursors.entry(owner).or_default();
         cursors.occupant = occupant;
         cursors.fallback = fallback;
@@ -1199,6 +1231,7 @@ impl UiTree {
     fn focus_rules_mut(&mut self, id: NodeId, create: bool) -> Option<&mut FocusRules> {
         if create {
             self.kind(id)?;
+            self.note(id, Caps::FOCUS);
             Some(self.focus.rules.entry(id).or_default())
         } else {
             self.focus.rules.get_mut(&id)
@@ -1218,11 +1251,13 @@ impl UiTree {
     }
     pub(crate) fn update_focus_candidate(&mut self, id: NodeId) {
         if self.can_focus(id) {
+            self.note(id, Caps::FOCUS);
             self.focus.candidates.insert(id);
         } else {
             self.focus.candidates.remove(&id);
         }
         if self.styles.flags[id].autofocus() {
+            self.note(id, Caps::FOCUS);
             self.focus.autofocus.insert(id);
         } else {
             self.focus.autofocus.remove(&id);
@@ -1321,6 +1356,9 @@ impl UiTree {
     }
 
     fn set_idle_seat_surface(&mut self, seat: SeatId, surface: Option<NodeId>) {
+        if let Some(value) = surface {
+            self.note(value, Caps::FOCUS);
+        }
         let focus = self.focus.seats.get_mut(seat);
         if focus.target.is_none() && focus.surface != surface {
             focus.surface = surface;
@@ -1333,6 +1371,7 @@ impl UiTree {
             && self.focus_surface(seat) != Some(root)
             && (self.is_within(id, root) || self.layers.surface(self.routed_root(id)) == Some(root))
         {
+            self.note(root, Caps::FOCUS);
             let focus = self.focus.seats.get_mut(seat);
             focus.surface = Some(root);
             focus.manifold = None;
@@ -1509,6 +1548,10 @@ impl UiTree {
             self.register_surface_scope(root);
         }
         let editor = id.is_some_and(|id| self.is_text_input(id));
+        if let Some(value) = id {
+            self.note(value, Caps::FOCUS);
+        }
+        self.note(root, Caps::FOCUS);
         let focus = self.focus.seats.get_mut(seat);
         let old = std::mem::replace(&mut focus.target, id);
         let previous_surface = focus.surface;
@@ -1704,6 +1747,7 @@ impl UiTree {
                     scope.last_focused = Some(id);
                     *remembered = Some(occupant);
                 } else {
+                    self.note(root, Caps::FOCUS);
                     self.focus
                         .seats
                         .get_mut(seat)
@@ -2050,6 +2094,8 @@ impl UiTree {
             return false;
         }
         self.focus.restores.retain(|request| request.seat != seat);
+        self.note(item.owner.node, Caps::FOCUS);
+        self.note(surface, Caps::FOCUS);
         self.focus.restores.push(LogicalFocusRestore {
             surface,
             seat,
@@ -2491,6 +2537,7 @@ impl UiTree {
         pub fn set_control_focus_mode(&mut self, id: NodeId, mode: Option<FocusMode>) -> () = {
             if self.kind(id).is_none() || self.input.control_focus_modes.get(id).copied() == mode { return; }
             let previous = self.focus_mode(id);
+            self.note(id, Caps::INPUT);
             if let Some(mode) = mode { self.input.control_focus_modes.insert(id, mode); }
             else { self.input.control_focus_modes.remove(id); }
             self.effective_focus_policy_changed(id, previous);

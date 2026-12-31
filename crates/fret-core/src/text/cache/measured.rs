@@ -83,34 +83,168 @@ pub(super) struct Metrics {
     pub(super) intrinsic: [Option<MeasuredText>; 2],
 }
 
-/// With non-negative advances, greedy breaks cannot move when narrowing
-/// the limit while every previous line (including trailing spaces) still fits.
+/// Physical widths for which the greedy breaker makes the same decisions.
+/// Only unconditional hanging spaces at soft breaks may exceed the lower bound.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SameLines {
     widest: f32,
-    limit: f32,
+    max_same_width: f32,
+    source_advances: bool,
 }
 
 impl SameLines {
-    pub(super) fn new(
-        layout: &super::TextLayout,
+    /// Take the advances from the unbroken shape (or a previously verified
+    /// reflow). Parley can reshape at unsafe boundaries. A changed advance,
+    /// split ligature or nontrivial grapheme invalidates the widening proof.
+    pub(super) fn reflow(
+        original: &mut Vec<u32>,
+        layout: &mut super::TextLayout,
         width: super::WidthKey,
-        style: ResolvedTextStyle<'_>,
+        style: &TextStyle,
+        text: Option<&str>,
+        source_advances: bool,
     ) -> Option<Self> {
-        let limit = f32::from_bits(width?);
+        use crate::text::{Alignment, OverflowWrap, WordBreak};
+        let text = text.filter(|text| {
+            style.alignment == Alignment::Start
+                && style.wrap
+                && style.white_space.wraps()
+                && style.word_break != WordBreak::BreakAll
+                && style.overflow_wrap == OverflowWrap::Normal
+                && !layout.is_rtl()
+                && !style.text_overflow.is_ellipsis()
+                && !text.contains('\u{ad}')
+        });
+        original.clear();
+        if width.is_some()
+            && source_advances
+            && style.letter_spacing == 0.
+            && style.word_spacing == 0.
+            && let Some(text) = text
+        {
+            for cluster in layout
+                .lines()
+                .flat_map(|l| l.runs())
+                .flat_map(|r| r.clusters())
+            {
+                // Keep the reusable proof scratch bounded even for untrusted paragraphs.
+                if original.len() == 4096
+                    || cluster.is_rtl()
+                    || cluster.is_ligature_start()
+                    || cluster.is_ligature_continuation()
+                    || text
+                        .get(cluster.text_range())
+                        .is_none_or(|s| s.chars().count() != 1)
+                    || !cluster.advance().is_finite()
+                    || cluster.advance() < 0.
+                    || cluster.glyphs().any(|g| g.advance < 0.)
+                {
+                    original.clear();
+                    break;
+                }
+                original.push(cluster.advance().to_bits());
+            }
+        }
+        super::break_text_lines(layout, width);
+        let text = text?;
+        let limit = width.map_or(f32::INFINITY, f32::from_bits);
         let widest = layout.full_width();
-        (style.alignment == crate::text::Alignment::Start
-            && style.wraps()
-            && !layout.is_rtl()
-            && !style.text_overflow.is_ellipsis()
-            && widest > 0.
-            && widest <= limit
-            && super::monotone_advances(layout))
-        .then_some(Self { widest, limit })
+        if !(widest > 0. && widest.is_finite()) || !super::monotone_advances(layout) {
+            return None;
+        }
+        let source_advances = width.is_none()
+            || (!original.is_empty()
+                && layout
+                    .lines()
+                    .flat_map(|l| l.runs())
+                    .flat_map(|r| r.clusters())
+                    .map(|c| c.advance().to_bits())
+                    .eq(original.iter().copied()));
+        let required = (source_advances && width.is_some() && layout.len() > 1)
+            .then(|| Self::required_width(layout, text))
+            .flatten();
+        let widest = required.unwrap_or(widest);
+        // An overflowing line can leave an empty interval. Preserve its source
+        // verification for the next reflow, without admitting any width hits.
+        let max_same_width = if widest > limit {
+            limit
+        } else if layout.len() == 1 || width.is_none() {
+            f32::INFINITY
+        } else if required.is_some() {
+            Self::upper(layout, text).unwrap_or(limit).max(limit)
+        } else {
+            limit
+        };
+        Some(Self {
+            widest,
+            max_same_width,
+            source_advances,
+        })
+    }
+
+    pub(super) fn verified(self) -> bool {
+        self.source_advances
+    }
+
+    fn required_width(layout: &super::TextLayout, text: &str) -> Option<f32> {
+        let mut required = 0_f32;
+        for line in layout.lines() {
+            let metrics = line.metrics();
+            let soft = line.break_reason() == parley::layout::BreakReason::Regular;
+            // At a soft break Parley appends overflowing spaces unconditionally.
+            // Reproduce the pen before that suffix rather than subtracting rounded advances.
+            let mut pen = 0.;
+            let mut ink = 0.;
+            for c in line.runs().flat_map(|run| run.clusters()) {
+                pen += c.advance();
+                if !soft || metrics.hanging_advance == 0. || text.get(c.text_range())? != " " {
+                    ink = pen;
+                }
+            }
+            if pen != metrics.advance || pen - ink > metrics.hanging_advance {
+                return None;
+            }
+            required = required.max(ink);
+        }
+        Some(required)
+    }
+
+    fn upper(layout: &super::TextLayout, text: &str) -> Option<f32> {
+        use parley::layout::BreakReason;
+        let mut upper = f32::INFINITY;
+        for (line, next) in layout.lines().zip(layout.lines().skip(1)) {
+            match line.break_reason() {
+                BreakReason::Explicit => continue,
+                BreakReason::Regular => (),
+                _ => return None,
+            }
+            // UAX #14 LB28 forbids a break between adjacent Latin letters.
+            // Elsewhere (including CJK) only claim the first cluster. Accumulate
+            // in breaker order, starting at the full pen including whitespace.
+            let mut pen = line.metrics().advance;
+            for (i, c) in next.runs().flat_map(|r| r.clusters()).enumerate() {
+                let token = text.get(c.text_range())?;
+                let letter = token.len() == 1 && token.as_bytes()[0].is_ascii_alphabetic();
+                if i != 0 && !letter {
+                    break;
+                }
+                if c.is_space_or_nbsp() || c.is_hard_line_break() || c.is_rtl() {
+                    return None;
+                }
+                pen += c.advance();
+                if !letter {
+                    break;
+                }
+            }
+            // Equality fits. Round down on both sides of the subtraction so
+            // adding the breaker's tolerance cannot round back to the pen.
+            upper = upper.min((pen.next_down() - super::LAYOUT_WIDTH_FLOAT_TOLERANCE).next_down());
+        }
+        Some(upper)
     }
 
     pub(super) fn fits(self, width: f32) -> bool {
-        (self.widest..=self.limit).contains(&width)
+        (self.widest..=self.max_same_width).contains(&width)
     }
 }
 
@@ -389,6 +523,112 @@ mod tests {
                 local.intrinsic[1 - existing].unwrap().size.0,
                 [64., 16.][existing]
             );
+        }
+    }
+
+    #[test]
+    fn width_sweeps_match_fresh_parley_breaks_and_positions() {
+        use crate::text::{OverflowWrap, WordBreak};
+        for (font, size) in [(font_test_data::AHEM, 10.), (ttf_noto_sans::REGULAR, 18.)] {
+            let mut actual = TextLayoutCache::new();
+            actual.register_font_bytes(font);
+            let mut tree = UiTree::new();
+            let basic = "abc def ghi jkl";
+            let with = |edit: fn(&mut TextStyle)| TextStyle::default().with(edit);
+            for (label, style) in [
+                (basic, TextStyle::default()),
+                ("abc", TextStyle::default()),
+                ("AVATAR Vivid WA Te AV field", TextStyle::default()),
+                ("abc אבג def ghi jkl", TextStyle::default()),
+                ("一二三四五六七八九十", TextStyle::default()),
+                (
+                    "a   b c  d   ",
+                    with(|s| s.white_space = WhiteSpace::PreWrap),
+                ),
+                ("a b\nc d", with(|s| s.white_space = WhiteSpace::PreWrap)),
+                ("abc\u{ad}def ghi", TextStyle::default()),
+                (basic, with(|s| s.alignment = Alignment::Center)),
+                (basic, with(|s| s.alignment = Alignment::End)),
+                (basic, with(|s| s.text_overflow = TextOverflow::Ellipsis)),
+                (basic, with(|s| s.word_break = WordBreak::BreakAll)),
+                (basic, with(|s| s.overflow_wrap = OverflowWrap::Anywhere)),
+                ("مرحبا بالعالم", with(|s| s.direction = TextDirection::Rtl)),
+            ] {
+                let basic_wrap = label == basic && style == TextStyle::default();
+                // Underline requires positioned runs, bypassing the compact ASCII counter path.
+                let style =
+                    style.with(|s| s.decoration.line = crate::text::TextDecorationLine::UNDERLINE);
+                let style = style.resolved(size);
+                let key = (
+                    tree.id(),
+                    tree.spawn(NodeKind::Text(label.into()), NodeStyle::default()),
+                );
+                let mut fresh = CachedTextLayout::default();
+                actual.shaper.prepare(
+                    key,
+                    &mut fresh,
+                    label.into(),
+                    (style, 1.),
+                    (
+                        TextPresentation::default(),
+                        PrepareUse {
+                            home: None,
+                            shared: false,
+                            numeric_width: None,
+                        },
+                    ),
+                    || None,
+                );
+                // Force a real width-specific Parley break even above the canonical width.
+                fresh.canonical_width = None;
+                let mut last = 0;
+                let mut reflows = 0;
+                let snapshot = |layout: &super::super::TextLayout| {
+                    (
+                        layout.width().to_bits(),
+                        layout.full_width().to_bits(),
+                        layout.height().to_bits(),
+                        layout
+                            .lines()
+                            .map(|l| {
+                                (
+                                    l.text_range(),
+                                    l.metrics().advance.to_bits(),
+                                    l.metrics().offset.to_bits(),
+                                    l.metrics().baseline.to_bits(),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                let sweep = (160..=340).map(|step| step as f32 / 2.);
+                for width in sweep
+                    .clone()
+                    .chain(sweep.rev())
+                    .chain([109.998, 109.999, 110., 149.998, 149.999, 150.])
+                {
+                    let available = AvailableSpace::Definite(width);
+                    let expected = actual.shaper.measure(&mut fresh, available);
+                    let measured = actual.measure_intrinsic(key, label, style, available, 1.);
+                    assert_eq!(
+                        [measured.0.to_bits(), measured.1.to_bits()],
+                        [expected.size.0.to_bits(), expected.size.1.to_bits()],
+                        "{label} {width} {style:?}"
+                    );
+                    actual.shape_glyph_runs(key, label, style, Some(width), 1.);
+                    let entry = actual.entries.get(key).unwrap();
+                    assert_eq!(
+                        snapshot(&entry.layout),
+                        snapshot(&fresh.layout),
+                        "{label} {width} {style:?}"
+                    );
+                    reflows += usize::from(entry.run_revision != last);
+                    last = entry.run_revision;
+                }
+                if basic_wrap {
+                    assert!(reflows < 15, "{reflows} reflows over 368 widths");
+                }
+            }
         }
     }
 

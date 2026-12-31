@@ -1,3 +1,4 @@
+use crate::tree::NodeCapabilities as Caps;
 use std::{collections::VecDeque, mem, time::Duration};
 
 use fret_render::Rect;
@@ -787,6 +788,15 @@ impl ScrollMotion {
         })
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn retired(&self, id: NodeId) -> bool {
+        !self.wheel_targets.contains_key(id)
+            && !self.wheel_glides.contains_key(id)
+            && !self.bounce_configs.contains_key(id)
+            && !self.user_revisions.contains_key(id)
+            && !self.has_track(id)
+    }
+
     pub(crate) fn has_track(&self, id: NodeId) -> bool {
         self.tracks.contains_key(&id) || self.resting.contains_key(&id)
     }
@@ -1201,6 +1211,7 @@ impl UiTree {
     /// Routes wheel input over a scrollbar part to its sibling scroll viewport.
     pub fn set_wheel_scroll_target(&mut self, part: NodeId, target: Option<NodeId>) {
         let target = target.filter(|&target| self.valid_wheel_target(part, target));
+        self.note(part, Caps::INPUT);
         update_sparse(&mut self.scroll_motion.wheel_targets, part, target);
     }
 
@@ -1245,6 +1256,7 @@ impl UiTree {
     /// Disabling glide settles an active wheel target immediately.
     pub fn set_wheel_glide(&mut self, id: NodeId, enabled: bool) {
         if enabled && self.kind(id).is_some() {
+            self.note(id, Caps::INPUT);
             self.scroll_motion.wheel_glides.insert(id, ());
         } else if self.scroll_motion.wheel_glides.remove(id).is_some()
             && let Some(track) = self.scroll_motion.tracks.get(&id)
@@ -1269,6 +1281,7 @@ impl UiTree {
             return false;
         }
         let config = config.sanitized();
+        self.note(id, Caps::INPUT);
         let changed = update_sparse(
             &mut self.scroll_motion.bounce_configs,
             id,
@@ -1391,6 +1404,7 @@ impl UiTree {
 
     pub(crate) fn publish_scroll_limit(&mut self, id: NodeId) -> bool {
         let limit = self.scroll_limit(id);
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.scroll_progress_limits,
             id,
@@ -1408,6 +1422,7 @@ impl UiTree {
         if self.kind(id).is_none() || !origin.into_iter().all(|v| (v as f32).is_finite()) {
             return false;
         }
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.scroll_scene_origins,
             id,
@@ -1529,6 +1544,7 @@ impl UiTree {
     }
 
     fn mark_user_scroll(&mut self, node: NodeId) {
+        self.note(node, Caps::SCROLL_MOTION);
         let revision = self
             .scroll_motion
             .user_revisions
@@ -1571,6 +1587,7 @@ impl UiTree {
         let lease = self.new_scroll_lease(node, index, self.scroll_motion.generation)?;
         let max_overscroll = self.scroll_bounce_config(node).max_overscroll_ratio;
         self.stop_scroll_axes(node, axis_vector(index, 1.0).map(|value| value != 0.0));
+        self.note(node, Caps::SCROLL_MOTION);
         self.scroll_motion.tracks.entry(node).or_default().axes[index] = AxisMotion {
             lease: Some(lease),
             owner: Some(AxisOwner::Controller(surface, device)),
@@ -1650,6 +1667,7 @@ impl UiTree {
     }
 
     fn write_clamped_scroll(&mut self, id: NodeId, offset: [f64; 2]) -> bool {
+        self.note(id, Caps::SCROLL);
         let changed = update_sparse(
             &mut self.scroll_offsets,
             id,
@@ -1788,6 +1806,11 @@ impl UiTree {
         self.write_clamped_scroll(id, Self::clamped_scroll(before, offset, limit))
     }
 
+    pub(crate) fn retire_scroll_motion(&mut self, id: NodeId) {
+        self.stop_scroll_motion(id);
+        self.scroll_motion.user_revisions.remove(id);
+    }
+
     pub(crate) fn stop_scroll_motion(&mut self, id: NodeId) -> bool {
         let changed = self
             .scroll_motion
@@ -1917,6 +1940,7 @@ impl UiTree {
                     ..Default::default()
                 }
             };
+            self.note(id, Caps::SCROLL_MOTION);
             let next = &mut self.scroll_motion.tracks.entry(id).or_default().axes[axis];
             visual_changed |= next.overshoot() != 0.0;
             *next = AxisMotion {
@@ -1995,6 +2019,7 @@ impl UiTree {
                     break;
                 };
                 let max_overscroll = self.scroll_bounce_config(id).max_overscroll_ratio;
+                self.note(id, Caps::SCROLL_MOTION);
                 self.scroll_motion.tracks.entry(id).or_default().axes[axis] = AxisMotion {
                     lease: Some(lease),
                     owner: Some(AxisOwner::Edge(owner)),
@@ -2469,6 +2494,7 @@ impl UiTree {
                 continue;
             }
             if let Some(lease) = self.session_scroll_lease(owner, id, axis) {
+                self.note(id, Caps::SCROLL_MOTION);
                 let track = &mut self.scroll_motion.tracks.entry(id).or_default().axes[axis];
                 changed |= track.overshoot() != overshoot;
                 *track = AxisMotion {
@@ -3311,6 +3337,7 @@ impl UiTree {
                         impacts.push((lease, impact));
                     } else if !matches!(mode, ScrollMode::Idle) {
                         let max_overscroll = self.scroll_bounce_config(id).max_overscroll_ratio;
+                        self.note(id, Caps::SCROLL_MOTION);
                         self.scroll_motion.tracks.entry(id).or_default().axes[axis] = AxisMotion {
                             lease: Some(lease),
                             owner: Some(AxisOwner::Session(owner)),
@@ -3341,6 +3368,7 @@ impl UiTree {
                         .spatial_changed(node, mode.overshoot(config.max_overscroll_ratio) != 0.0);
                     changed |= moved;
                     *sticky_dirty |= moved;
+                    self.note(node, Caps::SCROLL_MOTION);
                     self.scroll_motion.tracks.entry(node).or_default().axes[axis] = AxisMotion {
                         lease: Some(lease),
                         owner: Some(AxisOwner::Session(owner)),
