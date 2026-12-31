@@ -333,3 +333,101 @@ fn offscreen_item_update_and_invalidate_evict_stale_disabled_eligibility() {
     assert!(grid.handle_selection_input(&mut tree, &down, &mut response));
     assert_eq!(grid.selection_cursor(), Some(&RowKey::Uint(1)));
 }
+
+#[test]
+fn lazy_count_tracks_only_current_selectable_exclusions_at_50k() {
+    use fret_core::PseudoState;
+    let mut grid = Grid::new(GridLayout::Responsive {
+        tile_width: 20.,
+        tile_height: 20.,
+        header_height: 10.,
+    })
+    .unwrap();
+    grid.set_viewport([100., 20.]).unwrap();
+    let section = |range: std::ops::Range<u64>| GridSection {
+        items: range
+            .map(|id| GridItem {
+                key: RowKey::Uint(id),
+                value: UiValue::Null,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    grid.set_sections(vec![section(0..50_000)]).unwrap();
+    assert!(grid.set_selection_expr(&GridSelectionExpr::all_except(
+        1,
+        [1, 49_999, 50_000].map(RowKey::Uint)
+    )));
+    let check = |grid: &Grid, expected| {
+        let view = grid.selected_view();
+        assert_eq!(view.iter().count(), expected);
+        let stats = allocation_counter::measure(|| {
+            for _ in 0..128 {
+                assert_eq!(std::hint::black_box(view).len(), expected);
+            }
+        });
+        assert_eq!(stats.count_total, 0, "{stats:?}");
+    };
+    check(&grid, 49_998);
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, Default::default());
+    let sync = |grid: &mut Grid, tree: &mut UiTree| {
+        grid.sync_nodes_borrowed(tree, root, &[], |_, _| {})
+            .unwrap();
+    };
+    sync(&mut grid, &mut tree);
+    let [first, excluded, third] =
+        [0, 1, 2].map(|id| grid.node(&GridSlot::Item(RowKey::Uint(id))).unwrap());
+    tree.set_pseudo_state(first, PseudoState::DISABLED, true);
+    tree.set_pseudo_state(excluded, PseudoState::DISABLED, true);
+    tree.set_pseudo_state(third, PseudoState::READ_ONLY, true);
+    sync(&mut grid, &mut tree);
+    check(&grid, 49_997);
+    tree.set_pseudo_state(first, PseudoState::DISABLED, false);
+    // The last change before recycling must be captured even without layout.
+    tree.set_pseudo_state(third, PseudoState::DISABLED, true);
+    grid.scroll_to([0., 200.]);
+    sync(&mut grid, &mut tree);
+    assert!(grid.selected_view().contains(&RowKey::Uint(0)));
+    assert!(!grid.selected_view().contains(&RowKey::Uint(2)));
+    check(&grid, 49_997);
+    assert!(grid.invalidate_item(&RowKey::Uint(2)));
+    check(&grid, 49_998);
+    grid.set_sections(vec![section(2..50_002)]).unwrap();
+    check(&grid, 49_998);
+    grid.set_sections(vec![section(0..4)]).unwrap();
+    check(&grid, 3);
+    grid.detach_nodes(&mut tree, |_, _| {});
+    check(&grid, 3);
+}
+
+#[test]
+fn disabled_matrix_item_does_not_follow_a_reused_key() {
+    let mut grid = Grid::new(GridLayout::Matrix {
+        row_heights: vec![20.; 10],
+        column_widths: vec![20.],
+    })
+    .unwrap();
+    grid.set_viewport([20.; 2]).unwrap();
+    let item = GridItem {
+        key: RowKey::Uint(0),
+        value: UiValue::Null,
+    };
+    let cell = Cell::new(0, 0);
+    grid.insert_cell(cell, item.clone()).unwrap();
+    assert!(grid.set_selection_expr(&GridSelectionExpr::all_except(1, [])));
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, Default::default());
+    grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+    let node = grid.node(&GridSlot::Item(item.key.clone())).unwrap();
+    tree.set_pseudo_state(node, fret_core::PseudoState::DISABLED, true);
+    grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+    assert!(grid.selected_view().is_empty());
+    grid.remove_cell(cell).unwrap();
+    assert_eq!(grid.selected_view().len(), 0);
+    grid.insert_cell(Cell::new(9, 0), item).unwrap();
+    assert_eq!(grid.selected_view().len(), 1);
+    tree.set_pseudo_state(node, fret_core::PseudoState::READ_ONLY, true);
+    grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+    assert_eq!(grid.selected_view().len(), 1);
+}

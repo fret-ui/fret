@@ -74,9 +74,34 @@ struct Entry {
     list_port: bool,
     parts: MountedParts,
     selection: ControlledPort,
-    accepted_expr: Option<GridSelectionExpr>,
+    expression: ExpressionReadback,
     pending: Option<PendingSelection>,
     queued: Option<SelectionIntent>,
+}
+
+/// The port may publish a malformed or older record. Remember that read
+/// separately from the last valid expression so neither needs parsing again.
+#[derive(Debug, Default)]
+struct ExpressionReadback {
+    last_value: UiValue,
+    accepted: Option<GridSelectionExpr>,
+}
+
+impl ExpressionReadback {
+    fn read(&mut self, value: &UiValue) -> Option<&GridSelectionExpr> {
+        if self.last_value != *value {
+            self.last_value = value.clone(); // Object storage is shared.
+            if let Some(expr) = GridSelectionExpr::from_value(value)
+                && self
+                    .accepted
+                    .as_ref()
+                    .is_none_or(|old| expr.scope() >= old.scope())
+            {
+                self.accepted = Some(expr);
+            }
+        }
+        self.accepted.as_ref()
+    }
 }
 
 #[derive(Debug)]
@@ -237,7 +262,7 @@ impl Entry {
         if rebound || previous_port != *self.selection.port() {
             self.queued = None;
             self.pending = None;
-            self.accepted_expr = None;
+            self.expression = ExpressionReadback::default();
             self.grid.reset_selection_scope();
             self.grid.release_stale_marquee(tree);
         }
@@ -248,7 +273,7 @@ impl Entry {
         } else {
             self.pending = None;
             self.queued = None;
-            self.accepted_expr = None;
+            self.expression = ExpressionReadback::default();
             self.grid.release_stale_marquee(tree);
             self.grid.publish_selection(tree, self.parts.root());
         }
@@ -264,24 +289,14 @@ impl Entry {
         }
         let value = self.selection.view().accepted;
         if matches!(value, UiValue::Object(_)) {
-            if let Some(expr) = GridSelectionExpr::from_value(value).filter(|_| {
-                self.grid.selected().mode() == fret_core::behaviors::SelectionMode::Multiple
-            }) {
-                if self
-                    .accepted_expr
-                    .as_ref()
-                    .is_none_or(|accepted| expr.scope() >= accepted.scope())
-                {
-                    self.accepted_expr = Some(expr.clone());
-                    self.grid.read_selection_expr(&expr);
-                } else if let Some(accepted) = &self.accepted_expr {
-                    self.grid.read_selection_expr(accepted);
-                }
-            } else if let Some(accepted) = &self.accepted_expr {
-                self.grid.read_selection_expr(accepted);
+            // A speculative edit can require rollback even on a cache hit.
+            if self.multiple
+                && let Some(expr) = self.expression.read(value)
+            {
+                self.grid.read_selection_expr(expr);
             }
         } else {
-            self.accepted_expr = None;
+            self.expression = ExpressionReadback::default();
             self.grid.read_selection(value);
         }
         self.grid.release_stale_marquee(tree);
@@ -308,10 +323,12 @@ impl Entry {
 }
 
 impl GridMounts {
+    /// Borrows the grid mounted at the given root node.
     pub fn get(&self, node: NodeId) -> Option<&Grid> {
         self.entries.get(&node).map(|entry| &entry.grid)
     }
 
+    /// Mutably borrows the grid mounted at the given root node.
     pub fn get_mut(&mut self, node: NodeId) -> Option<&mut Grid> {
         self.entries.get_mut(&node).map(|entry| &mut entry.grid)
     }
@@ -522,7 +539,7 @@ impl GridMounts {
                     .cancel(tree, ChangeReason::Programmatic, true);
                 entry.pending = None;
                 entry.queued = None;
-                entry.accepted_expr = None;
+                entry.expression = ExpressionReadback::default();
                 entry.grid.reset_selection_scope();
             }
         }
@@ -660,7 +677,7 @@ impl GridMounts {
                     .cancel(tree, ChangeReason::Programmatic, true);
                 entry.pending = None;
                 entry.queued = None;
-                entry.accepted_expr = None;
+                entry.expression = ExpressionReadback::default();
             }
             entry.list_port = list_port;
             entry.multiple = multiple;
@@ -676,7 +693,7 @@ impl GridMounts {
                 list_port,
                 parts: MountedParts::new(tree, mounted, node, &DATA_GRID_TAG),
                 selection: ControlledPort::new(node, SELECTION, UiValue::Null),
-                accepted_expr: None,
+                expression: ExpressionReadback::default(),
                 pending: None,
                 queued: None,
             };

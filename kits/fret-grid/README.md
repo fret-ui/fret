@@ -84,6 +84,12 @@ Call `reconcile(epoch, removed_keys)` on permanent removal and advance the epoch
 for a new filter. Publish the reconciled value through the bound port. Standalone
 hosts can apply the same expression with `set_selection_expr`.
 
+For a status bar showing the loaded grid, use `grid.selected_view().len()`.
+In lazy mode this checks only the exclusions against current keys and cached
+eligibility. Disabled or hidden items do not count, even when excluded too.
+Read-only items remain selectable. Synchronize nodes after changing their
+semantic state so the grid observes the new restrictions.
+
 An independently constructed grid can call `Grid::handle_selection_input`
 and then sync its nodes. Click replaces the selection, Shift extends it in
 row-major order, and Ctrl or Command toggles it. Make the grid root focusable so
