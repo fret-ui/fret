@@ -196,6 +196,7 @@ export component AssetPickerPopoverRoot(
         col(
             w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, min(22rem, 90vh)),
+            typography_boundary: .reset,
             skin: StudioPopupSkin,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",

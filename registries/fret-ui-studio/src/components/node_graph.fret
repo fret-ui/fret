@@ -35,16 +35,20 @@ export struct GraphViewState {
     preview: GraphConnectionPreview? = null
 }
 
-export skin StudioNodeGraphSkin {
+export skin StudioNodeGraphSkin(framed: Bool = true) {
     w: 1fr
     h: 1fr
     bg: $StudioTokens.surface.panel
     bg_clip: .padding_box
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator }
+    border: {
+        width: framed ? $StudioTokens.border.control_width : 0px,
+        color: $StudioTokens.border.separator,
+    }
     when .high_contrast {
         bg_clip: .border_box
+        border_width: $StudioTokens.border.control_width
         border_color: $StudioTokens.border.strong
     }
 }
@@ -104,6 +108,7 @@ export component NodeGraph(
     projection: GraphViewState = {},
     show_minimap_toggle: Bool = false,
     inout minimap: Bool = state(false),
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event minimap_change(enabled: Bool)
@@ -112,7 +117,7 @@ export component NodeGraph(
     let rejected = connection == "rejected"
     let valid = connection == "valid"
 
-    col(skin: StudioNodeGraphSkin, ...root) as export part graph: Skin<Paint> {
+    col(skin: StudioNodeGraphSkin(framed: framed), ...root) as export part graph: Skin<Paint> {
         row(
             w: 1fr,
             h: clamp($StudioDensityTokens.density.row, .fit, 128dp),

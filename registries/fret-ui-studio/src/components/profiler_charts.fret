@@ -24,7 +24,7 @@ export struct FrameHistoryView {
     lines: List<FrameBudget> = []
 }
 
-export skin StudioChartSurfaceSkin {
+export skin StudioChartSurfaceSkin(framed: Bool = true) {
     w: 1fr
     pad: $StudioTokens.space.md
     gap: $StudioTokens.space.sm
@@ -32,22 +32,26 @@ export skin StudioChartSurfaceSkin {
     color: $StudioTokens.text.primary
     bg: $StudioTokens.surface.panel
     bg_clip: .padding_box
-    radius: $StudioTokens.radius.md
+    radius: framed ? $StudioTokens.radius.md : 0dp
     corner_smoothing: $StudioTokens.radius.smoothing
-    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.default }
-    when .high_contrast { bg_clip: .border_box }
+    border: {
+        width: framed ? $StudioTokens.border.hairline_width : 0px,
+        color: $StudioTokens.border.default,
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_width: $StudioTokens.border.hairline_width
+        border_color: $StudioTokens.border.strong
+    }
 }
 
 export skin StudioChartPlotSkin {
     bg: $StudioTokens.surface.viewport
     bg_clip: .padding_box
-    radius: $StudioTokens.radius.sm
-    corner_smoothing: $StudioTokens.radius.smoothing
-    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
     overflow: .clip
     when .high_contrast {
         bg_clip: .border_box
-        border_color: $StudioTokens.border.strong
+        border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.strong }
     }
 }
 
@@ -134,11 +138,12 @@ export component FrameHistoryBarChart(
     view: FrameHistoryView = {},
     label: String = t("fret-ui-studio-frame-history"),
     plot_height: Length = 100dp,
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     state sample_index: Int = 0
     let active = clamp(0, sample_index, max(0, len(view.bars) - 1))
-    col(skin: StudioChartSurfaceSkin, ...root, a11y_label: label)
+    col(skin: StudioChartSurfaceSkin(framed: framed), ...root, a11y_label: label)
         as export part chart: Skin<Paint> {
         flow(
             w: 1fr,
@@ -318,12 +323,13 @@ export component ProfilerFlameGraph(
     stages: StageLabels = {},
     stage_ids: List<String> = [],
     plot_height: Size = 120dp,
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(id: String)
     event zoom(factor: Number)
     let lane = max(24dp, 1.5rem)
-    col(skin: StudioChartSurfaceSkin, ...root, a11y_label: label)
+    col(skin: StudioChartSurfaceSkin(framed: framed), ...root, a11y_label: label)
         as export part chart: Skin<Paint> {
         flow(
             w: 1fr,

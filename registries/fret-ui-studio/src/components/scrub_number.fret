@@ -112,10 +112,7 @@ skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
     font_weight: 600
     color: axis_ink(axis)
     bg: $StudioTokens.action.idle
-    when axis != .None {
-        border_start_width: 3dp
-        border_start_color: axis_ink(axis)
-    }
+    border_start_width: 0dp
     when .hover { bg: $StudioTokens.surface.hover }
     when .pressed || .dragging { bg: $StudioTokens.surface.pressed }
     when .disabled { color: $StudioTokens.text.disabled }

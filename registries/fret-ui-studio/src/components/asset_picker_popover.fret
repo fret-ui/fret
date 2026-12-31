@@ -290,6 +290,7 @@ export component AssetPickerPopover(
     empty: Bool? = null,
     label: String = t("fret-ui-studio-asset"),
     reference: String = "",
+    placeholder: String? = null,
     can_clear: Bool = true,
     adapter: VirtualAdapter<AssetPickerItem>? = null,
     disabled: Bool = false,
@@ -335,7 +336,7 @@ export component AssetPickerPopover(
                         a11y: .decorative,
                     ) @visual_from(&trigger, .disabled)
                     text(
-                        reference == "" ? t(
+                        reference == "" ? placeholder ?? t(
                             "fret-ui-studio-choose-placeholder",
                             args: { label: label },
                         ) : reference,
@@ -352,6 +353,7 @@ export component AssetPickerPopover(
         col(
             w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, 264dp),
+            typography_boundary: .reset,
             skin: StudioPopupSkin,
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",

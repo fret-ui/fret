@@ -243,12 +243,16 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
 
     button &swatch(
         skin: StudioColorSwatchButtonSkin,
-        bg: swatch.display,
+        overflow: .clip,
         a11y_label: swatch.label,
         disabled: disabled,
     ) as export part swatch: Skin<Paint> {
         on click => emit self::choose(swatch.color)
-        PickerFocusStroke(radius: $StudioTokens.radius.xs) @visual_from(&swatch, .focus_visible)
+        stack(size: .fill, hit: .none, a11y: .decorative) {
+            AlphaCheckerboard(square: true)
+            frame(size: .fill, bg: swatch.display, hit: .none, a11y: .decorative) {}
+            PickerFocusStroke(radius: $StudioTokens.radius.xs) @visual_from(&swatch, .focus_visible)
+        }
     }
 }
 
@@ -413,14 +417,22 @@ fn alpha_checks(light: Color, dark: Color) -> Gradient {
     )
 }
 
-export(package) component ColorChip(color: Color) {
+export(package) component AlphaCheckerboard(square: Bool = false) {
     let dark = $StudioTokens.surface.input
     let light = mix_color(dark, $StudioTokens.text.primary, 0.18)
-    stack(skin: StudioColorChipSkin, hit: .none, a11y: .decorative) {
-        col(w: 1fr, h: 1fr) {
-            frame(w: 1fr, h: 1fr, bg: alpha_checks(light, dark)) {}
-            frame(w: 1fr, h: 1fr, bg: alpha_checks(dark, light)) {}
+    col(size: .fill, hit: .none, a11y: .decorative) {
+        frame(w: 1fr, h: 1fr, bg: alpha_checks(light, dark), hit: .none, a11y: .decorative) {}
+        frame(w: 1fr, h: 1fr, bg: alpha_checks(dark, light), hit: .none, a11y: .decorative) {}
+        if square {
+            frame(w: 1fr, h: 1fr, bg: alpha_checks(light, dark), hit: .none, a11y: .decorative) {}
+            frame(w: 1fr, h: 1fr, bg: alpha_checks(dark, light), hit: .none, a11y: .decorative) {}
         }
+    }
+}
+
+export(package) component ColorChip(color: Color) {
+    stack(skin: StudioColorChipSkin, hit: .none, a11y: .decorative) {
+        AlphaCheckerboard()
         frame(
             w: 1fr,
             h: 1fr,
@@ -620,6 +632,7 @@ export component ColorPickerPopover(
             h: clamp(0px, .fit, 432dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioColorPopoverSkin,
             key: "color-picker-panel",
             a11y_label: label,

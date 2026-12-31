@@ -360,6 +360,7 @@ export component CommandPalette(
             key: "studio_command_palette_panel",
             w: clamp(0dp, 460dp, max(0dp, 100vw - 24dp)),
             h: clamp(0dp, .fit, 312dp),
+            typography_boundary: .reset,
             skin: StudioCommandPaletteSkin,
             a11y_label: palette_label,
         )

@@ -203,6 +203,7 @@ export component CommandPaletteContent(
         key: "studio_command_palette_panel",
         w: embedded ? 1fr : clamp(0dp, 460dp, max(0dp, 100vw - 24dp)),
         h: clamp(0dp, .fit, min(90vh, 26rem)),
+        typography_boundary: .reset,
         skin: StudioCommandPaletteSkin,
         a11y_label: palette_label,
     )
