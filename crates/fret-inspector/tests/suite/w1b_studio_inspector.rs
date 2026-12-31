@@ -190,7 +190,7 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
     let paths: Vec<&str> = view
         .sections
         .iter()
-        .flat_map(|s| s.fields.iter().map(|f| f.meta.path.as_str()))
+        .flat_map(|s| s.fields().iter().map(|f| f.meta().path.as_str()))
         .collect();
     assert!(paths.contains(&"transform.x"));
     assert!(paths.contains(&"tint"));
@@ -201,19 +201,19 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
     let tx = view
         .sections
         .iter()
-        .flat_map(|s| s.fields.iter())
-        .find(|f| f.meta.path == "transform.x")
+        .flat_map(|s| s.fields().iter())
+        .find(|f| f.meta().path == "transform.x")
         .unwrap();
-    assert!(tx.meta.read_only);
+    assert!(tx.meta().read_only);
     assert_eq!(
-        tx.meta.kind,
+        tx.meta().kind,
         FieldKind::Float {
             min: Some(-50.0),
             max: Some(100.0),
             drag_speed: 0.1,
         }
     );
-    assert_eq!(tx.value, Consensus::Mixed);
+    assert_eq!(tx.value(), &Consensus::Mixed);
 
     // Subsequence fuzzy filter: "tx" matches "Transform X" while hiding "Tint".
     inspector.set_filter("tx");
@@ -221,10 +221,10 @@ fn heterogeneous_multi_select_intersects_schemas_and_supports_fuzzy_subsequence_
     let filtered_paths: Vec<&str> = filtered
         .sections
         .iter()
-        .flat_map(|s| s.fields.iter().map(|f| f.meta.path.as_str()))
+        .flat_map(|s| s.fields().iter().map(|f| f.meta().path.as_str()))
         .collect();
     assert_eq!(filtered_paths, vec!["transform.x"]);
-    assert_eq!(filtered.sections[0].id, GroupId("Transform".into()));
+    assert_eq!(filtered.sections[0].id(), &GroupId("Transform".into()));
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn color_exposure_applies_relative_ev_and_linear_scale_preserving_alpha() {
     inspector.set_selection(doc, [TargetId(1), TargetId(2)]);
     inspector.refresh(&targets);
 
-    let mut sink = ReflectedSink(&mut targets);
+    let mut sink = ReflectedSink::new(&mut targets);
     inspector
         .apply_field_mode("albedo", None, EditMode::RelativeDelta(1.0), &mut sink)
         .unwrap();
@@ -291,7 +291,7 @@ fn color_exposure_applies_relative_ev_and_linear_scale_preserving_alpha() {
     assert!((out2.a - 0.4).abs() < 1e-5);
 
     inspector.refresh(&targets);
-    let mut sink = ReflectedSink(&mut targets);
+    let mut sink = ReflectedSink::new(&mut targets);
     inspector
         .apply_field_mode("albedo", None, EditMode::ScaleRatio(0.5), &mut sink)
         .unwrap();
@@ -304,11 +304,13 @@ fn color_exposure_applies_relative_ev_and_linear_scale_preserving_alpha() {
 #[test]
 fn asset_browser_marquee_selects_offscreen_virtual_rows_across_scroll() {
     const SKIN: &str = include_str!("../fixtures/asset_picker.fret");
-    let catalog = AssetCatalog::new((1..=20).map(|i| AssetInfo {
-        id: AssetId(i),
-        reference: format!("models/item_{i:02}").into(),
-        name: format!("Item {i:02}").into(),
-        asset_type: "Mesh".into(),
+    let catalog = AssetCatalog::new((1..=20).map(|i| {
+        AssetInfo::new(
+            AssetId(i),
+            format!("models/item_{i:02}"),
+            format!("Item {i:02}"),
+            "Mesh",
+        )
     }))
     .unwrap();
     let field = FieldKind::Asset {

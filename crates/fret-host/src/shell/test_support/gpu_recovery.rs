@@ -1,7 +1,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::surface::{GPU_RECOVERY_ATTEMPTS, GPU_RETRY_DELAY, GPU_STABLE_PERIOD, GpuError};
+use crate::surface::{GPU_RECOVERY_ATTEMPTS, GPU_RETRY_DELAY, GPU_STABLE_PERIOD};
 
 use fret_base::BaseRuntime;
 use fret_core::{NodeKind, NodeStyle, UiTree};
@@ -96,7 +96,7 @@ fn consecutive_losses_back_off_even_when_every_replacement_succeeds() {
     }
     let lost = Arc::new(DeviceErrorState::default());
     assert!(
-        matches!(recovery.begin(lost, now, "fifth loss"), Err(GpuError(error)) if error.contains("exhausted after 4 attempts") && error.contains("fifth loss"))
+        matches!(recovery.begin(lost, now, "fifth loss"), Err(error) if error.message().contains("exhausted after 4 attempts") && error.message().contains("fifth loss"))
     );
     assert!(recovery.deadline().is_none());
 }

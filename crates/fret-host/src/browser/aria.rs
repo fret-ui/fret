@@ -312,12 +312,12 @@ impl AriaProjector {
         else {
             return false;
         };
-        if let Some(request) = focus.widget {
-            tree.with_input_origin(focus.surface, self.seat, |tree| {
+        if let Some(request) = focus.widget() {
+            tree.with_input_origin(focus.surface(), self.seat, |tree| {
                 controls.dispatch_semantic_detailed_for_seat(
                     tree,
                     store,
-                    focus.surface,
+                    focus.surface(),
                     self.seat,
                     request,
                 )

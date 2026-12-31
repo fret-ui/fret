@@ -17,14 +17,32 @@ const COMPOSITION_TAIL_NS: u64 = 100_000_000;
 /// A textarea value and selection, relative to a grapheme-aligned document window.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SurroundingText {
+    text: String,
+    document_start_utf16: usize,
+    selection_utf16: Utf16Range,
+    selection_backward: bool,
+}
+
+impl SurroundingText {
     /// UTF-8 text mirrored into the proxy control.
-    pub text: String,
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// UTF-16 offset of the excerpt in the document.
-    pub document_start_utf16: usize,
+    pub fn document_start_utf16(&self) -> usize {
+        self.document_start_utf16
+    }
+
     /// Selection in UTF-16 units relative to the excerpt.
-    pub selection_utf16: Utf16Range,
+    pub fn selection_utf16(&self) -> Utf16Range {
+        self.selection_utf16
+    }
+
     /// Whether the focus endpoint precedes the anchor.
-    pub selection_backward: bool,
+    pub fn selection_backward(&self) -> bool {
+        self.selection_backward
+    }
 }
 
 impl fmt::Debug for SurroundingText {
@@ -124,6 +142,7 @@ pub enum BrowserTextEdit<'a> {
 
 /// Result of translating a DOM text edit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BrowserTextResult {
     /// Whether to call `preventDefault` on this event.
     pub prevent_default: bool,

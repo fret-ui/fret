@@ -44,21 +44,21 @@ impl TransactionSink<DocumentEdit> for Document {
     type Rejection = WriteRejection;
 
     fn apply(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
-        let [first, second] = edit.changes.as_slice() else {
+        let [first, second] = edit.changes() else {
             panic!("two targets per edit")
         };
-        assert_ne!(first.target, second.target);
+        assert_ne!(first.target(), second.target());
         let mut next = self.0;
         for change in [first, second] {
-            let index = change.target.target.0 as usize;
-            assert_eq!(change.before, EditValue::Field(self.0[index].into()));
-            let EditValue::Field(UiValue::F64(value)) = change.after else {
+            let index = change.target().target.0 as usize;
+            assert_eq!(change.before(), &EditValue::Field(self.0[index].into()));
+            let EditValue::Field(UiValue::F64(value)) = *change.after() else {
                 panic!("number required")
             };
             next[index] = value;
         }
         self.0 = next;
-        Ok(EditReceipt { applied: edit })
+        Ok(EditReceipt::new(edit))
     }
 }
 
@@ -419,21 +419,19 @@ fn concurrent_drags(
                         .0
                         .into_iter()
                         .enumerate()
-                        .map(|(index, value)| TargetEdit {
-                            target: TargetRef {
-                                document: DocumentId(1),
-                                target: TargetId(index as u64),
-                            },
-                            before: EditValue::Field(value.into()),
-                            after: EditValue::Field((value + delta).into()),
+                        .map(|(index, value)| {
+                            TargetEdit::new(
+                                TargetRef {
+                                    document: DocumentId(1),
+                                    target: TargetId(index as u64),
+                                },
+                                EditValue::Field(value.into()),
+                                EditValue::Field((value + delta).into()),
+                            )
                         })
                         .collect();
                     HistorySink::new(&mut history, &mut doc)
-                        .apply(DocumentEdit {
-                            label: "Scrub".into(),
-                            path: "value".into(),
-                            changes,
-                        })
+                        .apply(DocumentEdit::new("Scrub", "value", changes))
                         .unwrap();
                 }
             }

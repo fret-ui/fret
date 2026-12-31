@@ -26,10 +26,7 @@ impl Projection {
         Self {
             bridge,
             text: TextLayoutCache::new(),
-            target: GraftTarget {
-                tree_id,
-                scale: 2.0,
-            },
+            target: GraftTarget::new(tree_id, 2.0),
         }
     }
 

@@ -191,6 +191,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unobserved_cursor_needs_no_default_position() {
+        struct Position;
+        let cursor = NativeCursor::<Position>::default();
+        assert!(cursor.position.is_none());
+        assert!(!cursor.outside);
+    }
+
+    #[test]
     fn continuous_gear_only_advances_active_surfaces() {
         let mut driver = HostSessionDriver::default();
         let live = SurfaceId(2);

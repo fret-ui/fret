@@ -476,10 +476,7 @@ fn replay_toggle(ui: &mut FretTester, finder: Finder<'_>, path: &str, role: Sema
                     &ui.tree,
                     ui.root(),
                     &mut fret_core::text::TextLayoutCache::new(),
-                    fret_a11y::GraftTarget {
-                        tree_id: TreeId::ROOT,
-                        scale: 1.0,
-                    },
+                    fret_a11y::GraftTarget::new(TreeId::ROOT, 1.0),
                 )
                 .pop()
                 .unwrap();

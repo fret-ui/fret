@@ -205,10 +205,7 @@ impl AccessFrame {
                 &ui.tree,
                 ui.root(),
                 &mut TextLayoutCache::new(),
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.0),
             )
             .try_into()
             .expect("full AccessKit projection");

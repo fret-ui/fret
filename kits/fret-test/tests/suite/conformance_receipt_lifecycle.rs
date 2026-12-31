@@ -216,10 +216,7 @@ fn accesskit_frame(ui: &mut FretTester) -> (Accessibility, TreeUpdate) {
             &ui.tree,
             root,
             &mut fret_core::text::TextLayoutCache::new(),
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         )
         .try_into()
         .unwrap();

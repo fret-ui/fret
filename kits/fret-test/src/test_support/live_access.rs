@@ -16,10 +16,7 @@ pub struct LiveAccess {
 }
 
 impl LiveAccess {
-    const TARGET: GraftTarget = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
     /// Publishes a full tree to initialize the test consumer.
     pub fn new(ui: &FretTester) -> Self {

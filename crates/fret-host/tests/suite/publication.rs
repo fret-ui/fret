@@ -30,16 +30,16 @@ impl TransactionSink<DocumentEdit> for Sink {
     type Rejection = WriteRejection;
 
     fn apply(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
-        let [change] = edit.changes.as_slice() else {
+        let [change] = edit.changes() else {
             panic!("expected one document edit");
         };
-        assert_eq!(change.before, EditValue::Field(self.value.into()));
-        let EditValue::Field(UiValue::I64(next)) = change.after else {
+        assert_eq!(change.before(), &EditValue::Field(self.value.into()));
+        let EditValue::Field(UiValue::I64(next)) = *change.after() else {
             panic!("expected an integer edit");
         };
         self.calls += 1;
         self.value = next;
-        Ok(EditReceipt { applied: edit })
+        Ok(EditReceipt::new(edit))
     }
 }
 
@@ -109,18 +109,18 @@ impl HostApp for App {
         self.callbacks.push("unhandled_action");
         let before = self.sink.value.into();
         HistorySink::new(&mut self.history, &mut self.sink)
-            .apply(DocumentEdit {
-                label: "Change value".into(),
-                path: "value".into(),
-                changes: vec![TargetEdit {
-                    target: TargetRef {
+            .apply(DocumentEdit::new(
+                "Change value",
+                "value",
+                vec![TargetEdit::new(
+                    TargetRef {
                         document: DocumentId(1),
                         target: TargetId(1),
                     },
-                    before: EditValue::Field(before),
-                    after: EditValue::Field(value),
-                }],
-            })
+                    EditValue::Field(before),
+                    EditValue::Field(value),
+                )],
+            ))
             .unwrap();
     }
 

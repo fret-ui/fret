@@ -487,16 +487,55 @@ pub enum ColorSkinError {
 /// A picker edit the application can preview or route to its document transaction sink.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorEdit {
+    pub(crate) tx: TransactionId,
+    pub(crate) phase: EditPhase,
+    pub(crate) kind: ColorEditKind,
+    pub(crate) before: Color,
+    pub(crate) after: Color,
+}
+
+impl ColorEdit {
+    /// Describes one phase of a color transaction relative to its original baseline.
+    pub fn new(
+        tx: TransactionId,
+        phase: EditPhase,
+        kind: ColorEditKind,
+        before: Color,
+        after: Color,
+    ) -> Self {
+        Self {
+            tx,
+            phase,
+            kind,
+            before,
+            after,
+        }
+    }
+
     /// Identity shared by the phases of one edit.
-    pub tx: TransactionId,
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
     /// Stage of the edit used to preview, commit, or cancel the change.
-    pub phase: EditPhase,
+    pub fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
     /// How the host should apply this edit across selected targets.
-    pub kind: ColorEditKind,
+    pub fn kind(&self) -> ColorEditKind {
+        self.kind
+    }
+
     /// Linear color at the edit baseline.
-    pub before: Color,
+    pub fn before(&self) -> Color {
+        self.before
+    }
+
     /// Proposed linear color for this phase.
-    pub after: Color,
+    pub fn after(&self) -> Color {
+        self.after
+    }
 }
 
 /// Scope of a picker change when applying it to a document selection.

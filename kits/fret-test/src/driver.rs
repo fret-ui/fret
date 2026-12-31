@@ -279,10 +279,7 @@ impl FretTester {
             &self.tree,
             self.root,
             &mut self.text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: f64::from(self.environment.scale),
-            },
+            GraftTarget::new(TreeId::ROOT, f64::from(self.environment.scale)),
         );
         let [full]: [_; 1] = projection
             .try_into()

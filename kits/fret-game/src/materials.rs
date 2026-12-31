@@ -7,14 +7,31 @@
 /// `DrawList::push_material`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialUniforms {
-    /// Inline storage whose first `len` bytes form the shader payload.
-    pub bytes: [u8; 64],
-    /// Payload size in bytes. Callers must keep this at or below 64.
-    pub len: u8,
+    bytes: [u8; 64],
+    len: u8,
 }
 
 impl MaterialUniforms {
-    /// Borrows the payload prefix. Panics if `len` exceeds the 64-byte buffer.
+    /// Creates an empty, zero-filled uniform buffer.
+    pub const fn empty() -> Self {
+        Self {
+            bytes: [0; 64],
+            len: 0,
+        }
+    }
+
+    /// Copies a payload into inline storage, returning `None` if it exceeds 64 bytes.
+    pub fn try_from_slice(bytes: &[u8]) -> Option<Self> {
+        let mut uniforms = Self::empty();
+        uniforms
+            .bytes
+            .get_mut(..bytes.len())?
+            .copy_from_slice(bytes);
+        uniforms.len = bytes.len() as u8;
+        Some(uniforms)
+    }
+
+    /// Borrows exactly the initialized payload, excluding unused storage.
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
@@ -471,5 +488,30 @@ fn write_f32(dst: &mut [u8; 64], offset: usize, value: f32) {
 fn write_vec4(dst: &mut [u8; 64], offset: usize, values: [f32; 4]) {
     for (index, value) in values.into_iter().enumerate() {
         write_f32(dst, offset + index * 4, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MaterialUniforms;
+
+    #[test]
+    fn uniform_payloads_round_trip_up_to_inline_capacity() {
+        let bytes: [u8; 64] = std::array::from_fn(|i| i as u8);
+        for len in [0, 16, 48, 64] {
+            let payload = MaterialUniforms::try_from_slice(&bytes[..len]).unwrap();
+            assert_eq!(payload.len(), len);
+            assert_eq!(payload.is_empty(), len == 0);
+            assert_eq!(payload.as_bytes(), &bytes[..len]);
+        }
+        assert_eq!(
+            MaterialUniforms::try_from_slice(&[]),
+            Some(MaterialUniforms::empty())
+        );
+    }
+
+    #[test]
+    fn oversized_uniform_payload_is_rejected() {
+        assert_eq!(MaterialUniforms::try_from_slice(&[0; 65]), None);
     }
 }

@@ -142,10 +142,7 @@ impl Ui {
             &self.tree,
             self.mount.root(),
             &mut self.text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         )
     }
 
@@ -305,15 +302,7 @@ export component Main() {
         tree.layout(
             LayoutPass::new(ViewportMetrics::new([240.0, 100.0])).with_text(&mut text, 1.0),
         );
-        bridge.update(
-            tree,
-            root,
-            &mut text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
-        )
+        bridge.update(tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
     };
     let [initial]: [_; 1] = project(&mut tree, &mut bridge).try_into().unwrap();
     let mut consumer = Tree::new(initial, true);

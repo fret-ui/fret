@@ -338,19 +338,16 @@ impl<A: HostApp> Driver<A> {
                     crate::session::driver::drag::dispatch_transfer(ui, press, &sample.event)
                 } else {
                     crate::driver_core::dispatch_cleanup(
-                        crate::driver_core::InputTarget {
-                            tree: &mut ui.tree,
-                            store: &mut ui.store,
-                            controls: &mut ui.controls,
-                            root: ui.root,
-                            active_touches: &mut ui.active_touches,
-                        },
-                        crate::driver_core::DriverInput {
-                            event: &sample.event,
-                            origin: sample.origin,
-                            scroll: stamp.scroll(&sample.event),
-                            pointer: (stamp.device(), stamp.press()),
-                        },
+                        crate::driver_core::InputTarget::new(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            &mut ui.controls,
+                            ui.root,
+                            &mut ui.active_touches,
+                        ),
+                        crate::driver_core::DriverInput::new(&sample.event, sample.origin)
+                            .with_scroll(stamp.scroll(&sample.event))
+                            .with_pointer(stamp.device(), stamp.press()),
                         fence.seat,
                     )
                 };

@@ -52,15 +52,7 @@ fn update(
     root: NodeId,
     text: &mut TextLayoutCache,
 ) -> TreeUpdate {
-    let updates = bridge.update(
-        tree,
-        root,
-        text,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
-    );
+    let updates = bridge.update(tree, root, text, GraftTarget::new(TreeId::ROOT, 1.0));
     let [update]: [TreeUpdate; 1] = updates.try_into().unwrap();
     update
 }
@@ -1656,13 +1648,7 @@ export component Main() {
     bridge.begin_virtual_viewport_publish();
     bridge.set_virtual_viewport(
         &ui.tree,
-        fret_host::a11y::VirtualViewport {
-            container: list,
-            total_count: 99,
-            visible: 0..1,
-            fixed_nodes: &[],
-            a11y_focused_item: None,
-        },
+        fret_host::a11y::VirtualViewport::new(list, 99, 0..1),
         |idx| {
             Some(fret_host::a11y::VirtualItem::new(
                 format!("host:{idx}"),
@@ -1679,13 +1665,7 @@ export component Main() {
     bridge.begin_virtual_viewport_publish();
     bridge.set_virtual_viewport(
         &ui.tree,
-        fret_host::a11y::VirtualViewport {
-            container: list,
-            total_count: 99,
-            visible: 0..1,
-            fixed_nodes: &[],
-            a11y_focused_item: None,
-        },
+        fret_host::a11y::VirtualViewport::new(list, 99, 0..1),
         |idx| {
             Some(fret_host::a11y::VirtualItem::new(
                 format!("host:{idx}"),
@@ -1699,10 +1679,7 @@ export component Main() {
         &ui.tree,
         ui.root,
         &mut text,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     assert!(
         host_owned_2.is_empty(),

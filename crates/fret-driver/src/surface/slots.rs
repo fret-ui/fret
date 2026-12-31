@@ -23,24 +23,62 @@ pub const fn render_slot_id(name: &str) -> u32 {
 /// Geometry and renderer resources supplied when recording one slot.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderSlotContext<'a> {
+    surface: SurfaceId,
+    id: u32,
+    bounds: Rect,
+    scissor_px: [u32; 4],
+    hdr_white_scale: f32,
+    target: PassTargetKey,
+    backdrop_prefix: bool,
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+}
+
+impl<'a> RenderSlotContext<'a> {
     /// Retained surface owning the render slot.
-    pub surface: SurfaceId,
+    pub fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
     /// Slot identifier matched against the registered name hash.
-    pub id: u32,
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
     /// Local logical bounds from the draw command.
-    pub bounds: Rect,
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Physical `[x, y, width, height]` already set on the pass, coarse for shaped clips.
-    pub scissor_px: [u32; 4],
+    pub fn scissor_px(&self) -> [u32; 4] {
+        self.scissor_px
+    }
+
     /// Paper-white multiplier applied by the host to the UI on this target.
-    pub hdr_white_scale: f32,
+    pub fn hdr_white_scale(&self) -> f32 {
+        self.hdr_white_scale
+    }
+
     /// Attachment formats and sample count for pipeline creation.
-    pub target: PassTargetKey,
+    pub fn target(&self) -> PassTargetKey {
+        self.target
+    }
+
     /// This invocation draws into the depthless backdrop capture, not the main pass.
-    pub backdrop_prefix: bool,
+    pub fn backdrop_prefix(&self) -> bool {
+        self.backdrop_prefix
+    }
+
     /// The current device, including after device recovery.
-    pub device: &'a wgpu::Device,
+    pub fn device(&self) -> &'a wgpu::Device {
+        self.device
+    }
+
     /// Submission queue associated with the current device.
-    pub queue: &'a wgpu::Queue,
+    pub fn queue(&self) -> &'a wgpu::Queue {
+        self.queue
+    }
 }
 
 type SlotCallback = dyn for<'pass> FnMut(RenderSlotContext<'_>, &mut wgpu::RenderPass<'pass>);
@@ -48,14 +86,32 @@ type SlotCallback = dyn for<'pass> FnMut(RenderSlotContext<'_>, &mut wgpu::Rende
 /// Window placement for content presented by a host compositor plane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompositorLayerPlacement {
+    surface: SurfaceId,
+    id: u32,
+    bounds: Rect,
+    visible_bounds_px: [u32; 4],
+}
+
+impl CompositorLayerPlacement {
     /// Surface whose draw list requested this compositor layer.
-    pub surface: SurfaceId,
+    pub fn surface(&self) -> SurfaceId {
+        self.surface
+    }
+
     /// Render slot identifier used to locate the host plane.
-    pub id: u32,
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
     /// Original slot bounds in draw-list coordinates.
-    pub bounds: Rect,
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Window-physical `[x, y, width, height]` after coarse clipping.
-    pub visible_bounds_px: [u32; 4],
+    pub fn visible_bounds_px(&self) -> [u32; 4] {
+        self.visible_bounds_px
+    }
 }
 
 /// Collects visible plane placements and remembers when the compositor needs clearing.

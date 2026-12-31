@@ -1634,14 +1634,13 @@ impl Editor {
                 if (dragged && !previewed) || !console_ok || self.console.rows.offset != offset {
                     Smoke::Failed
                 } else if let Some(fallback_root) = smoke.popup_fallback {
-                    commands.push(HostCommand::OpenPopup(NativePopup {
-                        owner: PRIMARY,
-                        surface: OVERFLOW,
-                        anchor: self.console.rows.panel,
-                        placement: Placement::default(),
-                        working_area: None,
+                    commands.push(HostCommand::OpenPopup(NativePopup::new(
+                        PRIMARY,
+                        OVERFLOW,
+                        self.console.rows.panel,
+                        Placement::default(),
                         fallback_root,
-                    }));
+                    )));
                     Smoke::OpeningPopup { offset }
                 } else {
                     println!(

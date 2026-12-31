@@ -111,22 +111,20 @@ fn cleanup_over_controller_cancels_parent_overshoot_without_callback() {
             .tree
             .seat_stamp(ui.tree.pointer_device_seat(s.source.device));
         let response = dispatch_cleanup(
-            InputTarget {
-                tree: &mut ui.tree,
+            InputTarget::new(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.controls,
                 root,
-                controls: &mut ui.controls,
-                store: &mut ui.store,
-                active_touches: &mut Vec::new(),
-            },
-            DriverInput {
-                event: &event(s),
-                origin: fret_core::InputOrigin::Real,
-                scroll: Some(NativeScroll {
-                    sample: s,
-                    ..NativeScroll::cancel(s.source, s.time_ns)
-                }),
-                pointer: (Some(s.source.device), None),
-            },
+                &mut Vec::new(),
+            ),
+            DriverInput::new(&event(s), fret_core::InputOrigin::Real)
+                .with_scroll(Some(NativeScroll::new(
+                    s,
+                    Default::default(),
+                    Some(ScrollSessionState::Direct),
+                )))
+                .with_pointer(Some(s.source.device), None),
             seat,
         );
         assert!(!response.suppressed);

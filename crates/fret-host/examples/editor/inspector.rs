@@ -97,10 +97,8 @@ impl WorkbenchInspector {
         });
         let material = BundleMaterialBinding::new("editor.color_plane", material_path, &uniforms)?;
         let selection = ui.store.path("editor.inspector_selection");
-        let model = fret_inspector::InspectorModel {
-            document: document.targets.document,
-            targets: selected.to_vec(),
-        };
+        let model =
+            fret_inspector::InspectorModel::new(document.targets.document, selected.to_vec());
         let _ = ui.store.set(selection, model.to_value());
         let studio = ui.store.path("editor.inspector_studio");
         let _ = ui.store.set(studio, model.initial_studio_value());
@@ -397,7 +395,7 @@ impl WorkbenchInspector {
                 self.catalog_stamp = None;
             }
             Some(InspectorAction::Applied(edit)) => {
-                changed |= !edit.applied.changes.is_empty();
+                changed |= !edit.applied().changes().is_empty();
                 self.feedback(ui, "");
                 self.color
                     .sync_inspector(&mut ui.tree, &mut ui.store, &self.session)?;
@@ -706,16 +704,16 @@ impl WorkbenchInspector {
             )
         {
             let before = picker.picker().linear();
-            let edit = ColorEdit {
-                tx: request.id,
-                phase: fret_core::EditPhase::Commit,
-                kind: ColorEditKind::Eyedropper,
+            let edit = ColorEdit::new(
+                request.id,
+                fret_core::EditPhase::Commit,
+                ColorEditKind::Eyedropper,
                 before,
-                after: Color {
+                Color {
                     a: before.a,
                     ..color
                 },
-            };
+            );
             // Borrow the mount and the controller independently for this edit.
             let mut controller = std::mem::take(self.session.controller_mut());
             controller.refresh(&document.targets);
@@ -725,7 +723,7 @@ impl WorkbenchInspector {
             *self.session.controller_mut() = controller;
             match receipt {
                 Ok(Some(receipt)) => {
-                    changed = !receipt.applied.changes.is_empty();
+                    changed = !receipt.applied().changes().is_empty();
                     self.feedback(ui, "");
                 }
                 Ok(None) => {}
@@ -1263,8 +1261,8 @@ mod tests {
                         .controller()
                         .draft(POSITION, Some(VectorChannel::Y))
                         .unwrap()
-                        .mode,
-                    EditMode::RelativeDelta(expected.last().unwrap().1)
+                        .mode(),
+                    &EditMode::RelativeDelta(expected.last().unwrap().1)
                 );
                 assert_eq!(values(&document), [10.0, 30.0]);
                 assert_eq!(ui.store.get(path), Some(&UiValue::Null));

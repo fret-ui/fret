@@ -99,10 +99,7 @@ impl ApgSurface {
         ui: &mut FretTester,
     ) -> Vec<fret_a11y::accesskit::TreeUpdate> {
         let root = ui.root();
-        let target = GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: f64::from(ui.scale_factor()),
-        };
+        let target = GraftTarget::new(TreeId::ROOT, f64::from(ui.scale_factor()));
         let mut text = std::mem::take(ui.text_cache());
         let updates = bridge.update(&ui.tree, root, &mut text, target);
         *ui.text_cache() = text;

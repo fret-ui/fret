@@ -1718,10 +1718,7 @@ fn render_entry(
     }
     let mut accessibility = Accessibility::default();
     accessibility.set_active(true);
-    let target = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: f64::from(options.scale),
-    };
+    let target = GraftTarget::new(TreeId::ROOT, f64::from(options.scale));
     let updates = accessibility.update(probe.runtime.tree, root, probe.runtime.text, target);
     inspect::collect_accessibility(
         report,

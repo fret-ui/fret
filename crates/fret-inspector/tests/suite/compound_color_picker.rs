@@ -151,7 +151,7 @@ fn oklch_drag_commits_one_inspector_undo_transaction() {
                 &skin.mount,
                 &mut inspector,
                 &target,
-                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+                &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
             )
             .unwrap();
         if !matches!(phase, PointerPhase::Up(_)) {
@@ -190,7 +190,7 @@ fn p3_extended_readback_survives_accept_and_reopen() {
         .events()
         .into_iter()
         .find_map(|e| match e {
-            ColorPickerEvent::Edit(edit) if edit.phase == EditPhase::Commit => Some(edit.tx),
+            ColorPickerEvent::Edit(edit) if edit.phase() == EditPhase::Commit => Some(edit.tx()),
             _ => None,
         })
         .unwrap();
@@ -294,12 +294,10 @@ fn signed_exposure_beyond_24_stops_and_per_target_mapping_are_undoable() {
                 }
                 *color = picker.linear();
             }
-            let edit = ColorEdit {
-                tx: TransactionId::allocate(),
-                before: first,
-                after: expected[0],
-                phase: EditPhase::Commit,
-                kind: if map {
+            let edit = ColorEdit::new(
+                TransactionId::allocate(),
+                EditPhase::Commit,
+                if map {
                     ColorEditKind::MapGamut(Gamut::Srgb)
                 } else {
                     ColorEditKind::Exposure {
@@ -307,14 +305,16 @@ fn signed_exposure_beyond_24_stops_and_per_target_mapping_are_undoable() {
                         stops: 26.,
                     }
                 },
-            };
+                first,
+                expected[0],
+            );
             inspector
                 .route_color_edit(
                     &target,
                     &skin.tree,
                     &skin.mount,
                     edit,
-                    &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+                    &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
                 )
                 .unwrap()
                 .unwrap();
@@ -322,7 +322,7 @@ fn signed_exposure_beyond_24_stops_and_per_target_mapping_are_undoable() {
             assert_eq!(targets.0.each_ref().map(|t| t.0), expected);
             assert!(
                 history
-                    .try_undo(|edits| ReflectedSink(&mut targets)
+                    .try_undo(|edits| ReflectedSink::new(&mut targets)
                         .apply(edits[0].reversed())
                         .map(drop))
                     .unwrap()
@@ -330,7 +330,7 @@ fn signed_exposure_beyond_24_stops_and_per_target_mapping_are_undoable() {
             assert_eq!(targets.0.each_ref().map(|t| t.0), baseline);
             assert!(
                 history
-                    .try_redo(|edits| ReflectedSink(&mut targets)
+                    .try_redo(|edits| ReflectedSink::new(&mut targets)
                         .apply(edits[0].clone())
                         .map(drop))
                     .unwrap()
@@ -341,7 +341,7 @@ fn signed_exposure_beyond_24_stops_and_per_target_mapping_are_undoable() {
             );
             assert!(
                 history
-                    .try_undo(|edits| ReflectedSink(&mut targets)
+                    .try_undo(|edits| ReflectedSink::new(&mut targets)
                         .apply(edits[0].reversed())
                         .map(drop))
                     .unwrap()
@@ -473,7 +473,7 @@ fn mounted_continuous_drag_defers_editors_and_allocates_nothing() {
                 );
                 assert!(
                     skin.picker.drain_events().any(
-                        |e| matches!(e, ColorPickerEvent::Edit(e) if e.phase==EditPhase::Live)
+                        |e| matches!(e, ColorPickerEvent::Edit(e) if e.phase()==EditPhase::Live)
                     )
                 );
                 if n >= 4 {

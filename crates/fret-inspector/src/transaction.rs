@@ -121,27 +121,75 @@ impl EditValue {
 /// Expected and replacement state for one object in a document edit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TargetEdit {
+    pub(crate) target: TargetRef,
+    pub(crate) before: EditValue,
+    pub(crate) after: EditValue,
+}
+
+impl TargetEdit {
+    /// Proposes a transition from the expected baseline to the requested state.
+    pub fn new(target: TargetRef, before: EditValue, after: EditValue) -> Self {
+        Self {
+            target,
+            before,
+            after,
+        }
+    }
+
     /// Object whose reflected field will change.
-    pub target: TargetRef,
+    pub fn target(&self) -> TargetRef {
+        self.target
+    }
+
     /// Baseline checked before applying the edit.
-    pub before: EditValue,
+    pub fn before(&self) -> &EditValue {
+        &self.before
+    }
+
     /// Requested state at the same field or animation address.
-    pub after: EditValue,
+    pub fn after(&self) -> &EditValue {
+        &self.after
+    }
 }
 
 /// One gesture or command against a captured set of targets. Each keyframe change carries
 /// its captured address through commit and history replay.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocumentEdit {
-    /// Human-readable name for the history entry.
-    pub label: SmolStr,
-    /// Reflected field path shared by all target changes.
-    pub path: SmolStr,
-    /// Per-object transitions submitted as one transaction.
-    pub changes: Vec<TargetEdit>,
+    pub(crate) label: SmolStr,
+    pub(crate) path: SmolStr,
+    pub(crate) changes: Vec<TargetEdit>,
 }
 
 impl DocumentEdit {
+    /// Groups target transitions at one reflected field path for a single history entry.
+    pub fn new(
+        label: impl Into<SmolStr>,
+        path: impl Into<SmolStr>,
+        changes: Vec<TargetEdit>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            path: path.into(),
+            changes,
+        }
+    }
+
+    /// Human-readable name for the history entry.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Reflected field path shared by all target changes.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Per-object transitions submitted as one transaction.
+    pub fn changes(&self) -> &[TargetEdit] {
+        &self.changes
+    }
+
     /// Builds an undo edit by reversing change order and swapping each pair of values.
     pub fn reversed(&self) -> Self {
         Self {
@@ -345,8 +393,24 @@ impl DocumentEdit {
 /// The canonical applied edit. An empty change list represents a successful no-op.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditReceipt {
+    pub(crate) applied: DocumentEdit,
+}
+
+impl EditReceipt {
+    /// Records the canonical edit accepted by a transaction sink.
+    pub fn new(applied: DocumentEdit) -> Self {
+        Self { applied }
+    }
+
+    /// Transfers the canonical edit to the history owner.
+    pub fn into_applied(self) -> DocumentEdit {
+        self.applied
+    }
+
     /// Canonical changes accepted by the sink, excluding no-op writes.
-    pub applied: DocumentEdit,
+    pub fn applied(&self) -> &DocumentEdit {
+        &self.applied
+    }
 }
 
 /// A Core sink specialized to reflected document edits and their canonical receipt.
@@ -355,7 +419,14 @@ pub type DocumentEditSink<'a> =
 
 /// A reflection-backed sink for hosts whose object setters can replay accepted values.
 /// Hosts with atomic document transactions can implement [`TransactionSink`] directly.
-pub struct ReflectedSink<'a>(pub &'a mut dyn InspectorTargets);
+pub struct ReflectedSink<'a>(&'a mut dyn InspectorTargets);
+
+impl<'a> ReflectedSink<'a> {
+    /// Borrows the live target resolver for reflected writes and rollback.
+    pub fn new(targets: &'a mut dyn InspectorTargets) -> Self {
+        Self(targets)
+    }
+}
 
 impl std::fmt::Debug for ReflectedSink<'_> {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

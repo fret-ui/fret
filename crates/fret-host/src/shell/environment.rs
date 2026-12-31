@@ -7,6 +7,7 @@ use crate::SurfaceId;
 
 /// Preferences for one native window. Insets use platform logical pixels before UI zoom.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HostEnvironment {
     /// Preferred window appearance, if known.
     pub theme: Option<Theme>,
@@ -105,7 +106,17 @@ impl HostEnvironment {
     ) -> Edges<f32> {
         let mut preferences = self.clone();
         app.environment(surface, &mut preferences);
-        let mapping = coordinates.mapping_with_safe_area(preferences.safe_area);
+        let Self {
+            theme,
+            high_contrast,
+            reduced_motion,
+            reduced_transparency,
+            text_scale_factor,
+            locale,
+            safe_area,
+            breakpoints,
+        } = preferences;
+        let mapping = coordinates.mapping_with_safe_area(safe_area);
         let environment = if input.root_sizing == RootSizing::Pane {
             input.mapping().map_or_else(
                 || {
@@ -123,21 +134,21 @@ impl HostEnvironment {
         };
         let mut environment = environment
             .with_hud_scale(ui.store.surface_hud_scale(ui.tree.id(), ui.root))
-            .with_breakpoints(preferences.breakpoints)
-            .with_font_scale(preferences.text_scale_factor);
-        environment.color_scheme = Some(match preferences.theme {
+            .with_breakpoints(breakpoints)
+            .with_font_scale(text_scale_factor);
+        environment.color_scheme = Some(match theme {
             Some(Theme::Dark) => ColorScheme::Dark,
             _ => ColorScheme::Light,
         });
-        environment.high_contrast = preferences.high_contrast;
-        environment.reduced_transparency = preferences.reduced_transparency;
-        environment.reduced_motion = Some(preferences.reduced_motion);
+        environment.high_contrast = high_contrast;
+        environment.reduced_transparency = reduced_transparency;
+        environment.reduced_motion = Some(reduced_motion);
         input.viewport.root_font_size = environment.viewport.root_font_size;
         ui.pending_environment = Some(NativeSurfaceEnvironment {
             surface: environment,
-            locale: preferences.locale,
+            locale,
         });
-        preferences.safe_area
+        safe_area
     }
 
     #[cfg(target_os = "macos")]

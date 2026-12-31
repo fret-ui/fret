@@ -1088,10 +1088,7 @@ pub(super) fn publish_accessibility(
         ui.publish_bundle_virtual_viewports(mount, bridge);
     }
     bridge.finish_auto_virtual_viewport_pass();
-    let target = GraftTarget {
-        tree_id: ui.tree_id,
-        scale: coordinates.scale(),
-    };
+    let target = GraftTarget::new(ui.tree_id, coordinates.scale());
     let frame = sample_accessibility_scroll(ui, sampled_at, now);
     bridge.begin_custom_text_publish(&ui.tree, ui.root, ui.tree_id);
     app.publish_custom_text_a11y(surface, ui, text, bridge);

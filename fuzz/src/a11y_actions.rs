@@ -33,10 +33,7 @@ pub struct A11yActionsReport {
     pub modal_toggles: usize,
 }
 
-const WINDOW: GraftTarget = GraftTarget {
-    tree_id: TreeId::ROOT,
-    scale: 1.0,
-};
+const WINDOW: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
 fn role_for(tag: u8) -> SemanticsRole {
     match tag % 10 {
@@ -312,13 +309,7 @@ pub fn a11y_actions(input: &[u8]) -> Option<A11yActionsReport> {
                     let visible_len = removable.len().min(3);
                     bridge.set_virtual_viewport(
                         &tree,
-                        VirtualViewport {
-                            container: root,
-                            total_count: 10,
-                            visible: 0..visible_len,
-                            fixed_nodes: &[],
-                            a11y_focused_item: None,
-                        },
+                        VirtualViewport::new(root, 10, 0..visible_len),
                         |i| {
                             Some(VirtualItem::new(
                                 format!("row-{i}"),

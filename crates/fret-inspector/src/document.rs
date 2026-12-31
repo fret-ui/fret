@@ -63,7 +63,7 @@ impl<T: From<DocumentEdit>> InspectorDocument for ReflectedDocument<'_, T> {
     }
 
     fn apply_edit(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
-        HistorySink::new(self.history, &mut ReflectedSink(self.targets)).apply(edit)
+        HistorySink::new(self.history, &mut ReflectedSink::new(self.targets)).apply(edit)
     }
 
     fn asset_catalog(&self) -> Option<&AssetCatalog> {

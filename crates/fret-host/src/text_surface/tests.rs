@@ -340,10 +340,7 @@ fn nested_wheel_bubbles_clamped_axes_and_teardown_retires_publications() {
         WakeDemand::ContinuousFrame
     );
     let mut text = TextLayoutCache::default();
-    let graft = fret_a11y::GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.,
-    };
+    let graft = fret_a11y::GraftTarget::new(accesskit::TreeId::ROOT, 1.);
     let _ = accessibility.update(&ui.tree, ui.root, &mut text, graft);
     bridge
         .publish(&ui.tree, &mut accessibility, &target, (0., 0.))
@@ -476,19 +473,14 @@ fn retained_child_gets_first_refusal_then_bubbles_only_residual() {
     ] {
         let previous = ui.tree.scroll_offset(root);
         let mut response = crate::driver_core::dispatch_input(
-            crate::driver_core::InputTarget {
-                tree: &mut ui.tree,
-                store: &mut ui.store,
-                controls: &mut ui.controls,
+            crate::driver_core::InputTarget::new(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.controls,
                 root,
-                active_touches: &mut Vec::new(),
-            },
-            crate::driver_core::DriverInput {
-                event: &event,
-                origin: fret_core::InputOrigin::Real,
-                scroll: None,
-                pointer: (None, None),
-            },
+                &mut Vec::new(),
+            ),
+            crate::driver_core::DriverInput::new(&event, fret_core::InputOrigin::Real),
             |_| None,
         );
         assert_eq!(response.target, Some(node), "{event:?}");

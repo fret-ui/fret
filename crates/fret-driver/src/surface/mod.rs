@@ -361,7 +361,25 @@ pub fn mobile_tbdr_limits() -> fret_wgpu::GpuAdmissionLimits {
 #[cfg(feature = "backend-wgpu")]
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub struct GpuError(pub String);
+pub struct GpuError(String);
+
+#[cfg(feature = "backend-wgpu")]
+impl GpuError {
+    /// Wraps a diagnostic produced by a GPU backend.
+    pub fn new(message: String) -> Self {
+        Self(message)
+    }
+
+    /// Borrows the original backend diagnostic.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+
+    /// Transfers the diagnostic to the host without copying it.
+    pub fn into_message(self) -> String {
+        self.0
+    }
+}
 
 #[cfg(feature = "backend-wgpu")]
 fn gpu_error(error: impl std::fmt::Display) -> GpuError {

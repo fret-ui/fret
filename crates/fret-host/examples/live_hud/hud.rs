@@ -1253,17 +1253,12 @@ fn clipboard_shortcut(
     now: Instant,
 ) -> Result<InputResponse> {
     hud.key(
-        NativeKey {
-            key: &winit::keyboard::Key::Character(letter.into()),
-            key_without_modifiers: None,
-            physical_key: None,
-            right_alt: false,
-            state: winit::event::ElementState::Pressed,
-            repeat: false,
-            text: Some(letter),
-            modifiers: hud.tree.shortcut_platform().primary_modifiers(),
-            is_synthetic: false,
-        },
+        NativeKey::new(
+            &winit::keyboard::Key::Character(letter.into()),
+            winit::event::ElementState::Pressed,
+            hud.tree.shortcut_platform().primary_modifiers(),
+        )
+        .with_text(Some(letter)),
         now,
         Some(clipboard),
     )
@@ -1327,17 +1322,11 @@ fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailabl
     assert_eq!(hud.mounted_value(editor, "crew_note"), Some(&"".into()));
     assert!(
         hud.key(
-            NativeKey {
-                key: &Key::Named(NamedKey::Enter),
-                key_without_modifiers: None,
-                physical_key: None,
-                right_alt: false,
-                state: ElementState::Pressed,
-                repeat: false,
-                text: None,
-                modifiers: Default::default(),
-                is_synthetic: false,
-            },
+            NativeKey::new(
+                &Key::Named(NamedKey::Enter),
+                ElementState::Pressed,
+                Default::default()
+            ),
             now,
             Some(&mut clipboard),
         )?

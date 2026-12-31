@@ -139,9 +139,9 @@ fn cursor_burst_coalesces_into_one_move_before_window_barriers() {
     }
     assert!(batch.precedes_window_event(id, None));
     let motion = batch.take().unwrap();
-    assert_eq!(motion.window, id);
-    assert_eq!(motion.owner, LockOwner::None);
-    assert_eq!(motion.delta, [20.0, -10.0]);
+    assert_eq!(motion.window(), id);
+    assert_eq!(motion.owner(), LockOwner::None);
+    assert_eq!(motion.delta(), [20.0, -10.0]);
     assert_eq!(cursor, Some(PhysicalPosition::new(25.0, 30.0)));
     assert!(batch.take().is_none());
 }
@@ -157,10 +157,10 @@ fn pressed_cursor_reversal_flushes_the_excursion_before_it_can_be_coalesced_away
     batch.cursor_moved(id, InputDeviceId(1), LockOwner::None, &mut cursor, peak);
     assert!(!batch.cursor_retracts(None, cursor, returned));
     assert!(batch.cursor_retracts(press, cursor, returned));
-    assert_eq!(batch.take().unwrap().delta, [6.0, 0.0]);
+    assert_eq!(batch.take().unwrap().delta(), [6.0, 0.0]);
     assert_eq!(cursor, Some(peak));
     batch.cursor_moved(id, InputDeviceId(1), LockOwner::None, &mut cursor, returned);
-    assert_eq!(batch.take().unwrap().delta, [-4.0, 0.0]);
+    assert_eq!(batch.take().unwrap().delta(), [-4.0, 0.0]);
 }
 
 #[test]

@@ -12,7 +12,6 @@ use winit::event_loop::ActiveEventLoop;
 
 use super::Driver;
 use crate::HostWindowId;
-use crate::driver_core::MouseMotion;
 use crate::session::input::{PhysicalPress, ScrollMotion};
 use crate::session::key::input_modifiers;
 use crate::session::window::{
@@ -666,18 +665,15 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
     ) {
-        let Some(MouseMotion {
-            window: id,
-            device,
-            owner,
-            lock_generation,
-            delta,
-            samples,
-        }) = self.session.driver.mouse_motion.take()
-        else {
+        let Some(motion) = self.session.driver.mouse_motion.take() else {
             return;
         };
-        self.session.driver.note_pointer_samples(samples);
+        let id = motion.window();
+        let device = motion.device();
+        let owner = motion.owner();
+        let lock_generation = motion.lock_generation();
+        let delta = motion.delta();
+        self.session.driver.note_pointer_samples(motion.samples());
         let blocked = match owner {
             LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit => {
                 self.session.modal_blocks_engine_pointer_lock(id)
@@ -1211,11 +1207,11 @@ pub(super) fn fractional_wheel_overlay(
         })
         .or_else(|| ui.tree.active_modal_for(ui.root, hit.unwrap_or(ui.root)))?
         .root;
-    Some(crate::driver_core::WheelOverlay {
+    Some(crate::driver_core::WheelOverlay::new(
         surface,
         root,
-        opening: ui.tree.layer_open_generation(root)?,
-    })
+        ui.tree.layer_open_generation(root)?,
+    ))
 }
 
 impl<A: HostApp> Driver<A> {

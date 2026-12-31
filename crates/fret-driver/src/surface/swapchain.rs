@@ -636,6 +636,7 @@ fn presentation_clear(
 
 /// Configured swapchain and rendering state retained for one window.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct WindowGpu {
     /// UI pass calibrated to the current presentation target.
     pub pass: UiPassState,

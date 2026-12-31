@@ -116,73 +116,183 @@ impl SectionFolds {
 /// Pending field input retained independently of the last accepted value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldDraft {
+    pub(crate) mode: EditMode,
+    pub(crate) issue: Option<WriteRejection>,
+}
+
+impl FieldDraft {
     /// Operation to apply to the captured field values.
-    pub mode: EditMode,
+    pub fn mode(&self) -> &EditMode {
+        &self.mode
+    }
+
     /// Last write failure available to the field editor.
-    pub issue: Option<WriteRejection>,
+    pub fn issue(&self) -> Option<&WriteRejection> {
+        self.issue.as_ref()
+    }
 }
 
 /// Projection of one independently editable vector component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelView {
+    pub(crate) channel: VectorChannel,
+    pub(crate) label: &'static str,
+    pub(crate) value: Consensus<UiValue>,
+    pub(crate) draft: Option<FieldDraft>,
+}
+
+impl ChannelView {
     /// Component addressed by edits from this row.
-    pub channel: VectorChannel,
+    pub fn channel(&self) -> VectorChannel {
+        self.channel
+    }
+
     /// Display label for the component.
-    pub label: &'static str,
+    pub fn label(&self) -> &'static str {
+        self.label
+    }
+
     /// Agreement on this component across the selection.
-    pub value: Consensus<UiValue>,
+    pub fn value(&self) -> &Consensus<UiValue> {
+        &self.value
+    }
+
     /// Pending component edit, independent of a whole-vector draft.
-    pub draft: Option<FieldDraft>,
+    pub fn draft(&self) -> Option<&FieldDraft> {
+        self.draft.as_ref()
+    }
 }
 
 /// Reflected field row with selection state and nested editors for a skin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldView {
+    pub(crate) meta: FieldMeta,
+    pub(crate) value: Consensus<UiValue>,
+    pub(crate) channels: Vec<ChannelView>,
+    pub(crate) presence: Option<Consensus<bool>>,
+    pub(crate) keyframe: Consensus<KeyframeMark>,
+    pub(crate) override_state: Consensus<OverrideState>,
+    pub(crate) read_only: bool,
+    pub(crate) read_only_reason: Option<SmolStr>,
+    pub(crate) driven: bool,
+    pub(crate) favorite: bool,
+    pub(crate) draft: Option<FieldDraft>,
+    pub(crate) widget: Option<FieldWidget>,
+    pub(crate) children: Vec<FieldView>,
+    pub(crate) map_key: Option<DraftId>,
+    pub(crate) list_index: Option<usize>,
+}
+
+impl FieldView {
     /// Schema descriptor used for labels, validation, and editor selection.
-    pub meta: FieldMeta,
+    pub fn meta(&self) -> &FieldMeta {
+        &self.meta
+    }
+
     /// Agreement on the entire field across the selected objects.
-    pub value: Consensus<UiValue>,
+    pub fn value(&self) -> &Consensus<UiValue> {
+        &self.value
+    }
+
     /// Independently editable components for vector fields.
-    pub channels: Vec<ChannelView>,
+    pub fn channels(&self) -> &[ChannelView] {
+        &self.channels
+    }
+
     /// Whether optional values are present across targets, when applicable.
-    pub presence: Option<Consensus<bool>>,
+    pub fn presence(&self) -> Option<&Consensus<bool>> {
+        self.presence.as_ref()
+    }
+
     /// Agreement on animation status at the playhead.
-    pub keyframe: Consensus<KeyframeMark>,
+    pub fn keyframe(&self) -> &Consensus<KeyframeMark> {
+        &self.keyframe
+    }
+
     /// Agreement on local versus inherited values.
-    pub override_state: Consensus<OverrideState>,
+    pub fn override_state(&self) -> &Consensus<OverrideState> {
+        &self.override_state
+    }
+
     /// Whether writes from this row are disabled.
-    pub read_only: bool,
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Explanation to show when the field cannot be edited.
-    pub read_only_reason: Option<SmolStr>,
+    pub fn read_only_reason(&self) -> Option<&str> {
+        self.read_only_reason.as_deref()
+    }
+
     /// Whether a driver controls the field's value.
-    pub driven: bool,
+    pub fn driven(&self) -> bool {
+        self.driven
+    }
+
     /// Whether the host marked this path as a favorite.
-    pub favorite: bool,
+    pub fn favorite(&self) -> bool {
+        self.favorite
+    }
+
     /// Pending whole-field edit and its validation feedback.
-    pub draft: Option<FieldDraft>,
+    pub fn draft(&self) -> Option<&FieldDraft> {
+        self.draft.as_ref()
+    }
+
     /// Specialized editor chosen by the widget registry, if any.
-    pub widget: Option<FieldWidget>,
+    pub fn widget(&self) -> Option<&FieldWidget> {
+        self.widget.as_ref()
+    }
+
     /// Nested rows for structured or collection values.
-    pub children: Vec<FieldView>,
+    pub fn children(&self) -> &[FieldView] {
+        &self.children
+    }
+
     /// Stable key draft identity for a map entry.
-    pub map_key: Option<DraftId>,
+    pub fn map_key(&self) -> Option<DraftId> {
+        self.map_key
+    }
+
     /// Zero-based position for a list element.
-    pub list_index: Option<usize>,
+    pub fn list_index(&self) -> Option<usize> {
+        self.list_index
+    }
 }
 
 /// Group of matching fields with its effective expansion state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SectionView {
+    pub(crate) id: GroupId,
+    pub(crate) expanded: bool,
+    pub(crate) fields: Vec<FieldView>,
+}
+
+impl SectionView {
+    /// Takes ownership of the projected rows without cloning nested field data.
+    pub fn into_fields(self) -> Vec<FieldView> {
+        self.fields
+    }
+
     /// Schema-local key used for fold preferences.
-    pub id: GroupId,
+    pub fn id(&self) -> &GroupId {
+        &self.id
+    }
+
     /// Whether the skin should display the matching rows.
-    pub expanded: bool,
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
     /// Field rows retained by the current filter.
-    pub fields: Vec<FieldView>,
+    pub fn fields(&self) -> &[FieldView] {
+        &self.fields
+    }
 }
 
 /// Snapshot of the inspector projection for a skin to render.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct InspectorView {
     /// Reflected schema in effect, if one is available.
     pub schema: Option<SchemaId>,

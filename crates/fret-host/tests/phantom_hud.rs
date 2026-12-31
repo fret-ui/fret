@@ -229,10 +229,7 @@ fn deterministic_smoke() {
         &hud.tree,
         hud.root(),
         &mut hud.text,
-        GraftTarget {
-            tree_id: accesskit::TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(accesskit::TreeId::ROOT, 1.0),
     );
     let strike_id = a11y.published_id(strike).unwrap();
     let [update]: [_; 1] = updates.try_into().expect("one window projection");

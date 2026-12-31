@@ -74,10 +74,7 @@ pub(super) fn project(bridge: &mut Accessibility, ui: &FretTester) -> TreeUpdate
             &ui.tree,
             ui.root(),
             &mut TextLayoutCache::new(),
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         )
         .pop()
         .expect("a native update")
@@ -855,13 +852,7 @@ fn virtual_reveal_resolves_an_offscreen_accesskit_key_before_rebinding_focus() {
     let publish = |bridge: &mut Accessibility, ui: &FretTester, index, node| {
         bridge.set_virtual_viewport(
             &ui.tree,
-            VirtualViewport {
-                container: owner,
-                total_count: 1000,
-                visible: index..index + 1,
-                fixed_nodes: &[],
-                a11y_focused_item: None,
-            },
+            VirtualViewport::new(owner, 1000, index..index + 1),
             |i| {
                 Some(VirtualItem::new(
                     i.to_string(),

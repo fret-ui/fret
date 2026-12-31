@@ -337,6 +337,7 @@ impl EmitterShape {
 /// Declarative spawn configuration. Speed is in logical pixels per second and angles
 /// are clockwise radians in Y-down coordinates. Size is width and aspect ratio is width / height.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct EmitterConfig {
     /// Distribution of initial positions in surface-local coordinates.
     pub shape: EmitterShape,
@@ -478,32 +479,45 @@ impl EmitterConfig {
     }
 
     pub(super) fn sample(&self, rng: &mut ParticleRng, flash: bool) -> Option<ParticleInit> {
-        let origin = self.shape.origin()?;
-        let position = if flash {
-            origin
-        } else {
-            self.shape.sample(rng)
-        };
-        let heading = direction(self.angle_rad.sample(rng));
+        let Self {
+            shape,
+            lifetime,
+            speed,
+            angle_rad,
+            radial_velocity,
+            size,
+            aspect_ratio,
+            rotation_rad,
+            angular_velocity_rad,
+            size_curve,
+            color_curve,
+            particle_shape,
+            blend,
+            align_to_velocity,
+            user_data,
+        } = *self;
+        let origin = shape.origin()?;
+        let position = if flash { origin } else { shape.sample(rng) };
+        let heading = direction(angle_rad.sample(rng));
         let outward = unit_direction(sub(position, origin)).unwrap_or(heading);
         let velocity = add(
-            scale(heading, self.speed.sample(rng)),
-            scale(outward, self.radial_velocity.sample(rng)),
+            scale(heading, speed.sample(rng)),
+            scale(outward, radial_velocity.sample(rng)),
         );
         Some(ParticleInit {
             position,
             velocity,
-            lifetime: self.lifetime.sample(rng),
-            size: self.size.sample(rng),
-            aspect_ratio: self.aspect_ratio,
-            rotation_rad: self.rotation_rad.sample(rng),
-            angular_velocity_rad: self.angular_velocity_rad.sample(rng),
-            size_curve: self.size_curve,
-            color_curve: self.color_curve,
-            particle_shape: self.particle_shape,
-            blend: self.blend,
-            align_to_velocity: self.align_to_velocity,
-            user_data: self.user_data,
+            lifetime: lifetime.sample(rng),
+            size: size.sample(rng),
+            aspect_ratio,
+            rotation_rad: rotation_rad.sample(rng),
+            angular_velocity_rad: angular_velocity_rad.sample(rng),
+            size_curve,
+            color_curve,
+            particle_shape,
+            blend,
+            align_to_velocity,
+            user_data,
         })
     }
 }

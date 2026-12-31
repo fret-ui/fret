@@ -372,6 +372,7 @@ impl TrackpadHandoff {
 
 /// Normalized wheel or trackpad input carrying its physical sequence through routing.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct NativeScroll {
     /// Source identity, timestamp, position, displacement, and gesture phase.
     pub sample: ScrollSample,
@@ -382,6 +383,19 @@ pub struct NativeScroll {
 }
 
 impl NativeScroll {
+    /// Associates a sample with its modifiers and optional trackpad session state.
+    pub fn new(
+        sample: ScrollSample,
+        modifiers: Modifiers,
+        state: Option<ScrollSessionState>,
+    ) -> Self {
+        Self {
+            sample,
+            modifiers,
+            state,
+        }
+    }
+
     /// Builds a terminal cancellation for an existing sequence at the given nanosecond timestamp.
     pub fn cancel(source: ScrollSourceId, time_ns: u64) -> Self {
         Self {
@@ -633,6 +647,7 @@ impl TrackpadStream {
 
 /// Identifies the specific overlay opening that received a wheel sample.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct WheelOverlay {
     /// Retained surface containing the overlay.
     pub surface: crate::SurfaceId,
@@ -640,6 +655,17 @@ pub struct WheelOverlay {
     pub root: fret_core::NodeId,
     /// Generation distinguishing this presentation from a later reopening of the same layer.
     pub opening: u64,
+}
+
+impl WheelOverlay {
+    /// Identifies the overlay opening hit by a wheel sample.
+    pub fn new(surface: crate::SurfaceId, root: fret_core::NodeId, opening: u64) -> Self {
+        Self {
+            surface,
+            root,
+            opening,
+        }
+    }
 }
 
 /// Tracks fractional wheel input per device so a closing overlay's remaining

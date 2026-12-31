@@ -602,33 +602,33 @@ pub(super) fn run_t09() {
     let right_module = compile_right();
 
     let catalog_a = AssetCatalog::new([
-        AssetInfo {
-            id: AssetId(SHARED_KEY),
-            reference: "meshes/doc_a/oak.mesh".into(),
-            name: "DocA_OakMesh".into(),
-            asset_type: "Mesh".into(),
-        },
-        AssetInfo {
-            id: AssetId(99),
-            reference: "meshes/doc_a/pine.mesh".into(),
-            name: "DocA_PineMesh".into(),
-            asset_type: "Mesh".into(),
-        },
+        AssetInfo::new(
+            AssetId(SHARED_KEY),
+            "meshes/doc_a/oak.mesh",
+            "DocA_OakMesh",
+            "Mesh",
+        ),
+        AssetInfo::new(
+            AssetId(99),
+            "meshes/doc_a/pine.mesh",
+            "DocA_PineMesh",
+            "Mesh",
+        ),
     ])
     .unwrap();
     let catalog_b = AssetCatalog::new([
-        AssetInfo {
-            id: AssetId(SHARED_KEY),
-            reference: "meshes/doc_b/basalt.mesh".into(),
-            name: "DocB_BasaltMesh".into(),
-            asset_type: "Mesh".into(),
-        },
-        AssetInfo {
-            id: AssetId(99),
-            reference: "meshes/doc_b/granite.mesh".into(),
-            name: "DocB_GraniteMesh".into(),
-            asset_type: "Mesh".into(),
-        },
+        AssetInfo::new(
+            AssetId(SHARED_KEY),
+            "meshes/doc_b/basalt.mesh",
+            "DocB_BasaltMesh",
+            "Mesh",
+        ),
+        AssetInfo::new(
+            AssetId(99),
+            "meshes/doc_b/granite.mesh",
+            "DocB_GraniteMesh",
+            "Mesh",
+        ),
     ])
     .unwrap();
 
@@ -989,7 +989,7 @@ pub(super) fn run_t09() {
     right.step_ms(160);
     assert!(right.ui.tree.layers().contains(picker_panel));
 
-    let picker_search = right.ui.controls.control(picker.parts().search).unwrap();
+    let picker_search = right.ui.controls.control(picker.parts().search()).unwrap();
     let picker_input = right
         .ui
         .controls

@@ -352,13 +352,9 @@ impl UiReflect for Entry {
 #[test]
 fn switching_selection_retires_widget_gestures_for_the_same_field() {
     let mut ui = Harness::new();
-    ui.inspector.widgets.register_tag(
-        "curve",
-        FieldWidget {
-            part: "curve".into(),
-            kind: FieldWidgetKind::Curve1D,
-        },
-    );
+    ui.inspector
+        .widgets
+        .register_tag("curve", FieldWidget::new("curve", FieldWidgetKind::Curve1D));
     ui.inspector
         .widgets
         .tag_field(SchemaId("Entry".into()), "curve", "curve");
@@ -391,7 +387,7 @@ fn switching_selection_retires_widget_gestures_for_the_same_field() {
                 .collect(),
         )
     };
-    let mut sink = ReflectedSink(&mut ui.entries);
+    let mut sink = ReflectedSink::new(&mut ui.entries);
     let old_error = ui
         .inspector
         .commit_curve(
@@ -426,13 +422,9 @@ fn rejected_canvas_gestures_keep_the_live_drafts_and_begin_snapshots() {
         ("curve", FieldWidgetKind::Curve1D),
         ("ramp", FieldWidgetKind::Gradient),
     ] {
-        ui.inspector.widgets.register_tag(
-            path,
-            FieldWidget {
-                part: path.into(),
-                kind,
-            },
-        );
+        ui.inspector
+            .widgets
+            .register_tag(path, FieldWidget::new(path, kind));
         ui.inspector
             .widgets
             .tag_field(SchemaId("Entry".into()), path, path);
@@ -459,7 +451,7 @@ fn rejected_canvas_gestures_keep_the_live_drafts_and_begin_snapshots() {
     let ramp_live = ramp.snapshot();
 
     let before = ["curve", "ramp"].map(|path| ui.entries.0[&target(A)].values[path].clone());
-    let mut sink = ReflectedSink(&mut ui.entries);
+    let mut sink = ReflectedSink::new(&mut ui.entries);
     let mut recording = HistorySink::new(&mut history, &mut sink);
     let mut other_curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).unwrap();
     other_curve.restore(&curve_baseline);
@@ -634,16 +626,7 @@ impl Harness {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let module = compile_skin(skin);
         let selection = store.path("ledger_model");
-        assert!(
-            store.set(
-                selection,
-                InspectorModel {
-                    document: DOCUMENT,
-                    targets: vec![A]
-                }
-                .to_value()
-            )
-        );
+        assert!(store.set(selection, InspectorModel::new(DOCUMENT, vec![A]).to_value()));
         let fields = store.path("ledger_fields");
         assert!(store.set(fields, UiValue::List([].into())));
         let rows = store.path("ledger_rows");
@@ -788,7 +771,7 @@ impl Harness {
                 &self.store,
                 &self.mount,
                 &action,
-                &mut ReflectedSink(&mut self.entries),
+                &mut ReflectedSink::new(&mut self.entries),
             );
             assert_ne!(result, InspectorAction::Forward);
             outcomes.push(result);
@@ -879,11 +862,11 @@ component FlatNumber(inout value: Number?, row_id: String) wraps headless::DragN
                 &ui.store,
                 &ui.mount,
                 published,
-                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut ui.entries)),
+                &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut ui.entries)),
             );
             if phase == EditPhase::Commit {
                 assert!(
-                    matches!(outcome, InspectorAction::Applied(receipt) if receipt.applied.changes.len() == 2)
+                    matches!(outcome, InspectorAction::Applied(receipt) if receipt.applied().changes().len() == 2)
                 );
                 assert!(delta.replace(offset).is_none());
             } else {
@@ -902,7 +885,7 @@ component FlatNumber(inout value: Number?, row_id: String) wraps headless::DragN
     assert_eq!(history.undo_len(), 1);
     assert!(
         history
-            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+            .try_undo(|edits| ReflectedSink::new(&mut ui.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
@@ -1014,7 +997,7 @@ fn duplicate_and_invalid_map_renames_keep_the_same_focused_draft() {
         .commit_map_key(
             pending,
             Some("four".into()),
-            &mut ReflectedSink(&mut ui.entries),
+            &mut ReflectedSink::new(&mut ui.entries),
         )
         .unwrap();
     ui.refresh();
@@ -1023,7 +1006,7 @@ fn duplicate_and_invalid_map_renames_keep_the_same_focused_draft() {
         Some("4")
     );
     ui.inspector
-        .remove_map_key(pending, &mut ReflectedSink(&mut ui.entries))
+        .remove_map_key(pending, &mut ReflectedSink::new(&mut ui.entries))
         .unwrap();
     ui.refresh();
     assert!(ui.inspector.map_draft(pending).is_none());
@@ -1044,7 +1027,7 @@ fn map_delete_precedes_queued_rename_and_authored_actions_keep_their_queue_posit
         InspectorAction::Handled,
         InspectorAction::Applied(presence),
         InspectorAction::Applied(add),
-    ] if delete.applied.path == "keys" && presence.applied.path == "maybe" && add.applied.path == "items"));
+    ] if delete.applied().path() == "keys" && presence.applied().path() == "maybe" && add.applied().path() == "items"));
     assert_eq!(
         ui.entries.resolve(target(A)).unwrap().get_field("keys"),
         Some(object([("2", "two".into())]))
@@ -1062,7 +1045,7 @@ fn external_list_reorder_invalidates_rejected_indexed_draft() {
             "items[0]",
             None,
             99_i64.into(),
-            &mut ReflectedSink(&mut ui.entries),
+            &mut ReflectedSink::new(&mut ui.entries),
         )
         .unwrap_err();
     assert_eq!(issue.code, "item.locked");
@@ -1075,7 +1058,7 @@ fn external_list_reorder_invalidates_rejected_indexed_draft() {
 
     assert!(
         ui.inspector
-            .commit_field_draft("items[0]", None, &mut ReflectedSink(&mut ui.entries))
+            .commit_field_draft("items[0]", None, &mut ReflectedSink::new(&mut ui.entries))
             .is_err()
     );
     assert_eq!(
@@ -1138,8 +1121,8 @@ fn rejection_preserves_text_and_atomic_rollback_replays_the_other_target() {
     );
     assert_eq!(ui.tree.focused(), Some(editor));
     assert_eq!(
-        ui.inspector.draft("title", None).unwrap().mode,
-        EditMode::Absolute("reserved".into())
+        ui.inspector.draft("title", None).unwrap().mode(),
+        &EditMode::Absolute("reserved".into())
     );
     for id in [A, B] {
         assert_eq!(
@@ -1153,7 +1136,7 @@ fn rejection_preserves_text_and_atomic_rollback_replays_the_other_target() {
     ui.refresh();
     let issue = ui
         .inspector
-        .commit_field_draft("title", None, &mut ReflectedSink(&mut ui.entries))
+        .commit_field_draft("title", None, &mut ReflectedSink::new(&mut ui.entries))
         .unwrap_err();
     assert_eq!(issue.code, "edit.conflict");
     assert_eq!(
@@ -1171,8 +1154,8 @@ fn view_field(ui: &Harness, path: &str) -> fret_inspector::FieldView {
         .view()
         .sections
         .into_iter()
-        .flat_map(|section| section.fields)
-        .find(|field| field.meta.path == path)
+        .flat_map(fret_inspector::SectionView::into_fields)
+        .find(|field| field.meta().path == path)
         .unwrap()
 }
 
@@ -1181,7 +1164,7 @@ fn favorite_paths(controller: &InspectorController) -> Vec<smol_str::SmolStr> {
         .view()
         .favorites()
         .iter()
-        .map(|field| field.meta.path.clone())
+        .map(|field| field.meta().path.clone())
         .collect()
 }
 
@@ -1233,12 +1216,12 @@ fn favorites_restore_in_host_order_across_schemas_and_search() {
     let items = view
         .sections
         .iter()
-        .flat_map(|section| &section.fields)
-        .find(|field| field.meta.path == "items")
+        .flat_map(|section| section.fields())
+        .find(|field| field.meta().path == "items")
         .unwrap();
-    assert_eq!(view.favorites()[1], items.children[0]);
-    assert!(items.children[0].favorite);
-    assert!(!items.favorite);
+    assert_eq!(view.favorites()[1], items.children()[0]);
+    assert!(items.children()[0].favorite());
+    assert!(!items.favorite());
     controller
         .folds
         .set(entry.clone(), GroupId("Description".into()), true);
@@ -1352,7 +1335,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
             &ui.store,
             &ui.mount,
             &action,
-            &mut HistorySink::new(history, &mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(history, &mut ReflectedSink::new(&mut ui.entries)),
         )
     };
     let assert_same_view = |ui: &Harness| {
@@ -1360,7 +1343,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
         assert_eq!(&ui.inspector.view().favorites()[0], &canonical);
         canonical
     };
-    assert_eq!(assert_same_view(&ui).value, Consensus::Mixed);
+    assert_eq!(assert_same_view(&ui).value(), &Consensus::Mixed);
     for terminal in [EditPhase::Cancel, EditPhase::Commit] {
         let tx = TransactionId::allocate();
         for phase in [EditPhase::Begin, EditPhase::Live] {
@@ -1369,8 +1352,8 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
                 InspectorAction::Handled
             );
             assert_eq!(
-                assert_same_view(&ui).draft.unwrap().mode,
-                EditMode::Absolute("Wool".into())
+                assert_same_view(&ui).draft().unwrap().mode(),
+                &EditMode::Absolute("Wool".into())
             );
             assert_eq!(history.undo_len(), 0);
         }
@@ -1393,26 +1376,29 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
         let result = deliver(&mut ui, &mut history, favorite, tx, terminal, "Wool");
         if terminal == EditPhase::Cancel {
             assert_eq!(result, InspectorAction::Handled);
-            assert_eq!(assert_same_view(&ui).value, Consensus::Mixed);
+            assert_eq!(assert_same_view(&ui).value(), &Consensus::Mixed);
         } else {
             assert!(
-                matches!(result, InspectorAction::Applied(receipt) if receipt.applied.changes.len() == 2)
+                matches!(result, InspectorAction::Applied(receipt) if receipt.applied().changes().len() == 2)
             );
-            assert_eq!(assert_same_view(&ui).value, Consensus::Same("Wool".into()));
+            assert_eq!(
+                assert_same_view(&ui).value(),
+                &Consensus::Same("Wool".into())
+            );
         }
-        assert!(assert_same_view(&ui).draft.is_none());
+        assert!(assert_same_view(&ui).draft().is_none());
         ui.refresh();
     }
     assert_eq!(history.undo_len(), 1);
     assert!(
         history
-            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+            .try_undo(|edits| ReflectedSink::new(&mut ui.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
     );
     ui.refresh();
-    assert_eq!(assert_same_view(&ui).value, Consensus::Mixed);
+    assert_eq!(assert_same_view(&ui).value(), &Consensus::Mixed);
 
     ui.entries.0.get_mut(&target(B)).unwrap().title_locked = true;
     ui.refresh();
@@ -1421,9 +1407,9 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
             matches!(deliver(&mut ui, &mut history, source, TransactionId::allocate(), EditPhase::Commit, "Blocked"), InspectorAction::Rejected(issue) if issue.code == "field.read_only")
         );
     }
-    assert!(assert_same_view(&ui).read_only);
+    assert!(assert_same_view(&ui).read_only());
     assert_eq!(
-        assert_same_view(&ui).read_only_reason.as_deref(),
+        assert_same_view(&ui).read_only_reason(),
         Some("Locked by permissions")
     );
     ui.entries.0.get_mut(&target(B)).unwrap().title_locked = false;
@@ -1434,7 +1420,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
             matches!(deliver(&mut ui, &mut history, source, TransactionId::allocate(), EditPhase::Begin, "Blocked"), InspectorAction::Rejected(issue) if issue.code == "field.read_only")
         );
     }
-    assert!(assert_same_view(&ui).driven);
+    assert!(assert_same_view(&ui).driven());
     assert_eq!(history.undo_len(), 0);
 
     ui.inspector.set_field_driven("title", false);
@@ -1444,7 +1430,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
         matches!(deliver(&mut ui, &mut history, favorite, TransactionId::allocate(), EditPhase::Commit, "reserved"), InspectorAction::Rejected(issue) if issue.code == "name.reserved")
     );
     assert_eq!(
-        assert_same_view(&ui).draft.unwrap().issue.unwrap().code,
+        assert_same_view(&ui).draft().unwrap().issue().unwrap().code,
         "name.reserved"
     );
     ui.refresh();
@@ -1458,9 +1444,12 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
     let pair = rows(&ui);
     let favorite = ui.editor_for_row(pair[0]["id"].as_str().unwrap());
     assert!(
-        matches!(deliver(&mut ui, &mut history, favorite, TransactionId::allocate(), EditPhase::Commit, "Silk"), InspectorAction::Applied(receipt) if receipt.applied.changes.len() == 1)
+        matches!(deliver(&mut ui, &mut history, favorite, TransactionId::allocate(), EditPhase::Commit, "Silk"), InspectorAction::Applied(receipt) if receipt.applied().changes().len() == 1)
     );
-    assert_eq!(assert_same_view(&ui).value, Consensus::Same("Silk".into()));
+    assert_eq!(
+        assert_same_view(&ui).value(),
+        &Consensus::Same("Silk".into())
+    );
     assert_eq!(history.undo_len(), 1);
 }
 
@@ -1485,16 +1474,10 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let selection = store.path("selection");
-    assert!(
-        store.set(
-            selection,
-            InspectorModel {
-                document: DOCUMENT,
-                targets: vec![A, B],
-            }
-            .to_value(),
-        )
-    );
+    assert!(store.set(
+        selection,
+        InspectorModel::new(DOCUMENT, vec![A, B]).to_value(),
+    ));
     let mut entries = Entries(BTreeMap::from([
         (target(A), Entry::new()),
         (target(B), Entry::new()),
@@ -1646,7 +1629,7 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
                 &store,
                 &mount,
                 request,
-                &mut ReflectedSink(entries),
+                &mut ReflectedSink::new(entries),
             );
             if proposal.phase != EditPhase::Commit {
                 assert_eq!(result, InspectorAction::Handled);
@@ -1655,7 +1638,7 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
             let InspectorAction::Applied(receipt) = result else {
                 panic!("expected an applied edit, got {result:?}");
             };
-            assert_eq!(receipt.applied.changes.len(), 2);
+            assert_eq!(receipt.applied().changes().len(), 2);
             assert!(delta.is_none(), "duplicate commit for {input:?}");
             delta = Some(if !matches!(input, NumberInput::Text) {
                 let EditMode::RelativeDelta(delta) = proposal.mode else {
@@ -1744,19 +1727,16 @@ fn generic_read_only_reasons_and_driven_fields_project_independently() {
     ui.entries.0.get_mut(&target(A)).unwrap().weight_locked = true;
     ui.refresh();
     let weight = view_field(&ui, "weight");
-    assert!(weight.read_only);
-    assert_eq!(
-        weight.read_only_reason.as_deref(),
-        Some("Locked by permissions")
-    );
-    assert!(!weight.driven);
+    assert!(weight.read_only());
+    assert_eq!(weight.read_only_reason(), Some("Locked by permissions"));
+    assert!(!weight.driven());
     ui.inspector.set_field_driven("weight", true);
     ui.refresh();
-    assert!(view_field(&ui, "weight").driven);
+    assert!(view_field(&ui, "weight").driven());
     ui.inspector.set_field_driven("weight", false);
     ui.refresh();
-    assert!(!view_field(&ui, "weight").driven);
-    assert!(view_field(&ui, "weight").read_only);
+    assert!(!view_field(&ui, "weight").driven());
+    assert!(view_field(&ui, "weight").read_only());
 }
 
 #[test]
@@ -1786,7 +1766,7 @@ fn unmounting_an_editor_retires_its_absolute_draft() {
                 &ui.store,
                 &ui.mount,
                 &action,
-                &mut ReflectedSink(&mut ui.entries)
+                &mut ReflectedSink::new(&mut ui.entries)
             ),
             InspectorAction::Handled
         );
@@ -1806,7 +1786,7 @@ fn consensus_keeps_null_distinct_and_reports_per_axis_keyframes_and_inheritance(
     let mut ui = Harness::new();
     ui.inspector.set_selection(DOCUMENT, [A, B]);
     ui.refresh();
-    assert_eq!(view_field(&ui, "maybe").value, Consensus::SameNull);
+    assert_eq!(view_field(&ui, "maybe").value(), &Consensus::SameNull);
     let b = ui.entries.0.get_mut(&target(B)).unwrap();
     b.values.insert("maybe", "some".into());
     b.values.insert("offset", UiValue::Vec2([4.0, 9.0]));
@@ -1818,12 +1798,12 @@ fn consensus_keeps_null_distinct_and_reports_per_axis_keyframes_and_inheritance(
         UiValue::Color(Color::from_linear(2.0, 0.5, 0.25, 0.5)),
     );
     ui.refresh();
-    assert_eq!(view_field(&ui, "maybe").value, Consensus::Mixed);
+    assert_eq!(view_field(&ui, "maybe").value(), &Consensus::Mixed);
     for path in ["offset", "position", "rotation", "tint"] {
         let field = view_field(&ui, path);
-        assert_eq!(field.value, Consensus::Mixed);
-        assert!(matches!(field.channels[0].value, Consensus::Same(_)));
-        assert_eq!(field.channels.last().unwrap().value, Consensus::Mixed);
+        assert_eq!(field.value(), &Consensus::Mixed);
+        assert!(matches!(field.channels()[0].value(), Consensus::Same(_)));
+        assert_eq!(field.channels().last().unwrap().value(), &Consensus::Mixed);
     }
 
     for (keyframe, animated, mark) in [
@@ -1839,38 +1819,38 @@ fn consensus_keeps_null_distinct_and_reports_per_axis_keyframes_and_inheritance(
             entry.animated = animated;
         }
         ui.refresh();
-        assert_eq!(view_field(&ui, "weight").keyframe, Consensus::Same(mark));
+        assert_eq!(view_field(&ui, "weight").keyframe(), &Consensus::Same(mark));
     }
     ui.entries.0.get_mut(&target(A)).unwrap().keyframes = Some(BTreeMap::new());
     ui.refresh();
-    assert_eq!(view_field(&ui, "weight").keyframe, Consensus::Mixed);
+    assert_eq!(view_field(&ui, "weight").keyframe(), &Consensus::Mixed);
     ui.inspector
-        .toggle_keyframe("weight", &mut ReflectedSink(&mut ui.entries))
+        .toggle_keyframe("weight", &mut ReflectedSink::new(&mut ui.entries))
         .unwrap();
     ui.refresh();
     assert_eq!(
-        view_field(&ui, "weight").keyframe,
-        Consensus::Same(KeyframeMark::KeyedAtPlayhead)
+        view_field(&ui, "weight").keyframe(),
+        &Consensus::Same(KeyframeMark::KeyedAtPlayhead)
     );
     assert_eq!(
-        view_field(&ui, "weight").override_state,
-        Consensus::Same(OverrideState::Overridden)
+        view_field(&ui, "weight").override_state(),
+        &Consensus::Same(OverrideState::Overridden)
     );
     let mut history = EditHistory::<DocumentEdit>::default();
     ui.inspector
         .revert_override(
             "weight",
-            &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut ui.entries)),
         )
         .unwrap();
     ui.refresh();
     assert_eq!(
-        view_field(&ui, "weight").override_state,
-        Consensus::Same(OverrideState::Inherited)
+        view_field(&ui, "weight").override_state(),
+        &Consensus::Same(OverrideState::Inherited)
     );
     assert_eq!(
-        view_field(&ui, "weight").value,
-        Consensus::Same(17.0.into())
+        view_field(&ui, "weight").value(),
+        &Consensus::Same(17.0.into())
     );
     assert!(
         history
@@ -1878,7 +1858,7 @@ fn consensus_keeps_null_distinct_and_reports_per_axis_keyframes_and_inheritance(
                 let [edit] = edits else {
                     panic!("expected one document edit")
                 };
-                ReflectedSink(&mut ui.entries)
+                ReflectedSink::new(&mut ui.entries)
                     .apply(edit.reversed())
                     .map(drop)
             })
@@ -1886,13 +1866,13 @@ fn consensus_keeps_null_distinct_and_reports_per_axis_keyframes_and_inheritance(
     );
     ui.refresh();
     assert_eq!(
-        view_field(&ui, "weight").value,
-        Consensus::Same(42.0.into())
+        view_field(&ui, "weight").value(),
+        &Consensus::Same(42.0.into())
     );
     ui.entries.0.remove(&target(B));
     ui.refresh();
     assert!(
-        matches!(view_field(&ui, "maybe").value, Consensus::Unavailable(reason) if reason.0 == "target.unavailable")
+        matches!(view_field(&ui, "maybe").value(), Consensus::Unavailable(reason) if reason.0 == "target.unavailable")
     );
 }
 
@@ -1908,7 +1888,7 @@ fn keyframe_history_replays_at_the_captured_frame_after_the_playhead_moves() {
     ui.inspector
         .toggle_keyframe(
             "weight",
-            &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut ui.entries)),
         )
         .unwrap();
     let entry = ui.entries.0.get_mut(&target(A)).unwrap();
@@ -1925,7 +1905,7 @@ fn keyframe_history_replays_at_the_captured_frame_after_the_playhead_moves() {
                 let [edit] = edits else {
                     panic!("expected one document edit")
                 };
-                ReflectedSink(&mut ui.entries)
+                ReflectedSink::new(&mut ui.entries)
                     .apply(edit.reversed())
                     .map(drop)
             })
@@ -1941,7 +1921,9 @@ fn keyframe_history_replays_at_the_captured_frame_after_the_playhead_moves() {
                 let [edit] = edits else {
                     panic!("expected one document edit")
                 };
-                ReflectedSink(&mut ui.entries).apply(edit.clone()).map(drop)
+                ReflectedSink::new(&mut ui.entries)
+                    .apply(edit.clone())
+                    .map(drop)
             })
             .unwrap()
     );
@@ -1953,7 +1935,7 @@ fn keyframe_history_replays_at_the_captured_frame_after_the_playhead_moves() {
     // The inspector still shows frame 20 when the playhead moves before dispatch.
     ui.entries.0.get_mut(&target(A)).unwrap().playhead = 10;
     ui.inspector
-        .toggle_keyframe("weight", &mut ReflectedSink(&mut ui.entries))
+        .toggle_keyframe("weight", &mut ReflectedSink::new(&mut ui.entries))
         .unwrap();
     assert_eq!(
         ui.entries.0[&target(A)].keyframes,
@@ -1969,32 +1951,26 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
         InspectorAction::Applied(_)
     ));
     assert_eq!(
-        view_field(&ui, "maybe").presence,
-        Some(Consensus::Same(true))
+        view_field(&ui, "maybe").presence(),
+        Some(&Consensus::Same(true))
     );
     assert!(matches!(
         ui.activate("presence"),
         InspectorAction::Applied(_)
     ));
     assert_eq!(
-        view_field(&ui, "maybe").presence,
-        Some(Consensus::Same(false))
+        view_field(&ui, "maybe").presence(),
+        Some(&Consensus::Same(false))
     );
     for button in ["add_sample", "move_third", "remove_first"] {
         assert!(matches!(ui.activate(button), InspectorAction::Applied(_)));
     }
     assert_eq!(
-        view_field(&ui, "items").value,
-        Consensus::Same(UiValue::List([0_i64.into(), 20_i64.into()].into()))
+        view_field(&ui, "items").value(),
+        &Consensus::Same(UiValue::List([0_i64.into(), 20_i64.into()].into()))
     );
-    let curve_widget = FieldWidget {
-        part: "bezier".into(),
-        kind: FieldWidgetKind::Curve1D,
-    };
-    let gradient_widget = FieldWidget {
-        part: "ramp".into(),
-        kind: FieldWidgetKind::Gradient,
-    };
+    let curve_widget = FieldWidget::new("bezier", FieldWidgetKind::Curve1D);
+    let gradient_widget = FieldWidget::new("ramp", FieldWidgetKind::Gradient);
     ui.inspector
         .widgets
         .register_tag("Curve1D", curve_widget.clone());
@@ -2004,8 +1980,8 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
     ui.inspector
         .widgets
         .register_kind(FieldKindId::List, gradient_widget.clone());
-    assert_eq!(view_field(&ui, "curve").widget, Some(curve_widget));
-    assert_eq!(view_field(&ui, "ramp").widget, Some(gradient_widget));
+    assert_eq!(view_field(&ui, "curve").widget(), Some(&curve_widget));
+    assert_eq!(view_field(&ui, "ramp").widget(), Some(&gradient_widget));
 
     let mut curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).unwrap();
     let key = curve.add_key([0.5, 0.2]).unwrap();
@@ -2031,7 +2007,7 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
                         .collect(),
                 )
             },
-            &mut HistorySink::new(&mut curve_history, &mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut curve_history, &mut ReflectedSink::new(&mut ui.entries)),
         )
         .unwrap()
         .unwrap();
@@ -2042,7 +2018,7 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
                 let [edit] = edits else {
                     panic!("expected one document edit")
                 };
-                ReflectedSink(&mut ui.entries)
+                ReflectedSink::new(&mut ui.entries)
                     .apply(edit.reversed())
                     .map(drop)
             })
@@ -2070,7 +2046,7 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
             &mut gradient,
             ramp_gesture,
             |ramp| UiValue::List(ramp.stops().iter().map(|stop| stop.color.into()).collect()),
-            &mut HistorySink::new(&mut ramp_history, &mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut ramp_history, &mut ReflectedSink::new(&mut ui.entries)),
         )
         .unwrap()
         .unwrap();
@@ -2081,7 +2057,7 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
                 let [edit] = edits else {
                     panic!("expected one document edit")
                 };
-                ReflectedSink(&mut ui.entries)
+                ReflectedSink::new(&mut ui.entries)
                     .apply(edit.reversed())
                     .map(drop)
             })
@@ -2101,26 +2077,26 @@ mod drag_history {
     use fret_inspector::{EditValue, GestureEditCoalescer, TargetEdit, WriteRejection};
 
     fn change(values: &[(TargetId, i64, i64)]) -> DocumentEdit {
-        DocumentEdit {
-            label: "Drag".into(),
-            path: "items[0]".into(),
-            changes: values
+        DocumentEdit::new(
+            "Drag",
+            "items[0]",
+            values
                 .iter()
-                .map(|&(id, before, after)| TargetEdit {
-                    target: target(id),
-                    before: EditValue::Field(before.into()),
-                    after: EditValue::Field(after.into()),
+                .map(|&(id, before, after)| {
+                    TargetEdit::new(
+                        target(id),
+                        EditValue::Field(before.into()),
+                        EditValue::Field(after.into()),
+                    )
                 })
                 .collect(),
-        }
+        )
     }
 
     #[test]
     fn d03_outer_sink_receives_boundaries_once_and_cancel_discards_pending() {
         use fret_inspector::EditReceipt;
-        let receipt = |values: &[_]| EditReceipt {
-            applied: change(values),
-        };
+        let receipt = |values: &[_]| EditReceipt::new(change(values));
         let mut outer = Vec::new();
         {
             let mut record = |edit| outer.push(edit);
@@ -2150,7 +2126,7 @@ mod drag_history {
             let [edit] = commands else {
                 panic!("{commands:?}")
             };
-            ReflectedSink(entries).apply(edit.reversed()).map(drop)
+            ReflectedSink::new(entries).apply(edit.reversed()).map(drop)
         })
     }
 
@@ -2180,7 +2156,7 @@ mod drag_history {
                     drag.push(
                         1,
                         42,
-                        ReflectedSink(&mut entries)
+                        ReflectedSink::new(&mut entries)
                             .apply(change(&[(A, 1, 1)]))
                             .unwrap(),
                     );
@@ -2192,7 +2168,9 @@ mod drag_history {
                 drag.push(
                     1,
                     42,
-                    ReflectedSink(&mut entries).apply(change(&step)).unwrap(),
+                    ReflectedSink::new(&mut entries)
+                        .apply(change(&step))
+                        .unwrap(),
                 );
             }
         }
@@ -2207,7 +2185,9 @@ mod drag_history {
                     let [edit] = commands else {
                         panic!("{commands:?}")
                     };
-                    ReflectedSink(&mut entries).apply(edit.clone()).map(drop)
+                    ReflectedSink::new(&mut entries)
+                        .apply(edit.clone())
+                        .map(drop)
                 })
                 .unwrap()
         );
@@ -2256,7 +2236,9 @@ mod drag_history {
             {
                 let mut drag = GestureEditCoalescer::new(&mut history);
                 for step in samples {
-                    let receipt = ReflectedSink(&mut entries).apply(change(&step)).unwrap();
+                    let receipt = ReflectedSink::new(&mut entries)
+                        .apply(change(&step))
+                        .unwrap();
                     drag.push(1, 42, receipt);
                 }
             }
@@ -2285,7 +2267,7 @@ mod drag_history {
         drag.push(
             1,
             42,
-            ReflectedSink(&mut entries)
+            ReflectedSink::new(&mut entries)
                 .apply(change(&[(A, 10, 11)]))
                 .unwrap(),
         );
@@ -2305,12 +2287,19 @@ mod drag_history {
             type Receipt = EditReceipt;
             type Rejection = WriteRejection;
             fn apply(&mut self, applied: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
-                Ok(EditReceipt { applied })
+                Ok(EditReceipt::new(applied))
             }
         }
         let duplicate = change(&[(A, 1, 2), (A, 2, 3)]);
-        let mut invalid = change(&[(A, 1, 2)]);
-        invalid.changes[0].after = EditValue::Override(None);
+        let invalid = DocumentEdit::new(
+            "Drag",
+            "items[0]",
+            vec![TargetEdit::new(
+                target(A),
+                EditValue::Field(1_i64.into()),
+                EditValue::Override(None),
+            )],
+        );
         let valid = change(&[(A, 0, 1)]);
         let mut history = EditHistory::default();
         {
@@ -2329,11 +2318,12 @@ mod drag_history {
         {
             let mut drag = GestureEditCoalescer::new(&mut history);
             for i in 0..256 {
-                let mut applied = change(&[(A, i, i + 1), (B, 10 + i, 11 + i)]);
+                let mut transitions = [(A, i, i + 1), (B, 10 + i, 11 + i)];
                 if i % 2 != 0 {
-                    applied.changes.reverse();
+                    transitions.reverse();
                 }
-                let receipt = fret_inspector::EditReceipt { applied };
+                let applied = change(&transitions);
+                let receipt = fret_inspector::EditReceipt::new(applied);
                 if i == 0 {
                     drag.push(1, 42, receipt);
                 } else {
@@ -2354,10 +2344,18 @@ mod drag_history {
         use fret_inspector::EditReceipt;
         let first = change(&[(A, 0, 1), (B, 10, 11)]);
         let next = change(&[(A, 1, 2), (B, 11, 12)]);
-        let mut other_document = next.clone();
-        for edit in &mut other_document.changes {
-            edit.target.document = DocumentId(6);
-        }
+        let other_document = DocumentEdit::new(
+            next.label(),
+            next.path(),
+            next.changes()
+                .iter()
+                .map(|edit| {
+                    let mut target = edit.target();
+                    target.document = DocumentId(6);
+                    TargetEdit::new(target, edit.before().clone(), edit.after().clone())
+                })
+                .collect(),
+        );
         for (epoch, token, second) in [
             (2, 1, next.clone()),
             (1, 2, next.clone()),
@@ -2367,29 +2365,14 @@ mod drag_history {
             (
                 1,
                 1,
-                DocumentEdit {
-                    path: "items[1]".into(),
-                    ..next.clone()
-                },
+                DocumentEdit::new(next.label(), "items[1]", next.changes().to_vec()),
             ),
         ] {
             let mut history = EditHistory::default();
             {
                 let mut drag = GestureEditCoalescer::new(&mut history);
-                drag.push(
-                    1,
-                    1,
-                    EditReceipt {
-                        applied: first.clone(),
-                    },
-                );
-                drag.push(
-                    epoch,
-                    token,
-                    EditReceipt {
-                        applied: second.clone(),
-                    },
-                );
+                drag.push(1, 1, EditReceipt::new(first.clone()));
+                drag.push(epoch, token, EditReceipt::new(second.clone()));
             }
             assert_eq!(history.undo_len(), 2);
             assert_eq!(history.undo_entry().unwrap().commands(), [second]);
@@ -2433,13 +2416,8 @@ fn mixed_inventory_preserves_every_reference_and_retries_after_rejected_publicat
     let mut session =
         InspectorSession::attach(&tree, &mut store, mount, parts.root(), inspector).unwrap();
     session.sync_reflection(&mut tree, &entries);
-    let catalog = AssetCatalog::new([AssetInfo {
-        id: AssetId(1),
-        reference: "mesh/1".into(),
-        name: "Chair".into(),
-        asset_type: "Mesh".into(),
-    }])
-    .unwrap();
+    let catalog =
+        AssetCatalog::new([AssetInfo::new(AssetId(1), "mesh/1", "Chair", "Mesh")]).unwrap();
     for attempt in 0..2 {
         session
             .publish_with_catalog(&mut tree, &mut store, &catalog)
@@ -2490,13 +2468,8 @@ fn a01_catalog_changes_refresh_session_without_document_writes() {
     let mut session =
         InspectorSession::attach(&tree, &mut store, mount, parts.root(), inspector).unwrap();
     session.sync_reflection(&mut tree, &entries);
-    let mut catalog = AssetCatalog::new([AssetInfo {
-        id: AssetId(1),
-        reference: "mesh/1".into(),
-        name: "Chair".into(),
-        asset_type: "Mesh".into(),
-    }])
-    .unwrap();
+    let mut catalog =
+        AssetCatalog::new([AssetInfo::new(AssetId(1), "mesh/1", "Chair", "Mesh")]).unwrap();
     let mut publish = |catalog: &AssetCatalog, missing: bool| {
         session
             .publish_with_catalog(&mut tree, &mut store, catalog)
@@ -2533,10 +2506,12 @@ fn a01_catalog_changes_refresh_session_without_document_writes() {
         Some("mesh/1".into())
     );
     catalog
-        .upsert(AssetInfo {
-            reference: "mesh/2".into(),
-            ..info
-        })
+        .upsert(AssetInfo::new(
+            info.id,
+            "mesh/2",
+            info.name,
+            info.asset_type,
+        ))
         .unwrap();
     assert!(catalog.by_reference("mesh/1").is_none());
     catalog.clear();

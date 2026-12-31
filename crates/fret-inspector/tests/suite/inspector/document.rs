@@ -72,8 +72,8 @@ fn document_actions_settle_multi_target_drafts_axes_and_overrides() {
     );
     assert_eq!(history.undo_len(), 0);
     assert_eq!(
-        session.controller().draft("title", None).unwrap().mode,
-        EditMode::Absolute("reserved".into())
+        session.controller().draft("title", None).unwrap().mode(),
+        &EditMode::Absolute("reserved".into())
     );
     for id in [A, B] {
         assert_eq!(entries.0[&target(id)].values["title"], "Cloth".into());
@@ -84,7 +84,7 @@ fn document_actions_settle_multi_target_drafts_axes_and_overrides() {
     };
     *tx = TransactionId::allocate();
     assert!(
-        matches!(deliver(&mut session, &mut tree, &mut store, &action, &mut entries, &mut history), InspectorAction::Applied(receipt) if receipt.applied.changes.len() == 2)
+        matches!(deliver(&mut session, &mut tree, &mut store, &action, &mut entries, &mut history), InspectorAction::Applied(receipt) if receipt.applied().changes().len() == 2)
     );
     assert!(session.controller().draft("title", None).is_none());
     let UiAction::SetPath {

@@ -484,7 +484,7 @@ export component Scene() {
         controller
             .drain_events()
             .filter_map(|event| match event {
-                ColorPickerEvent::Edit(edit) => Some(edit.phase),
+                ColorPickerEvent::Edit(edit) => Some(edit.phase()),
                 _ => None,
             })
             .collect::<Vec<_>>()

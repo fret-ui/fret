@@ -43,18 +43,10 @@ fn native_keys_type_printable_text_after_commands_and_outside_preedit() {
 
     let plain = Modifiers::default();
     let mut route = |tree: &mut UiTree, key: Key, text: &str, modifiers, is_synthetic, state| {
-        NativeKey {
-            key_without_modifiers: None,
-            physical_key: None,
-            right_alt: false,
-            key: &key,
-            state,
-            repeat: false,
-            text: Some(text),
-            modifiers,
-            is_synthetic,
-        }
-        .dispatch(|event| controls.dispatch(tree, &mut store, root, event, Default::default()));
+        NativeKey::new(&key, state, modifiers)
+            .with_text(Some(text))
+            .with_synthetic(is_synthetic)
+            .dispatch(|event| controls.dispatch(tree, &mut store, root, event, Default::default()));
     };
     let mut press = |tree: &mut UiTree, key, text, modifiers| {
         route(tree, key, text, modifiers, false, ElementState::Pressed);
@@ -161,18 +153,10 @@ fn synthetic_and_dead_keys_never_enter_the_host_dispatcher() {
         (Key::Character("".into()), false, ""),
     ] {
         for state in [ElementState::Pressed, ElementState::Released] {
-            NativeKey {
-                key_without_modifiers: None,
-                physical_key: None,
-                right_alt: false,
-                key: &key,
-                state,
-                repeat: false,
-                text: Some(text),
-                modifiers: Modifiers::default(),
-                is_synthetic,
-            }
-            .dispatch(|event| -> InputResponse { panic!("unexpected {event:?}") });
+            NativeKey::new(&key, state, Modifiers::default())
+                .with_text(Some(text))
+                .with_synthetic(is_synthetic)
+                .dispatch(|event| -> InputResponse { panic!("unexpected {event:?}") });
         }
     }
 }
@@ -211,17 +195,13 @@ fn physical_primary_shortcuts_work_on_non_latin_layouts_and_shift_case_matches()
         );
     }
     let mut press = |text: &str, physical_key, modifiers| {
-        NativeKey {
-            key: &Key::Character(text.into()),
-            key_without_modifiers: None,
-            physical_key,
-            state: ElementState::Pressed,
-            repeat: false,
-            text: Some(text),
+        NativeKey::new(
+            &Key::Character(text.into()),
+            ElementState::Pressed,
             modifiers,
-            right_alt: false,
-            is_synthetic: false,
-        }
+        )
+        .with_layout(None, physical_key)
+        .with_text(Some(text))
         .dispatch(|event| tree.dispatch(root, event, Default::default()));
     };
     press("Z", None, ctrl_shift);
@@ -260,18 +240,13 @@ fn modified_dead_key_uses_unmodified_ascii_for_shortcuts_without_committing() {
         repeat: false,
         route: Default::default(),
     });
-    NativeKey {
-        key: &Key::Dead(Some('ˋ')),
-        key_without_modifiers: Some(Key::Character("`".into())),
-        physical_key: fret_core::PhysicalKey::from_ascii(b'`'),
-        state: ElementState::Pressed,
-        repeat: false,
-        text: Some("ˋ"),
-        modifiers: ctrl,
-        right_alt: false,
-        is_synthetic: false,
-    }
-    .dispatch(|event| tree.dispatch(root, event, Default::default()));
+    NativeKey::new(&Key::Dead(Some('ˋ')), ElementState::Pressed, ctrl)
+        .with_layout(
+            Some(Key::Character("`".into())),
+            fret_core::PhysicalKey::from_ascii(b'`'),
+        )
+        .with_text(Some("ˋ"))
+        .dispatch(|event| tree.dispatch(root, event, Default::default()));
     assert!(matches!(
         tree.pending_actions(),
         [UiAction::Trigger {
@@ -305,20 +280,15 @@ fn native_context_menu_and_shift_f10_open_at_the_visible_focused_edge() {
     assert!(tree.set_focus_in(root, target));
     tree.set_event_actions(root, &[(EventKind::ContextMenu, ActionId(5))]);
     let mut press = |name, shift, repeat| {
-        NativeKey {
-            key: &Key::Named(name),
-            key_without_modifiers: None,
-            physical_key: None,
-            right_alt: false,
-            state: ElementState::Pressed,
-            repeat,
-            text: None,
-            modifiers: Modifiers {
+        NativeKey::new(
+            &Key::Named(name),
+            ElementState::Pressed,
+            Modifiers {
                 shift,
                 ..Default::default()
             },
-            is_synthetic: false,
-        }
+        )
+        .with_repeat(repeat)
         .dispatch(|event| tree.dispatch(root, event, Default::default()));
     };
     press(NamedKey::F10, false, false);

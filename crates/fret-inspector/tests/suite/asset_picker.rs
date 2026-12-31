@@ -25,12 +25,7 @@ const STAGE: AssetId = AssetId(u64::MAX);
 const GLASS: AssetId = AssetId(75);
 
 fn asset(id: AssetId, reference: &str, name: &str, asset_type: &str) -> AssetInfo {
-    AssetInfo {
-        id,
-        reference: reference.into(),
-        name: name.into(),
-        asset_type: asset_type.into(),
-    }
+    AssetInfo::new(id, reference, name, asset_type)
 }
 
 fn inventory() -> AssetCatalog {
@@ -168,7 +163,7 @@ impl Cabinet {
     }
 
     fn search(&self) -> ControlId {
-        self.runtime.control(self.picker.parts().search).unwrap()
+        self.runtime.control(self.picker.parts().search()).unwrap()
     }
 
     fn popup_open(&self) -> bool {
@@ -271,7 +266,7 @@ impl Cabinet {
         self.tree
             .set_drag_source(source, Some(asset_drag_payload(id)));
         let start = self.center(source);
-        let end = self.center(self.picker.parts().drop_target.unwrap());
+        let end = self.center(self.picker.parts().drop_target().unwrap());
         self.down(start);
         self.move_pointer(start, end);
         self.up(end);
@@ -491,7 +486,7 @@ fn asset_browser_uses_the_pointer_seats_range_and_toggle_modifiers() {
         ui.down(point);
         assert_eq!(
             ui.tree.focused_for_seat(seat),
-            Some(ui.picker.parts().results)
+            Some(ui.picker.parts().results())
         );
         ui.up(point);
         assert_eq!(ui.selection(), expected);
@@ -557,7 +552,7 @@ fn asset_browser_cancel_only_drops_the_owning_seats_press() {
 #[test]
 fn independent_skin_browser_selects_ranges_toggles_and_marquee() {
     let mut ui = Cabinet::new(inventory(), "", true);
-    let browser = ui.picker.parts().results;
+    let browser = ui.picker.parts().results();
     let semantics = ui.tree.semantic_node(browser).unwrap();
     assert_eq!(semantics.role, SemanticsRole::Tree);
     assert!(semantics.multiselectable);
@@ -636,7 +631,7 @@ fn independent_skin_browser_selects_ranges_toggles_and_marquee() {
 #[test]
 fn asset_browser_highlight_tracks_tree_focus_without_changing_selection() {
     let mut ui = Cabinet::new(inventory(), "", true);
-    let browser = ui.picker.parts().results;
+    let browser = ui.picker.parts().results();
     let row = ui.row(CHAIR);
     let search = ui.node("phrase");
     assert_eq!(ui.tree.style(row).unwrap().opacity, 1.0);
@@ -679,9 +674,9 @@ fn picker_uses_the_originating_seat_inside_local_traps_and_respects_global_modal
     let mut ui = Cabinet::new(inventory(), "models/table", false);
     let root = ui.mount.root();
     let seat = SeatId(1);
-    let search = ui.picker.parts().search;
-    let clear = ui.picker.parts().clear.unwrap();
-    let results = ui.picker.parts().results;
+    let search = ui.picker.parts().search();
+    let clear = ui.picker.parts().clear().unwrap();
+    let results = ui.picker.parts().results();
     ui.tree.set_focus_scope(
         search,
         Some(FocusScope {
@@ -728,7 +723,7 @@ fn picker_uses_the_originating_seat_inside_local_traps_and_respects_global_modal
 #[test]
 fn picker_reattaches_after_replacing_results_and_routes_gamepad_input() {
     let mut ui = Cabinet::new(inventory(), "", false);
-    let prior = ui.picker.parts().results;
+    let prior = ui.picker.parts().results();
     let adapter = "asset_picker_rows";
     let initial = ui.mount.virtual_adapter_revision(adapter).unwrap();
     let replacement = parse_blueprint_with_tags(
@@ -763,7 +758,7 @@ fn picker_reattaches_after_replacing_results_and_routes_gamepad_input() {
             .generation
             > initial.generation
     );
-    let browser = ui.picker.parts().results;
+    let browser = ui.picker.parts().results();
     assert_ne!(browser, prior);
     ui.focus(browser);
     for asset in [CHAIR, TABLE] {
@@ -811,7 +806,7 @@ fn fractional_scroll_realizes_partial_rows_and_both_overscan_edges() {
     }))
     .unwrap();
     let mut ui = Cabinet::new(catalog, "", true);
-    let viewport = ui.picker.parts().results;
+    let viewport = ui.picker.parts().results();
     let _ = ui.tree.set_scroll_offset(viewport, [0.0, 47.5]);
     ui.layout();
     assert_eq!(ui.tree.scroll_offset(viewport)[1], 47.5);
@@ -834,7 +829,7 @@ fn picker_drop_uses_the_dragging_seat_outside_a_local_trap() {
 
     let mut ui = Cabinet::new(inventory(), "archive/missing", false);
     ui.tree.set_focus_scope(
-        ui.picker.parts().search,
+        ui.picker.parts().search(),
         Some(FocusScope {
             trap: true,
             ..Default::default()
@@ -842,7 +837,7 @@ fn picker_drop_uses_the_dragging_seat_outside_a_local_trap() {
     );
     ui.focus(ui.node("phrase"));
     let seat = SeatId(2);
-    let target = ui.picker.parts().drop_target.unwrap();
+    let target = ui.picker.parts().drop_target().unwrap();
     let payload = asset_drag_payload(STAGE);
     assert!(
         !ui.picker
@@ -877,7 +872,7 @@ fn independent_skin_routes_only_compatible_drops_and_can_clear_missing_links() {
     assert_eq!(pick.assignment, AssetAssignment::Set(STAGE));
     assert_eq!(ui.model("reference").as_str(), Some("archive/missing"));
 
-    let clear = ui.picker.parts().clear.unwrap();
+    let clear = ui.picker.parts().clear().unwrap();
     assert!(ui.semantic_activate(clear));
     let (action, request) = ui.action();
     assert!(
@@ -917,7 +912,7 @@ fn large_inventory_reuses_the_virtual_tree_and_bounds_quick_picks() {
         .part(PartId("input"))
         .unwrap();
     assert_eq!(editor, ui.node("phrase"));
-    ui.focus(ui.picker.parts().results);
+    ui.focus(ui.picker.parts().results());
     ui.key(KeyCode::End);
     assert!(ui.picker.result_row(&ui.tree, AssetId(90)).is_some());
     assert_eq!(ui.picker.mounted_result_count(&ui.tree), 6);

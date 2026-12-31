@@ -239,10 +239,7 @@ impl Projection {
                 &ui.tree,
                 root,
                 &mut fret_core::text::TextLayoutCache::new(),
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale,
-                },
+                GraftTarget::new(TreeId::ROOT, scale),
             )
             .try_into()
             .expect("a full AccessKit window update");

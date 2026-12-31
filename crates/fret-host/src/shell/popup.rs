@@ -30,6 +30,7 @@ use crate::{HostWindowId, SurfaceId};
 /// Presents a popup in a borderless window when global positioning is available.
 /// Otherwise, presents an anchored popover in the owner's active surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct NativePopup {
     /// Window that owns the popup.
     pub owner: HostWindowId,
@@ -255,6 +256,24 @@ impl PopupOutsidePresses {
 }
 
 impl NativePopup {
+    /// Anchors a popup with an in-tree fallback and the monitor's default work area.
+    pub fn new(
+        owner: HostWindowId,
+        surface: SurfaceId,
+        anchor: NodeId,
+        placement: Placement,
+        fallback_root: NodeId,
+    ) -> Self {
+        Self {
+            owner,
+            surface,
+            anchor,
+            placement,
+            working_area: None,
+            fallback_root,
+        }
+    }
+
     fn frame_input(self, root: NodeId, target: Target, dt: f32) -> SurfaceFrameInput {
         let [width, height] = target.logical_extent();
         let screen = UiSurface::ScreenOverlay {

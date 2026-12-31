@@ -170,10 +170,7 @@ impl StudioInspector {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         initialize_rows(&mut store);
         let selection = store.path("selection");
-        let model = InspectorModel {
-            document: DOCUMENT,
-            targets: vec![A, B],
-        };
+        let model = InspectorModel::new(DOCUMENT, vec![A, B]);
         assert!(store.set(selection, model.to_value()));
         let studio = store.path("studio_model");
         let mut initial_model = model.to_value().as_object().unwrap().clone();
@@ -368,7 +365,10 @@ impl StudioInspector {
             &self.store,
             &self.mount,
             published,
-            &mut HistorySink::new(&mut self.history, &mut ReflectedSink(&mut self.entries)),
+            &mut HistorySink::new(
+                &mut self.history,
+                &mut ReflectedSink::new(&mut self.entries),
+            ),
         )
     }
 
@@ -574,14 +574,11 @@ fn studio_color_tracks_preview_cancel_and_commit_one_multi_target_undo() {
         let tint = view
             .sections
             .iter()
-            .flat_map(|section| &section.fields)
-            .find(|field| field.meta.path == "tint")
+            .flat_map(|section| section.fields())
+            .find(|field| field.meta().path == "tint")
             .unwrap();
-        assert_eq!(tint.value, Consensus::Mixed);
-        let Some(FieldDraft {
-            mode: EditMode::Absolute(UiValue::Color(draft)),
-            ..
-        }) = &tint.draft
+        assert_eq!(tint.value(), &Consensus::Mixed);
+        let Some(EditMode::Absolute(UiValue::Color(draft))) = tint.draft().map(FieldDraft::mode)
         else {
             panic!("expected a color preview draft")
         };
@@ -604,7 +601,7 @@ fn studio_color_tracks_preview_cancel_and_commit_one_multi_target_undo() {
             assert_eq!(ui.history.undo_len(), 0);
         } else {
             assert!(
-                matches!(outcome, InspectorAction::Applied(receipt) if receipt.applied.changes.len() == 2)
+                matches!(outcome, InspectorAction::Applied(receipt) if receipt.applied().changes().len() == 2)
             );
             assert_eq!(published_colors(&ui), [draft; 2]);
         }
@@ -613,17 +610,17 @@ fn studio_color_tracks_preview_cancel_and_commit_one_multi_target_undo() {
                 .view()
                 .sections
                 .iter()
-                .flat_map(|section| &section.fields)
-                .find(|field| field.meta.path == "tint")
+                .flat_map(|section| section.fields())
+                .find(|field| field.meta().path == "tint")
                 .unwrap()
-                .draft
+                .draft()
                 .is_none()
         );
     }
     assert_eq!(ui.history.undo_len(), 1);
     assert!(
         ui.history
-            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+            .try_undo(|edits| ReflectedSink::new(&mut ui.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
@@ -640,12 +637,12 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
         let canonical = view
             .sections
             .iter()
-            .flat_map(|section| &section.fields)
-            .find(|field| field.meta.path == "position")
+            .flat_map(|section| section.fields())
+            .find(|field| field.meta().path == "position")
             .unwrap();
-        assert!(canonical.favorite);
+        assert!(canonical.favorite());
         assert_eq!(&view.favorites()[0], canonical);
-        canonical.channels[1].clone()
+        canonical.channels()[1].clone()
     };
     let projected_drafts = |ui: &StudioInspector| {
         let rows = ui
@@ -664,7 +661,7 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(assert_shared(&ui).value, Consensus::Mixed);
+    assert_eq!(assert_shared(&ui).value(), &Consensus::Mixed);
     for terminal in [EditPhase::Cancel, EditPhase::Commit] {
         assert!(
             ui.drag(PointerPhase::Down(PointerButton::Primary), 0.0)
@@ -705,8 +702,8 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
         }
         ui.scrub(300.0, 500.0);
         assert_eq!(
-            assert_shared(&ui).draft.unwrap().mode,
-            EditMode::RelativeDelta(5.0)
+            assert_shared(&ui).draft().unwrap().mode(),
+            &EditMode::RelativeDelta(5.0)
         );
         assert_eq!(ui.positions(), before);
         assert_eq!(ui.history.undo_len(), 0);
@@ -732,7 +729,7 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
             assert_eq!(ui.positions(), before);
         } else {
             assert!(
-                matches!(result, InspectorAction::Applied(receipt) if receipt.applied.changes.len() == 2)
+                matches!(result, InspectorAction::Applied(receipt) if receipt.applied().changes().len() == 2)
             );
             assert_eq!(
                 ui.positions(),
@@ -742,7 +739,7 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
                 ]
             );
         }
-        assert!(assert_shared(&ui).draft.is_none());
+        assert!(assert_shared(&ui).draft().is_none());
         ui.refresh();
         assert_eq!(projected_drafts(&ui), [UiValue::Null, UiValue::Null]);
     }
@@ -750,14 +747,14 @@ fn studio_favorite_scrub_uses_the_same_route_and_undo_as_the_canonical_field() {
     ui.refresh();
     assert!(
         ui.history
-            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+            .try_undo(|edits| ReflectedSink::new(&mut ui.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
     );
     assert_eq!(ui.positions(), before);
     ui.refresh();
-    assert_eq!(assert_shared(&ui).value, Consensus::Mixed);
+    assert_eq!(assert_shared(&ui).value(), &Consensus::Mixed);
 }
 
 #[test]
@@ -809,7 +806,7 @@ fn studio_scrub_applies_a_cumulative_delta_once_to_every_target() {
     let InspectorAction::Applied(receipt) = ui.deliver(&commit) else {
         panic!("expected a canonical edit receipt");
     };
-    assert_eq!(receipt.applied.changes.len(), 2);
+    assert_eq!(receipt.applied().changes().len(), 2);
     let after = [
         UiValue::Vec3([1.0, 15.0, 3.0]),
         UiValue::Vec3([4.0, 35.0, 9.0]),
@@ -836,7 +833,7 @@ fn studio_scrub_applies_a_cumulative_delta_once_to_every_target() {
     assert_eq!(ui.history.undo_len(), 1);
     assert!(
         ui.history
-            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+            .try_undo(|edits| ReflectedSink::new(&mut ui.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
@@ -987,10 +984,7 @@ fn native_descriptor_owns_model_rows_and_edit_requests() {
     ] {
         let mut store = DataStore::new();
         let selection = store.path("selection");
-        let model = InspectorModel {
-            document: DOCUMENT,
-            targets: vec![A],
-        };
+        let model = InspectorModel::new(DOCUMENT, vec![A]);
         assert!(store.set(selection, model.to_value()));
         initialize_rows(&mut store);
         let blueprint = parse_blueprint_with_tags(&model_source(&source), &[tag]).unwrap();
@@ -1011,10 +1005,7 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
     let mut store = DataStore::new();
     let selection = store.path("selection");
     initialize_rows(&mut store);
-    let model = InspectorModel {
-        document: DOCUMENT,
-        targets: vec![A, B],
-    };
+    let model = InspectorModel::new(DOCUMENT, vec![A, B]);
     assert!(store.set(selection, model.to_value()));
     let mut entries = Entries(BTreeMap::from([
         (target(A), Entry::new()),
@@ -1115,7 +1106,7 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
             &store,
             &mount,
             request,
-            &mut ReflectedSink(&mut entries),
+            &mut ReflectedSink::new(&mut entries),
         );
         assert!(matches!(result, InspectorAction::Applied(_)), "{result:?}");
     }
@@ -1126,10 +1117,7 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
         );
     }
 
-    let model = InspectorModel {
-        document: DOCUMENT,
-        targets: vec![B],
-    };
+    let model = InspectorModel::new(DOCUMENT, vec![B]);
     assert!(store.set(selection, model.to_value()));
     assert_eq!(
         parts.handle_action(
@@ -1138,7 +1126,7 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
             &store,
             &mount,
             &requests[0],
-            &mut ReflectedSink(&mut entries),
+            &mut ReflectedSink::new(&mut entries),
         ),
         InspectorAction::Handled,
     );
@@ -1152,7 +1140,7 @@ fn native_channel_loops_and_requests_use_live_model_and_latest_accepted_value() 
         &store,
         &mount,
         &requests[0],
-        &mut ReflectedSink(&mut entries),
+        &mut ReflectedSink::new(&mut entries),
     );
     assert!(!matches!(result, InspectorAction::Applied(_)));
 }
@@ -1188,16 +1176,10 @@ fn typed_property_inspector_color_and_revert_override_apply_to_every_target() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let selection = store.path("selection");
     initialize_rows(&mut store);
-    assert!(
-        store.set(
-            selection,
-            InspectorModel {
-                document: DOCUMENT,
-                targets: vec![A, B],
-            }
-            .to_value(),
-        )
-    );
+    assert!(store.set(
+        selection,
+        InspectorModel::new(DOCUMENT, vec![A, B]).to_value(),
+    ));
     let mut entries = Entries(BTreeMap::from([
         (target(A), Entry::new()),
         (target(B), Entry::new()),
@@ -1235,12 +1217,12 @@ fn typed_property_inspector_color_and_revert_override_apply_to_every_target() {
             &store,
             &mount,
             &request,
-            &mut ReflectedSink(&mut entries),
+            &mut ReflectedSink::new(&mut entries),
         );
         let InspectorAction::Applied(receipt) = result else {
             panic!("expected {key} to apply, got {result:?}");
         };
-        assert_eq!(receipt.applied.changes.len(), 2);
+        assert_eq!(receipt.applied().changes().len(), 2);
     }
     for entry in entries.0.values() {
         assert_eq!(
@@ -1280,16 +1262,7 @@ fn inspector_attachment_publishes_flat_rows_for_an_authored_skin() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let selection = store.path("ledger_model");
-    assert!(
-        store.set(
-            selection,
-            InspectorModel {
-                document: DOCUMENT,
-                targets: vec![A]
-            }
-            .to_value()
-        )
-    );
+    assert!(store.set(selection, InspectorModel::new(DOCUMENT, vec![A]).to_value()));
     let fields = store.path("ledger_fields");
     assert!(store.set(fields, UiValue::List([].into())));
     let rows = store.path("ledger_rows");
@@ -1542,7 +1515,7 @@ fn sibling_axis_terminals_commit_one_vector_and_undo_both_axes() {
     assert_eq!(ui.history.undo_len(), 1);
     assert!(
         ui.history
-            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+            .try_undo(|edits| ReflectedSink::new(&mut ui.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
@@ -1576,8 +1549,8 @@ fn vector_validation_and_sink_rejection_preserve_axis_drafts_until_corrected() {
         ui.refresh();
         for (axis, delta) in [(VectorChannel::X, 2.), (VectorChannel::Y, y_delta)] {
             let draft = ui.inspector.draft("position", Some(axis)).unwrap();
-            assert_eq!(draft.mode, EditMode::RelativeDelta(delta));
-            assert_eq!(draft.issue.as_ref(), Some(&issue));
+            assert_eq!(draft.mode(), &EditMode::RelativeDelta(delta));
+            assert_eq!(draft.issue(), Some(&issue));
         }
         let key = ui.base.edit_key_for_action(&commit.action).unwrap();
         assert!(ui.base.acknowledge_write(
@@ -2104,10 +2077,7 @@ export component Main() {
     let mut tags = CONTROL_TAGS.to_vec();
     tags.extend([InspectorParts::TAG_SPEC, ColorPickerParts::STUDIO_TAG]);
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let model = InspectorModel {
-        document: DOCUMENT,
-        targets: vec![A],
-    };
+    let model = InspectorModel::new(DOCUMENT, vec![A]);
     let selection = store.path("selection");
     assert!(store.set(selection, model.to_value()));
     initialize_rows(&mut store);
@@ -2373,7 +2343,7 @@ fn exercise_document_popup(
     assert!(
         document
             .history
-            .try_undo(|edits| ReflectedSink(document.entries)
+            .try_undo(|edits| ReflectedSink::new(document.entries)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
@@ -2474,10 +2444,7 @@ export component Main() {
     let mut tags = CONTROL_TAGS.to_vec();
     tags.extend([InspectorParts::TAG_SPEC, ColorPickerParts::STUDIO_TAG]);
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let model = InspectorModel {
-        document: DOCUMENT,
-        targets: vec![A],
-    };
+    let model = InspectorModel::new(DOCUMENT, vec![A]);
     let selection = store.path("selection");
     assert!(store.set(selection, model.to_value()));
     initialize_rows(&mut store);

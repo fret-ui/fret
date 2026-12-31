@@ -3519,19 +3519,14 @@ fn dispatch_gallery_event(
     }
     // Defer dismissals to the host publication pass just as native input does.
     let mut response = fret_host::driver_core::dispatch_input(
-        fret_host::driver_core::InputTarget {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            controls: &mut ui.controls,
-            root: ui.root,
-            active_touches: gallery.touches.entry(id).or_default(),
-        },
-        fret_host::driver_core::DriverInput {
-            event: &event,
-            origin: fret_core::InputOrigin::Real,
-            scroll: None,
-            pointer: (None, None),
-        },
+        fret_host::driver_core::InputTarget::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.controls,
+            ui.root,
+            gallery.touches.entry(id).or_default(),
+        ),
+        fret_host::driver_core::DriverInput::new(&event, fret_core::InputOrigin::Real),
         |_| None,
     );
     let commands = gallery.settle_input(id, ui, Some(&event), &mut response);
@@ -7610,10 +7605,7 @@ export component Story() {
             &ui.tree,
             ui.root,
             &mut gallery.text_cache,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         );
         assert!(
             ui.accessibility_action(
@@ -8196,10 +8188,7 @@ export component Story() {
             &ui.tree,
             ui.root,
             &mut text_cache,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         );
         let published = |id| {
             updates
@@ -8691,12 +8680,10 @@ export component Story() {
         // (Light, RTL, reduced_motion, reduced_transparency, text_scale_factor, distinct DPI vs logical scale).
         let mut text = showcase_fonts(true);
         let ui = session.surface_mut(story_id).unwrap();
-        let mut prefs = fret_host::HostEnvironment {
-            reduced_motion: true,
-            reduced_transparency: true,
-            text_scale_factor: 1.3,
-            ..Default::default()
-        };
+        let mut prefs = fret_host::HostEnvironment::default();
+        prefs.reduced_motion = true;
+        prefs.reduced_transparency = true;
+        prefs.text_scale_factor = 1.3;
         app.environment(story_id, &mut prefs);
         assert_eq!(prefs.theme, Some(Theme::Light));
         assert_eq!(prefs.locale.as_deref(), Some("ar"));

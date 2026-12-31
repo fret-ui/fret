@@ -118,10 +118,7 @@ impl Cabinet {
                 &self.tree,
                 self.mount.root(),
                 &mut self.text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.0),
             )
             .try_into()
             .unwrap();

@@ -258,10 +258,7 @@ fn check_settings_error(
         &ui.tree,
         ui.root,
         text_cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     let published = |id| {
         let access_id = bridge.published_id(id)?;
@@ -475,10 +472,7 @@ pub(super) fn verify_settings(
         &ui.tree,
         ui.root,
         &mut gallery.text_cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     assert!(
         ui.accessibility_action(
@@ -577,10 +571,7 @@ fn verify_radios(
         &ui.tree,
         ui.root,
         &mut gallery.text_cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     let published = |node| {
         let access_id = bridge.published_id(node)?;

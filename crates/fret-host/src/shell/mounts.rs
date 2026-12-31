@@ -526,13 +526,9 @@ fn publish_virtual_viewport_summary(
         tree,
         provider_identity,
         stamp,
-        crate::a11y::VirtualViewport {
-            container,
-            total_count: summary.total_count(),
-            visible,
-            fixed_nodes: &fixed,
-            a11y_focused_item: focused_item,
-        },
+        crate::a11y::VirtualViewport::new(container, summary.total_count(), visible)
+            .with_fixed_nodes(&fixed)
+            .with_focused_item(focused_item),
         &extra_pinned,
         |index| {
             let key = summary.row_key(index)?;

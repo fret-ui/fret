@@ -65,17 +65,62 @@ impl VirtualItem {
 /// The collection owner's committed viewport. Indices are zero-based.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VirtualViewport<'a> {
+    pub(crate) container: NodeId,
+    pub(crate) total_count: usize,
+    pub(crate) visible: Range<usize>,
+    pub(crate) fixed_nodes: &'a [NodeId],
+    pub(crate) a11y_focused_item: Option<(usize, VirtualItem)>,
+}
+
+impl<'a> VirtualViewport<'a> {
+    /// Describes the visible range of a collection without fixed branches or pinned focus.
+    pub fn new(container: NodeId, total_count: usize, visible: Range<usize>) -> Self {
+        Self {
+            container,
+            total_count,
+            visible,
+            fixed_nodes: &[],
+            a11y_focused_item: None,
+        }
+    }
+
+    /// Keeps these retained branches exposed alongside the virtual rows.
+    pub fn with_fixed_nodes(mut self, nodes: &'a [NodeId]) -> Self {
+        self.fixed_nodes = nodes;
+        self
+    }
+
+    /// Carries logical focus even when the corresponding row is unrealized.
+    pub fn with_focused_item(mut self, item: Option<(usize, VirtualItem)>) -> Self {
+        self.a11y_focused_item = item;
+        self
+    }
+
     /// Retained collection node that owns the logical rows.
-    pub container: NodeId,
+    pub fn container(&self) -> NodeId {
+        self.container
+    }
+
     /// Number of items in the collection, including unrealized rows.
-    pub total_count: usize,
+    pub fn total_count(&self) -> usize {
+        self.total_count
+    }
+
     /// Committed range of visible item indices, with an exclusive end.
-    pub visible: Range<usize>,
+    pub fn visible(&self) -> &Range<usize> {
+        &self.visible
+    }
+
     /// Retained branches that stay exposed, such as column headers or a scrollbar.
-    pub fixed_nodes: &'a [NodeId],
+    pub fn fixed_nodes(&self) -> &'a [NodeId] {
+        self.fixed_nodes
+    }
+
     /// The owner's logical accessibility focus, including an item outside the window.
     /// Keep the collection container focused while its focused row is unrealized.
-    pub a11y_focused_item: Option<(usize, VirtualItem)>,
+    pub fn a11y_focused_item(&self) -> Option<&(usize, VirtualItem)> {
+        self.a11y_focused_item.as_ref()
+    }
 }
 
 /// A request for the collection owner to reveal a logical row before settling focus.

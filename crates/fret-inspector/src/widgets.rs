@@ -115,11 +115,22 @@ pub enum FieldWidgetKind {
 
 /// Skin part and interaction used to present a specialized field editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldWidget {
     /// Identifier projected into the skin's `widget` field.
     pub part: SmolStr,
     /// Interaction protocol implemented by this part.
     pub kind: FieldWidgetKind,
+}
+
+impl FieldWidget {
+    /// Binds a skin part to its interaction protocol.
+    pub fn new(part: impl Into<SmolStr>, kind: FieldWidgetKind) -> Self {
+        Self {
+            part: part.into(),
+            kind,
+        }
+    }
 }
 
 /// Resolves schema-specific field tags before falling back to reflected kinds.

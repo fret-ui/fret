@@ -235,6 +235,7 @@ fn record<const N: usize, const M: usize>(
 /// Host selection supplied through the native `model` port. Document and target IDs are lossless.
 /// Supply the pinned selection here when presenting a pinned inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InspectorModel {
     /// Document in which the target identifiers are resolved.
     pub document: DocumentId,
@@ -243,24 +244,31 @@ pub struct InspectorModel {
 }
 
 impl InspectorModel {
+    /// Selects an ordered set of targets in the given document.
+    pub fn new(document: DocumentId, targets: Vec<TargetId>) -> Self {
+        Self { document, targets }
+    }
+
     /// Encodes the selection as a model record with unsigned 64-bit identifiers.
     pub fn to_value(&self) -> UiValue {
+        let Self { document, targets } = self;
         object([
-            ("document", UiValue::U64(self.document.0)),
+            ("document", UiValue::U64(document.0)),
             (
                 "targets",
-                UiValue::List(self.targets.iter().map(|id| UiValue::U64(id.0)).collect()),
+                UiValue::List(targets.iter().map(|id| UiValue::U64(id.0)).collect()),
             ),
         ])
     }
 
     /// Seeds the Studio output before mounting a component with no published groups yet.
     pub fn initial_studio_value(&self) -> UiValue {
+        let Self { document, targets } = self;
         object([
-            ("document", UiValue::U64(self.document.0)),
+            ("document", UiValue::U64(document.0)),
             (
                 "targets",
-                UiValue::List(self.targets.iter().map(|id| UiValue::U64(id.0)).collect()),
+                UiValue::List(targets.iter().map(|id| UiValue::U64(id.0)).collect()),
             ),
             ("groups", UiValue::List(Default::default())),
         ])

@@ -210,10 +210,7 @@ export component Row() {
 
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let graft = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(TreeId::ROOT, 1.0);
     let [initial]: [_; 1] = bridge
         .update(&ui.tree, root, &mut text, graft)
         .try_into()

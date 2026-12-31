@@ -404,7 +404,7 @@ records! {
 #[cfg(feature = "backend-wgpu")]
 impl From<crate::surface::GpuError> for HostError {
     fn from(error: crate::surface::GpuError) -> Self {
-        Self::Gpu(error.0)
+        Self::Gpu(error.into_message())
     }
 }
 
@@ -2115,10 +2115,20 @@ pub enum SurfaceRole {
 /// Most recently active document and its containing window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveDocumentPane {
+    window: HostWindowId,
+    surface: SurfaceId,
+}
+
+impl ActiveDocumentPane {
     /// Window hosting the active document.
-    pub window: HostWindowId,
+    pub fn window(&self) -> HostWindowId {
+        self.window
+    }
+
     /// Document surface in that window.
-    pub surface: SurfaceId,
+    pub fn surface(&self) -> SurfaceId {
+        self.surface
+    }
 }
 
 /// Application callbacks for native lifecycle, input, rendering and command delivery.

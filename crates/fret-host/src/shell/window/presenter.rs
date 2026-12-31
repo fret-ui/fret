@@ -132,7 +132,7 @@ impl SurfaceSchedule {
         self.reconfigure_at = None;
         match result {
             Err(error) => {
-                if let Some(message) = error.0.strip_prefix(SCOPED_CONFIGURATION_ERROR) {
+                if let Some(message) = error.message().strip_prefix(SCOPED_CONFIGURATION_ERROR) {
                     for cause in message.lines().map(str::trim) {
                         match cause {
                             INVALID_SURFACE => {
@@ -430,7 +430,7 @@ mod tests {
         let mut graphics = Some(());
         schedule.advance(SurfaceAcquireOutcome::Outdated, now);
         let timeout = || {
-            GpuError(format!(
+            GpuError::new(format!(
                 "{SCOPED_CONFIGURATION_ERROR}Validation Error\n\nCaused by:\n    {CONFIGURATION_WAIT_TIMEOUT}\n"
             ))
         };
@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(schedule.wake(first_retry, || redraws += 1), None);
         assert_eq!(redraws, 1);
 
-        let rejected = GpuError(format!("{SCOPED_CONFIGURATION_ERROR}Unsupported format"));
+        let rejected = GpuError::new(format!("{SCOPED_CONFIGURATION_ERROR}Unsupported format"));
         let error = schedule
             .finish_configuration::<()>(Err(rejected), &mut graphics, now)
             .unwrap_err();
@@ -478,7 +478,7 @@ mod tests {
         let mut redraws = 0;
         schedule.advance(SurfaceAcquireOutcome::Outdated, now);
         for delay in [4, 8, 16, 32, 64, 128, 250, 250].map(Duration::from_millis) {
-            let error = GpuError(format!(
+            let error = GpuError::new(format!(
                 "{SCOPED_CONFIGURATION_ERROR}Validation Error\n\nCaused by:\n    Invalid surface\n"
             ));
             let result: Option<&str> = schedule

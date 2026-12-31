@@ -2262,25 +2262,6 @@ FIXED_RECORDS = {
 # Existing public literals are evolution debt. Migrate callers before removing
 # an entry. New public structs must satisfy the stability rule directly.
 EXISTING_LITERAL_SEAMS = {
-    "crates/fret-a11y/src/lib.rs": {
-        "GraftTarget": "tree_id : TreeId, scale : f64",
-    },
-    "crates/fret-a11y/src/presentation.rs": {
-        "SemanticFocus": "surface : NodeId, widget : Option < SemanticActionRequest >",
-    },
-    "crates/fret-a11y/src/scheduler.rs": {
-        "A11yFrame": (
-            "dt : Duration, scrolling : bool, scroll_containers : & ' a [ NodeId ], values : & ' a [ ( NodeId "
-            ", A11yValueUpdate ) ]"
-        ),
-        "A11yScrollFrame": "dt : Duration, scrolling : bool",
-    },
-    "crates/fret-a11y/src/virtual_viewport.rs": {
-        "VirtualViewport": (
-            "container : NodeId, total_count : usize, visible : Range < usize >, fixed_nodes : & ' a [ NodeId "
-            "], a11y_focused_item : Option < ( usize , VirtualItem ) >"
-        ),
-    },
     "crates/fret-base/src/controls/collection/mod.rs": {
         "CollectionItem": "key : Key, label : SmolStr, disabled : bool",
         "CommandMatch": (
@@ -3241,127 +3222,6 @@ EXISTING_LITERAL_SEAMS = {
         "MockField": "name : SmolStr, input : MockInput",
         "MockVariant": "name : SmolStr, payload : Option < MockInput >, named_fields : bool",
     },
-    "crates/fret-driver/src/driver_core/input.rs": {
-        "DriverInput": (
-            "event : & ' a InputEvent, origin : InputOrigin, scroll : Option < NativeScroll >, pointer : ( "
-            "Option < InputDeviceId > , Option < PhysicalPress > )"
-        ),
-        "InputTarget": (
-            "tree : & ' a mut UiTree, store : & ' a mut DataStore, controls : & ' a mut BaseRuntime, root : "
-            "NodeId, active_touches : & ' a mut Vec < PointerId >"
-        ),
-    },
-    "crates/fret-driver/src/driver_core/motion.rs": {
-        "MouseMotion": (
-            "window : HostWindowId, device : InputDeviceId, owner : LockOwner, lock_generation : u64, delta : "
-            "[ f64 ; 2 ], samples : u32"
-        ),
-    },
-    "crates/fret-driver/src/driver_core/pointer.rs": {
-        "NativeCursor": "position : Option < Position >, outside : bool",
-        "NativePress": "id : PhysicalPress, window : HostWindowId, position : Option < Position >",
-    },
-    "crates/fret-driver/src/driver_core/scroll.rs": {
-        "NativeScroll": "sample : ScrollSample, modifiers : Modifiers, state : Option < ScrollSessionState >",
-        "WheelOverlay": "surface : crate :: SurfaceId, root : fret_core :: NodeId, opening : u64",
-    },
-    "crates/fret-driver/src/surface/mod.rs": {
-        "GpuError": "String",
-    },
-    "crates/fret-driver/src/surface/slots.rs": {
-        "CompositorLayerPlacement": "surface : SurfaceId, id : u32, bounds : Rect, visible_bounds_px : [ u32 ; 4 ]",
-        "RenderSlotContext": (
-            "surface : SurfaceId, id : u32, bounds : Rect, scissor_px : [ u32 ; 4 ], hdr_white_scale : f32, "
-            "target : PassTargetKey, backdrop_prefix : bool, device : & ' a wgpu :: Device, queue : & ' a "
-            "wgpu :: Queue"
-        ),
-    },
-    "crates/fret-driver/src/surface/swapchain.rs": {
-        "WindowGpu": (
-            "pass : UiPassState, surface : wgpu :: Surface < ' static >, config : wgpu :: "
-            "SurfaceConfiguration, clear_color : wgpu :: Color, paper_white : f32"
-        ),
-    },
-    "crates/fret-host/src/browser.rs": {
-        "BrowserCoordinates": "canvas_origin : [ f32 ; 2 ], visual_viewport_offset : [ f32 ; 2 ]",
-        "BrowserInput": "ime : ImeProxy, aria : AriaProjector",
-    },
-    "crates/fret-host/src/browser/ime.rs": {
-        "BrowserTextResult": "prevent_default : bool, consumed : bool",
-        "SurroundingText": (
-            "text : String, document_start_utf16 : usize, selection_utf16 : Utf16Range, selection_backward : "
-            "bool"
-        ),
-    },
-    "crates/fret-host/src/shell/environment.rs": {
-        "HostEnvironment": (
-            "theme : Option < Theme >, high_contrast : bool, reduced_motion : bool, reduced_transparency : "
-            "bool, text_scale_factor : f32, locale : Option < String >, safe_area : Edges < f32 >, "
-            "breakpoints : Breakpoints"
-        ),
-    },
-    "crates/fret-host/src/shell/inspection.rs": {
-        "BundleStyleProperty": (
-            "name : & ' a str, value : Option < & ' a UiValue >, origin : & ' static str, dependencies : Vec "
-            "< PathId >"
-        ),
-    },
-    "crates/fret-host/src/shell/key.rs": {
-        "NativeKey": (
-            "key : & ' a Key, key_without_modifiers : Option < Key >, physical_key : Option < PhysicalKey >, "
-            "state : ElementState, repeat : bool, text : Option < & ' a str >, modifiers : Modifiers, "
-            "right_alt : bool, is_synthetic : bool"
-        ),
-    },
-    "crates/fret-host/src/shell/mod.rs": {
-        "ActiveDocumentPane": "window : HostWindowId, surface : SurfaceId",
-    },
-    "crates/fret-host/src/shell/popup.rs": {
-        "NativePopup": (
-            "owner : HostWindowId, surface : SurfaceId, anchor : NodeId, placement : Placement, working_area "
-            ": Option < Rect >, fallback_root : NodeId"
-        ),
-    },
-    "crates/fret-inspector/src/asset.rs": {
-        "AssetInfo": "id : AssetId, reference : SmolStr, name : SmolStr, asset_type : SmolStr",
-    },
-    "crates/fret-inspector/src/asset/picker.rs": {
-        "AssetPickerParts": "search : NodeId, results : NodeId, clear : Option < NodeId >, drop_target : Option < NodeId >",
-    },
-    "crates/fret-inspector/src/color/skin.rs": {
-        "ColorEdit": "tx : TransactionId, phase : EditPhase, kind : ColorEditKind, before : Color, after : Color",
-    },
-    "crates/fret-inspector/src/model.rs": {
-        "InspectorModel": "document : DocumentId, targets : Vec < TargetId >",
-    },
-    "crates/fret-inspector/src/transaction.rs": {
-        "DocumentEdit": "label : SmolStr, path : SmolStr, changes : Vec < TargetEdit >",
-        "EditReceipt": "applied : DocumentEdit",
-        "ReflectedSink": "& ' a mut dyn InspectorTargets",
-        "TargetEdit": "target : TargetRef, before : EditValue, after : EditValue",
-    },
-    "crates/fret-inspector/src/view.rs": {
-        "ChannelView": (
-            "channel : VectorChannel, label : & ' static str, value : Consensus < UiValue >, draft : Option < "
-            "FieldDraft >"
-        ),
-        "FieldDraft": "mode : EditMode, issue : Option < WriteRejection >",
-        "FieldView": (
-            "meta : FieldMeta, value : Consensus < UiValue >, channels : Vec < ChannelView >, presence : "
-            "Option < Consensus < bool > >, keyframe : Consensus < KeyframeMark >, override_state : Consensus "
-            "< OverrideState >, read_only : bool, read_only_reason : Option < SmolStr >, driven : bool, "
-            "favorite : bool, draft : Option < FieldDraft >, widget : Option < FieldWidget >, children : Vec "
-            "< FieldView >, map_key : Option < DraftId >, list_index : Option < usize >"
-        ),
-        "InspectorView": (
-            "schema : Option < SchemaId >, filter : SmolStr, favorites : Vec < FieldView >, sections : Vec < "
-            "SectionView >"
-        ),
-        "SectionView": "id : GroupId, expanded : bool, fields : Vec < FieldView >",
-    },
-    "crates/fret-inspector/src/widgets.rs": {
-        "FieldWidget": "part : SmolStr, kind : FieldWidgetKind",
-    },
     "crates/fret-loader/src/admission.rs": {
         "PoolRelocationBase": (
             "static_ink_base : u32, static_grad_base : u32, bg_image_base : u32, text_metrics_base : u32, "
@@ -3672,7 +3532,6 @@ EXISTING_LITERAL_SEAMS = {
             "hit_color : [ f32 ; 4 ]"
         ),
         "MaterialUniformSlot": "name : & ' static str, fret_property : & ' static str, byte_offset : u8, byte_len : u8",
-        "MaterialUniforms": "bytes : [ u8 ; 6 4 ], len : u8",
         "RadialSweepParams": (
             "progress : f32, start_angle_rad : f32, inner_radius : f32, outer_radius : f32, active_color : [ "
             "f32 ; 4 ], track_color : [ f32 ; 4 ]"
@@ -3693,12 +3552,6 @@ EXISTING_LITERAL_SEAMS = {
         "ParticleArrival": "position : [ f32 ; 2 ], user_data : u32",
     },
     "kits/fret-game/src/particles/spawn.rs": {
-        "EmitterConfig": (
-            "shape : EmitterShape, lifetime : RangeF32, speed : RangeF32, angle_rad : RangeF32, "
-            "radial_velocity : RangeF32, size : RangeF32, aspect_ratio : f32, rotation_rad : RangeF32, "
-            "angular_velocity_rad : RangeF32, size_curve : ScalarCurve, color_curve : ColorCurve, "
-            "particle_shape : ParticleShape, blend : ParticleBlend, align_to_velocity : bool, user_data : u32"
-        ),
         "ParticleInit": (
             "position : [ f32 ; 2 ], velocity : [ f32 ; 2 ], lifetime : f32, size : f32, aspect_ratio : f32, "
             "rotation_rad : f32, angular_velocity_rad : f32, size_curve : ScalarCurve, color_curve : "
@@ -4189,7 +4042,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 623),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 582),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

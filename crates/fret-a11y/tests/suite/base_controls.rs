@@ -248,10 +248,7 @@ impl Cabinet {
                 &self.tree,
                 self.mount.root(),
                 &mut self.text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.0),
             )
             .try_into()
             .unwrap();
@@ -425,10 +422,7 @@ fn pressed_buttons_update_the_live_consumer_without_republishing_plain_buttons()
     tree.layout(LayoutPass::new(ViewportMetrics::new([280.0, 220.0])).with_text(&mut text, 1.0));
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let graft = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(TreeId::ROOT, 1.0);
     let [initial]: [_; 1] = bridge
         .update(&tree, root, &mut text, graft)
         .try_into()
@@ -657,15 +651,7 @@ fn independent_skin_projects_control_roles_values_and_focus() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let [update]: [_; 1] = bridge
-        .update(
-            &tree,
-            root,
-            &mut text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
-        )
+        .update(&tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
         .try_into()
         .unwrap();
     let consumer = Tree::new(update, true);

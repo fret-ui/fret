@@ -200,10 +200,7 @@ impl AccessKitFrame {
                 &ui.tree,
                 ui.root(),
                 &mut TextLayoutCache::new(),
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: f64::from(ui.scale_factor()),
-                },
+                GraftTarget::new(TreeId::ROOT, f64::from(ui.scale_factor())),
             )
             .try_into()
             .expect("one full AccessKit frame");

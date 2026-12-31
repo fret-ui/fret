@@ -122,13 +122,13 @@ fn window_capture_replays_only_opted_in_slots() {
     slots.bind_id(1, move |context, _| {
         legacy
             .borrow_mut()
-            .push((context.id, context.backdrop_prefix))
+            .push((context.id(), context.backdrop_prefix()))
     });
     let replayable = Rc::clone(&calls);
     slots.bind_replayable_same_pass(2, move |context, _| {
         replayable
             .borrow_mut()
-            .push((context.id, context.backdrop_prefix))
+            .push((context.id(), context.backdrop_prefix()))
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut recorded = 0;

@@ -212,10 +212,7 @@ impl Replay {
             &ui.tree,
             ui.root(),
             &mut self.text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         ) {
             if let Some(tree) = &mut self.consumer {
                 tree.update_and_process_changes(update, &mut IgnoreChanges);

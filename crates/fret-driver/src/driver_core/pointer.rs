@@ -14,6 +14,7 @@ pub type PhysicalPress = PointerSequenceKey;
 
 /// Press origin retained so release can be reconciled across native callbacks.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct NativePress<Position> {
     /// Unique sequence for this button press.
     pub id: PhysicalPress,
@@ -21,6 +22,17 @@ pub struct NativePress<Position> {
     pub window: HostWindowId,
     /// Cursor position at press time when known and inside the window.
     pub position: Option<Position>,
+}
+
+impl<Position> NativePress<Position> {
+    /// Captures the physical press and its optional in-window position.
+    pub fn new(id: PhysicalPress, window: HostWindowId, position: Option<Position>) -> Self {
+        Self {
+            id,
+            window,
+            position,
+        }
+    }
 }
 
 /// Session-local device identities, active presses, cursor baselines, and deferred releases.
@@ -37,12 +49,23 @@ pub struct PointerSequences<Position> {
 }
 
 /// Last cursor observation for a window and device pair.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct NativeCursor<Position> {
     /// Most recent native position, if observed.
     pub position: Option<Position>,
     /// Whether the cursor has left the window since the last entry.
     pub outside: bool,
+}
+
+impl<Position> Default for NativeCursor<Position> {
+    /// Starts without a cursor observation, even for position types without a default.
+    fn default() -> Self {
+        Self {
+            position: None,
+            outside: false,
+        }
+    }
 }
 
 impl<Position: Copy + Default> PointerSequences<Position> {

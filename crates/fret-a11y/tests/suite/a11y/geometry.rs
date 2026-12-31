@@ -509,10 +509,7 @@ fn perspective_ancestor_projects_child_depth_and_clears_behind_horizon() {
     let mut text = TextLayoutCache::new();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let target = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(TreeId::ROOT, 1.0);
     let [initial]: [TreeUpdate; 1] = bridge
         .update(&tree, root, &mut text, target)
         .try_into()

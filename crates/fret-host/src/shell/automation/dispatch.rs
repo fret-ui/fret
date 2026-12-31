@@ -310,19 +310,14 @@ impl<App: HostApp> Host<'_, App> {
                 ui.sample_control_clock(now);
                 let seat = ui.tree.seat_for_input(&event, Default::default());
                 let stamp = ui.tree.seat_stamp(seat);
-                let target = crate::driver_core::InputTarget {
-                    tree: &mut ui.tree,
-                    store: &mut ui.store,
-                    controls: &mut ui.controls,
-                    root: ui.root,
-                    active_touches: &mut ui.active_touches,
-                };
-                let input = crate::driver_core::DriverInput {
-                    event: &event,
-                    origin: InputOrigin::Programmatic,
-                    scroll: None,
-                    pointer: (None, None),
-                };
+                let target = crate::driver_core::InputTarget::new(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    &mut ui.controls,
+                    ui.root,
+                    &mut ui.active_touches,
+                );
+                let input = crate::driver_core::DriverInput::new(&event, InputOrigin::Programmatic);
                 if blocked {
                     crate::driver_core::dispatch_cleanup(target, input, stamp)
                 } else {

@@ -60,6 +60,7 @@ use fret_render::Rect;
 
 /// CSS coordinates for the canvas content and `visualViewport` within the layout viewport.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct BrowserCoordinates {
     /// Canvas content origin in layout-viewport CSS pixels.
     pub canvas_origin: [f32; 2],
@@ -68,6 +69,14 @@ pub struct BrowserCoordinates {
 }
 
 impl BrowserCoordinates {
+    /// Locates the canvas and visual viewport in layout-viewport CSS pixels.
+    pub const fn new(canvas_origin: [f32; 2], visual_viewport_offset: [f32; 2]) -> Self {
+        Self {
+            canvas_origin,
+            visual_viewport_offset,
+        }
+    }
+
     /// Converts a visual viewport point to logical canvas coordinates.
     pub fn canvas_point(self, point: [f32; 2]) -> [f32; 2] {
         std::array::from_fn(|axis| {
@@ -85,6 +94,7 @@ impl BrowserCoordinates {
 
 /// Per-canvas input state. Feed Tab and assistive entry here before reconciling projections.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct BrowserInput {
     /// Composition and text input state for this canvas.
     pub ime: ImeProxy,

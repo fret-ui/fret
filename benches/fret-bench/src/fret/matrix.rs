@@ -33,10 +33,7 @@ use fret_render::Color;
 use serde_json::json;
 
 const VIEWPORT: [u32; 2] = PAGE_SIZE;
-const TARGET: GraftTarget = GraftTarget {
-    tree_id: TreeId::ROOT,
-    scale: 1.0,
-};
+const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
 fn fill() -> Color {
     Color::from_srgb8(35, 50, 75, 255)
@@ -425,13 +422,7 @@ fn scroll(id: &'static str) -> Report {
                 if enabled && staged.as_ref() != Some(&view.visible) {
                     bridge.set_virtual_viewport(
                         &view.tree,
-                        VirtualViewport {
-                            container: view.viewport,
-                            total_count: rows,
-                            visible: view.visible.clone(),
-                            fixed_nodes: &[],
-                            a11y_focused_item: None,
-                        },
+                        VirtualViewport::new(view.viewport, rows, view.visible.clone()),
                         |row| Some(VirtualItem::new(row.to_string(), view.row_at(row))),
                     );
                     staged = Some(view.visible.clone());
@@ -441,11 +432,7 @@ fn scroll(id: &'static str) -> Report {
                     view.root,
                     &mut output.text,
                     TARGET,
-                    A11yFrame {
-                        scrolling: true,
-                        dt: Duration::from_secs_f64(1.0 / 144.0),
-                        ..Default::default()
-                    },
+                    A11yFrame::new(Duration::from_secs_f64(1.0 / 144.0), true),
                 ) {
                     consumer.apply(update);
                 }

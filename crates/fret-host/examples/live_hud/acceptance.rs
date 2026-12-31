@@ -1100,17 +1100,7 @@ fn press(
     now: Instant,
 ) -> Result<()> {
     hud.key(
-        NativeKey {
-            key_without_modifiers: None,
-            physical_key: None,
-            right_alt: false,
-            key: &key,
-            state: ElementState::Pressed,
-            repeat: false,
-            text,
-            modifiers,
-            is_synthetic: false,
-        },
+        NativeKey::new(&key, ElementState::Pressed, modifiers).with_text(text),
         now,
         None,
     )?;

@@ -152,7 +152,7 @@ pub(in crate::session) fn sample_accessibility_scroll(
                         )
                     })
                 });
-    A11yScrollFrame { dt, scrolling }
+    A11yScrollFrame::new(dt, scrolling)
 }
 
 struct WindowAccessHandler {

@@ -277,17 +277,17 @@ impl<A: HostApp> Driver<A> {
                     }
                 });
                 if let Some((surface, local)) = target {
-                    let end = NativeScroll {
-                        sample: ScrollSample {
+                    let end = NativeScroll::new(
+                        ScrollSample {
                             source,
                             phase: ScrollPhase::Ended,
                             delta: [0.0; 2],
                             point: local,
                             time_ns,
                         },
-                        modifiers: Modifiers::default(),
-                        state: Some(ScrollSessionState::Direct),
-                    };
+                        Modifiers::default(),
+                        Some(ScrollSessionState::Direct),
+                    );
                     self.dispatch_surface_input_at(
                         event_loop,
                         id,
@@ -298,17 +298,17 @@ impl<A: HostApp> Driver<A> {
                     );
                 }
             } else if let Some(surface) = active {
-                let end = NativeScroll {
-                    sample: ScrollSample {
+                let end = NativeScroll::new(
+                    ScrollSample {
                         source,
                         phase: ScrollPhase::Ended,
                         delta: [0.0; 2],
                         point,
                         time_ns,
                     },
-                    modifiers: Modifiers::default(),
-                    state: Some(ScrollSessionState::Direct),
-                };
+                    Modifiers::default(),
+                    Some(ScrollSessionState::Direct),
+                );
                 self.dispatch_surface_input_at(
                     event_loop,
                     id,
@@ -352,17 +352,17 @@ impl<A: HostApp> Driver<A> {
             && let Some(dock) = &self.session.dock
         {
             let surface = dock.surface(capture.placement.item);
-            let scroll = NativeScroll {
-                sample: ScrollSample {
+            let scroll = NativeScroll::new(
+                ScrollSample {
                     source,
                     phase: ScrollPhase::Cancelled,
                     delta: [0.0; 2],
                     point: capture.local,
                     time_ns,
                 },
-                modifiers: Modifiers::default(),
-                state: Some(ScrollSessionState::Direct),
-            };
+                Modifiers::default(),
+                Some(ScrollSessionState::Direct),
+            );
             self.dispatch_surface_input_at(
                 event_loop,
                 id,

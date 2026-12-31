@@ -5,18 +5,44 @@ use crate::HostWindowId;
 /// Accumulated relative motion for a single window, device, and pointer lock lifetime.
 #[derive(Debug)]
 pub struct MouseMotion {
+    window: HostWindowId,
+    device: InputDeviceId,
+    owner: LockOwner,
+    lock_generation: u64,
+    delta: [f64; 2],
+    samples: u32,
+}
+
+impl MouseMotion {
     /// Native window receiving this motion.
-    pub window: HostWindowId,
+    pub fn window(&self) -> HostWindowId {
+        self.window
+    }
+
     /// Input device that supplied all samples in the batch.
-    pub device: InputDeviceId,
+    pub fn device(&self) -> InputDeviceId {
+        self.device
+    }
+
     /// Pointer lock owner when the samples were collected.
-    pub owner: LockOwner,
+    pub fn owner(&self) -> LockOwner {
+        self.owner
+    }
+
     /// Generation distinguishing successive locks held by the same owner.
-    pub lock_generation: u64,
+    pub fn lock_generation(&self) -> u64 {
+        self.lock_generation
+    }
+
     /// Summed horizontal and vertical displacement in the source's coordinate units.
-    pub delta: [f64; 2],
+    pub fn delta(&self) -> [f64; 2] {
+        self.delta
+    }
+
     /// Saturating count of contributions to the summed displacement.
-    pub samples: u32,
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
 }
 
 /// Coalesces mouse displacement until the host drains it at an event boundary.

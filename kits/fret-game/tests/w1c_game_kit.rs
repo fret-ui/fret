@@ -725,7 +725,7 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
         ghost_color: [0.9, 0.7, 0.2, 0.8],
     }
     .to_payload();
-    assert_eq!(gauge.len, 64);
+    assert_eq!(gauge.len(), 64);
     let reticle = MaskedReticleParams {
         spread: 0.12,
         thickness: 0.01,
@@ -735,7 +735,7 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
         hit_color: [1.0, 0.2, 0.2, 1.0],
     }
     .to_payload();
-    assert_eq!(reticle.len, 48);
+    assert_eq!(reticle.len(), 48);
     let sweep = RadialSweepParams {
         progress: 0.5,
         start_angle_rad: -std::f32::consts::FRAC_PI_2,
@@ -745,7 +745,7 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
         track_color: [0.1, 0.2, 0.3, 0.6],
     }
     .to_payload();
-    assert_eq!(sweep.len, 48);
+    assert_eq!(sweep.len(), 48);
 
     // Non-finite material parameters (NaN, +Inf, -Inf) must sanitize cleanly without panicking.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -758,8 +758,8 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
             track_color: [bad; 4],
         }
         .to_payload();
-        let inner = f32::from_le_bytes(s.bytes[8..12].try_into().unwrap());
-        let outer = f32::from_le_bytes(s.bytes[12..16].try_into().unwrap());
+        let inner = f32::from_le_bytes(s.as_bytes()[8..12].try_into().unwrap());
+        let outer = f32::from_le_bytes(s.as_bytes()[12..16].try_into().unwrap());
         assert!(inner.is_finite() && outer.is_finite() && inner < outer && outer <= 0.5);
 
         let g = SegmentedGaugeParams {
@@ -772,7 +772,7 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
             ghost_color: [bad; 4],
         }
         .to_payload();
-        let segs = f32::from_le_bytes(g.bytes[4..8].try_into().unwrap());
+        let segs = f32::from_le_bytes(g.as_bytes()[4..8].try_into().unwrap());
         assert!(segs.is_finite() && segs >= 1.0);
 
         let r = MaskedReticleParams {
@@ -784,7 +784,7 @@ fn split_screen_tv_overscan_and_material_recipes_satisfy_contracts() {
             hit_color: [bad; 4],
         }
         .to_payload();
-        let spread = f32::from_le_bytes(r.bytes[0..4].try_into().unwrap());
+        let spread = f32::from_le_bytes(r.as_bytes()[0..4].try_into().unwrap());
         assert!(spread.is_finite() && (0.02..=0.45).contains(&spread));
     }
 }

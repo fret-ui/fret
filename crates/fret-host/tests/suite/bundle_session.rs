@@ -170,18 +170,18 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
         let mut trace = ui
             .inspect_bundle_style(&mut app.mount, Some(trigger))
             .unwrap();
-        let opacity = trace.find(|property| property.name == "opacity").unwrap();
-        assert_eq!(opacity.value, Some(&0.75.into()));
-        assert_eq!(opacity.origin, "inline");
-        assert_eq!(opacity.dependencies, vec![fade]);
+        let opacity = trace.find(|property| property.name() == "opacity").unwrap();
+        assert_eq!(opacity.value(), Some(&0.75.into()));
+        assert_eq!(opacity.origin(), "inline");
+        assert_eq!(opacity.dependencies(), vec![fade]);
     }
     assert!(ui.store.set_privacy(fade, PathPrivacy::Secret));
     assert_eq!(
         ui.inspect_bundle_style(&mut app.mount, Some(trigger))
             .unwrap()
-            .find(|property| property.name == "opacity")
+            .find(|property| property.name() == "opacity")
             .unwrap()
-            .value,
+            .value(),
         None
     );
     assert!(ui.store.set_privacy(fade, PathPrivacy::Public));

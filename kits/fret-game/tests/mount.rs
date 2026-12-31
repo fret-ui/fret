@@ -417,10 +417,7 @@ fn vacant_combat_feed_slots_leave_accesskit_without_losing_layout_or_occupancy()
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut layout = TextLayoutCache::new();
-    let graft = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let initial = bridge.update(&ui.tree, root, &mut layout, graft);
     let mut initial = initial.into_iter();
     let mut consumer = Tree::new(initial.next().unwrap(), true);
@@ -982,10 +979,7 @@ fn single_tree_pie_preserves_lexical_themes_and_updates_live_accesskit() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut text = TextLayoutCache::new();
-    let graft = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let mut initial = bridge.update(&ui.tree, root, &mut text, graft).into_iter();
     let mut consumer = Tree::new(initial.next().unwrap(), true);
     let mut changes = Changes::default();
@@ -1722,10 +1716,7 @@ export component Main() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut layout = TextLayoutCache::new();
-    let graft = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let mut consumer = None;
     let mut check = |ui: &FretTester, active: Option<usize>| {
         let previous = glyphs.map(|glyph| bridge.published_id(glyph));

@@ -112,17 +112,33 @@ impl Default for AssetPickerConfig {
 /// The live authored parts of an attached picker skin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AssetPickerParts {
-    /// Combobox for search and quick picks.
-    pub search: NodeId,
-    /// Scroll viewport that hosts the virtual result rows.
-    pub results: NodeId,
-    /// Optional button for clearing the reference.
-    pub clear: Option<NodeId>,
-    /// Optional target for dropping project asset links.
-    pub drop_target: Option<NodeId>,
+    search: NodeId,
+    results: NodeId,
+    clear: Option<NodeId>,
+    drop_target: Option<NodeId>,
 }
 
 impl AssetPickerParts {
+    /// Combobox for search and quick picks.
+    pub fn search(&self) -> NodeId {
+        self.search
+    }
+
+    /// Scroll viewport that hosts the virtual result rows.
+    pub fn results(&self) -> NodeId {
+        self.results
+    }
+
+    /// Optional button for clearing the reference.
+    pub fn clear(&self) -> Option<NodeId> {
+        self.clear
+    }
+
+    /// Optional target for dropping project asset links.
+    pub fn drop_target(&self) -> Option<NodeId> {
+        self.drop_target
+    }
+
     fn read(tree: &UiTree, mount: &MountedBundle, root: NodeId) -> Result<Self, AssetPickerError> {
         let mut pending = tree.children(root).to_vec();
         let (mut search, mut results, mut clear, mut drop_target) = (None, None, None, None);

@@ -512,13 +512,7 @@ fn native_window_and_dock_publish_virtual_items_and_route_their_reveal() {
         ) {
             bridge.set_virtual_viewport(
                 &ui.tree,
-                VirtualViewport {
-                    container: self.container,
-                    total_count: 100,
-                    visible: self.visible.clone(),
-                    fixed_nodes: &[],
-                    a11y_focused_item: None,
-                },
+                VirtualViewport::new(self.container, 100, self.visible.clone()),
                 |index| Some(VirtualItem::new(index.to_string(), None)),
             );
         }
@@ -675,13 +669,7 @@ fn warmed_virtual_viewport_scroll_allocates_only_provider_keys() {
         let allocations = allocation_counter::measure(|| {
             bridge.set_virtual_viewport(
                 &tree,
-                VirtualViewport {
-                    container: root,
-                    total_count,
-                    visible,
-                    fixed_nodes: &[],
-                    a11y_focused_item: Some((0, pin)),
-                },
+                VirtualViewport::new(root, total_count, visible).with_focused_item(Some((0, pin))),
                 |index| {
                     Some(VirtualItem::new(
                         keys[index - start].take().unwrap(),
@@ -694,10 +682,7 @@ fn warmed_virtual_viewport_scroll_allocates_only_provider_keys() {
         assert!(keys.into_iter().all(|key| key.is_none()));
         allocations
     };
-    let target = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let mut consumer = Consumer::default();
     let survivor = slots[115 % slots.len()];
     let mut pinned = None;
