@@ -83,6 +83,31 @@ impl UiTree {
         self.rotate_recycled_occupants(root, false)
     }
 
+    /// Rotates occupant identities across a batch of already-reset subtrees, reusing traversal scratch.
+    #[doc(hidden)]
+    pub fn retire_reset_occupants(&mut self, roots: &[NodeId]) {
+        let mut pending = SmallVec::<[NodeId; 32]>::new();
+        let mut last_parent = None;
+        for &root in roots {
+            if self.kind(root).is_none() {
+                continue;
+            }
+            self.retire_node_occupant(root);
+            pending.extend_from_slice(self.children(root));
+            while let Some(node) = pending.pop() {
+                self.retire_node_occupant(node);
+                pending.extend_from_slice(self.children(node));
+            }
+            let parent = self.route_parent(root);
+            if parent != last_parent {
+                if let Some(parent) = parent {
+                    self.mark_semantics(parent);
+                }
+                last_parent = parent;
+            }
+        }
+    }
+
     fn rotate_recycled_occupants(
         &mut self,
         root: NodeId,

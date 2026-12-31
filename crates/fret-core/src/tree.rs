@@ -2274,6 +2274,22 @@ impl UiTree {
         self.finish_display_change(id, old, Dirty::ALL);
     }
 
+    /// Updates projected pixel `w` and/or `h` in place for non-animated nodes without rebuilding a full [`NodeStyle`].
+    #[doc(hidden)]
+    pub fn set_projected_px_size(
+        &mut self,
+        id: NodeId,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> Result<bool, TreeError> {
+        self.kind(id).ok_or(TreeError::MissingNode)?;
+        let changed = self.styles.set_projected_px_size(id, width, height);
+        if changed {
+            self.style_changed(id, STYLE_LAYOUT, false, false);
+        }
+        Ok(changed)
+    }
+
     /// Projects a controller-owned fraction of the available width onto a live part.
     /// Finite fractions are clamped to `0..=1`. `None` restores authored sizing.
     pub fn set_control_width_fraction(&mut self, id: NodeId, fraction: Option<f32>) {

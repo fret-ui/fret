@@ -1568,6 +1568,51 @@ impl StyleColumns {
         resolve_logical_corners(corners, logical, wins, direction)
     }
 
+    pub(crate) fn set_projected_px_size(
+        &mut self,
+        id: NodeId,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> bool {
+        let mut sizing = self.sizing.get(id);
+        let mut changed = false;
+        let mut clear_w = false;
+        let mut clear_h = false;
+        if let Some(px) = width.filter(|v| v.is_finite()) {
+            let next = Some(AxisSizing::Length(Length::Px(px.max(0.0))));
+            if sizing[0] != next {
+                sizing[0] = next;
+                changed = true;
+            }
+            clear_w = true;
+        }
+        if let Some(px) = height.filter(|v| v.is_finite()) {
+            let next = Some(AxisSizing::Length(Length::Px(px.max(0.0))));
+            if sizing[1] != next {
+                sizing[1] = next;
+                changed = true;
+            }
+            clear_h = true;
+        }
+        let mut cleared_calc = false;
+        if (clear_w || clear_h) && Cold::calcs.present(self.presence_bits[id]) {
+            let mut calcs = self.calcs.remove(id).unwrap_or_default();
+            self.presence_bits[id] &= !Cold::calcs.mask();
+            if clear_w {
+                cleared_calc |= calcs.clear_overridden("width");
+            }
+            if clear_h {
+                cleared_calc |= calcs.clear_overridden("height");
+            }
+            self.store_calcs(id, calcs);
+        }
+        if !changed && !cleared_calc {
+            return false;
+        }
+        let lengths = self.rust_axis_lengths(id);
+        self.sizing.set(id, sizing, lengths) || cleared_calc
+    }
+
     pub(crate) fn set_corners(&mut self, id: NodeId, corners: Corners) -> bool {
         let mut changed = store_cold!(self, id, corner_radius_modes, None);
         changed |= update(&mut self.visual[id].corners, corners);
