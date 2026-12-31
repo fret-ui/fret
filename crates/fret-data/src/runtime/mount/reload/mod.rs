@@ -1261,7 +1261,9 @@ impl MountedBundle {
                             direction == fret_core::layout::LayoutDirection::Inherit
                         })
                         && self.node_index(node).is_none_or(|index| {
-                            dirty.is_none_or(|dirty| !dirty.projects_direction(index))
+                            dirty.is_none_or(|dirty| {
+                                !dirty.projects_direction(index) && !dirty.is_editor_group(index)
+                            })
                         })
                 })
         })

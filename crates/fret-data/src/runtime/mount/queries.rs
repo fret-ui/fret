@@ -788,7 +788,20 @@ impl MountedBundle {
                 .any(|read| reads(read.dag) && !read.theme_parent.is_some_and(contains))
     }
 
+    pub(super) fn has_container_events(&self) -> bool {
+        self.bundle
+            .lifecycle
+            .events
+            .event_sites
+            .iter()
+            .any(|site| self.event_site_container_axes(site) != 0)
+    }
+
     pub(super) fn has_container_readers(&self) -> bool {
+        self.has_container_events() || self.has_container_projection_readers()
+    }
+
+    pub(super) fn has_container_projection_readers(&self) -> bool {
         let reads = |dag| container_axes(&self.bundle.program, dag) != 0;
         self.bundle
             .branches

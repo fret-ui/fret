@@ -294,7 +294,16 @@ fn display_growth_matches_staged_events_and_rejects_invalid_preparations() {
     assert_eq!(keyed.staged_nodes(), 0);
     fast.publish(*plan);
     full.force_cascade();
+    // The cascade is also valid for display insertion. Require staging on
+    // the reference side by making the template non-positional during prepare.
+    let first = full
+        .mount
+        .node_index(full.tree.children(full.table())[0])
+        .unwrap();
+    assert!(full.mount.bundle.nodes[first].positional);
+    full.mount.bundle.nodes[first].positional = false;
     let plan = full.prepare(&items);
+    full.mount.bundle.nodes[first].positional = true;
     let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
         panic!()
     };
@@ -1005,4 +1014,177 @@ fn component_display_growth_recycle_and_argument_edges_match_cold() {
         scene.tree.text_content(text).unwrap().as_str(),
         "23 updated"
     );
+}
+
+#[test]
+fn order_item_display_append_and_vacant_rows_match_cold() {
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+struct Order { id: Int, number: String, avatar_idx: Int, status: Int, progress_px: Int }
+extern readonly orders: List<Order>
+fn avatar_color(index: Int) -> Color = index == 0 ? #c7d2fe : #fef3c7
+fn status_bg(status: Int) -> Color = status == 0 ? #dcfce7 : #ffe4e6
+fn status_fg(status: Int) -> Color = status == 0 ? #166534 : #9f1239
+skin OrderRowSkin {
+    w: 100%
+    h: 52px
+    pad_x: 24px
+    align_y: .center
+    bg: #fff
+    border_bottom: { width: 1px, color: #f3f4f6 }
+    when .hover { bg: #eef2ff }
+}
+skin StatusPillSkin {
+    pad_x: 8px
+    h: 24px
+    radius: 12px
+    align_y: .center
+    box_shadow: { offset_y: 1px, blur: 2px, color: #112233 }
+}
+component OrderItem(order: Order) {
+    row(skin: OrderRowSkin, hit: .opaque) @item_group {
+        text(order.number, w: 116px, font_size: 14px, color: #6b7280, selectable: false, hit: .none)
+        row(w: 300px, gap: 12px, align_y: .center, hit: .none) {
+            row(w: 28px, h: 28px, radius: 14px, bg: avatar_color(order.avatar_idx), align_x: .center, align_y: .center, hit: .none) {
+                text(f"{order.id}", font_weight: 600, hit: .none)
+            }
+            text(order.number, font_size: 0.875rem, hit: .none)
+        }
+        row(skin: StatusPillSkin, bg: status_bg(order.status), color: status_fg(order.status), hit: .none) {
+            text(order.status == 0 ? "Paid" : "Pending", font_weight: 500, hit: .none)
+        }
+        frame(w: 1px * order.progress_px, h: 6px, radius: 3px, bg: #4f46e5, hit: .none, a11y: .decorative)
+    }
+}
+export component Main() { col &table(w: 800px) { for order in orders key order.id { OrderItem(order: order) } } }
+"#).unwrap();
+    let items = |ids: &[i64]| {
+        UiValue::from(
+            ids.iter()
+                .map(|&id| {
+                    UiValue::List(
+                        [
+                            id.into(),
+                            format!("Order {id}").into(),
+                            (id % 2).into(),
+                            (id % 3).into(),
+                            (id + 10).into(),
+                        ]
+                        .into(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let all: Vec<_> = (0..100).collect();
+    let filtered: Vec<_> = all.iter().copied().filter(|i| i % 4 != 0).collect();
+    let mut scene = Scene::new(&bundle, "orders", items(&all[..4]));
+    for retained in [None, Some(filtered.as_slice()), Some(&all[48..52])] {
+        if let Some(ids) = retained {
+            scene.update(items(ids));
+        }
+        let high = scene.mount.bundle.nodes.len();
+        let before = scene.tree.children(scene.table()).len();
+        assert_eq!(before, retained.map_or(4, |ids| ids.len()));
+        assert!(scene.store.set(scene.path, items(&all)));
+        let mut plan = scene
+            .mount
+            .prepare_structure(
+                &mut scene.tree,
+                &mut scene.store,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap();
+        let ReloadPayload::KeyedLoops(keyed) = &mut plan.payload else {
+            panic!("expected a keyed append")
+        };
+        let (_, frames, nodes) = keyed.display_slots_mut();
+        assert_eq!(frames.len(), (100 - before) * 2);
+        assert_eq!(nodes.len(), (100 - before) * 9);
+        if retained.is_some() {
+            assert!(nodes.iter().all(|&index| index < high));
+        }
+        scene.publish(*plan);
+        let mut cold = Scene::new(&bundle, "orders", items(&all));
+        let target = if before == 75 { 96 } else { 99 };
+        let hovered = scene.tree.children(scene.table())[target];
+        let idle = scene.tree.style(hovered).unwrap().background;
+        for hover in [false, true, false] {
+            for s in [&mut scene, &mut cold] {
+                let row = s.tree.children(s.table())[target];
+                s.tree.set_pseudo_state(row, PseudoState::HOVERED, hover);
+                s.mount.flush(&mut s.tree, &mut s.store).unwrap();
+                s.tree
+                    .layout(LayoutPass::new(ViewportMetrics::new([800., 5400.])));
+                assert!(s.tree.is_item_group(row));
+                let children = s.tree.children(row);
+                for (i, &id) in children.iter().enumerate() {
+                    let state = s.tree.pseudo_state(id);
+                    assert_eq!(state.contains(PseudoState::FIRST_ITEM), i == 0);
+                    assert_eq!(
+                        state.contains(PseudoState::LAST_ITEM),
+                        i + 1 == children.len()
+                    );
+                }
+            }
+            assert_eq!(scene.tree.style(hovered).unwrap().background != idle, hover);
+            // Slot order may differ after filtering. Compare in rendered order.
+            let mut work = vec![(scene.table(), cold.table())];
+            let mut visited = 0;
+            while let Some((a, b)) = work.pop() {
+                visited += 1;
+                let left = &scene.mount.bundle.nodes[scene.mount.node_index(a).unwrap()];
+                let right = &cold.mount.bundle.nodes[cold.mount.node_index(b).unwrap()];
+                assert_eq!(left.identity, right.identity);
+                assert_eq!(
+                    scene.mount.bundle.instances[left.instance].identity,
+                    cold.mount.bundle.instances[right.instance].identity
+                );
+                assert_eq!(scene.tree.style(a), cold.tree.style(b));
+                assert_eq!(scene.tree.bounds(a), cold.tree.bounds(b));
+                assert_eq!(scene.tree.is_item_group(a), cold.tree.is_item_group(b));
+                assert_eq!(scene.tree.pseudo_state(a), cold.tree.pseudo_state(b));
+                assert_eq!(
+                    scene.tree.text_content(a).map(|s| s.as_str()),
+                    cold.tree.text_content(b).map(|s| s.as_str())
+                );
+                assert_eq!(scene.tree.children(a).len(), cold.tree.children(b).len());
+                work.extend(
+                    scene
+                        .tree
+                        .children(a)
+                        .iter()
+                        .copied()
+                        .zip(cold.tree.children(b).iter().copied()),
+                );
+            }
+            assert_eq!(visited, 901);
+        }
+    }
+}
+
+#[test]
+fn display_admission_stages_theme_metrics_and_guarded_properties() {
+    for prop in [
+        r#"text(f"{value}", font_size: $ui.body)"#,
+        r#"text(f"{value}", color: $ui.ink)"#,
+        r#"text(f"{value}") { when .hover { color: #fedcba } }"#,
+    ] {
+        let source = r#"@fret(1)
+tokens Palette as ui { body: Length = 14px; ink: Color = #123456 }
+extern readonly orders: List<Int>
+component Item(value: Int) { PROP }
+export component Main() { col &table { for order in orders key order { Item(value: order) } } }
+"#
+        .replace("PROP", prop);
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let mut scene = Scene::new(&bundle, "orders", int_items(&[1]));
+        let plan = scene.prepare(&[1, 2]);
+        let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+            panic!("expected a keyed append")
+        };
+        assert!(keyed.staged_nodes() > 0, "{prop}");
+    }
 }

@@ -83,14 +83,20 @@ impl BundleChanges {
         for (id, paths) in queue.drain(..) {
             self.pending.remove(id);
             for path in paths {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    self.readers.entry(path)
-                {
-                    entry.get_mut().retain(|r| r.id != id);
-                    if entry.get().is_empty() {
-                        entry.remove();
-                    }
-                }
+                Self::unregister(&mut self.readers, id, path);
+            }
+        }
+    }
+
+    fn unregister(
+        readers: &mut FxHashMap<PathId, SmallVec<[Reader; 1]>>,
+        id: SubscriptionId,
+        path: PathId,
+    ) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = readers.entry(path) {
+            entry.get_mut().retain(|r| r.id != id);
+            if entry.get().is_empty() {
+                entry.remove();
             }
         }
     }
@@ -214,6 +220,55 @@ impl Subscription {
         Some(index)
     }
 
+    /// Remove one reader. The caller swap-removes its parallel edge list at
+    /// the returned index. Other subscriptions keep their own ordinals.
+    pub(crate) fn remove_path(&mut self, store: &mut DataStore, path: PathId) -> Option<usize> {
+        if !self.belongs_to(store) {
+            return None;
+        }
+        let index = self.index(path)?;
+        let changes = &mut store.bundle_changes;
+        let pending = changes.pending.get_mut(self.id)?;
+        let last = self.paths.len() - 1;
+        // A consumed queue still owns its marks until the next write.
+        if pending.marked[index] || pending.marked[last] {
+            pending.queue.retain_mut(|slot| {
+                if *slot == index {
+                    return false;
+                }
+                if *slot == last {
+                    *slot = index;
+                }
+                true
+            });
+            if pending.queue.is_empty() {
+                *pending.ready.get_mut() = false;
+            }
+        }
+        pending.marked.swap_remove(index);
+        if !pending.active.is_empty() {
+            pending.active.swap_remove(index);
+        }
+        BundleChanges::unregister(&mut changes.readers, self.id, path);
+        let sorted = self.paths.len() - self.appended.len();
+        self.paths.swap_remove(index);
+        self.appended.remove(&path);
+        if let Some(&moved) = self.paths.get(index) {
+            for reader in changes.readers.get_mut(&moved).into_iter().flatten() {
+                if reader.id == self.id {
+                    reader.index = index;
+                }
+            }
+            // Keep the untouched prefix binary-searchable. Each cold slot
+            // enters the dynamic index at most once over the mount lifetime.
+            for i in index..sorted.min(self.paths.len()) {
+                self.appended.insert(self.paths[i], i);
+            }
+            self.appended.insert(moved, index);
+        }
+        Some(index)
+    }
+
     pub(crate) fn inherit_pending(&self, store: &mut DataStore, previous: &Self) {
         if !self.belongs_to(store) || !previous.belongs_to(store) {
             return;
@@ -319,6 +374,35 @@ mod tests {
                 assert!(other.any_pending(&foreign, |p| p == x));
             }
         }
+    }
+
+    #[test]
+    fn unregister_remaps_pending_and_consumed_slots_without_affecting_other_mounts() {
+        let mut store = DataStore::new();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| store.path(name));
+        let mut sub = store
+            .bundle_changes
+            .subscribe_filtered(vec![a, b, c], |_| true)
+            .unwrap();
+        let other = store.bundle_changes.subscribe(vec![a]).unwrap();
+        assert_eq!(sub.ensure_path(&mut store, d), Some(3));
+        for path in [a, b, d] {
+            assert!(store.set(path, 1.into()));
+        }
+        assert_eq!(sub.remove_path(&mut store, a), Some(0));
+        assert!(!sub.reads(a));
+        assert!(other.any_pending(&store, |p| p == a));
+        let mut seen = Vec::new();
+        sub.drain_paths(&store, |p| seen.push(p));
+        assert_eq!(seen, [b, d]);
+        assert_eq!(sub.remove_path(&mut store, b), Some(1));
+        assert_eq!(sub.ensure_path(&mut store, a), Some(2));
+        assert!(store.set(d, 2.into()));
+        assert_eq!(sub.clear(&store), Some(&[0][..]));
+        assert_eq!(sub.index(c), Some(1));
+        assert!(!store.bundle_changes.readers.contains_key(&b));
+        let pending = &store.bundle_changes.pending[sub.id];
+        assert_eq!((pending.marked.len(), pending.active.len()), (3, 3));
     }
 
     #[test]

@@ -2,10 +2,11 @@
 //! Prepare owns one immutable template and future ordinals. Only commit spawns.
 use super::*;
 use crate::runtime::mount::{
-    ParameterBinding,
+    Binding, ParameterBinding, Property,
     build::{DisplayTemplate, LoopInputs},
     dirty,
     events::RowEvents,
+    typography,
 };
 use fret_loader::{
     OP_BRANCH_FALSE, OP_CONST_COLOR, OP_CONST_SCALAR, OP_LOAD_PSEUDO_STATE, OP_PHI_MERGE,
@@ -154,6 +155,18 @@ impl MountedBundle {
             })
     }
 
+    // The metrics pool also stores literal font sizes and weights. Only
+    // token-backed metrics require a theme link outside the display template.
+    fn display_pool(&self, binding: Binding) -> bool {
+        match binding.pool {
+            0 | 3 => true,
+            5 => typography::metric_tokens(&self.bundle.program, binding)
+                .next()
+                .is_none(),
+            _ => false,
+        }
+    }
+
     // Preserve the cascade for skins. Only static layout and paint values and
     // local pseudo guards may bypass candidate resource and topology checks.
     fn display_skin(&self, dag: u32) -> bool {
@@ -207,7 +220,7 @@ impl MountedBundle {
                                 key,
                                 BuiltinProp::BgImage | BuiltinProp::Icon | BuiltinProp::HudScale
                             )
-                    }) && !matches!(b.pool, 4 | 5)
+                    }) && self.display_pool(b)
                         && self
                             .bundle
                             .rom
@@ -251,6 +264,55 @@ impl MountedBundle {
                         })
                 }),
                 _ => false,
+            })
+    }
+
+    // Fresh nodes run the full cascade. Admission only needs to exclude
+    // properties that require extra staging, resources or external links.
+    fn display_prop_admissible(&self, prop: &Property) -> bool {
+        use BuiltinProp::*;
+        let b = prop.binding;
+        if prop.directive.is_some() || !prop.guards.is_empty() || !self.display_pool(b) {
+            return false;
+        }
+        match b.key.builtin() {
+            Some(Skin) => return self.display_skin(b.dag),
+            Some(
+                Text | Content | W | H | Size | Bg | Color | Opacity | Radius | AlignX | AlignY
+                | Wrap | MaxLines | Pad | PadX | PadY | Gap | Hit | A11y | Selectable | FontSize
+                | FontWeight | Border | BorderBottom | BoxShadow,
+            ) => {}
+            _ => return false,
+        }
+        // Plain unit constants (including dp, rem and viewport units) are
+        // subscribed by link_nodes. Pooled expressions and tokens stay staged.
+        self.bundle
+            .rom
+            .split_lets(&self.bundle.program, b.dag)
+            .is_empty()
+            && self.bundle.program.dag(b.dag).is_some_and(|d| {
+                d.ops.as_chunks::<8>().0.iter().all(|op| {
+                    matches!(
+                        op[0],
+                        OP_CONST_SCALAR
+                            | OP_CONST_COLOR
+                            | OP_PURE_ARITH
+                            | OP_BRANCH_FALSE
+                            | OP_PHI_MERGE
+                            | OP_SELECT
+                            | OP_LOAD_PARAM
+                            | fret_loader::OP_LOAD_EXTERN
+                            | fret_loader::OP_LOAD_STATE
+                            | fret_loader::OP_LOAD_CONTEXT
+                            | fret_loader::OP_CONSTRUCT_SIZE
+                            | fret_loader::OP_FIELD_OR_TUPLE_GET
+                            | fret_loader::OP_EQ_NE_CMP
+                            | fret_loader::OP_FORMAT
+                            | fret_loader::OP_PURE_COLOR_OP
+                            | fret_loader::OP_PURE_CLAMP
+                            | fret_loader::OP_MAKE_COMPOSITE
+                    )
+                })
             })
     }
 
@@ -364,9 +426,10 @@ impl MountedBundle {
                         .node_index(id)
                         .is_some_and(|i| offsets.contains_key(&i))
                 })
-                || node.props.iter().any(|p| {
-                    p.instance != node.instance || p.directive.is_some() || !p.guards.is_empty()
-                })
+                || node
+                    .props
+                    .iter()
+                    .any(|p| p.instance != node.instance || !self.display_prop_admissible(p))
                 || site_identity(
                     &self.bundle.program,
                     frame.identity,
@@ -378,23 +441,6 @@ impl MountedBundle {
             {
                 return None;
             }
-            if node.direct == style::DirectPlan::CASCADE {
-                let mut has_skin = false;
-                for p in &node.props {
-                    if p.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
-                        if !self.display_skin(p.binding.dag) {
-                            return None;
-                        }
-                        has_skin = true;
-                    }
-                }
-                if !has_skin
-                    || style::DirectPlan::link_without_skin(&self.bundle.program, &node.props)
-                        == style::DirectPlan::CASCADE
-                {
-                    return None;
-                }
-            }
             let parent = if node.parent == anchor.parent {
                 None
             } else {
@@ -405,6 +451,7 @@ impl MountedBundle {
                 parent,
                 source,
                 DisplayTemplate {
+                    item_group: tree.is_item_group(node.node),
                     record: node.record,
                     tag: node.tag.clone(),
                     defaults: node.defaults.clone(),
@@ -633,6 +680,7 @@ impl MountedBundle {
                         Some(parent_id),
                         None,
                     )?;
+                    tree.set_item_group(id, seed.item_group);
                     let node = seed.instantiate(id, identity, frame, parent_index);
                     let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
                     let expected = node_slots[row.nodes.len()];

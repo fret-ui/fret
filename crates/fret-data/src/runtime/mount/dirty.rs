@@ -1198,6 +1198,9 @@ impl Link<'_> {
             if let Some(retiring) = &mut self.retiring {
                 if let Some(index) = retiring.subscription.and_then(|s| s.index(path)) {
                     retiring.paths[index].remove(target);
+                    if retiring.paths[index].is_empty() {
+                        self.readers.paths.entry(path).or_default();
+                    }
                 }
             } else {
                 push(self.readers.paths.entry(path).or_default(), target);
@@ -1898,18 +1901,22 @@ impl SpacerInputs {
         push(nodes, index);
     }
 
+    fn unwatch(&mut self, parent: NodeId, index: u32) {
+        if let Some((_, nodes)) = self.parents.get_mut(&parent) {
+            nodes.remove(index);
+            if nodes.is_empty() {
+                self.parents.remove(&parent);
+            }
+        }
+    }
+
     fn update_parent(&mut self, tree: &UiTree, node: NodeId, work: &mut OrderedBits) {
         if let Some((index, old)) = self.nodes.get_mut(&node) {
             let parent = tree.layout_box_parent(node);
             if *old != parent {
                 let (index, old) = (*index, std::mem::replace(old, parent));
-                if let Some(old) = old
-                    && let Some((_, nodes)) = self.parents.get_mut(&old)
-                {
-                    nodes.remove(index);
-                    if nodes.is_empty() {
-                        self.parents.remove(&old);
-                    }
+                if let Some(old) = old {
+                    self.unwatch(old, index);
                 }
                 if let Some(parent) = parent {
                     self.watch(tree, parent, index);
@@ -2406,6 +2413,7 @@ struct Effects {
     placement_lengths: EdgeSet<u32>,
     placement_viewport: Option<fret_render::Rect>,
     linked_nodes: FxHashSet<usize>,
+    editor_groups: FxHashSet<usize>,
     linked_frames: FxHashSet<usize>,
     attachment_handles: FxHashSet<(usize, u64)>,
     dynamic_attachment: bool,
@@ -3089,7 +3097,7 @@ impl Invalidation {
                 }
             }
         }
-        self.patch_edges(delta, add);
+        self.patch_edges(mount, store, delta, add);
         for step in values {
             let Some(frame) = step.target.0 else {
                 continue;
@@ -3188,6 +3196,7 @@ impl Invalidation {
         for &i in &members.loops {
             inputs.queue.remove(loop_target(i));
         }
+        let mut retired = SmallVec::<[PathId; 4]>::new();
         if add {
             inputs.direction.add(
                 tree,
@@ -3246,6 +3255,7 @@ impl Invalidation {
                         .any(|p| p == path)
                 {
                     mount.bundle.structural_paths.remove(&path);
+                    retired.push(path);
                     if let Some(owner) = owner {
                         store.patch_watch(owner, path, false);
                     }
@@ -3253,6 +3263,9 @@ impl Invalidation {
             }
         }
         inputs.readers.patch(&mut delta, add);
+        for path in retired {
+            self.remove_unused_path(mount, store, path);
+        }
     }
     pub(super) fn link_nodes(
         &mut self,
@@ -3262,7 +3275,9 @@ impl Invalidation {
         indices: &[usize],
     ) {
         self.work.nodes.grow(mount.bundle.nodes.len());
-        if mount.bundle.lifecycle.queries.has_subscribers() {
+        // Unlink clears both queues, including after the last query leaves.
+        if !self.work.queries.levels.is_empty() || mount.bundle.lifecycle.queries.has_subscribers()
+        {
             self.work.queries.grow(mount.bundle.nodes.len());
         }
         let delta = self.node_edges(mount, tree, indices, false);
@@ -3281,7 +3296,7 @@ impl Invalidation {
                 .filter(|id| !self.readers.direction.contains_key(id)),
         );
         self.ensure_paths(store, &delta);
-        self.patch_edges(delta, true);
+        self.patch_edges(mount, store, delta, true);
         for &i in indices {
             let frame = mount.bundle.nodes[i].instance;
             let keyed = &mut self.readers.keyed;
@@ -3315,7 +3330,13 @@ impl Invalidation {
         }
     }
 
-    pub(super) fn unlink_nodes(&mut self, mount: &MountedBundle, tree: &UiTree, indices: &[usize]) {
+    pub(super) fn unlink_nodes(
+        &mut self,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        store: &mut DataStore,
+        indices: &[usize],
+    ) {
         let delta = self.node_edges(mount, tree, indices, true);
         for (&id, removed) in &delta.direction {
             if self
@@ -3327,7 +3348,7 @@ impl Invalidation {
                 self.direction.remove(tree, id);
             }
         }
-        self.patch_edges(delta, false);
+        self.patch_edges(mount, store, delta, false);
         let missing = &mut self
             .removals
             .get_mut()
@@ -3344,10 +3365,8 @@ impl Invalidation {
                     edges.remove(i as u32);
                 }
             }
-            if let Some((_, Some(parent))) = self.spacers.nodes.remove(&node.node)
-                && let Some((_, edges)) = self.spacers.parents.get_mut(&parent)
-            {
-                edges.remove(i as u32);
+            if let Some((index, Some(parent))) = self.spacers.nodes.remove(&node.node) {
+                self.spacers.unwatch(parent, index);
             }
 
             for target in [Target::node(i), Target::query(i)] {
@@ -3431,11 +3450,40 @@ impl Invalidation {
             }
         }
     }
-    fn patch_edges(&mut self, mut delta: Readers, add: bool) {
-        if let Some(subscription) = &self.subscription {
-            for (path, edges) in delta.paths.drain() {
-                if let Some(i) = subscription.index(path) {
-                    self.path_readers[i].patch(&edges, add);
+    fn remove_unused_path(&mut self, mount: &MountedBundle, store: &mut DataStore, path: PathId) {
+        let Some(subscription) = &mut self.subscription else {
+            return;
+        };
+        let Some(index) = subscription.index(path) else {
+            return;
+        };
+        // Structural and admission subscriptions can have no projection edges.
+        if !self.path_readers[index].is_empty()
+            || mount.bundle.structural_paths.contains(&path)
+            || [&self.sandbox_projection, &self.portal_projection]
+                .into_iter()
+                .flatten()
+                .any(|inputs| inputs.paths.contains(&path))
+        {
+            return;
+        }
+        if let Some(i) = subscription.remove_path(store, path) {
+            self.path_readers.swap_remove(i);
+        }
+    }
+
+    fn patch_edges(
+        &mut self,
+        mount: &MountedBundle,
+        store: &mut DataStore,
+        mut delta: Readers,
+        add: bool,
+    ) {
+        for (path, edges) in delta.paths.drain() {
+            if let Some(i) = self.subscription.as_ref().and_then(|s| s.index(path)) {
+                self.path_readers[i].patch(&edges, add);
+                if !add && self.path_readers[i].is_empty() {
+                    self.remove_unused_path(mount, store, path);
                 }
             }
         }
@@ -3505,13 +3553,16 @@ impl Invalidation {
                     }) {
                         effects.attachment_handles.insert((frame, source.target));
                     }
-                    for id in source
-                        .editor
-                        .into_iter()
-                        .chain(mount.scoped_handle(source.instance, source.target))
+                    if let Some(editor) = source.editor.and_then(|id| mount.node_index(id)) {
+                        effects.linked_nodes.insert(editor);
+                    }
+                    if let Some(target) = mount
+                        .scoped_handle(source.instance, source.target)
+                        .and_then(|id| mount.node_index(id))
                     {
-                        if let Some(target) = mount.node_index(id) {
-                            effects.linked_nodes.insert(target);
+                        effects.linked_nodes.insert(target);
+                        if source.borrows_editor() {
+                            effects.editor_groups.insert(target);
                         }
                     }
                 }
@@ -3855,6 +3906,12 @@ impl Invalidation {
 
     pub(super) fn has_dynamic_attachment(&self) -> bool {
         self.effects.dynamic_attachment
+    }
+
+    // A splice below a visual target can change its unique editor even
+    // when neither endpoint of the visual link belongs to the splice.
+    pub(super) fn is_editor_group(&self, index: usize) -> bool {
+        self.effects.editor_groups.contains(&index)
     }
 
     pub(super) fn projects_direction(&self, index: usize) -> bool {
@@ -4817,5 +4874,134 @@ export component Main() { col { for item in items key item { Item(value: item) }
         assert_eq!(dirty.steps.len(), 2 * high);
         assert_eq!(dirty.slots.len(), 2 * n);
         assert_eq!(dirty.vacant_values.len(), 2 * (high - n));
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+mod scoped_removal_tests {
+    use super::*;
+    use crate::runtime::mount::BundleMountOptions;
+
+    fn graph(mount: &MountedBundle) -> &Invalidation {
+        mount.bundle.lifecycle.invalidation.as_ref().unwrap()
+    }
+
+    fn scene(
+        source: &str,
+        inputs: &[(&str, crate::UiValue)],
+    ) -> (UiTree, DataStore, MountedBundle) {
+        let bundle = FretBundle::compile_single_module(source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let paths: Vec<_> = inputs
+            .iter()
+            .map(|(name, value)| {
+                let path = store.path(name);
+                assert!(store.set(path, value.clone()));
+                path
+            })
+            .collect();
+        let mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&paths),
+            )
+            .unwrap();
+        (tree, store, mount)
+    }
+
+    #[test]
+    fn removing_high_slots_after_the_last_query_leaves() {
+        let source = r#"@fret(1)
+extern readonly query: Bool
+extern readonly expanded: Bool
+export component Main() {
+    col {
+        if query {
+            col(w: 120px, h: 50px) @container(axis: .inline) {
+                frame { when container.w > 100px { w: 44px } }
+            }
+        }
+        if expanded { NODES }
+    }
+}"#
+        .replace("NODES", &"frame(w: 1px)\n".repeat(132));
+        let (mut tree, mut store, mut mount) = scene(
+            &source,
+            &[("query", true.into()), ("expanded", false.into())],
+        );
+        assert!(mount.bundle.lifecycle.queries.has_subscribers());
+        assert_eq!(graph(&mount).work.queries.levels[0].len(), 1);
+        for (name, value) in [("query", false), ("expanded", true), ("expanded", false)] {
+            let path = store.path(name);
+            assert!(store.set(path, value.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(!mount.bundle.lifecycle.queries.has_subscribers());
+            assert!(graph(&mount).edge_scratch.is_some());
+            assert_eq!(mount.bundle.nodes.live_len(), if value { 133 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn conditional_spacers_release_empty_parent_entries() {
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly shown: Bool
+export component Main() { col { if shown { row { spacer } } } }
+"#,
+            &[("shown", false.into())],
+        );
+        let path = store.path("shown");
+        for shown in [true, false].into_iter().cycle().take(64) {
+            assert!(store.set(path, shown.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let spacers = &graph(&mount).spacers;
+            assert_eq!(spacers.parents.len(), usize::from(shown));
+            assert_eq!(spacers.nodes.len(), usize::from(shown));
+            assert!(spacers.parents.keys().all(|&id| tree.kind(id).is_some()));
+        }
+    }
+
+    #[test]
+    fn conditional_state_releases_paths_and_keeps_shared_readers() {
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly shown: Bool
+extern readonly label: String
+component Counter() {
+    state hits: Int = 0
+    text(f"{label} {hits}") { on click => set hits = hits + 1 }
+}
+export component Main() {
+    col { text &persistent(label); if shown { Counter &counter() } }
+}"#,
+            &[("shown", true.into()), ("label", "start".into())],
+        );
+        let paths = ["shown", "label"].map(|name| store.path(name));
+        let persistent = mount.named_node("persistent").unwrap();
+        let mut retired = Vec::new();
+        for cycle in 0..64 {
+            let local = mount
+                .scoped_state_path(mount.named_node("counter"), "hits", None)
+                .unwrap();
+            assert!(mount.reads_path(local));
+            assert_eq!(graph(&mount).path_readers.len(), 3);
+            retired.push(local);
+            assert!(store.set(paths[0], false.into()));
+            let label = format!("update {cycle}");
+            assert!(store.set(paths[1], label.as_str().into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(graph(&mount).edge_scratch.is_some());
+            assert_eq!(graph(&mount).path_readers.len(), 2);
+            assert!(mount.reads_path(paths[1]));
+            assert_eq!(tree.text_content(persistent).unwrap().as_str(), label);
+            for &path in &retired {
+                assert!(!mount.reads_path(path));
+                assert!(!store.bundle_changes.has_readers(path));
+            }
+            assert!(store.set(paths[0], true.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
     }
 }

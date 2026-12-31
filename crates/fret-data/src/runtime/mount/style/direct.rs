@@ -98,18 +98,6 @@ impl DirectPlan {
     pub(in crate::runtime::mount) const STATIC: Self = Self(0);
 
     pub(in crate::runtime::mount) fn link(bundle: &FretBundle, props: &[Property]) -> Self {
-        Self::link_inline(bundle, props, false)
-    }
-
-    // Admission checks the skin separately. Never publish this mask on the node.
-    pub(in crate::runtime::mount) fn link_without_skin(
-        bundle: &FretBundle,
-        props: &[Property],
-    ) -> Self {
-        Self::link_inline(bundle, props, true)
-    }
-
-    fn link_inline(bundle: &FretBundle, props: &[Property], skip_skin: bool) -> Self {
         use BuiltinProp::*;
         if props.len() > 32 {
             return Self::CASCADE;
@@ -120,9 +108,6 @@ impl DirectPlan {
             let Some(key) = prop.binding.key.builtin() else {
                 return Self::CASCADE;
             };
-            if skip_skin && key == Skin {
-                continue;
-            }
             if prop.directive.is_some()
                 || !prop.guards.is_empty()
                 || props[..slot]

@@ -177,6 +177,44 @@ enum Refresh<'a> {
     Streaming(&'a [Option<usize>]),
 }
 
+fn resolve_visual_source(
+    instances: &super::super::Slots<super::super::Instance>,
+    tree: &UiTree,
+    reader: NodeId,
+    source: &mut super::VisualSource,
+) -> Option<NodeId> {
+    let target = std::iter::successors(instances.get(source.instance), |frame| {
+        instances.get(frame.lexical_parent?)
+    })
+    .find_map(|frame| frame.handles.get(&source.target).map(|&(_, node)| node))
+    .filter(|&id| id != reader && tree.kind(id).is_some());
+    source.editor = target
+        .filter(|_| source.borrows_editor())
+        .and_then(|id| unique_editor(tree, id));
+    target
+}
+
+fn unique_editor(tree: &UiTree, target: NodeId) -> Option<NodeId> {
+    if tree.text_edit(target).is_some() {
+        return None;
+    }
+    let mut editor = None;
+    let mut pending = smallvec::SmallVec::<[NodeId; 8]>::from_slice(tree.children(target));
+    while let Some(child) = pending.pop() {
+        if tree
+            .text_edit(child)
+            .is_some_and(|edit| edit.config().is_some())
+        {
+            if editor.replace(child).is_some() {
+                return None;
+            }
+        } else {
+            pending.extend_from_slice(tree.children(child));
+        }
+    }
+    editor
+}
+
 impl MountedBundle {
     pub(in crate::runtime::mount) fn style_image(&self) -> Image<'_> {
         Image {
@@ -655,33 +693,9 @@ impl MountedBundle {
             let mut target = None;
             let mut mask = 0u16;
             for source in &mut node.visual_sources {
-                source.editor = None;
-                let Some(id) = std::iter::successors(instances.get(source.instance), |frame| {
-                    instances.get(frame.lexical_parent?)
-                })
-                .find_map(|frame| frame.handles.get(&source.target).map(|&(_, node)| node))
-                .filter(|&id| id != node.node && tree.kind(id).is_some()) else {
+                let Some(id) = resolve_visual_source(instances, tree, node.node, source) else {
                     continue;
                 };
-                if source.mask & super::EDITOR_STATES == super::EDITOR_STATES
-                    && tree.text_edit(id).is_none()
-                {
-                    let mut pending =
-                        smallvec::SmallVec::<[NodeId; 8]>::from_slice(tree.children(id));
-                    while let Some(child) = pending.pop() {
-                        if tree
-                            .text_edit(child)
-                            .is_some_and(|edit| edit.config().is_some())
-                        {
-                            if source.editor.replace(child).is_some() {
-                                source.editor = None;
-                                break;
-                            }
-                        } else {
-                            pending.extend_from_slice(tree.children(child));
-                        }
-                    }
-                }
                 match target {
                     None => {
                         target = Some(id);
@@ -922,6 +936,7 @@ impl MountedBundle {
         let settling = dirty.is_none()
             && refresh == Refresh::Full
             && self.bundle.lifecycle.invalidation.is_none();
+        let mut editor_groups = smallvec::SmallVec::<[usize; 2]>::new();
         let mut projected_inputs = false;
         let mut reads = PropertyReads::new();
         let mut next = 0;
@@ -998,6 +1013,35 @@ impl MountedBundle {
                     self.scratch.last_flush_nodes += 1;
                     dirty.mark_effects(&self.bundle.nodes[reader], reader);
                 }
+            } else if self.bundle.nodes[index]
+                .visual_sources
+                .iter()
+                .any(|source| source.borrows_editor())
+            {
+                editor_groups.push(index);
+            }
+        }
+        // Cold and full projections precede invalidation binding. Wait for
+        // later siblings to publish their editor configs before sampling them.
+        for index in editor_groups {
+            let mut changed = false;
+            let node = &mut self.bundle.nodes[index];
+            for source in &mut node.visual_sources {
+                if source.borrows_editor() {
+                    let old = source.editor;
+                    resolve_visual_source(&self.bundle.instances, tree, node.node, source);
+                    changed |= old != source.editor;
+                }
+            }
+            if changed {
+                self.refresh_one_node(
+                    index,
+                    tree,
+                    store,
+                    (usage, computed, &mut reads),
+                    Refresh::Bindings,
+                )?;
+                self.scratch.last_flush_nodes += 1;
             }
         }
         for layer in self.host.mods.iter_mut().filter(|layer| layer.active) {

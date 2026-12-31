@@ -1244,6 +1244,12 @@ pub(super) struct VisualSource {
     pub(super) mask: u16,
 }
 
+impl VisualSource {
+    pub(super) fn borrows_editor(&self) -> bool {
+        self.mask & EDITOR_STATES == EDITOR_STATES
+    }
+}
+
 pub(super) fn visual_sources(bundle: &FretBundle, props: &[super::Property]) -> Vec<VisualSource> {
     const STATES: [&str; 15] = [
         "hover",

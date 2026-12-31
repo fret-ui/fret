@@ -125,6 +125,7 @@ pub(super) fn virtual_sources(
 /// crosses from a verified row into a fresh one.
 #[derive(Clone)]
 pub(super) struct DisplayTemplate {
+    pub(super) item_group: bool,
     pub(super) record: u32,
     pub(super) tag: SmolStr,
     pub(super) defaults: Arc<NodeDefaults>,
@@ -2570,7 +2571,8 @@ impl<'a> Build<'a> {
             Some(site.parent_node),
             node_key.as_ref().and_then(UiValue::as_str),
         )?;
-        if metadata.group {
+        let item_group = metadata.group;
+        if item_group {
             self.tree.set_item_group(node, true);
         }
         if site.theme_parent != site.parent {
@@ -2643,6 +2645,7 @@ impl<'a> Build<'a> {
                 .insert(parent, metadata);
         }
         let template = DisplayTemplate {
+            item_group,
             record: node_record,
             tag,
             defaults: Arc::clone(defaults),
