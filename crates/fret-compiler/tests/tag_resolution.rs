@@ -417,6 +417,28 @@ export component Main() {
         "redundant E202 alongside E407: {:#?}",
         bad_set.diagnostics
     );
+
+    // Indexed unknown writable place still reports unresolved index expressions.
+    let bad_indexed = compile(&app(
+        r#"
+export component Main() {
+    row {
+        on click => { set missing_list[missing_idx] = 1 }
+    }
+}
+"#,
+        "",
+    ));
+    assert!(bad_indexed.fretb.is_none());
+    assert!(bad_indexed.diagnostics.iter().any(|d| d.code == "E407"));
+    assert!(
+        bad_indexed
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E202" && d.message.contains("unresolved value `missing_idx`")),
+        "{:#?}",
+        bad_indexed.diagnostics
+    );
 }
 
 #[test]
@@ -456,5 +478,65 @@ export component Main() {
             .any(|d| d.code == "E205" && d.severity == Severity::Error),
         "expected RowKey -> Bool type mismatch E205, got {:#?}",
         output.diagnostics
+    );
+
+    // Exported event groups deferred inside `listbox` also infer loop-scoped `item_key` types.
+    let forwarded = compile(&app(
+        r#"
+struct RowItem { id: RowKey; label: String }
+action wrong_type(Bool)
+
+component Picker(items: List<RowItem>) {
+    listbox {
+        export on { change }
+        for item in items key item.id {
+            row(item_key: item.id) @wire(headless::Listbox::Option) {
+                text(item.label)
+            }
+        }
+    }
+}
+
+export component Main(items: List<RowItem>) {
+    Picker(items: items) {
+        on change(key: next) => {
+            if let k = next { emit wrong_type(k) }
+        }
+    }
+}
+"#,
+        "",
+    ));
+    assert!(forwarded.fretb.is_none());
+    assert!(
+        forwarded.diagnostics.iter().all(|d| d.code != "E202"),
+        "forwarded loop binder must stay in scope: {:#?}",
+        forwarded.diagnostics
+    );
+    assert!(
+        forwarded
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E205" && d.severity == Severity::Error),
+        "expected forwarded RowKey -> Bool type mismatch E205, got {:#?}",
+        forwarded.diagnostics
+    );
+
+    // Duplicate @max_depth binder shadowing a component parameter reports E207.
+    let dup = compile(&app(
+        r#"
+export component Main(rem: String = "") @max_depth(3, remaining as rem) {
+    col { text(rem) }
+}
+"#,
+        "",
+    ));
+    assert!(dup.fretb.is_none());
+    assert!(
+        dup.diagnostics
+            .iter()
+            .any(|d| d.code == "E207" && d.severity == Severity::Error),
+        "{:#?}",
+        dup.diagnostics
     );
 }
