@@ -19,12 +19,16 @@ use crate::{
     },
 };
 
+/// Physical pane that determines how a column responds to horizontal scrolling.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ColumnPin {
+    /// Stay at the physical left edge.
     Left,
+    /// Scroll with the center pane.
     #[default]
     None,
+    /// Stay at the physical right edge.
     Right,
 }
 
@@ -51,36 +55,52 @@ impl From<PinZone> for ColumnPin {
 /// A single keyed column drop, committed within the source pin region.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableColumnMove {
+    /// Column being dragged.
     pub source: ColumnKey,
+    /// Column used as the drop reference.
     pub target: ColumnKey,
+    /// Insertion side relative to the reference column.
     pub zone: DropZone,
 }
 
 /// Author-order indices before and after one committed column drag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnOrderChange {
+    /// Key of the moved column.
     pub column: ColumnKey,
+    /// Zero-based schema index before the move.
     pub from: usize,
+    /// Zero-based schema index after the move.
     pub to: usize,
 }
 
 /// Persisted presentation state; application definitions still own resize bounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColumnState {
+    /// Serialized column identifier.
     pub key: String,
+    /// Saved width in logical pixels.
     pub size: f32,
+    /// Whether the column participates in layout.
     pub visible: bool,
+    /// Saved horizontal pane assignment.
     pub pin: ColumnPin,
 }
 
 /// Sizes are logical pixels. A new definition is clamped to its inclusive bounds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnDef {
+    /// Unique field identifier used to look up row values.
     pub key: ColumnKey,
+    /// Requested width before clamping.
     pub size: f32,
+    /// Inclusive lower resize bound.
     pub min_size: f32,
+    /// Inclusive upper resize bound.
     pub max_size: f32,
+    /// Include this column in the projected order.
     pub visible: bool,
+    /// Pane in which to lay out the column.
     pub pin: ColumnPin,
 }
 
@@ -101,11 +121,15 @@ impl ColumnDef {
 /// One column in the virtual window, positioned relative to the viewport's left edge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleColumn {
+    /// Source column represented by this band.
     pub key: ColumnKey,
     /// Zero-based index in the full visible column order, including pinned columns.
     pub index: usize,
+    /// Pane that clips the band.
     pub pin: ColumnPin,
+    /// Viewport-local left edge in logical pixels.
     pub x: f64,
+    /// Resolved width in logical pixels.
     pub width: f64,
     /// False for overscanned columns and fully clipped pinned columns.
     pub visible: bool,
@@ -216,6 +240,7 @@ impl ColumnBindings {
 }
 
 impl Table {
+    /// Creates an empty table after validating the column schema.
     pub fn new(columns: Vec<ColumnDef>) -> Result<Self, TableError> {
         let mut table = Self::default();
         table.set_columns(columns)?;
@@ -242,14 +267,17 @@ impl Table {
         Ok(())
     }
 
+    /// Borrows all definitions in author order, including hidden columns.
     pub fn columns(&self) -> &[ColumnDef] {
         &self.columns.defs
     }
 
+    /// Looks up a definition independently of column visibility.
     pub fn column(&self, key: &str) -> Option<&ColumnDef> {
         self.columns.get(key)
     }
 
+    /// Shows or hides a known column and reports whether its visibility changed.
     pub fn set_column_visible(&mut self, key: &str, visible: bool) -> bool {
         let Some(&index) = self.columns.indices.get(key) else {
             return false;
@@ -269,6 +297,7 @@ impl Table {
         true
     }
 
+    /// Moves a known column between panes and reports whether it changed.
     pub fn set_column_pin(&mut self, key: &str, pin: ColumnPin) -> bool {
         let Some(&index) = self.columns.indices.get(key) else {
             return false;
@@ -461,6 +490,7 @@ impl Table {
         (source != to).then_some((source, to))
     }
 
+    /// Snapshots widths, visibility, and pinning in author order.
     pub fn column_state(&self) -> Vec<ColumnState> {
         self.columns()
             .iter()

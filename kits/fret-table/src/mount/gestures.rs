@@ -19,8 +19,11 @@ use crate::{
 /// The proposed insertion edge in viewport pixels. The skin may paint this projection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnDropSlot {
+    /// Keyed reorder to apply if the pointer is released here.
     pub movement: TableColumnMove,
+    /// Pane containing the insertion marker.
     pub pin: ColumnPin,
+    /// Horizontal marker position relative to the viewport.
     pub x: f64,
 }
 
@@ -371,18 +374,32 @@ impl MountedTable {
                     &self.row_eligibility,
                     &self.cell_eligibility,
                 );
+                // Offscreen keys inherit root access and the table's cached restrictions.
+                // Only a resident slot can add a live, seat-specific veto.
+                if !tree.can_interact_for_seat(
+                    tree.interaction_root(self.root),
+                    seat,
+                    self.root,
+                    Interaction::Activate,
+                ) {
+                    self.table.cancel_marquee(seat, rect.target);
+                    return;
+                }
+                let row_allowed = |key: &TableRowKey| {
+                    access.allows(rows, row_eligibility, key, Interaction::Activate)
+                };
                 self.table.preview_marquee_with(
                     seat,
                     *rect,
-                    |key| {
-                        access.allows(
-                            rows,
-                            row_eligibility,
-                            &TableRowKey::Data(key.clone()),
-                            Interaction::Activate,
-                        )
-                    },
-                    |key| access.allows(cells, cell_eligibility, key, Interaction::Activate),
+                    |key| row_allowed(&TableRowKey::Data(key.clone())),
+                    self.row_targets.values().filter_map(|(key, _)| match key {
+                        TableRowKey::Data(row) if !row_allowed(key) => Some(row),
+                        _ => None,
+                    }),
+                    self.cell_targets.values().filter_map(|(key, _)| {
+                        (!access.allows(cells, cell_eligibility, key, Interaction::Activate))
+                            .then_some(key)
+                    }),
                 );
             }
         }

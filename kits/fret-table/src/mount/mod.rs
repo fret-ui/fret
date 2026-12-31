@@ -197,10 +197,12 @@ impl Tables {
         }
     }
 
+    /// Borrows the adapter mounted at the given table viewport.
     pub fn get(&self, id: NodeId) -> Option<&MountedTable> {
         self.tables.get(&id)
     }
 
+    /// Borrows the viewport adapter for model changes or event dispatch.
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut MountedTable> {
         self.tables.get_mut(&id)
     }
@@ -254,7 +256,9 @@ impl Tables {
 /// The skin can replace node content and subscriptions when a key changes.
 #[derive(Debug)]
 pub enum TableNodeChange<'a> {
+    /// A pooled record or group header changed occupants or needs rebinding.
     Row(PoolChange<'a, TableRowKey>),
+    /// A pooled data cell changed occupants or needs rebinding.
     Cell(PoolChange<'a, CellKey>),
 }
 
@@ -263,6 +267,7 @@ type SlotTargets<K> = HashMap<NodeId, (K, OccupantId)>;
 /// The table model, retained node slots, and active resize gesture for one custom tag.
 #[derive(Debug)]
 pub struct MountedTable {
+    /// Headless model presented by this viewport.
     pub table: Table,
     root: NodeId,
     authored_row_height: f32,
@@ -370,10 +375,12 @@ impl MountedTable {
         }
     }
 
+    /// Finds the current pooled node for a resident record or group header.
     pub fn row_node(&self, key: &TableRowKey) -> Option<NodeId> {
         self.rows.get(key)
     }
 
+    /// Finds the current pooled node for a resident data cell.
     pub fn cell_node(&self, key: &CellKey) -> Option<NodeId> {
         self.cells.get(key)
     }
@@ -578,8 +585,9 @@ impl MountedTable {
         if self.bound_table == binding {
             self.snapshot_slot_eligibility(tree);
         } else {
+            self.table.invalidate_row_eligibility();
             self.table.disabled_rows.clear();
-            self.table.disabled_cells.clear();
+            self.table.mounted_disabled_cells.clear();
             self.row_eligibility.clear();
             self.cell_eligibility.clear();
             self.bound_table = binding;
@@ -1035,8 +1043,9 @@ impl MountedTable {
         self.clips.clear();
         self.row_targets.clear();
         self.cell_targets.clear();
+        self.table.invalidate_row_eligibility();
         self.table.disabled_rows.clear();
-        self.table.disabled_cells.clear();
+        self.table.mounted_disabled_cells.clear();
         self.row_eligibility.clear();
         self.cell_eligibility.clear();
         self.resident_measurements = None;

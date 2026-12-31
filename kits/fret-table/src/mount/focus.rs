@@ -686,10 +686,13 @@ impl Table {
     ) {
         let selectable = record_eligibility(cache, key, self.binding_revision, inherited, flags);
         if let TableRowKey::Data(row) = key {
-            if selectable {
-                self.disabled_rows.remove(row);
+            let changed = if selectable {
+                self.disabled_rows.remove(row)
             } else {
-                self.disabled_rows.insert(row.clone());
+                self.disabled_rows.insert(row.clone())
+            };
+            if changed {
+                self.invalidate_row_eligibility();
             }
         }
     }
@@ -702,9 +705,9 @@ impl Table {
         flags: SemanticsFlags,
     ) {
         if record_eligibility(cache, key, self.binding_revision, inherited, flags) {
-            self.disabled_cells.remove(key);
+            self.mounted_disabled_cells.remove(key);
         } else {
-            self.disabled_cells.insert(key.clone());
+            self.mounted_disabled_cells.insert(key.clone());
         }
     }
 }

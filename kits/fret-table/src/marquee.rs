@@ -13,17 +13,23 @@ use crate::{
     viewport::overlapping_rows,
 };
 
+/// Selection unit affected by a drag rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarqueeTarget {
+    /// Select whole data rows along the vertical axis.
     Rows,
+    /// Select cells intersecting both axes.
     Cells,
 }
 
 /// A scroll-independent rectangle in the table's complete physical content.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TableMarquee {
+    /// Selection model to update.
     pub target: MarqueeTarget,
+    /// Initial content point in logical pixels, `[x, y]`.
     pub start: [f64; 2],
+    /// Current content point, which may precede the start on either axis.
     pub end: [f64; 2],
 }
 
@@ -137,7 +143,7 @@ impl Table {
             match marquee.target {
                 MarqueeTarget::Rows => self.selected_rows.clear(&mut self.row_selection_delta),
                 MarqueeTarget::Cells => {
-                    self.cell_region = None;
+                    self.cell_regions.clear_committed();
                     self.selected_cells.clear(&mut self.cell_selection_delta);
                 }
             }
@@ -151,33 +157,40 @@ impl Table {
     /// Previews an additive rectangle for one seat. Moving or shrinking it retracts
     /// that seat's previous contribution, even if the affected cells are offscreen.
     pub fn preview_marquee(&mut self, seat: SeatId, marquee: TableMarquee) -> bool {
-        self.preview_marquee_with(seat, marquee, |_| true, |_| true)
+        self.preview_marquee_with(
+            seat,
+            marquee,
+            |_| true,
+            std::iter::empty(),
+            std::iter::empty(),
+        )
     }
 
-    pub(crate) fn preview_marquee_with(
+    pub(crate) fn preview_marquee_with<'a>(
         &mut self,
         seat: SeatId,
         marquee: TableMarquee,
         row_eligible: impl Fn(&RowKey) -> bool,
-        cell_eligible: impl Fn(&CellKey) -> bool,
+        denied_rows: impl Iterator<Item = &'a RowKey>,
+        denied_cells: impl Iterator<Item = &'a CellKey> + Clone,
     ) -> bool {
         if !valid(marquee) {
             return false;
         }
         self.prepare_rows();
         let rows = overlapping_rows(self.engine.row_axis(), interval(marquee, 1));
-        let keys = data_keys(&self.projected_rows[rows]);
         match marquee.target {
             MarqueeTarget::Rows => {
                 let topology = row_topology(
                     &self.projected_rows,
                     &self.raw,
                     self.engine.prepared(),
-                    row_eligible,
+                    |key| !self.disabled_rows.contains(key) && row_eligible(key),
                 );
+                self.row_count_cache.take();
                 self.selected_rows.apply_range_contribution(
                     seat,
-                    keys,
+                    data_keys(&self.projected_rows[rows]),
                     &topology,
                     &mut self.row_selection_delta,
                 );
@@ -186,49 +199,82 @@ impl Table {
             MarqueeTarget::Cells => {
                 let columns = self.columns.view(self.engine.solved_columns());
                 let ranges = columns.overlapping(interval(marquee, 0), self.direction);
-                self.cell_selection_keys.extend(keys.flat_map(|row| {
-                    ranges
-                        .clone()
-                        .into_iter()
-                        .flat_map(|range| columns.keys(range))
-                        .map(move |column| CellKey {
-                            row: row.clone(),
-                            column: column.clone(),
-                        })
-                }));
-                let topology = CellSelection {
-                    keys: &self.cell_selection_keys,
-                    eligibility: |key: &CellKey| {
-                        let mut flags = ItemEligibility::EXISTS | ItemEligibility::VISIBLE;
-                        flags.set(
-                            ItemEligibility::SELECTABLE,
-                            row_eligible(&key.row) && cell_eligible(key),
-                        );
-                        flags
-                    },
-                };
-                self.selected_cells.apply_range_contribution(
-                    seat,
-                    &self.cell_selection_keys,
-                    &topology,
-                    &mut self.cell_selection_delta,
-                );
-                self.cell_selection_keys.clear();
-                self.cell_selection_delta.clear();
+                if self.selected_cells.mode() == SelectionMode::Single {
+                    // Only the first eligible cell can contribute in single mode.
+                    let rows = if ranges.iter().all(Range::is_empty) {
+                        0..0
+                    } else {
+                        rows
+                    };
+                    let first = data_keys(&self.projected_rows[rows])
+                        .filter(|row| !self.disabled_rows.contains(*row) && row_eligible(row))
+                        .find_map(|row| {
+                            ranges
+                                .clone()
+                                .into_iter()
+                                .flatten()
+                                .map(|i| CellKey {
+                                    row: row.clone(),
+                                    column: columns.key(i).clone(),
+                                })
+                                .find(|key| {
+                                    self.cell_eligible(key)
+                                        && !denied_cells.clone().any(|denied| denied == key)
+                                })
+                        });
+                    let topology = CellSelection {
+                        keys: first.as_slice(),
+                        eligibility: |_: &CellKey| ItemEligibility::all(),
+                    };
+                    self.selected_cells.apply_range_contribution(
+                        seat,
+                        first.as_slice(),
+                        &topology,
+                        &mut self.cell_selection_delta,
+                    );
+                    self.cell_selection_delta.clear();
+                } else {
+                    let (raw, view) = (&self.raw, self.engine.prepared());
+                    let in_rows = |row: &RowKey| {
+                        crate::rows::data_index(raw, view, row)
+                            .is_some_and(|rank| rows.contains(&rank))
+                    };
+                    self.cell_regions.preview(
+                        seat,
+                        rows.clone(),
+                        ranges.clone(),
+                        denied_rows.filter(|row| in_rows(row)),
+                        denied_cells.filter(|key| {
+                            in_rows(&key.row)
+                                && columns.rank(&key.column).is_some_and(|rank| {
+                                    ranges.iter().any(|span| span.contains(&rank))
+                                })
+                        }),
+                    );
+                }
             }
         }
         true
     }
 
+    /// Commits this seat's preview without retracting overlapping selections.
     pub fn finish_marquee(&mut self, seat: SeatId, target: MarqueeTarget) {
         match target {
             MarqueeTarget::Rows => self.selected_rows.finish_range_contribution(seat),
-            MarqueeTarget::Cells => self.selected_cells.finish_range_contribution(seat),
+            MarqueeTarget::Cells => {
+                self.finish_cell_marquee(seat);
+                self.selected_cells.finish_range_contribution(seat);
+            }
         }
     }
 
+    /// Retracts only this seat's uncommitted contribution.
     pub fn cancel_marquee(&mut self, seat: SeatId, target: MarqueeTarget) {
-        // An empty range retracts only this seat's contribution.
+        if target == MarqueeTarget::Cells && self.selected_cells.mode() == SelectionMode::Multiple {
+            self.cell_regions.cancel(seat);
+            return;
+        }
+        // SelectionCore retracts a contribution when given an empty range.
         self.preview_marquee(
             seat,
             TableMarquee {

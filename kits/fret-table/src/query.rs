@@ -314,6 +314,7 @@ impl Table {
         changed
     }
 
+    /// Prepares and borrows the full projected order, including synthetic headers.
     pub fn row_order(&mut self) -> &[TableRow] {
         self.prepare_rows();
         &self.projected_rows
@@ -430,8 +431,10 @@ impl Table {
             (next, anchor)
         });
         let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+        self.row_count_cache.take();
         self.projected_data_count = bind_rows(
             &mut self.projected_rows,
+            &mut self.group_ranks,
             &source,
             self.engine.prepared().expect("prepared local table"),
         );

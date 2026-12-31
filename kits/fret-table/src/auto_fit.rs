@@ -47,6 +47,7 @@ impl AutoFitRequest {
         }
     }
 
+    /// Column whose content should be measured.
     pub fn column(&self) -> &ColumnKey {
         &self.column
     }
