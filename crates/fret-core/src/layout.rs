@@ -2005,6 +2005,9 @@ impl LayoutState {
     }
 
     pub(crate) fn fixed_text_minimum_is_independent(&self, id: NodeId) -> bool {
+        if self.styles.has_reveal(id) {
+            return false;
+        }
         let Some(parent) = self.box_parent(id) else {
             return true;
         };
@@ -4889,6 +4892,51 @@ mod tests {
                 );
                 tree.clear_dirty();
             }
+        }
+    }
+
+    #[test]
+    fn max_content_flex_basis_item_does_not_contain_child_edits() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Row;
+                s.width = Length::Px(300.);
+                s.height = Length::Px(100.);
+            }),
+        );
+        let panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(80.);
+                    s.height = Length::Px(24.);
+                    s.flex_basis = Length::MaxContent;
+                    s.overflow_x = Overflow::Hidden;
+                    s.overflow_y = Overflow::Hidden;
+                }),
+            )
+            .unwrap();
+        let child = tree
+            .spawn_child(
+                panel,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(40.);
+                    s.height = Length::Px(16.);
+                }),
+            )
+            .unwrap();
+        let metrics = ViewportMetrics::new([300., 100.]);
+        for width in [40., 160.] {
+            tree.style_mut(child, |s| s.width = Length::Px(width))
+                .unwrap();
+            tree.layout(LayoutPass::new(metrics));
+            assert!(!tree.layout.caches.contained.contains_key(panel));
+            assert_eq!(tree.bounds(panel).unwrap().width, width);
+            tree.clear_dirty();
         }
     }
 

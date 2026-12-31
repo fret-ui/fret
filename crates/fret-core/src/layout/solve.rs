@@ -170,6 +170,10 @@ struct ConstrainedStyle {
 }
 
 impl ResolvedStyles {
+    pub(super) fn has_reveal(&self, node: NodeId) -> bool {
+        !self.reveals.is_empty() && self.reveals.contains_key(node)
+    }
+
     pub(super) fn remove_reveal(&mut self, node: NodeId) -> bool {
         !self.reveals.is_empty() && self.reveals.remove(node).is_some()
     }
@@ -1449,7 +1453,9 @@ impl Solve<'_> {
                 && known[axis].is_none();
             let supplied = parent_axes[axis]
                 && (known[axis].is_some() || parent.is_none() && available[axis].is_some());
-            if pending_fraction {
+            if pending_fraction
+                || main == Some(axis) && style.flex_basis.dimension().is_sizing_keyword()
+            {
                 return false;
             }
             // Taffy always marks a flex item's width definite. On the cross
@@ -2037,6 +2043,9 @@ impl Solve<'_> {
 pub(super) fn flex_minimum_is_independent(item: &Style, container: &Style) -> bool {
     if container.display != TaffyDisplay::Flex || item.position.is_out_of_flow() {
         return true;
+    }
+    if item.flex_basis.dimension().is_sizing_keyword() {
+        return false;
     }
     let (size, min, overflow) = if super::horizontal(container.flex_direction) {
         (item.size.width, item.min_size.width, item.overflow.x)

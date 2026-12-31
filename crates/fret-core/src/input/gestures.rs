@@ -1190,8 +1190,9 @@ impl UiTree {
                 // A document selection paints every participating leaf, even
                 // when only one of them owns the seat's keyboard focus.
                 let selected: SmallVec<[_; 8]> = self
-                    .text_edits
-                    .keys()
+                    .document_selections
+                    .iter()
+                    .flat_map(|active| active.leaves().iter().copied())
                     .filter(|&id| {
                         self.document_selected_byte_range(id).is_some()
                             && self.surface_ancestors(id).any(|node| node == root)
