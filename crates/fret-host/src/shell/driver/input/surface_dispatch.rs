@@ -1231,6 +1231,10 @@ impl<A: HostApp> Driver<A> {
         before_bytes: usize,
         after_bytes: usize,
     ) {
+        // An empty delete needs no publication and must not enter edit settlement.
+        if before_bytes == 0 && after_bytes == 0 {
+            return;
+        }
         let stamp = self
             .session
             .windows

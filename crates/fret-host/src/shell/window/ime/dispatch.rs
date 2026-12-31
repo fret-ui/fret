@@ -2,6 +2,43 @@
 
 use super::*;
 
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
+pub(super) fn winit_cursor_query(
+    mut query: ImeQuery,
+    mapping: SurfaceMapping,
+    pane: Option<fret_dockspace::PanePlacement>,
+) -> ImeQuery {
+    // Match DesktopLayout::bounds in physical pixels, including thin carets.
+    let mut clip = Some(mapping.physical_content_rect());
+    let mut anchor = query.ime_anchor_rect();
+    if let Some(pane) = pane {
+        anchor = anchor.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
+        clip = clip.and_then(|bounds| bounds.intersection(mapping.physical_rect(pane.clip)));
+    }
+    let mut physical = mapping.physical_rect(anchor);
+    physical.width = physical.width.max(1.);
+    if let Some(visible) = clip.and_then(|bounds| bounds.intersection(physical)) {
+        // sync_for_window consumes surface logical pixels, not window pixels.
+        let [x, y] = mapping.logical_point([visible.x, visible.y]);
+        query.cursor_area = fret_render::Rect::new(
+            x,
+            y,
+            visible.width / mapping.scale(),
+            visible.height / mapping.scale(),
+        );
+    } else {
+        // A hidden caret still owns its composition. Force a fresh area on reveal.
+        query.clipped = true;
+    }
+    query
+}
+
 impl ImeConfirmKeys {
     const HANDOFF: Duration = Duration::from_millis(120);
 
@@ -147,20 +184,13 @@ impl NativeWindow {
         text: &mut fret_core::text::TextLayoutCache,
     ) {
         let active = self.active.zip(ui).filter(|_| !self.retiring);
+        let mapping = self.input_mapping();
         let query = active.and_then(|(surface, ui)| {
             let target = ImeTarget::current(surface, ui);
-            ime_query_for(ui, text).and_then(|mut query| {
-                if target.is_none() && query.purpose != ImePurpose::Password {
-                    return None;
-                }
-                if let Some(pane) = self.pane_placement {
-                    query.cursor_area.x += pane.layout_bounds.x;
-                    query.cursor_area.y += pane.layout_bounds.y;
-                }
-                Some(query)
-            })
+            ime_query_for(ui, text)
+                .filter(|query| target.is_some() || query.purpose == ImePurpose::Password)
+                .map(|query| winit_cursor_query(query, mapping, self.pane_placement))
         });
-        let mapping = self.input_mapping();
         self.ime
             .settle_target(active, query, mapping, self.window.as_ref());
     }

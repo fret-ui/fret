@@ -74,7 +74,7 @@ impl SurroundingSnapshot {
 
     pub(super) fn contains_delete(&self, before: usize, after: usize) -> bool {
         let [a, b] = self.selection;
-        (before != 0 || after != 0) && before <= a.min(b) && after <= self.excerpt.len() - a.max(b)
+        before <= a.min(b) && after <= self.excerpt.len() - a.max(b)
     }
 }
 
@@ -134,6 +134,9 @@ impl ImeCache {
         before: usize,
         after: usize,
     ) -> Option<NativeInputResult> {
+        if before == 0 && after == 0 {
+            return None;
+        }
         let snapshot = self.surrounding.as_ref()?;
         let stamp = snapshot.stamp;
         if !self.handoff.is_active()
