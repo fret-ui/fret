@@ -578,27 +578,6 @@ impl MountedBundle {
         let next_node = |i: usize| next.nodes[i];
         let next_frame = |i: usize| next.frames[i];
         let next_scope = |i: usize| next.scopes[i];
-        let mut dirty = self
-            .bundle
-            .lifecycle
-            .invalidation
-            .take()
-            .ok_or(rom::INVALID)?;
-        if self.bundle.program.reads_scroll_queries() {
-            self.bundle
-                .lifecycle
-                .scroll_queries
-                .unlink(&self.bundle.nodes, &old.nodes);
-        }
-        dirty.unlink_nodes(self, tree, store, &old.nodes);
-        dirty.patch_structure(self, tree, store, old, false);
-        dirty.patch_values(self, tree, store, old.frames.iter().copied(), false);
-        let previous_queries = self
-            .bundle
-            .lifecycle
-            .queries
-            .extract_scope(&old.nodes, &self.bundle.nodes);
-        let mut structure = StructureChanges::default();
         let routes = MountCommitPipeline::preserve_routes(
             tree,
             store,
@@ -607,28 +586,7 @@ impl MountedBundle {
                 .filter(|i| self.bundle.lifecycle.events.event_positions.contains_key(i))
                 .map(|&i| self.bundle.nodes[i].node),
         );
-        for &i in &old.nodes {
-            let id = self.bundle.nodes[i].node;
-            if self
-                .bundle
-                .lifecycle
-                .tables
-                .published_textures
-                .contains_key(&id)
-            {
-                self.publish_texture_sample(i, tree, store, Default::default());
-            }
-            if self
-                .bundle
-                .lifecycle
-                .tables
-                .published_icons
-                .contains_key(&id)
-            {
-                self.publish_icon_sample(i, tree, None);
-            }
-        }
-        self.remove_row_events(&old.nodes, old.frames.iter().copied(), tree, store);
+        let detached = self.detach_scoped_nodes(tree, store, old, routes)?;
         let unused = self.release_scoped_lenses(&old.nodes);
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
         let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
@@ -652,11 +610,12 @@ impl MountedBundle {
             &plan,
             reopened_motion,
         );
+        let mut structure = StructureChanges::default();
         let query_hosts = MountCommitPipeline::rebind_queries(
             &mut candidate,
             tree,
             &ids,
-            &previous_queries,
+            &detached.previous_queries,
             &mut self.host.lower_faults,
             Some(&next.nodes),
         )?;
@@ -764,8 +723,6 @@ impl MountedBundle {
         }
 
         let staged_schemas = candidate.bundle.structural_theme_schemas;
-        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
-        sites.remove_nodes(self, &old.nodes);
         let live = &mut self.bundle;
         let staged = &mut candidate.bundle;
         let structure = &mut live.lifecycle.structure;
@@ -987,8 +944,6 @@ impl MountedBundle {
                 );
             }
         }
-        sites.add_nodes(self, next.nodes.iter().copied());
-        self.bundle.lifecycle.presentation_sites = sites;
         self.extend_structural_theme_schemas(staged_schemas);
         self.patch_scoped_paths(
             tree,
@@ -998,39 +953,17 @@ impl MountedBundle {
             &next.nodes,
             unused,
         );
-        if let Some(events) = row_events {
-            self.add_scoped_events(events, tree, store, Some(&routes))?;
-        }
-        for &i in &next.nodes {
-            self.install_node_write_bindings(tree, i);
-        }
-        dirty.patch_values(
-            self,
+        self.attach_scoped_nodes(
             tree,
             store,
-            next.frames[scoped.context..].iter().copied(),
-            true,
-        );
-        dirty.patch_structure(self, tree, store, next, true);
-        if self.bundle.program.reads_scroll_queries() {
-            let mut queries = std::mem::take(&mut self.bundle.lifecycle.scroll_queries);
-            queries.attach(self, tree, &next.nodes);
-            self.bundle.lifecycle.scroll_queries = queries;
-        }
-        if self.bundle.lifecycle.resources.icon_inputs.is_none()
-            && next
-                .nodes
-                .iter()
-                .any(|&i| self.bundle.nodes[i].tag == "icon")
-        {
-            self.bundle.lifecycle.resources.icon_inputs =
-                Some(super::super::resources::IconInputs::new(self, tree, store));
-        }
-        dirty.link_nodes(self, tree, store, &next.nodes);
-        if handles_changed {
-            dirty.scoped_handles_changed();
-        }
-        self.bundle.lifecycle.invalidation = Some(dirty);
+            super::super::lifecycle::ScopedAttach {
+                detached,
+                next,
+                context_frames: scoped.context,
+                row_events,
+                handles_changed,
+            },
+        )?;
 
         self.bundle.structure_environment = candidate.bundle.structure_environment;
         self.bundle.structure_direction = candidate.bundle.structure_direction;

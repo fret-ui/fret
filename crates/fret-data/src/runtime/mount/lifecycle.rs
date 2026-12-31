@@ -452,7 +452,141 @@ impl MountedBundle {
     }
 }
 
+pub(super) struct DetachedScope {
+    dirty: dirty::Invalidation,
+    sites: presentation_reload::Sites,
+    pub(super) previous_queries: queries::Queries,
+    routes: events::PreservedRoutes,
+}
+
+pub(super) struct ScopedAttach<'a> {
+    pub(super) detached: DetachedScope,
+    pub(super) next: &'a build::Members,
+    pub(super) context_frames: usize,
+    pub(super) row_events: Option<events::RowEvents>,
+    pub(super) handles_changed: bool,
+}
+
 impl MountedBundle {
+    pub(super) fn detach_scoped_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        old: &build::Members,
+        routes: events::PreservedRoutes,
+    ) -> Result<DetachedScope, BundleError> {
+        let mut dirty = self
+            .bundle
+            .lifecycle
+            .invalidation
+            .take()
+            .ok_or(rom::INVALID)?;
+        if self.bundle.program.reads_scroll_queries() {
+            self.bundle
+                .lifecycle
+                .scroll_queries
+                .unlink(&self.bundle.nodes, &old.nodes);
+        }
+        dirty.unlink_nodes(self, tree, store, &old.nodes);
+        dirty.patch_structure(self, tree, store, old, false);
+        dirty.patch_values(self, tree, store, old.frames.iter().copied(), false);
+        let previous_queries = self
+            .bundle
+            .lifecycle
+            .queries
+            .extract_scope(&old.nodes, &self.bundle.nodes);
+        for &i in &old.nodes {
+            let id = self.bundle.nodes[i].node;
+            if self
+                .bundle
+                .lifecycle
+                .tables
+                .published_textures
+                .contains_key(&id)
+            {
+                self.publish_texture_sample(i, tree, store, Default::default());
+            }
+            if self
+                .bundle
+                .lifecycle
+                .tables
+                .published_icons
+                .contains_key(&id)
+            {
+                self.publish_icon_sample(i, tree, None);
+            }
+        }
+        self.remove_row_events(&old.nodes, old.frames.iter().copied(), tree, store);
+        let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
+        sites.remove_nodes(self, &old.nodes);
+        Ok(DetachedScope {
+            dirty,
+            sites,
+            previous_queries,
+            routes,
+        })
+    }
+
+    pub(super) fn attach_scoped_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        attach: ScopedAttach<'_>,
+    ) -> Result<(), BundleError> {
+        let ScopedAttach {
+            detached:
+                DetachedScope {
+                    mut dirty,
+                    mut sites,
+                    previous_queries: _,
+                    routes,
+                },
+            next,
+            context_frames,
+            row_events,
+            handles_changed,
+        } = attach;
+        sites.add_nodes(self, next.nodes.iter().copied());
+        self.bundle.lifecycle.presentation_sites = sites;
+        if let Some(events) = row_events
+            && let Err(error) = self.add_scoped_events(events, tree, store, Some(&routes))
+        {
+            self.bundle.lifecycle.invalidation = Some(dirty);
+            return Err(error);
+        }
+        for &i in &next.nodes {
+            self.install_node_write_bindings(tree, i);
+        }
+        dirty.patch_values(
+            self,
+            tree,
+            store,
+            next.frames[context_frames..].iter().copied(),
+            true,
+        );
+        dirty.patch_structure(self, tree, store, next, true);
+        if self.bundle.program.reads_scroll_queries() {
+            let mut queries = std::mem::take(&mut self.bundle.lifecycle.scroll_queries);
+            queries.attach(self, tree, &next.nodes);
+            self.bundle.lifecycle.scroll_queries = queries;
+        }
+        if self.bundle.lifecycle.resources.icon_inputs.is_none()
+            && next
+                .nodes
+                .iter()
+                .any(|&i| self.bundle.nodes[i].tag == "icon")
+        {
+            self.bundle.lifecycle.resources.icon_inputs =
+                Some(resources::IconInputs::new(self, tree, store));
+        }
+        dirty.link_nodes(self, tree, store, &next.nodes);
+        if handles_changed {
+            dirty.scoped_handles_changed();
+        }
+        self.bundle.lifecycle.invalidation = Some(dirty);
+        Ok(())
+    }
+
     pub(super) fn bind_invalidation(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         let has_icons = self.sync_visual_links(tree);
         self.bundle.lifecycle.resources.icon_inputs =
