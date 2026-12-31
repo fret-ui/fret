@@ -379,6 +379,7 @@ struct ExprChecker<'a> {
     active_functions: BTreeSet<OwnerId>,
     inferred_values: Option<BTreeMap<OwnerId, TypeId>>,
     instantiation_depth: usize,
+    deferred_events: Vec<(NodeId, Vec<(HirStmt, LocalEnv)>)>,
 }
 
 // Ordinary operands borrow the root scope. Flow refinements and match arms
@@ -444,6 +445,7 @@ impl<'a> ExprChecker<'a> {
             active_functions: BTreeSet::new(),
             inferred_values: None,
             instantiation_depth,
+            deferred_events: Vec::new(),
         }
     }
 
@@ -709,6 +711,18 @@ impl<'a> ExprChecker<'a> {
                 local.unbacked = mode == crate::hir::InoutMode::PureRelay;
             }
         }
+        if let Some((_, Some(rem))) = crate::sema::component::extract_max_depth(self.body) {
+            if env.locals.contains_key(&rem) {
+                self.resolver.error_owner(
+                    self.owner,
+                    "E207",
+                    format!("duplicate binding `{rem}` from @max_depth"),
+                );
+            } else {
+                let int = self.prim(PrimitiveType::Int);
+                env.bind(rem, int, false, false, false);
+            }
+        }
 
         let Some(comp_body) = component_body_block(self.body) else {
             return;
@@ -824,6 +838,13 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             .await;
     }
     async fn reduce_stmt(&mut self, stmt: HirStmt, env: &mut LocalEnv, in_style: bool) {
+        if self.defer_node_event_stmt(stmt)
+            && let Some((active, queue)) = self.deferred_events.last_mut()
+            && env.native_node == Some(*active)
+        {
+            queue.push((stmt, env.clone()));
+            return;
+        }
         match stmt {
             HirStmt::Declare(Declaration::Let, b) => self.check_let(b, env),
             HirStmt::Declare(
@@ -1302,7 +1323,24 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 
     async fn check_node(&mut self, nid: NodeId, env: &LocalEnv) {
         if let Some((block, ref mut child)) = self.check_node_header(nid, env) {
+            self.deferred_events.push((nid, Vec::new()));
             self.check_block_stmts(block, child, false).await;
+            let (_, deferred) = self.deferred_events.pop().unwrap_or((nid, Vec::new()));
+            for (stmt, mut site_env) in deferred {
+                self.check_stmt(stmt, &mut site_env, false).await;
+            }
+        }
+    }
+
+    fn defer_node_event_stmt(&self, stmt: HirStmt) -> bool {
+        match stmt {
+            HirStmt::Control(Control::On(_), _) => true,
+            HirStmt::Forward(fid) => self
+                .body
+                .forwards()
+                .get(fid)
+                .is_some_and(|f| f.kind == ForwardKind::Event),
+            _ => false,
         }
     }
 }
@@ -2157,17 +2195,6 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                                     self.check_expr(eid, env, None);
                                     continue;
                                 }
-                                if let Some(HirExpr::Ident(symbol)) = self.body.exprs().get(eid)
-                                    && let Some(name) = self.body.text(*symbol)
-                                    && !env.locals.contains_key(name)
-                                    && self.universe.resolve(self.owner.file, name).is_none()
-                                {
-                                    self.expr_error(
-                                        eid,
-                                        "E202",
-                                        format!("unknown slot payload value {name}"),
-                                    );
-                                }
                                 let ty = self.check_expr(eid, env, None);
                                 payload.push((k.to_owned(), ty));
                             }
@@ -2356,7 +2383,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         let scopes: Vec<Block> = stmts
             .iter()
             .filter_map(|s| match *s {
-                HirStmt::Control(Control::Scope, sc) => Some(sc),
+                HirStmt::Control(Control::Scope | Control::Handler, sc) => Some(sc),
                 _ => None,
             })
             .collect();
@@ -3013,26 +3040,36 @@ impl<'a> ExprChecker<'a> {
                         "E407",
                         format!("unknown writable place `{name}`"),
                     );
+                    TypeId::ERROR
+                } else {
+                    if let Some(name) = body_path_string(self.body, e)
+                        && env.locals.get(&name).is_some_and(|l| !l.writable)
+                    {
+                        self.push_error(
+                            self.expr_span(e),
+                            "E407",
+                            "expected a writable place, this binding is read-only",
+                        );
+                    }
+                    if let Some(name) = body_path_string(self.body, e)
+                        && !env.locals.contains_key(&name)
+                        && let Some(sym) = self.universe.resolve(self.owner.file, &name)
+                        && sym.kind == ItemKind::Extern
+                        && let Some((_, _, body)) = self.universe.body(sym.owner)
+                        && body
+                            .block(body.root().fields)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|s| matches!(*s, HirStmt::Modifier(k) if body.text(k) == Some("readonly")))
+                    {
+                        self.push_error(
+                            self.expr_span(e),
+                            "E407",
+                            format!("cannot write through readonly extern `{name}`"),
+                        );
+                    }
+                    self.channel_operand(e, env, None).0
                 }
-                if let Some(name) = body_path_string(self.body, e)
-                    && env.locals.get(&name).is_some_and(|l| !l.writable)
-                {
-                    self.push_error(
-                        self.expr_span(e),
-                        "E407",
-                        "expected a writable place, this binding is read-only",
-                    );
-                }
-                if let Some(name) = body_path_string(self.body, e)
-                    && !env.locals.contains_key(&name)
-                    && let Some(sym) = self.universe.resolve(self.owner.file, &name)
-                    && sym.kind == ItemKind::Extern
-                    && let Some((_, _, body)) = self.universe.body(sym.owner)
-                    && body.block(body.root().fields).unwrap_or_default().iter().any(|s| matches!(*s, HirStmt::Modifier(k) if body.text(k) == Some("readonly")))
-                {
-                    self.push_error(self.expr_span(e), "E407", format!("cannot write through readonly extern `{name}`"));
-                }
-                self.channel_operand(e, env, None).0
             }
             None => self.resolver.types.unknown(),
         };
@@ -3999,7 +4036,8 @@ impl<'a> ExprChecker<'a> {
             );
             return ty;
         }
-        self.resolver.types.unknown()
+        self.expr_error(expr_id, "E202", format!("unresolved value `{name}`"));
+        TypeId::ERROR
     }
 
     fn resolve_decl_value_type(&mut self, sym: &ResolvedSymbol) -> TypeId {

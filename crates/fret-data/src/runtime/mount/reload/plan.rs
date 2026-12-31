@@ -76,7 +76,13 @@ impl ReloadImpact {
         let structure = update.and_then(PreparedBundleUpdate::structure);
         let recycled: FxHashSet<_> = match update {
             Some(PreparedBundleUpdate::Window(plan)) => plan.recycled_nodes().collect(),
-            _ => FxHashSet::default(),
+            _ => match structure {
+                Some(super::PreparedReload {
+                    payload: super::ReloadPayload::KeyedLoops(plan),
+                    ..
+                }) => plan.recycled_nodes().collect(),
+                _ => FxHashSet::default(),
+            },
         };
         let route_reset = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
         let occupant_reset = ReloadDecision::Reset(ReloadResetReason::OccupantChanged);

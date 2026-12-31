@@ -4,8 +4,8 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use super::{
-    AvailableSpace, LayoutKey, Length, MeasuredText, ResolvedTextStyle, TextContent, TextStyle,
-    entries::Entries, spilled_bytes,
+    AvailableSpace, LayoutKey, Length, MeasuredText, ResolvedTextStyle, TextContent, TextDirection,
+    TextStyle, entries::Entries, spilled_bytes,
 };
 
 #[derive(Clone, Copy)]
@@ -23,6 +23,7 @@ impl<'a> MeasureInput<'a> {
         style: ResolvedTextStyle<'a>,
         scale: f32,
         font_rev: u64,
+        variations: &'a mut crate::text::FontVariationSettings,
     ) -> Option<Self> {
         let TextContent::Plain(text) = content else {
             return None;
@@ -34,7 +35,7 @@ impl<'a> MeasureInput<'a> {
         {
             return None;
         }
-        let (style, scale) = style.normalized(scale);
+        let (style, scale) = style.normalized(scale, variations);
         Some(Self {
             text,
             style,
@@ -77,18 +78,63 @@ pub(super) enum SingleLineFit {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Metrics {
+    pub(super) same_lines: Option<(SameLines, MeasuredText)>,
     pub(super) single_line: Option<(SingleLineFit, MeasuredText)>,
     pub(super) intrinsic: [Option<MeasuredText>; 2],
 }
 
+/// With non-negative advances, greedy breaks cannot move when narrowing
+/// the limit while every previous line (including trailing spaces) still fits.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SameLines {
+    widest: f32,
+    limit: f32,
+}
+
+impl SameLines {
+    pub(super) fn new(
+        layout: &super::TextLayout,
+        width: super::WidthKey,
+        style: ResolvedTextStyle<'_>,
+    ) -> Option<Self> {
+        let limit = f32::from_bits(width?);
+        let widest = layout.full_width();
+        (style.alignment == crate::text::Alignment::Start
+            && style.wraps()
+            && !layout.is_rtl()
+            && !style.text_overflow.is_ellipsis()
+            && widest > 0.
+            && widest <= limit
+            && super::monotone_advances(layout))
+        .then_some(Self { widest, limit })
+    }
+
+    pub(super) fn fits(self, width: f32) -> bool {
+        (self.widest..=self.limit).contains(&width)
+    }
+}
+
 impl Metrics {
+    pub(super) fn merge(&mut self, shared: Self) {
+        for (local, other) in self.intrinsic.iter_mut().zip(shared.intrinsic) {
+            *local = local.or(other);
+        }
+        self.single_line = self.single_line.or(shared.single_line);
+        self.same_lines = shared.same_lines.or(self.same_lines);
+    }
+
     pub(super) fn get(self, width: AvailableSpace, scale: f32) -> Option<MeasuredText> {
         match width {
             AvailableSpace::MinContent => self.intrinsic[0],
             AvailableSpace::MaxContent => self.intrinsic[1],
             AvailableSpace::Definite(width) => {
-                let (fit, size) = self.single_line?;
                 let width = width * scale;
+                if let Some((range, size)) = self.same_lines
+                    && range.fits(width)
+                {
+                    return Some(size);
+                }
+                let (fit, size) = self.single_line?;
                 (match fit {
                     SingleLineFit::Unwrapped => true,
                     SingleLineFit::AtLeast(min) => {
@@ -105,6 +151,109 @@ impl Metrics {
             AvailableSpace::MinContent => self.intrinsic[0] = Some(size),
             AvailableSpace::MaxContent => self.intrinsic[1] = Some(size),
             AvailableSpace::Definite(_) => {}
+        }
+    }
+}
+
+// A template owns no shape, source string, or glyphs. Non-digits stay in
+// place, so adjacent runs and punctuation cannot alias a different break map.
+const TEMPLATE_BYTES: usize = 256;
+const TEMPLATE_COUNT: usize = 64;
+
+struct EquivalentMetrics {
+    normalized: SmallVec<[u8; TEMPLATE_BYTES]>,
+    style: TextStyle,
+    scale: f32,
+    revision: u64,
+    metrics: Metrics,
+    definite: Option<(u32, MeasuredText)>,
+}
+
+#[derive(Default)]
+pub(super) struct MeasuredTemplates(Vec<EquivalentMetrics>);
+
+fn normalize(byte: u8) -> u8 {
+    if byte.is_ascii_digit() { b'0' } else { byte }
+}
+
+impl MeasuredTemplates {
+    pub(super) fn bytes(&self) -> usize {
+        self.0.capacity() * size_of::<EquivalentMetrics>()
+    }
+
+    pub(super) fn eligible(input: MeasureInput<'_>) -> bool {
+        let style = input.style;
+        style.direction != TextDirection::Rtl
+            && input.text.len() <= TEMPLATE_BYTES
+            && style.font_family.len() <= 22
+            && style.locale.is_none_or(|l| l.len() <= 22)
+            && style.decoration == Default::default()
+            && style.gradient.is_none()
+            && style.shadow.is_none()
+            && style.stroke.is_none()
+            && input.text.bytes().any(|b| b.is_ascii_digit())
+    }
+
+    pub(super) fn find(&self, input: MeasureInput<'_>) -> Option<usize> {
+        self.0.iter().position(|t| {
+            t.revision == input.font_rev
+                && t.scale == input.scale
+                && t.normalized.len() == input.text.len()
+                && input
+                    .text
+                    .bytes()
+                    .map(normalize)
+                    .eq(t.normalized.iter().copied())
+                && input.matches_style(&t.style)
+        })
+    }
+
+    pub(super) fn get(
+        &mut self,
+        index: usize,
+        width: AvailableSpace,
+        metrics: &mut Metrics,
+    ) -> Option<MeasuredText> {
+        let t = &self.0[index];
+        metrics.merge(t.metrics);
+        let size = match (width, t.definite) {
+            (AvailableSpace::Definite(w), Some((bits, size))) if bits == w.to_bits() => size,
+            _ => metrics.get(width, t.scale)?,
+        };
+        self.0[..=index].rotate_right(1);
+        Some(size)
+    }
+
+    pub(super) fn store(
+        &mut self,
+        index: Option<usize>,
+        input: MeasureInput<'_>,
+        width: AvailableSpace,
+        size: MeasuredText,
+        metrics: Metrics,
+    ) {
+        if let Some(i) = index {
+            self.0[..=i].rotate_right(1);
+        } else {
+            if self.0.len() == TEMPLATE_COUNT {
+                self.0.pop();
+            }
+            self.0.insert(
+                0,
+                EquivalentMetrics {
+                    normalized: input.text.bytes().map(normalize).collect(),
+                    style: input.style.to_cached(),
+                    scale: input.scale,
+                    revision: input.font_rev,
+                    metrics,
+                    definite: None,
+                },
+            );
+        }
+        let t = &mut self.0[0];
+        t.metrics = metrics;
+        if let AvailableSpace::Definite(w) = width {
+            t.definite = Some((w.to_bits(), size));
         }
     }
 }
@@ -189,6 +338,61 @@ mod tests {
     }
 
     #[test]
+    fn template_hits_and_updates_preserve_recency_and_exclude_rtl() {
+        let style = TextStyle::default();
+        let input = |text| MeasureInput {
+            text,
+            style: style.resolved(14.),
+            scale: 1.,
+            font_rev: 0,
+        };
+        let rtl = TextStyle::default().with(|s| s.direction = TextDirection::Rtl);
+        assert!(!MeasuredTemplates::eligible(MeasureInput {
+            style: rtl.resolved(14.),
+            ..input("ID 1")
+        }));
+        let mut templates = MeasuredTemplates::default();
+        let size = MeasuredText {
+            lines: 1,
+            size: (20., 14.),
+            first_line: None,
+        };
+        let width = AvailableSpace::Definite(40.);
+        for label in ["A1", "B1", "C1"] {
+            templates.store(None, input(label), width, size, Metrics::default());
+        }
+        templates.store(Some(2), input("A2"), width, size, Metrics::default());
+        assert_eq!(templates.find(input("C2")), Some(1));
+        templates.get(2, width, &mut Metrics::default()).unwrap();
+        assert_eq!(templates.find(input("B2")), Some(0));
+        assert_eq!(templates.find(input("A2")), Some(1));
+    }
+
+    #[test]
+    fn shared_metrics_fill_only_missing_intrinsic_probes() {
+        let probe = |width| {
+            Some(MeasuredText {
+                lines: 1,
+                size: (width, 16.),
+                first_line: None,
+            })
+        };
+        for existing in 0..2 {
+            let mut local = Metrics::default();
+            local.intrinsic[existing] = probe(32.);
+            local.merge(Metrics {
+                intrinsic: [probe(16.), probe(64.)],
+                ..Default::default()
+            });
+            assert_eq!(local.intrinsic[existing].unwrap().size.0, 32.);
+            assert_eq!(
+                local.intrinsic[1 - existing].unwrap().size.0,
+                [64., 16.][existing]
+            );
+        }
+    }
+
+    #[test]
     fn compact_metrics_match_direct_parley_at_intrinsic_and_wrapping_widths() {
         let mut actual = cache(8 * 1024 * 1024);
         let mut parley = cache(0);
@@ -235,7 +439,8 @@ mod tests {
         ];
         for (text, style) in cases {
             for scale in [1.0, 1.25, 2.0] {
-                let (style, _) = style.resolved(15.0).normalized(scale);
+                let mut variations = Default::default();
+                let (style, _) = style.resolved(15.0).normalized(scale, &mut variations);
                 let mut entry = CachedTextLayout::default();
                 parley.shaper.prepare(
                     key,
@@ -245,6 +450,7 @@ mod tests {
                     (
                         TextPresentation::default(),
                         PrepareUse {
+                            home: None,
                             shared: false,
                             numeric_width: None,
                         },
@@ -269,7 +475,7 @@ mod tests {
                         text.into(),
                         style,
                         (width, scale),
-                        (TextPresentation::default(), None, false),
+                        (TextPresentation::default(), None, false, false),
                     );
                     let context = (text, style.alignment, style.direction, width, scale);
                     assert_eq!(size, expected.size, "{context:?}");
@@ -386,7 +592,12 @@ mod tests {
 
         actual.measure_intrinsic(key, alternate, style, width, scale);
         assert!(actual.measured.get(key).is_some());
-        let editor = (TextPresentation::default(), Some("placeholder"), true);
+        let editor = (
+            TextPresentation::default(),
+            Some("placeholder"),
+            true,
+            false,
+        );
         let with_editor = |cache: &mut TextLayoutCache| {
             cache
                 .measure_leaf(key, "".into(), style, (width, scale), editor)

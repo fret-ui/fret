@@ -8,7 +8,10 @@ use fret_bench::{
         offscreen::{Offscreen, capture_if_requested, check_glyphs},
     },
     print_reports,
-    profile::{ChromeTraceRecorder, FrameTimeline, GpuMetrics, measure_frame, profile_with},
+    profile::{
+        ChromeTraceRecorder, FrameAllocations, FrameTimeline, GpuMetrics, measure_stages,
+        profile_with,
+    },
     samples, wanted, warmup,
 };
 use fret_core::{
@@ -166,26 +169,26 @@ impl Scene {
         gpu: &mut Offscreen,
         work: &mut impl Work,
         i: usize,
-    ) -> (GpuMetrics, FrameTimeline, u64) {
-        let mut stamps = None;
-        let cpu = allocation_counter::measure(|| {
-            let start = Instant::now();
-            work.input(self, i);
-            let input = Instant::now();
-            work.controls(self, i);
-            let controls = Instant::now();
+        stages: &mut FrameAllocations,
+    ) -> (GpuMetrics, FrameTimeline) {
+        let start = Instant::now();
+        stages.input.measure(|| work.input(self, i));
+        let input = Instant::now();
+        stages.controls.measure(|| work.controls(self, i));
+        let controls = Instant::now();
+        stages.vm_flush.measure(|| {
             work.publish(self);
             self.flush();
-            let flushed = Instant::now();
-            self.layout();
-            let laid_out = Instant::now();
-            self.output.paint(&mut self.tree, self.mount.root());
-            stamps = Some((start, input, controls, flushed, laid_out, Instant::now()));
         });
-        let (start, input, controls, flushed, laid_out, painted) = stamps.unwrap();
+        let flushed = Instant::now();
+        stages.layout_text.measure(|| self.layout());
+        let laid_out = Instant::now();
+        stages
+            .paint_extract
+            .measure(|| self.output.paint(&mut self.tree, self.mount.root()));
+        let painted = Instant::now();
         let resize = Instant::now();
-        gpu.resize(self.size);
-        let (metrics, prepared, completed) = gpu.render_stamped(&self.output);
+        let (metrics, prepared, completed) = gpu.profile_frame(&self.output, self.size, stages);
         let timeline = FrameTimeline {
             setup: None,
             input: start..input,
@@ -196,10 +199,13 @@ impl Scene {
             wgpu_prepare: resize..prepared,
             wgpu_render: prepared..completed,
         };
-        (metrics, timeline, cpu.bytes_total)
+        (metrics, timeline)
     }
 }
 trait Work {
+    fn direction(&self, _i: usize) -> Option<&'static str> {
+        None
+    }
     fn input(&mut self, _scene: &mut Scene, _i: usize) {}
     fn controls(&mut self, _scene: &mut Scene, _i: usize) {}
     fn publish(&mut self, _scene: &mut Scene) {}
@@ -215,14 +221,16 @@ fn run(
     hz: Option<u32>,
 ) -> Report {
     let report = profile_with(id, warmup(), samples(), hz, trace, |i| {
-        let measured = measure_frame(|| scene.frame(gpu, work, i));
+        let measured = measure_stages(work.direction(i), |stages| {
+            scene.frame(gpu, work, i, stages)
+        });
         work.check(scene, i);
         measured
     });
     check_glyphs(&scene.output.list);
     assert!(report.profile().unwrap().gpu_metrics.glyph_instances > 0);
     capture_if_requested(gpu, &id.replace('.', "-"));
-    report.with_details(scene.details(gpu))
+    report
 }
 fn main() {
     let mut trace = ChromeTraceRecorder::from_env();

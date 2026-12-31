@@ -1530,6 +1530,7 @@ impl VirtualWindow {
 
     fn owns_viewport_children(
         &self,
+        spares: &[super::reload::SpareSlot],
         nodes: &super::Slots<Retained>,
         tree: &UiTree,
         parent: NodeId,
@@ -1537,6 +1538,7 @@ impl VirtualWindow {
         self.rows
             .iter()
             .flat_map(|row| row.nodes.clone())
+            .chain(spares.iter().flat_map(|slot| slot.nodes.clone()))
             .filter(|&index| tree.parent(nodes[index].node) == Some(parent))
             .count()
             == tree.children(parent).len()
@@ -1708,7 +1710,7 @@ impl MountedBundle {
                 .virtual_adapters
                 .get(adapter)
                 .ok_or(rom::INVALID)?;
-            for window in windows {
+            for (ordinal, window) in windows.iter_mut().enumerate() {
                 let resolved_estimate = resolved_estimates.next().flatten();
                 let WindowScroll {
                     mapping: axes,
@@ -2030,7 +2032,16 @@ impl MountedBundle {
                 }
                 let origin = sample.rebase();
                 if origin != [0.0; 2]
-                    && window.owns_viewport_children(&self.bundle.nodes, tree, parent)
+                    && window.owns_viewport_children(
+                        self.bundle
+                            .virtual_spares
+                            .get(&(adapter.clone(), ordinal))
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                        &self.bundle.nodes,
+                        tree,
+                        parent,
+                    )
                 {
                     sample.origin = origin;
                 }

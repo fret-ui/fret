@@ -235,6 +235,7 @@ pub struct OrderPage {
     level: u8,
     edges: Vec<Edge>,
     pub(crate) retained_bytes: usize,
+    pub(crate) page_bytes: usize,
     pub(crate) sum: Summary,
 }
 impl OrderPage {
@@ -338,6 +339,7 @@ impl DocState {
                 level: 0,
                 edges: vec![],
                 retained_bytes: 0,
+                page_bytes: 0,
                 sum: Summary::default(),
             }),
             blocks: Default::default(),
@@ -402,6 +404,20 @@ impl DocState {
                 .0
                 .id,
         )
+    }
+    /// Collect direct root identities in document order in one pass over sibling pages.
+    pub fn root_ids(&self) -> Vec<RichBlockId> {
+        fn collect(page: &OrderPage, ids: &mut Vec<RichBlockId>) {
+            for edge in &page.edges {
+                match edge {
+                    Edge::Branch(p) => collect(p, ids),
+                    Edge::Leaf(n) => ids.push(n.id),
+                }
+            }
+        }
+        let mut ids = Vec::with_capacity(self.root_page.child_count() as usize);
+        collect(&self.root_page, &mut ids);
+        ids
     }
     /// Structural lookup by pre-order rank.
     pub fn block_at_rank(&self, mut rank: u64) -> Option<RichBlockId> {
@@ -742,8 +758,16 @@ impl DocState {
         // Keep history charging independent of the size of a wrapped range.
         let mut retained_bytes =
             size_of::<OrderPage>() + 2 * size_of::<usize>() + edges.capacity() * size_of::<Edge>();
+        let mut page_bytes = retained_bytes;
         let mut sum = Summary::default();
         for edge in &edges {
+            let nested = match edge {
+                Edge::Branch(p) => Some(p),
+                Edge::Leaf(n) => n.children_root.as_ref(),
+            };
+            if let Some(p) = nested {
+                page_bytes = page_bytes.saturating_add(p.page_bytes);
+            }
             retained_bytes = retained_bytes.saturating_add(match edge {
                 Edge::Branch(p) => p.retained_bytes,
                 Edge::Leaf(n) => n.subtree_bytes(),
@@ -765,6 +789,7 @@ impl DocState {
             level,
             edges,
             retained_bytes,
+            page_bytes,
             sum,
         }))
     }

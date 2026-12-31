@@ -78,7 +78,10 @@ impl Frame {
                 cost = cost.saturating_add(ids.capacity() * size_of::<RichBlockId>())
             }
         }
-        cost.saturating_add((patch.target.stats.pages as usize).saturating_mul(1024))
+        // Charge live page storage at both endpoints, conservatively counting
+        // shared pages twice. Mutation counters also include discarded paths.
+        cost.saturating_add(patch.base.root_page.page_bytes)
+            .saturating_add(patch.target.root_page.page_bytes)
     }
 }
 /// Single undo and redo source for all blocks including embedded code.
@@ -1031,6 +1034,38 @@ fn rebase_one_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_charge_ignores_discarded_paths_and_trims_at_the_exact_limit() {
+        let mut d = RichDocument::new(
+            DocumentId(NonZeroU64::MIN),
+            Default::default(),
+            vec![Block::default(); 64],
+        )
+        .unwrap();
+        let id = d.state.root_ids()[0];
+        d.transact(
+            (0..100).map(|_| Step::text(id, 0..0, "x")),
+            HistoryPolicy::Record,
+        )
+        .unwrap();
+        assert!(d.state.stats.pages >= 200);
+        let cost = d.history.retained_bytes();
+        let mut frame = d.history.undo[0].clone();
+        let before = frame.bytes();
+        Arc::make_mut(&mut frame.commit.forward.target).stats = MutationStats::default();
+        assert_eq!(frame.bytes(), before);
+        let mut limits = HistoryLimits {
+            max_retained_bytes: cost,
+            ..HistoryLimits::default()
+        };
+        d.set_limits(limits);
+        assert!(d.undo().unwrap());
+        assert_eq!(d.history.retained_bytes(), cost);
+        limits.max_retained_bytes -= 1;
+        d.set_limits(limits);
+        assert_eq!(d.history.retained_bytes(), 0);
+        assert!(!d.redo().unwrap());
+    }
     #[test]
     fn retained_records_have_shared_identity_and_distinct_charge_sets() {
         let mut d = RichDocument::new(

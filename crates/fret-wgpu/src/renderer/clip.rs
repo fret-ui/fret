@@ -15,7 +15,7 @@ const BOUNDED_AA: u32 = 1 << 7;
 const HARD_BOX: u32 = 1 << 8;
 const CLIP_NONE: u32 = 0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ClipState {
     pub(super) rect: Bounds,
     pub(super) chain: u32,

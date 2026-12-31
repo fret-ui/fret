@@ -59,6 +59,7 @@ LINT_CHECKS = (
     (*CLIPPY, "-p", "fret-host", "--features", "complex-scripts", *DENY_WARNINGS),
     (*CLIPPY, *KITS, "--workspace", "--all-targets", *DENY_WARNINGS),
     (*CLIPPY, *FUZZ, "--all-targets", *DENY_WARNINGS),
+    (*CLIPPY, "--manifest-path", "site/wasm-demos/Cargo.toml", *WASM, "--all-targets", *DENY_WARNINGS),
     (*CHECK, *FUZZ, "--features", "fuzzing", "--bins"),
     (*CHECK, *KITS, "-p", "fret-cli", "--features", "gpu"),
     (*CHECK, "-p", "fret-host", "--no-default-features"),

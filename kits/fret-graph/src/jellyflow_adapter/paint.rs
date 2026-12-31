@@ -2,8 +2,8 @@ mod wire;
 
 use fret_canvas::{Painter2D, Stroke};
 use fret_render::{
-    Affine2d, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList, QuadPaint,
-    Rect, SnapMode,
+    Affine2d, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList, MaterialId,
+    QuadPaint, Rect, SnapMode,
 };
 use jellyflow::{
     CanvasPalette, CanvasView, DebugOverlayScene, EdgeId, EdgeInkPlanOptions, EdgeVisualRole,
@@ -13,37 +13,200 @@ use jellyflow::{
 };
 
 use super::EdgeInk;
+
+/// Stable custom material name for the procedural single-quad graph dot grid.
+pub const GRAPH_GRID_MATERIAL: &str = "@fret_ui/graph/dot-grid";
+
+/// Stable custom material name for batched zero-transform GPU graph wire segments.
+pub const GRAPH_WIRE_MATERIAL: &str = "@fret_ui/graph/wire-segment";
+
+/// WGSL source (append after `fret_render::QUAD_SHADER_PRELUDE`) that renders the adaptive
+/// minor/major dot grid in a single batched quad, replacing thousands of per-dot `SdfQuad`s.
+pub const GRAPH_GRID_SHADER_WGSL: &str = r"
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+    return fret_quad_vertex(v, i, 0.0);
+}
+
+fn fret_round_half_away(v: vec2f) -> vec2f {
+    return sign(v) * floor(abs(v) + vec2f(0.5));
+}
+
+@fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+    let item = fret_instances[input.instance];
+    let clip_cov = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
+    let p0 = fret_material_payload_vec4(item, 0u);
+    let p1 = fret_material_payload_vec4(item, 1u);
+    let minor_col = fret_material_payload_vec4(item, 2u);
+    let major_col = fret_material_payload_vec4(item, 3u);
+
+    let pos = input.unit * item.bounds.zw;
+    let origin = p0.xy;
+    let step_int = max(p0.z, 1.0);
+    let step_frac = p1.w;
+    let step_px = step_int + step_frac;
+    let size = p0.w;
+    let scale = max(p1.z, 0.25);
+
+    let cell = fret_round_half_away((pos - origin) / step_px);
+    // Evaluate origin + cell * step_frac first in a single FMA before adding exact integer
+    // cell * step_int in a second FMA so Metal fast-math cannot fold step_frac back into step_px
+    // or lose low bits of origin against large integer coordinates.
+    let raw_center = fma(cell, vec2f(step_int), fma(cell, vec2f(step_frac), origin));
+    let half = size * 0.5;
+    let snapped_tl = fret_round_half_away((raw_center - vec2f(half)) * scale) / scale;
+    let center = snapped_tl + vec2f(half);
+
+    let dist = length(pos - center);
+    let dot_cov = clamp(0.5 + (half - dist) * scale, 0.0, 1.0);
+    let sx = cell.x + p1.x;
+    let sy = cell.y + p1.y;
+    let mx = abs(sx - 4.0 * round(sx * 0.25));
+    let my = abs(sy - 4.0 * round(sy * 0.25));
+    let is_major = (mx < 0.25) && (my < 0.25);
+    let col = select(minor_col, major_col, is_major);
+    let alpha = col.a * dot_cov * clip_cov;
+    return fret_target_color(vec4f(col.rgb * alpha, alpha));
+}
+";
+
+/// WGSL source (append after `fret_render::QUAD_SHADER_PRELUDE`) that renders oriented graph
+/// wire and minimap edge segments in a single batched draw call with tight oriented-quad vertex
+/// expansion, analytical SDF anti-aliasing, independent start/end cap modes (butt, round, or
+/// half-open angle-bisector miter/seam), and premultiplied linear-RGB gradient interpolation.
+pub const GRAPH_WIRE_SHADER_WGSL: &str = r"
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+    let item = fret_instances[i];
+    let p0 = fret_material_payload_vec4(item, 0u);
+    let p1 = fret_material_payload_vec4(item, 1u);
+    let a = p0.xy;
+    let b = p0.zw;
+    let ab = b - a;
+    let len = max(length(ab), 1e-4);
+    let dir = ab / len;
+    let norm = vec2f(-dir.y, dir.x);
+    let half_w = p1.x;
+    let pad = half_w + 1.0 / max(p1.y, 0.25);
+    let start_extra = select(0.0, half_w * abs(p1.z - 10.0), p1.z >= 1.5);
+    let end_extra = select(0.0, half_w * abs(p1.w - 10.0), p1.w >= 1.5);
+    let unit = vec2f(f32(v >> 1u), f32(v & 1u));
+    let along = mix(-pad - start_extra, len + pad + end_extra, unit.x);
+    let across = mix(-pad, pad, unit.y);
+    let point = a + dir * along + norm * across;
+    return fret_vertex(point, unit, i);
+}
+
+fn wire_cap_sd(
+    axial: f32,
+    side: f32,
+    half_w: f32,
+    perp: f32,
+    sd_line: f32,
+    mode: f32,
+    is_start: bool,
+) -> f32 {
+    // mode < 0.5: AA butt cap; 0.5..1.5: round join; >= 1.5: half-open bisector miter/seam with k = mode - 10.0.
+    let q = vec2f(axial, sd_line);
+    let sd_butt = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0);
+    let sd_round = length(vec2f(max(axial, 0.0), perp)) - half_w;
+    let k = mode - 10.0;
+    let signed_plane = select(axial + k * side, -axial + k * side, is_start);
+    let seam_out = select(signed_plane >= 0.0, signed_plane < 0.0, is_start);
+    let sd_seam = select(sd_line, 1e4, seam_out);
+    return select(select(sd_butt, sd_round, mode >= 0.5), sd_seam, mode >= 1.5);
+}
+
+@fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+    let item = fret_instances[input.instance];
+    let clip_cov = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
+    let p0 = fret_material_payload_vec4(item, 0u);
+    let p1 = fret_material_payload_vec4(item, 1u);
+    let col_a = fret_material_payload_vec4(item, 2u);
+    let col_b = fret_material_payload_vec4(item, 3u);
+
+    let pos = input.point;
+    let a = p0.xy;
+    let b = p0.zw;
+    let ab = b - a;
+    let len = max(length(ab), 1e-4);
+    let dir = ab / len;
+    let pa = pos - a;
+    let proj = dot(pa, dir);
+    let side = -pa.x * dir.y + pa.y * dir.x;
+    let t = clamp(proj / len, 0.0, 1.0);
+    let half_w = p1.x;
+    let scale = max(p1.y, 0.25);
+
+    let perp = abs(side);
+    let sd_line = perp - half_w;
+    let sd_start = wire_cap_sd(-proj, side, half_w, perp, sd_line, p1.z, true);
+    let sd_end = wire_cap_sd(proj - len, side, half_w, perp, sd_line, p1.w, false);
+    let sd = max(sd_start, sd_end);
+
+    let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0);
+    // Interpolate in premultiplied linear RGBA so transparent endpoints never bleed chroma.
+    let premul_a = vec4f(col_a.rgb * col_a.a, col_a.a);
+    let premul_b = vec4f(col_b.rgb * col_b.a, col_b.a);
+    let premul = mix(premul_a, premul_b, t);
+    return fret_target_color(premul * (stroke_cov * clip_cov));
+}
+";
+
+/// Palette and rendering knobs for [`crate::JellyflowFretBridge`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GraphPaint {
-    /// Grid pitch in canvas units and dot diameter in logical pixels.
+    /// Grid pitch in canvas units.
     pub grid_spacing: f32,
+    /// Dot diameter in logical pixels.
     pub dot_size: f32,
     /// Opt into the open arrow inherited from Jellyflow edge constructors.
     pub show_default_arrows: bool,
+    /// Surface display scale factor for physical pixel snapping.
     pub scale_factor: f32,
+    /// Whether to draw the background dot grid.
     pub show_grid: bool,
+    /// Optional registered [`GRAPH_GRID_MATERIAL`] ID to render the dot grid in a single GPU quad.
+    /// When `None`, the painter falls back to CPU/standard `SdfQuad` dots.
+    pub grid_material: Option<MaterialId>,
+    /// Optional registered [`GRAPH_WIRE_MATERIAL`] ID to batch wire and minimap segments in a
+    /// single transform-free GPU draw call. When `None`, falls back to CPU/standard segments.
+    pub wire_material: Option<MaterialId>,
+    /// Canvas backdrop fill.
     pub background: Color,
+    /// Minor dot grid ink.
     pub grid_minor: Color,
+    /// Major (4x4 octave) dot grid ink.
     pub grid_major: Color,
+    /// Group / comment container fill.
     pub group: Color,
+    /// Default node card body fill.
     pub node: Color,
+    /// Default node card header and border ink.
     pub header: Color,
+    /// Default port and resting wire ink.
     pub port: Color,
+    /// Selection ring, active wire, and focus indicator ink.
     pub selection: Color,
+    /// Valid connection preview and splice indicator ink.
     pub connection_ok: Color,
+    /// Rejected connection preview and knife-cut ink.
     pub connection_rejected: Color,
+    /// Translucent marquee and minimap viewport lens fill.
     pub selection_fill: Color,
 }
 
-impl Default for GraphPaint {
-    fn default() -> Self {
+impl GraphPaint {
+    /// Studio dark slate palette.
+    #[must_use]
+    pub fn dark() -> Self {
         Self {
             grid_spacing: 24.0,
             dot_size: 1.6,
             scale_factor: 1.0,
             show_default_arrows: false,
             show_grid: true,
+            grid_material: None,
+            wire_material: None,
             background: Color::from_srgb8(22, 26, 33, 255),
             grid_minor: Color::from_srgb8(55, 62, 75, 255),
             grid_major: Color::from_srgb8(76, 85, 99, 255),
@@ -57,6 +220,73 @@ impl Default for GraphPaint {
             selection_fill: Color::from_srgb8(105, 174, 255, 38),
         }
     }
+
+    /// Clean daylight canvas palette meeting WCAG AA contrast floors.
+    #[must_use]
+    pub fn light() -> Self {
+        Self {
+            grid_spacing: 24.0,
+            dot_size: 1.6,
+            scale_factor: 1.0,
+            show_default_arrows: false,
+            show_grid: true,
+            grid_material: None,
+            wire_material: None,
+            background: Color::from_srgb8(245, 247, 250, 255),
+            grid_minor: Color::from_srgb8(204, 211, 222, 255),
+            grid_major: Color::from_srgb8(162, 172, 188, 255),
+            group: Color::from_srgb8(100, 116, 139, 28),
+            node: Color::from_srgb8(255, 255, 255, 255),
+            header: Color::from_srgb8(110, 120, 136, 255),
+            port: Color::from_srgb8(72, 82, 98, 255),
+            selection: Color::from_srgb8(25, 104, 184, 255),
+            connection_ok: Color::from_srgb8(11, 118, 82, 255),
+            connection_rejected: Color::from_srgb8(196, 49, 49, 255),
+            selection_fill: Color::from_srgb8(25, 104, 184, 34),
+        }
+    }
+
+    /// High-contrast accessibility palette meeting WCAG AAA contrast floors.
+    #[must_use]
+    pub fn high_contrast() -> Self {
+        Self {
+            grid_spacing: 24.0,
+            dot_size: 2.0,
+            scale_factor: 1.0,
+            show_default_arrows: false,
+            show_grid: true,
+            grid_material: None,
+            wire_material: None,
+            background: Color::from_srgb8(0, 0, 0, 255),
+            grid_minor: Color::from_srgb8(118, 118, 118, 255),
+            grid_major: Color::from_srgb8(192, 192, 192, 255),
+            group: Color::from_srgb8(255, 255, 255, 36),
+            node: Color::from_srgb8(16, 16, 16, 255),
+            header: Color::from_srgb8(255, 255, 255, 255),
+            port: Color::from_srgb8(255, 255, 255, 255),
+            selection: Color::from_srgb8(255, 255, 0, 255),
+            connection_ok: Color::from_srgb8(0, 255, 255, 255),
+            connection_rejected: Color::from_srgb8(255, 120, 120, 255),
+            selection_fill: Color::from_srgb8(255, 255, 0, 56),
+        }
+    }
+}
+
+impl Default for GraphPaint {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+pub(super) struct UnderlayCtx<'a> {
+    pub panel: Rect,
+    pub paint: GraphPaint,
+    pub frame: &'a FramePlan,
+    pub view: &'a CanvasView,
+    pub options: EdgeInkPlanOptions,
+    pub custom_card_chrome: bool,
+    pub node_accent: &'a dyn Fn(JfNodeId, bool) -> Option<Color>,
+    pub edge_style: &'a dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
 }
 
 #[derive(Debug, Default)]
@@ -65,19 +295,17 @@ pub(super) struct FramePainter {
 }
 
 impl FramePainter {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn underlay(
-        &mut self,
-        out: &mut DrawList,
-        panel: Rect,
-        paint: GraphPaint,
-        frame: &FramePlan,
-        view: &CanvasView,
-        options: EdgeInkPlanOptions,
-        custom_card_chrome: bool,
-        node_accent: &dyn Fn(JfNodeId, bool) -> Option<Color>,
-        edge_style: &dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
-    ) {
+    pub(super) fn underlay(&mut self, out: &mut DrawList, ctx: UnderlayCtx<'_>) {
+        let UnderlayCtx {
+            panel,
+            paint,
+            frame,
+            view,
+            options,
+            custom_card_chrome,
+            node_accent,
+            edge_style,
+        } = ctx;
         quad(out, panel, paint.background, Color::TRANSPARENT, 0.0);
         if paint.show_grid {
             grid(out, panel, paint, frame.viewport);
@@ -289,6 +517,57 @@ fn grid(out: &mut DrawList, panel: Rect, paint: GraphPaint, view: jellyflow::Vie
     };
     let scale = paint.scale_factor.clamp(0.25, 8.0);
     let size = (paint.dot_size.clamp(1.0, 6.0) * scale).round().max(1.0) / scale;
+    if let Some(material) = paint.grid_material {
+        let axis_origin_and_phase = |pan: f32, extent: f32| -> Option<(f32, f32)> {
+            let mut ticks = layer.axis_ticks(pan, 0., extent.max(layer.step_px * 5.0), Some(4));
+            let first = ticks.next()?;
+            let mut major_offset = if first.is_major { 0u32 } else { 4 };
+            for step in 1u32..4 {
+                let Some(tick) = ticks.next() else { break };
+                if tick.is_major {
+                    major_offset = step;
+                    break;
+                }
+            }
+            let phase = ((4 - (major_offset % 4)) % 4) as f32;
+            Some((first.pos_px, phase))
+        };
+        if let (Some((ox, px)), Some((oy, py))) = (
+            axis_origin_and_phase(view.pan.x, panel.width),
+            axis_origin_and_phase(view.pan.y, panel.height),
+        ) {
+            let mut exact_step = f64::from(paint.grid_spacing) * f64::from(view.zoom);
+            while exact_step < 14.0 {
+                exact_step *= 2.0;
+            }
+            let step_int = exact_step.floor();
+            let step_frac = (exact_step - step_int) as f32;
+            let floats = [
+                ox,
+                oy,
+                step_int as f32,
+                size,
+                px,
+                py,
+                scale,
+                step_frac,
+                paint.grid_minor.r,
+                paint.grid_minor.g,
+                paint.grid_minor.b,
+                paint.grid_minor.a,
+                paint.grid_major.r,
+                paint.grid_major.g,
+                paint.grid_major.b,
+                paint.grid_major.a,
+            ];
+            let mut payload = [0u8; 64];
+            for (dst, value) in payload.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
+                *dst = value.to_le_bytes();
+            }
+            out.push_material(panel, material, &payload, 1.0, 4);
+            return;
+        }
+    }
     let snap = |pos: f32| ((pos - size * 0.5) * scale).round() / scale;
     let columns = layer.axis_ticks(view.pan.x, 0., panel.width, Some(4));
     for y in layer.axis_ticks(view.pan.y, 0., panel.height, Some(4)) {
@@ -405,11 +684,31 @@ pub(super) fn minimap(
     for item in &scene.containers {
         paint_node(out, item);
     }
-    Painter2D::emit_segments(
-        out,
-        scene.edges.iter().map(|&(a, b)| [xy(a), xy(b)]),
-        stroke(palette.edge, 1.0),
-    );
+    if let Some(material) = paint.wire_material {
+        let scale = paint.scale_factor.clamp(0.25, 8.0);
+        for &(a, b) in &scene.edges {
+            wire_segment(
+                out,
+                WireSegmentDesc {
+                    material,
+                    start: xy(a),
+                    end: xy(b),
+                    width: 1.0,
+                    scale,
+                    start_cap: WireCap::Butt,
+                    end_cap: WireCap::Butt,
+                    start_color: palette.edge,
+                    end_color: palette.edge,
+                },
+            );
+        }
+    } else {
+        Painter2D::emit_segments(
+            out,
+            scene.edges.iter().map(|&(a, b)| [xy(a), xy(b)]),
+            stroke(palette.edge, 1.0),
+        );
+    }
     for item in &scene.nodes {
         paint_node(out, item);
     }
@@ -506,6 +805,8 @@ pub(super) fn with_opacity(mut paint: GraphPaint, opacity: f32) -> GraphPaint {
         scale_factor: _,
         show_default_arrows: _,
         show_grid: _,
+        grid_material: _,
+        wire_material: _,
         background,
         grid_minor,
         grid_major,
@@ -557,12 +858,14 @@ fn fade(mut color: Color, opacity: f32) -> Color {
 pub(super) fn mix(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     let inv = 1.0 - t;
-    Color::from_linear(
-        a.r * inv + b.r * t,
-        a.g * inv + b.g * t,
-        a.b * inv + b.b * t,
-        a.a * inv + b.a * t,
-    )
+    let alpha = a.a * inv + b.a * t;
+    if alpha <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let pr = a.r * a.a * inv + b.r * b.a * t;
+    let pg = a.g * a.a * inv + b.g * b.a * t;
+    let pb = a.b * a.a * inv + b.b * b.a * t;
+    Color::from_linear(pr / alpha, pg / alpha, pb / alpha, alpha)
 }
 
 fn stroke(color: Color, width: f32) -> Stroke {
@@ -612,6 +915,95 @@ fn dot(out: &mut DrawList, center: ViewPoint, radius: f32, fill: Color, border: 
 
 fn triangle(out: &mut DrawList, points: [[f32; 2]; 3], color: Color) {
     polygon(out, &points, color);
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WireCap {
+    Butt,
+    Round,
+    /// Half-open angle-bisector plane (`k = 0.0` is a perpendicular collinear seam).
+    Miter(f32),
+}
+
+impl WireCap {
+    const MAX_MITER_K: f32 = 1.25;
+
+    fn encode(self) -> f32 {
+        match self {
+            Self::Butt => 0.0,
+            Self::Round => 1.0,
+            Self::Miter(k) => 10.0 + k.clamp(-Self::MAX_MITER_K, Self::MAX_MITER_K),
+        }
+    }
+
+    fn extra_extent(self, half_w: f32) -> f32 {
+        match self {
+            Self::Miter(k) => half_w * k.abs().min(Self::MAX_MITER_K),
+            Self::Butt | Self::Round => 0.0,
+        }
+    }
+}
+
+pub(super) struct WireSegmentDesc {
+    pub material: MaterialId,
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    pub width: f32,
+    pub scale: f32,
+    pub start_cap: WireCap,
+    pub end_cap: WireCap,
+    pub start_color: Color,
+    pub end_color: Color,
+}
+
+pub(super) fn wire_segment(out: &mut DrawList, seg: WireSegmentDesc) {
+    let half_w = seg.width * 0.5;
+    if !(half_w > 0.0 && half_w.is_finite()) {
+        return;
+    }
+    let dx = seg.end[0] - seg.start[0];
+    let dy = seg.end[1] - seg.start[1];
+    if !(dx.is_finite() && dy.is_finite()) || dx * dx + dy * dy <= 1e-8 {
+        return;
+    }
+    let scale = seg.scale.clamp(0.25, 8.0);
+    let pad = half_w
+        + 1.0 / scale
+        + seg
+            .start_cap
+            .extra_extent(half_w)
+            .max(seg.end_cap.extra_extent(half_w));
+    let min_x = seg.start[0].min(seg.end[0]) - pad;
+    let min_y = seg.start[1].min(seg.end[1]) - pad;
+    let max_x = seg.start[0].max(seg.end[0]) + pad;
+    let max_y = seg.start[1].max(seg.end[1]) + pad;
+    let bounds = Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
+    if !valid_bounds(bounds) {
+        return;
+    }
+    let floats = [
+        seg.start[0],
+        seg.start[1],
+        seg.end[0],
+        seg.end[1],
+        half_w,
+        scale,
+        seg.start_cap.encode(),
+        seg.end_cap.encode(),
+        seg.start_color.r,
+        seg.start_color.g,
+        seg.start_color.b,
+        seg.start_color.a,
+        seg.end_color.r,
+        seg.end_color.g,
+        seg.end_color.b,
+        seg.end_color.a,
+    ];
+    let mut payload = [0u8; 64];
+    for (dst, value) in payload.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
+        *dst = value.to_le_bytes();
+    }
+    out.push_material(bounds, seg.material, &payload, 1.0, 4);
 }
 
 fn polygon(out: &mut DrawList, points: &[[f32; 2]], color: Color) -> bool {

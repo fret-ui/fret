@@ -356,22 +356,28 @@ impl GlyphPins {
         }
         self.retired.store(true, Ordering::Release);
     }
+
+    /// Only the last owner may release pages and reuse the pin buffer.
+    pub(crate) fn release_retired(&mut self) {
+        if !std::mem::take(self.retired.get_mut()) {
+            return;
+        }
+        // Release the entire pass before a reentrant wake can trim either atlas.
+        let mut signals = [None, None];
+        for pin in self.pages.drain(..) {
+            if let Some(signal) = pin.retire_pages {
+                signals[usize::from(pin.private)] = Some(signal);
+            }
+        }
+        for signal in signals.into_iter().flatten() {
+            signal.signal();
+        }
+    }
 }
 
 impl Drop for GlyphPins {
     fn drop(&mut self) {
-        if self.retired.load(Ordering::Acquire) {
-            // Release the entire pass before a reentrant wake can trim either atlas.
-            let mut signals = [None, None];
-            for pin in self.pages.drain(..) {
-                if let Some(signal) = pin.retire_pages {
-                    signals[usize::from(pin.private)] = Some(signal);
-                }
-            }
-            for signal in signals.into_iter().flatten() {
-                signal.signal();
-            }
-        }
+        self.release_retired();
     }
 }
 
@@ -416,6 +422,7 @@ pub(crate) struct GlyphAtlas {
     pub(crate) append_pages: Option<[Option<usize>; PageKind::FAMILIES]>,
     rasterizer: GlyphRasterizer,
     font_keys: FxHashMap<(FontScope, u32), FontInstanceKey>,
+    last_font: Option<(FontScope, u32, GlyphFontKey)>,
     font_order: VecDeque<(FontScope, u32)>,
     cooked: StaticPool,
     frame: Option<FrameUsage>,
@@ -503,6 +510,7 @@ impl GlyphAtlas {
             append_pages: None,
             rasterizer: GlyphRasterizer::default(),
             font_keys: Default::default(),
+            last_font: None,
             font_order: Default::default(),
             cooked: Default::default(),
             frame: None,
@@ -581,6 +589,7 @@ impl GlyphAtlas {
         self.revision += 1;
         self.entries.clear();
         self.font_keys.clear();
+        self.last_font = None;
         self.font_order.clear();
         self.recent_pages.fill(None);
         self.icons.clear();
@@ -949,6 +958,7 @@ impl GlyphAtlas {
 
     pub(crate) fn remember_font(&mut self, scope: FontScope, id: u32, key: FontInstanceKey) {
         const MAX_KEYS: usize = 4096;
+        self.last_font = Some((scope, id, GlyphFontKey::Content(key)));
         if self.font_keys.insert((scope, id), key).is_none() {
             if self.font_order.len() == MAX_KEYS
                 && let Some(old) = self.font_order.pop_front()
@@ -983,7 +993,7 @@ impl GlyphAtlas {
         device: &wgpu::Device,
         (font_scope, glyph, paint): (FontScope, PositionedGlyph, GlyphTilePaint),
         (raster, distance, snap): (GlyphRaster, GlyphDistance, fret_render::SnapMode),
-        (fonts, on_miss): (&impl Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
+        (fonts, on_miss): (&dyn Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
         (pins, ink): (&mut Vec<GlyphPagePin>, &mut ClippedInk),
         mut visible: impl FnMut(Rect) -> bool,
     ) -> Result<Option<Tile>, RenderError> {
@@ -1027,10 +1037,19 @@ impl GlyphAtlas {
             return Ok(None);
         };
         let font_id = glyph.key.font_id;
-        let font = self.font_keys.get(&(font_scope, font_id)).copied().map_or(
-            GlyphFontKey::Scoped(font_scope, font_id),
-            GlyphFontKey::Content,
-        );
+        // Keep this shortcut local to the atlas. A private run never consults the
+        // public font map, even for identical numeric font and page IDs.
+        let font = match self.last_font {
+            Some((scope, id, key)) if id == font_id && scope == font_scope => key,
+            _ => {
+                let key = self.font_keys.get(&(font_scope, font_id)).copied().map_or(
+                    GlyphFontKey::Scoped(font_scope, font_id),
+                    GlyphFontKey::Content,
+                );
+                self.last_font = Some((font_scope, font_id, key));
+                key
+            }
+        };
         let normalized = |mut raster: GlyphVariant| {
             raster.glyph.font_id = 0;
             raster
@@ -1314,13 +1333,21 @@ impl GlyphAtlas {
     }
 
     fn pin(&mut self, tile: Tile, pins: &mut Vec<GlyphPagePin>) {
-        if self.cooked.pin(tile.page, self.serial, pins) {
+        if tile.page >= 1 << 31 {
+            self.cooked.pin(tile.page, self.serial, pins);
             return;
         }
         let index = tile.page as usize;
         if let Some(Some(page)) = self.pages.get_mut(index) {
+            let recent = &mut self.recent_pages[page.kind as usize];
+            if *recent == Some(index)
+                && page.used == self.serial
+                && page.last_collection == self.serial
+            {
+                return;
+            }
             page.last_frame = self.frame_id;
-            self.recent_pages[page.kind as usize] = Some(index);
+            *recent = Some(index);
             let Some(page) = page.touch(self.serial) else {
                 return;
             };

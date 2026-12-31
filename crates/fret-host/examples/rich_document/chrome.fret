@@ -1,0 +1,216 @@
+@fret(1)
+extern readonly status: String = "document.status"
+
+extern readonly palette: String = "document.palette"
+
+extern readonly rtl: Bool = "document.rtl"
+
+extern readonly streaming: Bool = "document.streaming"
+
+action theme_next() = "document.theme"
+
+action home() = "document.home"
+
+action section() = "document.section"
+
+action source() = "document.source"
+
+action tail() = "document.end"
+
+action stream() = "document.stream"
+
+action direction_toggle() = "document.direction"
+
+action undo() = "document.undo"
+
+action redo() = "document.redo"
+
+action copy() = "document.copy"
+
+action paste() = "document.paste"
+
+tokens NotebookTokens as book {
+    paper: Color = #ffffff
+    strip: Color = #fbfbf9
+    line: Color = #ecebe8
+    ink: Color = #37352f
+    muted: Color = #686763
+    hover: Color = #f1f1ef
+    pressed: Color = #e6e6e3
+    focus: Color = #1968b8
+    primary: Color = #1968b8
+    primary_hover: Color = #14579b
+    primary_pressed: Color = #0f467d
+    primary_ink: Color = #ffffff
+    tool_radius: Length = 6dp
+    pill_radius: Length = 1rem
+    tool_size: Length = 0.875rem
+    title_size: Length = 1rem
+    status_size: Length = 0.75rem
+    measure: Length = 760dp
+}
+
+theme charcoal for NotebookTokens {
+    paper = #191919
+    strip = #1d1d1d
+    line = #2a2a2a
+    ink = #f0f0f0
+    muted = #9b9a97
+    hover = #262626
+    pressed = #313131
+    focus = #63b0de
+}
+
+theme contrast for NotebookTokens @high_contrast {
+    paper = #000000
+    strip = #000000
+    line = #ffffff
+    ink = #ffffff
+    muted = #ffffff
+    hover = #262626
+    pressed = #383838
+    focus = #ffff00
+    primary = #000000
+    primary_hover = #262626
+    primary_pressed = #383838
+}
+
+skin ToolSkin(primary: Bool) {
+    pad_x: primary ? 14dp : 9dp
+    h: clamp(2rem, .fit, .unbounded)
+    pad_y: 5dp
+    radius: primary ? $book.pill_radius : $book.tool_radius
+    color: primary ? $book.primary_ink : $book.muted
+    bg: primary ? $book.primary : #0000
+    border: { width: 1dp, color: #0000 }
+    when .pressed { bg: primary ? $book.primary_pressed : $book.pressed }
+    else when .hover { bg: primary ? $book.primary_hover : $book.hover }
+    when .focus_visible {
+        border_color: $book.focus
+        outline: { width: 1dp, color: $book.focus, offset: 1dp }
+    }
+    when .high_contrast && .focus_visible { border_color: $book.focus }
+    else when .high_contrast { border_color: $book.line }
+}
+
+skin DocumentFocusSkin {
+    radius: $book.tool_radius
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $book.focus } }
+}
+
+component Tool(label: String, primary: Bool = false) wraps headless::Button {
+    event activate()
+    row(align_x: .center, align_y: .center, skin: ToolSkin(primary: primary), a11y_label: label)
+        @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        text(label, selectable: false, font_weight: 500)
+    }
+}
+
+component Separator() {
+    frame(w: 1dp, h: 17dp, bg: $book.line, a11y: .decorative)
+}
+
+export component Chrome() {
+    col(
+        w: 100vw,
+        h: 100vh,
+        align_x: .center,
+        bg: $book.paper,
+        font_size: $book.tool_size,
+        color: $book.ink,
+    ) @theme(apply: palette == "Light" ? NotebookTokens : palette == "Dark" ? charcoal : contrast) {
+        row(
+            w: 100%,
+            wrap: true,
+            pad_x: 20dp,
+            pad_y: 10dp,
+            gap: 5dp,
+            align_y: .center,
+            bg: $book.paper,
+            border_bottom: { width: 1dp, color: $book.line },
+        ) {
+            text(
+                "Field notes",
+                pad_x: 8dp,
+                font_weight: 600,
+                font_size: $book.title_size,
+                selectable: false,
+            )
+            Separator()
+            Tool &home_btn(label: "Top") {
+                on activate => emit home()
+            }
+            Tool &section_btn(label: "Next section") {
+                on activate => emit section()
+            }
+            Tool &source_btn(label: "Code") {
+                on activate => emit source()
+            }
+            Tool &end_btn(label: "End") {
+                on activate => emit tail()
+            }
+            Separator()
+            Tool &undo_btn(label: "Undo") {
+                on activate => emit undo()
+            }
+            Tool &redo_btn(label: "Redo") {
+                on activate => emit redo()
+            }
+            Tool &copy_btn(label: "Copy") {
+                on activate => emit copy()
+            }
+            Tool &paste_btn(label: "Paste") {
+                on activate => emit paste()
+            }
+            frame(w: 1fr, h: 1dp, a11y: .decorative)
+            Tool &theme_btn(label: palette) {
+                on activate => emit theme_next()
+            }
+            Tool &rtl_btn(label: rtl ? "RTL on" : "RTL") {
+                on activate => emit direction_toggle()
+            }
+            Tool &stream_btn(label: streaming ? "Streaming…" : "Stream Markdown", primary: true) {
+                on activate => emit stream()
+            }
+        }
+        col(w: clamp(0dp, 100%, $book.measure), h: 1fr, pad_x: 24dp, pad_y: 22dp) {
+            stack(w: 100%, h: 1fr) {
+                render_slot &document_canvas(
+                    key: "document",
+                    w: 1fr,
+                    h: 1fr,
+                    focusable: true,
+                    hit: .opaque,
+                    a11y_role: .textarea,
+                    a11y_label: "Survey notebook",
+                    readonly: false,
+                )
+                frame(w: 1fr, h: 1fr, hit: .none, a11y: .decorative, skin: DocumentFocusSkin)
+                    @visual_from(&document_canvas, .focus_visible) {}
+            }
+            host_slot &document_a11y(
+                key: "document_a11y",
+                w: 0dp,
+                h: 0dp,
+                hit: .none,
+                a11y_role: .group,
+                a11y_label: "Document structure",
+            )
+        }
+        row(
+            w: 100%,
+            pad_x: 24dp,
+            pad_y: 9dp,
+            gap: 12dp,
+            align_y: .center,
+            bg: $book.strip,
+            border_top: { width: 1dp, color: $book.line },
+            font_size: $book.status_size,
+            color: $book.muted,
+        ) {
+            text(status, w: 1fr, selectable: false)
+            text("Type / for commands", selectable: false)
+        }
+    }
+}

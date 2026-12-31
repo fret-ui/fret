@@ -1172,7 +1172,7 @@ impl UiTree {
         /// Replaces a node's text and retires its current composition and undo branch,
         /// including when the draft already has the supplied bytes.
         pub fn set_text_authoritative(&mut self, id: NodeId, text: impl Into<SmolStr>) -> Result<(), TreeError> =
-            self.set_kind(id, NodeKind::Text(text.into()));
+            self.update_display_text(id, text.into(), false);
         pub(crate) fn has_visual_transforms(&self) -> bool = !self.transforms.is_empty() || !self.scroll_offsets.is_empty() || !self.scroll_scene_origins.is_empty() || !self.layer_projections.is_empty() || self.has_sticky_nodes() || self.scroll_motion.has_overshoot() || self.motion.flips.running() || self.has_frozen_exit_transforms();
         pub(crate) fn paint_order_revision(&self) -> u64 = self.paint_order_revision;
         pub(crate) fn invalidate_paint_order(&mut self) -> () = {
@@ -1945,12 +1945,18 @@ impl UiTree {
         id: NodeId,
         text: impl Into<SmolStr>,
     ) -> Result<(), TreeError> {
+        self.update_display_text(id, text.into(), true)
+    }
+
+    fn text_change_preserves_layout(&self, id: NodeId, next: &str, decorative: bool) -> bool {
+        #[cfg(test)]
+        TEXT_LAYOUT_PROOFS.set(TEXT_LAYOUT_PROOFS.get() + 1);
         use crate::layout::{AlignItems, AxisSizing, Length, Overflow};
         use crate::text::WhiteSpace;
-        let text = text.into();
+
         use crate::text::TextContent;
         if self.kind(id).is_none() {
-            return Err(TreeError::MissingNode);
+            return false;
         }
         let flags = &self.styles.flags[id];
         let style = TextStyle::defaulted(self.text_styles.get(id));
@@ -1989,23 +1995,42 @@ impl UiTree {
             matches!(axis, Overflow::Hidden | Overflow::Clip)
                 || (axis == Overflow::Visible && flags.clip_children())
         };
-        if !matches!(self.text_content(id), Some(TextContent::Plain(old)) if single_line(old))
-            || !single_line(&text)
-            || !fixed_axis(w, width)
-            || !fixed_axis(h, height)
-            || !hides_axis(flags.overflow_x)
-            || !hides_axis(flags.overflow_y)
-            || !capped_to_one_line
-                && style.wrap
-                && !matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre)
-            || baseline
-            || self.text_edits.contains_key(id)
-            || !self.children(id).is_empty()
-            || flags.display() == Display::Contents
+        matches!(self.text_content(id), Some(TextContent::Plain(old)) if single_line(old))
+            && single_line(next)
+            && fixed_axis(w, width)
+            && fixed_axis(h, height)
+            && hides_axis(flags.overflow_x)
+            && hides_axis(flags.overflow_y)
+            && self.layout.fixed_text_minimum_is_independent(id)
+            && (decorative && capped_to_one_line
+                || !style.wrap
+                || matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre))
+            && !baseline
+            && !self.layout.text_baseline_dependency(id)
+            && !self.text_edits.contains_key(id)
+            && self.children(id).is_empty()
+            && flags.display() != Display::Contents
+    }
+
+    fn update_display_text(
+        &mut self,
+        id: NodeId,
+        text: SmolStr,
+        decorative: bool,
+    ) -> Result<(), TreeError> {
+        if decorative
+            && !self.kinds.has_cached_text(id)
+            && !self.text_edits.contains_key(id)
+            && matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str())
         {
-            return self.set_text_authoritative(id, text);
+            return Ok(());
         }
-        if matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str()) {
+        if !self.text_change_preserves_layout(id, &text, decorative) {
+            return self.set_kind(id, NodeKind::Text(text));
+        }
+        if !decorative
+            && matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str())
+        {
             return Ok(());
         }
         self.kinds.clear_cached_text(id);
@@ -2013,14 +2038,20 @@ impl UiTree {
             unreachable!()
         };
         *current = text;
-        self.layout.invalidate_text_envelope(id);
+
+        self.invalidate_fixed_text(id);
+        Ok(())
+    }
+
+    fn invalidate_fixed_text(&mut self, id: NodeId) {
+        if !self.document_selections.is_empty() {
+            self.clear_document_selections_in(id);
+        }
+        self.layout.invalidate_fixed_text(id);
         if self.text_may_restore_trimmed_ink(id) {
             self.ink_extent_changed(id);
         }
-        let mut dirty = Dirty::PAINT;
-        dirty.set(Dirty::A11Y, self.eligibility(id).is_a11y_projected());
-        self.mark_dirty(id, dirty);
-        Ok(())
+        self.mark_dirty(id, PAINT_A11Y);
     }
 
     pub(crate) fn set_kind(&mut self, id: NodeId, kind: NodeKind) -> Result<(), TreeError> {
@@ -2233,6 +2264,11 @@ impl UiTree {
         self.set_runtime_hidden(id, style::NodeBits::CONTROL_HIDDEN, hidden);
     }
 
+    /// Suspends a parked virtual-window spare slot independently of controller and layer visibility.
+    pub fn set_slot_hidden(&mut self, id: NodeId, hidden: bool) {
+        self.set_runtime_hidden(id, style::NodeBits::SLOT_HIDDEN, hidden);
+    }
+
     pub(crate) fn set_layer_hidden(&mut self, id: NodeId, hidden: bool) {
         self.set_runtime_hidden(id, style::NodeBits::LAYER_HIDDEN, hidden);
     }
@@ -2249,6 +2285,22 @@ impl UiTree {
         let old = self.styles.keys(id, self.layout.direction(id));
         self.styles.flags[id] = next;
         self.finish_display_change(id, old, Dirty::ALL);
+    }
+
+    /// Updates projected pixel `w` and/or `h` in place for non-animated nodes without rebuilding a full [`NodeStyle`].
+    #[doc(hidden)]
+    pub fn set_projected_px_size(
+        &mut self,
+        id: NodeId,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> Result<bool, TreeError> {
+        self.kind(id).ok_or(TreeError::MissingNode)?;
+        let changed = self.styles.set_projected_px_size(id, width, height);
+        if changed {
+            self.style_changed(id, STYLE_LAYOUT, false, false);
+        }
+        Ok(changed)
     }
 
     /// Projects a controller-owned fraction of the available width onto a live part.
@@ -2360,6 +2412,7 @@ impl UiTree {
             self.band_geometry_changed(id);
         }
         if old.hit.4 != new.hit.4 {
+            self.invalidate_hit_band_path(id);
             self.dirty_hit_branch(id);
         }
         if old.hit.2 != new.hit.2 {
@@ -2669,7 +2722,14 @@ impl UiTree {
                         }
                     }
                 }
-                self.mark_subtree_paint(id);
+                if cause == InvalidationCause::Topology {
+                    self.invalidate_hit_band_path(id);
+                }
+                if color_only {
+                    self.advance_paint_revision(id);
+                } else {
+                    self.mark_subtree_paint(id);
+                }
             }
             if flags.intersects(TEXT_LAYOUT) {
                 self.dirty_visuals = true;
@@ -2697,6 +2757,7 @@ impl UiTree {
     }
 
     pub(crate) fn ink_extent_changed(&mut self, id: NodeId) {
+        self.invalidate_paint_band_path(id);
         let surface = self.layout_surface_root(id);
         if let Some(entry) = self.surface_paint.entry(surface) {
             let revision = entry.or_default();
@@ -2716,6 +2777,11 @@ impl UiTree {
         self.subtree_paint_rev[id]
     }
 
+    pub(crate) fn paint_mutation_revision(&self) -> u64 {
+        self.paint_rev_observed.store(true, Ordering::Relaxed);
+        self.paint_mutation_rev
+    }
+
     pub(crate) fn global_paint_revision(&self) -> u64 {
         self.global_paint_rev
     }
@@ -2727,6 +2793,19 @@ impl UiTree {
 
     /// Retained paint stamps advance independently of the transient dirty queue.
     pub(crate) fn mark_subtree_paint(&mut self, id: NodeId) {
+        self.invalidate_paint_band_path(id);
+        self.advance_paint_revision(id);
+    }
+
+    pub(crate) fn mark_layout_paint(&mut self, id: NodeId) {
+        if let Some(parent) = self.parent(id) {
+            self.invalidate_hit_band_path(parent);
+            self.invalidate_paint_band_path(parent);
+        }
+        self.advance_paint_revision(id);
+    }
+
+    fn advance_paint_revision(&mut self, id: NodeId) {
         // Keep frozen spatial bounds, but release placement before restoring live layout.
         if self.styles.sizing.virtual_offsets.contains_key(id) && self.is_exiting_snapshot(id) {
             self.retire_virtual_offset(id);
@@ -3000,7 +3079,7 @@ impl UiTree {
     fn transform_geometry_changed(&mut self, id: NodeId, changed: bool, projective: bool) -> bool {
         let updated = self.spatial_changed(id, changed);
         if updated {
-            self.refresh_sticky_offsets();
+            self.refresh_transform_sticky_offsets(id);
             if projective {
                 let mut stack: SmallVec<[NodeId; 16]> = self.children(id).iter().copied().collect();
                 while let Some(child) = stack.pop() {
@@ -3384,7 +3463,7 @@ impl UiTree {
     }
 
     pub(crate) fn publish_spatial_change(&mut self, id: NodeId) {
-        self.invalidate_affines();
+        self.invalidate_affine_branch(id);
         self.mark_semantic_geometry(id);
         self.invalidate(id, PAINT_HIT, InvalidationCause::Transform);
     }
@@ -3454,5 +3533,41 @@ fn removing_child_subtrees_validates_the_whole_batch_and_keeps_sibling_order()
     assert_eq!(tree.children(parent), [a, c]);
     tree.remove_child_subtrees(parent, &[c, a])?;
     assert!(tree.children(parent).is_empty());
+    Ok(())
+}
+
+#[cfg(test)]
+std::thread_local! {static TEXT_LAYOUT_PROOFS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+#[test]
+fn decorative_update_materializes_equal_scratch_text_on_intrinsic_nodes() -> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("old".into()), NodeStyle::default());
+    let next = tree.push_scratch_str("fresh").unwrap();
+    assert!(tree.set_node_text_from_scratch(id, next));
+    tree.set_text_decorative_fixed(id, "fresh")?;
+    assert_eq!(tree.kind(id), Some(&NodeKind::Text("fresh".into())));
+    assert!(matches!(
+        tree.text_content(id),
+        Some(TextContent::Plain("fresh"))
+    ));
+    assert!(!tree.kinds.has_cached_text(id));
+    Ok(())
+}
+
+#[test]
+fn unchanged_decorative_text_skips_layout_proof() -> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("42".into()), NodeStyle::default());
+    tree.clear_dirty();
+    TEXT_LAYOUT_PROOFS.set(0);
+    for _ in 0..127 {
+        tree.set_text_decorative_fixed(id, "42")?;
+    }
+    assert!(tree.dirty_nodes().is_empty());
+    assert!(tree.dirty_flags(id).is_empty());
+    assert_eq!(TEXT_LAYOUT_PROOFS.get(), 0);
+    tree.set_text_decorative_fixed(id, "43")?;
+    assert_eq!(TEXT_LAYOUT_PROOFS.get(), 1);
     Ok(())
 }

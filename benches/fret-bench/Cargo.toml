@@ -61,7 +61,8 @@ strip = "symbols"
 
 [features]
 fret = ["dep:fret-a11y", "dep:fret-base", "dep:fret-canvas", "dep:fret-compiler", "dep:fret-core", "dep:fret-data", "dep:fret-game", "dep:fret-grid", "dep:fret-host", "dep:fret-loader", "dep:fret-render", "dep:fret-wgpu", "dep:accesskit", "dep:accesskit_consumer", "dep:cpu-time", "dep:font-test-data", "dep:png", "dep:pollster", "dep:smol_str", "dep:ttf-noto-sans", "dep:wgpu"]
-editor = ["fret", "dep:fret-editor-core", "dep:fret-editor", "dep:fret-editor-diff", "dep:fret-editor-ai", "dep:fret-editor-treesitter", "dep:tree-sitter-rust"]
+editor = ["fret", "dep:fret-editor-core", "dep:fret-editor", "dep:fret-editor-diff", "dep:fret-editor-ai", "dep:fret-editor-treesitter", "dep:tree-sitter-rust", "dep:fret-rich-doc", "dep:fret-rich-editor"]
+graph = ["fret", "dep:fret-graph", "dep:jellyflow"]
 gui_cpu = ["fret", "dep:fret-cpu"]
 egui = ["dep:egui", "dep:accesskit", "dep:accesskit_consumer", "dep:ttf-noto-sans"]
 bevy_ui = ["dep:bevy", "dep:ttf-noto-sans"]
@@ -91,9 +92,13 @@ fret-editor = { version = "0.1.0", path = "../../kits/fret-editor", optional = t
 fret-editor-diff = { version = "0.1.0", path = "../../kits/fret-editor-diff", features = ["editor-view"], optional = true }
 fret-editor-ai = { version = "0.1.0", path = "../../kits/fret-editor-ai", features = ["editor-view"], optional = true }
 fret-editor-treesitter = { version = "0.1.0", path = "../../kits/fret-editor-treesitter", default-features = false, optional = true }
+fret-rich-doc = { version = "0.1.0", path = "../../kits/fret-rich-doc", features = ["serde", "html", "markdown", "stream"], optional = true }
+fret-rich-editor = { version = "0.1.0", path = "../../kits/fret-rich-editor", optional = true }
 tree-sitter-rust = { version = "0.24", optional = true }
 fret-game = { version = "0.1.0", path = "../../kits/fret-game", optional = true }
+fret-graph = { version = "0.1.0", path = "../../kits/fret-graph", optional = true }
 fret-grid = { version = "0.1.0", path = "../../kits/fret-grid", optional = true }
+jellyflow = { version = "0.21.0", optional = true }
 fret-host = { version = "0.1.0", path = "../../crates/fret-host", default-features = false, features = ["backend-wgpu", "devtools"], optional = true }
 fret-loader = { version = "0.1.0", path = "../../crates/fret-loader", optional = true }
 fret-render = { version = "0.1.0", path = "../../crates/fret-render", optional = true }
@@ -131,6 +136,11 @@ required-features = ["fret"]
 name = "editor-bench"
 path = "src/bin/editor_bench.rs"
 required-features = ["editor"]
+
+[[bin]]
+name = "graph-bench"
+path = "src/bin/graph_bench.rs"
+required-features = ["graph"]
 
 [[bin]]
 name = "profile-bench"

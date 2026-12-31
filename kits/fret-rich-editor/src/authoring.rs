@@ -30,6 +30,8 @@ pub struct SlashCommandItem {
     pub keywords: Vec<String>,
     /// Operation to perform.
     pub action: SlashCommandAction,
+    /// Companion identity for this menu instance. Zero outside a menu.
+    pub sub_id: u32,
 }
 impl SlashCommandItem {
     /// Create a command searchable by its identifier and label.
@@ -42,6 +44,7 @@ impl SlashCommandItem {
             id: id.into(),
             label: label.into(),
             keywords: vec![],
+            sub_id: 0,
             action,
         }
     }
@@ -142,24 +145,36 @@ pub struct SlashMenuProjection {
     /// Keyboard cursor in `items`.
     pub highlighted: usize,
 }
-pub(super) const ROW: f32 = 28.;
 impl SlashMenuProjection {
     pub(super) fn visible(&self) -> Range<usize> {
         let count = self
             .items
             .len()
-            .min(((self.anchor_rect.height - 8.) / ROW) as usize);
+            .min(((self.anchor_rect.height - 2. * CHROME_PAD) / CHROME_ROW).max(0.) as usize);
         let start = (self.highlighted + 1).saturating_sub(count);
         start..start + count
     }
     pub(super) fn row(&self, index: usize) -> Rect {
         let r = self.anchor_rect;
         Rect::new(
-            r.x + 4.,
-            r.y + 4. + index as f32 * ROW,
-            (r.width - 8.).max(0.),
-            ROW,
+            r.x + CHROME_PAD,
+            r.y + CHROME_PAD + index as f32 * CHROME_ROW,
+            (r.width - 2. * CHROME_PAD).max(0.),
+            CHROME_ROW,
         )
+    }
+
+    /// Whether a viewport point falls inside the visible command menu popover,
+    /// including its inner padding so clicks cannot leak to underlying blocks.
+    pub fn contains(&self, point: [f32; 2]) -> bool {
+        !self.visible().is_empty() && geometry::contains(self.anchor_rect, point)
+    }
+
+    /// Hit-test visible command rows using the same half-open bounds as painting.
+    pub fn item_at(&self, point: [f32; 2]) -> Option<usize> {
+        self.visible()
+            .enumerate()
+            .find_map(|(row, index)| geometry::contains(self.row(row), point).then_some(index))
     }
 }
 /// Coverage of a mark family over the selected inline bytes.
@@ -194,6 +209,54 @@ pub struct SelectionToolbarProjection {
     /// Shared destination if all selected links agree.
     pub link_url: Option<String>,
 }
+impl SelectionToolbarProjection {
+    fn edges(&self) -> ([f32; 6], [f32; 6]) {
+        let r = self.anchor_rect;
+        let left = r.x + CHROME_PAD;
+        let inner = (r.width - 2. * CHROME_PAD).max(0.);
+        let gap = if inner >= 12. { 1. } else { 0. };
+        let avail = (inner - 2. * gap).max(0.);
+        let mut starts = [0.; 6];
+        let mut ends = [0.; 6];
+        let mut shift = 0.;
+        for i in 0..6 {
+            if matches!(i, 4 | 5) {
+                shift += gap;
+            }
+            starts[i] = (left + shift + i as f32 * avail / 6.).round();
+            ends[i] = (left + shift + (i + 1) as f32 * avail / 6.).round();
+        }
+        (starts, ends)
+    }
+
+    pub(super) fn button(&self, index: usize) -> Rect {
+        let (starts, ends) = self.edges();
+        let r = self.anchor_rect;
+        Rect::new(
+            starts[index],
+            r.y + CHROME_PAD,
+            (ends[index] - starts[index]).max(0.),
+            (r.height - 2. * CHROME_PAD).max(0.),
+        )
+    }
+
+    pub(super) fn divider_x(&self, before: usize) -> Option<f32> {
+        let (starts, ends) = self.edges();
+        let prev = ends[before.checked_sub(1)?];
+        (starts[before] > prev).then_some(prev)
+    }
+
+    /// Whether a viewport point falls inside the floating toolbar card.
+    pub fn contains(&self, point: [f32; 2]) -> bool {
+        geometry::contains(self.anchor_rect, point)
+    }
+
+    /// Hit-test the six painted buttons in bold, italic, underline, strike, code, link order.
+    /// The surrounding card padding and group dividers do not activate a command.
+    pub fn button_at(&self, point: [f32; 2]) -> Option<usize> {
+        (0..6).find(|&i| geometry::contains(self.button(i), point))
+    }
+}
 /// A grip in the flow gutter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -202,6 +265,12 @@ pub struct DragHandleProjection {
     pub block_id: Id,
     /// Viewport-local hit rectangle.
     pub handle_rect: Rect,
+}
+impl DragHandleProjection {
+    /// Whether a viewport point falls inside the drag handle using half-open bounds.
+    pub fn contains(&self, point: [f32; 2]) -> bool {
+        geometry::contains(self.handle_rect, point)
+    }
 }
 /// Validated structural insertion gap.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,6 +297,7 @@ pub struct BlockDragProjection {
 #[derive(Default)]
 pub(super) struct Authoring {
     commands: Option<Vec<SlashCommandItem>>,
+    slash_menu_gen: u32,
     pub slash: Option<SlashMenuProjection>,
     pub(super) custom: Option<String>,
     handle: Option<DragHandleProjection>,
@@ -246,11 +316,13 @@ fn flow_owner(s: &DocState, mut id: Id) -> Result<(Id, ParentId), DocError> {
     }
     Ok((id, s.parent_of(id)?))
 }
-fn place(bounds: Rect, anchor: Rect, w: f32, h: f32, above: bool) -> Rect {
+fn place(bounds: Rect, anchor: Rect, w: f32, h: f32, above: bool, rtl: bool) -> Rect {
     let w = w.min(bounds.width.max(0.));
     let h = h.min(bounds.height.max(0.));
     let x = if above {
         anchor.x + (anchor.width - w) * 0.5
+    } else if rtl {
+        anchor.x + anchor.width - w
     } else {
         anchor.x
     };
@@ -290,10 +362,16 @@ impl RichEditorView {
     pub fn set_slash_commands(&mut self, items: Vec<SlashCommandItem>) {
         self.authoring.commands = Some(items);
         if self.authoring.slash.is_some() {
-            self.refresh_slash();
+            self.refresh_slash(None);
         }
     }
-    pub(super) fn refresh_slash(&mut self) {
+    pub(super) fn slash_trigger(&self) -> Option<(Id, usize)> {
+        self.authoring
+            .slash
+            .as_ref()
+            .map(|m| (m.trigger_block, m.trigger_range.start))
+    }
+    pub(super) fn refresh_slash(&mut self, previous: Option<(Id, usize)>) {
         self.dismiss_slash_menu();
         if !self.focused || self.protected || self.is_composing() {
             return;
@@ -333,12 +411,24 @@ impl RichEditorView {
         let Ok((owner, parent)) = flow_owner(s, p.block()) else {
             return;
         };
-        let items = self
-            .authoring
-            .commands
-            .get_or_insert_with(commands)
+        let catalog = self.authoring.commands.get_or_insert_with(commands);
+        // Reserve a disjoint range per opening, even if the catalog changes.
+        // Filtering and backspace keep the same trigger and catalog offsets.
+        let generation = &mut self.authoring.slash_menu_gen;
+        if previous != Some((p.block(), start)) {
+            let Some(next) = generation
+                .checked_add(catalog.len() as u32)
+                .filter(|n| *n < 1 << 31)
+            else {
+                return;
+            };
+            *generation = next;
+        }
+        let base = u32::MAX - *generation;
+        let items = catalog
             .iter()
-            .filter(|item| {
+            .enumerate()
+            .filter(|(_, item)| {
                 let matches = |v: &str| v.to_lowercase().contains(&key);
                 (matches(&item.id)
                     || matches(&item.label)
@@ -364,7 +454,10 @@ impl RichEditorView {
                             .is_ok(),
                     }
             })
-            .cloned()
+            .map(|(index, item)| SlashCommandItem {
+                sub_id: base + index as u32,
+                ..item.clone()
+            })
             .collect::<Vec<_>>();
         if items.is_empty() {
             return;
@@ -381,15 +474,26 @@ impl RichEditorView {
         self.paint_rev += 1;
     }
     pub(super) fn update_authoring_geometry(&mut self) {
+        let rtl = self.config.direction == fret_core::text::TextDirection::Rtl;
         if let Some(menu) = &mut self.authoring.slash {
             let bounds = self.flow.bounds;
-            let caret = self.flow.caret.unwrap_or(bounds);
-            let available =
-                (caret.y - bounds.y).max(bounds.y + bounds.height - caret.y - caret.height);
-            let rows = (((available - 13.) / ROW) as usize)
-                .clamp(1, 7)
-                .min(menu.items.len());
-            menu.anchor_rect = place(bounds, caret, 216., 8. + ROW * rows as f32, false);
+            if let Some(caret) = self.flow.caret.filter(|r| r.intersection(bounds).is_some()) {
+                let available =
+                    (caret.y - bounds.y).max(bounds.y + bounds.height - caret.y - caret.height);
+                let rows = (((available - 5. - 2. * CHROME_PAD) / CHROME_ROW) as usize)
+                    .clamp(1, 7)
+                    .min(menu.items.len());
+                menu.anchor_rect = place(
+                    bounds,
+                    caret,
+                    236.,
+                    2. * CHROME_PAD + CHROME_ROW * rows as f32,
+                    false,
+                    rtl,
+                );
+            } else {
+                menu.anchor_rect = Rect::default();
+            }
         }
         if let Some(pos) = self.authoring.pointer {
             if self.authoring.drag.is_some() {
@@ -398,6 +502,10 @@ impl RichEditorView {
                 self.hover_block_at(pos);
             }
         }
+    }
+    /// Whether the slash command menu is currently open without cloning its items.
+    pub fn is_slash_menu_open(&self) -> bool {
+        self.authoring.slash.is_some()
     }
     /// Current command menu. Geometry follows the most recently prepared frame.
     pub fn slash_menu(&self) -> Option<SlashMenuProjection> {
@@ -581,6 +689,15 @@ impl RichEditorView {
     }
     /// Formatting controls for a public, active inline selection.
     pub fn selection_toolbar(&self) -> Option<SelectionToolbarProjection> {
+        let mut toolbar = self.toolbar_marks()?;
+        let coverage = self.coverage().ok()?;
+        if !coverage.mixed {
+            toolbar.link_url.clone_from(&coverage.url);
+        }
+        Some(toolbar)
+    }
+    // Paint needs coverage only. Keep owned link destinations out of resident frames.
+    pub(super) fn toolbar_marks(&self) -> Option<SelectionToolbarProjection> {
         if !self.focused
             || self.protected
             || self.is_composing()
@@ -589,31 +706,33 @@ impl RichEditorView {
         {
             return None;
         }
-        let coverage = self.coverage().ok()?;
-        if coverage.total == 0 {
-            return None;
-        }
         let bounds = self.flow.bounds;
         let first = self
             .flow
             .selection
             .iter()
             .filter_map(|r| r.intersection(bounds))
-            .min_by(|a, b| a.y.total_cmp(&b.y))
-            .unwrap_or(bounds);
+            .min_by(|a, b| a.y.total_cmp(&b.y))?;
+        let coverage = self.coverage().ok()?;
+        if coverage.total == 0 {
+            return None;
+        }
         Some(SelectionToolbarProjection {
-            anchor_rect: place(bounds, first, 224., 38., true),
+            anchor_rect: place(
+                bounds,
+                first,
+                232.,
+                CHROME_ROW + 2. * CHROME_PAD,
+                true,
+                false,
+            ),
             bold: coverage.presence(&Mark::Bold),
             italic: coverage.presence(&Mark::Italic),
             underline: coverage.presence(&Mark::Underline),
             strike: coverage.presence(&Mark::Strike),
             code: coverage.presence(&Mark::Code),
             link: coverage.presence(&Mark::Link(String::new())),
-            link_url: if coverage.mixed {
-                None
-            } else {
-                coverage.url.clone()
-            },
+            link_url: None,
         })
     }
     /// Toggle one mark family over all selected inline leaves in one undo frame.

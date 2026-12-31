@@ -167,7 +167,21 @@ impl NodeLifecycle {
         let id = node.node;
         match mode {
             AttachMode::Recycled => {
-                if ctx.capture_properties {
+                let pure_display = node.plain_display()
+                    && node.input_role.is_none()
+                    && ctx.tree.text_edit(id).is_none()
+                    && ctx.tree.focus_mode(id) == fret_core::FocusMode::None
+                    && !node.props.iter().any(|p| {
+                        p.binding.key
+                            == crate::runtime::mount::style::PropKey::Builtin(
+                                fret_loader::schema::BuiltinProp::TabIndex,
+                            )
+                    })
+                    && !tables
+                        .control_properties
+                        .get(&id)
+                        .is_some_and(|props| props.iter().any(|p| p.active));
+                if ctx.capture_properties && !pure_display {
                     control_changes.pending().reset_sessions.insert(id);
                 }
                 if let Some(scope) = &events.event_scope {
@@ -428,6 +442,17 @@ impl MountedBundle {
         nodes: &[usize],
         events: events::RowEvents,
     ) -> Result<(), BundleError> {
+        let mut dirty = self
+            .bundle
+            .lifecycle
+            .invalidation
+            .take()
+            .ok_or(rom::INVALID)?;
+        // Both failure points precede publication of node tracking and deltas.
+        if let Err(error) = self.add_row_events(events, tree, store) {
+            self.bundle.lifecycle.invalidation = Some(dirty);
+            return Err(error);
+        }
         for &index in nodes {
             let id = self.bundle.nodes[index].node;
             self.bundle
@@ -438,16 +463,9 @@ impl MountedBundle {
                 .record_parent(id, None, tree.parent(id));
             self.attach_node(tree, store, index, AttachMode::Fresh);
         }
-        self.add_row_events(events, tree, store)?;
         let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.add_nodes(self, nodes.iter().copied());
         self.bundle.lifecycle.presentation_sites = sites;
-        let mut dirty = self
-            .bundle
-            .lifecycle
-            .invalidation
-            .take()
-            .ok_or(rom::INVALID)?;
         dirty.link_nodes(self, tree, store, nodes);
         self.bundle.lifecycle.invalidation = Some(dirty);
         Ok(())
@@ -519,10 +537,53 @@ impl MountedBundle {
 
     /// A recycled slot keeps its frame and target ordinals, but the previous
     /// occupant's key set must not participate in the next dirty collection.
-    pub(super) fn prepare_row_recycle(&mut self, frame: usize) {
+    /// Returns whether this frame owns table watches requiring re-seeding.
+    pub(super) fn prepare_row_recycle(&mut self, frame: usize) -> bool {
+        self.bundle
+            .lifecycle
+            .invalidation
+            .as_mut()
+            .is_some_and(|dirty| dirty.recycle_keyed_row(frame, true))
+    }
+
+    pub(super) fn park_virtual_frame(&mut self, frame: usize) {
+        self.bundle.parked_frames.insert(frame);
         if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
-            dirty.recycle_keyed_row(frame);
+            dirty.recycle_keyed_row(frame, false);
         }
+        self.bundle.instances[frame].parameters.clear();
+        self.clear_row_event_values(frame);
+    }
+
+    /// Keep the registration for renewal, but remove dispatch and public keys
+    /// while no logical occupant owns the retained node.
+    pub(super) fn park_virtual_node(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        index: usize,
+    ) -> Result<(), super::BundleError> {
+        let node = self.bundle.nodes[index].node;
+        self.record_control_node(node, index, false);
+        self.publish_texture_sample(index, tree, store, Default::default());
+        self.publish_icon_sample(index, tree, None);
+        self.reset_parked_projection(index, tree)?;
+        tree.set_authored_event_handlers(node, &[], Default::default());
+        tree.node_mut(node)
+            .map_err(super::tree_error)?
+            .clear_key()
+            .map_err(super::tree_error)?;
+        store.cancel_focus_request(tree.id(), node);
+        let lifecycle = &mut self.bundle.lifecycle;
+        lifecycle.tables.publish_scroll_bounce(tree, node, None);
+        lifecycle
+            .tables
+            .remove_node(node, tree, &self.host.lifetime, false);
+        let pending = lifecycle.control_changes.pending();
+        pending.changed_properties.remove(&node);
+        pending.changed_parts.remove(&node);
+        pending.reset_sessions.remove(&node);
+        Ok(())
     }
 
     pub(super) fn recycle_node(&mut self, tree: &mut UiTree, store: &mut DataStore, index: usize) {

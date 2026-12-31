@@ -129,3 +129,21 @@ separate:
 - **Mutating `doc_rev` on first cross-block `SetMarkedText`**: Rejected because
   Windows IMM32 and Linux Wayland reject `doc_rev` changes mid-composition and
   cancellation would fail to restore the original cross-block selection losslessly.
+
+## Benchmark Addendum
+
+The [RichDoc10k measurements](../benchmarks.md#rich-block-document-stress-benchmarks-richdoc10k-plan-99-w4)
+on Apple M4 Pro Metal cover 10,000 blocks, 9,400 virtual rows and 50 code blocks
+with a 16-slot pool. Across 64 measured frames per paced scenario, resident
+scrolling, full-document sweeps and typing with undo reached p99 times of
+`2.4523 ms`, `3.5762 ms` and `3.4544 ms` at 120 Hz. Streaming reached `3.4627 ms`
+at 60 Hz. All four met every deadline. Resident scrolling allocated `0 B` on
+the CPU through paint extraction and uploaded `0 B` to the atlas. Cold startup
+took `45.8943 ms`, including `21.9294 ms` of setup and `11.1018 ms` in GPU
+preparation (warm Metal pipeline cache).
+
+The browser demo shares the notebook and renders one `DrawList` through WebGPU
+or Canvas2D. The `rich_editor_web` release WASM measured **1,596,711 B gzipped**
+after `wasm-bindgen` and `wasm-opt -Oz` with Rust `1.101.0`, excluding JavaScript
+and separately loaded fonts. The browser uses the built-in syntax providers.
+The native benchmark injects Tree-sitter for Rust.

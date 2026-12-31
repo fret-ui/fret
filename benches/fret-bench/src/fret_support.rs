@@ -207,6 +207,7 @@ pub fn row_snapshot(
         }),
     )
     .expect("sparse row snapshot")
+    .with_order_revision(1)
 }
 
 #[derive(Debug)]

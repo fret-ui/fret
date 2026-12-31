@@ -3,10 +3,59 @@ use doc::{ChangeSet, DocSlice, Rope, TextEdit};
 use fret_core::text::TextInputTarget;
 use fret_editor::{
     EditorStore, EditorView, EditorViewConfig, FretGrammar, HostSettlementDecision as Decision,
-    SelectionRange, SelectionSet, SettlementMode, SharedEditorStore, StepBudget,
-    TransactionOutcome as Outcome,
+    RustGrammar, SelectionRange, SelectionSet, SettlementMode, SharedEditorStore, StepBudget,
+    SyntaxProvider, TransactionOutcome as Outcome,
 };
 use std::{cell::RefCell, rc::Rc};
+
+/// Supplies syntax highlighters for mounted code surfaces by language tag.
+pub trait CodeSyntaxFactory {
+    /// Build a provider for a block's original language tag, such as `rust` or `fret`.
+    fn syntax_provider(&self, language: &str) -> Box<dyn SyntaxProvider>;
+}
+
+/// Built-in Rust and Fret lexers with an unstyled fallback.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BuiltinCodeSyntaxFactory;
+impl CodeSyntaxFactory for BuiltinCodeSyntaxFactory {
+    fn syntax_provider(&self, language: &str) -> Box<dyn SyntaxProvider> {
+        if language.eq_ignore_ascii_case("rust") || language.eq_ignore_ascii_case("rs") {
+            Box::new(RustGrammar)
+        } else if language.eq_ignore_ascii_case("fret") {
+            Box::new(FretGrammar)
+        } else {
+            Box::new(Unstyled)
+        }
+    }
+}
+#[derive(Debug)]
+struct Unstyled;
+impl SyntaxProvider for Unstyled {
+    fn id(&self) -> &'static str {
+        "plaintext"
+    }
+    fn name(&self) -> &'static str {
+        "Plain Text"
+    }
+    fn line_comment(&self) -> Option<&'static str> {
+        None
+    }
+    fn block_comment(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+    fn bracket_pairs(&self) -> &'static [(char, char)] {
+        &[]
+    }
+    fn tokenize_line(
+        &self,
+        _: &str,
+        state: u64,
+        _: &mut dyn FnMut(fret_editor::HighlightSpan),
+    ) -> u64 {
+        state
+    }
+}
+
 /// Result of asking for an interactive source surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromotionOutcome {
@@ -33,6 +82,8 @@ pub(super) struct Slot {
     used: u64,
     pub visible: bool,
     stamp: u64,
+    language: doc::SmolStr,
+    refresh_syntax: bool,
     focused: bool,
 }
 pub(super) struct CodeWindow {
@@ -77,7 +128,16 @@ impl Drop for Slot {
     }
 }
 impl Slot {
-    fn new(n: &doc::BlockNode, c: &RichEditorConfig, t: &RichEditorTheme, private: bool) -> Self {
+    fn new(
+        n: &doc::BlockNode,
+        c: &RichEditorConfig,
+        t: &RichEditorTheme,
+        private: bool,
+        factory: &dyn CodeSyntaxFactory,
+    ) -> Self {
+        let Kind::CodeBlock { language } = n.kind() else {
+            unreachable!()
+        };
         let mut store = EditorStore::new();
         let doc = store.open_rope(n.code().unwrap().clone(), SettlementMode::HostSettled);
         let key = store.open_view(doc).unwrap();
@@ -104,7 +164,7 @@ impl Slot {
                 key,
                 config,
                 t.embedded(),
-                Box::new(FretGrammar),
+                factory.syntax_provider(language),
             )
             .unwrap(),
         );
@@ -118,7 +178,16 @@ impl Slot {
             used: unique(),
             visible: false,
             stamp: n.content_stamp(),
+            language: language.as_str().into(),
+            refresh_syntax: false,
             focused: false,
+        }
+    }
+    fn refresh_provider(&mut self, factory: &dyn CodeSyntaxFactory) {
+        self.refresh_syntax = self.view.has_pending_host_proposals();
+        if !self.refresh_syntax {
+            self.view
+                .set_grammar(factory.syntax_provider(&self.language));
         }
     }
     pub(super) fn set_focus(&mut self, focus: bool) {
@@ -277,6 +346,19 @@ impl Pool {
     }
 }
 impl RichEditorView {
+    /// Replace the provider on each live editor without replacing its store or lease.
+    /// Pending edits finish settlement before the next syntax pass.
+    pub fn set_syntax_factory(&mut self, factory: impl CodeSyntaxFactory + 'static) {
+        self.syntax_factory = Box::new(factory);
+        for slot in &mut self.pool.slots {
+            slot.refresh_provider(self.syntax_factory.as_ref());
+        }
+        self.paint_rev += 1;
+    }
+    /// Number of live code editors, including offscreen residents.
+    pub fn mounted_code_slots(&self) -> usize {
+        self.mounted_count()
+    }
     /// Number of live stores. Each has one document and one view.
     pub fn mounted_count(&self) -> usize {
         self.pool.slots.len()
@@ -313,7 +395,13 @@ impl RichEditorView {
             };
             self.pool.slots.swap_remove(idx);
         }
-        let mut slot = Slot::new(n, &self.config, &self.theme, self.protected);
+        let mut slot = Slot::new(
+            n,
+            &self.config,
+            &self.theme,
+            self.protected,
+            self.syntax_factory.as_ref(),
+        );
         if let Some(r) = self.selection.and_then(|s| {
             local_selection(
                 id,
@@ -346,7 +434,19 @@ impl RichEditorView {
             let Some(target) = n.code() else { return false };
             if n.content_stamp() != slot.stamp {
                 if slot.synchronize(target, change).is_none() {
-                    *slot = Slot::new(n, &self.config, &self.theme, self.protected)
+                    *slot = Slot::new(
+                        n,
+                        &self.config,
+                        &self.theme,
+                        self.protected,
+                        self.syntax_factory.as_ref(),
+                    )
+                }
+                if let Kind::CodeBlock { language } = n.kind()
+                    && slot.language != language.as_str()
+                {
+                    slot.language = language.as_str().into();
+                    slot.refresh_provider(self.syntax_factory.as_ref());
                 }
                 slot.stamp = n.content_stamp()
             }
@@ -401,10 +501,22 @@ impl RichEditorView {
         );
         (v.intrinsic_document_height() as f32).ceil().max(1.)
     }
-    pub(super) fn prepare_code(&mut self, cache: &mut TextLayoutCache) {
+    /// Whether any mounted code editor needs a further frame of background work.
+    pub fn has_pending_syntax_work(&self) -> bool {
+        self.pool
+            .slots
+            .iter()
+            .any(|slot| slot.view.background_pending())
+    }
+    pub(super) fn prepare_code(&mut self, cache: &mut TextLayoutCache, step_syntax: bool) {
         let len = self.pool.slots.len();
         if len == 0 {
             return;
+        }
+        for slot in &mut self.pool.slots {
+            if slot.refresh_syntax {
+                slot.refresh_provider(self.syntax_factory.as_ref());
+            }
         }
         let b = self.config.syntax_step_budget;
         let active = self
@@ -414,7 +526,7 @@ impl RichEditorView {
             .filter(|s| s.view.background_pending())
             .count();
         let shares = active.min(b.max_lines).min(b.max_bytes).min(b.max_steps);
-        if let Some(shares) = std::num::NonZeroUsize::new(shares) {
+        if step_syntax && let Some(shares) = std::num::NonZeroUsize::new(shares) {
             let budget = StepBudget::new(
                 b.max_lines / shares,
                 b.max_bytes / shares,
@@ -621,6 +733,175 @@ impl RichEditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct Plain;
+    impl CodeSyntaxFactory for Plain {
+        fn syntax_provider(&self, _: &str) -> Box<dyn SyntaxProvider> {
+            Box::new(Unstyled)
+        }
+    }
+    fn source(text: &str) -> (RichEditorView, Id) {
+        let block = doc::Block::new(
+            Kind::CodeBlock {
+                language: "rust".into(),
+            },
+            text,
+        );
+        let doc = RichDocument::new(
+            doc::DocumentId(std::num::NonZeroU64::MIN),
+            Default::default(),
+            vec![block],
+        )
+        .unwrap();
+        let id = doc.state().editable_at(0).unwrap().id();
+        let mut v = RichEditorView::new(doc, Default::default(), Default::default());
+        v.promote(id);
+        (v, id)
+    }
+    const BOUNDS: Rect = Rect::new(0., 0., 360., 120.);
+    #[test]
+    fn factory_change_waits_for_proposal_and_preserves_mark() {
+        use fret_core::text::TextInputRequest;
+        let (mut v, id) = source("before");
+        let stamp = v.input_status().stamp();
+        v.apply_input(TextInputRequest::SetMarkedText {
+            expected_target: stamp.target,
+            expected_content: stamp.content,
+            expected_composition: stamp.composition,
+            replace_range_utf16: None,
+            text: "abc".into(),
+            relative_selection_utf16: [3, 1],
+            clauses: vec![],
+        })
+        .unwrap();
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        v.prepare_frame(BOUNDS, &mut cache);
+        let slot = &v.pool.slots[0];
+        let generation = slot.view.composition_generation();
+        let changes = ChangeSet::from_edits(6, [TextEdit::replace(0, 0, "abc")]).unwrap();
+        let tx = fret_editor::Transaction::new(changes, fret_editor::EditOrigin::ImeCommit, 0)
+            .at_revision(slot.view.revision());
+        let Outcome::Proposed(proposal) = slot
+            .store
+            .borrow_mut()
+            .dispatch_transaction(slot.view.document_key(), Some(slot.view.view_key()), tx)
+            .unwrap()
+        else {
+            panic!()
+        };
+        v.set_syntax_factory(Plain);
+        v.reprepare_geometry(BOUNDS, &mut cache);
+        assert!(v.has_pending_input() && v.is_composing());
+        assert_eq!(v.mounted(id).unwrap().grammar().id(), "rust");
+        v.pool.slots[0]
+            .view
+            .settle_host_proposal(proposal.proposal_id(), Decision::Rejected)
+            .unwrap();
+        v.prepare_frame(BOUNDS, &mut cache);
+        let slot = v.mounted(id).unwrap();
+        assert_eq!(slot.grammar().id(), "plaintext");
+        assert!(!v.has_pending_input() && v.is_composing() && slot.has_composition());
+        assert_eq!(slot.composition_generation(), generation);
+        assert_eq!(slot.prepared_ime_window().window_text(), "abcbefore");
+    }
+    #[test]
+    fn mounted_language_tracks_conversion_and_history() {
+        let (mut v, id) = source("let a = 1;");
+        let lease = v.promote(id);
+        v.apply(Step::ConvertBlock(
+            id,
+            Kind::CodeBlock {
+                language: "fret".into(),
+            },
+        ))
+        .unwrap();
+        for (i, tag) in ["fret", "rust", "fret"].into_iter().enumerate() {
+            match i {
+                1 => assert!(v.undo().unwrap()),
+                2 => assert!(v.redo().unwrap()),
+                _ => (),
+            }
+            assert_eq!(v.promote(id), lease);
+            assert_eq!(
+                v.state().block_by_id(id).unwrap().kind(),
+                &Kind::CodeBlock {
+                    language: tag.into()
+                }
+            );
+            assert_eq!(v.mounted(id).unwrap().grammar().id(), tag);
+        }
+    }
+    #[test]
+    fn geometry_and_dpi_changes_do_not_advance_syntax() {
+        let (mut v, id) = source(&"let value = 42;\n".repeat(10));
+        v.config.syntax_step_budget = StepBudget::new(2, 65536, 262144);
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        assert_eq!(v.prepare_frame(BOUNDS, &mut cache).syntax_lines, 2);
+        assert!(v.has_pending_syntax_work());
+        let rev = v.paint_rev();
+        v.set_scale_factor(2.);
+        v.set_scale_factor(2.);
+        assert_eq!(v.paint_rev(), rev + 1);
+        assert_eq!(v.mounted(id).unwrap().config().scale_factor, 2.);
+        for _ in 0..3 {
+            assert_eq!(v.reprepare_geometry(BOUNDS, &mut cache).syntax_lines, 0);
+            assert_eq!(v.mounted(id).unwrap().syntax_lines_scanned(), 2);
+            assert!(v.has_pending_syntax_work());
+        }
+        v.set_scale_factor(f32::NAN);
+        assert_eq!(v.mounted(id).unwrap().config().scale_factor, 1.);
+        for _ in 0..10 {
+            if !v.has_pending_syntax_work() {
+                break;
+            }
+            assert!(v.prepare_frame(BOUNDS, &mut cache).syntax_lines <= 2);
+        }
+        assert!(!v.has_pending_syntax_work());
+        assert!(v.mounted(id).unwrap().syntax_pass().is_some());
+    }
+    #[test]
+    fn language_tags_and_live_factory_replacement() {
+        for (tag, expected) in [
+            ("rust", "rust"),
+            ("RS", "rust"),
+            ("FrEt", "fret"),
+            ("", "plaintext"),
+            ("other", "plaintext"),
+        ] {
+            let block = doc::Block::new(
+                Kind::CodeBlock {
+                    language: tag.into(),
+                },
+                "let value = 42;",
+            );
+            let doc = RichDocument::new(
+                doc::DocumentId(std::num::NonZeroU64::MIN),
+                Default::default(),
+                vec![block],
+            )
+            .unwrap();
+            let mut v = RichEditorView::new(doc, Default::default(), Default::default());
+            let id = v.state().editable_at(0).unwrap().id();
+            let lease = v.promote(id);
+            let grammar = v.mounted(id).unwrap().grammar();
+            assert_eq!(grammar.id(), expected);
+            let mut spans = 0;
+            let state = grammar.tokenize_line("let value = 42;", 0, &mut |_| spans += 1);
+            assert_eq!(state, 0);
+            assert_eq!(spans == 0, expected == "plaintext");
+            let p = Point::new(id, 2);
+            v.set_selection(p, p).unwrap();
+            v.set_syntax_factory(Plain);
+            assert_eq!(v.promote(id), lease);
+            assert_eq!(v.mounted_code_slots(), 1);
+            let view = v.mounted(id).unwrap();
+            assert_eq!(view.selection().primary(), SelectionRange::new(2, 2));
+            assert_eq!(
+                view.grammar()
+                    .tokenize_line("fn f() {}", 7, &mut |_| panic!()),
+                7
+            );
+        }
+    }
     #[test]
     fn live_proposal_is_pinned_even_without_focus() {
         for revision in [None, Some(0), Some(1)] {

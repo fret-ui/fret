@@ -24,7 +24,10 @@ use jellyflow::{
     PublishHitsOutcome, ViewSize, ViewportSettleWake,
 };
 
-pub use paint::GraphPaint;
+pub use paint::{
+    GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL, GRAPH_WIRE_SHADER_WGSL,
+    GraphPaint,
+};
 mod cards;
 pub use cards::{CardSlot, RetainedCards};
 mod projection;
@@ -135,7 +138,9 @@ pub enum GraphIntent<'a> {
     Redo,
     /// Duplicate the selected nodes at the requested offset.
     Duplicate {
+        /// Selected node IDs to duplicate.
         nodes: &'a [jellyflow::NodeId],
+        /// Canvas-space offset to apply to the duplicated copies.
         offset: CanvasPoint,
     },
     /// Copy the selection and its internal edges to the host clipboard.
@@ -214,6 +219,14 @@ impl<N: Clone, E: Clone + Default, P: Clone> jellyflow::GraphCommandTarget
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct HitPlanStamp {
+    viewport: jellyflow::ViewportTransform,
+    scene_rev: u64,
+    document: jellyflow::DocumentKey,
+    revisions: jellyflow::GraphRevisions,
+}
+
 /// A Fret pane with a Jellyflow document and its canvas engine.
 ///
 /// Forward Base/Core input responses to [`Self::handle_input`], service [`Self::wake_demand`]
@@ -249,6 +262,7 @@ pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     pending: bool,
     frame: FramePlan,
     hits: FrameHits,
+    published_hit_stamp: Option<HitPlanStamp>,
     measurements: Vec<NodeMeasurement>,
     debug_layers: Option<DebugOverlayLayers>,
     debug_scene: Option<DebugOverlayScene>,
@@ -313,6 +327,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             pending: false,
             frame: FramePlan::default(),
             hits: FrameHits::default(),
+            published_hit_stamp: None,
             measurements: Vec::new(),
             debug_layers: None,
             debug_scene: None,
@@ -472,9 +487,37 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         &self.store
     }
 
+    fn current_hit_stamp(&self) -> HitPlanStamp {
+        use jellyflow::GraphSource as _;
+        HitPlanStamp {
+            viewport: self.engine.view().viewport(),
+            scene_rev: self.engine.view().scene_rev(),
+            document: self.store.document_key(),
+            revisions: self.store.revisions(),
+        }
+    }
+
     /// Returns the current completed frame after measurement and hit publication.
     pub fn frame(&self) -> Option<&FramePlan> {
         (!self.retired && !self.dirty && self.frame.mount_accepted).then_some(&self.frame)
+    }
+
+    /// Picks the visible target at a pane-local point against the most recently published frame.
+    ///
+    /// Unlike [`Self::frame`], this remains available while a pure visual repaint is queued (for
+    /// example between a hover `PointerMove` and a same-frame `PointerDown`), but returns `None`
+    /// whenever the viewport, scene revision, or document state has diverged from the published
+    /// hit plan so callers never mistake stale geometry for [`jellyflow::HitTarget::Background`].
+    pub fn hit_test(&self, point: jellyflow::ViewPoint) -> Option<jellyflow::HitTarget> {
+        (!self.retired
+            && self.frame.mount_accepted
+            && point.is_finite()
+            && self.published_hit_stamp == Some(self.current_hit_stamp()))
+        .then(|| {
+            self.frame
+                .hit_plan
+                .pick(self.engine.view(), &self.store, point)
+        })
     }
 
     /// Consumes mount deltas from `BaseRuntime::flush_with_mount_deltas`. A pane whose session
@@ -508,6 +551,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         self.retired = true;
         self.pending = false;
         self.frame.clear();
+        self.published_hit_stamp = None;
         self.debug_scene = None;
         effects
     }
@@ -598,6 +642,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             self.bounds = Rect::default();
             self.pending = false;
             self.frame.clear();
+            self.published_hit_stamp = None;
             self.debug_scene = None;
             self.dirty = true;
             return None;
@@ -636,6 +681,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             self.engine
                 .build_debug_overlay_scene(&self.store, &self.frame, layers, [])
         });
+        self.published_hit_stamp = Some(self.current_hit_stamp());
         self.dirty = false;
         self.update_wakes();
         self.frame()
@@ -665,6 +711,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     pub fn set_minimap_visible(&mut self, visible: bool) {
         self.engine
             .set_minimap_override((!visible).then_some(None), None);
+        self.published_hit_stamp = None;
         self.request_frame();
     }
 
@@ -754,14 +801,16 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         if !matches!(pass, Pass::Feedback) {
             self.painter.underlay(
                 out,
-                panel,
-                palette,
-                frame,
-                self.engine.view(),
-                ink_options,
-                self.custom_card_chrome,
-                &resolve_accent,
-                &resolve_edge,
+                paint::UnderlayCtx {
+                    panel,
+                    paint: palette,
+                    frame,
+                    view: self.engine.view(),
+                    options: ink_options,
+                    custom_card_chrome: self.custom_card_chrome,
+                    node_accent: &resolve_accent,
+                    edge_style: &resolve_edge,
+                },
             );
             retained(out, frame, opacity);
         }

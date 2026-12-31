@@ -410,6 +410,11 @@ impl MountCommitPipeline {
                     }
                     mount.bundle.lifecycle.queries.record_projected_layout(tree);
                 }
+                // Portals sample ancestor endpoints and queries bind to their published hosts.
+                let rebind = plan.window_nodes.is_none()
+                    || !mount.bundle.lifecycle.structure.portal_sites.is_empty()
+                    || !mount.bundle.lifecycle.structure.focus_sites.is_empty()
+                    || mount.bundle.lifecycle.queries.has_subscribers();
                 if let Some(nodes) = plan.window_nodes.take() {
                     mount.bind_invalidation(tree, store);
                     if let Some(dirty) = &mut mount.bundle.lifecycle.invalidation {
@@ -435,7 +440,9 @@ impl MountCommitPipeline {
                 if let Some(scope) = previous.lifecycle.events.event_scope.take() {
                     scope.retire(tree, store);
                 }
-                mount.bind_invalidation(tree, store);
+                if rebind {
+                    mount.bind_invalidation(tree, store);
+                }
                 mount.recover_sessions(tree, plan, reset_focus);
                 mount.publish_scroll_progress(tree, store)?;
                 Self::finish(mount, tree, store);

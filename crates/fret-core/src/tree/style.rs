@@ -740,6 +740,7 @@ bitflags! {
         const FOCUS_MODE = 0b11 << 6;
         const CONTROL_HIDDEN = 1 << 8;
         const LAYER_HIDDEN = 1 << 9;
+        const SLOT_HIDDEN = 1 << 10;
     }
 }
 
@@ -1209,7 +1210,7 @@ impl NodeFlags {
 
     fn runtime_hidden(self) -> bool {
         self.bits
-            .intersects(NodeBits::CONTROL_HIDDEN | NodeBits::LAYER_HIDDEN)
+            .intersects(NodeBits::CONTROL_HIDDEN | NodeBits::LAYER_HIDDEN | NodeBits::SLOT_HIDDEN)
     }
 
     fn authored_display_dirty(self) -> Dirty {
@@ -1565,6 +1566,51 @@ impl StyleColumns {
         };
         let wins = self.corner_physical_wins(id).copied().unwrap_or_default();
         resolve_logical_corners(corners, logical, wins, direction)
+    }
+
+    pub(crate) fn set_projected_px_size(
+        &mut self,
+        id: NodeId,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> bool {
+        let mut sizing = self.sizing.get(id);
+        let mut changed = false;
+        let mut clear_w = false;
+        let mut clear_h = false;
+        if let Some(px) = width.filter(|v| v.is_finite()) {
+            let next = Some(AxisSizing::Length(Length::Px(px.max(0.0))));
+            if sizing[0] != next {
+                sizing[0] = next;
+                changed = true;
+            }
+            clear_w = true;
+        }
+        if let Some(px) = height.filter(|v| v.is_finite()) {
+            let next = Some(AxisSizing::Length(Length::Px(px.max(0.0))));
+            if sizing[1] != next {
+                sizing[1] = next;
+                changed = true;
+            }
+            clear_h = true;
+        }
+        let mut cleared_calc = false;
+        if (clear_w || clear_h) && Cold::calcs.present(self.presence_bits[id]) {
+            let mut calcs = self.calcs.remove(id).unwrap_or_default();
+            self.presence_bits[id] &= !Cold::calcs.mask();
+            if clear_w {
+                cleared_calc |= calcs.clear_overridden("width");
+            }
+            if clear_h {
+                cleared_calc |= calcs.clear_overridden("height");
+            }
+            self.store_calcs(id, calcs);
+        }
+        if !changed && !cleared_calc {
+            return false;
+        }
+        let lengths = self.rust_axis_lengths(id);
+        self.sizing.set(id, sizing, lengths) || cleared_calc
     }
 
     pub(crate) fn set_corners(&mut self, id: NodeId, corners: Corners) -> bool {

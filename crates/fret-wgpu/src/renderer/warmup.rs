@@ -10,62 +10,145 @@ use fret_render::{
 };
 use rustc_hash::FxHashMap;
 
-#[derive(Clone, Copy)]
 struct Face<'a> {
+    id: u32,
     source: Option<FontSource<'a>>,
+    public: bool,
     key: Option<FontInstanceKey>,
 }
-/// Resolve borrowed input before taking the public cache mutex. One face stays inline.
+
+/// Resolve borrowed font data before taking the shared atlas lock.
 #[derive(Default)]
 pub(super) struct Faces<'a> {
-    first: Option<(u32, Face<'a>)>,
-    others: FxHashMap<u32, Face<'a>>,
-    last: Option<u32>,
+    indices: FxHashMap<u32, usize>,
+    entries: Vec<Face<'a>>,
+    last: Option<(u32, usize)>,
 }
+
+impl Faces<'static> {
+    pub fn take<'a>(&mut self) -> Faces<'a> {
+        std::mem::take(self)
+    }
+}
+
 impl<'a> Faces<'a> {
+    /// Drop every borrow. The same-layout, empty iterator collects in place so
+    /// even lists with many fallback faces retain both allocations between frames,
+    /// capped so a pathological frame cannot pin unbounded scratch capacity.
+    pub fn recycle(mut self) -> Faces<'static> {
+        const MAX_RETAINED_FACES: usize = 256;
+        let indices = if self.indices.capacity() <= MAX_RETAINED_FACES {
+            self.indices.clear();
+            self.indices
+        } else {
+            FxHashMap::default()
+        };
+        let entries = if self.entries.capacity() <= MAX_RETAINED_FACES {
+            self.entries.clear();
+            self.entries.into_iter().map(|_| unreachable!()).collect()
+        } else {
+            Vec::new()
+        };
+        Faces {
+            indices,
+            entries,
+            last: None,
+        }
+    }
+
     pub fn add(&mut self, fonts: &'a dyn FontResolver, glyphs: &[PositionedGlyph], public: bool) {
         for glyph in glyphs {
             let id = glyph.key.font_id;
-            if self.last.replace(id) == Some(id) {
-                continue;
-            }
-            if self.first.is_some_and(|(first, _)| first == id) || self.others.contains_key(&id) {
-                continue;
-            }
-            let face = Face {
-                source: fonts.resolve_font(id),
-                key: if public {
-                    fonts.resolve_font_key(id)
-                } else {
-                    None
-                },
+            let index = match self.last {
+                Some((last, index)) if last == id => index,
+                _ => {
+                    let index = *self.indices.entry(id).or_insert_with(|| {
+                        let index = self.entries.len();
+                        self.entries.push(Face {
+                            id,
+                            source: fonts.resolve_font(id),
+                            public: false,
+                            key: None,
+                        });
+                        index
+                    });
+                    self.last = Some((id, index));
+                    index
+                }
             };
-            if self.first.is_none() {
-                self.first = Some((id, face));
-            } else {
-                self.others.insert(id, face);
+            // A private run can precede the first public use of this face.
+            let face = &mut self.entries[index];
+            if public && !face.public {
+                face.public = true;
+                face.key = fonts.resolve_font_key(id);
             }
         }
     }
+
     pub fn source(&self, id: u32) -> Option<FontSource<'a>> {
-        if let Some((first, face)) = self.first
-            && first == id
-        {
-            return face.source;
-        }
-        self.others.get(&id)?.source
+        self.entries[*self.indices.get(&id)?].source
     }
+
     pub fn remember(&self, atlas: &mut GlyphAtlas, scope: FontScope) {
-        for (id, face) in self
-            .first
-            .into_iter()
-            .chain(self.others.iter().map(|(&id, &face)| (id, face)))
-        {
+        for face in &self.entries {
             if let Some(key) = face.key {
-                atlas.remember_font(scope, id, key);
+                atlas.remember_font(scope, face.id, key);
             }
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn retained_faces_resolve_each_id_once_and_only_request_public_keys() {
+    use std::cell::Cell;
+    struct Fonts {
+        sources: Cell<u32>,
+        keys: Cell<u32>,
+    }
+    impl FontResolver for Fonts {
+        fn resolve_font(&self, id: u32) -> Option<FontSource<'_>> {
+            self.sources.set(self.sources.get() + 1);
+            Some(FontSource {
+                data: &[],
+                index: id,
+                normalized_coords: &[],
+                embolden: false,
+                skew_degrees: None,
+            })
+        }
+        fn resolve_font_key(&self, id: u32) -> Option<FontInstanceKey> {
+            assert!(id < 8, "private-only face");
+            self.keys.set(self.keys.get() + 1);
+            None
+        }
+    }
+    let glyphs: [_; 16] = std::array::from_fn(|i| PositionedGlyph {
+        key: fret_render::GlyphKey {
+            font_id: i as u32,
+            glyph_id: 1,
+            size_px_q4: 256,
+        },
+        x: 0.,
+        y: 0.,
+    });
+    let mut scratch = Faces::default();
+    let mut frame = || {
+        let fonts = Fonts {
+            sources: Cell::new(0),
+            keys: Cell::new(0),
+        };
+        let mut faces = scratch.take();
+        faces.add(&fonts, &glyphs, false);
+        faces.add(&fonts, &glyphs[..8], true);
+        faces.add(&fonts, &glyphs[..8], true);
+        assert_eq!((fonts.sources.get(), fonts.keys.get()), (16, 8));
+        assert_eq!(faces.source(15).unwrap().index, 15);
+        scratch = faces.recycle();
+    };
+    frame();
+    let allocations = allocation_counter::measure(frame);
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
 }
 
 /// Work caps for a single speculative load.
@@ -180,7 +263,7 @@ impl WgpuUiRenderer {
                         .ok_or(RenderError::InvalidGlyphRange)? as usize,
             )
             .ok_or(RenderError::InvalidGlyphRange)?;
-        let mut faces = Faces::default();
+        let mut faces = self.faces.take();
         faces.add(fonts, glyphs, true);
         let world = matches!(surface, UiSurface::WorldSpace3D { .. });
         let raster = snap::glyph_raster(surface.scale_factor(), transform, world);
@@ -231,6 +314,7 @@ impl WgpuUiRenderer {
                 }
                 Ok(())
             });
+        self.faces = faces.recycle();
         pins.clear();
         if pins.capacity() <= super::MAX_GLYPH_PIN_SCRATCH_CAP {
             self.glyph_pin_scratch = pins;

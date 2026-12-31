@@ -347,7 +347,11 @@ impl BaseRuntime {
                 pending.remove(&id);
             }
             if let Some(controls) = self.mount_controls.get_mut(&instance) {
-                controls.ids.remove(&id);
+                if controls.ids.remove(&id)
+                    && let Some(count) = controls.descendant_watchers(&self.controls[id])
+                {
+                    *count -= 1;
+                }
                 controls.relative_lengths.remove(&id);
                 controls.attached.remove(&id);
             }

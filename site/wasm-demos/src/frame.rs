@@ -62,6 +62,17 @@ pub(crate) struct CpuFrame {
 }
 
 impl CpuFrame {
+    // Only texture-backed demos need this hook.
+    #[allow(dead_code)]
+    pub(crate) fn register_texture(
+        &mut self,
+        id: fret_render::TextureId,
+        texture: fret_cpu::CpuTexture,
+    ) {
+        self.renderer.register_texture(id, texture);
+        self.last = None;
+    }
+
     // Damage is relative to the immediately preceding paint of this source.
     pub fn render(
         &mut self,

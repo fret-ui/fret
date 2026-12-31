@@ -184,16 +184,6 @@ impl GapPage {
         }
         pages.pop().unwrap()
     }
-    fn collect(&self, out: &mut Gaps) {
-        match &self.entries {
-            Entries::Leaf(g) => out.extend(g.iter().cloned()),
-            Entries::Branch(nodes) => {
-                for n in nodes {
-                    n.collect(out)
-                }
-            }
-        }
-    }
     // Find the first sentinel at or after start. Only its gap changes when
     // the replaced interval contains no sentinel.
     fn shift(&mut self, mut start: usize, removed: usize, inserted: usize) -> bool {
@@ -278,22 +268,41 @@ impl InlineObjects {
             bytes,
         )
     }
+    pub(crate) fn visit<E>(
+        &self,
+        mut emit: impl FnMut(usize, &InlineObject) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        fn walk<E>(
+            page: &GapPage,
+            visit: &mut impl FnMut(&Gaps) -> std::result::Result<(), E>,
+        ) -> std::result::Result<(), E> {
+            match &page.entries {
+                Entries::Leaf(gaps) => visit(gaps),
+                Entries::Branch(children) => children.iter().try_for_each(|c| walk(c, visit)),
+            }
+        }
+        let mut pos = 0;
+        let mut visit = |gaps: &Gaps| {
+            for (gap, obj) in gaps {
+                pos += gap;
+                emit(pos, obj)?;
+            }
+            Ok(())
+        };
+        match &self.0 {
+            Store::Compact(gaps) => visit(gaps),
+            Store::Tree(root) => walk(root, &mut visit),
+        }
+    }
     /// Materialize absolute offsets for interchange or inspection.
     pub fn entries(&self) -> Vec<(usize, InlineObject)> {
-        let mut g = match &self.0 {
-            Store::Compact(g) => g.clone(),
-            Store::Tree(root) => {
-                let mut g = Gaps::new();
-                root.collect(&mut g);
-                g
-            }
-        };
-        let mut pos = 0;
-        for (gap, _) in &mut g {
-            pos += *gap;
-            *gap = pos
-        }
-        g.into_vec()
+        let mut entries = Vec::new();
+        self.visit(|pos, obj| {
+            entries.push((pos, obj.clone()));
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        entries
     }
     /// Whether there are no sentinels.
     pub fn is_empty(&self) -> bool {
@@ -420,13 +429,13 @@ impl InlineContent {
                 .map_err(|_| InvalidBoundary)?
                 .to_string(),
         };
-        let objects = self
-            .objects
-            .entries()
-            .into_iter()
-            .filter(|(p, _)| range.contains(p))
-            .map(|(p, o)| (p - range.start, o))
-            .collect();
+        let mut objects = Gaps::new();
+        self.objects.visit(|pos, obj| {
+            if range.contains(&pos) {
+                objects.push((pos - range.start, obj.clone()));
+            }
+            Ok::<_, DocError>(())
+        })?;
         let mut marks = AttributedSpans::default();
         for span in self.marks.spans() {
             let start = span.range.start.max(range.start);

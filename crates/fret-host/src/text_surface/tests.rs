@@ -1223,3 +1223,55 @@ fn proposal_survives_competing_writes_and_blur_until_store_veto() {
         assert_eq!(v.type_text(stamp, "q", 2), Ok(TextInputOutcome::Pending));
     }
 }
+
+#[test]
+fn captured_pointer_only_releases_on_primary_up() {
+    use fret_core::{
+        PointerId,
+        layout::{LayoutPass, Length, ViewportMetrics},
+    };
+    let id = PointerId::Mouse;
+    let point = [12., 14.];
+    let button = PointerButton::Primary;
+    for event in [
+        InputEvent::PointerUp { id, point, button },
+        InputEvent::PointerCancel { id },
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
+            repeat: false,
+        },
+    ] {
+        let (mut ui, mut bridge, mut target) = setup();
+        ui.tree
+            .node_mut(bridge.node())
+            .unwrap()
+            .edit_style(|s| {
+                s.width = Length::Px(100.);
+                s.height = Length::Px(100.);
+            })
+            .unwrap();
+        ui.tree
+            .layout(LayoutPass::new(ViewportMetrics::new([100., 100.])));
+        for input in [InputEvent::PointerDown { id, point, button }, event] {
+            bridge.observe_pre_dispatch(&ui.tree, &input);
+            let mut response = ui.controls.dispatch(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.root,
+                input.clone(),
+                Default::default(),
+            );
+            let gesture = bridge.route(&mut ui, &input, &mut response, &mut target);
+            match input {
+                InputEvent::PointerDown { .. } => {
+                    assert!(matches!(gesture, Some(TextGesture::Press { .. })))
+                }
+                InputEvent::PointerUp { .. } => {
+                    assert!(matches!(gesture, Some(TextGesture::Release)))
+                }
+                _ => assert!(matches!(gesture, Some(TextGesture::Cancel))),
+            }
+        }
+        assert!(bridge.capture.is_none());
+    }
+}

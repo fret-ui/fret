@@ -490,6 +490,7 @@ impl UiTree {
                         .compose(Affine2d::translation([-dx, -dy]));
                 }
                 self.mark_subtree_paint(root);
+                self.invalidate_hit_band_path(root);
                 shifted = true;
             }
         }
@@ -618,6 +619,7 @@ impl UiTree {
             tree.freeze_typography_for_exit(node);
             tree.exclude_exiting_snapshot_from_layout(node);
             tree.mark_subtree_paint(node);
+            tree.invalidate_hit_band_path(node);
             tree.clear_semantic_announcement_for_exit(node);
             tree.mark_semantics(node);
             if tree.layers.is_layer_root(node) {
@@ -662,6 +664,7 @@ impl UiTree {
             }
             tree.restore_exiting_snapshot_to_layout(node);
             tree.mark_subtree_paint(node);
+            tree.invalidate_hit_band_path(node);
             tree.mark_semantics(node);
             if tree.layers.is_layer_root(node)
                 && let Some(parent) = tree.state_parent(node)

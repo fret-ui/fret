@@ -1,4 +1,10 @@
-use std::{fs::File, io::BufWriter, path::Path, sync::mpsc, time::Duration};
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::Path,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use fret_render::{DrawList, UiSurface};
 use fret_wgpu::{
@@ -8,8 +14,7 @@ use fret_wgpu::{
 
 use super::FrameOutput;
 use crate::Gpu;
-use crate::profile::GpuMetrics;
-use std::time::Instant;
+use crate::profile::{FrameAllocations, GpuMetrics, StageAllocations};
 
 #[derive(Debug)]
 enum OffscreenError {
@@ -105,6 +110,13 @@ pub struct Offscreen {
     size: [u32; 2],
 }
 
+fn measure_stage<T>(stage: Option<&mut StageAllocations>, work: impl FnOnce() -> T) -> T {
+    match stage {
+        Some(stage) => stage.measure(work),
+        None => work(),
+    }
+}
+
 impl Offscreen {
     pub fn new(size: [u32; 2], caller_scene: bool) -> Result<Self, String> {
         let (adapter, device, queue) = request_device()?;
@@ -136,6 +148,14 @@ impl Offscreen {
             *depth = target(&self.device, size, DEPTH);
         }
         self.size = size;
+    }
+
+    pub fn register_quad_material(
+        &mut self,
+        name: &str,
+        wgsl: &str,
+    ) -> Option<fret_render::MaterialId> {
+        fret_wgpu::register_quad_material(&self.device, &mut self.renderer, name, wgsl)
     }
 
     pub fn render(&mut self, frame: &FrameOutput) -> Gpu {
@@ -199,44 +219,86 @@ impl Offscreen {
             .expect("complete offscreen submission");
     }
 
+    /// Include resize and ring finalization in prepare, and GPU completion in render.
+    pub fn profile_frame(
+        &mut self,
+        frame: &FrameOutput,
+        size: [u32; 2],
+        allocations: &mut FrameAllocations,
+    ) -> (GpuMetrics, Instant, Instant) {
+        let (stats, prepared, completed) = self
+            .try_render_frame(frame, size, Some(allocations))
+            .unwrap_or_else(|error| panic!("render offscreen UI: {error}"));
+        (stats.into(), prepared, completed)
+    }
+
     fn try_render_frame(
         &mut self,
         frame: &FrameOutput,
+        size: [u32; 2],
+        mut allocations: Option<&mut FrameAllocations>,
     ) -> Result<(FrameStats, Instant, Instant), OffscreenError> {
-        let surface = UiSurface::Offscreen {
-            width: self.size[0] as f32,
-            height: self.size[1] as f32,
-            scale_factor: 1.0,
-        };
-        let mut pass_target = PassTargetKey::new(FORMAT);
-        if self.depth.is_some() {
-            pass_target = pass_target.with_depth_format(DEPTH);
-        }
-        self.ring.begin_frame()?;
-        let mut prepared = None;
-        let staged_result: Result<(FrameStats, wgpu::SubmissionIndex), OffscreenError> = {
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            let staged = self.renderer.prepare_with_ring(
-                &mut self.state,
-                &frame.list,
-                pass_target,
-                surface,
-                &frame.text,
-                FrameRingUpload {
-                    encoder: &mut encoder,
-                    ring: &mut self.ring,
-                },
-            )?;
-            let stats = staged.stats();
-            let size = self.size;
-            let view = &self.view;
-            let depth = &self.depth;
-            let ring = &mut self.ring;
-            let queue = &self.queue;
+        let (stats, prepared, submission) =
+            match self.submit_frame(frame, size, allocations.as_deref_mut()) {
+                Ok(done) => done,
+                Err(error) => {
+                    // The unsubmitted encoder has dropped, cancelling any deferred remaps.
+                    self.ring.abort_unsubmitted();
+                    return Err(error);
+                }
+            };
+        measure_stage(allocations.map(|a| &mut a.wgpu_render), || {
+            self.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })?;
+            self.ring.recall()?;
+            Ok::<_, OffscreenError>(())
+        })?;
+        Ok((stats, prepared, Instant::now()))
+    }
+
+    fn submit_frame(
+        &mut self,
+        frame: &FrameOutput,
+        size: [u32; 2],
+        mut allocations: Option<&mut FrameAllocations>,
+    ) -> Result<(FrameStats, Instant, wgpu::SubmissionIndex), OffscreenError> {
+        let (staged, mut encoder, view, depth, queue) = measure_stage(
+            allocations.as_deref_mut().map(|a| &mut a.wgpu_prepare),
+            move || {
+                self.resize(size);
+                let surface = UiSurface::Offscreen {
+                    width: self.size[0] as f32,
+                    height: self.size[1] as f32,
+                    scale_factor: 1.0,
+                };
+                let mut pass_target = PassTargetKey::new(FORMAT);
+                if self.depth.is_some() {
+                    pass_target = pass_target.with_depth_format(DEPTH);
+                }
+                self.ring.begin_frame()?;
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                let staged = self.renderer.prepare_with_ring(
+                    &mut self.state,
+                    &frame.list,
+                    pass_target,
+                    surface,
+                    &frame.text,
+                    FrameRingUpload {
+                        encoder: &mut encoder,
+                        ring: &mut self.ring,
+                    },
+                )?;
+                self.ring.finish(&mut encoder)?;
+                Ok::<_, OffscreenError>((staged, encoder, &self.view, &self.depth, &self.queue))
+            },
+        )?;
+        let prepared = Instant::now();
+        let stats = staged.stats();
+        measure_stage(allocations.map(|a| &mut a.wgpu_render), || {
             let submission = staged
                 .submit_with_recording::<OffscreenError>(|renderer, recording| {
-                    ring.finish(&mut encoder)?;
-                    prepared = Some(Instant::now());
                     {
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -272,27 +334,12 @@ impl Offscreen {
                     Ok(Some(queue.submit([encoder.finish()])))
                 })?
                 .ok_or(OffscreenError::MissingSubmission)?;
-            Ok((stats, submission))
-        };
-        let (stats, submission) = match staged_result {
-            Ok(done) => done,
-            Err(error) => {
-                // Drop uncommitted encoder before aborting so finished chunk remaps cancel cleanly.
-                self.ring.abort_unsubmitted();
-                return Err(error);
-            }
-        };
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        })?;
-        self.ring.recall()?;
-        let completed = Instant::now();
-        Ok((stats, prepared.expect("prepared timestamp"), completed))
+            Ok((stats, prepared, submission))
+        })
     }
 
     fn render_frame(&mut self, frame: &FrameOutput) -> (FrameStats, Instant, Instant) {
-        self.try_render_frame(frame)
+        self.try_render_frame(frame, self.size, None)
             .unwrap_or_else(|error| panic!("render offscreen UI: {error}"))
     }
 
@@ -441,5 +488,40 @@ pub fn check_glyphs(list: &DrawList) {
     assert!(
         !list.glyphs().is_empty(),
         "fixture did not extract any shaped text"
+    );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a native wgpu adapter"]
+fn failed_prepare_releases_the_ring_for_the_next_frame() {
+    use fret_render::{Color, DrawCmd, Rect};
+
+    let size = [32, 32];
+    let mut gpu = Offscreen::new(size, true).unwrap();
+    let mut frame = FrameOutput::default();
+    let mut stages = FrameAllocations::default();
+    for allocations in [None, Some(&mut stages)] {
+        frame.list.clear();
+        frame.list.push(DrawCmd::PopClip);
+        assert!(matches!(
+            gpu.try_render_frame(&frame, size, allocations),
+            Err(OffscreenError::Render(RenderError::UnbalancedDrawList))
+        ));
+        frame.list.clear();
+        frame.list.push_quad(
+            Rect::new(0., 0., 16., 16.),
+            Color::WHITE,
+            Default::default(),
+            1.,
+            Default::default(),
+        );
+        assert_eq!(gpu.render_stamped(&frame).0.quad_instances, 1);
+    }
+    assert_eq!(
+        gpu.profile_frame(&frame, size, &mut stages)
+            .0
+            .quad_instances,
+        1
     );
 }

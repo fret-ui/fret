@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rich Document Editor · Fret</title>
+  <meta name="description" content="Edit a coastal survey notebook with rich text, embedded code and tables. Stream Markdown or explore 10,000 blocks.">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <link rel="stylesheet" href="./rich-editor.css">
+  <script src="../../assets/theme.js" defer></script>
+  <script type="module" src="./rich-editor.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../../">Overview</a>
+        <a aria-current="page" href="../../demos/">Demos</a>
+        <a href="../../demos/gallery/">Gallery</a>
+        <a href="../../demos/playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap flagship rich-editor" id="main" tabindex="-1">
+    <header class="flagship-head">
+      <h1>Rich Document Editor</h1>
+      <p>Edit a coastal survey notebook, then stream the evening bulletin or try the same tools on 10,000 blocks.</p>
+    </header>
+    <section class="flagship-frame" aria-label="Survey notebook">
+      <div class="flagship-status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status" role="status">Live editing requires JavaScript and WebAssembly.</span>
+        <span id="telemetry"></span>
+      </div>
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/rich_document_showcase.png" width="1280" height="800" alt="Survey notebook with Hebrew text, a sample table and a Rust code block">
+        <figcaption>Coastal survey notebook · Native workbench preview</figcaption>
+      </figure>
+      <div id="workbench" hidden>
+        <div class="flagship-toolbar" id="controls">
+          <div class="control-group" role="group" aria-label="Document settings">
+            <label for="document">Document</label>
+            <select id="document" aria-describedby="keys"><option value="showcase">Showcase</option><option value="stress">10,000 blocks</option></select>
+            <label for="theme">Theme</label>
+            <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="high_contrast">High contrast</option></select>
+            <label for="direction">Direction</label>
+            <select id="direction"><option value="auto">Auto</option><option value="ltr">LTR</option><option value="rtl">RTL</option></select>
+          </div>
+          <button class="btn btn-sm btn-primary" type="button" id="stream">Stream Markdown</button>
+          <div class="control-group" role="group" aria-label="History">
+            <button class="btn btn-sm" type="button" data-key="Undo">Undo</button>
+            <button class="btn btn-sm" type="button" data-key="Redo">Redo</button>
+          </div>
+          <div class="control-group" role="group" aria-label="Format selection">
+            <button class="btn btn-sm" type="button" data-mark="Bold" aria-label="Bold" title="Bold"><strong>B</strong></button>
+            <button class="btn btn-sm" type="button" data-mark="Italic" aria-label="Italic" title="Italic"><em>I</em></button>
+            <button class="btn btn-sm" type="button" data-mark="Underline" aria-label="Underline" title="Underline"><u>U</u></button>
+            <button class="btn btn-sm" type="button" data-mark="Strike" aria-label="Strike" title="Strike"><s>S</s></button>
+            <button class="btn btn-sm" type="button" data-mark="Code">Code</button>
+            <button class="btn btn-sm" type="button" data-mark="Link">Link</button>
+          </div>
+        </div>
+        <div class="document-window">
+          <div class="flagship-canvas" id="surface">
+            <textarea id="editor-input" rows="1" aria-label="Edit survey notebook" aria-describedby="keys" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+          </div>
+          <div id="scrollbar" tabindex="-1" aria-hidden="true"><div></div></div>
+        </div>
+        <p class="flagship-hint" id="keys">Select text to format it. Drag the dotted grip to move a block. Type <kbd>/</kbd> for commands, <kbd>Tab</kbd> to move between blocks or <kbd>Esc</kbd> to close a menu or leave the editor. Switching documents resets edits.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

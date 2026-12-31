@@ -462,6 +462,11 @@ impl UiTree {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn sticky_pass_count(&self) -> usize {
+        self.scroll_motion.sticky_passes
+    }
+
     pub(crate) fn has_sticky_nodes(&self) -> bool {
         !self.layout.sticky_nodes.is_empty()
     }
@@ -498,18 +503,40 @@ impl UiTree {
         );
     }
 
+    pub(crate) fn refresh_transform_sticky_offsets(&mut self, root: NodeId) {
+        if self.layout.deferring_sticky_offsets
+            || !self.has_sticky_nodes()
+            || self.children(root).is_empty()
+        {
+            return;
+        }
+        self.refresh_sticky_subset(
+            |_, _| true,
+            Some(root),
+            |tree, id| {
+                tree.spatial_changed(id, true);
+            },
+        );
+    }
+
     pub(super) fn refresh_sticky_offsets_in(
         &mut self,
         includes: impl Fn(&Self, NodeId) -> bool,
+        changed: impl FnMut(&mut Self, NodeId),
+    ) {
+        self.refresh_sticky_subset(includes, None, changed);
+    }
+
+    fn refresh_sticky_subset(
+        &mut self,
+        includes: impl Fn(&Self, NodeId) -> bool,
+        branch: Option<NodeId>,
         mut changed: impl FnMut(&mut Self, NodeId),
     ) {
         if !self.has_sticky_nodes() {
             return;
         }
-        #[cfg(test)]
-        {
-            self.scroll_motion.sticky_passes += 1;
-        }
+
         let mut ordered = std::mem::take(&mut self.layout.sticky_order);
         let live = self.layout.sticky_nodes.len();
         let retained = live.max(super::WARM_SCRATCH_CAPACITY);
@@ -521,13 +548,19 @@ impl UiTree {
                 return None;
             }
             let mut depth = 0;
+            let mut in_branch = branch.is_none();
             let mut ancestor = id;
             while let Some(parent) = self.layout.parent(ancestor) {
+                in_branch |= branch == Some(parent);
                 depth += 1;
                 ancestor = parent;
             }
-            includes(self, ancestor).then_some((depth, id))
+            (in_branch && includes(self, ancestor)).then_some((depth, id))
         }));
+        #[cfg(test)]
+        if !ordered.is_empty() {
+            self.scroll_motion.sticky_passes += 1;
+        }
         ordered.sort_unstable();
         for (_, id) in ordered.drain(..) {
             #[cfg(test)]

@@ -4,6 +4,7 @@ use fret_render::{
     Affine2d, BorderWidths, ClipBox, ClipContour, ClipPolygon, Corners, Homography2d, PixelSnap,
     Rect,
 };
+use rustc_hash::FxHashMap;
 use slotmap::SparseSecondaryMap;
 
 use crate::{
@@ -870,6 +871,7 @@ pub(crate) const BAND_THRESHOLD: usize = 32;
 /// Conservative sibling intervals in traversal order. Exceptional subtrees are
 /// kept separately so a moving child cannot widen every subsequent prefix.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) struct ChildBands {
     edges: Vec<[f32; 2]>,
     always: Vec<usize>,
@@ -922,13 +924,13 @@ pub(crate) fn shrink_sparse<T>(items: &mut Vec<T>) {
 /// Coordinates are relative to the parent. A single unbounded descendant
 /// makes this branch exceptional, without widening the adjacent siblings.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Envelope {
-    pub(crate) y: f32,
-    pub(crate) edges: Option<[f32; 2]>,
+struct Envelope {
+    y: f32,
+    edges: Option<[f32; 2]>,
 }
 
 impl Envelope {
-    pub(crate) fn include(&mut self, child: Self) {
+    fn include(&mut self, child: Self) {
         self.edges = self
             .edges
             .zip(child.edges)
@@ -936,13 +938,92 @@ impl Envelope {
     }
 }
 
+/// Only direct children of an indexed group pay for these two slots. Edges
+/// are accumulated at y=0, never recovered by subtracting a large scroll offset.
+#[derive(Debug, Default)]
+pub(crate) struct LocalBands<K> {
+    slots: [Option<(K, [f32; 2])>; 2],
+}
+
+impl<K: PartialEq> LocalBands<K> {
+    fn get(&self, key: &K) -> Option<[f32; 2]> {
+        self.slots
+            .iter()
+            .flatten()
+            .find(|(k, _)| k == key)
+            .map(|(_, edges)| *edges)
+    }
+    fn remember(&mut self, key: K, edges: Option<[f32; 2]>) {
+        if let Some(edges) = edges.filter(|e| e.iter().all(|v| v.is_finite()))
+            && self.get(&key).is_none()
+        {
+            self.slots[1] = self.slots[0].take();
+            self.slots[0] = Some((key, edges));
+        }
+    }
+}
+
+/// A cached row is accumulated in its own coordinates. A nested group
+/// must be visited even if all its descendants have bounded ink.
+#[derive(Debug)]
+pub(crate) struct BandFrame<K> {
+    local: Option<(K, f32)>,
+    pub(crate) nested: bool,
+    envelope: Envelope,
+}
+
+impl<K: Default + PartialEq> BandFrame<K> {
+    pub(crate) fn begin(
+        cache: &FxHashMap<NodeId, LocalBands<K>>,
+        id: NodeId,
+        indexed: bool,
+        key: Option<K>,
+        mut rect: Rect,
+        evaluate: impl FnOnce(Rect) -> Option<[f32; 2]>,
+    ) -> (Self, bool) {
+        let local = key.map(|key| (key, std::mem::take(&mut rect.y)));
+        let cached = local.as_ref().and_then(|(key, _)| cache.get(&id)?.get(key));
+        let edges = cached.or_else(|| evaluate(rect));
+        (
+            Self {
+                local,
+                nested: indexed,
+                envelope: Envelope { y: rect.y, edges },
+            },
+            cached.is_some(),
+        )
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        cache: &mut FxHashMap<NodeId, LocalBands<K>>,
+        id: NodeId,
+        parent: Option<&mut Self>,
+    ) -> Option<[f32; 2]> {
+        if let Some((key, y)) = self.local {
+            if !self.nested && self.envelope.edges.is_some() {
+                cache
+                    .entry(id)
+                    .or_default()
+                    .remember(key, self.envelope.edges);
+            }
+            self.envelope.edges = self.envelope.edges.map(|e| e.map(|v| v + y));
+        }
+        if let Some(parent) = parent {
+            parent.nested |= self.nested;
+            parent.envelope.include(self.envelope);
+        }
+        self.envelope.edges
+    }
+}
+
 #[derive(Debug)]
 struct HitFrame {
+    band: BandFrame<[f32; 2]>,
     id: NodeId,
     next: usize,
     clipped: bool,
     indexed: bool,
-    envelope: Envelope,
 }
 
 #[derive(Debug, Default)]
@@ -954,6 +1035,9 @@ struct HitGroup {
 
 #[derive(Debug, Default)]
 struct HitBands {
+    local: FxHashMap<NodeId, LocalBands<[f32; 2]>>,
+    #[cfg(test)]
+    evaluations: usize,
     order: Option<u64>,
     groups: SparseSecondaryMap<NodeId, HitGroup>,
     stack: Vec<HitFrame>,
@@ -989,14 +1073,23 @@ impl HitBands {
             self.groups.remove(id);
         }
         let rect = tree.spatial.bounds[id];
-        let edges = (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
-            .then_some([rect.y, rect.y + rect.height]);
+        let local =
+            !indexed && !children.is_empty() && self.stack.last().is_some_and(|p| p.indexed);
+        let key = local.then_some([rect.width, rect.height]);
+        let (band, cached) = BandFrame::begin(&self.local, id, indexed, key, rect, |rect| {
+            #[cfg(test)]
+            {
+                self.evaluations += 1;
+            }
+            (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
+                .then_some([rect.y, rect.y + rect.height])
+        });
         self.stack.push(HitFrame {
+            band,
             id,
-            next: 0,
+            next: if cached { children.len() } else { 0 },
             clipped,
             indexed,
-            envelope: Envelope { y: rect.y, edges },
         });
     }
 
@@ -1012,6 +1105,7 @@ impl HitBands {
                 frame.next += 1;
                 let clipped = frame.clipped;
                 if tree.layers().is_layer_root(child) {
+                    frame.band.nested = true;
                     if frame.indexed {
                         self.groups[frame.id].intervals.push(None);
                     }
@@ -1020,21 +1114,66 @@ impl HitBands {
                 }
                 continue;
             }
-            let Some(frame) = self.stack.pop() else { break };
+            let Some(frame) = self.stack.pop() else {
+                break;
+            };
             if frame.indexed {
                 self.groups[frame.id].intervals.finish();
             }
-            if let Some(parent) = self.stack.last_mut() {
-                if parent.indexed {
-                    self.groups[parent.id].intervals.push(frame.envelope.edges);
-                }
-                parent.envelope.include(frame.envelope);
+            let edges = frame.band.finish(
+                &mut self.local,
+                frame.id,
+                self.stack.last_mut().map(|p| &mut p.band),
+            );
+            if let Some(parent) = self.stack.last().filter(|p| p.indexed) {
+                self.groups[parent.id].intervals.push(edges);
             }
         }
     }
 }
 
 impl UiTree {
+    #[cfg(test)]
+    pub(crate) fn hit_band_evaluations(&self) -> usize {
+        self.spatial.hit.evaluations
+    }
+
+    // Paint extraction borrows the tree immutably. Register only indexed rows,
+    // once per refresh, independently of whether a hit index was ever built.
+    pub(crate) fn paint_band_revisions(&self) -> std::sync::MutexGuard<'_, FxHashMap<NodeId, u64>> {
+        self.spatial
+            .paint_bands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn invalidate_paint_band_path(&mut self, id: NodeId) {
+        let revisions = self
+            .spatial
+            .paint_bands
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if revisions.is_empty() {
+            return;
+        }
+        let mut cursor = Some(id);
+        while let Some(node) = cursor {
+            revisions.remove(&node);
+            cursor = self.links.get(node).and_then(|links| links.parent);
+        }
+    }
+
+    pub(crate) fn invalidate_hit_band_path(&mut self, id: NodeId) {
+        if self.spatial.hit.local.is_empty() {
+            return;
+        }
+        let mut cursor = Some(id);
+        while let Some(node) = cursor {
+            self.spatial.hit.local.remove(&node);
+            cursor = self.parent(node);
+        }
+    }
+
     pub(crate) fn dynamic_band_node(&self, id: NodeId) -> bool {
         self.transforms.contains_key(id)
             || self.layer_projections.contains_key(id)
@@ -1050,6 +1189,8 @@ impl UiTree {
     }
 
     pub(crate) fn band_geometry_changed(&mut self, id: NodeId) {
+        self.invalidate_hit_band_path(id);
+        self.invalidate_paint_band_path(id);
         if self
             .ancestors(id)
             .skip(1)
@@ -1090,9 +1231,20 @@ impl UiTree {
             return;
         }
         let mut hit = std::mem::take(&mut self.spatial.hit);
+        #[cfg(test)]
+        {
+            hit.evaluations = 0;
+        }
         let dirty = hit.dirty_root.take();
         hit.peak_sort = 0;
         if full {
+            hit.local.retain(|&id, _| {
+                self.parent(id)
+                    .is_some_and(|p| self.children(p).len() >= BAND_THRESHOLD)
+            });
+            if hit.local.capacity() > hit.local.len().max(8) * 4 {
+                hit.local.shrink_to_fit();
+            }
             hit.groups
                 .retain(|id, _| self.children(id).len() >= BAND_THRESHOLD);
         }
@@ -1144,10 +1296,14 @@ impl UiTree {
 #[derive(Debug, Default)]
 pub(crate) struct SpatialCache {
     hit: HitBands,
+    paint_bands: std::sync::Mutex<FxHashMap<NodeId, u64>>,
     bounds: DenseColumn<Rect>,
     transformed: SparseSecondaryMap<NodeId, TransformSpace>,
     paint_transforms: SparseSecondaryMap<NodeId, Affine2d>,
     dirty_transforms: bool,
+    // Dirty with no roots denotes a full invalidation (topology or layout).
+    dirty_affine_roots: smallvec::SmallVec<[NodeId; 16]>,
+    affine_work: Vec<NodeId>,
 }
 
 impl SpatialCache {
@@ -1156,6 +1312,11 @@ impl SpatialCache {
     }
 
     pub(crate) fn remove(&mut self, id: NodeId) {
+        self.hit.local.remove(&id);
+        self.paint_bands
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         self.transformed.remove(id);
         self.paint_transforms.remove(id);
     }
@@ -1169,6 +1330,7 @@ impl SpatialCache {
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
         release_column(record, "spatial.hit", self.hit);
+        release_column(record, "spatial.paint_bands", self.paint_bands);
         release_column(record, "spatial.bounds", self.bounds);
         release_column(record, "spatial.transformed", self.transformed);
         release_column(record, "spatial.paint_transforms", self.paint_transforms);
@@ -1558,7 +1720,7 @@ impl UiTree {
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);
-            self.mark_subtree_paint(id);
+            self.mark_layout_paint(id);
         }
         self.note_shared_element_layout(id, old, local);
         if !changed {
@@ -1698,10 +1860,24 @@ impl UiTree {
     }
 
     fn cached_world_space(&self, id: NodeId) -> Option<TransformSpace> {
-        if self.spatial.dirty_transforms {
+        let world = self.spatial.transformed.get(id).copied()?;
+        let roots = &self.spatial.dirty_affine_roots;
+        if self.spatial.dirty_transforms && (roots.is_empty() || self.affected_by_affines(id)) {
             return None;
         }
-        self.spatial.transformed.get(id).copied()
+        Some(world)
+    }
+
+    fn affected_by_affines(&self, id: NodeId) -> bool {
+        let mut next = Some(id);
+        for _ in 0..self.len() {
+            let Some(node) = next else { return false };
+            if self.spatial.dirty_affine_roots.contains(&node) {
+                return true;
+            }
+            next = self.route_parent(node).or_else(|| self.portal_parent(node));
+        }
+        next.is_some()
     }
 
     fn compute_world_space(&self, id: NodeId, domain: ProjectionDomain) -> Option<TransformSpace> {
@@ -1822,20 +1998,89 @@ impl UiTree {
     }
 
     pub(crate) fn invalidate_affines(&mut self) {
+        self.spatial.dirty_affine_roots.clear();
         self.spatial.dirty_transforms = !self.transforms.is_empty();
+    }
+
+    pub(crate) fn invalidate_affine_branch(&mut self, id: NodeId) {
+        if self.transforms.is_empty() {
+            self.invalidate_affines();
+            return;
+        }
+        if self.spatial.dirty_transforms
+            && (self.spatial.dirty_affine_roots.is_empty() || self.affected_by_affines(id))
+        {
+            return;
+        }
+        let roots = &mut self.spatial.dirty_affine_roots;
+        if roots.len() == roots.inline_size() {
+            self.invalidate_affines();
+        } else {
+            roots.push(id);
+            self.spatial.dirty_transforms = true;
+        }
     }
 
     pub(crate) fn refresh_affines(&mut self) {
         if !self.spatial.dirty_transforms {
             return;
         }
-        for id in self.transforms.keys() {
-            if let Some(world) = self.compute_world_space(id, ProjectionDomain::Border) {
-                self.spatial.transformed.insert(id, world);
+        let mut work = std::mem::take(&mut self.spatial.affine_work);
+        let full = self.spatial.dirty_affine_roots.is_empty();
+        let budget = self.transforms.len();
+        let mut scan = full || budget <= 32 || self.layers().len() > budget;
+        if !scan {
+            // Keep the roots intact for a possible switch to the sparse index.
+            // Portals inherit transforms through their host, outside its subtree.
+            work.extend(self.spatial.dirty_affine_roots.iter().copied());
+            work.extend(self.layers().paint_order().filter_map(|layer| {
+                let panel = self.portal_parent(layer.root)?;
+                self.affected_by_affines(panel).then_some(layer.root)
+            }));
+            let mut visited = 0;
+            while let Some(id) = work.pop() {
+                visited += 1;
+                let children = self.children(id);
+                // Charge the frontier before pushing it: a wide list should
+                // neither walk nor allocate space for all its children.
+                if visited + work.len() + children.len() > budget {
+                    scan = true;
+                    work.clear();
+                    break;
+                }
+                work.extend(
+                    children
+                        .iter()
+                        .copied()
+                        .filter(|&child| !self.layers().is_layer_root(child)),
+                );
+                if self.transforms.contains_key(id) {
+                    self.refresh_affine(id);
+                }
             }
         }
+        if scan {
+            work.extend(
+                self.transforms
+                    .keys()
+                    .filter(|&id| full || self.affected_by_affines(id)),
+            );
+            for id in work.drain(..) {
+                self.refresh_affine(id);
+            }
+        }
+        self.spatial.dirty_affine_roots.clear();
+        self.spatial.affine_work = work;
         self.spatial.dirty_transforms = false;
         self.track_observation(|stats| stats.affine_refreshes += 1);
+    }
+
+    fn refresh_affine(&mut self, id: NodeId) {
+        if let Some(world) = self.compute_world_space(id, ProjectionDomain::Border) {
+            self.spatial.transformed.insert(id, world);
+        } else {
+            self.spatial.transformed.remove(id);
+        }
     }
 
     pub(crate) fn clear_affine(&mut self, id: NodeId) {
@@ -2731,6 +2976,149 @@ mod tests {
 
     thread_local! {
         pub(super) static PARENT_SPACE_VISITS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn affine_refresh_only_visits_changed_routes_and_their_sticky_descendants() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let branch = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let child = tree
+            .spawn_child(branch, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let sibling = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let sticky = tree
+            .spawn_child(
+                sibling,
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.position = crate::layout::Position::Sticky;
+                }),
+            )
+            .unwrap();
+        let translation = |x| Transform2d {
+            translate: [x, 0.],
+            ..Default::default()
+        };
+        for node in [root, branch, child, sibling, sticky] {
+            tree.set_bounds(node, Rect::new(0., 0., 20., 20.));
+            tree.set_transform(node, translation(1.)).unwrap();
+        }
+        tree.refresh_affines();
+        let old = tree.cached_world_space(child).unwrap();
+        let passes = tree.sticky_pass_count();
+        tree.set_transform(branch, translation(5.)).unwrap();
+        assert_eq!(tree.sticky_pass_count(), passes);
+        assert_eq!(&tree.spatial.dirty_affine_roots[..], &[branch]);
+        assert!(tree.cached_world_space(child).is_none());
+        assert!(tree.cached_world_space(sibling).is_some());
+        let updated = tree.world_space(child).unwrap();
+        assert_ne!(updated, old);
+        tree.refresh_affines();
+        assert_eq!(tree.cached_world_space(child), Some(updated));
+        tree.set_transform(sibling, translation(6.)).unwrap();
+        assert_eq!(tree.sticky_pass_count(), passes + 1);
+    }
+
+    #[test]
+    fn sparse_affine_refresh_bounds_the_frontier_and_clears_the_last_transform() {
+        for count in [1, 33] {
+            let mut tree = UiTree::new();
+            let list = tree.spawn(NodeKind::Box, NodeStyle::default());
+            for _ in 0..1024 {
+                tree.spawn_child(list, NodeKind::Box, NodeStyle::default())
+                    .unwrap();
+            }
+            let mut spinners = Vec::new();
+            for _ in 0..count {
+                let id = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.set_transform(
+                    id,
+                    Transform2d {
+                        translate: [1., 0.],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                spinners.push(id);
+            }
+            tree.refresh_affines();
+            let capacity = tree.spatial.affine_work.capacity();
+            tree.invalidate_affine_branch(list);
+            tree.refresh_affines();
+            assert_eq!(tree.spatial.affine_work.capacity(), capacity);
+            tree.invalidate_affine_branch(list);
+            for id in spinners {
+                tree.set_transform(id, Transform2d::default()).unwrap();
+            }
+            assert!(!tree.spatial.dirty_transforms);
+            assert!(tree.spatial.dirty_affine_roots.is_empty());
+        }
+    }
+
+    #[test]
+    fn hit_slop_invalidates_cached_scroll_rows_but_colors_do_not() {
+        use crate::layout::{EdgeInsets, FlexDirection, LayoutPass, Length, ViewportMetrics};
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.overflow_y = Overflow::Scroll;
+                s.flex_direction = FlexDirection::Column;
+            }),
+        );
+        for _ in 0..BAND_THRESHOLD {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.height = Length::Px(20.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        }
+        let row = tree.children(root)[2];
+        let child = tree
+            .spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(40.);
+                    s.height = Length::Px(20.);
+                }),
+            )
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100., 60.])));
+        let point = [10., 34.];
+        assert_eq!(tree.hit_test(root, point), Some(tree.children(root)[1]));
+        tree.set_background(child, fret_render::Color::WHITE)
+            .unwrap();
+        tree.set_text_color(row, fret_render::Color::BLACK).unwrap();
+        assert!(tree.spatial.hit.local.contains_key(&row));
+        for slop in [10., 0.] {
+            tree.node_mut(child)
+                .unwrap()
+                .edit_style(|s| s.hit_slop = EdgeInsets::all(Length::Px(slop)))
+                .unwrap();
+            assert!(tree.hit_bands(root).is_none());
+            let linear = tree.hit_test(root, point);
+            assert_eq!(
+                linear,
+                Some(if slop > 0. {
+                    child
+                } else {
+                    tree.children(root)[1]
+                })
+            );
+            tree.refresh_hit_bands();
+            assert!(tree.hit_bands(root).is_some());
+            assert_eq!(tree.hit_test(root, point), linear);
+        }
     }
 
     #[test]

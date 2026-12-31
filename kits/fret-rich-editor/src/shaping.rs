@@ -27,6 +27,7 @@ pub(super) struct Shapes {
     pub sizes: HashMap<Id, HashMap<usize, [f32; 2]>>,
     pub bucket_visits: usize,
     pub box_gen: HashMap<Id, u64>,
+    edges: Vec<usize>,
 }
 pub(super) struct Entry {
     heading: bool,
@@ -42,6 +43,7 @@ pub(super) struct Entry {
     boxes: Vec<ParagraphInlineBox>,
     size: f32,
     pub paint: Vec<ParagraphPaintSpan>,
+    pub code_pills: Box<[Range<usize>]>,
     pub split_ink: bool,
     pub measured_lease: Option<u64>,
     pub runs: Vec<SemanticTextRun>,
@@ -125,46 +127,120 @@ fn spans<'a>(n: &'a BlockNode, overlay: &Overlay<'_>) -> Cow<'a, [MarkSpan]> {
     result.sort_unstable_by_key(|m| (m.range().start, m.mark().paint_priority()));
     Cow::Owned(result)
 }
-fn ink_spans(marks: &[MarkSpan], theme: &RichEditorTheme) -> Vec<ParagraphPaintSpan> {
-    let mut edges: Vec<_> = marks
-        .iter()
-        .flat_map(|m| [m.range().start, m.range().end])
-        .collect();
+fn block_colors(n: &BlockNode, theme: &RichEditorTheme) -> (Color, Color) {
+    let surface = match n.kind() {
+        Kind::Callout { tone, .. } if matches!(tone.as_str(), "warning" | "danger") => {
+            theme.warning
+        }
+        Kind::Callout { .. } => theme.callout,
+        Kind::CodeBlock { .. } => theme.code_card,
+        _ => theme.surface,
+    };
+    let ink = match n.kind() {
+        Kind::Heading { .. } => theme.heading,
+        Kind::TaskListItem { checked: true } => theme.muted,
+        _ => theme.body,
+    };
+    (surface, ink)
+}
+fn contrasting_ink(preferred: Color, bg: Color, surface: Color) -> Color {
+    let score = |fg| {
+        fret_render::color::measure_contrast(fg, bg, Some(surface))
+            .map_or(0., |report| report.wcag_ratio)
+    };
+    if score(preferred) >= 4.5 {
+        return preferred;
+    }
+    if score(Color::BLACK) >= score(Color::WHITE) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
+fn ink_spans(
+    marks: &[MarkSpan],
+    theme: &RichEditorTheme,
+    surface: Color,
+    default_ink: Color,
+    edges: &mut Vec<usize>,
+    paint: &mut Vec<ParagraphPaintSpan>,
+    mut pills: Option<&mut Vec<Range<usize>>>,
+) {
+    paint.clear();
+    if let Some(pills) = pills.as_deref_mut() {
+        pills.clear();
+    }
+    edges.clear();
+    edges.extend(marks.iter().flat_map(|m| [m.range().start, m.range().end]));
     edges.sort_unstable();
     edges.dedup();
     // Span families are normalized and disjoint within each family. Sweep the
     // sorted edges once with at most one active span of each family.
     let mut active = [None; 8];
     let mut starts = marks.iter().peekable();
-    edges
-        .windows(2)
-        .filter_map(|pair| {
-            let mut style = ParagraphPaintStyle::default();
-            while let Some(m) = starts.next_if(|m| m.range().start == pair[0]) {
-                active[m.mark().paint_priority() as usize] = Some(m)
-            }
-            for m in active
-                .iter()
-                .flatten()
-                .filter(|m| m.range().contains(&pair[0]))
-            {
-                match m.mark() {
-                    Mark::TextColor(v) => style.foreground = Some(theme::rgba(*v)),
-                    Mark::Highlight(v) => style.background = Some(theme::rgba(*v)),
-                    Mark::Strike => style.strikethrough = true,
-                    Mark::Underline => style.underline = Some(TextDecorationStyle::Solid),
-                    Mark::Link(_) => {
-                        style.underline = Some(TextDecorationStyle::Solid);
-                        style.foreground = Some(theme.link)
-                    }
-                    Mark::Code => style.foreground = Some(theme.inline_code),
-                    _ => {}
+    for pair in edges.windows(2) {
+        let mut style = ParagraphPaintStyle::default();
+        let mut highlighted = false;
+        let mut explicit_fg = false;
+        let mut is_code = false;
+        while let Some(m) = starts.next_if(|m| m.range().start == pair[0]) {
+            active[m.mark().paint_priority() as usize] = Some(m)
+        }
+        for m in active
+            .iter()
+            .flatten()
+            .filter(|m| m.range().contains(&pair[0]))
+        {
+            match m.mark() {
+                Mark::TextColor(v) => {
+                    style.foreground = Some(theme::rgba(*v));
+                    explicit_fg = true;
                 }
+                Mark::Highlight(v) => {
+                    style.background = Some(theme::rgba(*v));
+                    highlighted = true;
+                }
+                Mark::Strike => style.strikethrough = true,
+                Mark::Underline => style.underline = Some(TextDecorationStyle::Solid),
+                Mark::Link(_) => {
+                    style.underline = Some(TextDecorationStyle::Solid);
+                    style.foreground = Some(theme.link);
+                    explicit_fg = false;
+                }
+                Mark::Code => {
+                    style.foreground = Some(theme.inline_code);
+                    explicit_fg = false;
+                    is_code = true;
+                }
+                _ => {}
             }
-            (style != ParagraphPaintStyle::default())
-                .then(|| ParagraphPaintSpan::new(pair[0]..pair[1], style))
-        })
-        .collect()
+        }
+        if highlighted
+            && !explicit_fg
+            && let Some(bg) = style.background
+        {
+            let preferred = style.foreground.unwrap_or(default_ink);
+            let adapted = contrasting_ink(preferred, bg, surface);
+            if adapted != preferred {
+                style.foreground = Some(adapted);
+            }
+        }
+        // The paragraph renderer fills square fragments. Join adjacent code fragments
+        // for a single rounded underlay, leaving explicit highlights untouched.
+        if is_code
+            && !highlighted
+            && let Some(pills) = pills.as_deref_mut()
+        {
+            if let Some(last) = pills.last_mut().filter(|last| last.end == pair[0]) {
+                last.end = pair[1];
+            } else {
+                pills.push(pair[0]..pair[1]);
+            }
+        }
+        if style != ParagraphPaintStyle::default() {
+            paint.push(ParagraphPaintSpan::new(pair[0]..pair[1], style));
+        }
+    }
 }
 fn split_ink(paragraph: &ShapedParagraph, spans: &[ParagraphPaintSpan]) -> bool {
     !spans.is_empty()
@@ -344,13 +420,22 @@ impl RichEditorView {
             preedit_gen,
             box_gen: self.shapes.generation(id),
         };
+        let (block_surface, block_ink) = block_colors(n, &self.theme);
         let shapes = &mut self.shapes;
         if let Some(e) = shapes.entries.get_mut(&id)
             && e.key == key
             && (key.mounted || e.paragraph.is_compatible_with(cache))
         {
             if e.theme_rev != shapes.theme_rev {
-                e.paint = ink_spans(&spans(n, &overlay), &self.theme);
+                ink_spans(
+                    &spans(n, &overlay),
+                    &self.theme,
+                    block_surface,
+                    block_ink,
+                    &mut shapes.edges,
+                    &mut e.paint,
+                    None,
+                );
                 e.split_ink = split_ink(&e.paragraph, &e.paint);
                 e.theme_rev = shapes.theme_rev
             }
@@ -433,7 +518,18 @@ impl RichEditorView {
                 boxes.push(b)
             }
         }
-        let paint = ink_spans(&marks, &self.theme);
+        let mut paint = Vec::new();
+        let mut pills = Vec::new();
+        ink_spans(
+            &marks,
+            &self.theme,
+            block_surface,
+            block_ink,
+            &mut shapes.edges,
+            &mut paint,
+            Some(&mut pills),
+        );
+        let code_pills = pills.into_boxed_slice();
         if key.lang.is_some() {
             let mut s = ParagraphMetricSpan::default();
             s.range = 0..text.len();
@@ -450,6 +546,7 @@ impl RichEditorView {
             && preview.is_none()
             && !e.key.mounted
             && !key.mounted
+            && e.key.direction == key.direction
             && e.key.private == key.private
             && e.key.scope == key.scope
             && e.key.dictionary == key.dictionary
@@ -468,6 +565,7 @@ impl RichEditorView {
             e.used = self.flow.frame;
             e.split_ink = split_ink(&e.paragraph, &paint);
             e.paint = paint;
+            e.code_pills = code_pills;
             e.theme_rev = shapes.theme_rev;
             self.flow.stats.cache_hits += 1;
             return estimated.unwrap_or_else(|| e.paragraph.height());
@@ -521,6 +619,7 @@ impl RichEditorView {
                 boxes,
                 size,
                 paint,
+                code_pills,
                 runs,
                 semantic_gen: unique(),
                 code_window: None,

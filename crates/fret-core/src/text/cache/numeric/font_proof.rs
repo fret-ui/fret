@@ -1,77 +1,109 @@
-//! Conservative OpenType checks for reusing one glyph and advance per ASCII character.
-//!
-//! Consider every lookup, including alternate feature variations. If a sequence lookup can
-//! reach this repertoire, use Parley. Fonts with missing or unfamiliar table data also fall back.
+//! Prove a static alphabet with independent digits and horizontal pair advances.
 
 use skrifa::{FontRef, Tag};
-use smallvec::SmallVec;
 
-pub(super) fn independent(font: FontRef<'_>, ids: &mut SmallVec<[u16; 32]>) -> Option<()> {
+#[derive(Default)]
+pub(super) struct Proof {
+    pub uniform_digits: bool,
+    pub monospaced: bool,
+    pub pairs: Vec<(usize, usize)>,
+    // Legacy kerning may move both glyphs. Never synthesize a line that
+    // contains one of these pairs, even when GPOS would take precedence.
+    pub excluded: Vec<(usize, usize)>,
+}
+
+pub(super) fn prove(font: &FontRef<'_>, ids: &[u16], tabular_nums: bool) -> Option<Proof> {
     let table = |tag: [u8; 4]| font.table_data(Tag::new(&tag)).map(|data| data.as_bytes());
-    if [*b"mort", *b"morx", *b"kerx", *b"DMAP"]
+    if [*b"mort", *b"morx", *b"kerx", *b"DMAP", *b"fvar", *b"trak"]
         .into_iter()
         .any(|tag| table(tag).is_some())
     {
         return None;
     }
-    if let Some(gsub) = table(*b"GSUB") {
-        let lookups = subtables(gsub, 7)?;
-        loop {
-            let before = ids.len();
-            for &(kind, data) in &lookups {
-                if kind == 1 {
-                    for index in 0..ids.len() {
-                        let glyph = ids[index];
-                        if let Some(row) = coverage(data.at(2)?, glyph)? {
-                            let next = match data.u16(0)? {
-                                1 => glyph.wrapping_add(data.u16(4)?),
-                                2 if row < data.count(4)? => data.u16(6 + row * 2)?,
-                                _ => return None,
-                            };
-                            if !ids.contains(&next) {
-                                if next == 0 || ids.len() >= 128 {
-                                    return None;
-                                }
-                                ids.push(next);
-                            }
-                        }
-                    }
+    if let Some(gdef) = table(*b"GDEF").map(Table) {
+        if gdef.u16(0)? != 1 {
+            return None;
+        }
+        if gdef.u16(4)? != 0 {
+            let classes = gdef.at(4)?;
+            for &id in ids {
+                if class(classes, id)? == 3 {
+                    return None;
                 }
             }
-            if ids.len() == before {
-                break;
-            }
         }
-        for (kind, data) in lookups {
+    }
+    if let Some(gsub) = table(*b"GSUB") {
+        for (kind, data, _) in subtables(gsub, 7, tabular_nums)? {
             match kind {
-                1 => (),
                 4 => ligatures_miss(data, ids)?,
                 5 | 6 if data.u16(0)? == 3 => context_misses(data, kind == 6, ids)?,
-                2..=6 | 8 => coverage_misses(data.at(2)?, ids)?,
+                1..=6 | 8 => coverage_misses(data.at(2)?, ids)?,
                 _ => return None,
             }
         }
     }
-    // Tracking adds the same advance to each ASCII grapheme at the probed size.
-    // Legacy kerning can change an individual pair, including substituted glyphs.
+    let count = Table(table(*b"hhea")?).count(34)?.checked_sub(1)?;
+    let hmtx = Table(table(*b"hmtx")?);
+    let advance = |id: u16| hmtx.u16(usize::from(id).min(count) * 4);
+    let first = advance(ids[0])?;
+    let mut proof = Proof {
+        uniform_digits: first > 0 && ids[..10].iter().all(|&id| advance(id) == Some(first)),
+        ..Proof::default()
+    };
     if let Some(kern) = table(*b"kern") {
-        legacy_kern_is_zero(Table(kern), ids)?;
+        visit_kern_pairs(Table(kern), ids, |left, right| proof.exclude(left, right))?;
     }
     if let Some(gpos) = table(*b"GPOS") {
-        for (kind, data) in subtables(gpos, 9)? {
+        for (kind, data, flags) in subtables(gpos, 9, tabular_nums)? {
             match kind {
-                1 => (),
-                2 => pair_positions_are_zero(data, ids)?,
+                // IgnoreMarks cannot skip over a member of the proven alphabet.
+                2 if flags & !8 == 0 => pair_positions(data, ids, &mut proof)?,
                 7 | 8 if data.u16(0)? == 3 => context_misses(data, kind == 8, ids)?,
-                3..=8 => coverage_misses(data.at(2)?, ids)?,
+                1..=8 => coverage_misses(data.at(2)?, ids)?,
                 _ => return None,
             }
         }
     }
-    Some(())
+    proof.compact_pairs()?;
+    proof.monospaced = proof.excluded.is_empty()
+        && proof.pairs.is_empty()
+        && ids.iter().all(|&id| advance(id) == Some(first));
+    Some(proof)
 }
 
-fn legacy_kern_is_zero(table: Table<'_>, ids: &[u16]) -> Option<()> {
+impl Proof {
+    fn exclude(&mut self, left: usize, right: usize) -> Option<()> {
+        // Every probe uses '0' as a separator. No adjustment may cross it.
+        if left == 0 || right == 0 {
+            return None;
+        }
+        if left < 10 || right < 10 {
+            self.uniform_digits = false;
+        }
+        if self.excluded.len() == 4096 {
+            self.compact_pairs()?;
+        }
+        self.excluded.push((left, right));
+        Some(())
+    }
+
+    fn compact_pairs(&mut self) -> Option<()> {
+        for pairs in [&mut self.pairs, &mut self.excluded] {
+            pairs.sort_unstable();
+            pairs.dedup();
+        }
+        self.pairs
+            .retain(|p| self.excluded.binary_search(p).is_err());
+        (self.pairs.len() + self.excluded.len() <= 2048).then_some(())
+    }
+}
+
+fn visit_kern_pairs(
+    table: Table<'_>,
+    ids: &[u16],
+    mut visit: impl FnMut(usize, usize) -> Option<()>,
+) -> Option<()> {
     // The OpenType version 0 table stores explicit pairs in format 0. Other
     // versions and formats can contain state machines or class adjustments.
     if table.u16(0)? != 0 {
@@ -92,7 +124,11 @@ fn legacy_kern_is_zero(table: Table<'_>, ids: &[u16]) -> Option<()> {
             let (left, right, adjustment) =
                 (pairs.u16(at)?, pairs.u16(at + 2)?, pairs.u16(at + 4)?);
             if adjustment != 0 && ids.contains(&left) && ids.contains(&right) {
-                return None;
+                for (i, _) in ids.iter().enumerate().filter(|&(_, g)| *g == left) {
+                    for (j, _) in ids.iter().enumerate().filter(|&(_, g)| *g == right) {
+                        visit(i, j)?;
+                    }
+                }
             }
         }
         offset += length;
@@ -115,7 +151,14 @@ impl<'a> Table<'a> {
     }
 
     fn at(self, at: usize) -> Option<Self> {
-        self.0.get(self.count(at)?..).map(Self)
+        self.after(at, 1)
+    }
+
+    // Required offsets must point past their containing header and records.
+    fn after(self, at: usize, header: usize) -> Option<Self> {
+        let offset = self.count(at)?;
+        (offset >= header).then_some(())?;
+        self.0.get(offset..).map(Self)
     }
 
     fn extension(self) -> Option<(u16, Self)> {
@@ -127,14 +170,98 @@ impl<'a> Table<'a> {
     }
 }
 
-fn subtables(bytes: &[u8], extension: u16) -> Option<Vec<(u16, Table<'_>)>> {
+// HarfRust's common, horizontal and direction-specific defaults for LTR.
+// Automatic fractions require U+2044, outside the proven alphabet. Fret can
+// request tnum even when the explicit font feature list is empty.
+fn enabled(tag: &[u8], tabular_nums: bool) -> bool {
+    matches!(
+        tag,
+        b"abvm"
+            | b"blwm"
+            | b"calt"
+            | b"ccmp"
+            | b"clig"
+            | b"curs"
+            | b"dist"
+            | b"kern"
+            | b"liga"
+            | b"locl"
+            | b"mark"
+            | b"mkmk"
+            | b"rclt"
+            | b"rlig"
+            | b"ltra"
+            | b"ltrm"
+            | b"rvrn"
+            | b"rand"
+            | b"trak"
+            | b"Harf"
+            | b"HARF"
+            | b"Buzz"
+            | b"BUZZ"
+    ) || (tabular_nums && tag == b"tnum")
+}
+
+fn required_features(scripts: Table<'_>, count: usize) -> Option<Vec<bool>> {
+    let mut required = vec![false; count];
+    let script_count = scripts.count(0)?;
+    for i in 0..script_count {
+        let script = scripts.after(6 + i * 6, 2 + script_count * 6)?;
+        let languages = script.count(2)?;
+        let default = (script.u16(0)? != 0).then_some(0);
+        for offset in default.into_iter().chain((0..languages).map(|j| 8 + j * 6)) {
+            let lang = script.after(offset, 4 + languages * 6)?;
+            if lang.u16(0)? != 0 {
+                return None;
+            }
+            let index = lang.u16(2)?;
+            if index != u16::MAX {
+                *required.get_mut(usize::from(index))? = true;
+            }
+            for j in 0..lang.count(4)? {
+                required.get(lang.count(6 + j * 2)?)?;
+            }
+        }
+    }
+    Some(required)
+}
+
+fn subtables(
+    bytes: &[u8],
+    extension: u16,
+    tabular_nums: bool,
+) -> Option<Vec<(u16, Table<'_>, u16)>> {
     let table = Table(bytes);
     if table.u16(0)? != 1 {
         return None;
     }
-    let lookups = table.at(8)?;
+    let lookups = table.after(8, 10)?;
+    // Nested lookups can only run through a contextual rule, all of which
+    // must miss. Include required features from every script and language.
+    if table.u16(2)? != 0 || lookups.count(0)? > 4096 {
+        return None;
+    }
+    let features = table.after(6, 10)?;
+    let mut reachable = vec![false; lookups.count(0)?];
+    let feature_count = features.count(0)?;
+    let required = required_features(table.after(4, 10)?, feature_count)?;
+    for (i, required) in required.into_iter().enumerate() {
+        let start = 2 + i * 6;
+        let tag = features.0.get(start..start + 4)?;
+        let active = required || enabled(tag, tabular_nums);
+        let feature = features.after(start + 4, 2 + feature_count * 6)?;
+        if feature.u16(0)? != 0 {
+            feature.after(0, 4 + feature.count(2)? * 2)?.u16(0)?;
+        }
+        for j in 0..feature.count(2)? {
+            *reachable.get_mut(feature.count(4 + j * 2)?)? |= active;
+        }
+    }
     let mut subtables = Vec::new();
-    for index in 0..lookups.count(0)? {
+    for (index, active) in reachable.into_iter().enumerate() {
+        if !active {
+            continue;
+        }
         let lookup = lookups.at(2 + index * 2)?;
         let kind = lookup.u16(0)?;
         for index in 0..lookup.count(4)? {
@@ -142,11 +269,12 @@ fn subtables(bytes: &[u8], extension: u16) -> Option<Vec<(u16, Table<'_>)>> {
                 return None;
             }
             let data = lookup.at(6 + index * 2)?;
-            subtables.push(if kind == extension {
+            let (kind, data) = if kind == extension {
                 data.extension()?
             } else {
                 (kind, data)
-            });
+            };
+            subtables.push((kind, data, lookup.u16(2)?));
         }
     }
     Some(subtables)
@@ -234,13 +362,36 @@ fn ligatures_miss(data: Table<'_>, ids: &[u16]) -> Option<()> {
     Some(())
 }
 
-fn pair_positions_are_zero(data: Table<'_>, ids: &[u16]) -> Option<()> {
+fn pair_positions(data: Table<'_>, ids: &[u16], proof: &mut Proof) -> Option<()> {
     let formats = data.u16(4)? | data.u16(6)?;
     if formats & !0xff != 0 {
         return None;
     }
     let stride = (data.u16(4)?.count_ones() + data.u16(6)?.count_ones()) as usize * 2;
-    for &glyph in ids {
+    let mut record = |left: usize, right: usize, table: Table<'_>, at: usize| {
+        // Even a zero-valued second record consumes the next glyph, so
+        // the next overlapping pair would not be positioned independently.
+        if data.u16(6)? != 0 {
+            return None;
+        }
+        if zero_record(table, at, stride).is_some() {
+            return Some(());
+        }
+        if data.u16(4)? != 4 {
+            return None;
+        }
+        table.u16(at)?;
+        if left < 10 || right < 10 {
+            return proof.exclude(left, right);
+        }
+        // Bound scratch even when many lookups name the same pair.
+        if proof.pairs.len() == 4096 {
+            proof.compact_pairs()?;
+        }
+        proof.pairs.push((left, right));
+        Some(())
+    };
+    for (i, &glyph) in ids.iter().enumerate() {
         let Some(row) = coverage(data.at(2)?, glyph)? else {
             continue;
         };
@@ -249,8 +400,9 @@ fn pair_positions_are_zero(data: Table<'_>, ids: &[u16]) -> Option<()> {
                 let pairs = data.at(10 + row * 2)?;
                 for index in 0..pairs.count(0)? {
                     let at = 2 + index * (stride + 2);
-                    if ids.contains(&pairs.u16(at)?) {
-                        zero_record(pairs, at + 2, stride)?;
+                    let id = pairs.u16(at)?;
+                    for (j, _) in ids.iter().enumerate().filter(|&(_, g)| *g == id) {
+                        record(i, j, pairs, at + 2)?;
                     }
                 }
             }
@@ -260,14 +412,14 @@ fn pair_positions_are_zero(data: Table<'_>, ids: &[u16]) -> Option<()> {
                 if left >= data.count(12)? {
                     return None;
                 }
-                for &right in ids {
+                for (j, &right) in ids.iter().enumerate() {
                     let right = class(data.at(10)?, right)?;
                     if right >= right_count {
                         return None;
                     }
                     let cell = left.checked_mul(right_count)?.checked_add(right)?;
                     let at = cell.checked_mul(stride)?.checked_add(16)?;
-                    zero_record(data, at, stride)?;
+                    record(i, j, data, at)?;
                 }
             }
             _ => return None,
@@ -311,7 +463,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_second_value_record_still_consumes_the_next_glyph() {
+        // PairSet(12, 13) with two zero XAdvance adjustments.
+        let mut words = [1_u16, 12, 4, 4, 1, 18, 1, 1, 12, 1, 13, 0, 0];
+        let check = |words: &[u16; 13]| {
+            let bytes = words.map(u16::to_be_bytes);
+            pair_positions(
+                Table(bytes.as_flattened()),
+                &[12, 13],
+                &mut Proof::default(),
+            )
+        };
+        assert_eq!(check(&words), None);
+        words[3] = 0;
+        assert_eq!(check(&words), Some(()));
+    }
+
+    #[test]
+    fn only_enabled_or_required_features_can_touch_digits() {
+        // One DFLT script with default and named LangSys, one feature and
+        // one SingleSubst/SinglePos lookup covering glyph 12.
+        let words = [
+            1_u16, 0, 10, 40, 54, 1, 0x4446, 0x4c54, 8, 10, 1, 0x454e, 0x4720, 16, 0, 0xffff, 0, 0,
+            0xffff, 0, 1, 0, 0, 8, 0, 1, 0, 1, 4, 1, 0, 1, 8, 1, 6, 0, 1, 1, 12,
+        ];
+        let mut bytes = words.map(u16::to_be_bytes);
+        let bytes = bytes.as_flattened_mut();
+        let check = |bytes: &[u8], extension, tabular| {
+            for (_, data, _) in subtables(bytes, extension, tabular)? {
+                coverage_misses(data.at(2)?, &[12])?;
+            }
+            Some(())
+        };
+        for extension in [7, 9] {
+            for tag in [b"liga", b"kern", b"onum", b"frac", b"ss01", b"tnum"] {
+                bytes[42..46].copy_from_slice(tag);
+                let optional = !matches!(tag, b"liga" | b"kern");
+                assert_eq!(check(bytes, extension, false).is_some(), optional);
+                assert_eq!(
+                    check(bytes, extension, true).is_some(),
+                    optional && tag != b"tnum"
+                );
+                for offset in [30, 36] {
+                    bytes[offset..offset + 2].fill(0);
+                    assert_eq!(check(bytes, extension, false), None);
+                    bytes[offset..offset + 2].fill(0xff);
+                }
+            }
+        }
+        for offset in [4, 6, 16, 18, 26, 46, 52] {
+            let mut malformed = bytes.to_vec();
+            for value in [1_u16, u16::MAX] {
+                malformed[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+                assert_eq!(check(&malformed, 7, false), None);
+            }
+        }
+    }
+
+    #[test]
+    fn fira_mono_digits_are_independent_with_default_features() {
+        use skrifa::MetadataProvider;
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../kits/fret-test/tests/fixtures/FiraMono-subset.ttf"
+        ))
+        .unwrap();
+        let font = FontRef::new(&bytes).unwrap();
+        let cmap = font.charmap();
+        let ids: Vec<_> = ('0'..='9')
+            .map(|ch| cmap.map(ch).unwrap().to_u32() as u16)
+            .collect();
+        let proof = prove(&font, &ids, false).unwrap();
+        assert!(proof.uniform_digits && proof.monospaced);
+    }
+
+    #[test]
+    fn kerning_between_digits_disables_templates_and_excludes_only_the_pair() {
+        let words = [1_u16, 12, 4, 0, 1, 18, 1, 1, 13, 1, 13, 0xff68].map(u16::to_be_bytes);
+        let data = Table(words.as_flattened());
+        let mut proof = Proof {
+            uniform_digits: true,
+            ..Default::default()
+        };
+        pair_positions(data, &[12, 13], &mut proof).unwrap();
+        assert!(!proof.uniform_digits);
+        assert_eq!(proof.excluded, [(1, 1)]);
+        assert_eq!(pair_positions(data, &[13, 12], &mut proof), None);
+    }
+
+    #[test]
+    fn pair_budget_counts_distinct_adjustments() {
+        let mut proof = Proof {
+            pairs: vec![(10, 11); 4096],
+            ..Default::default()
+        };
+        proof.compact_pairs().unwrap();
+        assert_eq!(proof.pairs, [(10, 11)]);
+        proof
+            .pairs
+            .extend((0..2049).map(|i| (10 + i / 64, 10 + i % 64)));
+        assert_eq!(proof.compact_pairs(), None);
+    }
+
+    #[test]
     fn legacy_kern_rejects_only_pairs_reachable_by_the_repertoire() {
+        let legacy_kern_is_zero = |table, ids: &[u16]| visit_kern_pairs(table, ids, |_, _| None);
         let kern = [0_u16, 1, 0, 20, 1, 1, 6, 0, 0, 12, 13, 0xff80].map(u16::to_be_bytes);
         let kern = kern.as_flattened();
         assert_eq!(legacy_kern_is_zero(Table(kern), &[12, 14]), Some(()));

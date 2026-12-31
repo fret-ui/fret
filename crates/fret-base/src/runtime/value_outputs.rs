@@ -180,9 +180,21 @@ impl BaseRuntime {
         }
     }
 
+    pub(super) fn take_mount_delta(&mut self, instance: InstanceId) -> MountDelta {
+        let delta = self
+            .mount_controls
+            .get_mut(&instance)
+            .map_or(&mut self.scratch.unowned_delta, |mounted| {
+                &mut mounted.delta
+            });
+        std::mem::take(delta)
+    }
+
     pub(super) fn recycle_mount_delta(&mut self, instance: InstanceId, delta: MountDelta) {
         if let Some(mounted) = self.mount_controls.get_mut(&instance) {
             mounted.delta = delta;
+        } else {
+            self.scratch.unowned_delta = delta;
         }
     }
 
@@ -194,6 +206,9 @@ impl BaseRuntime {
         instance: InstanceId,
         settlements: &[EditSettlement],
     ) {
+        if self.active_mount_controls(instance).is_none() {
+            return;
+        }
         let mut pending = std::mem::take(&mut self.scratch.value_output);
         let mut seen = std::mem::take(&mut self.scratch.value_output_seen);
         let mut collect = |id| {
@@ -1120,12 +1135,7 @@ impl MountPublication for BasePublication<'_> {
         let instance = mount.root_instance();
         controls.clear_pending_value_outputs(instance);
         controls.settle_published_edits(tree, store, mount, settlements);
-        let mut delta = controls
-            .mount_controls
-            .get_mut(&instance)
-            .map_or_else(MountDelta::default, |mounted| {
-                std::mem::take(&mut mounted.delta)
-            });
+        let mut delta = controls.take_mount_delta(instance);
         mount.take_delta_into(store, &mut delta);
         controls.sync_closing_controls(tree, store, mount, presence);
         controls.reconcile_source(tree, store, mount, &delta);

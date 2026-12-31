@@ -148,6 +148,13 @@ struct Interaction {
     search_widths: [Option<f32>; 2],
 }
 impl Work for Interaction {
+    fn direction(&self, i: usize) -> Option<&'static str> {
+        match self.mode {
+            "click_filter" => Some(["shrink", "restore"][i % 2]),
+            "resize" => Some(["down", "up"][i % 2]),
+            _ => None,
+        }
+    }
     fn input(&mut self, s: &mut Scene, i: usize) {
         let even = i.is_multiple_of(2);
         match self.mode {
@@ -247,19 +254,21 @@ fn startup(bytes: &[u8], trace: &mut ChromeTraceRecorder) -> Report {
     let mut state = None;
     let mut load_ms = 0.;
     let report = profile_with("ParityStartupIdle", 0, 1, None, trace, |_| {
-        measure_frame(|| {
+        measure_stages(None, |stages| {
             let start = Instant::now();
-            let mut s = app(bytes, 30);
-            load_ms = start.elapsed().as_secs_f64() * 1000.;
-            let mut gpu = Offscreen::new(SIZE, false).unwrap();
+            stages.setup.measure(|| {
+                let scene = app(bytes, 30);
+                load_ms = start.elapsed().as_secs_f64() * 1000.;
+                state = Some((scene, Offscreen::new(SIZE, false).unwrap()));
+            });
             let setup = start..Instant::now();
-            let (metrics, mut timeline, cpu_bytes) = s.frame(&mut gpu, &mut (), 0);
+            let (s, gpu) = state.as_mut().unwrap();
+            let (metrics, mut timeline) = s.frame(gpu, &mut (), 0, stages);
             timeline.setup = Some(setup);
-            state = Some((s, gpu));
-            (metrics, timeline, cpu_bytes)
+            (metrics, timeline)
         })
     });
-    let (mut s, gpu) = state.unwrap();
+    let (s, gpu) = state.as_mut().unwrap();
     let wake = |ns| s.tree.surface_wake_demand(s.mount.root(), ns).demand;
     assert_eq!(wake(0), WakeDemand::Parked);
     let cpu = ProcessTime::now();
@@ -268,15 +277,15 @@ fn startup(bytes: &[u8], trace: &mut ChromeTraceRecorder) -> Report {
     let elapsed = start.elapsed();
     let idle = cpu.elapsed();
     assert_eq!(wake(elapsed.as_nanos() as u64), WakeDemand::Parked);
-    let mut details = s.details(&gpu);
+    let mut details = s.details(gpu);
     details["bundle_mount_and_font_ms"] = json!(load_ms);
     details["idle_wall_seconds"] = json!(elapsed.as_secs_f64());
     details["idle_process_cpu_ms"] = json!(idle.as_secs_f64() * 1000.);
     details["idle_rss_bytes"] = json!(memory_stats::memory_stats().map(|m| m.physical_mem));
     details["wake_demand"] = json!(format!("{:?}", wake(0)));
-    check_app(&mut s);
-    capture_if_requested(&gpu, "ParityStartupIdle");
-    report.with_details(details)
+    check_app(s);
+    capture_if_requested(gpu, "ParityStartupIdle");
+    report.with_profile_details(details)
 }
 macro_rules! app_cases {
     ($name:literal,$n:literal) => {
@@ -376,7 +385,7 @@ pub(super) fn run_all(reports: &mut Vec<Report>, trace: &mut ChromeTraceRecorder
             }
             details["model_rows"] = json!(n);
             details["live_rows"] = json!(rows.len());
-            reports.push(report.with_details(details));
+            reports.push(report.with_profile_details(details));
         }
     }
 }

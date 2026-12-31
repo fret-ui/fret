@@ -11,6 +11,71 @@ use std::{
     time::Instant,
 };
 
+/// Thread-local totals. Nested counters also contribute to the enclosing frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StageAllocations {
+    pub count: u64,
+    pub bytes: u64,
+}
+
+impl StageAllocations {
+    pub fn measure<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        let mut result = None;
+        let info = allocation_counter::measure(|| result = Some(work()));
+        self.count += info.count_total;
+        self.bytes += info.bytes_total;
+        result.unwrap()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameAllocations {
+    pub setup: StageAllocations,
+    pub input: StageAllocations,
+    pub controls: StageAllocations,
+    pub vm_flush: StageAllocations,
+    pub layout_text: StageAllocations,
+    pub paint_extract: StageAllocations,
+    pub wgpu_prepare: StageAllocations,
+    pub wgpu_render: StageAllocations,
+}
+
+impl FrameAllocations {
+    pub fn cpu_bytes(&self) -> u64 {
+        self.setup.bytes
+            + self.input.bytes
+            + self.controls.bytes
+            + self.vm_flush.bytes
+            + self.layout_text.bytes
+            + self.paint_extract.bytes
+    }
+
+    fn summarize(frames: &[Self]) -> serde_json::Value {
+        let mut scratch = Vec::with_capacity(frames.len());
+        let mut ranks = |stage: fn(&Self) -> StageAllocations| {
+            let mut totals = |field: fn(StageAllocations) -> u64| {
+                scratch.clear();
+                scratch.extend(frames.iter().map(stage).map(field));
+                scratch.sort_unstable();
+                (scratch[(frames.len() - 1) / 2], scratch[frames.len() - 1])
+            };
+            let (median_count, max_count) = totals(|a| a.count);
+            let (median_bytes, max_bytes) = totals(|a| a.bytes);
+            serde_json::json!({
+                "median": StageAllocations { count: median_count, bytes: median_bytes },
+                "max": StageAllocations { count: max_count, bytes: max_bytes },
+            })
+        };
+        serde_json::json!({
+            "setup": ranks(|f| f.setup),
+            "input": ranks(|f| f.input), "controls": ranks(|f| f.controls),
+            "vm_flush": ranks(|f| f.vm_flush), "layout_text": ranks(|f| f.layout_text),
+            "paint_extract": ranks(|f| f.paint_extract), "wgpu_prepare": ranks(|f| f.wgpu_prepare),
+            "wgpu_render": ranks(|f| f.wgpu_render),
+        })
+    }
+}
+
 /// Clock readings shared by the statistics and the trace. Adjacent stages may share
 /// a boundary. Gaps (e.g. ending the CPU allocation counter) stay unassigned.
 #[derive(Debug)]
@@ -308,6 +373,8 @@ pub struct ProfiledFrame {
     timeline: FrameTimeline,
     gpu: GpuMetrics,
     cpu_allocated_bytes: u64,
+    stages: Option<FrameAllocations>,
+    direction: Option<&'static str>,
 }
 
 /// Keep fixture validation outside the measured interval and allocation counter.
@@ -329,7 +396,24 @@ pub fn measure_frame(frame: impl FnOnce() -> (GpuMetrics, FrameTimeline, u64)) -
         timeline,
         gpu,
         cpu_allocated_bytes,
+        stages: None,
+        direction: None,
     }
+}
+
+/// Opt in without changing the clock-only profile used by other binaries.
+pub fn measure_stages(
+    direction: Option<&'static str>,
+    frame: impl FnOnce(&mut FrameAllocations) -> (GpuMetrics, FrameTimeline),
+) -> ProfiledFrame {
+    let mut stages = FrameAllocations::default();
+    let mut measured = measure_frame(|| {
+        let (gpu, timeline) = frame(&mut stages);
+        (gpu, timeline, stages.cpu_bytes())
+    });
+    measured.stages = Some(stages);
+    measured.direction = direction;
+    measured
 }
 
 pub fn profile_with(
@@ -341,8 +425,10 @@ pub fn profile_with(
     mut frame: impl FnMut(usize) -> ProfiledFrame,
 ) -> Report {
     let mut frames = Vec::with_capacity(samples);
+    let mut allocations = Vec::with_capacity(samples);
+    let mut directions = Vec::with_capacity(samples);
     let mut gpu_metrics = GpuMetrics::default();
-    let mut pacer = hz.map(FramePacer::new);
+    let mut pacer = hz.map(|hz| FramePacer::new_with_warmup(hz, warmup));
     let mut report = sample_with(
         id,
         "ABI v1 input through offscreen completion",
@@ -356,6 +442,8 @@ pub fn profile_with(
                 timeline: t,
                 gpu,
                 cpu_allocated_bytes,
+                stages,
+                direction,
             } = frame(i);
             if let Some(p) = &mut pacer {
                 p.finish_at(deadline, bounds.end);
@@ -375,6 +463,10 @@ pub fn profile_with(
                     allocated_bytes: m.bytes,
                     cpu_allocated_bytes,
                 });
+                if let Some(stages) = stages {
+                    allocations.push(stages);
+                    directions.push(direction);
+                }
                 gpu_metrics.accumulate(gpu);
                 trace.frame(id, index, &bounds, &t);
             }
@@ -384,6 +476,27 @@ pub fn profile_with(
     let Outcome::Measured(stats) = &report.result else {
         unreachable!()
     };
+    if !allocations.is_empty() {
+        assert_eq!(allocations.len(), frames.len());
+        report.details["stage_allocations"] = FrameAllocations::summarize(&allocations);
+        for &name in directions.iter().flatten() {
+            if !report.details["directions"][name].is_null() {
+                continue;
+            }
+            let (times, counts): (Vec<_>, Vec<_>) = frames
+                .iter()
+                .copied()
+                .zip(allocations.iter().copied())
+                .zip(&directions)
+                .filter_map(|(sample, &label)| (label == Some(name)).then_some(sample))
+                .unzip();
+            report.details["directions"][name] = serde_json::json!({
+                "samples": times.len(),
+                "stage_breakdown": StageBreakdown::summarize(&times),
+                "stage_allocations": FrameAllocations::summarize(&counts),
+            });
+        }
+    }
     report.profile = Some(Box::new(Profile {
         stage_breakdown: StageBreakdown::summarize(&frames),
         gpu_metrics,
@@ -396,6 +509,11 @@ pub fn profile_with(
     report
 }
 impl Report {
+    /// Keep measured stage details when the workload adds its validation receipt.
+    pub fn with_profile_details(self, details: serde_json::Value) -> Self {
+        self.with_details(details)
+    }
+
     pub fn profile(&self) -> Option<&Profile> {
         self.profile.as_deref()
     }
@@ -404,6 +522,132 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deadlines_and_percentiles_use_the_same_sample_window() {
+        for warmup in [0, 1, 16, 17] {
+            let mut trace = ChromeTraceRecorder::default();
+            let report = profile_with("test", warmup, 3, Some(10000), &mut trace, |i| {
+                // Synthetic completion makes every paced frame late, independent of OS scheduling.
+                let start = Instant::now() + std::time::Duration::from_secs(60);
+                let timeline = timeline(start);
+                ProfiledFrame {
+                    measurement: Measurement {
+                        ms: i as f64,
+                        gpu: None,
+                        allocations: 0,
+                        bytes: 0,
+                    },
+                    bounds: start..timeline.wgpu_render.end,
+                    timeline,
+                    gpu: GpuMetrics::default(),
+                    cpu_allocated_bytes: 0,
+                    stages: None,
+                    direction: None,
+                }
+            });
+            let profile = report.profile().unwrap();
+            assert_eq!(profile.pacing.as_ref().unwrap()["missed_deadlines"], 3);
+            assert_eq!(profile.stage_breakdown.total.p50_ms, (warmup + 1) as f64);
+        }
+    }
+
+    #[test]
+    fn setup_and_render_allocations_reconcile_with_the_frame() {
+        let frame = measure_stages(None, |stages| {
+            let start = Instant::now();
+            stages.setup.measure(|| {
+                std::hint::black_box(Box::new(1_u64));
+            });
+            stages.wgpu_prepare.measure(|| {
+                std::hint::black_box(Box::new(1_u32));
+            });
+            (GpuMetrics::default(), timeline(start))
+        });
+        let stages = frame.stages.unwrap();
+        assert_eq!(stages.setup, StageAllocations { count: 1, bytes: 8 });
+        assert_eq!(frame.cpu_allocated_bytes, 8);
+        assert_eq!(
+            frame.measurement.bytes,
+            stages.cpu_bytes() + stages.wgpu_prepare.bytes
+        );
+        assert_eq!(
+            frame.measurement.allocations,
+            stages.setup.count + stages.wgpu_prepare.count
+        );
+        let summary = FrameAllocations::summarize(&[stages]);
+        assert_eq!(summary["setup"]["median"]["bytes"], 8);
+        assert_eq!(summary["setup"]["max"]["count"], 1);
+    }
+
+    #[test]
+    fn receipts_merge_explicit_keys_and_preserve_measurements_across_non_objects() {
+        use serde_json::json;
+        let report = Report::skip("test", "fixture").with_details(json!(42));
+        assert_eq!(report.details, 42);
+        let report = report
+            .with_details(json!({
+                "stage_allocations": {"setup": 1}, "directions": {"up": 2}, "verified": false
+            }))
+            .with_details(json!({"name": "scene"}))
+            .with_profile_details(json!({"verified": true}))
+            .with_profile_details(json!([1]))
+            .with_details(json!(null));
+        assert_eq!(
+            report.details,
+            json!({
+                "stage_allocations": {"setup": 1}, "directions": {"up": 2},
+                "name": "scene", "verified": true
+            })
+        );
+    }
+
+    #[test]
+    fn stage_counters_nest_without_overhead_and_split_after_odd_warmup() {
+        let mut stages = FrameAllocations::default();
+        let empty = allocation_counter::measure(|| {
+            stages.input.measure(|| ());
+            stages.wgpu_prepare.measure(|| ());
+        });
+        assert_eq!((empty.count_total, empty.bytes_total), (0, 0));
+        let mut trace = ChromeTraceRecorder::default();
+        let report = profile_with("toggle", 1, 3, None, &mut trace, |i| {
+            let frame = measure_stages(Some(["down", "up"][i % 2]), |stages| {
+                let start = Instant::now();
+                stages.vm_flush.measure(|| {
+                    for _ in 0..[20, 1, 5, 3][i] {
+                        std::hint::black_box(Box::new(1_u64));
+                    }
+                });
+                stages.wgpu_render.measure(|| {
+                    std::hint::black_box(Box::new(1_u32));
+                });
+                (GpuMetrics::default(), timeline(start))
+            });
+            let stages = frame.stages.unwrap();
+            assert_eq!(frame.measurement.bytes, stages.cpu_bytes() + 4);
+            assert_eq!(frame.measurement.allocations, stages.vm_flush.count + 1);
+            frame
+        })
+        .with_profile_details(serde_json::json!({"verified": true}));
+        let details = &report.details;
+        assert_eq!(details["verified"], true);
+        assert_eq!(
+            details["stage_allocations"]["vm_flush"]["median"]["count"],
+            3
+        );
+        assert_eq!(details["stage_allocations"]["vm_flush"]["max"]["bytes"], 40);
+        let directions = &details["directions"];
+        assert_eq!(directions["down"]["samples"], 1);
+        assert_eq!(directions["up"]["samples"], 2);
+        assert_eq!(
+            directions["up"]["stage_allocations"]["vm_flush"]["median"]["bytes"],
+            8
+        );
+        assert_eq!(
+            directions["down"]["stage_allocations"]["vm_flush"]["max"]["bytes"],
+            40
+        );
+    }
     #[test]
     fn nearest_ranks_exclude_warmup() {
         let origin = Instant::now();
@@ -428,6 +672,8 @@ mod tests {
                 timeline,
                 gpu: GpuMetrics::default(),
                 cpu_allocated_bytes: 0,
+                stages: None,
+                direction: None,
             }
         });
         assert_eq!(trace.events.len(), 700);

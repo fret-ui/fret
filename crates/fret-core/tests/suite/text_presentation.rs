@@ -966,3 +966,117 @@ fn overflowing_effect_and_modifier_components_fall_back_independently() {
     assert_eq!(scale[1], 1.);
     assert_eq!(scale[3], 2.);
 }
+
+#[test]
+fn clipped_flex_text_recomputes_the_automatic_minimum_on_edit_and_resize() {
+    use fret_core::layout::Overflow;
+    for (overflow, clip_children) in [(Overflow::Clip, false), (Overflow::Visible, true)] {
+        for initial in [50., 200.] {
+            for scratch in [false, true] {
+                let mut tree = UiTree::new();
+                let root = tree.spawn(
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Percent(100.);
+                        s.height = Length::Px(40.);
+                    }),
+                );
+                let id = tree
+                    .spawn_child(
+                        root,
+                        NodeKind::Text("A".into()),
+                        NodeStyle::default().with(|s| {
+                            s.width = Length::Px(80.);
+                            s.height = Length::Px(24.);
+                            s.overflow_x = overflow;
+                            s.overflow_y = overflow;
+                            s.clip_children = clip_children;
+                        }),
+                    )
+                    .unwrap();
+                style(&mut tree, id, TextStyle::default().with(|s| s.wrap = false));
+                let mut cache = cache(AHEM);
+                let mut resize = |tree: &mut UiTree, width| {
+                    tree.layout(
+                        LayoutPass::new(ViewportMetrics::new([width, 40.]))
+                            .with_text(&mut cache, 1.),
+                    );
+                    tree.bounds(id).unwrap().width
+                };
+                assert_eq!(resize(&mut tree, initial), initial.min(80.));
+                tree.clear_dirty();
+                if scratch {
+                    let value = tree.push_scratch_str("AAAAAAAA").unwrap();
+                    assert!(tree.set_node_text_from_scratch(id, value));
+                } else {
+                    tree.set_text_authoritative(id, "AAAAAAAA").unwrap();
+                }
+                assert_eq!(
+                    tree.dirty_flags(id).contains(DirtyFlags::LAYOUT),
+                    initial == 50.
+                );
+                assert_eq!(resize(&mut tree, 50.), 80.);
+            }
+        }
+    }
+}
+
+#[test]
+fn scratch_and_authoritative_updates_share_the_fixed_box_proof() {
+    use fret_core::layout::{AlignItems, Overflow};
+    for (fixed, clipped, wrap, baseline) in [
+        (true, true, false, false),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+        (true, true, false, true),
+    ] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                if baseline {
+                    s.align_items = AlignItems::BASELINE;
+                }
+            }),
+        );
+        let id = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("A".into()),
+                NodeStyle::default().with(|s| {
+                    if fixed {
+                        s.width = Length::Px(80.);
+                        s.height = Length::Px(24.);
+                    }
+                    if clipped {
+                        s.overflow_x = Overflow::Clip;
+                        s.overflow_y = Overflow::Clip;
+                    }
+                    s.text_color = Color::WHITE;
+                }),
+            )
+            .unwrap();
+        style(&mut tree, id, TextStyle::default().with(|s| s.wrap = wrap));
+        let mut text = cache(AHEM);
+        solve(&mut tree, &mut text);
+        assert_eq!(draw(&tree, id, &mut text).glyphs().len(), 1);
+        for value in ["AB", "ABC"] {
+            tree.clear_dirty();
+            if value.len() == 2 {
+                let handle = tree.push_scratch_str(value).unwrap();
+                assert!(tree.set_node_text_from_str_ref(id, &[], handle));
+            } else {
+                tree.set_text_authoritative(id, value).unwrap();
+            }
+            let dirty = tree.dirty_flags(id);
+            assert!(dirty.contains(DirtyFlags::PAINT | DirtyFlags::A11Y));
+            assert_eq!(
+                dirty.contains(DirtyFlags::LAYOUT),
+                !fixed || !clipped || wrap || baseline
+            );
+            solve(&mut tree, &mut text);
+            assert_eq!(draw(&tree, id, &mut text).glyphs().len(), value.len());
+        }
+    }
+}

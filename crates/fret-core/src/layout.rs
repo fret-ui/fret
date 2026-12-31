@@ -660,6 +660,10 @@ impl UiTree {
             ..LayoutState::default()
         };
         scratch.default_surface = self.layout.default_surface;
+        #[cfg(test)]
+        {
+            scratch.caches.reference_flex = true;
+        }
         for (_, offset) in &mut scratch.sticky_nodes {
             *offset = [0.0; 2];
         }
@@ -1405,7 +1409,7 @@ impl StyleColumns {
         let auto_gutters = [auto_x && auto_gutters[0], auto_y && auto_gutters[1]];
         let use_gutter = auto_gutters.contains(&true);
         let overflow = |axis, gutter| match axis {
-            Overflow::Visible if flags.clip_children() => taffy::Overflow::Hidden,
+            Overflow::Visible if flags.clip_children() => taffy::Overflow::Clip,
             Overflow::Visible if auto_x || auto_y => taffy::Overflow::Clip,
             Overflow::Visible => taffy::Overflow::Visible,
             Overflow::Clip => taffy::Overflow::Clip,
@@ -1465,6 +1469,7 @@ struct LeafMeasureInput<'a> {
     presentation: TextPresentation,
     placeholder: Option<&'a str>,
     has_editor: bool,
+    has_overlay: bool,
     single_lines: Option<&'a mut SparseSecondaryMap<NodeId, LeafMeasurement>>,
 }
 
@@ -1502,6 +1507,7 @@ struct LeafSources<'a> {
     theme: &'a ThemeScopes,
     alignment: &'a SparseSecondaryMap<NodeId, TextVerticalAlign>,
     edits: &'a SparseSecondaryMap<NodeId, TextEditState>,
+    overlays: &'a SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
     semantics: &'a SparseSecondaryMap<NodeId, SemanticsNode>,
     controls: &'a SparseSecondaryMap<NodeId, ControlSemantics>,
     locale: Option<&'a smol_str::SmolStr>,
@@ -1625,6 +1631,7 @@ impl LeafSources<'_> {
                     presentation,
                     placeholder: presentation.layout_placeholder(edit, semantic),
                     has_editor: edit.is_some(),
+                    has_overlay: crate::text::TextDecorationOverlay::active_in(self.overlays, id),
                     single_lines: reusable.then_some(&mut *probe.single_lines),
                 });
                 (measured, margin)
@@ -1991,6 +1998,52 @@ impl LayoutState {
             if (layout.size.width, layout.size.height) != (bounds.width, bounds.height) { return None; }
             Some(scroll::layout_scroll_limit(&layout, scale_factor))
         };
+    }
+
+    pub(crate) fn text_baseline_dependency(&self, id: NodeId) -> bool {
+        self.nodes.baseline_dependency(id)
+    }
+
+    pub(crate) fn fixed_text_minimum_is_independent(&self, id: NodeId) -> bool {
+        if self.styles.has_reveal(id) {
+            return false;
+        }
+        let Some(parent) = self.box_parent(id) else {
+            return true;
+        };
+        let container = self.styles.style(self.nodes[parent].style);
+        let item = self.styles.style(self.nodes[id].style);
+        if solve::flex_minimum_is_independent(item, container) {
+            return true;
+        }
+        let row = horizontal(container.flex_direction);
+        let size = if row {
+            item.size.width
+        } else {
+            item.size.height
+        };
+        let Some(preferred) = size.into_option() else {
+            return false;
+        };
+        if !item.flex_basis.is_auto() {
+            return false;
+        }
+        // A lone item that fits its root has no negative free space to share.
+        // This proof is local to this allocation, so discard probes on edit.
+        let layout = self.nodes[parent].measured;
+        let margins = self.nodes[id].measured.margin;
+        self.box_parent(parent).is_none()
+            && solve::solver_children(&self.children, &self.flattened, parent) == [id]
+            && if row {
+                layout.content_box_width() >= preferred + margins.horizontal_axis_sum()
+            } else {
+                layout.content_box_height() >= preferred + margins.vertical_axis_sum()
+            }
+    }
+
+    pub(crate) fn invalidate_fixed_text(&mut self, id: NodeId) {
+        self.invalidate_text_envelope(id);
+        self.caches.clear(id, &mut self.nodes[id]);
     }
 
     pub(crate) fn invalidate_text_envelope(&mut self, id: NodeId) {
@@ -3763,6 +3816,7 @@ fn text_leaf_measure<'a>(
               presentation,
               placeholder,
               has_editor,
+              has_overlay,
               single_lines,
           }| {
         if let (Some(width), Some(height)) = (known.width, known.height) {
@@ -3776,7 +3830,7 @@ fn text_leaf_measure<'a>(
                     content,
                     style,
                     (width, scale),
-                    (presentation, placeholder, has_editor),
+                    (presentation, placeholder, has_editor, has_overlay),
                 );
                 (SolverSize { width, height }, first_line)
             };
@@ -3859,6 +3913,7 @@ fn check_leaf_measurements(
         theme: &tree.theme_scopes,
         alignment: &tree.text_alignments,
         edits: &tree.text_edits,
+        overlays: &tree.text_decorations,
         semantics: &tree.semantics,
         controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
@@ -4434,6 +4489,7 @@ fn solve_layout_root(
         theme: &tree.theme_scopes,
         alignment: &tree.text_alignments,
         edits: &tree.text_edits,
+        overlays: &tree.text_decorations,
         semantics: &tree.semantics,
         controls: &tree.control_semantics,
         locale: tree.root_locale.as_ref(),
@@ -4781,6 +4837,149 @@ mod tests {
         NodeStyle, Transform2d,
         behaviors::{Layer, LayerKind, Placement, PlacementSize},
     };
+
+    #[test]
+    fn auto_width_column_item_only_contains_edits_when_stretched() {
+        for (align, own, auto_margin, stretched) in [
+            (AlignItems::START, None, false, false),
+            (AlignItems::STRETCH, Some(AlignSelf::CENTER), false, false),
+            (AlignItems::STRETCH, None, true, false),
+            (AlignItems::END, Some(AlignSelf::STRETCH), false, true),
+        ] {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_direction = FlexDirection::Column;
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Percent(100.);
+                    s.align_items = align;
+                }),
+            );
+            let panel = tree
+                .spawn_child(
+                    root,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.h = Some(AxisSizing::Fr(1.));
+                        s.align_self = own;
+                        if auto_margin {
+                            s.margin.start = Length::Auto;
+                        }
+                        s.overflow_x = Overflow::Clip;
+                        s.overflow_y = Overflow::Clip;
+                    }),
+                )
+                .unwrap();
+            let child = tree
+                .spawn_child(
+                    panel,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| s.width = Length::Px(40.)),
+                )
+                .unwrap();
+            let metrics = ViewportMetrics::new([300., 100.]);
+            for width in [40., 200.] {
+                tree.style_mut(child, |s| s.width = Length::Px(width))
+                    .unwrap();
+                tree.layout(LayoutPass::new(metrics));
+                assert_eq!(
+                    tree.layout.caches.contained.contains_key(panel),
+                    stretched,
+                    "{align:?} {own:?} {auto_margin}"
+                );
+                assert_eq!(
+                    tree.bounds(panel).unwrap().width,
+                    if stretched { 300. } else { width }
+                );
+                tree.clear_dirty();
+            }
+        }
+    }
+
+    #[test]
+    fn max_content_flex_basis_item_does_not_contain_child_edits() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Row;
+                s.width = Length::Px(300.);
+                s.height = Length::Px(100.);
+            }),
+        );
+        let panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(80.);
+                    s.height = Length::Px(24.);
+                    s.flex_basis = Length::MaxContent;
+                    s.overflow_x = Overflow::Hidden;
+                    s.overflow_y = Overflow::Hidden;
+                }),
+            )
+            .unwrap();
+        let child = tree
+            .spawn_child(
+                panel,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(40.);
+                    s.height = Length::Px(16.);
+                }),
+            )
+            .unwrap();
+        let metrics = ViewportMetrics::new([300., 100.]);
+        for width in [40., 160.] {
+            tree.style_mut(child, |s| s.width = Length::Px(width))
+                .unwrap();
+            tree.layout(LayoutPass::new(metrics));
+            assert!(!tree.layout.caches.contained.contains_key(panel));
+            assert_eq!(tree.bounds(panel).unwrap().width, width);
+            tree.clear_dirty();
+        }
+    }
+
+    #[test]
+    fn fraction_panel_with_no_intrinsic_minimum_contains_child_edits() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Row;
+                s.width = Length::Percent(100.);
+                s.height = Length::Percent(100.);
+                s.align_items = AlignItems::STRETCH;
+            }),
+        );
+        let panel = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.w = Some(AxisSizing::Fr(1.));
+                    s.overflow_x = Overflow::Hidden;
+                    s.overflow_y = Overflow::Hidden;
+                }),
+            )
+            .unwrap();
+        let child = tree
+            .spawn_child(panel, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let metrics = ViewportMetrics::new([300., 100.]);
+        tree.layout(LayoutPass::new(metrics));
+        assert!(tree.layout.caches.contained.contains_key(panel));
+        tree.style_mut(child, |s| s.width = Length::Px(500.))
+            .unwrap();
+        tree.layout(LayoutPass::new(metrics));
+        for (id, bounds) in
+            tree.clean_layout_rects(Some(root), metrics, &mut TextLayoutCache::new(), 1.)
+        {
+            assert_eq!(tree.bounds(id), Some(bounds));
+        }
+    }
 
     #[test]
     fn query_reprojection_updates_baseline_dependency_both_ways() {

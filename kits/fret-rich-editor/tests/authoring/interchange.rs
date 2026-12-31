@@ -492,3 +492,452 @@ fn cross_block_paste_updates_the_live_rope_through_history() {
     assert!(v.redo().unwrap());
     check(&v);
 }
+
+#[cfg(feature = "formats")]
+#[test]
+fn bounded_cut_validates_before_settlement_and_drops_only_oversized_html() {
+    let text = "&".repeat(1024 * 1024);
+    let mut v = view(vec![para(&text)]);
+    v.set_selection(point(&v, 0, 0), point(&v, 0, text.len()))
+        .unwrap();
+    let mut limits = DecodeLimits::default();
+    let offer = v.copy_selection_with_limits(limits).unwrap().unwrap();
+    assert_eq!(offer.plain_text(), text);
+    assert!(offer.html().is_none());
+    let bytes = offer.rich_json().unwrap();
+    assert_eq!(DocSlice::decode(bytes, limits).unwrap().plain_text(), text);
+    limits.max_bytes = bytes.len() - 1;
+    compose(&mut v);
+    let before = (v.input_status().stamp(), v.selection());
+    assert_eq!(
+        v.cut_selection_with_limits(limits),
+        Err(DocError::Clipboard)
+    );
+    assert_eq!((v.input_status().stamp(), v.selection()), before);
+    assert!(v.is_composing());
+}
+
+#[cfg(feature = "formats")]
+#[test]
+fn textless_structural_paste_cannot_erase_a_cell_or_source_selection() {
+    for kind in [
+        Divider,
+        CustomHostBlock {
+            kind: "card".into(),
+            payload: vec![7],
+        },
+    ] {
+        let bytes = DocSlice::Blocks(vec![Block::new(kind, "")])
+            .encode()
+            .unwrap();
+        let offer = RichClipboardOffer::default().with_rich_json(bytes);
+        for block in [code("abcd"), Block::table(vec![vec!["abcd"]])] {
+            let mut v = view(vec![block.clone()]);
+            v.set_selection(point(&v, 0, 3), point(&v, 0, 1)).unwrap();
+            let before = (v.state().revision(), v.selection());
+            assert_eq!(
+                v.paste_clipboard(&offer, Default::default()),
+                Err(DocError::Schema)
+            );
+            assert_eq!((v.state().revision(), v.selection()), before);
+            assert_eq!(v.state().export_blocks(), [block]);
+            assert!(!v.undo().unwrap());
+        }
+    }
+}
+
+#[cfg(feature = "formats")]
+#[test]
+fn whole_document_cut_preserves_shells_and_directed_history() {
+    for first in [
+        para(""),
+        Block::new(Divider, ""),
+        Block::new(
+            CustomHostBlock {
+                kind: "card".into(),
+                payload: vec![42],
+            },
+            "",
+        ),
+    ] {
+        let mut v = view(vec![first, para("last")]);
+        if v.state().editable_at(0).unwrap().kind() == &Paragraph {
+            v.type_text("/code").unwrap();
+            v.execute_slash_command().unwrap();
+            v.type_text("source").unwrap();
+            v.set_selection(point(&v, 0, 1), point(&v, 0, 3)).unwrap();
+            v.cut_selection().unwrap();
+            assert_eq!(v.state().editable_at(0).unwrap().text(), "srce");
+            assert!(matches!(
+                v.state().editable_at(0).unwrap().kind(),
+                CodeBlock { .. }
+            ));
+            assert!(v.undo().unwrap());
+        }
+        let original = v.state().export_blocks();
+        v.select_all().unwrap();
+        let selection = v.selection();
+        let offer = v
+            .cut_selection_with_limits(Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(v.state().export_blocks(), [para("")]);
+        assert_eq!(v.paste_clipboard(&offer, Default::default()), Ok(RichJson));
+        assert_eq!(v.state().export_blocks(), original);
+        assert!(v.undo().unwrap());
+        assert_eq!(v.state().export_blocks(), [para("")]);
+        assert!(v.undo().unwrap());
+        assert_eq!(v.selection(), selection);
+        assert_eq!(v.state().export_blocks(), original);
+    }
+}
+
+#[cfg(feature = "formats")]
+#[test]
+fn in_place_paste_preserves_both_boundary_blocks_and_direction() {
+    for count in [2, 10_000] {
+        let mut original = vec![Block::new(Heading { level: 1 }, "Title")];
+        original.extend((1..count).map(|i| para(&i.to_string())));
+        for reverse in [None, Some(false), Some(true)] {
+            let mut v = view(original.clone());
+            v.select_all().unwrap();
+            let [a, b] = v.selection().unwrap();
+            if let Some(reverse) = reverse {
+                let [a, b] = if reverse { [b, a] } else { [a, b] };
+                v.set_selection(a, b).unwrap();
+            }
+            let before = v.selection();
+            let clip = v.copy_selection().unwrap().unwrap();
+            let slice = DocSlice::decode(clip.rich_json().unwrap(), Default::default()).unwrap();
+            assert_eq!(matches!(slice, DocSlice::Blocks(_)), reverse.is_none());
+            assert_eq!(v.paste_clipboard(&clip, Default::default()), Ok(RichJson));
+            assert_eq!(v.state().export_blocks(), original);
+            assert_eq!(
+                v.state().editable_at(0).unwrap().id() != a.block(),
+                reverse.is_none()
+            );
+            assert!(v.undo().unwrap());
+            assert_eq!(v.selection(), before);
+            assert_eq!(v.state().export_blocks(), original);
+            assert!(v.redo().unwrap());
+            assert_eq!(v.state().export_blocks(), original);
+        }
+    }
+}
+
+#[test]
+fn full_text_coverage_keeps_the_owner_and_hidden_content() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let toggle =
+        |text| Block::new(Toggle { collapsed: true }, text).with_children(vec![para("secret")]);
+    for (block, cleared) in [
+        (toggle("Title"), toggle("")),
+        (
+            Block::table(vec![vec!["Title"]]),
+            Block::table(vec![vec![""]]),
+        ),
+        (code("Title"), code("")),
+    ] {
+        for key in [RichKey::Backspace, RichKey::Delete] {
+            let mut v = view(vec![block.clone()]);
+            let id = point(&v, 0, 0).block();
+            v.select_all().unwrap();
+            if matches!(block.kind, Toggle { .. }) && key == RichKey::Delete {
+                v.prepare_frame(Rect::new(0., 0., 640., 400.), &mut cache);
+                let caret = v.query().caret_rect().unwrap();
+                v.click([caret.x - 4., caret.y + caret.height / 2.], true)
+                    .unwrap();
+            } else {
+                v.set_selection(point(&v, 0, 0), point(&v, 0, 5)).unwrap();
+            }
+            let clip = v.copy_selection().unwrap().unwrap();
+            assert_eq!(clip.plain_text(), "Title");
+            #[cfg(feature = "formats")]
+            assert!(matches!(
+                DocSlice::decode(clip.rich_json().unwrap(), Default::default()).unwrap(),
+                DocSlice::Inline(_)
+            ));
+            v.key(key, false, &mut cache).unwrap();
+            assert_eq!(v.state().export_blocks(), std::slice::from_ref(&cleared));
+            assert_eq!(point(&v, 0, 0).block(), id);
+            assert!(v.undo().unwrap());
+            assert_eq!(v.state().export_blocks(), std::slice::from_ref(&block));
+        }
+    }
+}
+
+#[test]
+fn oversized_text_ranges_are_rejected_before_cut() {
+    let max = DecodeLimits::default().max_bytes;
+    for blocks in [
+        vec![para(&"x".repeat(max + 1))],
+        vec![para(&"x".repeat(max / 2)), para(&"y".repeat(max / 2 + 1))],
+    ] {
+        let mut v = view(blocks);
+        v.select_all().unwrap();
+        let rev = v.state().revision();
+        let [a, b] = v.selection().unwrap();
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(v.copy_selection(), Err(DocError::Clipboard));
+        });
+        assert!(allocations.bytes_max < 64 * 1024, "{allocations:?}");
+        v.set_selection(b, a).unwrap();
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(v.cut_selection(), Err(DocError::Clipboard));
+        });
+        assert!(allocations.bytes_max < 64 * 1024, "{allocations:?}");
+        assert_eq!(v.state().revision(), rev);
+    }
+}
+
+#[cfg(feature = "formats")]
+#[test]
+fn whole_selection_intent_expires_even_when_endpoints_stay_put() {
+    let original =
+        Block::new(Toggle { collapsed: true }, "Title").with_children(vec![para("hidden")]);
+    let mut v = view(vec![original.clone()]);
+    let inline = |v: &RichEditorView| {
+        let item = v.copy_selection().unwrap().unwrap();
+        assert_eq!(item.plain_text(), "Title");
+        assert!(matches!(
+            DocSlice::decode(item.rich_json().unwrap(), Default::default()).unwrap(),
+            DocSlice::Inline(_)
+        ));
+    };
+    v.select_all().unwrap();
+    let stamp = v.input_status().stamp();
+    v.apply_input(TextInputRequest::SetSelection {
+        expected_target: stamp.target,
+        expected_content: stamp.content,
+        selection_utf16: [0, 5],
+    })
+    .unwrap();
+    inline(&v);
+    v.select_all().unwrap();
+    compose(&mut v);
+    inline(&v);
+    v.apply_input(TextInputRequest::CancelComposition {
+        expected: v.input_status().stamp(),
+    })
+    .unwrap();
+    inline(&v);
+    v.select_all().unwrap();
+    let clip = v.copy_selection().unwrap().unwrap();
+    assert_eq!(clip.plain_text(), "Title\nhidden");
+    v.paste_clipboard(&clip, Default::default()).unwrap();
+    assert_eq!(v.state().export_blocks(), [original]);
+    assert!(v.undo().unwrap());
+    inline(&v);
+}
+
+#[test]
+fn hidden_payloads_and_fragment_records_consume_the_export_budget() {
+    let mut limits = DecodeLimits::default();
+    limits.max_bytes = 256;
+    let folded =
+        Block::new(Toggle { collapsed: true }, "Title").with_children(vec![para(&"x".repeat(257))]);
+    let mut v = view(vec![folded]);
+    v.select_all().unwrap();
+    assert_eq!(
+        v.cut_selection_with_limits(limits),
+        Err(DocError::Clipboard)
+    );
+    let mut v = view(vec![para("a"), para("b"), para("c")]);
+    v.set_selection(point(&v, 2, 1), point(&v, 0, 0)).unwrap();
+    limits.max_bytes = 4096;
+    limits.max_blocks = 2;
+    assert_eq!(
+        v.copy_selection_with_limits(limits),
+        Err(DocError::Clipboard)
+    );
+    limits.max_blocks = 3;
+    assert_eq!(
+        v.copy_selection_with_limits(limits)
+            .unwrap()
+            .unwrap()
+            .plain_text(),
+        "a\nb\nc"
+    );
+}
+
+#[cfg(feature = "formats")]
+#[test]
+fn escaped_output_stops_growing_at_the_clipboard_limit() {
+    let limits = DecodeLimits::default();
+    let json = DocSlice::text(&"\0".repeat(1024 * 1024));
+    let html = DocSlice::text(&"&".repeat(1024 * 1024));
+    // Allow the source text and output buffer to coexist during encoding.
+    for allocations in [
+        allocation_counter::measure(|| {
+            assert_eq!(json.encode_bounded(limits), Err(DocError::Clipboard));
+        }),
+        allocation_counter::measure(|| {
+            assert!(html.to_html_bounded(limits.max_bytes).is_none());
+        }),
+    ] {
+        assert!(allocations.bytes_max < 8 * 1024 * 1024, "{allocations:?}");
+    }
+}
+
+#[cfg(feature = "formats")]
+#[test]
+fn noop_ime_preserves_select_all_and_paste_handles_plain_paragraph_code_and_depth() {
+    use fret_core::text::{TextInputOutcome, TextInputRequest, TextInputTarget};
+    use fret_rich_doc::{DocumentId, DocumentSchema, RichDocument};
+
+    // 1. Zero-byte DeleteSurrounding returns Unchanged without dropping select_all intent.
+    let original =
+        Block::new(Toggle { collapsed: true }, "Title").with_children(vec![para("hidden")]);
+    let mut v = view(vec![original]);
+    v.select_all().unwrap();
+    let expected = v.input_status().stamp();
+    assert_eq!(
+        v.apply_input(TextInputRequest::DeleteSurrounding {
+            expected_target: expected.target,
+            expected_content: expected.content,
+            expected_composition: expected.composition,
+            before_bytes: 0,
+            after_bytes: 0,
+        }),
+        Ok(TextInputOutcome::Unchanged)
+    );
+    assert_eq!(
+        v.copy_selection().unwrap().unwrap().plain_text(),
+        "Title\nhidden"
+    );
+
+    // 2. SelectAll on a single plain paragraph pastes inline into middle of another paragraph.
+    let mut src = view(vec![para("x")]);
+    src.select_all().unwrap();
+    let plain_para_offer = src.copy_selection().unwrap().unwrap();
+    let mut dst = view(vec![para("ab")]);
+    let mid = point(&dst, 0, 1);
+    dst.set_selection(mid, mid).unwrap();
+    dst.paste_clipboard(&plain_para_offer, Default::default())
+        .unwrap();
+    assert_eq!(dst.state().total_blocks(), 1);
+    assert_eq!(
+        DocSlice::Blocks(dst.state().export_blocks()).plain_text(),
+        "axb"
+    );
+
+    // 3. SelectAll on a single CodeBlock accepts marked HTML/Inline by degrading to plain text.
+    let mut code = view(vec![Block::new(
+        BlockKind::CodeBlock {
+            language: "rust".into(),
+        },
+        "old",
+    )]);
+    code.select_all().unwrap();
+    let marked = RichClipboardOffer::default().with_html("<b>fresh</b>");
+    code.paste_clipboard(&marked, Default::default()).unwrap();
+    assert_eq!(code.state().total_blocks(), 1);
+    assert_eq!(
+        DocSlice::Blocks(code.state().export_blocks()).plain_text(),
+        "fresh"
+    );
+    assert!(code.undo().unwrap());
+    assert_eq!(
+        DocSlice::Blocks(code.state().export_blocks()).plain_text(),
+        "old"
+    );
+
+    // 4. Empty document with max_depth = 1 falls back to plain text on nested Quote paste.
+    let mut schema = DocumentSchema::default();
+    schema.max_depth = 1;
+    let doc = RichDocument::new(
+        DocumentId(std::num::NonZeroU64::MIN),
+        schema,
+        vec![para("")],
+    )
+    .unwrap();
+    let mut shallow = RichEditorView::new(doc, Default::default(), Default::default());
+    let nested = DocSlice::Blocks(vec![
+        Block::new(BlockKind::Quote, "lead").with_children(vec![para("quoted")]),
+    ]);
+    let expected_plain = nested.plain_text();
+    let offer = RichClipboardOffer::default().with_rich_json(nested.encode().unwrap());
+    shallow.paste_clipboard(&offer, Default::default()).unwrap();
+    assert_eq!(shallow.state().total_blocks(), 1);
+    assert_eq!(
+        DocSlice::Blocks(shallow.state().export_blocks()).plain_text(),
+        expected_plain
+    );
+
+    // 5. Host block query reports the widget's own measured height even with IME gap preedit.
+    let mut card_view = view(vec![Block::new(
+        BlockKind::CustomHostBlock {
+            kind: "metric".into(),
+            payload: Default::default(),
+        },
+        "",
+    )]);
+    let mut text_cache = fret_core::text::TextLayoutCache::new();
+    let bounds = fret_render::Rect::new(0., 0., 640., 400.);
+    card_view.prepare_frame(bounds, &mut text_cache);
+    let (card_id, _) = card_view.query().host_blocks().next().unwrap();
+    let receipt = card_view.request_height(card_id).unwrap();
+    assert!(card_view.accept_height(receipt.with_height(80.)));
+    card_view.prepare_frame(bounds, &mut text_cache);
+    let gap_start = DocPoint::new(card_id, 0);
+    card_view.set_selection(gap_start, gap_start).unwrap();
+    let expected = card_view.input_status().stamp();
+    card_view
+        .apply_input(TextInputRequest::SetMarkedText {
+            expected_target: expected.target,
+            expected_content: expected.content,
+            expected_composition: expected.composition,
+            replace_range_utf16: None,
+            text: "preedit".into(),
+            relative_selection_utf16: [7, 7],
+            clauses: vec![],
+        })
+        .unwrap();
+    card_view.prepare_frame(bounds, &mut text_cache);
+    let (_, rect_with_preedit) = card_view.query().host_blocks().next().unwrap();
+    assert_eq!(rect_with_preedit.height, 80.);
+
+    // 6. SelectAll plain paragraph with Bold + InlineObject pasted across CodeBlock -> Paragraph
+    // keeps its inline object and mark losslessly in both selection directions.
+    let mut object = InlineObject::default();
+    object.kind = "chip".into();
+    object.payload = b"ok".to_vec();
+    let mut rich_para = para("");
+    rich_para.content = InlineContent::from_parts(
+        "h\u{fffc}i",
+        vec![(1, object)],
+        vec![MarkSpan::new(0..1, MarkKind::Bold)],
+    )
+    .unwrap();
+    let expected_rich = rich_para.content.clone();
+    let mut rich_src = view(vec![rich_para]);
+    rich_src.select_all().unwrap();
+    let rich_offer = rich_src.copy_selection().unwrap().unwrap();
+    let has_rich = |blocks: &[Block]| blocks.iter().any(|b| b.content == expected_rich);
+    for reverse in [false, true] {
+        let mut mixed = view(vec![
+            Block::new(
+                BlockKind::CodeBlock {
+                    language: "rust".into(),
+                },
+                "let a = 1;",
+            ),
+            para("tail end"),
+        ]);
+        let start = point(&mixed, 0, 4);
+        let end = point(&mixed, 1, 4);
+        if reverse {
+            mixed.set_selection(end, start).unwrap();
+        } else {
+            mixed.set_selection(start, end).unwrap();
+        }
+        mixed
+            .paste_clipboard(&rich_offer, Default::default())
+            .unwrap();
+        assert!(has_rich(&mixed.state().export_blocks()));
+        assert!(mixed.undo().unwrap());
+        assert!(!has_rich(&mixed.state().export_blocks()));
+        assert!(mixed.redo().unwrap());
+        assert!(has_rich(&mixed.state().export_blocks()));
+    }
+}

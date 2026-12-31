@@ -591,24 +591,32 @@ impl VirtualAdapters {
             }
         }
         let mut leases = FxHashMap::default();
+        let need_positions = snapshot
+            .as_window()
+            .is_some_and(|window| window.persisted_keys().next().is_some());
         let mut positions = FxHashMap::default();
         if let Some(old) = self.entries.get(&id)
             && revision.generation == old.revision.generation
         {
-            let registered = old
+            leases = old
                 .leases
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .active
                 .clone();
-            for (key, proof) in registered {
-                if proof.strong_count() != 0
-                    && let Some(position) = snapshot.item_indices(&key)?
-                {
-                    positions.insert(key.clone(), position);
-                    leases.insert(key, proof);
+            // Release the pool lock before calling a provider. Filter the copy in place.
+            for (key, proof) in leases.iter_mut() {
+                if proof.strong_count() != 0 {
+                    if let Some(position) = snapshot.item_indices(key)? {
+                        if need_positions {
+                            positions.insert(key.clone(), position);
+                        }
+                    } else {
+                        *proof = Weak::new();
+                    }
                 }
             }
+            leases.retain(|_, proof| proof.strong_count() != 0);
         }
         if let SnapshotData::Window(window) = &mut snapshot.data {
             window.check_revision()?;
@@ -699,16 +707,15 @@ impl VirtualAdapters {
         })
     }
 
-    /// Reclaims a retiring row's unshared proof into the pool and leases `new_key` in place.
-    pub(crate) fn recycle_row_lease(
-        &self,
-        id: &str,
-        old_lease: VirtualKeyLease,
-        new_key: VirtualItemKey,
-    ) -> Option<VirtualKeyLease> {
-        let entry = self.entries.get(id)?;
-        let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
-        if old_lease.generation == entry.revision.generation
+    pub(crate) fn release_row_lease(&self, id: &str, lease: VirtualKeyLease) {
+        if let Some(entry) = self.entries.get(id) {
+            let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::release_proof(&mut pool, entry.revision.generation, lease);
+        }
+    }
+
+    fn release_proof(pool: &mut LeasePool, generation: u64, old_lease: VirtualKeyLease) {
+        if old_lease.generation == generation
             && Arc::strong_count(&old_lease.proof) == 1
             && pool
                 .active
@@ -720,6 +727,18 @@ impl VirtualAdapters {
                 pool.free_proofs.push(old_lease.proof);
             }
         }
+    }
+
+    /// Reclaims a retiring row's unshared proof into the pool and leases `new_key` in place.
+    pub(crate) fn recycle_row_lease(
+        &self,
+        id: &str,
+        old_lease: VirtualKeyLease,
+        new_key: VirtualItemKey,
+    ) -> Option<VirtualKeyLease> {
+        let entry = self.entries.get(id)?;
+        let mut pool = entry.leases.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::release_proof(&mut pool, entry.revision.generation, old_lease);
         let proof = pool
             .active
             .get(&new_key)

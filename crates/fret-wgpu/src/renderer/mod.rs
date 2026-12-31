@@ -648,6 +648,7 @@ struct Geometry {
     backdrops: Vec<BackdropDraw>,
     render_slots: Vec<RenderSlotEntry>,
     batcher: Batcher,
+    flat_order: geometry::FlatOrder,
     instances: instances::Instances,
     gpu_clips: Vec<clip::GpuClip>,
     shading_extent: [u32; 2],
@@ -814,7 +815,12 @@ impl UiPassState {
         if self.prepared.is_some() && !self.pins_released {
             self.pins_released = true;
             self.glyph_pins.retire();
-            self.glyph_pins = Arc::default();
+            if let Some(pins) = Arc::get_mut(&mut self.glyph_pins) {
+                pins.release_retired();
+            } else {
+                // A recorded pass still owns this set until its submission completes.
+                self.glyph_pins = Arc::default();
+            }
             self.resources.clear();
         }
     }
@@ -980,6 +986,9 @@ pub struct WgpuUiRenderer {
     layer_pipelines: FxHashMap<(PassTargetKey, BlendMode, bool), LayerBlendPipelines>,
     backdrop_pipelines: Option<Box<BackdropPipelines>>,
     admission_limits: GpuAdmissionLimits,
+    faces: warmup::Faces<'static>,
+    #[cfg(test)]
+    collections: usize,
     admission_geometry: Geometry,
     admission_revisions: ResourceRevisions,
     glyph_pin_scratch: Vec<crate::atlas::GlyphPagePin>,
@@ -1084,6 +1093,9 @@ impl WgpuUiRenderer {
             layer_pipelines: FxHashMap::default(),
             backdrop_pipelines: None,
             admission_limits: GpuAdmissionLimits::default(),
+            faces: Default::default(),
+            #[cfg(test)]
+            collections: 0,
             admission_geometry: Geometry::default(),
             admission_revisions: ResourceRevisions::default(),
             glyph_pin_scratch: Vec::new(),

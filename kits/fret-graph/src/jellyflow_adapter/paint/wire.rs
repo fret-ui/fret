@@ -1,7 +1,9 @@
-use super::{dot, fade, mix, polygon, stroke, triangle, xy};
+use super::{
+    WireCap, WireSegmentDesc, dot, fade, mix, polygon, stroke, triangle, wire_segment, xy,
+};
 use crate::{GraphPaint, jellyflow_adapter::EdgeInk};
 use fret_canvas::{Painter2D, Stroke};
-use fret_render::{Color, DrawList};
+use fret_render::{Color, DrawList, MaterialId};
 use jellyflow::{
     CanvasView, EdgeCrossingGap, EdgeCrossingPolicy, EdgeId, EdgeInkInput, EdgeInkPalette,
     EdgeInkPlan, EdgeInkPlanOptions, EdgeMarkerKind, EdgePaintItem, EdgePaintOrderItem, EdgeStyle,
@@ -97,12 +99,15 @@ impl WirePainter {
             if let Some(style) = style {
                 scratch.paint(
                     out,
-                    frame,
-                    commands,
-                    gaps,
-                    live.map(|item| (item, view)),
-                    style,
-                    paint.scale_factor,
+                    StrokeDrawCtx {
+                        frame,
+                        commands,
+                        gaps,
+                        live: live.map(|item| (item, view)),
+                        ink: style,
+                        scale_factor: paint.scale_factor,
+                        wire_material: paint.wire_material,
+                    },
                 );
             }
         };
@@ -177,29 +182,41 @@ impl WirePainter {
         if let Some(ink) = resolve_edge_ink(input, &palette, fade, |c| c.a > 0.) {
             self.scratch.paint(
                 out,
-                frame,
-                &path.commands,
-                &[],
-                None,
-                &ink,
-                paint.scale_factor,
+                StrokeDrawCtx {
+                    frame,
+                    commands: &path.commands,
+                    gaps: &[],
+                    live: None,
+                    ink: &ink,
+                    scale_factor: paint.scale_factor,
+                    wire_material: paint.wire_material,
+                },
             );
         }
     }
 }
 
+struct StrokeDrawCtx<'a> {
+    frame: &'a FramePlan,
+    commands: &'a [PathCommand],
+    gaps: &'a [EdgeCrossingGap],
+    live: Option<(&'a EdgePaintItem, &'a CanvasView)>,
+    ink: &'a ResolvedEdgeInk<Color>,
+    scale_factor: f32,
+    wire_material: Option<MaterialId>,
+}
+
 impl StrokeScratch {
-    #[allow(clippy::too_many_arguments)]
-    fn paint(
-        &mut self,
-        out: &mut DrawList,
-        frame: &FramePlan,
-        commands: &[PathCommand],
-        gaps: &[EdgeCrossingGap],
-        live: Option<(&EdgePaintItem, &CanvasView)>,
-        ink: &ResolvedEdgeInk<Color>,
-        scale_factor: f32,
-    ) {
+    fn paint(&mut self, out: &mut DrawList, ctx: StrokeDrawCtx<'_>) {
+        let StrokeDrawCtx {
+            frame,
+            commands,
+            gaps,
+            live,
+            ink,
+            scale_factor,
+            wire_material,
+        } = ctx;
         let clip = ViewRect::new(ViewPoint::default(), frame.viewport_size);
         let tapered =
             ink.tapered && (ink.width_px != ink.end_width_px || ink.role_multiplier != 1.);
@@ -275,7 +292,14 @@ impl StrokeScratch {
             self.walk.gaps.clear();
         }
         let ribbon = &mut self.ribbon;
-        ribbon.prepare(&mut self.walk.gaps, policy, tapered, ink, &prepared);
+        ribbon.prepare(
+            &mut self.walk.gaps,
+            policy,
+            tapered,
+            wire_material.is_some(),
+            ink,
+            &prepared,
+        );
         let scratch = &mut self.walk;
         let interval = &prepared.interval;
         walk_visible_stroke_runs_with_scratch(
@@ -290,10 +314,21 @@ impl StrokeScratch {
             &mut scratch.intervals,
             &mut scratch.run,
             |run| {
-                if tapered || !ribbon.fades.is_empty() {
+                if tapered {
                     ribbon.paint_run(out, run, &prepared, ink);
                 } else {
-                    paint_uniform_run(out, run, &prepared, ink, scale_factor);
+                    paint_uniform_run(
+                        out,
+                        UniformRunCtx {
+                            run,
+                            prepared: &prepared,
+                            ink,
+                            fades: &ribbon.fades,
+                            stops: &ribbon.stops,
+                            scale_factor,
+                            wire_material,
+                        },
+                    );
                 }
             },
         );
@@ -307,6 +342,7 @@ impl RibbonPainter {
         gaps: &mut [Range<f64>],
         policy: EdgeCrossingPolicy,
         tapered: bool,
+        gpu_wires: bool,
         ink: &ResolvedEdgeInk<Color>,
         prepared: &PreparedEdgeStroke,
     ) {
@@ -317,16 +353,20 @@ impl RibbonPainter {
             &mut self.stops,
         );
         if tapered || !self.fades.is_empty() {
-            // Sample the feather on both sides even on long, straight paths.
-            for span in &self.fades {
-                let cut = jellyflow::halo_fade_boundaries(span);
-                for step in 1..4 {
-                    let delta = (cut.start - span.start) * f64::from(step) / 4.;
-                    self.stops.extend([span.start + delta, span.end - delta]);
+            // CPU/tapered strokes sample crossing feathers in discrete constant-alpha steps;
+            // GPU wires interpolate alpha linearly per pixel across [span.start, cut.start] and
+            // [cut.end, span.end], so only the exact ramp endpoints are needed.
+            if tapered || !gpu_wires {
+                for span in &self.fades {
+                    let cut = jellyflow::halo_fade_boundaries(span);
+                    for step in 1..4 {
+                        let delta = (cut.start - span.start) * f64::from(step) / 4.;
+                        self.stops.extend([span.start + delta, span.end - delta]);
+                    }
                 }
             }
-            if ink.has_gradient {
-                let n = (prepared.total_length_px / 5.).ceil().clamp(1., 1024.) as usize;
+            if tapered && ink.has_gradient {
+                let n = (prepared.total_length_px / 8.).ceil().clamp(1., 128.) as usize;
                 self.stops
                     .extend((1..n).map(|i| prepared.total_length_px * i as f64 / n as f64));
             }
@@ -374,46 +414,259 @@ impl RibbonPainter {
     }
 }
 
-fn paint_uniform_run(
-    out: &mut DrawList,
-    run: &[StrokeSample],
-    prepared: &PreparedEdgeStroke,
-    ink: &ResolvedEdgeInk<Color>,
+struct UniformRunCtx<'a> {
+    run: &'a [StrokeSample],
+    prepared: &'a PreparedEdgeStroke,
+    ink: &'a ResolvedEdgeInk<Color>,
+    fades: &'a [Range<f64>],
+    stops: &'a [f64],
     scale_factor: f32,
-) {
-    let mut overlap = 0.0;
-    for pair in run.windows(2) {
-        let [a, b] = [pair[0], pair[1]];
+    wire_material: Option<MaterialId>,
+}
+
+fn unit_dir(from: ViewPoint, to: ViewPoint) -> Option<[f32; 2]> {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let len = dx.hypot(dy);
+    (len > 1e-4 && len.is_finite()).then_some([dx / len, dy / len])
+}
+
+/// Computes the half-angle miter tangent `k = dot(other, norm(cur)) / (1 + dot(other, cur))`
+/// for a join between adjacent unit directions, returning `None` for acute hairpins (`dot <= -0.2`).
+fn bisector_miter_k(cur: [f32; 2], other: [f32; 2]) -> Option<f32> {
+    let dot = cur[0] * other[0] + cur[1] * other[1];
+    if dot <= -0.2 {
+        return None;
+    }
+    let norm_cur = [-cur[1], cur[0]];
+    let k = (other[0] * norm_cur[0] + other[1] * norm_cur[1]) / (1.0 + dot);
+    k.is_finite().then_some(k)
+}
+
+fn distance_to_nearest_halo_cut(fades: &[Range<f64>], d: f64) -> f64 {
+    let mut best = f64::INFINITY;
+    for span in fades {
+        let cut = jellyflow::halo_fade_boundaries(span);
+        let dist = if d < cut.start {
+            cut.start - d
+        } else if d > cut.end {
+            d - cut.end
+        } else {
+            0.0
+        };
+        best = best.min(dist);
+    }
+    best
+}
+
+fn paint_uniform_run(out: &mut DrawList, ctx: UniformRunCtx<'_>) {
+    let UniformRunCtx {
+        run,
+        prepared,
+        ink,
+        fades,
+        stops,
+        scale_factor,
+        wire_material,
+    } = ctx;
+    let run_start_d = run.first().map_or(0.0, |s| s.distance_px);
+    let run_end_d = run.last().map_or(0.0, |s| s.distance_px);
+    let half_w = f64::from(ink.width_px * 0.5);
+    let mut overlap = 0.0f32;
+    let mut prev_opaque = false;
+    let emit_subspan = |out: &mut DrawList,
+                        a: StrokeSample,
+                        b: StrokeSample,
+                        d0: f64,
+                        d1: f64,
+                        prev_dir: Option<[f32; 2]>,
+                        next_dir: Option<[f32; 2]>,
+                        overlap: &mut f32,
+                        prev_opaque: &mut bool| {
         let span = b.distance_px - a.distance_px;
-        // Sample color even on long straight segments.
+        let sub_span = d1 - d0;
+        if span <= 0. || sub_span <= 0. {
+            return;
+        }
+        let p_at = |d: f64| {
+            let u = ((d - a.distance_px) / span).clamp(0., 1.) as f32;
+            [
+                a.point.x + (b.point.x - a.point.x) * u,
+                a.point.y + (b.point.y - a.point.y) * u,
+            ]
+        };
+        if let Some(material) = wire_material {
+            let from = p_at(d0);
+            let to = p_at(d1);
+            let mut color_a = mix(
+                ink.start_color,
+                ink.end_color,
+                prepared.interval.progress(d0) as f32,
+            );
+            let mut color_b = mix(
+                ink.start_color,
+                ink.end_color,
+                prepared.interval.progress(d1) as f32,
+            );
+            if !fades.is_empty() {
+                color_a = fade(color_a, crossing_coverage(fades, d0));
+                color_b = fade(color_b, crossing_coverage(fades, d1));
+            }
+            if color_a.a > 0. || color_b.a > 0. {
+                let cur_dir = unit_dir(a.point, b.point);
+                let pick_cap = |d: f64,
+                                at_run_edge: bool,
+                                at_poly_vertex: bool,
+                                endpoint_alpha: f32,
+                                neighbor_dir: Option<[f32; 2]>|
+                 -> WireCap {
+                    if at_run_edge || endpoint_alpha <= 0. {
+                        return WireCap::Butt;
+                    }
+                    // Collinear internal splits (Halo fade shoulders, gradient stops) use an exact
+                    // perpendicular half-open seam so adjacent segments never double-AA.
+                    if !at_poly_vertex {
+                        return WireCap::Miter(0.0);
+                    }
+                    let clearance = (d - run_start_d)
+                        .min(run_end_d - d)
+                        .min(distance_to_nearest_halo_cut(fades, d));
+                    // Round caps only when fully opaque AND strictly unable to protrude into any
+                    // run boundary, gap, dash, or Halo cut.
+                    if color_a.a >= 0.999 && color_b.a >= 0.999 && clearance >= half_w + 0.5 {
+                        return WireCap::Round;
+                    }
+                    if let (Some(cur), Some(other)) = (cur_dir, neighbor_dir)
+                        && let Some(k) = bisector_miter_k(cur, other)
+                    {
+                        let miter_reach = half_w * f64::from(k.abs().min(1.25));
+                        if clearance >= miter_reach + 0.5 {
+                            return WireCap::Miter(k);
+                        }
+                        return WireCap::Miter(0.0);
+                    }
+                    WireCap::Butt
+                };
+                let start_cap = pick_cap(
+                    d0,
+                    d0 <= run_start_d + 1e-4,
+                    d0 <= a.distance_px + 1e-4,
+                    color_a.a,
+                    prev_dir,
+                );
+                let end_cap = pick_cap(
+                    d1,
+                    d1 >= run_end_d - 1e-4,
+                    d1 >= b.distance_px - 1e-4,
+                    color_b.a,
+                    next_dir,
+                );
+                wire_segment(
+                    out,
+                    WireSegmentDesc {
+                        material,
+                        start: from,
+                        end: to,
+                        width: ink.width_px,
+                        scale: scale_factor,
+                        start_cap,
+                        end_cap,
+                        start_color: color_a,
+                        end_color: color_b,
+                    },
+                );
+            }
+            return;
+        }
         let n = if ink.has_gradient {
-            (span / 5.).ceil().clamp(1., 128.) as usize
+            (sub_span / 8.).ceil().clamp(1., 128.) as usize
         } else {
             1
         };
-        let mut from = xy(a.point);
+        let mut from = p_at(d0);
         for i in 1..=n {
-            let t = i as f32 / n as f32;
-            let to = [
-                a.point.x + (b.point.x - a.point.x) * t,
-                a.point.y + (b.point.y - a.point.y) * t,
-            ];
-            let mid = prepared
-                .interval
-                .progress(a.distance_px + span * (i as f64 - 0.5) / n as f64)
-                as f32;
-            let color = mix(ink.start_color, ink.end_color, mid);
+            let seg_d0 = d0 + sub_span * (i - 1) as f64 / n as f64;
+            let seg_d1 = d0 + sub_span * i as f64 / n as f64;
+            let to = p_at(seg_d1);
+            let mid_d = (seg_d0 + seg_d1) * 0.5;
+            let mid = prepared.interval.progress(mid_d) as f32;
+            let mut color = mix(ink.start_color, ink.end_color, mid);
+            if !fades.is_empty() {
+                color = fade(color, crossing_coverage(fades, mid_d));
+            }
+            let seg_len = (seg_d1 - seg_d0) as f32;
+            let opaque = color.a >= 1.0;
             // Cover the antialiased butt joint inside an opaque run. Keep
-            // exact ends at dashes, crossing gaps and translucent fades.
+            // exact ends at dashes, crossing gaps and translucent halo fades.
             let mut start = from;
-            if color.a >= 1.0 && span > 0. {
-                let factor = overlap * n as f32 / span as f32;
+            if opaque && *prev_opaque && seg_len > 0. {
+                let factor = *overlap / seg_len;
                 start[0] -= (to[0] - from[0]) * factor;
                 start[1] -= (to[1] - from[1]) * factor;
             }
-            overlap = (0.5 / scale_factor.max(0.5)).min(span as f32 / n as f32);
-            Painter2D::emit_segments(out, [[start, to]], stroke(color, ink.width_px));
+            *overlap = (0.5 / scale_factor.max(0.5)).min(seg_len);
+            *prev_opaque = opaque;
+            if color.a > 0. {
+                Painter2D::emit_segments(out, [[start, to]], stroke(color, ink.width_px));
+            }
             from = to;
+        }
+    };
+    for (seg_idx, pair) in run.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]];
+        let prev_dir = seg_idx
+            .checked_sub(1)
+            .and_then(|p| unit_dir(run[p].point, a.point));
+        let next_dir = run
+            .get(seg_idx + 2)
+            .and_then(|n| unit_dir(b.point, n.point));
+        if stops.is_empty() {
+            emit_subspan(
+                out,
+                a,
+                b,
+                a.distance_px,
+                b.distance_px,
+                prev_dir,
+                next_dir,
+                &mut overlap,
+                &mut prev_opaque,
+            );
+            continue;
+        }
+        let mut cursor = a.distance_px;
+        let idx = stops.partition_point(|&s| s <= cursor);
+        for &stop in &stops[idx..] {
+            if stop >= b.distance_px {
+                break;
+            }
+            if stop > cursor {
+                emit_subspan(
+                    out,
+                    a,
+                    b,
+                    cursor,
+                    stop,
+                    prev_dir,
+                    next_dir,
+                    &mut overlap,
+                    &mut prev_opaque,
+                );
+                cursor = stop;
+            }
+        }
+        if b.distance_px > cursor {
+            emit_subspan(
+                out,
+                a,
+                b,
+                cursor,
+                b.distance_px,
+                prev_dir,
+                next_dir,
+                &mut overlap,
+                &mut prev_opaque,
+            );
         }
     }
 }

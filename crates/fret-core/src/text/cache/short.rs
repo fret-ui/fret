@@ -7,21 +7,28 @@ use rustc_hash::FxHasher;
 
 use super::{Length, ResolvedTextStyle, TextLayout, TextStyle, hash_resolved_style, layout_bytes};
 
-const MAX_SLOTS: usize = 128;
-const MAX_TEXT: usize = 64;
+const MAX_SLOTS: usize = 2048;
+const EMPTY: u16 = u16::MAX;
+const MAX_TEXT: usize = 256;
 const MIN_SLOT_BYTES: usize = 3_584;
-const MAX_SLOT_BYTES: usize = 20 * 1024;
+const MAX_SLOT_BYTES: usize = 96 * 1024;
 
-struct SharedLine {
+pub(super) struct SharedLine {
+    pub(super) metrics: super::measured::Metrics,
+    pub(super) width: super::WidthKey,
+    pub(super) canonical: Option<f32>,
+    bucket: u16,
+    next: u16,
     text: Box<str>,
     style: TextStyle,
-    layout: Arc<TextLayout>,
+    pub(super) layout: Arc<TextLayout>,
     bytes: usize,
     touched: bool,
 }
 
-/// Direct-mapped pool of immutable, width-independent public lines. The node LRU still
-/// owns each node's glyphs, width probes and editor state.
+/// A bounded clock LRU of public shapes. Hash chains share the entire slot
+/// arena, so colliding labels can coexist even at high occupancy. The font
+/// revision scopes the table: TextShaper clears it on every font change.
 /// Small budgets prioritize the node LRU until a shared slot can hold a useful shaped label.
 pub(super) struct ShortLayouts {
     slots: Vec<Option<SharedLine>>,
@@ -29,6 +36,7 @@ pub(super) struct ShortLayouts {
     total_budget: usize,
     used_bytes: usize,
     hand: usize,
+    heads: Vec<u16>,
 }
 
 impl ShortLayouts {
@@ -44,6 +52,7 @@ impl ShortLayouts {
             total_budget: if slot_count == 0 { 0 } else { budget },
             used_bytes: 0,
             hand: 0,
+            heads: Vec::new(),
         }
     }
 
@@ -52,7 +61,7 @@ impl ShortLayouts {
     }
 
     fn payload_budget(&self) -> usize {
-        self.total_budget - self.slot_count * size_of::<Option<SharedLine>>()
+        self.total_budget - self.slot_count * (size_of::<Option<SharedLine>>() + size_of::<u16>())
     }
 
     fn entry_limit(&self) -> usize {
@@ -62,6 +71,7 @@ impl ShortLayouts {
 
     pub(super) fn clear(&mut self) {
         self.slots.clear();
+        self.heads.clear();
         self.used_bytes = 0;
         self.hand = 0;
     }
@@ -75,8 +85,6 @@ impl ShortLayouts {
         if self.slot_count == 0
             || text.is_empty()
             || text.len() > MAX_TEXT
-            || text.trim() != text
-            || text.chars().any(char::is_control)
             || style.font_family.len() > MAX_TEXT
             || style.locale.is_some_and(|locale| locale.len() > MAX_TEXT)
             || style.font_features.spilled()
@@ -92,22 +100,38 @@ impl ShortLayouts {
         Some(hash.finish() as usize & (self.slot_count - 1))
     }
 
-    pub(super) fn get(
+    pub(super) fn find(
+        &mut self,
+        home: usize,
+        text: &str,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+    ) -> Option<&mut SharedLine> {
+        let mut cursor = *self.heads.get(home)?;
+        while cursor != EMPTY {
+            let line = self.slots[usize::from(cursor)].as_ref()?;
+            if line.text.as_ref() == text
+                && line.layout.scale() == scale
+                && line.style.font_size == Length::Px(style.font_size)
+                && line.style.resolved(style.font_size) == style
+            {
+                let line = self.slots[usize::from(cursor)].as_mut()?;
+                line.touched = true;
+                return Some(line);
+            }
+            cursor = line.next;
+        }
+        None
+    }
+    #[cfg(test)]
+    fn get(
         &mut self,
         slot: usize,
         text: &str,
         style: ResolvedTextStyle<'_>,
         scale: f32,
     ) -> Option<Arc<TextLayout>> {
-        let line = self.slots.get_mut(slot)?.as_mut()?;
-        (line.text.as_ref() == text
-            && line.layout.scale() == scale
-            && line.style.font_size == Length::Px(style.font_size)
-            && line.style.resolved(style.font_size) == style)
-            .then(|| {
-                line.touched = true;
-                Arc::clone(&line.layout)
-            })
+        Some(Arc::clone(&self.find(slot, text, style, scale)?.layout))
     }
 
     pub(super) fn insert(
@@ -117,25 +141,36 @@ impl ShortLayouts {
         style: ResolvedTextStyle<'_>,
         layout: &Arc<TextLayout>,
     ) {
-        let bytes = layout_bytes(layout).saturating_add(3 * MAX_TEXT);
+        let bytes = layout_bytes(layout).saturating_add(
+            text.len() + style.font_family.len() + style.locale.map_or(0, |s| s.len()),
+        );
         if slot >= self.slot_count || bytes > self.entry_limit() {
             return;
         }
         self.slots.reserve_exact(self.slot_count - self.slots.len());
         self.slots.resize_with(self.slot_count, || None);
-        self.remove(slot);
+        self.heads.resize(self.slot_count, EMPTY);
+        let home = slot;
         let remaining = self.payload_budget() - bytes;
-        while self.used_bytes > remaining {
+        let mut free = None;
+        while free.is_none() || self.used_bytes > remaining {
             let candidate = self.hand;
             self.hand = (self.hand + 1) & (self.slot_count - 1);
-            if self.slots[candidate]
-                .as_mut()
-                .is_some_and(|line| !std::mem::take(&mut line.touched))
-            {
+            if let Some(line) = self.slots[candidate].as_mut() {
+                if std::mem::take(&mut line.touched) {
+                    continue;
+                }
                 self.remove(candidate);
             }
+            free = Some(candidate);
         }
+        let Some(slot) = free else { return };
         self.slots[slot] = Some(SharedLine {
+            bucket: home as u16,
+            next: std::mem::replace(&mut self.heads[home], slot as u16),
+            metrics: Default::default(),
+            width: None,
+            canonical: super::canonical_width(layout, style),
             text: text.into(),
             style: style.to_cached(),
             layout: Arc::clone(layout),
@@ -147,6 +182,22 @@ impl ShortLayouts {
 
     fn remove(&mut self, slot: usize) {
         if let Some(line) = self.slots[slot].take() {
+            let head = &mut self.heads[usize::from(line.bucket)];
+            if *head == slot as u16 {
+                *head = line.next;
+            } else {
+                let mut cursor = *head;
+                while cursor != EMPTY {
+                    let Some(prev) = self.slots[usize::from(cursor)].as_mut() else {
+                        unreachable!()
+                    };
+                    if prev.next == slot as u16 {
+                        prev.next = line.next;
+                        break;
+                    }
+                    cursor = prev.next;
+                }
+            }
             self.used_bytes -= line.bytes;
         }
     }
@@ -154,13 +205,74 @@ impl ShortLayouts {
 
 fn minimum_slot_bytes() -> usize {
     MIN_SLOT_BYTES
-        .max(size_of::<Option<SharedLine>>() + layout_bytes(&TextLayout::new()) + 3 * MAX_TEXT)
+        .max(size_of::<Option<SharedLine>>() + layout_bytes(&TextLayout::new()) + MAX_TEXT)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{DEFAULT_LAYOUT_BUDGET, TextLayoutCache};
     use super::*;
+
+    #[test]
+    fn style_hash_distinguishes_line_layout_policies() {
+        use crate::text::{
+            Alignment, OverflowWrap, TextBoxTrim, TextOverflow, WhiteSpace, WordBreak,
+        };
+        let hash = |style: TextStyle| {
+            let mut state = FxHasher::default();
+            hash_resolved_style(style.resolved(16.), 1., &mut state);
+            state.finish()
+        };
+        let baseline = hash(TextStyle::default());
+        for style in [
+            TextStyle::default().with(|s| s.wrap = false),
+            TextStyle::default().with(|s| s.white_space = WhiteSpace::Pre),
+            TextStyle::default().with(|s| s.alignment = Alignment::Center),
+            TextStyle::default().with(|s| s.overflow_wrap = OverflowWrap::Anywhere),
+            TextStyle::default().with(|s| s.word_break = WordBreak::BreakAll),
+            TextStyle::default().with(|s| s.text_overflow = TextOverflow::Ellipsis),
+            TextStyle::default().with(|s| s.max_lines = std::num::NonZeroU32::new(1)),
+            TextStyle::default().with(|s| s.text_box_trim = TextBoxTrim::CapBaseline),
+        ] {
+            assert_ne!(hash(style), baseline);
+        }
+    }
+
+    #[test]
+    fn equivalent_float_inputs_share_one_shape_and_slot() {
+        use crate::{
+            NodeKind, NodeStyle, UiTree,
+            text::{FontStyle, LineHeight},
+        };
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        for i in 0..32 {
+            let zero = if i % 2 == 0 { -0. } else { 0. };
+            let invalid = f32::from_bits(0x7fc0_0000 + i);
+            let style = TextStyle::default().with(|s| {
+                s.letter_spacing = zero;
+                s.word_spacing = zero;
+                s.line_height = LineHeight::Absolute(zero);
+                s.font_style = FontStyle::Oblique(Some(invalid));
+                s.font_variations.push((*b"wdth", zero));
+                s.font_variations.push((*b"wght", invalid));
+                s.decoration.thickness = Some(invalid);
+                s.decoration.offset = Some(invalid);
+            });
+            let id = tree.spawn(NodeKind::Text("same".into()), NodeStyle::default());
+            cache.shape_glyph_runs((tree.id(), id), "same", style.resolved(16.), None, 1.);
+        }
+        let pool = &cache.shaper.short_layouts;
+        assert_eq!(pool.slots.iter().flatten().count(), 1);
+        assert_eq!(pool.hand, 1);
+        let style = &pool.slots[0].as_ref().unwrap().style;
+        assert_eq!(style.font_variations.as_slice(), &[(*b"wdth", 0.)]);
+        assert_eq!(style.font_variations[0].1.to_bits(), 0);
+        assert_eq!(style.font_style, FontStyle::Oblique(None));
+        assert_eq!(style.decoration.offset, None);
+        assert_eq!(style.decoration.thickness, None);
+    }
 
     #[test]
     fn capacity_adapts_without_rounding_down_the_enabled_budget() {
@@ -171,7 +283,7 @@ mod tests {
             (minimum_slot_bytes() + 1, 1),
             (7 * (minimum_slot_bytes() + 1), 4),
             (512 * 1024, 128),
-            (usize::MAX, 128),
+            (usize::MAX, MAX_SLOTS),
         ] {
             let pool = ShortLayouts::new(budget);
             assert_eq!(pool.slot_count, slots);
@@ -181,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn comparison_checks_the_original_key_and_collisions_replace_only_one_slot() {
+    fn comparison_checks_the_original_key_and_collisions_share_a_set() {
         let mut pool = ShortLayouts::new(512 * 1024);
         let style = TextStyle::default();
         let resolved = style.resolved(16.0);
@@ -216,7 +328,7 @@ mod tests {
         );
         assert!(pool.get(home, "first", resolved, scale + 1.0).is_none());
         pool.insert(home, &collision, resolved, &layout);
-        assert!(pool.get(home, "first", resolved, scale).is_none());
+        assert!(pool.get(home, "first", resolved, scale).is_some());
         assert!(pool.get(home, &collision, resolved, scale).is_some());
         assert!(pool.get(other_slot, &other, resolved, scale).is_some());
         pool.clear();
@@ -244,13 +356,13 @@ mod tests {
         let mut cache = TextLayoutCache::new();
         assert_eq!(cache.register_font_bytes(font_test_data::AHEM), 1);
         let mut pool = std::mem::replace(&mut cache.shaper.short_layouts, ShortLayouts::new(0));
-        assert_eq!(pool.budget(), DEFAULT_LAYOUT_BUDGET / 16);
+        assert_eq!(pool.budget(), DEFAULT_LAYOUT_BUDGET / 5);
         let style = TextStyle::default();
         let style = style.resolved(16.0);
-        let mut labels = [const { None }; MAX_SLOTS];
+        let mut labels = vec![None; pool.slot_count];
         for len in [16, 32, 60, 4] {
-            for index in 0..4096 {
-                let label = format!("t{index:0>width$x}", width = len - 1);
+            for index in 0..65536 {
+                let label = format!("{index:0>len$x}");
                 assert_eq!(label.len(), len);
                 let slot = pool.slot(&label, style, 1.0).unwrap();
                 if labels[slot].is_none() {

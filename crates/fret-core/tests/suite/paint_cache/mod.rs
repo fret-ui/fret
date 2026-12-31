@@ -175,3 +175,79 @@ fn coarse_capture_reuses_storage_and_preserves_every_command() {
         assert_eq!(seen, [true; 4]);
     }
 }
+
+#[test]
+fn local_geometry_and_open_popover_preserve_other_rows() {
+    use fret_core::behaviors::{Layer, LayerKind, OpenPresentation};
+    let (mut tree, root, last) = grid();
+    let (mut text, mut paint, mut list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    paint.enable_damage_tracking();
+    let mut draw = |tree: &UiTree| {
+        extract_draw_list_unobserved(tree, root, &mut text, &mut paint, 1., &mut list);
+        let mut fresh = DrawList::new();
+        extract_draw_list_unobserved(
+            tree,
+            root,
+            &mut text,
+            &mut PaintCache::new(),
+            1.,
+            &mut fresh,
+        );
+        assert_eq!(list.fingerprint(), fresh.fingerprint());
+        paint.last_stats().subtree_hits
+    };
+    draw(&tree);
+    tree.node_mut(last)
+        .unwrap()
+        .edit_style(|s| s.width = Length::Px(5.))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([960., 768.])));
+    assert_eq!(draw(&tree), 98);
+    let popover = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.open_presentation(OpenPresentation::surface(
+        root,
+        Layer::new(popover, LayerKind::Popover),
+    ))
+    .unwrap();
+    place(&mut tree, popover, Rect::new(20., 20., 60., 80.));
+    color(&mut tree, popover, Color::BLACK);
+    assert_eq!(draw(&tree), 99);
+    place(&mut tree, popover, Rect::new(25., 21., 60., 80.));
+    assert_eq!(draw(&tree), 99);
+}
+
+#[test]
+fn clean_extraction_preserves_only_the_matching_list() {
+    use fret_core::paint::extract_draw_list;
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    place(&mut tree, root, Rect::new(0., 0., 100., 100.));
+    color(&mut tree, root, Color::WHITE);
+    let (mut text, mut paint, mut list) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    let mut draw = |tree: &UiTree, text: &mut TextLayoutCache, list: &mut DrawList, scale| {
+        extract_draw_list(tree, root, text, &mut paint, scale, list);
+        assert_eq!(list.commands().len(), 1);
+        list.cache_key()
+    };
+    let first = draw(&tree, &mut text, &mut list, 1.);
+    assert_eq!(draw(&tree, &mut text, &mut list, 1.), first);
+    color(&mut tree, root, Color::BLACK);
+    tree.clear_dirty();
+    let second = draw(&tree, &mut text, &mut list, 1.);
+    assert_ne!(first, second);
+    list.clear();
+    let third = draw(&tree, &mut text, &mut list, 1.);
+    assert_ne!(second, third);
+    let scaled = draw(&tree, &mut text, &mut list, 1.25);
+    assert_ne!(third, scaled);
+    text.register_font_bytes(font_test_data::AHEM);
+    assert_ne!(scaled, draw(&tree, &mut text, &mut list, 1.25));
+    assert_ne!(
+        scaled.id,
+        draw(&tree, &mut text, &mut DrawList::new(), 1.25).id
+    );
+}

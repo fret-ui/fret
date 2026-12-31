@@ -279,8 +279,25 @@ struct MountedControls {
     relative_lengths: FxHashSet<ControlId>,
     revision: ControllerRevision,
     ids: FxHashSet<ControlId>,
+    // Only these families consume property changes on otherwise unbound descendants.
+    fields: usize,
+    content_owners: usize,
+    menus: usize,
     attached: FxHashSet<ControlId>,
     delta: MountDelta,
+}
+
+impl MountedControls {
+    fn descendant_watchers(&mut self, control: &ControlState) -> Option<&mut usize> {
+        match control.behavior {
+            Behavior::Form(_) if control.spec.kind == crate::ControlKind::Field => {
+                Some(&mut self.fields)
+            }
+            Behavior::Collection(_) | Behavior::Layers(_) => Some(&mut self.content_owners),
+            Behavior::Menus(_) => Some(&mut self.menus),
+            _ => None,
+        }
+    }
 }
 
 fn live_children<'a>(
@@ -302,6 +319,10 @@ enum LifecycleRetire {
 
 #[derive(Debug, Default)]
 struct RuntimeScratch {
+    // Mounts without controllers have no MountedControls to retain delta capacity.
+    unowned_delta: MountDelta,
+    #[cfg(test)]
+    control_nodes_visited: usize,
     seat_scope_candidates: FxHashMap<SeatId, OccupantId>,
     value_output: Vec<ControlId>,
     value_output_seen: FxHashSet<ControlId>,
@@ -720,12 +741,7 @@ impl BaseRuntime {
     ) -> bool {
         if self.owns(tree, store) && self.check_bundle_owner(tree, store, mount).is_ok() {
             let instance = mount.root_instance();
-            let mut delta = self
-                .mount_controls
-                .get_mut(&instance)
-                .map_or_else(MountDelta::default, |mounted| {
-                    std::mem::take(&mut mounted.delta)
-                });
+            let mut delta = self.take_mount_delta(instance);
             mount.take_delta_into(store, &mut delta);
             self.reconcile_controls(tree, store, mount, &delta);
             self.recycle_mount_delta(instance, delta);
@@ -1139,6 +1155,32 @@ impl BaseRuntime {
         mount: &fret_data::runtime::MountedBundle,
         delta: &MountDelta,
     ) {
+        self.reconcile_mount_delta(tree, store, mount, delta);
+        // These also settle state belonging to other mounts on this tree.
+        self.sync_changed_tab_panels(tree, delta);
+        self.sync_layer_accessibility_preferences(tree, Some(store));
+        self.resume_delegated_menu_closes(tree, store);
+        self.resume_popup_contexts(tree, store);
+        self.sync_open_menus(tree, Some(mount.root_instance()));
+        self.reconcile_radial_routing(tree);
+    }
+
+    fn active_mount_controls(&self, instance: InstanceId) -> Option<&MountedControls> {
+        if self.controls.is_empty() {
+            return None;
+        }
+        self.mount_controls
+            .get(&instance)
+            .filter(|m| !m.ids.is_empty())
+    }
+
+    fn reconcile_mount_delta(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+        delta: &MountDelta,
+    ) {
         let instance = mount.root_instance();
         if mount.root() != NodeId::default() {
             for &node in &delta.removed {
@@ -1253,18 +1295,25 @@ impl BaseRuntime {
                         self.sync_menu_node_key(tree, store, mount, id, node);
                     }
                 }
-                self.mount_controls
-                    .entry(instance)
-                    .or_insert_with(|| MountedControls {
-                        view,
-                        relative_lengths: FxHashSet::default(),
-                        revision: mount.controller_revision(),
-                        ids: FxHashSet::default(),
-                        attached: FxHashSet::default(),
-                        delta: MountDelta::default(),
-                    })
-                    .ids
-                    .insert(id);
+                let mounted =
+                    self.mount_controls
+                        .entry(instance)
+                        .or_insert_with(|| MountedControls {
+                            view,
+                            relative_lengths: FxHashSet::default(),
+                            revision: mount.controller_revision(),
+                            ids: FxHashSet::default(),
+                            fields: 0,
+                            content_owners: 0,
+                            menus: 0,
+                            attached: FxHashSet::default(),
+                            delta: MountDelta::default(),
+                        });
+                if mounted.ids.insert(id)
+                    && let Some(count) = mounted.descendant_watchers(&self.controls[id])
+                {
+                    *count += 1;
+                }
                 self.scratch.value_output.reserve(self.controls.len());
                 self.scratch.value_output_seen.reserve(self.controls.len());
                 affected.push(id);
@@ -1314,14 +1363,6 @@ impl BaseRuntime {
             }
         }
         self.publish_parts(removed, added);
-        for &node in &delta.reordered {
-            if let Some(id) = self
-                .mount_control(instance, node)
-                .or_else(|| self.mount_control(instance, boundary(tree, mount, node)?))
-            {
-                parts_dirty.insert(id);
-            }
-        }
         for node in &delta.removed {
             self.index.authored_read_only.remove(node);
         }
@@ -1344,27 +1385,53 @@ impl BaseRuntime {
                 tree.set_pseudo_state(node, PseudoState::READ_ONLY, read_only);
             }
         }
-        for &node in delta.dirty_parents.iter().chain(&delta.spawned) {
-            affected.extend(
-                self.enclosing_fields(tree, node)
-                    .filter(|&id| self.control_owned_by(id, instance)),
-            );
-        }
-        for &node in &delta.spawned {
-            if let Some(menu_id) = self
+        // Structural deltas can introduce the first control or retire the last one.
+        // Native editors, portals and seat scopes above remain live in both cases.
+        let Some(mounted) = self.active_mount_controls(instance) else {
+            affected.clear();
+            self.scratch.affected_controls = affected;
+            return;
+        };
+        let fields = mounted.fields != 0;
+        let content = mounted.content_owners != 0;
+        let menus = mounted.menus != 0;
+        for &node in &delta.reordered {
+            if let Some(id) = self
                 .mount_control(instance, node)
-                .filter(|&id| matches!(self.controls[id].behavior, Behavior::Menus(_)))
+                .or_else(|| self.mount_control(instance, boundary(tree, mount, node)?))
             {
-                let _ = self.sync_menu_node_key(tree, store, mount, menu_id, node);
+                parts_dirty.insert(id);
             }
-            if let Some(menu_id) = self
-                .enclosing_menu_trigger(tree, node)
-                .filter(|&id| self.control_owned_by(id, instance))
-            {
-                let _ = self.sync_menu_node_key(tree, store, mount, menu_id, node);
+        }
+        if fields {
+            for &node in delta.dirty_parents.iter().chain(&delta.spawned) {
+                affected.extend(
+                    self.enclosing_fields(tree, node)
+                        .filter(|&id| self.control_owned_by(id, instance)),
+                );
+            }
+        }
+        if menus {
+            for &node in &delta.spawned {
+                if let Some(menu_id) = self
+                    .mount_control(instance, node)
+                    .filter(|&id| matches!(self.controls[id].behavior, Behavior::Menus(_)))
+                {
+                    let _ = self.sync_menu_node_key(tree, store, mount, menu_id, node);
+                }
+                if let Some(menu_id) = self
+                    .enclosing_menu_trigger(tree, node)
+                    .filter(|&id| self.control_owned_by(id, instance))
+                {
+                    let _ = self.sync_menu_node_key(tree, store, mount, menu_id, node);
+                }
             }
         }
         for &node in &delta.props_changed {
+            #[cfg(test)]
+            {
+                self.scratch.control_nodes_visited += 1;
+            }
             if let Some(id) = self.mount_control(instance, node) {
                 affected.push(id);
                 if matches!(self.controls[id].behavior, Behavior::Menus(_))
@@ -1373,33 +1440,40 @@ impl BaseRuntime {
                     self.bump_menu_trigger_binding(tree, id, node);
                 }
             }
-            // An editor or wrapper inside an input part can change the Field's chosen target.
-            affected.extend(
-                self.enclosing_fields(tree, node)
-                    .filter(|&id| self.control_owned_by(id, instance)),
-            );
-            affected.extend(
-                std::iter::successors(Some(node), |&node| tree.parent(node))
-                    .filter_map(|ancestor| {
-                        self.part_owner(ancestor)
-                            .filter(|owner| {
-                                self.control_owned_by(owner.control, instance)
-                                    && (owner.part == registry::CONTENT
-                                        || (owner.part == registry::TRIGGER
-                                            && matches!(
-                                                self.controls[owner.control].behavior,
-                                                Behavior::Collection(_)
-                                            )))
-                            })
-                            .map(|owner| owner.control)
-                            .or_else(|| {
-                                self.mount_control(instance, ancestor).filter(|&id| {
-                                    matches!(self.controls[id].behavior, Behavior::Collection(_))
+            if fields {
+                // An editor or wrapper inside an input part can change the Field's chosen target.
+                affected.extend(
+                    self.enclosing_fields(tree, node)
+                        .filter(|&id| self.control_owned_by(id, instance)),
+                );
+            }
+            if content {
+                affected.extend(
+                    std::iter::successors(Some(node), |&node| tree.parent(node))
+                        .filter_map(|ancestor| {
+                            self.part_owner(ancestor)
+                                .filter(|owner| {
+                                    self.control_owned_by(owner.control, instance)
+                                        && (owner.part == registry::CONTENT
+                                            || (owner.part == registry::TRIGGER
+                                                && matches!(
+                                                    self.controls[owner.control].behavior,
+                                                    Behavior::Collection(_)
+                                                )))
                                 })
-                            })
-                    })
-                    .filter(|&id| self.ancestry_prop_change_affects_content(tree, store, id)),
-            );
+                                .map(|owner| owner.control)
+                                .or_else(|| {
+                                    self.mount_control(instance, ancestor).filter(|&id| {
+                                        matches!(
+                                            self.controls[id].behavior,
+                                            Behavior::Collection(_)
+                                        )
+                                    })
+                                })
+                        })
+                        .filter(|&id| self.ancestry_prop_change_affects_content(tree, store, id)),
+                );
+            }
             if let Some(owner) = self
                 .part_owner(node)
                 .filter(|owner| self.control_owned_by(owner.control, instance))
@@ -1432,9 +1506,10 @@ impl BaseRuntime {
                     parts_dirty.insert(owner.control);
                 }
             }
-            if let Some(menu_id) = self
-                .enclosing_menu_trigger(tree, node)
-                .filter(|&id| self.control_owned_by(id, instance))
+            if menus
+                && let Some(menu_id) = self
+                    .enclosing_menu_trigger(tree, node)
+                    .filter(|&id| self.control_owned_by(id, instance))
                 && !delta.spawned.contains(&node)
                 && self.sync_menu_wrapped_key(tree, store, mount, menu_id, node)
             {
@@ -1443,21 +1518,24 @@ impl BaseRuntime {
             }
         }
         for &node in &delta.sessions_reset {
-            if let Some(owner) = self.part_owner(node)
+            #[cfg(test)]
+            {
+                self.scratch.control_nodes_visited += 1;
+            }
+            let part = self
+                .part_owner(node)
+                .filter(|owner| self.control_owned_by(owner.control, instance));
+            if let Some(owner) = part
                 && (owner.part == collection::OPTION
                     || matches!(
                         self.controls[owner.control].behavior,
                         Behavior::SlotTransfer(_) | Behavior::Sortable(_)
                     ))
-                && self.control_owned_by(owner.control, instance)
             {
                 affected.push(owner.control);
             }
-            let owner = self
-                .part_owner(node)
-                .filter(|owner| {
-                    owner.part == INPUT && self.control_owned_by(owner.control, instance)
-                })
+            let owner = part
+                .filter(|owner| owner.part == INPUT)
                 .map(|owner| owner.control);
             for id in [self.mount_control(instance, node), owner]
                 .into_iter()
@@ -1570,42 +1648,44 @@ impl BaseRuntime {
             }
         }
         affected.extend(parts_dirty.iter().copied());
-        for &node in delta
-            .dirty_parents
-            .iter()
-            .chain(&delta.spawned)
-            .chain(&delta.reordered)
-            .chain(&delta.parts_changed)
-            .chain(&delta.props_changed)
-            .chain(&delta.sessions_reset)
-        {
-            if let Some(id) = self.enclosing_menu_trigger(tree, node)
-                && self.control_owned_by(id, instance)
+        if menus {
+            for &node in delta
+                .dirty_parents
+                .iter()
+                .chain(&delta.spawned)
+                .chain(&delta.reordered)
+                .chain(&delta.parts_changed)
+                .chain(&delta.props_changed)
+                .chain(&delta.sessions_reset)
             {
-                affected.push(id);
+                if let Some(id) = self.enclosing_menu_trigger(tree, node)
+                    && self.control_owned_by(id, instance)
+                {
+                    affected.push(id);
+                }
             }
-        }
-        for &node in delta
-            .dirty_parents
-            .iter()
-            .chain(&delta.spawned)
-            .chain(&delta.reordered)
-        {
-            let owner = self
-                .control(node)
-                .filter(|&id| {
-                    matches!(
-                        self.controls[id].spec.kind,
-                        crate::ControlKind::Menu
-                            | crate::ControlKind::ContextMenu
-                            | crate::ControlKind::MenuBar
-                    )
-                })
-                .or_else(|| self.enclosing_menu(tree, node));
-            if let Some(id) = owner
-                && self.control_owned_by(id, instance)
+            for &node in delta
+                .dirty_parents
+                .iter()
+                .chain(&delta.spawned)
+                .chain(&delta.reordered)
             {
-                affected.push(id);
+                let owner = self
+                    .control(node)
+                    .filter(|&id| {
+                        matches!(
+                            self.controls[id].spec.kind,
+                            crate::ControlKind::Menu
+                                | crate::ControlKind::ContextMenu
+                                | crate::ControlKind::MenuBar
+                        )
+                    })
+                    .or_else(|| self.enclosing_menu(tree, node));
+                if let Some(id) = owner
+                    && self.control_owned_by(id, instance)
+                {
+                    affected.push(id);
+                }
             }
         }
         affected.sort_unstable();
@@ -1884,12 +1964,6 @@ impl BaseRuntime {
         if affected.capacity() > self.scratch.affected_controls.capacity() {
             self.scratch.affected_controls = affected;
         }
-        self.sync_changed_tab_panels(tree, delta);
-        self.sync_layer_accessibility_preferences(tree, Some(store));
-        self.resume_delegated_menu_closes(tree, store);
-        self.resume_popup_contexts(tree, store);
-        self.sync_open_menus(tree, Some(instance));
-        self.reconcile_radial_routing(tree);
     }
 
     fn reset_disabled_transient_toggle(

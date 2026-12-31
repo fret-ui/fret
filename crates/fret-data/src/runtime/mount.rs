@@ -1080,8 +1080,9 @@ struct Guard {
     sense: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Property {
+    capture: style::Capture,
     binding: Binding,
     instance: usize,
     guards: SmallVec<[Guard; 2]>,
@@ -1103,6 +1104,8 @@ struct Retained {
     input_role: Option<SmolStr>,
     host_slot: Option<SmolStr>,
     host_container: bool,
+    registered_tag: Option<std::num::NonZeroU32>,
+    direct: style::DirectPlan,
     positional: bool,
     keyed_row: bool,
     structural_branch: bool,
@@ -1328,6 +1331,24 @@ pub(super) enum ColdSecret {
     Surviving(PathId),
 }
 
+// Bulk schema access is for admission. Projection uses the linked slot instead.
+struct MountedTags {
+    entries: Vec<crate::patch::TagSpec>,
+    #[cfg(test)]
+    slice_reads: std::sync::atomic::AtomicUsize,
+}
+
+impl std::ops::Deref for MountedTags {
+    type Target = [crate::patch::TagSpec];
+
+    fn deref(&self) -> &Self::Target {
+        #[cfg(test)]
+        self.slice_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &self.entries
+    }
+}
+
 struct MountedImage {
     row_admission: Option<row_pool::RowAdmissionState>,
     prior_indices: Option<Arc<reload::PriorIndices>>,
@@ -1358,6 +1379,10 @@ struct MountedImage {
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
     virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
     virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
+    // Spares have no occupant, lease or public row metadata. Their frame and
+    // retained ordinals belong to this image and expire with it.
+    virtual_spares: FxHashMap<(SmolStr, usize), Vec<reload::SpareSlot>>,
+    parked_frames: FxHashSet<usize>,
     structural_virtual_rows: BTreeSet<usize>,
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
@@ -1366,7 +1391,7 @@ struct MountedImage {
     inherited_row_themes: SmallVec<[u64; 4]>,
     globals: FxHashMap<u16, UiValue>,
     record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
-    tags: Vec<crate::patch::TagSpec>,
+    tags: MountedTags,
     admitted_outputs: Arc<FxHashSet<(SmolStr, SmolStr, u16)>>,
     sandbox: Option<Sandbox>,
     sandbox_surface: Option<NodeId>,
@@ -1382,6 +1407,8 @@ struct MountedImage {
 /// Reusable working storage. Image-indexed observations are rebased on commit.
 #[derive(Default)]
 struct MountScratch {
+    updating_theme: bool,
+    updating_environment: bool,
     children_dirty: bool,
     staged_text_hashes: SmallVec<[(NodeId, u64); 4]>,
     property_scratch: Vec<inspection::PropertySample>,
@@ -1395,11 +1422,14 @@ struct MountScratch {
     exit_removals: Vec<NodeId>,
     closing_layers: SmallVec<[NodeId; 4]>,
     presence_changes: SmallVec<[NodeId; 4]>,
+    event_values: SmallVec<[ports::ProbeSlot; 8]>,
     computed_readbacks_dirty: SmallVec<[u16; 4]>,
     computed_faults: FxHashMap<u16, vm::VmFault>,
     token_readbacks: token_readback::Readbacks,
     branch_probe: ports::BranchProbe,
     last_flush_nodes: usize,
+    #[cfg(test)]
+    direct_nodes: usize,
 }
 
 trait ScratchBuffer: Default {
@@ -2036,17 +2066,23 @@ impl FretBundle {
                 structural_virtual_rows: BTreeSet::new(),
                 virtual_budgets: BTreeMap::new(),
                 virtual_row_roots: BTreeMap::new(),
+                virtual_spares: Default::default(),
+                parked_frames: Default::default(),
                 structure_generation: 0,
                 root_style,
                 inherited_row_themes: SmallVec::from_slice(inherited_row_themes),
                 globals: FxHashMap::default(),
                 record_fields,
-                tags: tags.to_vec(),
+                tags: MountedTags {
+                    entries: tags.to_vec(),
+                    #[cfg(test)]
+                    slice_reads: Default::default(),
+                },
                 admitted_outputs: prior
                     .filter(|(mount, reconcile)| {
                         !reconcile.mode.replaces_image()
                             && self.same_image(&mount.bundle.program)
-                            && std::ptr::eq(tags, mount.bundle.tags.as_slice())
+                            && std::ptr::eq(tags, mount.bundle.tags.entries.as_slice())
                     })
                     .map(|(mount, _)| Arc::clone(&mount.bundle.admitted_outputs))
                     .unwrap_or_default(),

@@ -49,41 +49,48 @@ impl PickerUniforms {
 /// Stable registry name for all picker modes.
 pub const SV_MATERIAL: &str = "@fret_ui/studio/color-picker-sv";
 
-/// Register all four modes once per renderer and return their common material ID.
-pub fn register_studio_materials(
+/// Register a batched, shader-clipped `QUAD_SHADER_PRELUDE` quad material across all supported
+/// SDR and HDR pass formats. Idempotent per format target; fills in any missing supported format
+/// if `name` was previously registered only partially. Returns `None` if no target format is
+/// supported on the device.
+pub fn register_quad_material(
     device: &wgpu::Device,
     renderer: &mut WgpuUiRenderer,
-) -> MaterialId {
-    if let Some(id) = renderer.material_id(SV_MATERIAL) {
-        return id;
-    }
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(crate::debug_labels::SHADER_STUDIO_SV),
-        source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{COLOR_SHADER}").into()),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(crate::debug_labels::PIPELINE_LAYOUT_STUDIO_SV),
-        bind_group_layouts: &[Some(renderer.material_layout())],
-        immediate_size: 0,
-    });
-    let mut id = MaterialId(0);
-    // Match the host's SDR and HDR surface formats.
-    for format in [
+    name: &str,
+    wgsl: &str,
+) -> Option<MaterialId> {
+    const FORMATS: [wgpu::TextureFormat; 6] = [
         wgpu::TextureFormat::Bgra8UnormSrgb,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         wgpu::TextureFormat::Bgra8Unorm,
         wgpu::TextureFormat::Rgba8Unorm,
         wgpu::TextureFormat::Rgba16Float,
         wgpu::TextureFormat::Rgb10a2Unorm,
-    ] {
-        if renderer
-            .validate_target(PassTargetKey::new(format))
-            .is_err()
-        {
-            continue;
-        }
+    ];
+    let missing: Vec<_> = FORMATS
+        .into_iter()
+        .filter(|&format| {
+            let target = PassTargetKey::new(format);
+            renderer.validate_target(target).is_ok()
+                && !renderer.has_material_for_target(name, target)
+        })
+        .collect();
+    if missing.is_empty() {
+        return renderer.material_id(name);
+    }
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
+        source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{wgsl}").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(crate::debug_labels::PIPELINE_LAYOUT_QUAD_MATERIAL),
+        bind_group_layouts: &[Some(renderer.material_layout())],
+        immediate_size: 0,
+    });
+    let mut id = renderer.material_id(name);
+    for format in missing {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(crate::debug_labels::PIPELINE_STUDIO_SV),
+            label: Some(crate::debug_labels::PIPELINE_QUAD_MATERIAL),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -110,14 +117,25 @@ pub fn register_studio_materials(
             multiview_mask: None,
             cache: None,
         });
-        id = renderer.register_material(
-            SV_MATERIAL,
+        let registered = renderer.register_material(
+            name,
             MaterialDesc::new(PassTargetKey::new(format), pipeline)
                 .with_shader_clipping(true)
                 .with_batching(true),
         );
+        if registered != MaterialId(0) {
+            id = Some(registered);
+        }
     }
     id
+}
+
+/// Register all four modes once per renderer and return their common material ID.
+pub fn register_studio_materials(
+    device: &wgpu::Device,
+    renderer: &mut WgpuUiRenderer,
+) -> MaterialId {
+    register_quad_material(device, renderer, SV_MATERIAL, COLOR_SHADER).unwrap_or(MaterialId(0))
 }
 
 const COLOR_SHADER: &str = r"

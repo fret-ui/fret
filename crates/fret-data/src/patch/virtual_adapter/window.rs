@@ -787,6 +787,8 @@ impl VirtualWindowSnapshot {
     }
 
     /// Marks the data-order revision independently from scroll-only window slides.
+    /// Change this value whenever a key is inserted, removed, replaced, or moved on either axis.
+    /// Continue advancing the snapshot revision on every publication.
     /// Snapshots sharing the same provider generation and `order_revision` skip
     /// `O(M)` oracle key lookups in the measurement cache during scrolling.
     #[must_use]
@@ -830,7 +832,9 @@ impl VirtualWindowSnapshot {
         }
         let row_offsets = AxisOffsets::new(&rows)?;
         let column_offsets = columns.as_ref().map(AxisOffsets::new).transpose()?;
-        let mut values = FxHashMap::default();
+        let items = items.into_iter();
+        let mut values =
+            FxHashMap::with_capacity_and_hasher(items.size_hint().0.min(4096), Default::default());
         let mut targets = super::VirtualWriteTargets::default();
         for mut item in items {
             let coord = (item.row, item.column);

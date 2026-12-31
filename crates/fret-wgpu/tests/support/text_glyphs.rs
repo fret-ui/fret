@@ -16,6 +16,44 @@ use fret_wgpu::{BatchBreakReason, RenderError, UiPassState, WgpuUiRenderer};
 use std::sync::Arc;
 
 #[test]
+fn fontless_prepare_reuses_resident_glyphs_and_retries_unresolved_offscreen_pens() {
+    use fret_wgpu::{PrepareConfig, PrepareFallbackReason, PrepareReuseOutcome};
+
+    let (adapter, device, queue) = super::gpu_harness::noop_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let font = font_test_data::AHEM;
+    let glyph = positioned_glyph(font, 'A', 16, 8., 24.);
+    let mut list = DrawList::new();
+    list.push_glyph_run(&[glyph], Color::WHITE);
+    let mut prepare = |list: &DrawList, state: &mut UiPassState, config| {
+        renderer.prepare_with(state, &queue, list, TARGET, SURFACE, config)
+    };
+    let fonts = font_resolver(|_| Some(regular_font(font)));
+    prepare(&list, &mut state, PrepareConfig::new().with_fonts(&fonts)).unwrap();
+    // Force collection with no resolver so this tests an atlas hit, not a pass hit.
+    list.glyphs_mut()[0].x += 1.;
+    let stats = prepare(&list, &mut state, PrepareConfig::new()).unwrap();
+    assert_eq!((stats.glyph_instances, stats.atlas_rasterizations), (1, 0));
+    list.glyphs_mut()[0].key.font_id = 71;
+    assert!(matches!(
+        prepare(&list, &mut state, PrepareConfig::new()),
+        Err(RenderError::MissingFont(71))
+    ));
+    list.glyphs_mut()[0].x = -4096.;
+    for _ in 0..2 {
+        let stats = prepare(&list, &mut state, PrepareConfig::new()).unwrap();
+        assert_eq!(stats.glyph_instances, 0);
+    }
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Miss(
+            PrepareFallbackReason::UnresolvedFont
+        ))
+    );
+}
+
+#[test]
 fn world_raster_scale_changes_atlas_sampling_without_resizing_the_panel() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -348,7 +386,9 @@ fn manual_font_scope_revision_rebuilds_the_same_local_font_and_glyph() {
 
 #[test]
 fn atlas_grows_past_the_old_page_cap_and_keeps_prepared_and_recorded_tiles() {
-    let (adapter, device, queue) = headless_gpu();
+    // The page count immediately after readback depends on completion callbacks.
+    // Another test polling a shared device could still be running our callback.
+    let (adapter, device, queue) = super::gpu_harness::isolated_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut a = renderer.create_pass_state();
     let mut b = renderer.create_pass_state();

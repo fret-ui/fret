@@ -1,0 +1,832 @@
+use super::*;
+use crate::runtime::mount::style::DirectPlan;
+use fret_core::{
+    PseudoState,
+    layout::{LayoutPass, ViewportMetrics},
+};
+
+const ORDERS: &str = r#"@fret(1)
+extern readonly orders: List<Int>
+skin Choice {
+    bg: #22334b
+    when .hover { bg: #365787 } else when .selected { bg: #225eb4 }
+}
+export component Main() {
+    state chosen: Int = 0
+    col {
+        text &result(f"{chosen}")
+        scroll_view &table(axis: .y, w: 600px, h: 400px) {
+            for order in orders key order {
+                row(w: 100%, h: 72px, pad_x: 8px, gap: 12px, align_y: .center, skin: Choice, hit: .opaque) {
+                    on click => set chosen = order
+                    col(w: 96px) {
+                        text(f"ID {order}")
+                        text("Web store", color: #a3c4da)
+                    }
+                    row(w: 78px, h: 26px, radius: 12px, align_x: .center, align_y: .center, bg: order % 2 == 0 ? #176355 : #684320) {
+                        text(order % 2 == 0 ? "Open" : "Sent")
+                    }
+                    text(f"Order {order} — Check delivery address and confirm the requested shipping date before dispatch.", w: 1fr, wrap: true, max_lines: 3)
+                }
+            }
+        }
+    }
+}"#;
+
+struct Scene {
+    tree: UiTree,
+    store: DataStore,
+    mount: MountedBundle,
+    path: crate::PathId,
+}
+
+impl Scene {
+    fn new(bundle: &FretBundle, name: &str, value: UiValue) -> Self {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let path = store.path(name);
+        assert!(store.set(path, value));
+        let tags = [crate::patch::TagSpec::new("unrelated", &[]); 50];
+        let mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_extern_paths(&[path])
+                    .with_tags(&tags)
+                    .with(|o| o.capture_properties = true),
+            )
+            .unwrap();
+        Self {
+            tree,
+            store,
+            mount,
+            path,
+        }
+    }
+
+    fn tag_slice_reads(&self) -> usize {
+        self.mount
+            .bundle
+            .tags
+            .slice_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn force_cascade(&mut self) {
+        for node in self.mount.bundle.nodes.iter_mut() {
+            node.direct = DirectPlan::CASCADE;
+        }
+    }
+
+    fn update(&mut self, value: UiValue) {
+        assert!(self.store.set(self.path, value));
+        self.mount.flush(&mut self.tree, &mut self.store).unwrap();
+    }
+
+    fn prepare(&mut self, items: &[i64]) -> Box<PreparedReload> {
+        assert!(self.store.set(self.path, int_items(items)));
+        self.mount
+            .prepare_structure(
+                &mut self.tree,
+                &mut self.store,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap()
+    }
+
+    fn publish(&mut self, plan: PreparedReload) {
+        self.mount
+            .publish_reconciliation(plan, &mut self.tree, &mut self.store)
+            .unwrap();
+    }
+
+    fn table(&self) -> NodeId {
+        self.mount.named_node("table").unwrap()
+    }
+
+    fn check(&mut self, other: &mut Self) {
+        for scene in [&mut *self, &mut *other] {
+            scene
+                .tree
+                .layout(LayoutPass::new(ViewportMetrics::new([800., 600.])));
+        }
+        assert_eq!(self.mount.lower_faults(), other.mount.lower_faults());
+        assert_eq!(
+            self.mount.bundle.nodes.live_len(),
+            other.mount.bundle.nodes.live_len()
+        );
+        for (i, node) in self.mount.bundle.nodes.indexed() {
+            let peer = &other.mount.bundle.nodes[i];
+            let (a, b) = (node.node, peer.node);
+            assert_eq!(node.identity, peer.identity);
+            assert_eq!(node.parent, peer.parent);
+            assert_eq!(self.tree.style(a), other.tree.style(b));
+            assert_eq!(self.tree.bounds(a), other.tree.bounds(b));
+            assert_eq!(self.tree.semantic_node(a), other.tree.semantic_node(b));
+            assert_eq!(
+                self.tree.text_content(a).map(|t| t.as_str().to_owned()),
+                other.tree.text_content(b).map(|t| t.as_str().to_owned())
+            );
+            let left = &self.mount.bundle.lifecycle.tables.properties[&a];
+            let right = &other.mount.bundle.lifecycle.tables.properties[&b];
+            assert!(left == right, "samples for {i} {}", node.tag);
+            for sample in left {
+                assert_eq!(
+                    self.mount.active_property(&self.store, a, &sample.name),
+                    other.mount.active_property(&other.store, b, &sample.name)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_direct_patches_preserve_samples_and_static_keys() {
+    use std::fmt::Write;
+    let mut source =
+        String::from("@fret(1)\nextern readonly x: Int\nexport component Main() { col {\n");
+    for n in 0..40 {
+        writeln!(
+            source,
+            r#"text(f"P{n:02}   {{x}}", w: 76px, h: 20px)
+            frame(key: "bar-{n}", w: x * 1px, h: 8px, radius: 4px, bg: x < 25 ? #ff9050 : #57dbc5)"#
+        )
+        .unwrap();
+    }
+    source.push_str("} }");
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let new = || Scene::new(&bundle, "x", 10.into());
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    let key = |scene: &Scene| {
+        let bar = scene.mount.bundle.nodes[2].node;
+        let UiValue::Str(text) = scene
+            .mount
+            .active_property(&scene.store, bar, "key")
+            .unwrap()
+        else {
+            panic!()
+        };
+        text.clone()
+    };
+    let original = key(&fast);
+    for x in [11, 25, 60, 0] {
+        let reads = (fast.tag_slice_reads(), full.tag_slice_reads());
+        fast.update(x.into());
+        full.update(x.into());
+        assert_eq!(reads, (fast.tag_slice_reads(), full.tag_slice_reads()));
+        fast.check(&mut full);
+        assert_eq!(fast.mount.scratch.direct_nodes, 80);
+        assert!(Arc::ptr_eq(&original, &key(&fast)));
+    }
+}
+
+#[test]
+fn invalid_second_axis_falls_back_before_publication() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly x: Int
+export component Main() { frame(w: x * 1px, h: (100 % x) * 1px, opacity: x > 1 ? 0.8 : 0.3) }"#,
+    )
+    .unwrap();
+    let new = || Scene::new(&bundle, "x", 4.into());
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    for x in [3, 0, 5] {
+        let reads = (fast.tag_slice_reads(), full.tag_slice_reads());
+        fast.update(x.into());
+        full.update(x.into());
+        assert_eq!(reads, (fast.tag_slice_reads(), full.tag_slice_reads()));
+        fast.check(&mut full);
+        assert_eq!(fast.mount.scratch.direct_nodes, usize::from(x != 0));
+    }
+    assert!(fast.mount.lower_fault_count() > 0);
+}
+
+#[test]
+fn seven_node_recycle_rotates_static_nodes_and_clears_hover() {
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    let new = || Scene::new(&bundle, "orders", int_items(&[1]));
+    let (mut fast, mut full) = (new(), new());
+    let row = fast.tree.children(fast.table())[0];
+    let resting = fast.tree.style(row).unwrap().background;
+    let stamps: Vec<_> = fast
+        .mount
+        .bundle
+        .nodes
+        .iter()
+        .filter(|n| n.keyed_row)
+        .map(|n| fast.tree.occupant_id(n.node).unwrap())
+        .collect();
+    assert_eq!(stamps.len(), 7);
+    for scene in [&mut fast, &mut full] {
+        let row = scene.tree.children(scene.table())[0];
+        scene.tree.set_pseudo_state(row, PseudoState::HOVERED, true);
+        scene
+            .mount
+            .flush(&mut scene.tree, &mut scene.store)
+            .unwrap();
+        assert_ne!(scene.tree.style(row).unwrap().background, resting);
+        let _ = scene.mount.take_delta(&mut scene.store);
+    }
+    full.force_cascade();
+    for scene in [&mut fast, &mut full] {
+        let plan = scene.prepare(&[2]);
+        let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+            panic!()
+        };
+        assert_eq!(keyed.staged_nodes(), 0);
+        assert_eq!(keyed.recycled_nodes().count(), 7);
+        let reads = scene.tag_slice_reads();
+        scene.publish(*plan);
+        assert_eq!(scene.tag_slice_reads(), reads);
+        let delta = scene.mount.take_delta(&mut scene.store);
+        assert!(delta.spawned.is_empty() && delta.sessions_reset.is_empty());
+    }
+    fast.check(&mut full);
+    assert_eq!(fast.mount.last_flush_node_count(), 5);
+    assert_eq!(fast.mount.scratch.direct_nodes, 4);
+    assert!(stamps.iter().all(|stamp| !stamp.is_live_in(&fast.tree)));
+    assert_eq!(fast.tree.style(row).unwrap().background, resting);
+    let status = fast.tree.children(fast.tree.children(row)[1])[0];
+    assert_eq!(fast.tree.text_content(status).unwrap().as_str(), "Open");
+    let badge = |scene: &Scene| {
+        let UiValue::Str(text) = scene
+            .mount
+            .active_property(&scene.store, status, "text")
+            .unwrap()
+        else {
+            panic!()
+        };
+        text.clone()
+    };
+    let old = badge(&fast);
+    fast.update(int_items(&[4]));
+    full.update(int_items(&[4]));
+    fast.check(&mut full);
+    assert!(Arc::ptr_eq(&old, &badge(&fast)));
+}
+
+#[test]
+fn display_growth_matches_staged_events_and_rejects_invalid_preparations() {
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    let new = || Scene::new(&bundle, "orders", int_items(&(0..100).collect::<Vec<_>>()));
+    let (mut fast, mut full) = (new(), new());
+    let parent = fast.table();
+    let before = fast.tree.children(parent).to_vec();
+    let duplicate = fast.prepare(&(0..100).chain([100, 100]).collect::<Vec<_>>());
+    let ReloadPayload::KeyedLoops(keyed) = &duplicate.payload else {
+        panic!()
+    };
+    assert_eq!(keyed.staged_nodes(), 14);
+    drop(duplicate);
+    assert_eq!(fast.tree.children(parent), before);
+    let items = (0..300).collect::<Vec<_>>();
+    let plan = fast.prepare(&items);
+    assert_eq!(fast.tree.children(parent), before);
+    let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+        panic!()
+    };
+    assert_eq!(keyed.staged_nodes(), 0);
+    fast.publish(*plan);
+    full.force_cascade();
+    let plan = full.prepare(&items);
+    let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+        panic!()
+    };
+    assert_eq!(keyed.staged_nodes(), 1400);
+    full.publish(*plan);
+    fast.check(&mut full);
+    for scene in [&mut fast, &mut full] {
+        let target = scene.tree.children(scene.table())[267];
+        assert!(scene.tree.trigger(
+            target,
+            &fret_core::EventKind::Click,
+            fret_core::ChangeSource::Mouse
+        ));
+        scene
+            .store
+            .publish_frame(&mut scene.tree, [&mut scene.mount])
+            .unwrap();
+        assert_eq!(
+            scene
+                .tree
+                .text_content(scene.mount.named_node("result").unwrap())
+                .unwrap()
+                .as_str(),
+            "267"
+        );
+    }
+    let before = fast.tree.children(parent).to_vec();
+    assert!(
+        fast.store
+            .set(fast.path, int_items(&(0..5000).collect::<Vec<_>>()))
+    );
+    assert!(
+        fast.mount
+            .prepare_structure(
+                &mut fast.tree,
+                &mut fast.store,
+                None,
+                None,
+                Default::default()
+            )
+            .is_err()
+    );
+    assert_eq!(fast.tree.children(parent), before);
+}
+
+impl Scene {
+    fn environment(&mut self, env: crate::SurfaceEnvironment) {
+        self.mount.set_surface_environment(env);
+        self.mount.flush(&mut self.tree, &mut self.store).unwrap();
+        assert!(!self.mount.scratch.updating_environment);
+    }
+
+    fn style(&self, name: &str) -> fret_core::NodeStyle {
+        self.tree
+            .style(self.mount.named_node(name).unwrap())
+            .unwrap()
+    }
+}
+
+#[test]
+fn inline_hover_with_data_colors_uses_live_pseudo_state() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly hover_ink: Color
+export component Main() {
+    state idle_ink: Color = #222
+    frame &card(w: 100px, h: 40px, bg: .hover ? hover_ink : idle_ink)
+}"#,
+    )
+    .unwrap();
+    let ink = fret_render::Color::from_srgb8(255, 128, 0, 255);
+    let new = || Scene::new(&bundle, "hover_ink", UiValue::Color(ink));
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    let idle = fast.style("card").background;
+    assert_ne!(idle, ink);
+    for hovered in [true, false] {
+        for scene in [&mut fast, &mut full] {
+            let id = scene.mount.named_node("card").unwrap();
+            scene
+                .tree
+                .set_pseudo_state(id, PseudoState::HOVERED, hovered);
+            scene
+                .mount
+                .flush(&mut scene.tree, &mut scene.store)
+                .unwrap();
+            assert_eq!(
+                scene.style("card").background,
+                if hovered { ink } else { idle }
+            );
+        }
+        fast.check(&mut full);
+        assert_eq!(fast.mount.scratch.direct_nodes, 0);
+    }
+}
+
+#[test]
+fn surface_units_refresh_before_direct_data_patches_resume() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly x: Int
+export component Main() { col {
+    frame &bar(w: x * 1px, h: 20dp, pad: 8dp, radius: 4dp)
+    frame &label(w: x * 1px, h: 2rem, pad: 1vw, radius: 1rem)
+    frame &view(w: x * 1px, h: 1vh, radius: 1vw)
+} }"#,
+    )
+    .unwrap();
+    let new = || Scene::new(&bundle, "x", 100.into());
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    let env = |size| crate::SurfaceEnvironment::new(ViewportMetrics::new(size), 1., 1.);
+    let base = env([800., 600.]);
+    let dense = base.with_hud_scale(2.);
+    for (i, next) in [
+        base,
+        dense,
+        dense.with_font_scale(1.5),
+        env([1200., 900.]).with_hud_scale(2.).with_font_scale(1.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bar = fast.style("bar");
+        let label = fast.style("label");
+        let view = fast.style("view");
+        fast.environment(next);
+        full.environment(next);
+        fast.check(&mut full);
+        assert_eq!(fast.mount.scratch.direct_nodes, 0);
+        match i {
+            1 => {
+                assert_ne!(fast.style("bar").h, bar.h);
+                assert_ne!(fast.style("bar").padding, bar.padding);
+                assert_ne!(fast.style("bar").corners, bar.corners);
+            }
+            2 => assert_ne!(fast.style("label").corners, label.corners),
+            3 => {
+                assert_ne!(fast.style("view").corners, view.corners);
+            }
+            _ => {}
+        }
+        let x = 101 + i as i64;
+        fast.update(x.into());
+        full.update(x.into());
+        fast.check(&mut full);
+        assert_eq!(fast.mount.scratch.direct_nodes, 3);
+    }
+}
+
+#[test]
+fn text_background_crossing_transparency_recomputes_implicit_hit() {
+    use fret_core::PointerFilter;
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly x: Int
+export component Main() { col {
+    text &label("Label", bg: x > 0 ? #f00 : #00000000)
+    text &explicit("Explicit", hit: .passthrough, bg: x > 0 ? #f00 : #00000000)
+} }"#,
+    )
+    .unwrap();
+    let new = || Scene::new(&bundle, "x", 0.into());
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    for x in [1, 2, 0] {
+        fast.update(x.into());
+        full.update(x.into());
+        fast.check(&mut full);
+        assert_eq!(
+            fast.style("label").pointer_filter,
+            if x > 0 {
+                PointerFilter::Pass
+            } else {
+                PointerFilter::IgnoreSelf
+            }
+        );
+        assert_eq!(
+            fast.style("explicit").pointer_filter,
+            PointerFilter::IgnoreSelf
+        );
+        assert_eq!(fast.mount.scratch.direct_nodes, if x == 2 { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn leaving_split_lead_clears_layout_flags_and_resumes_direct_width() {
+    use fret_core::runtime::LayoutNodeFlags;
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly x: Int
+export component Main() {
+    row(w: 200px, split_scope: { ratio: ratio(0.5), min_split: 30px, max_split: 80px }) {
+        frame &lead(w: x == 0 ? .split_lead : x * 1px, h: 20px)
+        frame(w: 1fr)
+    }
+}"#,
+    )
+    .unwrap();
+    let new = || Scene::new(&bundle, "x", 0.into());
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    for x in [25, 40, 0, 30] {
+        fast.update(x.into());
+        full.update(x.into());
+        fast.check(&mut full);
+        for scene in [&fast, &full] {
+            let id = scene.mount.named_node("lead").unwrap();
+            assert_eq!(
+                scene
+                    .tree
+                    .node_layout_flags(id)
+                    .contains(LayoutNodeFlags::IS_SPLIT_LEAD),
+                x == 0
+            );
+            assert_eq!(
+                scene.tree.bounds(id).unwrap().width,
+                if x == 0 { 80. } else { x as f32 }
+            );
+        }
+        assert_eq!(fast.mount.scratch.direct_nodes, usize::from(x == 40));
+    }
+}
+
+#[test]
+fn rejected_size_does_not_duplicate_text_in_frame_scratch() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly x: String
+export component Main() { text(x, w: x == "bad" ? 1fr : 10px) }"#,
+    )
+    .unwrap();
+    let new = || Scene::new(&bundle, "x", "ok".into());
+    let (mut fast, mut full) = (new(), new());
+    full.force_cascade();
+    assert_ne!(fast.mount.bundle.nodes[0].direct, DirectPlan::CASCADE);
+    fast.update("bad".into());
+    full.update("bad".into());
+    assert_eq!(
+        fast.tree.push_scratch_str("probe"),
+        full.tree.push_scratch_str("probe")
+    );
+    fast.check(&mut full);
+}
+
+#[test]
+fn recycled_editors_and_focusable_rows_reset_only_interactive_sessions() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for item in items key item {
+        row(focusable: true) { text(f"{item}") }
+        row { text("Plain") }
+    } }
+}"#,
+    )
+    .unwrap();
+    let mut scene = Scene::new(&bundle, "items", int_items(&[1]));
+    let row = scene.tree.children(scene.table())[0];
+    let _ = scene.mount.take_delta(&mut scene.store);
+    let plan = scene.prepare(&[2]);
+    let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+        panic!()
+    };
+    assert_eq!(keyed.recycled_nodes().count(), 4);
+    scene.publish(*plan);
+    assert_eq!(
+        scene.mount.take_delta(&mut scene.store).sessions_reset,
+        [row]
+    );
+
+    // Virtual rebinds can recycle editors. Keyed swaps reject active text edits.
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly x: Int
+export component Main() { col { text_input &editor(w: 120px)
+    text(f"{x}") } }"#,
+    )
+    .unwrap();
+    let mut scene = Scene::new(&bundle, "x", 1.into());
+    let editor = scene.mount.named_node("editor").unwrap();
+    let index = scene.mount.node_index(editor).unwrap();
+    let _ = scene.mount.take_delta(&mut scene.store);
+    scene.tree.retire_reset_occupant(editor).unwrap();
+    scene
+        .mount
+        .recycle_node(&mut scene.tree, &mut scene.store, index);
+    assert_eq!(
+        scene.mount.take_delta(&mut scene.store).sessions_reset,
+        [editor]
+    );
+}
+
+#[test]
+fn contrast_skin_stages_and_tracks_the_environment_on_entering_rows() {
+    let source = ORDERS.replace(
+        "when .hover { bg: #365787 } else when .selected { bg: #225eb4 }",
+        "when .high_contrast { bg: #fff }",
+    );
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let mut fast = Scene::new(&bundle, "orders", int_items(&[1]));
+    let mut full = Scene::new(&bundle, "orders", int_items(&[1, 2]));
+    full.force_cascade();
+    let plan = fast.prepare(&[1, 2]);
+    let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+        panic!()
+    };
+    assert_eq!(keyed.staged_nodes(), 7);
+    fast.publish(*plan);
+    let id = fast.tree.children(fast.table())[1];
+    let idle = fast.tree.style(id).unwrap().background;
+    for contrast in [true, false] {
+        let env = crate::SurfaceEnvironment::new(ViewportMetrics::new([800., 600.]), 1., 1.)
+            .with(|env| env.high_contrast = contrast);
+        fast.environment(env);
+        full.environment(env);
+        fast.check(&mut full);
+        assert_eq!(fast.tree.style(id).unwrap().background != idle, contrast);
+    }
+}
+
+#[test]
+fn incompatible_display_event_sites_stage_instead_of_failing_admission() {
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    for mismatch in 0..4 {
+        let mut scene = Scene::new(&bundle, "orders", int_items(&[1]));
+        let event = &mut scene.mount.bundle.lifecycle.events.event_sites[0];
+        match mismatch {
+            0 => event.frame += 1,
+            1 => event.node += 1,
+            2 => event.theme_parent = None,
+            _ => event.native = Some(0),
+        }
+        let plan = scene.prepare(&[1, 2]);
+        let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+            panic!()
+        };
+        assert_eq!(keyed.staged_nodes(), 7);
+        assert_eq!(scene.tree.children(scene.table()).len(), 1);
+    }
+    let mut scene = Scene::new(&bundle, "orders", int_items(&[1]));
+    let events = &mut scene.mount.bundle.lifecycle.events;
+    let scope = events.event_scope.take();
+    let event = &events.event_sites[0];
+    let (node, frame) = (event.node, event.frame);
+    assert!(
+        scene
+            .mount
+            .prepare_display_events(&[node], frame, &[12], &[2])
+            .unwrap()
+            .is_none()
+    );
+    scene.mount.bundle.lifecycle.events.event_scope = scope;
+}
+
+#[test]
+fn failed_display_commit_preserves_live_rows_and_allows_retry() {
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    for fault in 0..4 {
+        let mut scene = Scene::new(&bundle, "orders", int_items(&[1]));
+        let _ = scene.mount.take_delta(&mut scene.store);
+        let parent = scene.table();
+        let row = scene.tree.children(parent)[0];
+        let stamp = scene.tree.occupant_id(row).unwrap();
+        let generation = scene.mount.structure_generation();
+        let counts = (
+            scene.mount.bundle.nodes.live_len(),
+            scene.mount.bundle.instances.live_len(),
+        );
+        let mut plan = scene.prepare(&[2, 3, 4]);
+        let ReloadPayload::KeyedLoops(keyed) = &mut plan.payload else {
+            panic!()
+        };
+        let (identities, frames, nodes) = keyed.display_slots_mut();
+        let mut missing_routes = None;
+        match fault {
+            0 => {
+                identities.pop();
+            }
+            1 => frames[1] += 1,
+            2 => nodes[10] += 1,
+            _ => {
+                // No current sites to trip the older live-route check. The
+                // prepared entering handlers still need a valid scope.
+                let events = &mut scene.mount.bundle.lifecycle.events;
+                missing_routes = Some((
+                    events.event_scope.take(),
+                    std::mem::take(&mut events.event_sites),
+                ));
+            }
+        }
+        assert!(
+            scene
+                .mount
+                .publish_reconciliation(*plan, &mut scene.tree, &mut scene.store)
+                .is_err()
+        );
+        if let Some((scope, sites)) = missing_routes {
+            let events = &mut scene.mount.bundle.lifecycle.events;
+            events.event_scope = scope;
+            events.event_sites = sites;
+        }
+        assert_eq!(scene.tree.children(parent), [row]);
+        assert!(stamp.is_live_in(&scene.tree));
+        assert_eq!(scene.mount.structure_generation(), generation);
+        assert_eq!(
+            counts,
+            (
+                scene.mount.bundle.nodes.live_len(),
+                scene.mount.bundle.instances.live_len()
+            )
+        );
+        assert!(scene.mount.has_authored_event(row, "click"));
+        let delta = scene.mount.take_delta(&mut scene.store);
+        assert!(
+            delta.spawned.is_empty() && delta.removed.is_empty() && delta.sessions_reset.is_empty()
+        );
+        scene
+            .mount
+            .flush(&mut scene.tree, &mut scene.store)
+            .unwrap();
+        assert_eq!(scene.tree.children(parent).len(), 3);
+        for &id in scene.tree.children(parent) {
+            assert!(scene.mount.has_authored_event(id, "click"));
+        }
+    }
+}
+
+#[test]
+fn admission_rejects_unreplayed_frame_state() {
+    use crate::runtime::mount::ParameterBinding;
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    for case in 0..5 {
+        let mut scene = Scene::new(&bundle, "orders", int_items(&[1]));
+        let image = &mut scene.mount.bundle;
+        let node = image.nodes.iter().find(|n| n.keyed_row).unwrap();
+        let frame = &mut image.instances[node.instance];
+        match case {
+            0 => {
+                frame.values.insert(99, 1.into());
+            }
+            1 => {
+                frame.contexts.insert(99, 1.into());
+            }
+            2 => frame.actuals.push(ParameterBinding {
+                source: 0,
+                theme_parent: None,
+                slot: 99,
+                binding: node.props[0].binding,
+            }),
+            3 => frame.provided.push(99),
+            _ => frame.host_parameters.push(99),
+        }
+        let plan = scene.prepare(&[1, 2]);
+        let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+            panic!("case {case}")
+        };
+        assert_eq!(keyed.staged_nodes(), 7, "case {case}");
+    }
+}
+
+#[test]
+fn display_body_rejects_unknown_constructs_and_native_port_payloads() {
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    let scene = Scene::new(&bundle, "orders", int_items(&[1]));
+    let image = &scene.mount.bundle;
+    let mut templates = rom::Templates::read(&bundle).unwrap();
+    let owner = templates.owners.get_mut(&image.instances[0].owner).unwrap();
+    let body = image.scopes[0].flat_body(owner).unwrap();
+    assert!(owner.supports_display_body(body.clone()));
+    let original = owner.records[body.start].tag;
+    owner.records[body.start].tag = rom::LET;
+    assert!(!owner.supports_display_body(body.clone()));
+    owner.records[body.start].tag = original;
+    let i = body
+        .clone()
+        .find(|&i| {
+            owner.records[i].tag == rom::NODE && owner.records[i].flags & rom::NODE_TEXT != 0
+        })
+        .unwrap();
+    assert!(!owner.payload(&owner.records[i]).is_empty());
+    owner.records[i].flags &= !rom::NODE_TEXT;
+    assert!(!owner.supports_display_body(body));
+}
+
+#[test]
+fn direct_text_bg_with_auto_hit_still_updates_pointer_filter() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly alert: Bool
+export component Main() {
+    col { text &label("Label", hit: .auto, bg: alert ? #ff0000 : #00000000) }
+}"#,
+    )
+    .unwrap();
+    let mut fast = Scene::new(&bundle, "alert", false.into());
+    let mut full = Scene::new(&bundle, "alert", false.into());
+    full.force_cascade();
+    for alert in [true, false, true] {
+        fast.update(alert.into());
+        full.update(alert.into());
+        fast.check(&mut full);
+    }
+}
+
+#[test]
+fn recycled_control_focus_mode_and_tab_index_rows_reset_sessions() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for item in items key item {
+        row { text(f"ctrl {item}") }
+        row(tab_index: 0) { text(f"tab {item}") }
+        row { text("Plain") }
+    } }
+}"#,
+    )
+    .unwrap();
+    let mut scene = Scene::new(&bundle, "items", int_items(&[1]));
+    let children = scene.tree.children(scene.table()).to_vec();
+    let (ctrl_row, tab_row) = (children[0], children[1]);
+    scene
+        .tree
+        .set_control_focus_mode(ctrl_row, Some(fret_core::FocusMode::All));
+    let _ = scene.mount.take_delta(&mut scene.store);
+    let plan = scene.prepare(&[2]);
+    scene.publish(*plan);
+    let mut reset = scene.mount.take_delta(&mut scene.store).sessions_reset;
+    reset.sort_unstable();
+    let mut expected = vec![ctrl_row, tab_row];
+    expected.sort_unstable();
+    assert_eq!(reset, expected);
+}

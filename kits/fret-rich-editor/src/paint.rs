@@ -81,33 +81,43 @@ impl RichEditorView {
                         * self.config.text_scale
                         * 0.5;
                 let mut ink = t.body;
-                if self.focused && self.selection.is_some_and(|p| p[1].block() == i.id) {
+                if t.active_block.a > 0.
+                    && self.focused
+                    && self.selection.is_some_and(|p| p[1].block() == i.id)
+                {
                     ctx.rounded_rect(r, 4., t.active_block)
                 }
                 if i.replaced_object {
-                    paint_text(e, i.origin, ink, &mut ctx);
+                    paint_text(e, i.origin, ink, t.inline_code_bg, &mut ctx);
                     continue;
                 }
                 match n.kind() {
                     Kind::Heading { .. } => ink = t.heading,
                     Kind::TableCell => {
+                        // Each shared edge belongs to one cell, even in mirrored tables.
                         if i.header {
                             ctx.fill_rect(r, t.table_header);
-                            ink = t.heading
+                            ctx.fill_rect(Rect::new(r.x, r.y, r.width, 1.), t.grid);
+                            ink = t.heading;
                         }
-                        ctx.stroke_rect(r, 1., t.grid)
+                        if r.x == i.row_rect.x {
+                            ctx.fill_rect(Rect::new(r.x, r.y, 1., r.height), t.grid);
+                        }
+                        ctx.fill_rect(Rect::new(r.x + r.width - 1., r.y, 1., r.height), t.grid);
+                        ctx.fill_rect(Rect::new(r.x, r.y + r.height - 1., r.width, 1.), t.grid);
                     }
                     Kind::Callout { tone, .. } => {
                         let warn = matches!(tone.as_str(), "warning" | "danger");
-                        ctx.rounded_rect(r, 5., if warn { t.warning } else { t.callout });
-                        ctx.fill_rect(
-                            Rect::new(leading(4.), r.y, 4., r.height),
+                        ctx.rounded_rect(r, 6., if warn { t.warning } else { t.callout });
+                        ctx.stroke_rounded_rect(r, 6., 1., t.grid);
+                        ctx.rounded_rect(
+                            Rect::new(leading(7.) + 2., r.y + 8., 3., (r.height - 16.).max(4.)),
+                            1.5,
                             if warn { t.warning_accent } else { t.accent },
                         )
                     }
                     Kind::Quote => {
-                        ink = t.muted;
-                        ctx.fill_rect(Rect::new(leading(3.), r.y, 3., r.height), t.quote)
+                        ctx.rounded_rect(Rect::new(leading(3.), r.y, 3., r.height), 1.5, t.quote)
                     }
                     Kind::Divider => {
                         ctx.fill_rect(Rect::new(r.x, r.y + r.height / 2., r.width, 1.), t.divider)
@@ -115,17 +125,12 @@ impl RichEditorView {
                     Kind::CustomHostBlock { .. } => ctx.stroke_rounded_rect(r, 6., 1., t.grid),
                     Kind::TaskListItem { checked } => {
                         let box_rect = geometry::control_rect(n.kind(), r, &self.config).unwrap();
-                        ctx.stroke_rounded_rect(box_rect, 3., 1.5, t.accent);
                         if *checked {
                             ctx.rounded_rect(box_rect, 3., t.accent);
-                            for j in 0..10 {
-                                let j = j as f32;
-                                ctx.fill_rect(
-                                    Rect::new(x + 2. + j, y + 2. - (j - 3.).abs(), 1.5, 2.),
-                                    t.surface,
-                                )
-                            }
+                            checkmark(&mut ctx, x + 7., y, t.surface);
                             ink = t.muted
+                        } else {
+                            ctx.stroke_rounded_rect(box_rect, 3., 1.5, t.checkbox_border);
                         }
                     }
                     Kind::BulletListItem => {
@@ -152,15 +157,41 @@ impl RichEditorView {
                         }
                     }
                     Kind::CodeBlock { .. } => {
-                        let x = r.x + 4.;
-                        ctx.rounded_rect(r, 6., t.code_card);
+                        ctx.rounded_rect(r, 8., t.code_card);
+                        if t.chrome_shadow.a == 0. {
+                            ctx.stroke_rounded_rect(r, 8., 1., t.grid);
+                        }
                         if let Some(label) = &e.label {
-                            ctx.rounded_rect(
-                                Rect::new(x + 3., r.y + 3., label.width() + 14., 20.),
-                                4.,
-                                t.surface,
-                            );
-                            let _ = label.paint_glyphs([x + 10., r.y + 4.], t.badge, &[], &mut ctx);
+                            let pill_w = (label.width() + 18.).min((r.width - 16.).max(0.));
+                            let pill_h =
+                                (label.height() + 4.).max(20.).min((r.height - 8.).max(0.));
+                            if pill_w > 4. && pill_h > 4. {
+                                let rtl =
+                                    self.config.direction == fret_core::text::TextDirection::Rtl;
+                                let pill_x = if rtl {
+                                    r.x + 8.
+                                } else {
+                                    r.x + r.width - pill_w - 8.
+                                };
+                                let pill =
+                                    Rect::new(pill_x.round(), (r.y + 4.).round(), pill_w, pill_h);
+                                if t.chrome_shadow.a > 0. {
+                                    ctx.rounded_rect(
+                                        pill.translated([0., 1.]),
+                                        6.,
+                                        t.chrome_shadow.modulate_alpha(0.65),
+                                    );
+                                }
+                                ctx.rounded_rect(pill, 6., t.chrome_surface);
+                                ctx.stroke_rounded_rect(pill, 6., 1., t.chrome_border);
+                                ctx.with_clip(pill, 6., |ctx| {
+                                    let origin = [
+                                        (pill.x + (pill.width - label.width()) * 0.5).round(),
+                                        (pill.y + (pill.height - label.height()) * 0.5).round(),
+                                    ];
+                                    let _ = label.paint_glyphs(origin, t.badge, &[], ctx);
+                                });
+                            }
                         }
                         if e.mounted() {
                             continue;
@@ -181,7 +212,7 @@ impl RichEditorView {
                 if n.kind().atomic() && i.gap.is_none() {
                     continue;
                 }
-                paint_text(e, i.origin, ink, &mut ctx);
+                paint_text(e, i.origin, ink, t.inline_code_bg, &mut ctx);
                 e.paragraph.inline_boxes(|_, b| {
                     let b = b.translated(i.origin);
                     ctx.rounded_rect(b, 5., t.chip_fill);
@@ -248,18 +279,40 @@ impl RichEditorView {
             r.width = 2.;
             ctx.fill_rect(r, t.caret)
         }
-        if self.config.show_authoring_chrome && !self.protected && !self.is_composing() {
-            self.paint_chrome(&mut ctx);
-        }
         for layer in &self.layers {
             if layer.stage() == RichLayerStage::Overlay {
                 layer.paint(&query, &mut ctx)
             }
         }
+        // Floating controls must occlude host widgets just as they do during hit testing.
+        if self.config.show_authoring_chrome && !self.protected && !self.is_composing() {
+            self.paint_chrome(&mut ctx);
+        }
     }
 }
-fn paint_text(e: &shaping::Entry, origin: [f32; 2], ink: Color, ctx: &mut EditorPaintContext<'_>) {
+fn checkmark(ctx: &mut EditorPaintContext<'_>, x: f32, y: f32, ink: Color) {
+    // Draw both arms from the joint in a single 45-degree coordinate space.
+    let d = std::f32::consts::FRAC_1_SQRT_2;
+    let check = fret_render::Affine2d::from_cols([d, d], [-d, d], [x - 1.5, y + 3.]);
+    ctx.with_transform(check, |ctx| {
+        ctx.rounded_rect(Rect::new(-5., -1., 6., 2.), 1., ink);
+        ctx.rounded_rect(Rect::new(-1., -9., 2., 10.), 1., ink);
+    });
+}
+
+fn paint_text(
+    e: &shaping::Entry,
+    origin: [f32; 2],
+    ink: Color,
+    code_bg: Color,
+    ctx: &mut EditorPaintContext<'_>,
+) {
     let p = &e.paragraph;
+    for pill in &e.code_pills {
+        p.selection_rects(pill.clone(), |r| {
+            ctx.rounded_rect(r.translated(origin), 3., code_bg);
+        });
+    }
     if !e.split_ink {
         let _ = p.paint_glyphs(origin, ink, &e.paint, ctx);
         return;
@@ -349,19 +402,92 @@ use fret_core::{
 pub(super) struct Chrome {
     card: Option<Rect>,
     rows: Vec<(Rect, MarkPresence)>,
-    labels: Vec<(String, ShapedParagraph, bool)>,
+    labels: Vec<ChromeLabel>,
+    dividers: [Option<f32>; 2],
     toolbar: bool,
+}
+#[derive(Default)]
+struct ChromeLabel {
+    text: String,
+    paragraph: ShapedParagraph,
+    glyph: Option<&'static str>,
+    icon: ShapedParagraph,
+    density: u32,
+}
+
+fn command_glyph(action: &SlashCommandAction, rtl: bool) -> &'static str {
+    use SlashCommandAction::*;
+    match action {
+        Convert(Kind::Heading { level: 1 }) => "H1",
+        Convert(Kind::Heading { level: 2 }) => "H2",
+        Convert(Kind::Heading { level: 3 }) => "H3",
+        Convert(Kind::BulletListItem) => "•",
+        Convert(Kind::OrderedListItem { .. }) => "1.",
+        Convert(Kind::TaskListItem { .. }) => "✓",
+        Convert(Kind::Toggle { .. }) if rtl => "◂",
+        Convert(Kind::Toggle { .. }) => "▸",
+        Convert(Kind::Quote) => "”",
+        Convert(Kind::Callout { .. }) => "!",
+        Convert(Kind::CodeBlock { .. }) => "<>",
+        InsertDivider => "—",
+        InsertTable { .. } => "⊞",
+        Custom(_) => "+",
+        Convert(_) => "T",
+    }
+}
+impl ChromeLabel {
+    fn paint_icon(&self, ctx: &mut EditorPaintContext<'_>, badge: Rect, ink: Color) {
+        let x = badge.x + 10.;
+        let y = badge.y + 10.;
+        // Small Latin subsets can omit these symbols. A grid also needs room for
+        // three one-pixel rules and two four-pixel cells to read clearly.
+        if !self.icon.missing_glyphs().is_empty()
+            || (self.glyph == Some("⊞") && self.icon.width() < 11.)
+        {
+            match self.glyph {
+                Some("✓") => return checkmark(ctx, x, y, ink),
+                Some("▸") => {
+                    for i in 0..7 {
+                        let half = 4.5 - i as f32 * 0.6;
+                        ctx.fill_rect(Rect::new(x - 2. + i as f32, y - half, 1., half * 2.), ink);
+                    }
+                    return;
+                }
+                Some("◂") => {
+                    for i in 0..7 {
+                        let half = 4.5 - i as f32 * 0.6;
+                        ctx.fill_rect(Rect::new(x + 2. - i as f32, y - half, 1., half * 2.), ink);
+                    }
+                    return;
+                }
+                Some("⊞") => {
+                    ctx.stroke_rect(Rect::new(x - 5., y - 5., 11., 11.), 1., ink);
+                    ctx.fill_rect(Rect::new(x, y - 4., 1., 9.), ink);
+                    ctx.fill_rect(Rect::new(x - 4., y, 9., 1.), ink);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let center = [
+            (x - self.icon.width() * 0.5).round(),
+            (y - self.icon.height() * 0.5).round(),
+        ];
+        let _ = self.icon.paint_glyphs(center, ink, &[], ctx);
+    }
 }
 impl Chrome {
     pub fn clear(&mut self) {
         self.card = None;
         self.rows.clear();
+        self.dividers = [None; 2];
     }
     fn label(
         &mut self,
         cache: &mut TextLayoutCache,
         scale: f32,
         text: &str,
+        glyph: Option<&'static str>,
         rect: Rect,
         active: MarkPresence,
     ) {
@@ -370,24 +496,42 @@ impl Chrome {
         if self.labels.len() == index {
             self.labels.push(Default::default())
         }
-        let (key, paragraph, toolbar) = &mut self.labels[index];
-        if key != text || *toolbar != self.toolbar || !paragraph.is_compatible_with(cache) {
-            *toolbar = self.toolbar;
-            key.clear();
-            key.push_str(text);
+        let label = &mut self.labels[index];
+        if label.text == text
+            && label.glyph == glyph
+            && label.density == scale.to_bits()
+            && label.paragraph.is_compatible_with(cache)
+        {
+            return;
+        }
+        label.density = scale.to_bits();
+        label.glyph = glyph;
+        label.text.clear();
+        label.text.push_str(text);
+        let style = TextStyle::default().with(|s| {
+            s.font_size = Length::Px(14.);
+            if self.toolbar {
+                match text {
+                    "B" => s.font_weight = fret_core::text::FontWeight::BOLD,
+                    "I" => s.font_style = fret_core::text::FontStyle::Italic,
+                    _ => {}
+                }
+            }
+        });
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(text, style).with_scale_factor(scale),
+            &mut label.paragraph,
+        );
+        if let Some(glyph) = glyph {
             let style = TextStyle::default().with(|s| {
-                s.font_size = Length::Px(14.);
-                if self.toolbar {
-                    match text {
-                        "B" => s.font_weight = fret_core::text::FontWeight::BOLD,
-                        "I" => s.font_style = fret_core::text::FontStyle::Italic,
-                        _ => {}
-                    }
+                s.font_size = Length::Px(if glyph.chars().count() == 2 { 11. } else { 14. });
+                if glyph.is_ascii() {
+                    s.font_weight = fret_core::text::FontWeight::BOLD;
                 }
             });
             cache.shape_paragraph(
-                &ParagraphShapeRequest::new(text, style).with_scale_factor(scale),
-                paragraph,
+                &ParagraphShapeRequest::new(glyph, style).with_scale_factor(scale),
+                &mut label.icon,
             );
         }
     }
@@ -397,7 +541,9 @@ impl RichEditorView {
         let mut chrome = std::mem::take(&mut self.authoring.chrome);
         chrome.clear();
         let scale = self.config.scale_factor;
+        let rtl = self.config.direction == fret_core::text::TextDirection::Rtl;
         if let Some(menu) = &self.authoring.slash
+            && !menu.visible().is_empty()
             && self
                 .flow
                 .caret
@@ -412,21 +558,16 @@ impl RichEditorView {
                     cache,
                     scale,
                     &item.label,
+                    Some(command_glyph(&item.action, rtl)),
                     menu.row(index),
                     MarkPresence::None,
                 );
             }
-        } else if self
-            .flow
-            .selection
-            .iter()
-            .any(|r| r.intersection(self.flow.bounds).is_some())
-            && let Some(t) = self.selection_toolbar()
-        {
+        } else if let Some(t) = self.toolbar_marks() {
             let r = t.anchor_rect;
             chrome.card = Some(r);
             chrome.toolbar = true;
-            let w = (r.width - 8.).max(0.) / 6.;
+            chrome.dividers = [t.divider_x(4), t.divider_x(5)];
             for (i, (text, mark)) in [
                 ("B", t.bold),
                 ("I", t.italic),
@@ -438,8 +579,7 @@ impl RichEditorView {
             .into_iter()
             .enumerate()
             {
-                let button = Rect::new(r.x + 4. + i as f32 * w, r.y + 4., w, 30.);
-                chrome.label(cache, scale, text, button, mark);
+                chrome.label(cache, scale, text, None, t.button(i), mark);
             }
         }
         self.authoring.chrome = chrome;
@@ -448,13 +588,16 @@ impl RichEditorView {
         let t = &self.theme;
         if let Some(h) = self.drag_handle() {
             let r = h.handle_rect;
-            for j in 0..3 {
-                for i in 0..2 {
-                    let x = r.x + 3. + i as f32 * 4.;
-                    let y = r.y + r.height * 0.5 - 6. + j as f32 * 5.;
-                    ctx.rounded_rect(Rect::new(x.round(), y.round(), 2., 2.), 1., t.muted);
+            ctx.rounded_rect(r, 4., t.chrome_highlight);
+            ctx.with_clip(r, 4., |ctx| {
+                for j in 0..3 {
+                    for i in 0..2 {
+                        let x = r.x + (r.width - 6.) * 0.5 + i as f32 * 4.;
+                        let y = r.y + r.height * 0.5 - 6. + j as f32 * 5.;
+                        ctx.rounded_rect(Rect::new(x.round(), y.round(), 2., 2.), 1., t.muted);
+                    }
                 }
-            }
+            });
         }
         if let Some(target) = self.block_drag().and_then(|d| d.target) {
             let r = target.indicator_rect;
@@ -468,13 +611,21 @@ impl RichEditorView {
         }
         let chrome = &self.authoring.chrome;
         let Some(card) = chrome.card else { return };
-        let radius = if chrome.toolbar { 14. } else { 9. };
-        ctx.rounded_rect(card, radius, t.chrome_surface);
-        ctx.stroke_rounded_rect(card, radius, 1., t.chrome_border);
+        if t.chrome_shadow.a > 0. {
+            ctx.rounded_rect(
+                Rect::new(card.x - 1., card.y + 3., card.width + 2., card.height + 2.),
+                CHROME_RADIUS + 1.,
+                t.chrome_shadow.modulate_alpha(0.5),
+            );
+            ctx.rounded_rect(card.translated([0., 1.]), CHROME_RADIUS, t.chrome_shadow);
+        }
+        ctx.rounded_rect(card, CHROME_RADIUS, t.chrome_surface);
+        ctx.stroke_rounded_rect(card, CHROME_RADIUS, 1., t.chrome_border);
         let menu = self.authoring.slash.as_ref();
         let range = menu.map_or(0..chrome.rows.len(), |m| m.visible());
         for (row, index) in range.enumerate() {
-            let (label, p, _) = &chrome.labels[index];
+            let label = &chrome.labels[index];
+            let p = &label.paragraph;
             let (r, mark) = if let Some(m) = menu {
                 (
                     m.row(row),
@@ -488,7 +639,25 @@ impl RichEditorView {
                 chrome.rows[index]
             };
             if mark == MarkPresence::All {
-                ctx.rounded_rect(r, radius - 4., t.chrome_highlight);
+                let radius = CHROME_RADIUS - CHROME_PAD;
+                ctx.rounded_rect(r, radius, t.chrome_highlight);
+                if chrome.toolbar {
+                    ctx.rounded_rect(
+                        Rect::new(r.x + 4., r.y + r.height - 3., (r.width - 8.).max(0.), 2.),
+                        1.,
+                        t.accent,
+                    );
+                } else {
+                    let bar_x = geometry::leading_x(r, 3., &self.config);
+                    ctx.rounded_rect(
+                        Rect::new(bar_x, r.y + 5., 3., (r.height - 10.).max(4.)),
+                        1.5,
+                        t.accent,
+                    );
+                }
+                if t.chrome_shadow.a == 0. {
+                    ctx.stroke_rounded_rect(r, radius, 1., t.accent);
+                }
             }
             if mark == MarkPresence::Partial {
                 ctx.fill_rect(
@@ -496,26 +665,38 @@ impl RichEditorView {
                     t.accent,
                 );
             }
-            let ink = if mark == MarkPresence::None {
-                t.body
+            let ink = if chrome.toolbar && mark != MarkPresence::None {
+                t.accent
             } else {
-                t.link
+                t.body
             };
+            let rtl = self.config.direction == fret_core::text::TextDirection::Rtl;
             let x = if chrome.toolbar {
                 (r.width - p.width()) * 0.5
-            } else if self.config.direction == fret_core::text::TextDirection::Rtl {
-                r.width - p.width() - 9.
+            } else if rtl {
+                r.width - p.width() - 34.
             } else {
-                9.
+                34.
             };
             let origin = [
                 (r.x + x).round(),
                 (r.y + (r.height - p.height()) * 0.5).round(),
             ];
             ctx.with_clip(r, 0., |ctx| {
+                if !chrome.toolbar {
+                    let badge = Rect::new(
+                        geometry::leading_x(r, 32., &self.config) + 6.,
+                        r.y + 5.,
+                        20.,
+                        20.,
+                    );
+                    ctx.rounded_rect(badge, 4., t.code_card);
+                    ctx.stroke_rounded_rect(badge, 4., 1., t.grid);
+                    label.paint_icon(ctx, badge, t.heading);
+                }
                 let _ = p.paint_glyphs(origin, ink, &[], ctx);
-                if chrome.toolbar && matches!(label.as_str(), "U" | "S") {
-                    let offset = if label == "U" { 7. } else { 0. };
+                if chrome.toolbar && matches!(label.text.as_str(), "U" | "S") {
+                    let offset = if label.text == "U" { 7. } else { 0. };
                     ctx.fill_rect(
                         Rect::new(
                             origin[0] - 1.,
@@ -528,5 +709,71 @@ impl RichEditorView {
                 }
             });
         }
+        if chrome.toolbar {
+            let y = card.y + CHROME_PAD + 6.;
+            let height = (card.height - 2. * CHROME_PAD - 12.).max(0.);
+            for x in chrome.dividers.into_iter().flatten() {
+                ctx.fill_rect(Rect::new(x, y, 1., height), t.grid);
+            }
+        }
+    }
+}
+
+#[test]
+fn density_change_invalidates_menu_and_toolbar_labels() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let bounds = Rect::new(0., 0., 640., 480.);
+    for toolbar in [false, true] {
+        let doc = RichDocument::new(
+            doc::DocumentId(std::num::NonZeroU64::MIN),
+            Default::default(),
+            vec![doc::Block::default()],
+        )
+        .unwrap();
+        let mut v = RichEditorView::new(
+            doc,
+            RichEditorConfig::default().with(|c| c.show_authoring_chrome = true),
+            Default::default(),
+        );
+        if toolbar {
+            v.type_text("body").unwrap();
+            let id = v.selection().unwrap()[0].block();
+            v.set_selection(Point::new(id, 0), Point::new(id, 4))
+                .unwrap();
+            v.toggle_mark(doc::MarkKind::Link("https://example.org".into()))
+                .unwrap();
+        } else {
+            v.type_text("/").unwrap();
+        }
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(v.authoring.chrome.toolbar, toolbar);
+        assert!(!v.authoring.chrome.labels.is_empty());
+        v.set_scale_factor(2.);
+        assert!(v.authoring.chrome.labels.is_empty());
+        v.prepare_frame(bounds, &mut cache);
+        assert_eq!(v.authoring.chrome.labels[0].density, 2f32.to_bits());
+        if !toolbar {
+            for label in &v.authoring.chrome.labels {
+                assert!(!label.icon.glyphs().is_empty() && label.icon.is_compatible_with(&cache));
+                assert!(
+                    label.icon.missing_glyphs().is_empty()
+                        || matches!(label.glyph, Some("✓" | "▸" | "⊞"))
+                );
+            }
+        }
+        let mut list = DrawList::new();
+        let mut frame = || {
+            v.prepare_frame(bounds, &mut cache);
+            list.clear();
+            v.paint(&mut list);
+            cache.shape_count()
+        };
+        let warmed = frame();
+        let info = allocation_counter::measure(|| {
+            for _ in 0..4 {
+                assert_eq!(frame(), warmed);
+            }
+        });
+        assert_eq!((info.count_total, info.bytes_total), (0, 0));
     }
 }

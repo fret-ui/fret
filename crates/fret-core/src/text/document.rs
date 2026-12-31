@@ -115,6 +115,12 @@ pub(crate) struct ActiveDocument {
     span: DocumentSpan,
 }
 
+impl ActiveDocument {
+    pub(crate) fn leaves(&self) -> &[NodeId] {
+        &self.span.order
+    }
+}
+
 impl UiTree {
     /// Enables or disables selection across selectable descendants. Nested scopes
     /// are independent. Returns whether the setting changed.

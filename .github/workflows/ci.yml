@@ -168,6 +168,8 @@ jobs:
           cargo check --locked --manifest-path benches/fret-bench/Cargo.toml --features fret
           cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features editor --bin editor-bench --all-targets -- -D warnings
           cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features editor --bin editor-bench
+          cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features graph --bin graph-bench --all-targets -- -D warnings
+          cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features graph --bin graph-bench
           # The Zed extension does not commit its lockfile.
           cargo generate-lockfile --manifest-path editors/zed/Cargo.toml
           cargo check --locked --manifest-path editors/zed/Cargo.toml
@@ -219,8 +221,16 @@ jobs:
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-lsp --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
 
-      - name: Check all web player targets
-        run: cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
+      - name: Check and lint all web player targets
+        run: |
+          cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
+          cargo clippy --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets -- -D warnings
+
+      - name: Test the rich editor web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin rich_editor_web
+
+      - name: Test the node graph web wrapper natively
+        run: cargo test --locked --manifest-path site/wasm-demos/Cargo.toml --bin node_graph_web
 
       - uses: ./.github/actions/install-wasm-tools
 

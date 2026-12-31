@@ -356,3 +356,187 @@ fn frozen_controls_keep_their_local_catalog_across_root_views() {
         assert_eq!(linked.fretb, cold.fretb);
     }
 }
+
+#[test]
+fn unresolved_expression_identifiers_collect_all_e202_diagnostics_in_sema() {
+    let fs = app(
+        r#"
+export component Main() {
+    col {
+        text(missing_first)
+        text(missing_second)
+        text(alpha::missing_path)
+        text(f"{missing_a}-{missing_b}")
+        MissingWidget()
+    }
+}
+"#,
+        "",
+    );
+    let output = compile(&fs);
+    assert!(output.fretb.is_none());
+    let e202: Vec<_> = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E202" && d.severity == Severity::Error)
+        .collect();
+    for expected in [
+        "unresolved value `missing_first`",
+        "unresolved value `missing_second`",
+        "unresolved value `alpha::missing_path`",
+        "unresolved value `missing_a`",
+        "unresolved value `missing_b`",
+        "unknown node tag `MissingWidget`",
+    ] {
+        assert!(
+            e202.iter().any(|d| d.message.contains(expected)),
+            "missing `{expected}` in {e202:#?}"
+        );
+    }
+    assert_eq!(e202.len(), 6, "{e202:#?}");
+
+    // Unknown writable place keeps a single E407 without a redundant E202.
+    let bad_set = compile(&app(
+        r#"
+export component Main() {
+    row {
+        on click => { set missing_state = 1 }
+    }
+}
+"#,
+        "",
+    ));
+    assert!(bad_set.fretb.is_none());
+    assert!(
+        bad_set.diagnostics.iter().any(|d| d.code == "E407"),
+        "{:#?}",
+        bad_set.diagnostics
+    );
+    assert!(
+        bad_set.diagnostics.iter().all(|d| d.code != "E202"),
+        "redundant E202 alongside E407: {:#?}",
+        bad_set.diagnostics
+    );
+
+    // Indexed unknown writable place still reports unresolved index expressions.
+    let bad_indexed = compile(&app(
+        r#"
+export component Main() {
+    row {
+        on click => { set missing_list[missing_idx] = 1 }
+    }
+}
+"#,
+        "",
+    ));
+    assert!(bad_indexed.fretb.is_none());
+    assert!(bad_indexed.diagnostics.iter().any(|d| d.code == "E407"));
+    assert!(
+        bad_indexed
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E202" && d.message.contains("unresolved value `missing_idx`")),
+        "{:#?}",
+        bad_indexed.diagnostics
+    );
+}
+
+#[test]
+fn controller_event_payload_infers_loop_scoped_item_key_type() {
+    let fs = app(
+        r#"
+struct RowItem { id: RowKey; label: String }
+extern readonly items: List<RowItem>
+action wrong_type(Bool)
+
+export component Main() {
+    listbox {
+        on change(key: next) => {
+            if let k = next { emit wrong_type(k) }
+        }
+        for item in items key item.id {
+            row(item_key: item.id) @wire(headless::Listbox::Option) {
+                text(item.label)
+            }
+        }
+    }
+}
+"#,
+        "",
+    );
+    let output = compile(&fs);
+    assert!(output.fretb.is_none());
+    assert!(
+        output.diagnostics.iter().all(|d| d.code != "E202"),
+        "loop binder must stay in scope: {:#?}",
+        output.diagnostics
+    );
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E205" && d.severity == Severity::Error),
+        "expected RowKey -> Bool type mismatch E205, got {:#?}",
+        output.diagnostics
+    );
+
+    // Exported event groups deferred inside `listbox` also infer loop-scoped `item_key` types.
+    let forwarded = compile(&app(
+        r#"
+struct RowItem { id: RowKey; label: String }
+action wrong_type(Bool)
+
+component Picker(items: List<RowItem>) {
+    listbox {
+        export on { change }
+        for item in items key item.id {
+            row(item_key: item.id) @wire(headless::Listbox::Option) {
+                text(item.label)
+            }
+        }
+    }
+}
+
+export component Main(items: List<RowItem>) {
+    Picker(items: items) {
+        on change(key: next) => {
+            if let k = next { emit wrong_type(k) }
+        }
+    }
+}
+"#,
+        "",
+    ));
+    assert!(forwarded.fretb.is_none());
+    assert!(
+        forwarded.diagnostics.iter().all(|d| d.code != "E202"),
+        "forwarded loop binder must stay in scope: {:#?}",
+        forwarded.diagnostics
+    );
+    assert!(
+        forwarded
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E205" && d.severity == Severity::Error),
+        "expected forwarded RowKey -> Bool type mismatch E205, got {:#?}",
+        forwarded.diagnostics
+    );
+
+    // Duplicate @max_depth binder shadowing a component parameter reports E207.
+    let dup = compile(&app(
+        r#"
+export component Main(rem: String = "") @max_depth(3, remaining as rem) {
+    col { text(rem) }
+}
+"#,
+        "",
+    ));
+    assert!(dup.fretb.is_none());
+    assert!(
+        dup.diagnostics
+            .iter()
+            .any(|d| d.code == "E207" && d.severity == Severity::Error),
+        "{:#?}",
+        dup.diagnostics
+    );
+}

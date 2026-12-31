@@ -21,6 +21,7 @@ pub(super) use keyed_loop::{KeyedLoopScratch, RetainedKeyedLoop};
 mod pipeline;
 mod plan;
 mod prior;
+mod recycle;
 mod scoped;
 #[cfg(all(test, feature = "source"))]
 mod tests;
@@ -34,6 +35,7 @@ pub(super) use prior::{
     prior_diagnostic_path,
 };
 pub(super) use scoped::ScopeScratch;
+pub(super) use window::SpareSlot;
 pub(crate) use window::{PreparedVirtualUpdate, VirtualUpdateScratch};
 
 use super::virtual_window::{ReadingView, WindowGeometry, WindowTracks};
@@ -521,7 +523,10 @@ impl MountedBundle {
                 self.bundle.lifecycle.invalidation = Some(dirty);
             }
         }
-        self.flush_admitted(tree, store)
+        self.scratch.updating_theme = true;
+        let result = self.flush_admitted(tree, store);
+        self.scratch.updating_theme = false;
+        result
     }
 }
 

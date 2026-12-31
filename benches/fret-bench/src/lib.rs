@@ -117,8 +117,15 @@ impl Report {
         }
     }
 
+    /// Explicit keys win. A non-object receipt cannot replace structured measurements.
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
-        self.details = details;
+        if let Some(existing) = self.details.as_object_mut() {
+            if let serde_json::Value::Object(mut incoming) = details {
+                existing.append(&mut incoming);
+            }
+        } else {
+            self.details = details;
+        }
         self
     }
 }
@@ -246,6 +253,7 @@ pub fn sample_with(
 
 #[derive(Debug)]
 pub struct FramePacer {
+    warmup: usize,
     hz: u32,
     start: Option<Instant>,
     missed: usize,
@@ -254,7 +262,12 @@ pub struct FramePacer {
 
 impl FramePacer {
     pub fn new(hz: u32) -> Self {
+        Self::new_with_warmup(hz, warmup())
+    }
+
+    pub fn new_with_warmup(hz: u32, warmup: usize) -> Self {
         Self {
+            warmup,
             hz,
             start: None,
             missed: 0,
@@ -271,7 +284,7 @@ impl FramePacer {
     }
 
     pub fn start_frame(&mut self, index: usize) -> Option<Instant> {
-        let frame = index.checked_sub(warmup())?;
+        let frame = index.checked_sub(self.warmup)?;
         let start = *self.start.get_or_insert_with(Instant::now);
         thread::sleep((start + self.offset(frame)).saturating_duration_since(Instant::now()));
         Some(start + self.offset(frame + 1))

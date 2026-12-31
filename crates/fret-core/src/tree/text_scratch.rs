@@ -279,6 +279,7 @@ impl UiTree {
         if matches!(self.kinds.text_content(id), Some(TextContent::Plain(text)) if text == next) {
             return false;
         }
+        let fixed = self.text_change_preserves_layout(id, next, false);
         let Some(leaf) = self
             .kinds
             .text_leaves
@@ -290,10 +291,14 @@ impl UiTree {
         if !leaf.payload.cached_text.store(next) {
             return false;
         }
-        self.mark_dirty(
-            id,
-            DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
-        );
+        if fixed {
+            self.invalidate_fixed_text(id);
+        } else {
+            self.mark_dirty(
+                id,
+                DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+            );
+        }
         true
     }
 

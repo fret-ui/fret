@@ -323,8 +323,17 @@ impl Candidate {
         }
         Ok(caret)
     }
-    fn blocks(&mut self, ids: Vec<RichBlockId>, slice: DocSlice) -> Result<DocPoint> {
-        let roots = self.state.selection_roots(&ids)?;
+    fn blocks(&mut self, ids: &[RichBlockId], slice: DocSlice) -> Result<DocPoint> {
+        if ids.len() == self.state.child_count(ParentId::Root)? {
+            let roots = self.state.root_ids();
+            if ids == roots || {
+                let selected: HashSet<_> = ids.iter().copied().collect();
+                roots.iter().all(|id| selected.contains(id))
+            } {
+                return self.replace_roots(slice.blocks());
+            }
+        }
+        let roots = self.state.selection_roots(ids)?;
         let first = roots.first().ok_or(Schema)?.1;
         let p = self.state.parent_of(first)?;
         let i = self.state.sibling_index(first)?;
@@ -344,7 +353,7 @@ impl Candidate {
         let i = self.state.sibling_index(id)?;
         if n.kind.atomic() {
             if start.offset != end.offset {
-                return self.blocks(vec![id], slice);
+                return self.blocks(&[id], slice);
             }
             return Ok(self
                 .paste(parent, i + start.offset, slice.blocks())?
@@ -600,7 +609,7 @@ impl Candidate {
             other => other,
         };
         let caret = match selection {
-            DocSelection::Blocks(ids) => self.blocks(ids.clone(), slice),
+            DocSelection::Blocks(ids) => self.blocks(ids, slice),
             DocSelection::Text(a, b) => {
                 let (start, end) = self.state.ordered_points(*a, *b)?;
                 if let DocSlice::Fragment(blocks, edges) = &slice
@@ -631,8 +640,14 @@ pub fn replace_selection(
 impl DocSlice {
     /// Flatten editable fragments in document order, replacing object sentinels.
     pub fn plain_text(&self) -> String {
+        self.plain_text_bounded(usize::MAX).unwrap()
+    }
+    /// Flatten only if all text and separators fit the byte budget.
+    pub fn plain_text_bounded(&self, max_bytes: usize) -> Option<String> {
         let blocks = match self {
-            Self::Inline(c) => return c.text().replace(OBJECT, "�"),
+            Self::Inline(c) => {
+                return (c.len() <= max_bytes).then(|| c.text().replace(OBJECT, "�"));
+            }
             Self::Blocks(blocks) | Self::Fragment(blocks, _) => blocks,
         };
         let mut work: Vec<_> = blocks.iter().rev().collect();
@@ -660,6 +675,9 @@ impl DocSlice {
                 continue;
             }
             if b.kind.editable() {
+                if b.content.len().checked_add(usize::from(!first))? > max_bytes - out.len() {
+                    return None;
+                }
                 if !first {
                     out.push('\n')
                 }
@@ -668,11 +686,44 @@ impl DocSlice {
             }
             work.extend(b.children.iter().rev());
         }
-        out
+        Some(out)
+    }
+}
+// Charge raw payload before cloning it. Wire tags and escaping are charged
+// separately by the encoders. Native offsets alone omit folded descendants.
+impl DecodeLimits {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.max_bytes = self
+            .max_bytes
+            .checked_sub(bytes)
+            .ok_or(DocError::Clipboard)?;
+        Ok(())
+    }
+    fn block(&mut self) -> Result<()> {
+        self.max_blocks = self.max_blocks.checked_sub(1).ok_or(DocError::Clipboard)?;
+        Ok(())
     }
 }
 impl BlockNode {
-    fn fragment(&self, range: Range<usize>) -> Result<InlineContent> {
+    fn fragment(&self, range: Range<usize>, budget: &mut DecodeLimits) -> Result<InlineContent> {
+        budget.charge(range.len())?;
+        if let Some(body) = self.inline() {
+            for span in body.marks().spans() {
+                if span.range().start < range.end && range.start < span.range().end {
+                    budget.charge(1)?;
+                    if let MarkKind::Link(url) = span.mark() {
+                        budget.charge(url.len())?;
+                    }
+                }
+            }
+            body.objects().visit(|pos, obj| {
+                if range.contains(&pos) {
+                    budget.charge(obj.kind.len())?;
+                    budget.charge(obj.payload.len())?;
+                }
+                Ok::<_, DocError>(())
+            })?;
+        }
         match &self.body {
             Body::Code(r) => Ok(InlineContent::plain(
                 &r.slice(range).map_err(|_| InvalidBoundary)?.to_string(),
@@ -681,11 +732,48 @@ impl BlockNode {
             Body::Inline(c) => c.slice(range),
         }
     }
-    fn shell(&self, range: Range<usize>) -> Result<Block> {
+    fn shell(
+        &self,
+        range: Range<usize>,
+        budget: &mut DecodeLimits,
+        columns: Option<Range<usize>>,
+    ) -> Result<Block> {
+        budget.block()?;
+        for (k, v) in self.attrs() {
+            budget.charge(k.len())?;
+            budget.charge(v.len())?;
+        }
+        let kind = self.kind();
+        match kind {
+            BlockKind::Callout { tone, icon } => {
+                budget.charge(tone.len())?;
+                budget.charge(icon.len())?;
+            }
+            BlockKind::CodeBlock { language } => budget.charge(language.len())?,
+            BlockKind::CustomHostBlock { kind, payload } => {
+                budget.charge(kind.len())?;
+                budget.charge(payload.len())?;
+            }
+            _ => {}
+        }
+        let kind = if let BlockKind::Table { columns: keys } = kind {
+            let keys = &keys[columns.unwrap_or(0..keys.len())];
+            if keys.len() > budget.max_blocks {
+                return Err(DocError::Clipboard);
+            }
+            for key in keys {
+                budget.charge(key.len())?;
+            }
+            BlockKind::Table {
+                columns: keys.to_vec(),
+            }
+        } else {
+            kind.clone()
+        };
         Ok(Block {
-            kind: self.kind().clone(),
+            kind,
             attrs: self.attrs().clone(),
-            content: self.fragment(range)?,
+            content: self.fragment(range, budget)?,
             children: vec![],
         })
     }
@@ -700,30 +788,46 @@ impl BlockNode {
 impl DocState {
     /// Export all subtrees including folded descendants without document identities.
     pub fn export_blocks(&self) -> Vec<Block> {
-        (0..self.root_page.child_count())
-            .map(|i| self.export_block(self.root_page.child(i).unwrap()).unwrap())
+        self.export_blocks_bounded(DecodeLimits::UNBOUNDED).unwrap()
+    }
+    /// Copy a forest within raw byte and block limits, including folded content.
+    pub fn export_blocks_bounded(&self, mut budget: DecodeLimits) -> Result<Vec<Block>> {
+        if self.total_blocks() > budget.max_blocks as u64 {
+            return Err(DocError::Clipboard);
+        }
+        self.root_ids()
+            .into_iter()
+            .map(|id| self.export_block(id, &mut budget))
             .collect()
     }
     // Recursion is bounded by the validated document depth (at most 64).
-    pub(crate) fn export_block(&self, id: RichBlockId) -> Result<Block> {
+    fn export_block(&self, id: RichBlockId, budget: &mut DecodeLimits) -> Result<Block> {
         let node = self.block_by_id(id)?;
-        let mut block = node.shell(0..node.end())?;
+        let mut block = node.shell(0..node.end(), budget, None)?;
         for i in 0..node.child_count() {
-            block
-                .children
-                .push(self.export_block(self.child(ParentId::Block(id), i).ok_or(Schema)?)?);
+            block.children.push(
+                self.export_block(self.child(ParentId::Block(id), i).ok_or(Schema)?, budget)?,
+            );
         }
         Ok(block)
     }
     /// Copy in structural order. Partial tables retain only the bounding grid
     /// of the row-major selection, with uncovered corners left empty.
     pub fn extract_selection(&self, selection: &DocSelection) -> Result<DocSlice> {
+        self.extract_selection_bounded(selection, DecodeLimits::UNBOUNDED)
+    }
+    /// Copy a range while checking each selected payload before materialization.
+    pub fn extract_selection_bounded(
+        &self,
+        selection: &DocSelection,
+        mut budget: DecodeLimits,
+    ) -> Result<DocSlice> {
         let (a, b) = match selection {
             DocSelection::Blocks(ids) => {
                 return self
                     .selection_roots(ids)?
                     .into_iter()
-                    .map(|(_, id)| self.export_block(id))
+                    .map(|(_, id)| self.export_block(id, &mut budget))
                     .collect::<Result<_>>()
                     .map(DocSlice::Blocks);
             }
@@ -732,10 +836,12 @@ impl DocState {
         let first = self.block_by_id(a.block)?;
         if a.block == b.block {
             if first.kind.atomic() && a.offset != b.offset {
-                return Ok(DocSlice::Blocks(vec![self.export_block(a.block)?]));
+                return Ok(DocSlice::Blocks(vec![
+                    self.export_block(a.block, &mut budget)?,
+                ]));
             }
             return Ok(DocSlice::Inline(Arc::new(
-                first.fragment(a.offset..b.offset)?,
+                first.fragment(a.offset..b.offset, &mut budget)?,
             )));
         }
         let mut edges = SliceEdges::default();
@@ -753,16 +859,16 @@ impl DocState {
                 .last_mut()
                 .map_or(&mut blocks, |(_, p)| &mut p.children);
             if matches!(node.kind(), BlockKind::Table { .. }) {
-                out.push(self.copy_grid(node, a, b, &mut edges)?);
+                out.push(self.copy_grid(node, a, b, &mut edges, &mut budget)?);
                 cursor = after;
             } else if id != a.block && after <= stop {
-                out.push(self.export_block(id)?);
+                out.push(self.export_block(id, &mut budget)?);
                 cursor = after;
             } else {
                 let from = if id == a.block { a.offset } else { 0 };
                 let to = if id == b.block { b.offset } else { node.end() };
                 if !node.kind.atomic() || from < to {
-                    let shell = node.shell(from..to)?;
+                    let shell = node.shell(from..to, &mut budget, None)?;
                     if node.child_count() > 0 && !node.kind.folded() && cursor < stop {
                         open.push((after, shell));
                     } else {
@@ -838,20 +944,16 @@ impl DocState {
         a: DocPoint,
         b: DocPoint,
         edges: &mut SliceEdges,
+        budget: &mut DecodeLimits,
     ) -> Result<Block> {
-        let BlockKind::Table { columns } = table.kind() else {
-            return Err(Schema);
-        };
         let GridRange { start, end, cols } = self.grid_range(table, a, b, edges)?;
-        let mut grid = table.shell(0..0)?;
-        grid.kind = BlockKind::Table {
-            columns: columns[cols.clone()].to_vec(),
-        };
+        let mut grid = table.shell(0..0, budget, Some(cols.clone()))?;
         for i in start.0..=end.0 {
             let row = self.child(ParentId::Block(table.id), i).ok_or(Schema)?;
-            let mut line = self.block_by_id(row)?.shell(0..0)?;
+            let mut line = self.block_by_id(row)?.shell(0..0, budget, None)?;
             for j in cols.clone() {
                 if (i, j) < start || (i, j) > end {
+                    budget.block()?;
                     line.children.push(Block::new(BlockKind::TableCell, ""));
                     continue;
                 }
@@ -859,7 +961,7 @@ impl DocState {
                 let n = self.block_by_id(cell)?;
                 let from = if cell == a.block { a.offset } else { 0 };
                 let to = if cell == b.block { b.offset } else { n.end() };
-                line.children.push(n.shell(from..to)?);
+                line.children.push(n.shell(from..to, budget, None)?);
             }
             grid.children.push(line);
         }

@@ -16,25 +16,9 @@ mod canvas_device;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
 use crate::{
-    WebPlayer,
-    editor::PlaygroundEditor,
     error,
     frame::{CpuFrame, PresentableFrame, Size},
 };
-
-impl WebPlayer {
-    fn frame_for_present(&self) -> PresentableFrame<'_> {
-        let ui = &self.session;
-        PresentableFrame {
-            source: self.source_id,
-            size: ui.size,
-            painted: ui.painted,
-            list: &ui.list,
-            text: &ui.text,
-            damage: ui.paint.damage_region(),
-        }
-    }
-}
 
 #[wasm_bindgen]
 pub struct DrawStats {
@@ -46,7 +30,7 @@ pub struct DrawStats {
 pub struct CpuPresenter {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
-    frame: CpuFrame,
+    pub(crate) frame: CpuFrame,
     rect_pixels: Vec<u8>,
 }
 
@@ -70,20 +54,10 @@ impl CpuPresenter {
     pub fn invalidate(&mut self) {
         self.frame.last = None;
     }
-
-    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
-        self.present_frame(player.frame_for_present())
-    }
-
-    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
-        Ok(self
-            .present_frame(editor.frame_for_present())?
-            .map_or(0, |stats| stats.draw_calls))
-    }
 }
 
 impl CpuPresenter {
-    fn present_frame(
+    pub(crate) fn present_frame(
         &mut self,
         mut frame: PresentableFrame<'_>,
     ) -> Result<Option<DrawStats>, JsError> {
@@ -195,29 +169,7 @@ pub struct GpuPresenter {
 #[wasm_bindgen]
 impl GpuPresenter {
     pub async fn create(canvas: HtmlCanvasElement) -> Result<GpuPresenter, JsError> {
-        let (instance, surface, adapter, device, queue) = canvas_device::create(canvas).await?;
-        let lost = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&lost);
-        device.set_device_lost_callback(move |_, _| signal.store(true, Relaxed));
-        let device_error = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&device_error);
-        device.on_uncaptured_error(Arc::new(move |_| signal.store(true, Relaxed)));
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
-        let shared = Rc::new(SharedGpuState {
-            instance,
-            adapter,
-            device,
-            queue,
-            renderer: RefCell::new(renderer),
-            lost,
-            device_error,
-        });
-        let presenter = Self::bind(shared, surface)?;
-        if let Some(failure) = validation.pop().await {
-            return Err(error(failure));
-        }
-        Ok(presenter)
+        Self::create_with_wake(canvas, None).await
     }
 
     pub fn create_shared(&self, canvas: HtmlCanvasElement) -> Result<GpuPresenter, JsError> {
@@ -238,19 +190,83 @@ impl GpuPresenter {
     pub fn needs_retry(&self) -> bool {
         !self.configured || self.pass.has_deferred_glyphs()
     }
-
-    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
-        self.present_frame(player.frame_for_present())
-    }
-
-    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
-        Ok(self
-            .present_frame(editor.frame_for_present())?
-            .map_or(0, |stats| stats.draw_calls))
-    }
 }
 
 impl GpuPresenter {
+    #[allow(dead_code)]
+    pub(crate) async fn create_with_wake(
+        canvas: HtmlCanvasElement,
+        on_invalidate: Option<js_sys::Function>,
+    ) -> Result<GpuPresenter, JsError> {
+        let (instance, surface, adapter, device, queue) = canvas_device::create(canvas).await?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let notified = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&lost);
+        let wake_once = Arc::clone(&notified);
+        let wake_lost = on_invalidate.clone();
+        device.set_device_lost_callback(move |_, _| {
+            signal.store(true, Relaxed);
+            if !wake_once.swap(true, Relaxed)
+                && let Some(callback) = wake_lost.as_ref()
+            {
+                let _ = callback.call0(&JsValue::NULL);
+            }
+        });
+        let device_error = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&device_error);
+        let wake_once = notified;
+        let wake_error = on_invalidate;
+        device.on_uncaptured_error(Arc::new(move |_| {
+            signal.store(true, Relaxed);
+            if !wake_once.swap(true, Relaxed)
+                && let Some(callback) = wake_error.as_ref()
+            {
+                let _ = callback.call0(&JsValue::NULL);
+            }
+        }));
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
+        let shared = Rc::new(SharedGpuState {
+            instance,
+            adapter,
+            device,
+            queue,
+            renderer: RefCell::new(renderer),
+            lost,
+            device_error,
+        });
+        let presenter = Self::bind(shared, surface)?;
+        if let Some(failure) = validation.pop().await {
+            return Err(error(failure));
+        }
+        Ok(presenter)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn check_device(&self) -> Result<(), JsError> {
+        self.shared.check()
+    }
+
+    // Setup can span async texture validation, before any secondary surface shares the device.
+    #[allow(dead_code)]
+    pub(crate) fn setup_resources(
+        &mut self,
+    ) -> Result<(&wgpu::Device, &mut WgpuUiRenderer), JsError> {
+        let shared =
+            Rc::get_mut(&mut self.shared).ok_or_else(|| error("GPU presenter already shared"))?;
+        Ok((&shared.device, shared.renderer.get_mut()))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn update_texture(
+        &self,
+        id: fret_render::TextureId,
+        write: impl FnOnce(&wgpu::Queue),
+    ) {
+        write(&self.shared.queue);
+        self.shared.renderer.borrow().mark_texture_updated(id);
+    }
+
     fn bind(shared: Rc<SharedGpuState>, surface: wgpu::Surface<'static>) -> Result<Self, JsError> {
         let adapter = &shared.adapter;
         let capabilities = surface.get_capabilities(adapter);
@@ -316,7 +332,10 @@ impl GpuPresenter {
         })
     }
 
-    fn present_frame(&mut self, ui: PresentableFrame<'_>) -> Result<Option<DrawStats>, JsError> {
+    pub(crate) fn present_frame(
+        &mut self,
+        ui: PresentableFrame<'_>,
+    ) -> Result<Option<DrawStats>, JsError> {
         use wgpu::CurrentSurfaceTexture::*;
         self.shared.check()?;
         let current = (ui.source, ui.size, ui.painted);

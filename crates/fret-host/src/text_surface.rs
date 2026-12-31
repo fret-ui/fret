@@ -143,7 +143,10 @@ pub enum TextGesture<'a> {
         point: [f32; 2],
         column_start: Option<([f32; 2], u64)>,
     },
+    /// Primary pointer button released while captured.
     Release,
+    /// Capture cancelled without accepting the gesture.
+    Cancel,
     Scroll([f32; 2]),
     Copy,
     Cut,
@@ -724,7 +727,7 @@ impl TextSurfaceHostBridge {
             .filter(|l| !l.is_stale_termination(tree, route));
         if captured.is_some_and(|l| l.matches_cancel(route)) {
             self.release(tree);
-            return Some(Release);
+            return Some(Cancel);
         }
         let captured = captured.is_some_and(|l| l.matches_input(route));
         let now = tree.frame_monotonic_ns();

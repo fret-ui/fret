@@ -16,6 +16,8 @@ pub(super) struct A11yRunTokenTable {
     published: Option<(u64, u64)>,
     live: Vec<LiveRun>,
     previous: Vec<LiveRun>,
+    // Recycle storage only. A run that leaves the window must lose its token.
+    spare: Vec<(String, SemanticTextRun)>,
     by_range: HashMap<Key, usize>,
     by_token: HashMap<u64, usize>,
 }
@@ -27,6 +29,7 @@ impl A11yRunTokenTable {
     pub fn retire(&mut self) {
         self.published = None;
         self.live.clear();
+        self.spare.clear();
         self.by_range.clear();
         self.by_token.clear();
         self.incarnation = unique()
@@ -155,22 +158,37 @@ impl RichEditorView {
                             .expect("run identities exhausted");
                         t.next_run_token
                     });
+                    let (mut buffer, mut geometry) = t.spare.pop().unwrap_or_else(|| {
+                        (
+                            String::new(),
+                            SemanticTextRun {
+                                bytes: 0..0,
+                                line: 0,
+                                bounds: run.bounds,
+                                direction: run.direction,
+                                lengths: Vec::new(),
+                                word_starts: Vec::new(),
+                                positions: Vec::new(),
+                                widths: Vec::new(),
+                                hard_break: false,
+                            },
+                        )
+                    });
+                    buffer.clear();
+                    buffer.push_str(text);
+                    geometry.bytes = key.1..key.2;
+                    geometry.direction = run.direction;
+                    geometry.lengths.clone_from(&run.lengths);
+                    geometry.word_starts.clone_from(&run.word_starts);
+                    geometry.positions.clone_from(&run.positions);
+                    geometry.widths.clone_from(&run.widths);
+                    geometry.hard_break = run.hard_break;
                     LiveRun {
                         key,
                         token,
-                        text: text.into(),
+                        text: buffer,
                         semantic_gen: e.semantic_gen,
-                        run: Some(SemanticTextRun {
-                            bytes: key.1..key.2,
-                            line: run.line,
-                            bounds: run.bounds,
-                            direction: run.direction,
-                            lengths: run.lengths.clone(),
-                            word_starts: run.word_starts.clone(),
-                            positions: run.positions.clone(),
-                            widths: run.widths.clone(),
-                            hard_break: run.hard_break,
-                        }),
+                        run: Some(geometry),
                         local: run.bounds,
                     }
                 };
@@ -180,7 +198,13 @@ impl RichEditorView {
             }
             line += e.runs.last().map_or(1, |r| r.line + 1);
         }
-        t.previous.clear();
+        for old in t.previous.drain(..) {
+            if let Some(run) = old.run
+                && t.spare.len() < self.config.projection.max_runs
+            {
+                t.spare.push((old.text, run));
+            }
+        }
         t.by_range.clear();
         t.by_token.clear();
         for (idx, r) in t.live.iter().enumerate() {
@@ -399,6 +423,7 @@ impl RichEditorView {
         }
         let bounds = self.flow.bounds;
         if let Some(menu) = &self.authoring.slash
+            && !menu.visible().is_empty()
             && self
                 .flow
                 .caret
@@ -410,7 +435,7 @@ impl RichEditorView {
             out.push(panel);
             for (i, index) in menu.visible().take(cap - 1).enumerate() {
                 let mut row = CompanionSemanticItem::block(id, menu.row(i), Role::MenuItem);
-                row.sub_id = u32::MAX - 1 - index as u32;
+                row.sub_id = menu.items[index].sub_id;
                 row.parent = Some((id, u32::MAX));
                 row.node.label = Some(menu.items[index].label.as_str().into());
                 row.node
@@ -419,12 +444,7 @@ impl RichEditorView {
                 row.node.actions |= Actions::ACTIVATE;
                 out.push(row);
             }
-        } else if self
-            .flow
-            .selection
-            .iter()
-            .any(|r| r.intersection(bounds).is_some())
-            && let Some(t) = self.selection_toolbar()
+        } else if let Some(t) = self.selection_toolbar()
             && let Some([_, p]) = self.selection
         {
             let mut bar = CompanionSemanticItem::block(p.block(), t.anchor_rect, Role::Toolbar);
@@ -553,14 +573,14 @@ impl RichEditorView {
         let Some(menu) = &self.authoring.slash else {
             return Ok(false);
         };
-        let Some(index) = (u32::MAX - 1).checked_sub(sub_id).map(|i| i as usize) else {
+        let Some(index) = menu
+            .visible()
+            .take(self.config.projection.max_runs.saturating_sub(1))
+            .find(|&i| menu.items[i].sub_id == sub_id)
+        else {
             return Ok(false);
         };
         if block_id != menu.trigger_block
-            || !menu
-                .visible()
-                .take(self.config.projection.max_runs.saturating_sub(1))
-                .any(|i| i == index)
             || !self
                 .flow
                 .caret

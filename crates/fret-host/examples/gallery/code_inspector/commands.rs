@@ -100,7 +100,7 @@ impl Inspector {
                 }
                 return view.pointer_move(point, text).needs_repaint;
             }
-            Release => view.pointer_up(),
+            Release | Cancel => view.pointer_up(),
             Copy | Cut => {
                 let mut ranges = view.selection().iter().filter(|r| !r.is_collapsed());
                 let chunks = ranges.by_ref().enumerate().flat_map(|(i, r)| {

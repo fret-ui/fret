@@ -136,21 +136,119 @@ fn sandbox_pixels(bounds: Bounds, scale: f32) -> [i32; 4] {
     ]
 }
 
+// Prepare validated strictly increasing indices, all pointing at glyph runs.
+// Consume the entry even if the run is later hidden or clipped.
+fn next_run(runs: &mut &[super::GlyphRunPaint], command: usize) -> super::GlyphRunPaint {
+    debug_assert!(runs.first().is_none_or(|run| run.command >= command));
+    while let Some((run, rest)) = runs.split_first() {
+        if run.command < command {
+            *runs = rest;
+            continue;
+        }
+        if run.command == command {
+            *runs = rest;
+            return *run;
+        }
+        break;
+    }
+    Default::default()
+}
+
+// For flat screen paint the batcher's sort key reduces to (overlap order, pipeline).
+// If no earlier, higher pipeline overlaps a lower one, every overlap order is zero.
+// Retain exact trace bounds but omit the spatial index in that case. Bound both
+// scratch and comparisons, falling back to the normal tree on the first conflict.
+#[derive(Debug, Default)]
+pub(super) struct FlatOrder {
+    pending: Vec<(DrawPipeline, Bounds, bool)>,
+    highest: Option<DrawPipeline>,
+    comparisons_left: usize,
+}
+
+impl FlatOrder {
+    const MAX_ITEMS: usize = 1024;
+
+    fn begin(&mut self, eligible: bool) {
+        self.pending.clear();
+        self.highest = eligible.then_some(DrawPipeline::SimpleQuad);
+        self.comparisons_left = Self::MAX_ITEMS * 8;
+    }
+
+    fn defer(&mut self, key: BatchKey, bounds: Bounds) -> bool {
+        let Draw(
+            pipeline @ (DrawPipeline::SimpleQuad | DrawPipeline::Quad | DrawPipeline::Glyph(_)),
+        ) = key.op
+        else {
+            return false;
+        };
+        // Only defer keys that flush can reconstruct losslessly.
+        if self.pending.len() == Self::MAX_ITEMS
+            || key
+                != (BatchKey {
+                    opaque_cover: key.opaque_cover,
+                    ..BatchKey::new(key.op, 0)
+                })
+        {
+            return false;
+        }
+        if Some(pipeline) < self.highest {
+            let Some(left) = self.comparisons_left.checked_sub(self.pending.len()) else {
+                return false;
+            };
+            self.comparisons_left = left;
+            if self.pending.iter().any(|&(prior, rect, _)| {
+                prior > pipeline
+                    && rect.min[0] < bounds.max[0]
+                    && rect.max[0] > bounds.min[0]
+                    && rect.min[1] < bounds.max[1]
+                    && rect.max[1] > bounds.min[1]
+            }) {
+                return false;
+            }
+        } else {
+            self.highest = Some(pipeline);
+        }
+        self.pending.push((pipeline, bounds, key.opaque_cover));
+        true
+    }
+
+    fn flush(&mut self, batcher: &mut super::Batcher, independent: bool) {
+        self.highest = None;
+        for (pipeline, bounds, opaque_cover) in self.pending.drain(..) {
+            let mut key = BatchKey::new(Draw(pipeline), 0);
+            key.opaque_cover = opaque_cover;
+            if independent {
+                batcher.push_with_visible_bounds(key, Bounds::default(), bounds);
+            } else {
+                batcher.push(key, bounds);
+            }
+        }
+    }
+}
+
 impl WgpuUiRenderer {
-    pub(super) fn collect<'a>(
+    /// Without glyph storage, only measure clips and compositing attachments.
+    /// Use the same transform, snapping, padding and layer rules in both modes.
+    pub(super) fn walk_geometry<'a>(
         &mut self,
         geometry: &mut Geometry,
         list: &DrawList,
         pass: &mut PreparedPass,
         revisions: &mut ResourceRevisions,
-        (fonts, on_glyph_miss): (&impl Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
+        (fonts, on_glyph_miss): (&dyn Fn(u32) -> Option<FontSource<'a>>, GlyphMissHandler),
         mut glyph_collection: Option<GlyphCollection<'_>>,
     ) -> Result<FrameStats, RenderError> {
+        let measure = glyph_collection.is_none();
+        #[cfg(test)]
+        if !measure {
+            self.collections += 1;
+        }
         let (width, height) = pass.signature.logical_size;
         let scale = pass.signature.scale;
         let limits = pass.signature.admission;
         if !list.icons().is_empty()
             && let Some((_, sandbox, ink, shared)) = &mut glyph_collection
+            && (sandbox.is_some() || shared.is_some())
         {
             let atlas = sandbox
                 .as_ref()
@@ -173,8 +271,19 @@ impl WgpuUiRenderer {
         geometry.shading_extent = pass.pixel_extent;
         geometry.shaded_pixels = 0;
         geometry.batcher.begin();
+        geometry.flat_order.begin(
+            !measure
+                && !pass.signature.world_space
+                && pass.signature.sandbox.is_none()
+                && !list.debug_labels_enabled()
+                && list.summary().is_some_and(|summary| {
+                    summary.has_public_text_runs()
+                        && !summary.has_private_text_runs()
+                        && !summary.has_layers_or_blurs()
+                }),
+        );
         geometry.private_run = None;
-        if list.debug_labels_enabled() {
+        if !measure && list.debug_labels_enabled() {
             let labels = geometry.labels.get_or_insert_with(Box::default);
             labels.layers.clear();
             labels.backdrops.clear();
@@ -207,6 +316,7 @@ impl WgpuUiRenderer {
         let mut world = IDENTITY;
         let mut interned_transform: Option<usize> = Some(0);
         let mut pure_translation: Option<[f32; 2]> = Some([0.0; 2]);
+        let mut last_custom_material = None;
         let surface_clip = ClipState::new(surface_bounds);
         let mut clip = surface_clip;
         let world_space = pass.signature.world_space;
@@ -228,7 +338,11 @@ impl WgpuUiRenderer {
                 .and_then(|scale| screen_snap(scale, matrix, list.pixel_origin()))
         };
         let mut snap = scope_snap(IDENTITY, snap_mode);
+        let root_raster = raster;
+        let root_distance = distance;
+        let root_snap = snap;
         let mut glyph_position = 0;
+        let mut runs = pass.runs.as_deref().unwrap_or_default();
         for (cmd_index, cmd) in list.commands().iter().enumerate() {
             geometry.check_sandbox_flux(pass)?;
             let hidden = geometry.layers.is_hidden();
@@ -244,6 +358,17 @@ impl WgpuUiRenderer {
                         | DrawCmd::PopTransform
                         | DrawCmd::RenderSlot { .. }
                         | DrawCmd::GlyphRun { .. }
+                )
+            {
+                continue;
+            }
+            if measure
+                && geometry.layers.scope() == 0
+                && matches!(
+                    cmd,
+                    DrawCmd::SdfQuad { .. }
+                        | DrawCmd::GlyphRun { .. }
+                        | DrawCmd::CustomMaterial { .. }
                 )
             {
                 continue;
@@ -286,6 +411,14 @@ impl WgpuUiRenderer {
                         && paint.is_none()
                         && border_width == Default::default()
                     {
+                        if measure {
+                            if let Some(visible) =
+                                geometry.visible_rect_bounds(bounds, 0.0, clip, effective_transform)
+                            {
+                                geometry.include_layer_bounds(visible);
+                            }
+                            continue;
+                        }
                         let effects = quad_style::plain_quad_style(opacity);
                         let mut key =
                             BatchKey::new(Draw(DrawPipeline::SimpleQuad), effective_transform);
@@ -355,6 +488,10 @@ impl WgpuUiRenderer {
                                 )
                             })
                     {
+                        if measure {
+                            geometry.include_layer_bounds(visible);
+                            continue;
+                        }
                         let ordering = projected.then(|| {
                             // The camera or a shrunk viewport can widen the AA fringe. Bound
                             // the full expansion allowed by pad_projected_vertex in sdf_quad.wgsl.
@@ -451,6 +588,10 @@ impl WgpuUiRenderer {
                             }
                             geometry.backdrops.push(draw);
                             geometry.layers.include_backdrop(draw.sample_bounds);
+                            if measure {
+                                geometry.include_layer_bounds(visible);
+                                continue;
+                            }
                             geometry.push_visible(key, clip, visible, None, |_, clip| {
                                 ImageInstance::new(
                                     bounds,
@@ -498,6 +639,27 @@ impl WgpuUiRenderer {
                     let resolved = list
                         .resolve_cmd(cmd)
                         .ok_or(RenderError::InvalidDrawPayload)?;
+                    let paint = resolved.texture;
+                    let clip = geometry.texture_clip(
+                        clip,
+                        fret_render::ClipBox::new(bounds, paint.corners)
+                            .with_corner_smoothing(paint.corner_smoothing),
+                        effective_matrix,
+                        Some(effective_transform),
+                        screen_scale,
+                        limits.max_clip_paths,
+                    )?;
+                    let pad =
+                        geometry.texture_aa_padding(paint.corners, effective_matrix, screen_scale);
+                    if measure {
+                        if geometry.layers.scope() != 0
+                            && let Some(visible) =
+                                geometry.visible_rect_bounds(bounds, pad, clip, effective_transform)
+                        {
+                            geometry.include_layer_bounds(visible);
+                        }
+                        continue;
+                    }
                     let background = resolved.background.map(|(image, _)| image);
                     let mut flags = if glyph_collection.as_ref().is_some_and(|c| c.3.is_some()) {
                         *geometry
@@ -510,18 +672,8 @@ impl WgpuUiRenderer {
                     if sprite && background.is_none() {
                         flags |= (resolved.fit as u32) << 3;
                     }
-                    let paint = resolved.texture;
                     flags |=
                         u32::from(paint.sampling == fret_render::TextureSampling::Nearest) << 11;
-                    let clip = geometry.texture_clip(
-                        clip,
-                        fret_render::ClipBox::new(bounds, paint.corners)
-                            .with_corner_smoothing(paint.corner_smoothing),
-                        effective_matrix,
-                        Some(effective_transform),
-                        screen_scale,
-                        limits.max_clip_paths,
-                    )?;
                     let pipeline = if background.is_some() {
                         Draw(DrawPipeline::BgImage(texture.0))
                     } else if sprite {
@@ -529,8 +681,6 @@ impl WgpuUiRenderer {
                     } else {
                         Draw(DrawPipeline::External(texture.0))
                     };
-                    let pad =
-                        geometry.texture_aa_padding(paint.corners, effective_matrix, screen_scale);
                     if pad != 0.0 {
                         flags |= ImageInstance::EXPAND_AFFINE_EDGE;
                     }
@@ -563,17 +713,21 @@ impl WgpuUiRenderer {
                     flags,
                     gradient,
                 } => {
+                    let Some((pins, sandbox, ink, shared)) = glyph_collection.as_mut() else {
+                        // Glyph overhang can reach the entire clip. Never consult
+                        // font data or the atlas before admission succeeds.
+                        if !hidden
+                            && !clip.rect.is_empty()
+                            && unit_opacity(color.a) != 0.0
+                            && !matches!(resolve_glyph_run(list, source)?, GlyphSource::Text([], _))
+                        {
+                            geometry.include_layer_bounds(clip.rect);
+                        }
+                        continue;
+                    };
                     let raw_source = source;
                     let source = resolve_glyph_run(list, source)?;
-                    let run = pass
-                        .runs
-                        .as_deref()
-                        .and_then(|runs| {
-                            runs.binary_search_by_key(&cmd_index, |r| r.command)
-                                .ok()
-                                .map(|i| runs[i])
-                        })
-                        .unwrap_or_default();
+                    let run = next_run(&mut runs, cmd_index);
                     let paint = run.paint;
                     let mut mode = run
                         .mode
@@ -613,15 +767,6 @@ impl WgpuUiRenderer {
                     {
                         continue;
                     }
-                    let Some((pins, sandbox, ink, shared)) = glyph_collection.as_mut() else {
-                        // A glyph might overhang its pen. Its visible bounds cannot
-                        // exceed the current clip, regardless of the font resolver.
-                        if geometry.layers.scope() != 0 {
-                            geometry.emit_pending_layer_composites();
-                            geometry.layers.include(clip.rect);
-                        }
-                        continue;
-                    };
                     pass.consulted_atlas = true;
                     let private = matches!(source, GlyphSource::Text(_, true));
                     pass.has_private_text |= private;
@@ -887,37 +1032,60 @@ impl WgpuUiRenderer {
                         pass.signature.layer_target,
                         geometry.layers.scope(),
                     )?;
-                    let registered = self
-                        .materials
-                        .get(&(material, target))
-                        .filter(|m| m.distance_pipeline.is_none())
-                        .ok_or(RenderError::MissingMaterial(material))?;
-                    revisions
-                        .materials
-                        .insert((material, target, registered.revision));
-                    let groups = registered
-                        .extra_groups
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if let Some(missing) = registered
-                        .extra_layouts
-                        .iter()
-                        .zip(groups.iter())
-                        .position(|(layout, group)| layout.is_some() && group.is_none())
+                    let (shader_clipped, enforce_rect_scissor, batchable) = if let Some((
+                        cached_id,
+                        cached_target,
+                        sc,
+                        ers,
+                        bat,
+                    )) =
+                        last_custom_material
+                        && cached_id == material
+                        && cached_target == target
                     {
-                        return Err(RenderError::MissingMaterialBindGroup(
-                            material,
-                            missing as u32 + 1,
-                        ));
-                    }
-                    if !registered.shader_clipped && pass.signature.world_space {
-                        return Err(RenderError::WorldMaterialRequiresShaderClip(material));
-                    }
+                        (sc, ers, bat)
+                    } else {
+                        let registered = self
+                            .materials
+                            .get(&(material, target))
+                            .filter(|m| m.distance_pipeline.is_none())
+                            .ok_or(RenderError::MissingMaterial(material))?;
+                        if !measure {
+                            revisions
+                                .materials
+                                .insert((material, target, registered.revision));
+                        }
+                        let groups = registered
+                            .extra_groups
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if let Some(missing) = registered
+                            .extra_layouts
+                            .iter()
+                            .zip(groups.iter())
+                            .position(|(layout, group)| layout.is_some() && group.is_none())
+                        {
+                            return Err(RenderError::MissingMaterialBindGroup(
+                                material,
+                                missing as u32 + 1,
+                            ));
+                        }
+                        if !registered.shader_clipped && pass.signature.world_space {
+                            return Err(RenderError::WorldMaterialRequiresShaderClip(material));
+                        }
+                        let flags = (
+                            registered.shader_clipped,
+                            registered.enforce_rect_scissor,
+                            registered.batchable,
+                        );
+                        last_custom_material = Some((material, target, flags.0, flags.1, flags.2));
+                        flags
+                    };
                     if vertex_count == 0 {
                         continue;
                     }
-                    let scissor = if registered.shader_clipped {
-                        if registered.enforce_rect_scissor
+                    let scissor = if shader_clipped {
+                        if enforce_rect_scissor
                             && geometry.world_bounds.is_none()
                             && clip.shaped_chain == 0
                             && clip.chain != 0
@@ -941,14 +1109,22 @@ impl WgpuUiRenderer {
                     let data = list
                         .material_payload(payload)
                         .ok_or(RenderError::InvalidDrawPayload)?;
-                    let mut bytes = [0; 64];
-                    bytes[..data.len()].copy_from_slice(data);
                     let transform =
                         *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
+                    if measure {
+                        if let Some(visible) =
+                            geometry.visible_rect_bounds(bounds, 0.0, clip, transform)
+                        {
+                            geometry.include_layer_bounds(visible);
+                        }
+                        continue;
+                    }
+                    let mut bytes = [0; 64];
+                    bytes[..data.len()].copy_from_slice(data);
                     let key = BatchKey {
                         scissor,
                         vertex_count,
-                        barrier: vertex_count != 4 || !registered.batchable,
+                        barrier: vertex_count != 4 || !batchable,
                         ..BatchKey::new(Draw(DrawPipeline::Custom(material.0)), transform)
                     };
                     stats.custom_materials +=
@@ -969,6 +1145,8 @@ impl WgpuUiRenderer {
                         let contour = list
                             .resolve_clip(shape, snap)
                             .ok_or(RenderError::InvalidDrawPayload)?;
+                        // Hard clips often start from the same parent for paint and rings.
+                        let shared_parent = contour.hard && clip == host_clip;
                         clip = geometry.clip_shape(
                             clip,
                             contour,
@@ -977,7 +1155,9 @@ impl WgpuUiRenderer {
                             screen_scale,
                             limits.max_clip_paths,
                         )?;
-                        if contour.hard {
+                        if shared_parent {
+                            host_clip = clip;
+                        } else if contour.hard {
                             host_clip = geometry.clip_shape(
                                 host_clip,
                                 contour,
@@ -1042,7 +1222,15 @@ impl WgpuUiRenderer {
                         .transform_stack
                         .pop()
                         .ok_or(RenderError::UnbalancedDrawList)?;
-                    if !hidden {
+                    if !hidden
+                        && interned_transform == Some(0)
+                        && snap_mode == fret_render::SnapMode::Pixel
+                    {
+                        pure_translation = Some([0.0; 2]);
+                        raster = root_raster;
+                        distance = root_distance;
+                        snap = root_snap;
+                    } else if !hidden {
                         pure_translation = pure_translation_xy(world);
                         raster = scope_raster(world);
                         distance = glyph_distance(world, world_space);
@@ -1100,6 +1288,12 @@ impl WgpuUiRenderer {
                     if pass.signature.sandbox.is_some() {
                         return Err(RenderError::SandboxHostDraw);
                     }
+                    if measure {
+                        if geometry.layers.depths().is_some() {
+                            return Err(RenderError::RenderSlotInIsolatedLayer);
+                        }
+                        continue;
+                    }
                     let transform =
                         *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
                     geometry.push_render_slot(id, bounds, clip, transform)?;
@@ -1129,6 +1323,7 @@ impl WgpuUiRenderer {
         {
             return Err(RenderError::UnbalancedDrawList);
         }
+        geometry.flat_order.flush(&mut geometry.batcher, true);
         geometry.finalize_layers(scale, pass.pixel_extent, pass.max_texture_dimension)?;
         stats.set_draw_coverage(pass.pixel_extent, geometry.shaded_pixels);
         Ok(stats)
@@ -1153,6 +1348,13 @@ impl WgpuUiRenderer {
 }
 
 impl Geometry {
+    fn include_layer_bounds(&mut self, visible: Bounds) {
+        if self.layers.scope() != 0 {
+            self.emit_pending_layer_composites();
+            self.layers.include(visible);
+        }
+    }
+
     fn finish_private_run(&mut self) {
         if let Some(PrivateRun {
             mut key,
@@ -1197,6 +1399,7 @@ impl Geometry {
             visible,
             clip_rect: clip.rect,
         });
+        self.flat_order.flush(&mut self.batcher, false);
         self.batcher.push(
             BatchKey::new(PreparedOp::RenderSlot(index), transform),
             visible,
@@ -1296,6 +1499,25 @@ impl Geometry {
     }
 
     #[inline]
+    fn visible_rect_bounds(
+        &self,
+        bounds: Rect,
+        pad: f32,
+        clip: ClipState,
+        transform: usize,
+    ) -> Option<Bounds> {
+        if bounds.width <= 0.0
+            || bounds.height <= 0.0
+            || ![bounds.x, bounds.y, bounds.width, bounds.height]
+                .into_iter()
+                .all(f32::is_finite)
+        {
+            return None;
+        }
+        self.clipped_bounds_with_pad(Bounds::from_rect(bounds), clip, transform, pad)
+    }
+
+    #[inline]
     fn push_with_pad<T: bytemuck::Pod>(
         &mut self,
         key: BatchKey,
@@ -1303,18 +1525,10 @@ impl Geometry {
         clip: ClipState,
         make: impl FnOnce(&mut Self, u32) -> T,
     ) -> bool {
-        if bounds.width <= 0.0
-            || bounds.height <= 0.0
-            || ![bounds.x, bounds.y, bounds.width, bounds.height]
-                .into_iter()
-                .all(f32::is_finite)
-        {
-            return false;
-        }
-        let local = Bounds::from_rect(bounds);
-        let Some(visible) = self.clipped_bounds_with_pad(local, clip, key.transform, pad) else {
+        let Some(visible) = self.visible_rect_bounds(bounds, pad, clip, key.transform) else {
             return false;
         };
+        let local = Bounds::from_rect(bounds);
         let ordering = key.scissor.map(|_| {
             // A hardware scissor stays in attachment pixels when a caller changes projection.
             // Use the unscissored geometry for overlap, and the clipped bound for layer sizing.
@@ -1397,11 +1611,15 @@ impl Geometry {
             debug_assert_eq!(run.key, key);
             run.bounds = run.bounds.union(visible);
             run.count += 1;
-        } else if let Some(ordering) = ordering {
+        } else if self.flat_order.highest.is_none()
+            || ordering.is_some()
+            || !self.flat_order.defer(key, visible)
+        {
+            if self.flat_order.highest.is_some() {
+                self.flat_order.flush(&mut self.batcher, false);
+            }
             self.batcher
-                .push_with_visible_bounds(key, ordering, visible);
-        } else {
-            self.batcher.push(key, visible);
+                .push_with_visible_bounds(key, ordering.unwrap_or(visible), visible);
         }
         let clip = if private_scissor || matches!(key.op, Draw(DrawPipeline::Custom(_))) {
             self.materialize_clip(clip.chain)
@@ -1416,6 +1634,119 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_order_matches_the_tree_across_overlap_and_budget_fallbacks() {
+        use DrawPipeline::{Glyph, Quad, SimpleQuad};
+        let mut geometry = Geometry::default();
+        let mut reference = super::super::Batcher::default();
+        for (count, overlap) in [(40, false), (40, true), (200, false), (40, false)] {
+            reference.begin();
+            geometry.batcher.begin();
+            geometry.flat_order.begin(true);
+            geometry.instances.clear();
+            let mut push = |pipeline, x, width| {
+                let rect = Bounds::from_rect(Rect::new(x, 0., width, 10.));
+                let mut key = BatchKey::new(Draw(pipeline), 0);
+                key.opaque_cover = pipeline == SimpleQuad;
+                reference.push(key, rect);
+                geometry.push_visible(
+                    key,
+                    ClipState::new(Bounds::UNBOUNDED),
+                    rect,
+                    None,
+                    |_, _| [0_u32; 4],
+                );
+            };
+            push(SimpleQuad, 0., 5000.);
+            for i in 0..count {
+                let x = i as f32 * 20.;
+                push(Glyph(0), x, 10.);
+                push(Quad, x + if overlap && i == 20 { 9. } else { 10. }, 10.);
+            }
+            assert_eq!(
+                geometry.flat_order.highest.is_some(),
+                !overlap && count == 40
+            );
+            geometry.flat_order.flush(&mut geometry.batcher, true);
+            geometry.batcher.finish();
+            reference.finish();
+            assert_eq!(geometry.batcher.permutation, reference.permutation);
+            assert!(geometry.batcher.trace().eq(reference.trace()));
+            let batches = |b: &super::super::Batcher| {
+                b.batches
+                    .iter()
+                    .map(|batch| (batch.key, batch.start, batch.end))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(batches(&geometry.batcher), batches(&reference));
+        }
+    }
+
+    #[test]
+    fn flat_order_rejects_keys_it_cannot_reconstruct() {
+        let mut order = FlatOrder::default();
+        order.begin(true);
+        let bounds = Bounds::from_rect(Rect::new(0., 0., 8., 8.));
+        let key = BatchKey::new(Draw(DrawPipeline::SimpleQuad), 0);
+        assert!(order.defer(
+            BatchKey {
+                opaque_cover: true,
+                ..key
+            },
+            bounds
+        ));
+        for other in [
+            BatchKey {
+                transform: 1,
+                ..key
+            },
+            BatchKey { scope: 1, ..key },
+            BatchKey {
+                barrier: true,
+                ..key
+            },
+            BatchKey {
+                scissor: HardwareScissor::logical(bounds),
+                ..key
+            },
+            BatchKey {
+                vertex_count: 6,
+                ..key
+            },
+            BatchKey {
+                non_planar_transform: true,
+                ..key
+            },
+        ] {
+            assert!(!order.defer(other, bounds));
+        }
+        assert_eq!(order.pending, [(DrawPipeline::SimpleQuad, bounds, true)]);
+    }
+
+    #[test]
+    fn glyph_run_cursor_matches_binary_search_for_sparse_dense_and_empty_overrides() {
+        use super::super::GlyphRunPaint;
+        for step in [None, Some(1), Some(7)] {
+            let table: Vec<_> = (0..64)
+                .filter(|i| step.is_some_and(|step| i % step == 0))
+                .map(|command| GlyphRunPaint {
+                    command,
+                    mode: Some(fret_render::TextRenderMode::Coverage),
+                    ..Default::default()
+                })
+                .collect();
+            let mut cursor = table.as_slice();
+            for command in 0..70 {
+                let expected = table
+                    .binary_search_by_key(&command, |r| r.command)
+                    .map(|i| table[i])
+                    .unwrap_or_default();
+                assert_eq!(next_run(&mut cursor, command), expected);
+            }
+            assert!(cursor.is_empty());
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

@@ -84,6 +84,7 @@ impl Default for GraphProjection<'_> {
     }
 }
 impl<'a> GraphProjection<'a> {
+    /// Reads the current read-only Studio view projection from a completed frame.
     pub fn read<N: Clone, E: Clone + Default, P: Clone>(
         bridge: &'a JellyflowFretBridge<N, E, P>,
     ) -> Option<Self> {
@@ -144,6 +145,7 @@ impl<'a> GraphProjection<'a> {
             preview,
         })
     }
+    /// Current level-of-detail label (`"full"`, `"compact"`, or `"overview"`).
     pub fn lod(&self) -> &'static str {
         match self.lod {
             NodeLod::Full => "full",
@@ -151,12 +153,15 @@ impl<'a> GraphProjection<'a> {
             NodeLod::Overview => "overview",
         }
     }
+    /// Total number of selected nodes, edges, and structural branches.
     pub fn selection_count(&self) -> usize {
         self.count
     }
+    /// Active connection preview state (`"dragging"`, `"valid"`, or `"rejected"`), if any.
     pub fn connection_state(&self) -> Option<&'static str> {
         self.preview.as_ref().map(|p| p.state)
     }
+    /// Serializes this projection into a Studio-compatible [`UiValue`] map.
     pub fn to_value(&self) -> UiValue {
         let port =
             |(node, port)| object([("node", UiValue::U64(node)), ("port", UiValue::U64(port))]);
@@ -293,6 +298,7 @@ pub struct GraphBinding {
     last: Option<(u64, GraphProjection<'static>)>,
 }
 impl GraphBinding {
+    /// Binds a mounted Studio graph canvas node and host store path for projection updates.
     pub fn bind(
         tree: &mut UiTree,
         store: &DataStore,
@@ -320,6 +326,7 @@ impl GraphBinding {
             last: None,
         })
     }
+    /// Publishes the latest completed frame projection if its revision or snapshot changed.
     pub fn publish<N: Clone, E: Clone + Default, P: Clone>(
         &mut self,
         bridge: &JellyflowFretBridge<N, E, P>,

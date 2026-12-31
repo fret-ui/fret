@@ -587,6 +587,7 @@ impl RichEditorView {
     }
     pub(super) fn cancel_composition(&mut self) -> bool {
         if let Some(m) = &self.ime.mark {
+            self.whole_document_selected = false;
             self.selection = Some(m.cancel_selection);
             self.finish_mark();
             true
@@ -888,6 +889,14 @@ impl TextInputTarget for RichEditorView {
     }
     fn apply_input(&mut self, request: TextInputRequest) -> Result<TextInputOutcome, Error> {
         use TextInputRequest::*;
+        // The shared resolver rejects typing over a live mark. Rich input treats
+        // it as a literal commit with the same target, content and composition stamp.
+        let request = match request {
+            TypeText { expected, text, .. } if self.is_composing() => {
+                CommitComposition { expected, text }
+            }
+            other => other,
+        };
         let Some(req) = request.resolve_for_input(self.stamp(), self.is_composing())? else {
             return Ok(TextInputOutcome::Unchanged);
         };
@@ -967,6 +976,7 @@ impl TextInputTarget for RichEditorView {
                     .hosts
                     .retain(|id, _| !next.covers_object(state, *id));
                 self.reset_authoring();
+                self.whole_document_selected = false;
                 self.ime.mark = Some(next);
                 self.pool.composing = single_code.then_some(owner);
                 self.ime.generation += 1;
@@ -1009,7 +1019,8 @@ impl TextInputTarget for RichEditorView {
                 text.as_str(),
                 selection_after_utf16,
             )?,
-            CommitComposition { text, .. } | InsertText { text, .. } | TypeText { text, .. } => {
+            TypeText { text, .. } => self.type_text(text.as_str()).map_err(|_| Error::Rejected)?,
+            CommitComposition { text, .. } | InsertText { text, .. } => {
                 if self.is_composing() {
                     self.commit_native(self.points(None)?, text.as_str(), None)?
                 } else {

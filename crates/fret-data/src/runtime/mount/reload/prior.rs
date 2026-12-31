@@ -174,9 +174,15 @@ impl<'a> PriorOwnershipSnapshot<'a> {
                 ..Default::default()
             };
             for (i, _) in mount.bundle.instances.indexed() {
+                if mount.bundle.parked_frames.contains(&i) {
+                    continue;
+                }
                 insert_unique(&mut indices.instances, instance_key(i), i);
             }
-            for (i, _) in mount.bundle.nodes.indexed() {
+            for (i, node) in mount.bundle.nodes.indexed() {
+                if mount.bundle.parked_frames.contains(&node.instance) {
+                    continue;
+                }
                 insert_unique(&mut indices.nodes, node_key(i), i);
             }
             indices

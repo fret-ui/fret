@@ -133,6 +133,7 @@ pub(super) struct Flow {
     pub caret: Option<Rect>,
     anchor: Option<(Id, f64)>,
     dictionary: u64,
+    direction: fret_core::text::TextDirection,
 }
 impl Flow {
     pub fn new(c: &RichEditorConfig) -> Self {
@@ -163,10 +164,21 @@ impl Flow {
             caret: None,
             anchor: None,
             dictionary: 0,
+            direction: c.direction,
         }
     }
     pub(super) fn row_offset(&self, index: usize) -> f64 {
         self.extents.line_offset(index)
+    }
+    pub(super) fn reset_metrics(&mut self, state: &DocState) {
+        self.anchor = self.anchor.or_else(|| self.capture(state));
+        self.layout_gen += 1;
+        self.extents.clear_overrides();
+        self.memo.clear();
+        self.detached.clear();
+        self.provisional.clear();
+        self.hosts.clear();
+        self.restore(state, self.anchor);
     }
     fn capture(&self, s: &DocState) -> Option<(Id, f64)> {
         let i = self
@@ -453,6 +465,13 @@ pub(super) fn effective_width(s: &DocState, mut id: Id, bounds: Rect, indent: f3
     (bounds.width - 24. - depth as f32 * indent).max(1.)
 }
 impl RichEditorView {
+    /// Change the paragraph base direction on the next frame, keeping the reading anchor.
+    pub fn set_direction(&mut self, direction: fret_core::text::TextDirection) {
+        if self.config.direction != direction {
+            self.config.direction = direction;
+            self.paint_rev += 1;
+        }
+    }
     /// Current vertical scroll offset, in logical pixels.
     pub fn scroll_y(&self) -> f64 {
         self.flow.scroll
@@ -499,7 +518,7 @@ impl RichEditorView {
         if let Some(id) = self.state().row_at_visible_index(index as u64) {
             self.flow.anchor = Some((id, dy));
             self.flow.scroll = self.flow.row_offset(index) + dy;
-            self.prepare_frame(self.flow.bounds, cache);
+            self.reprepare_geometry(self.flow.bounds, cache);
         }
     }
     /// First visible row and offset into it.
@@ -508,10 +527,24 @@ impl RichEditorView {
     }
     /// Prepare visible geometry and advance the shared syntax scheduler once.
     pub fn prepare_frame(&mut self, bounds: Rect, cache: &mut TextLayoutCache) -> FrameStats {
+        self.prepare_frame_inner(bounds, cache, true)
+    }
+    /// Refresh layout, selections and chrome without spending another syntax budget.
+    pub fn reprepare_geometry(&mut self, bounds: Rect, cache: &mut TextLayoutCache) -> FrameStats {
+        self.prepare_frame_inner(bounds, cache, false)
+    }
+    fn prepare_frame_inner(
+        &mut self,
+        bounds: Rect,
+        cache: &mut TextLayoutCache,
+        step_syntax: bool,
+    ) -> FrameStats {
         let s = self.doc.snapshot();
         let count = s.visible_row_count() as usize;
         let f = &mut self.flow;
-        f.rounds = 0;
+        if step_syntax {
+            f.rounds = 0;
+        }
         f.frame += 1;
         let previous = (f.bounds, f.published_scroll, f.caret, f.layout_gen);
         f.stats = FrameStats {
@@ -522,19 +555,15 @@ impl RichEditorView {
         };
         f.items.clear();
         f.anchor = f.anchor.or_else(|| f.capture(&s));
-        if f.bounds.width != bounds.width
+        if f.direction != self.config.direction
+            || f.bounds.width != bounds.width
             || f.scope != cache.font_scope()
             || f.dictionary != cache.dictionary_revision()
         {
-            f.layout_gen += 1;
+            f.direction = self.config.direction;
             f.scope = cache.font_scope();
             f.dictionary = cache.dictionary_revision();
-            f.extents.clear_overrides();
-            f.memo.clear();
-            f.detached.clear();
-            f.provisional.clear();
-            f.hosts.clear();
-            f.restore(&s, f.anchor)
+            f.reset_metrics(&s);
         }
         f.bounds = bounds;
         let mut top = f
@@ -628,7 +657,7 @@ impl RichEditorView {
                 self.shapes.entries.remove(&id);
             }
         }
-        self.prepare_code(cache);
+        self.prepare_code(cache, step_syntax);
         self.prepare_selection();
         self.flow.prepared = Some((s.revision(), self.ime.generation));
         self.publish_runs();
@@ -718,7 +747,7 @@ impl RichEditorView {
                 let p = self.config.cell_padding;
                 (p, p, p)
             }
-            Kind::CodeBlock { .. } => (CODE_PADDING, CODE_HEADER, CODE_PADDING),
+            Kind::CodeBlock { .. } => (14., CODE_HEADER, CODE_PADDING),
             Kind::Callout { .. } => (14., 10., 10.),
             Kind::Quote => (12., 2., 2.),
             Kind::Toggle { .. }
