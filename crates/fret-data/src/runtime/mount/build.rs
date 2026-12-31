@@ -142,6 +142,11 @@ impl NodeDefaults {
                 let _ = tree.remove_subtree(node);
                 return Err(tree_error(error));
             }
+            // Visual readers link before the first window projection. Expose the
+            // editor here, leaving survivor configurations and sessions intact.
+            if let Some(config) = self.editor {
+                tree.set_text_input(node, Some(config));
+            }
             if self.semantics.is_some() {
                 tree.node_mut(node)
                     .map_err(tree_error)?

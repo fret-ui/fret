@@ -992,13 +992,7 @@ impl Projection<'_> {
                 }
             }
             Direction => {
-                self.style.direction = if variant(value, "rtl") {
-                    LayoutDirection::Rtl
-                } else if variant(value, "ltr") {
-                    LayoutDirection::Ltr
-                } else {
-                    LayoutDirection::Inherit
-                };
+                self.style.direction = writing_direction(value);
             }
             // Density is established before projecting any unit-bearing property.
             HudScale => (),
@@ -1757,6 +1751,16 @@ pub(in crate::runtime::mount) fn validate_override(
         }
     }
     Ok(())
+}
+
+pub(super) fn writing_direction(value: vm::ValueRef<'_>) -> LayoutDirection {
+    if variant(value, "rtl") {
+        LayoutDirection::Rtl
+    } else if variant(value, "ltr") {
+        LayoutDirection::Ltr
+    } else {
+        LayoutDirection::Inherit
+    }
 }
 
 pub(in crate::runtime::mount) fn variant(value: vm::ValueRef<'_>, name: &str) -> bool {

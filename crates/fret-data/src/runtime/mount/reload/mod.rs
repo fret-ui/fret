@@ -21,6 +21,7 @@ pub(super) use keyed_loop::{KeyedLoopScratch, RetainedKeyedLoop};
 mod pipeline;
 mod plan;
 mod prior;
+mod recycle;
 mod scoped;
 #[cfg(all(test, feature = "source"))]
 mod tests;

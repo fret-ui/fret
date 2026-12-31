@@ -40,6 +40,7 @@ impl Features {
     pub(super) const SPLIT: u16 = 512;
     pub(super) const TYPOGRAPHY: u16 = 1024;
     pub(super) const TEXT_LEAF: u16 = 2048;
+    pub(super) const DIRECTION: u16 = 4096;
     const PUBLISHED: u16 = Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF;
 
     pub(super) fn published(self) -> u16 {
@@ -59,6 +60,7 @@ impl Features {
                     Self::DISABLED
                 }
                 PropKey::Builtin(AriaInvalid | A11yInvalid) => Self::INVALID,
+                PropKey::Builtin(Direction) => Self::DIRECTION,
                 PropKey::Builtin(HudScale) => Self::HUD_SCALE,
                 PropKey::Builtin(Skin) => Self::SKIN,
                 PropKey::Portal => Self::PORTAL,
@@ -357,7 +359,7 @@ struct KeyedReaders {
 }
 impl KeyedReaders {
     fn index_rows(&mut self, mount: &MountedBundle, steps: &[ports::ValueStep]) {
-        if self.targets.is_empty() || mount.bundle.virtual_windows.is_empty() {
+        if self.targets.is_empty() {
             return;
         }
         for &target in self.targets.keys() {
@@ -1305,7 +1307,9 @@ impl Link<'_> {
         if rom.reads_keyed_table(bundle, id) {
             let keyed = &mut self.readers.keyed;
             let watches = keyed.targets.entry(target).or_default();
-            if let (Some(tree), Some(store)) = (self.tree, self.store) {
+            if let (Some(tree), Some(store)) = (self.tree, self.store)
+                && !frame.is_some_and(|frame| self.mount.bundle.parked_frames.contains(&frame))
+            {
                 // Skin arguments and caller projection context exist only during
                 // real projection. Queue one pass instead of guessing their values.
                 if scope != subject
@@ -1570,29 +1574,33 @@ impl SpacerInputs {
         push(nodes, index);
     }
 
-    fn collect(&mut self, mount: &MountedBundle, tree: &UiTree, work: &mut OrderedBits) {
+    fn update_parent(&mut self, tree: &UiTree, node: NodeId, work: &mut OrderedBits) {
+        if let Some((index, old)) = self.nodes.get_mut(&node) {
+            let parent = tree.layout_box_parent(node);
+            if *old != parent {
+                let (index, old) = (*index, std::mem::replace(old, parent));
+                if let Some(old) = old
+                    && let Some((_, nodes)) = self.parents.get_mut(&old)
+                {
+                    nodes.remove(index);
+                    if nodes.is_empty() {
+                        self.parents.remove(&old);
+                    }
+                }
+                if let Some(parent) = parent {
+                    self.watch(tree, parent, index);
+                }
+                work.insert(index as usize);
+            }
+        }
+    }
+
+    fn collect(&mut self, tree: &UiTree, work: &mut OrderedBits) {
         if self.nodes.is_empty() {
             return;
         }
         for &node in tree.dirty_nodes() {
-            if let Some((index, old)) = self.nodes.get_mut(&node) {
-                let parent = tree.layout_box_parent(mount.bundle.nodes[*index as usize].node);
-                if *old != parent {
-                    let (index, old) = (*index, std::mem::replace(old, parent));
-                    if let Some(old) = old
-                        && let Some((_, nodes)) = self.parents.get_mut(&old)
-                    {
-                        nodes.remove(index);
-                        if nodes.is_empty() {
-                            self.parents.remove(&old);
-                        }
-                    }
-                    if let Some(parent) = parent {
-                        self.watch(tree, parent, index);
-                    }
-                    work.insert(index as usize);
-                }
-            }
+            self.update_parent(tree, node, work);
             self.parent_changed(tree, node, work);
         }
     }
@@ -2632,6 +2640,14 @@ impl Invalidation {
         }
         self.patch_edges(delta, true);
         for &i in indices {
+            let target = (self.steps.len() + i) as Target;
+            let frame = mount.bundle.nodes[i].instance;
+            let keyed = &mut self.readers.keyed;
+            if keyed.targets.contains_key(&target)
+                && mount.bundle.instances[frame].loop_inputs.is_some()
+            {
+                keyed.rows.entry(frame).or_default().push(target);
+            }
             self.mark_node(i);
         }
     }
@@ -2658,8 +2674,17 @@ impl Invalidation {
             self.work.nodes.remove(i);
             missing.remove(&i);
             let target = (self.steps.len() + i) as Target;
-            self.readers.keyed.targets.remove(&target);
-            self.readers.keyed.unseeded.remove(target);
+            let keyed = &mut self.readers.keyed;
+            let frame = mount.bundle.nodes[i].instance;
+            if keyed.targets.remove(&target).is_some()
+                && let Some(row) = keyed.rows.get_mut(&frame)
+            {
+                row.remove(target);
+                if row.is_empty() {
+                    keyed.rows.remove(&frame);
+                }
+            }
+            keyed.unseeded.remove(target);
         }
     }
 
@@ -3463,7 +3488,7 @@ impl Invalidation {
             self.material_revision = material_revision;
             self.work.extend(&self.readers.materials);
         }
-        self.spacers.collect(mount, tree, &mut self.work.nodes);
+        self.spacers.collect(tree, &mut self.work.nodes);
         self.collect_pseudo(mount, tree);
         for node in tree.drain_finished_text_edits(|node| {
             mount
@@ -3540,8 +3565,16 @@ impl Invalidation {
     ) {
         let mut next = 0;
         while let Some(index) = self.work.values.pop_from(next) {
-            let _capture = self.readers.keyed.capture(mount, index as Target);
             let step = self.steps[index];
+            if step
+                .target
+                .0
+                .is_some_and(|frame| mount.bundle.parked_frames.contains(&frame))
+            {
+                next = index + 1;
+                continue;
+            }
+            let _capture = self.readers.keyed.capture(mount, index as Target);
             if step.refresh(mount, store, tree) {
                 mount.queue_event_value(step.target);
                 if let Some(targets) = self.readers.outputs.get(&index) {
@@ -3621,14 +3654,17 @@ impl Invalidation {
             .keyed
             .capture(mount, (self.steps.len() + index) as Target)
     }
-    pub(super) fn recycle_keyed_row(&mut self, frame: usize) {
+    pub(super) fn recycle_keyed_row(&mut self, frame: usize, active: bool) {
         let keyed = &mut self.readers.keyed;
         if let Some(targets) = keyed.rows.get(&frame) {
             for &target in targets {
                 if let Some(keyed_watches) = keyed.targets.get_mut(&target) {
                     keyed_watches.clear();
                 }
-                self.work.mark(target);
+                keyed.unseeded.remove(target);
+                if active {
+                    self.work.mark(target);
+                }
             }
         }
     }
@@ -3747,7 +3783,27 @@ impl Invalidation {
         }
     }
 
-    pub(super) fn spacer_parent_changed(&mut self, tree: &UiTree, node: NodeId) {
+    pub(super) fn spacer_parent_changed(
+        &mut self,
+        tree: &UiTree,
+        node: NodeId,
+        contents_changed: bool,
+    ) {
+        if contents_changed && !self.spacers.nodes.is_empty() {
+            // A contents transition changes box ancestry after dirty collection.
+            // Stop at the next box, whose children still have the same parent.
+            let mut pending = SmallVec::<[NodeId; 8]>::from_slice(tree.children(node));
+            while let Some(child) = pending.pop() {
+                self.spacers
+                    .update_parent(tree, child, &mut self.work.nodes);
+                if tree
+                    .style(child)
+                    .is_some_and(|s| s.display_mode == fret_core::layout::DisplayMode::Contents)
+                {
+                    pending.extend_from_slice(tree.children(child));
+                }
+            }
+        }
         self.spacers
             .parent_changed(tree, node, &mut self.work.nodes);
     }

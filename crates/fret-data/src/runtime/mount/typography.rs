@@ -49,6 +49,10 @@ pub(super) struct Typography {
 }
 
 impl Typography {
+    pub(super) fn names_published(&self) -> bool {
+        self.names.iter().all(Option::is_none)
+    }
+
     pub(super) fn publish_paints(&self, tree: &mut fret_core::UiTree, id: fret_core::NodeId) {
         tree.set_node_text_paints_with_blur(id, self.stroke, self.shadow, self.shadow_blur);
         tree.set_node_text_gradient(

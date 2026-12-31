@@ -521,8 +521,17 @@ impl MountedBundle {
     /// occupant's key set must not participate in the next dirty collection.
     pub(super) fn prepare_row_recycle(&mut self, frame: usize) {
         if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
-            dirty.recycle_keyed_row(frame);
+            dirty.recycle_keyed_row(frame, true);
         }
+    }
+
+    pub(super) fn park_virtual_frame(&mut self, frame: usize) {
+        self.bundle.parked_frames.insert(frame);
+        if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
+            dirty.recycle_keyed_row(frame, false);
+        }
+        self.bundle.instances[frame].parameters.clear();
+        self.clear_row_event_values(frame);
     }
 
     /// Keep the registration for renewal, but remove dispatch and public keys
@@ -534,12 +543,25 @@ impl MountedBundle {
         index: usize,
     ) -> Result<(), super::BundleError> {
         let node = self.bundle.nodes[index].node;
+        self.record_control_node(node, index, false);
+        self.publish_texture_sample(index, tree, store, Default::default());
+        self.publish_icon_sample(index, tree, None);
+        self.reset_parked_projection(index, tree)?;
         tree.set_authored_event_handlers(node, &[], Default::default());
         tree.node_mut(node)
             .map_err(super::tree_error)?
             .clear_key()
             .map_err(super::tree_error)?;
-        self.retire_nodes(tree, store, [(node, RetireMode::Recycle)], &BTreeSet::new());
+        store.cancel_focus_request(tree.id(), node);
+        let lifecycle = &mut self.bundle.lifecycle;
+        lifecycle.tables.publish_scroll_bounce(tree, node, None);
+        lifecycle
+            .tables
+            .remove_node(node, tree, &self.host.lifetime, false);
+        let pending = lifecycle.control_changes.pending();
+        pending.changed_properties.remove(&node);
+        pending.changed_parts.remove(&node);
+        pending.reset_sessions.remove(&node);
         Ok(())
     }
 

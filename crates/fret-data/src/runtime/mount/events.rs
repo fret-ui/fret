@@ -1995,7 +1995,9 @@ impl MountedBundle {
         {
             scope.image.update_snapshot(|snapshot| {
                 for (index, instance) in self.bundle.instances.indexed() {
-                    if let Some(frame) = snapshot.frames.get_mut(index) {
+                    if !self.bundle.parked_frames.contains(&index)
+                        && let Some(frame) = snapshot.frames.get_mut(index)
+                    {
                         frame.refresh(instance);
                     }
                 }
@@ -2108,6 +2110,26 @@ impl MountedBundle {
                 snapshot
                     .inherited_themes
                     .clone_from(&self.bundle.inherited_row_themes);
+            });
+        }
+    }
+
+    // Keep lexical routing metadata and capacity for renewal, but no row samples.
+    pub(super) fn clear_row_event_values(&self, index: usize) {
+        if let Some(scope) = self
+            .bundle
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|s| s.has_handlers)
+        {
+            scope.image.update_snapshot(|snapshot| {
+                if let Some(frame) = snapshot.frames.get_mut(index) {
+                    frame.parameters.clear();
+                    frame.values.clear();
+                    frame.contexts.clear();
+                }
             });
         }
     }

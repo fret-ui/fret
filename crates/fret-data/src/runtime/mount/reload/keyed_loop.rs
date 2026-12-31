@@ -6,6 +6,7 @@ use super::super::{
     resources, scroll_queries, style,
     style::PropKey,
 };
+use super::recycle::RecycleMode;
 use super::*;
 use fret_loader::schema::BuiltinProp;
 use fret_loader::{OP_LOAD_PARAM, blake3_64};
@@ -637,30 +638,12 @@ impl MountedBundle {
     fn can_recycle_keyed(&self, tree: &UiTree, row: &Row, parent: NodeId) -> bool {
         let frame = &self.bundle.instances[row.frame];
         !row.roots.is_empty()
-            && frame.live_bindings.is_empty()
-            && frame.channels.is_empty()
+            && RecycleMode::KeyedSwap.accepts_frame(frame)
             && row.nodes.iter().all(|&index| {
                 let node = &self.bundle.nodes[index];
                 let id = node.node;
                 node.instance == row.frame
-                    && !node.secret
-                    && !node.exiting
-                    && !node.structural_branch
-                    && !node
-                        .features
-                        .has(Features::MOTION | Features::COMMAND_CONTEXT)
-                    && node.motion.is_none()
-                    && !node.portal_host
-                    && !tree.is_exiting_snapshot(id)
-                    && !tree.can_retain_exit(id)
-                    && !tree.layers().is_layer_root(id)
-                    && tree.layers_released_on_retire(id).next().is_none()
-                    && !tree.drag_source_active(id)
-                    && tree.text_edit(id).is_none()
-                    && !tree.focused_seats().any(|(_, focus)| focus == id)
-                    && !tree
-                        .active_ime_editors_by_seat()
-                        .any(|(_, editor)| editor == id)
+                    && RecycleMode::KeyedSwap.accepts_node(tree, node)
                     && tree.parent(id)
                         == Some(if row.roots.contains(&index) {
                             parent
@@ -947,8 +930,18 @@ impl MountedBundle {
         Ok(rows)
     }
 
-    #[inline(never)]
     pub(super) fn commit_keyed(
+        &mut self,
+        plan: KeyedLoopPlan,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), BundleError> {
+        self.apply_keyed_plan(plan, tree, store)
+            .inspect_err(|_| self.scratch.event_values.clear())
+    }
+
+    #[inline(never)]
+    fn apply_keyed_plan(
         &mut self,
         plan: KeyedLoopPlan,
         tree: &mut UiTree,

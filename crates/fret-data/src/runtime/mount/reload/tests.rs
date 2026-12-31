@@ -2402,6 +2402,8 @@ export component Main() {
     let original = tree.children(parent).to_vec();
     let spare = original[38];
     let survivor = tree.occupant_id(original[37]).unwrap();
+    let child = tree.children(spare)[0];
+    mount.take_control_delta();
     let layout = || LayoutPass::new(ViewportMetrics::new([100., 800.]));
     tree.layout(layout());
     for (revision, count) in [(2, 38), (3, 39), (4, 38), (5, 39)] {
@@ -2444,6 +2446,17 @@ export component Main() {
         assert!(survivor.is_live_in(&tree));
         assert!(!old.is_live_in(&tree));
         assert_eq!(tree.node_for_semantics_id(semantic), None);
+        let delta = mount.take_control_delta();
+        for node in [spare, child] {
+            assert_eq!(mount.is_live_node(node), count == 39);
+            assert_eq!(mount.live_nodes().any(|id| id == node), count == 39);
+            assert_eq!(delta.removed.contains(&node), count == 38);
+            assert_eq!(delta.spawned.contains(&node), count == 39);
+        }
+        if count == 38 {
+            tree.set_control_hidden(spare, true);
+            tree.set_control_hidden(spare, false);
+        }
         let eligible = tree.eligibility(spare);
         assert_eq!(eligible.is_painted(), count == 39);
         assert_eq!(tree.is_painted(tree.children(spare)[0]), count == 39);
@@ -2464,7 +2477,16 @@ export component Main() {
             assert_ne!(tree.focused(), Some(spare));
         }
     }
+    mount
+        .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(6, 38, false))
+        .unwrap();
+    assert!(mount.take_control_delta().removed.contains(&spare));
+    let final_delta = mount.unmount_with_delta(&mut tree, &mut store).unwrap();
+    assert!(!final_delta.removed.contains(&spare));
+    assert!(tree.kind(spare).is_none());
 }
+
+mod row_regressions;
 
 #[test]
 fn keyed_text_editor_never_inherits_a_departing_draft() {

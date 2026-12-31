@@ -787,7 +787,7 @@ impl VirtualWindowSnapshot {
     }
 
     /// Marks the data-order revision independently from scroll-only window slides.
-    /// Change this value whenever a key is inserted, removed, or moved on either axis.
+    /// Change this value whenever a key is inserted, removed, replaced, or moved on either axis.
     /// Continue advancing the snapshot revision on every publication.
     /// Snapshots sharing the same provider generation and `order_revision` skip
     /// `O(M)` oracle key lookups in the measurement cache during scrolling.
