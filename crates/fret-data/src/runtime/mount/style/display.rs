@@ -2,7 +2,8 @@
 use super::super::{Property, dirty};
 use super::*;
 use fret_loader::{
-    OP_BRANCH_FALSE, OP_CONST_COLOR, OP_PHI_MERGE, OP_PURE_ARITH, OP_SELECT, schema::BuiltinProp,
+    OP_BRANCH_FALSE, OP_CONST_COLOR, OP_PHI_MERGE, OP_PURE_ARITH, OP_SELECT,
+    schema::{A11yModeKeyword, BuiltinProp},
 };
 use smol_str::SmolStr;
 use std::sync::{Arc, OnceLock};
@@ -183,7 +184,8 @@ pub(in crate::runtime::mount) struct InitialPlan {
     pub(super) skin: Option<(u32, u32)>,
     pub(super) declarations: Vec<Declaration>,
     pub(super) inline_start: usize,
-    pub(super) stable_presence: bool,
+    pub(super) deferrable: bool,
+    pub(super) decorative: bool,
     winners: Vec<usize>,
 }
 
@@ -268,9 +270,8 @@ impl InitialPlan {
                 declarations.push(link(prop.binding, prop.capture)?);
             }
         }
-        let stable_presence = declarations
-            .iter()
-            .all(|d| d.binding.key.builtin() != Some(BuiltinProp::Visible));
+        let mut deferrable = true;
+        let mut decorative = false;
         let mut winners = Vec::new();
         let mut slots = rustc_hash::FxHashMap::default();
         for (index, declaration) in declarations.iter_mut().enumerate() {
@@ -278,12 +279,28 @@ impl InitialPlan {
                 winners.push(index);
                 winners.len() - 1
             });
-            // The cascade rotates repeated accessibility declarations to
-            // preserve their ordering with aria-hidden.
-            if winners[slot] != index
-                && declaration.binding.key == PropKey::Builtin(BuiltinProp::A11y)
-            {
-                return None;
+            // Preflight reads availability and resolves scroll heights through
+            // layout ancestors. Only a literal decorative flag can be replayed
+            // without projecting the node.
+            match declaration.binding.key.builtin()? {
+                BuiltinProp::Visible
+                | BuiltinProp::Overflow
+                | BuiltinProp::OverflowX
+                | BuiltinProp::OverflowY => deferrable = false,
+                BuiltinProp::A11y => {
+                    // The cascade rotates repeated accessibility declarations to
+                    // preserve their ordering with aria-hidden.
+                    if winners[slot] != index {
+                        return None;
+                    }
+                    decorative = matches!(
+                        rom::literal(bundle, declaration.binding.dag).map(|c| c.value),
+                        Some(crate::runtime::bundle::ConstantValue::Bits(hash))
+                            if A11yModeKeyword::from_hash(hash) == Some(A11yModeKeyword::Decorative)
+                    );
+                    deferrable &= decorative;
+                }
+                _ => {}
             }
             winners[slot] = index;
             declaration.slot = slot;
@@ -293,7 +310,8 @@ impl InitialPlan {
             skin,
             declarations,
             inline_start,
-            stable_presence,
+            deferrable,
+            decorative,
         }))
     }
 }
@@ -318,7 +336,7 @@ impl MountedBundle {
                 || !node.positional
                 || !self
                     .initial_plan(i, tree)
-                    .is_some_and(|plan| plan.stable_presence)
+                    .is_some_and(|plan| plan.deferrable)
             {
                 defer[i] = false;
                 if let Some(parent) = node.parent {

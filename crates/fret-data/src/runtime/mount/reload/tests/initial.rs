@@ -2,8 +2,8 @@
 use super::*;
 use crate::runtime::mount::style::{FORCE_CASCADE, TRACE_PROJECTIONS};
 use fret_core::{
-    PseudoState,
-    layout::{LayoutPass, ViewportMetrics},
+    Direction, PseudoState,
+    layout::{AxisSizing, LayoutPass, Length, ViewportMetrics},
 };
 
 const ROWS: &str = r#"@fret(1)
@@ -84,10 +84,39 @@ impl View {
     fn flush(&mut self) {
         self.mount.flush(&mut self.tree, &mut self.store).unwrap();
     }
+    fn check_incremental(&mut self, full: &mut View) {
+        self.flush();
+        traced(true, || {
+            full.flush();
+            full.mount
+                .publish_nodes(&mut full.tree, &full.store)
+                .unwrap();
+        });
+        self.check_publication(full);
+    }
+    fn check_publication(&mut self, full: &mut View) {
+        self.check(full);
+        // These mounts share instance numbering, so compare read dependencies too.
+        let fast = &self.mount.bundle;
+        let full = &full.mount.bundle;
+        for (a, b) in fast.nodes.iter().zip(full.nodes.iter()) {
+            assert!(
+                fast.lifecycle.tables.properties.get(&a.node)
+                    == full.lifecycle.tables.properties.get(&b.node),
+                "{} record {}",
+                a.tag,
+                a.record
+            );
+        }
+    }
     fn check(&mut self, other: &mut View) {
         for v in [&mut *self, &mut *other] {
-            v.tree
-                .layout(LayoutPass::new(ViewportMetrics::new([840., 600.])));
+            let viewport = v
+                .mount
+                .host
+                .environment
+                .map_or_else(|| ViewportMetrics::new([840., 600.]), |env| env.viewport);
+            v.tree.layout(LayoutPass::new(viewport));
         }
         assert_eq!(self.mount.lower_faults(), other.mount.lower_faults());
         let mut work = vec![(
@@ -102,6 +131,10 @@ impl View {
             assert_eq!(left.structural_branch, right.structural_branch);
             assert_eq!(left.authored_display, right.authored_display);
             assert_eq!(self.tree.style(a), other.tree.style(b));
+            assert_eq!(
+                self.tree.effective_font_size(a),
+                other.tree.effective_font_size(b)
+            );
             assert_eq!(self.tree.bounds(a), other.tree.bounds(b));
             assert_eq!(self.tree.semantic_node(a), other.tree.semantic_node(b));
             assert_eq!(
@@ -209,12 +242,31 @@ export component Main() {{
             OrderItem(order: n)
             MessageCard(msg: n)
         }}
-        text("Units", w: 25vw, h: 20dp, font_size: 1rem, selectable: true)
-        text("Themed", color: $ui.ink)
+        text &units("Units", w: 25vw, h: 20dp, font_size: 1rem, selectable: true)
+        text &mixed("Mixed", w: 25vw + 1px, font_size: 1rem + 1px)
+        text &themed("Themed", color: $ui.ink)
+        text &orientation($view.is_rtl ? "rtl" : "ltr")
+        text &translated(t("label"))
     }}
 }}"#
     );
-    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let mut fs = fret_compiler::MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        r#"[package]
+name = 'app'
+version = '1.0.0'
+role = 'app'
+entry = 'src/main.fret'
+[i18n]
+canonical = 'locales/en.ftl'
+locales = ['fr']
+"#,
+    );
+    fs.insert_text("src/main.fret", source);
+    fs.insert_text("locales/en.ftl", "label = Label");
+    fs.insert_text("locales/fr.ftl", "label = Libellé");
+    let bundle = FretBundle::compile_package(&fs, "", None, &Default::default()).unwrap();
     for capture in [false, true] {
         let (mut fast, trace) = traced(false, || View::new(&bundle, &[3, 7], capture));
         let (mut full, oracle) = traced(true, || View::new(&bundle, &[3, 7], capture));
@@ -241,30 +293,246 @@ export component Main() {{
             );
             fast.check(&mut full);
         }
+        let units = fast.mount.named_node("units").unwrap();
+        let mixed = fast.mount.named_node("mixed").unwrap();
+        let themed = fast.mount.named_node("themed").unwrap();
+        let original = fast.tree.bounds(units).unwrap();
+        let font = fast.tree.effective_font_size(mixed);
+        let ink = fast.tree.style(themed).unwrap().text_color;
+        let viewport = crate::SurfaceEnvironment::new(ViewportMetrics::new([960., 720.]), 2., 1.5);
+        let dense = viewport.with_hud_scale(1.25);
+        let scaled = dense.with_font_scale(1.3);
+        for env in [
+            viewport.with(|env| env.viewport.size = [800., 600.]),
+            viewport,
+            dense,
+            scaled,
+            scaled.with(|env| env.high_contrast = true),
+        ] {
+            for v in [&mut fast, &mut full] {
+                v.mount.set_surface_environment(env);
+            }
+            fast.check_incremental(&mut full);
+            let bounds = fast.tree.bounds(units).unwrap();
+            let width = env.viewport.size[0] / 4.;
+            assert_eq!(bounds.width, width);
+            assert_eq!(bounds.height, 20. * env.hud_scale);
+            // Single units can stay relative until layout. Mixed units require
+            // the binding itself to observe the new viewport and font scale.
+            assert_eq!(fast.tree.bounds(mixed).unwrap().width, width + 1.);
+            assert_eq!(
+                fast.tree.effective_font_size(mixed),
+                Some(Length::Px(env.viewport.root_font_size + 1.))
+            );
+            assert_eq!(
+                fast.tree.style(themed).unwrap().text_color != ink,
+                env.high_contrast
+            );
+        }
+        let updated = fast.tree.bounds(units).unwrap();
+        assert_ne!(original.width, updated.width);
+        assert_ne!(original.height, updated.height);
+        assert_ne!(font, fast.tree.effective_font_size(mixed));
+
+        let orientation = fast.mount.named_node("orientation").unwrap();
+        for (direction, expected) in [(Direction::Rtl, "rtl"), (Direction::Ltr, "ltr")] {
+            for v in [&mut fast, &mut full] {
+                v.tree.set_root_language(direction, None);
+            }
+            fast.check_incremental(&mut full);
+            assert_eq!(
+                fast.tree.text_content(orientation).unwrap().as_str(),
+                expected
+            );
+        }
+        let translated = fast.mount.named_node("translated").unwrap();
+        for (locale, expected) in [("fr", "Libellé"), ("en", "Label")] {
+            for v in [&mut fast, &mut full] {
+                v.store.set_system_locale(Some(locale), Direction::Ltr);
+            }
+            fast.check_incremental(&mut full);
+            assert_eq!(
+                fast.tree.text_content(translated).unwrap().as_str(),
+                expected
+            );
+        }
+
+        // Check explicit full publication separately from incremental subscriptions.
         for (v, cascade) in [(&mut fast, false), (&mut full, true)] {
-            let env = crate::SurfaceEnvironment::new(ViewportMetrics::new([960., 720.]), 2., 1.5)
-                .with_hud_scale(1.25)
-                .with_font_scale(1.3)
-                .with(|env| env.high_contrast = true);
-            v.mount.set_surface_environment(env);
-            v.flush();
             traced(cascade, || {
                 v.mount.publish_nodes(&mut v.tree, &v.store).unwrap()
             });
         }
-        fast.check(&mut full);
-        for (a, b) in fast
-            .mount
-            .bundle
-            .nodes
-            .iter()
-            .zip(full.mount.bundle.nodes.iter())
-        {
-            assert!(
-                fast.mount.bundle.lifecycle.tables.properties.get(&a.node)
-                    == full.mount.bundle.lifecycle.tables.properties.get(&b.node)
-            );
+        fast.check_publication(&mut full);
+    }
+}
+
+fn enter_branch(
+    bundle: &FretBundle,
+    capture: bool,
+    force: bool,
+    mut inspect: impl FnMut(
+        &UiTree,
+        &MountedBundle,
+        &mut DataStore,
+        crate::patch::ControllerCandidate<'_>,
+    ),
+) -> (UiTree, MountedBundle, DataStore) {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let expanded = store.path("expanded");
+    assert!(store.set(expanded, false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[expanded])
+                .with(|o| o.capture_properties = capture),
+        )
+        .unwrap();
+    assert!(store.set(expanded, true.into()));
+    let plan = mount
+        .prepare_structure(
+            &mut tree,
+            &mut store,
+            None,
+            None,
+            BundleReconcile {
+                force,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.plan.scoped.is_some(), !force);
+    assert_eq!(plan.candidate().unwrap().scratch.full_projections, 1);
+    plan.prepare_controllers(
+        &mount,
+        None,
+        &mut store,
+        &Default::default(),
+        |store, candidate, _| {
+            inspect(&tree, &mount, store, candidate);
+        },
+    );
+    mount
+        .publish_reconciliation(*plan, &mut tree, &mut store)
+        .unwrap();
+    (tree, mount, store)
+}
+
+#[test]
+fn preflight_resolves_inherited_skin_states_on_the_first_pass() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+skin Dim {
+    opacity: 1.0
+    when .disabled { opacity: 0.25 }
+    when .readonly { opacity: 0.5 }
+}
+export component Main() {
+    col {
+        if expanded {
+            col(disabled: true) { frame(skin: Dim) }
+            col(read_only: true) { frame(skin: Dim) }
         }
+    }
+}"#,
+    )
+    .unwrap();
+    for force in [false, true] {
+        let mut samples = Vec::new();
+        let (tree, mount, store) = enter_branch(&bundle, true, force, |_, _, store, candidate| {
+            if candidate.tag() == "frame" {
+                let opacity = candidate.property(store, "opacity").unwrap();
+                assert_eq!(
+                    candidate.evaluated_properties(store).as_slice(),
+                    &[("opacity", opacity.clone())]
+                );
+                samples.push((
+                    candidate.anchor(),
+                    opacity,
+                    candidate.has_active_property("opacity"),
+                ));
+            }
+        });
+        assert_eq!(samples.len(), 2);
+        for ((anchor, opacity, active), expected) in samples.into_iter().zip([0.25_f32, 0.5]) {
+            let id = anchor.node().unwrap();
+            assert_eq!(
+                tree.style(id).unwrap().opacity.to_bits(),
+                expected.to_bits()
+            );
+            assert_eq!(mount.active_property(&store, id, "opacity"), Some(&opacity));
+            assert!(active && mount.has_active_property(id, "opacity"));
+        }
+    }
+}
+
+#[test]
+fn preflight_preserves_decorative_branch_availability() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+export component Main() {
+    col {
+        if expanded {
+            frame(a11y: .decorative) { row { text("Hidden") } }
+            frame(a11y: expanded ? .decorative : .auto)
+            frame(a11y: .auto)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    for force in [false, true] {
+        for capture in [false, true] {
+            let mut samples = Vec::new();
+            let (tree, _, _) = enter_branch(&bundle, capture, force, |_, _, _, candidate| {
+                if matches!(candidate.tag(), "frame" | "row" | "text") {
+                    samples.push((candidate.anchor(), candidate.is_available()));
+                }
+            });
+            let expected = [false, false, false, false, true];
+            assert_eq!(samples.len(), expected.len());
+            for ((anchor, available), expected) in samples.into_iter().zip(expected) {
+                assert_eq!(tree.is_available(anchor.node().unwrap()), expected);
+                assert_eq!(available, expected, "force={force}, capture={capture}");
+            }
+        }
+    }
+}
+
+#[test]
+fn preflight_resolves_anonymous_scroll_viewports() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly expanded: Bool
+export component Main() {
+    row {
+        if expanded {
+            row(h: 200px, pad_y: 10px) {
+                col(h: 50px, overflow_y: .scroll) { text("Fixed") }
+                col(h: 50%, overflow_y: .scroll) { text("Relative") }
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    for force in [false, true] {
+        let mut heights = Vec::new();
+        enter_branch(&bundle, false, force, |tree, mount, store, candidate| {
+            if candidate.tag() == "col" {
+                heights.push(candidate.vertical_scroll_viewport(&candidate, tree, mount, store));
+            }
+        });
+        assert_eq!(
+            heights,
+            [50., 90.].map(|px| Some((None, Some(AxisSizing::Length(Length::Px(px))))))
+        );
     }
 }
 
@@ -291,9 +559,9 @@ extern readonly page: Int
 export component Main() {{
     col {{
         if page == 1 {{
-            col {{ for n in items key n {{ MessageCard(msg: n) }} }}
+            col(overflow: .clip) {{ for n in items key n {{ MessageCard(msg: n); OrderItem(order: n) }} }}
         }} else if page == 2 {{
-            col {{
+            col(overflow: .clip) {{
                 toggle {{ row @wire(headless::Toggle::Trigger) as export part trigger }}
                 for n in items key n {{ OrderItem(order: n) }}
             }}
@@ -318,7 +586,7 @@ export component Main() {{
                 .with(|o| o.capture_properties = true),
         )
         .unwrap();
-    for (target, width) in [(1, 4), (2, 6)] {
+    for (target, width) in [(1, 10), (2, 6)] {
         assert!(store.set(page, target.into()));
         let (_, trace) = traced(false, || {
             let plan = mount

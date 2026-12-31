@@ -975,11 +975,19 @@ impl MountedBundle {
             if self.bundle.parked_frames.contains(&previous.instance) {
                 continue;
             }
-            // A display-only record cannot publish lexical inputs, change kind,
-            // or own a session. Keep the parent visibility needed by admission,
-            // but leave authored_display unset until the live pass.
-            if deferred.as_ref().is_some_and(|nodes| nodes[index]) {
+            // The reverse walk predates parent publication. Recheck the skin
+            // against inherited disabled/read-only state before skipping it.
+            if deferred.as_ref().is_some_and(|nodes| nodes[index])
+                && let Some(plan) = self
+                    .initial_plan(index, tree)
+                    .filter(|plan| plan.deferrable)
+            {
                 let id = previous.node;
+                // Keep availability observable, leaving authored_display unset
+                // for deferred property reads until the live pass.
+                if plan.decorative {
+                    tree.set_aria_hidden(id, true);
+                }
                 self.bundle.nodes[index].visible =
                     previous.parent.is_none_or(|p| self.bundle.nodes[p].visible);
                 self.record_control_node(id, index, true);
