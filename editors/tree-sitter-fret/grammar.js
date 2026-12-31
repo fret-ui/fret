@@ -441,8 +441,36 @@ module.exports = grammar({
     _node_directive: ($) => choice($._node_head_directive, $._flip),
     _item_group: () => seq('@', field('name', 'item_group')),
     _wire: ($) => seq('@', field('name', 'wire'), parens($, seq('headless', '::', $.type_identifier, '::', $.type_identifier))),
-    _node_head_directive: ($) => choice($._scroll_scope, $._item_group, $._wire,
-      directive($, ...NODE_DIRECTIVES.filter((name) => name !== 'flip' && name !== 'scroll_scope'))),
+    _node_head_directive: ($) => choice($._scroll_scope, $._item_group, $._wire, $._theme,
+      directive($, ...NODE_DIRECTIVES.filter((name) => name !== 'flip' && name !== 'scroll_scope' && name !== 'theme'))),
+    _theme: ($) => seq('@', field('name', 'theme'), alias($._theme_arguments, $.arguments)),
+    _theme_arguments: ($) => parens($, list(choice(
+      alias($._theme_apply_argument, $.named_argument),
+      alias($._theme_patch_argument, $.named_argument),
+    ))),
+    _theme_apply_argument: ($) => seq(field('name', alias('apply', $.identifier)), ':', field('value', $._expression)),
+    _theme_patch_argument: ($) => seq(field('name', alias('patch', $.identifier)), ':', field('value', $.theme_patch)),
+    theme_patch: ($) => softBraces($, optional(list($.theme_patch_entry))),
+    theme_patch_entry: ($) => seq(
+      field('target', choice(
+        $.token_query,
+        alias($._qualified_token_path, $.token_path),
+        alias($._relative_token_path, $.token_path),
+      )),
+      choice(
+        field('group', $.theme_patch),
+        seq(':', field('value', $._expression)),
+      ),
+    ),
+    _qualified_token_path: ($) => seq(
+      repeat1(seq(field('namespace', $._bindable), '::')),
+      field('schema', $._symbol),
+      repeat($._token_path_key),
+    ),
+    _relative_token_path: ($) => seq(
+      field('key', choice($._argument_key, $._string)),
+      repeat($._token_path_key),
+    ),
     _scroll_scope: ($) => prec.right(seq('@', field('name', 'scroll_scope'), optional(alias($._empty_arguments, $.arguments)))),
     _empty_arguments: ($) => seq(alias($._paren_open, '('), alias($._paren_close, ')')),
     _flip: ($) => directive($, 'flip'),
