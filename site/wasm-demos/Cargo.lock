@@ -403,6 +403,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-grid"
+version = "0.1.0"
+dependencies = [
+ "fret-base",
+ "fret-core",
+ "fret-data",
+ "thiserror",
+]
+
+[[package]]
 name = "fret-inspector"
 version = "0.1.0"
 dependencies = [
@@ -460,6 +470,18 @@ name = "fret-syntax"
 version = "0.1.0"
 
 [[package]]
+name = "fret-table"
+version = "0.1.0"
+dependencies = [
+ "fret-base",
+ "fret-core",
+ "fret-data",
+ "gridloom-core",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "fret-ui-assets"
 version = "0.1.0"
 dependencies = [
@@ -483,12 +505,14 @@ dependencies = [
  "fret-dopesheet",
  "fret-editor",
  "fret-graph",
+ "fret-grid",
  "fret-inspector",
  "fret-loader",
  "fret-render",
  "fret-rich-doc",
  "fret-rich-editor",
  "fret-syntax",
+ "fret-table",
  "fret-ui-assets",
  "fret-wgpu",
  "jellyflow",
@@ -550,6 +574,12 @@ dependencies = [
  "r-efi",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "gridloom-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1c3d5d49b01fc94dfe502739920c09ce73b33d9b4ab7465d936c1de6c3c6bff"
 
 [[package]]
 name = "half"

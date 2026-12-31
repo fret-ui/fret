@@ -35,8 +35,9 @@ SHOWCASES = {
     "water_tracker": "https://x.com/AadiChowdhury7/status/2134355586468684206",
     "streaming_ui": "https://openai.com/index/how-we-built-intelligent-ui/",
 }
-NATIVE_DEMOS = {"enterprise_dashboard", "table_showcase"}
+NATIVE_DEMOS = {"enterprise_dashboard"}
 WEB_NATIVE_COMMANDS = {
+    "table": "cargo run -p fret-host --example table_showcase",
     "dopesheet": "cargo run -p fret-host --example dopesheet_editor",
     "water_tracker": "cargo run -p fret-host --example water_tracker",
     "node-graph": "cargo run -p fret-host --example node_graph",
@@ -66,6 +67,9 @@ REQUIRED_FILES = (
     "demos/three-kingdoms/index.html",
     "demos/studio/index.html",
     "assets/studio-input.js",
+    "demos/table/index.html",
+    "demos/table/table.js",
+    "demos/table/table.css",
     "demos/dopesheet/index.html",
     "demos/dopesheet/dopesheet.js",
     "demos/dopesheet/dopesheet.css",
@@ -99,6 +103,7 @@ REQUIRED_FILES = (
     "media/dual-dark.png",
     "media/enterprise_dashboard_showcase.png",
     "media/node_graph_showcase.png",
+    "media/table_showcase.png",
     "media/dopesheet_showcase.png",
     "media/phantom_hud_showcase.gif",
     "media/studio_workbench_showcase.gif",
@@ -161,6 +166,7 @@ WASM_BUNDLES = {
     "demos/rich-editor/pkg/rich_editor_web": 1_740_000,
     # Node Graph measured 4,670,489 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/node-graph/pkg/node_graph_web": 5_138_000,
+    "demos/table/pkg/table_web": 5_000_000,
     # Dopesheet measured 4,488,540 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/dopesheet/pkg/dopesheet_web": 4_940_000,
     # Release + wasm-bindgen gzip before wasm-opt: 5,457,049 and 5,659,140 bytes.
@@ -492,6 +498,9 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "index.html": {"showcases", *SHOWCASES},
         "demos/rich-editor/index.html": {"main", "fallback", "surface", "keys", "controls", "document", "theme",
                                          "direction", "stream", "editor-input", "telemetry", "capability"},
+        "demos/table/index.html": {"main", "fallback", "workbench", "viewport", "surface", "keys", "controls",
+                                   "theme", "direction", "preset", "select-all", "clear-selection", "reset",
+                                   "backend-toggle", "telemetry", "status", "capability", "a11y-announce"},
         "demos/dopesheet/index.html": {"main", "fallback", "workbench", "viewport", "surface", "keys", "controls",
                                       "theme", "mode", "preset", "fit", "reset", "backend-toggle", "telemetry",
                                       "status", "capability", "a11y-announce"},

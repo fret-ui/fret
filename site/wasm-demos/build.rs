@@ -486,6 +486,18 @@ fn main() {
     let out = Path::new(&out);
     node_graph(out);
     dopesheet(out);
+    let path = "src/table/workbench.fret";
+    println!("cargo:rerun-if-changed={path}");
+    let table = Example {
+        path,
+        source: fs::read_to_string(path).expect("table workbench"),
+    };
+    compile_studio(
+        out,
+        "table",
+        &table,
+        &[fret_table::DATA_TABLE_TAG, fret_grid::DATA_GRID_TAG],
+    );
     water_tracker(out);
     streaming_ui(out);
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {

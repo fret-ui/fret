@@ -49,6 +49,10 @@ path = "src/node_graph/main.rs"
 name = "dopesheet_web"
 path = "src/dopesheet/main.rs"
 
+[[bin]]
+name = "table_web"
+path = "src/table/main.rs"
+
 [build-dependencies]
 fret-loader = { path = "../../crates/fret-loader" }
 fret-base = { path = "../../crates/fret-base" }
@@ -56,6 +60,8 @@ fret-compiler = { path = "../../crates/fret-compiler" }
 fret-data = { path = "../../crates/fret-data", features = ["source"] }
 fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false }
 fret-graph = { path = "../../kits/fret-graph" }
+fret-table = { path = "../../kits/fret-table" }
+fret-grid = { path = "../../kits/fret-grid" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -73,6 +79,8 @@ fret-inspector = { path = "../../crates/fret-inspector" }
 fret-dockspace = { path = "../../kits/fret-dockspace" }
 fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false }
 fret-graph = { path = "../../kits/fret-graph" }
+fret-table = { path = "../../kits/fret-table" }
+fret-grid = { path = "../../kits/fret-grid" }
 dopesheet = { version = "0.5.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }
@@ -100,6 +108,8 @@ fret-cpu = { path = "../../crates/fret-cpu" }
 fret-data = { path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 fret-dopesheet = { path = "../../kits/fret-dopesheet", default-features = false }
 fret-graph = { path = "../../kits/fret-graph" }
+fret-table = { path = "../../kits/fret-table" }
+fret-grid = { path = "../../kits/fret-grid" }
 dopesheet = { version = "0.5.0", default-features = false }
 jellyflow = { version = "0.21.0", default-features = false }
 fret-editor = { path = "../../kits/fret-editor" }

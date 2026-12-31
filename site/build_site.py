@@ -78,6 +78,7 @@ DEMOS = (
     ("Rich Document Editor", "demos/rich-editor/"),
     ("Node Graph", "demos/node-graph/"),
     ("Dopesheet", "demos/dopesheet/"),
+    ("Data Table & Spatial Grid", "demos/table/"),
     ("Hot-reload playground", "demos/playground/"),
     ("Interactive component gallery", "demos/gallery/"),
     ("3D embedded sandbox", "demos/sandbox/"),
@@ -91,6 +92,7 @@ PLAYER_BUNDLES = (
     ("rich-editor", "rich_editor_web"),
     ("node-graph", "node_graph_web"),
     ("dopesheet", "dopesheet_web"),
+    ("table", "table_web"),
     ("playground", "fret_web_player"),
     ("phantom-hud", "phantom_hud_web"),
     ("three-kingdoms", "three_kingdoms_web"),
@@ -265,7 +267,7 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
     release = target_dir / WASM_TARGET / "release"
     cargo = ["cargo", "build", "--locked", "--release", "--target", WASM_TARGET]
     player = ("--manifest-path", "site/wasm-demos/Cargo.toml")
-    precompiled = ("node_graph_web", "dopesheet_web")
+    precompiled = ("node_graph_web", "dopesheet_web", "table_web")
     bins = [name for _, name in PLAYER_BUNDLES if name != "fret_web_player" and name not in precompiled]
     for args in (
         (

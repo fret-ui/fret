@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Data Table &amp; Spatial Grid · Fret</title>
+  <meta name="description" content="Explore virtualized tables, a responsive asset catalog and a sparse inventory matrix in WebGPU or Canvas2D.">
+  <meta property="og:image" content="https://fret-ui.dev/media/table_showcase.png">
+  <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
+  <script>(function(){var t=null;try{t=localStorage.getItem('fret-site-theme');}catch(e){}if(t!=='dark'&&t!=='light'){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';}document.documentElement.dataset.theme=t;})();</script>
+  <link rel="stylesheet" href="../../assets/style.css">
+  <link rel="stylesheet" href="../../assets/flagship.css">
+  <link rel="stylesheet" href="./table.css">
+  <script src="../../assets/theme.js" defer></script>
+  <script type="module" src="./table.js"></script>
+</head>
+<body class="site-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap nav-bar">
+      <a class="brand" href="../../"><img src="../../assets/fret-icon.svg" alt=""><span>Fret</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="../../">Overview</a>
+        <a aria-current="page" href="../../demos/">Demos</a>
+        <a href="../../demos/gallery/">Gallery</a>
+        <a href="../../demos/playground/">Playground</a>
+        <a href="../../docs/">Docs</a>
+        <a href="https://docs.rs/fret">API Docs</a>
+        <a href="https://github.com/fret-ui/fret">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="theme-toggle" type="button" aria-label="Toggle color theme" title="Toggle color theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap flagship table" id="main" tabindex="-1">
+    <header class="flagship-head">
+      <h1>Data Table &amp; Spatial Grid</h1>
+      <p>Drag across cells to select a range. Try the 100,000-row table, then switch to the catalog or move inventory between slots.</p>
+    </header>
+    <section class="flagship-frame" aria-label="Asset workbench">
+      <div class="flagship-status">
+        <span id="capability" class="badge badge-amber">Preview</span>
+        <span id="status" role="status">Interaction requires JavaScript and WebAssembly.</span>
+        <span id="telemetry"></span>
+      </div>
+      <figure class="flagship-capture" id="fallback">
+        <img src="../../media/table_showcase.png" width="1440" height="800" alt="Asset tree with a range of selected cells and pinned status badges">
+        <figcaption>Studio asset tree · Preview</figcaption>
+      </figure>
+      <div id="workbench" hidden>
+        <div class="flagship-toolbar" id="controls">
+          <div class="control-group">
+            <label for="preset">View</label>
+            <select id="preset" aria-describedby="scene-note">
+              <option value="table-tree">Studio asset tree</option>
+              <option value="table-100k">100k rows · 100M cells</option>
+              <option value="grid-50k">Asset catalog · 50k tiles</option>
+              <option value="grid-matrix">Inventory matrix</option>
+            </select>
+            <button class="btn btn-sm" type="button" id="reset">Reset</button>
+          </div>
+          <div class="control-group" role="group" aria-label="Selection">
+            <button class="btn btn-sm" type="button" id="select-all">Select all</button>
+            <button class="btn btn-sm" type="button" id="clear-selection">Clear selection</button>
+          </div>
+          <div class="control-group" id="filter-controls">
+            <label for="filter">Status</label>
+            <select id="filter"><option>All</option><option>Ready</option><option>Review</option><option>Draft</option><option>Blocked</option></select>
+          </div>
+          <div class="control-group">
+            <label for="theme">Theme</label>
+            <select id="theme"><option value="dark">Dark</option><option value="light">Light</option><option value="high-contrast">High contrast</option></select>
+            <label for="direction">Direction</label>
+            <select id="direction"><option value="ltr">LTR</option><option value="rtl">RTL</option></select>
+          </div>
+          <button class="btn btn-sm" type="button" id="backend-toggle">Switch renderer</button>
+        </div>
+        <div id="viewport">
+          <div class="flagship-canvas" id="surface" tabindex="0" role="application" aria-label="Interactive data table and spatial grid" aria-describedby="keys"></div>
+        </div>
+        <div id="a11y-announce" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+        <div class="flagship-hint" id="keys">
+          <span><kbd>1</kbd>–<kbd>4</kbd> Switch views</span>
+          <span>Arrow keys navigate · <kbd>Enter</kbd> or <kbd>Space</kbd> Toggle group or selection</span>
+          <span><kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>A</kbd> Select all</span>
+          <span><kbd>Esc</kbd> Clear or leave canvas</span>
+          <span>Shift-click headers to combine sorts. Drag IDs to select rows. Shift-scroll to pan sideways.</span>
+          <span id="scene-note">Switching or resetting views discards edits.</span>
+        </div>
+      </div>
+    </section>
+    <footer class="example-source">
+      <a href="https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/table_showcase">View source ↗</a>
+      <code>cargo run -p fret-host --example table_showcase</code>
+    </footer>
+  </main>
+</body>
+</html>
