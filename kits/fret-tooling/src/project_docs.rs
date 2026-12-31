@@ -645,6 +645,7 @@ pub(crate) fn component_slots(node: &SyntaxNode) -> BTreeSet<String> {
             let key = match node.kind() {
                 K::Slot => ast::Slot::cast(node)?.key(),
                 K::SlotDelegation => ast::SlotDelegation::cast(node)?.outer_name(),
+                K::ExportSlot => ast::ExportSlot::cast(node)?.name(),
                 _ => return None,
             };
             Some(key.map_or_else(String::new, key_text))

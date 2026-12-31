@@ -382,6 +382,6 @@ export component AssetPickerPopoverOption(
 ) wraps headless::Listbox::Option {
     AssetPickerRow(row_key: row_key, label: label, metadata: metadata, disabled: disabled) {
         export part studio_asset_picker_popover_option = label: Skin<Paint, Typography>
-        fill thumbnail => slot
+        export slot thumbnail
     }
 }

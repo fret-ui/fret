@@ -916,7 +916,7 @@ target = "host"
 target_version = ">=1.0, <2.0"
 [dependencies]
 "@vendor/ui" = { path = "../ui" }
-"@fret_ui/app" = "1.0.0"
+"@fret_ui/app" = "0.1.0"
 "#,
         );
         let make_files = || Files::new(root.clone(), Some(&boundary), Arc::default());

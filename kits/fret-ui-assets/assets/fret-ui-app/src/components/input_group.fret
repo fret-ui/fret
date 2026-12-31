@@ -197,7 +197,7 @@ export component InputGroupButton(
                 }
             }
         }
-        fill suffix => slot
+        export slot suffix
     }
 }
 

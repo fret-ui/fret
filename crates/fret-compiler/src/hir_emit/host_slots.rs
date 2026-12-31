@@ -153,7 +153,6 @@ impl Collector<'_, '_> {
                 }
                 let outer = fwd
                     .effective_outer
-                    .or(fwd.inner)
                     .and_then(|k| body.text(k))
                     .unwrap_or_default()
                     .to_owned();
@@ -279,7 +278,6 @@ impl Collector<'_, '_> {
                             .to_owned();
                         let outer = fwd
                             .effective_outer
-                            .or(fwd.inner)
                             .and_then(|k| body.text(k))
                             .unwrap_or_default()
                             .to_owned();

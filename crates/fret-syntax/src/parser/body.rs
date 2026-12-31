@@ -354,7 +354,9 @@ impl<'a> Parser<'a> {
             self.finish(mark, group);
         } else {
             if item == K::ExportSlot {
-                if !self.reject_export_wildcard() {
+                if self.kind() == K::Ident {
+                    self.forwarded_item(item);
+                } else if !self.reject_export_wildcard() {
                     self.decl_suffixes();
                 }
             } else {

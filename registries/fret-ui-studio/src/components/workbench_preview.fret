@@ -81,7 +81,7 @@ export component PreviewInspector(
                         font_family: $StudioTokens.font.mono,
                         font_numeric: .tabular,
                         line_height: $StudioTokens.font.leading_snug,
-                        overflow_wrap: .anywhere,
+                        truncate: .middle,
                         color: $StudioTokens.text.secondary,
                         selectable: true,
                     ) {

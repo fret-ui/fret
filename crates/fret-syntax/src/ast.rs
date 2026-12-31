@@ -836,7 +836,7 @@ iterators!(ExportSlotGroup, slots -> ExportSlot);
 accessors!(ExportSlot, name -> SurfaceKey);
 impl ExportSlot {
     pub fn is_default(&self) -> bool {
-        word(self.syntax(), "slot")
+        word(self.syntax(), "slot") && self.name().is_none()
     }
     pub fn inner_slot(&self) -> Option<SurfaceKey> {
         if token(self.syntax(), K::Eq).is_some() {
@@ -861,7 +861,6 @@ accessors!(SlotDelegation, name -> SurfaceKey, arguments -> SlotArgs, body -> Bo
 impl SlotDelegation {
     pub fn outer_name(&self) -> Option<SurfaceKey> {
         self.name()
-            .or_else(|| FillSlot::cast(self.syntax().parent()?.clone())?.name())
     }
 }
 iterators!(FillSlot, arguments -> FillArg);

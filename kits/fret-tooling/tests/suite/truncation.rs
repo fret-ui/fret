@@ -217,8 +217,8 @@ fn utf8_clusters_unbroken_words_and_wrapped_labels_follow_paint() {
         text("Office café 02", w: 98dp, truncate: true, max_lines: 1)
         text("PowerCellA", w: 65dp, truncate: true)
         text("PowerCellB", w: 65dp, truncate: true)
-        text("Power cell A", w: 65dp, truncate: true)
-        text("Power cell B", w: 65dp, truncate: true)
+        text("Power cell A", w: 65dp, truncate: true, max_lines: 2)
+        text("Power cell B", w: 65dp, truncate: true, max_lines: 2)
     "#,
     );
     let visible: Vec<_> = findings

@@ -243,9 +243,7 @@ export component TreeOutlinerEntry(
         export on { rename }
         on expand(key) => emit self::expand(key, !item.expanded)
         on cancel_rename(key) => emit self::cancel_rename(key)
-        fill accessories {
-            slot
-        }
+        fill accessories => slot
     }
 }
 

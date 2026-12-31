@@ -171,7 +171,7 @@ component Wrapper() {
     assert_eq!(
         slots,
         [
-            (Some("loading".into()), Some("loading".into()), false),
+            (Some("loading".into()), None, false),
             (Some("footer".into()), Some("bottom".into()), true),
             (None, None, false)
         ]

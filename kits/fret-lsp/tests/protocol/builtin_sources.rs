@@ -8,7 +8,7 @@ async fn canonical_story_resolves_to_its_exact_builtin_source() {
     );
     package(
         root.path(),
-        &format!("{APP_MANIFEST}[dependencies]\n\"@fret_ui/stories\" = \"1.0.0\"\n"),
+        &format!("{APP_MANIFEST}[dependencies]\n\"@fret_ui/stories\" = \"0.1.0\"\n"),
         &[("main.fret", &source)],
     );
     let mut provider = fret_ui_assets::BuiltinAssetProvider::new();
@@ -165,7 +165,7 @@ async fn bundled_themes_and_components_resolve_to_openable_sources() {
     package(
         directory.path(),
         &format!(
-            "{APP_MANIFEST}[dependencies]\n\"@fret_ui/icons\" = \"1.0.0\"\n\"@fret_ui/app\" = \"1.0.0\"\n"
+            "{APP_MANIFEST}[dependencies]\n\"@fret_ui/icons\" = \"0.1.0\"\n\"@fret_ui/app\" = \"0.1.0\"\n"
         ),
         &[("main.fret", text)],
     );

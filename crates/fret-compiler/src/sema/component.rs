@@ -1775,7 +1775,7 @@ impl<'a> SlotWalkCtx<'a, '_> {
                 let outer_name = fwd
                     .effective_outer
                     .and_then(|s| self.body.text(s))
-                    .unwrap_or(inner_name)
+                    .unwrap_or_default()
                     .to_owned();
                 if callee.is_none_or(|c| !c.slots.contains_key(inner_name))
                     || self.host_branches.get(&outer_name).is_some_and(|sites| {

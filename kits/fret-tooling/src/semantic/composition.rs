@@ -10,10 +10,15 @@ use super::{DocumentIndex, ReferenceKind, SymbolKind, SymbolSite, bytes};
 /// Return the callee and member kind when the cursor can name an inner export.
 pub fn grouped_forwarding_at(node: &SyntaxNode, offset: usize) -> Option<(SymbolKind, String)> {
     let parents = || std::iter::successors(Some(node), |node| node.parent());
-    let group =
-        parents().find(|node| matches!(node.kind(), K::ExportPartGroup | K::ExportOnGroup))?;
+    let group = parents().find(|node| {
+        matches!(
+            node.kind(),
+            K::ExportPartGroup | K::ExportOnGroup | K::ExportSlotGroup
+        )
+    })?;
     let (entry, kind) = match group.kind() {
         K::ExportPartGroup => (K::ExportPart, SymbolKind::PublicPart),
+        K::ExportSlotGroup => (K::ExportSlot, SymbolKind::Slot),
         _ => (K::ExportOn, SymbolKind::Event),
     };
     let open = ast::token(group, K::LBrace)?;
@@ -109,6 +114,26 @@ impl DocumentIndex {
                     if matches_name(slot.key()) {
                         sources.push((index, outlet));
                     }
+                } else if let Some(export_slot) = ast::ExportSlot::cast(outlet.clone())
+                    && matches_name(export_slot.name())
+                {
+                    let Some(callee) = super::index::ancestor(export_slot.syntax(), K::Node)
+                        .and_then(|node| ast::child::<ast::Name>(node)?.segments().last())
+                    else {
+                        continue;
+                    };
+                    let Some(site) = resolve_token(index, ReferenceKind::Node, callee, resolve)
+                    else {
+                        continue;
+                    };
+                    let Some(component) = site.syntax() else {
+                        continue;
+                    };
+                    let inner = export_slot
+                        .inner_slot()
+                        .and_then(|key| key.identifier())
+                        .map(|token| token.text().to_owned());
+                    pending.push((site.index, component, inner));
                 } else if let Some(delegation) = ast::SlotDelegation::cast(outlet)
                     && matches_name(delegation.outer_name())
                 {

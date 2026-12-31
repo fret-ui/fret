@@ -1364,7 +1364,7 @@ version = "1.0.0"
 role = "app"
 entry = "src/main.fret"
 [dependencies]
-"@fret_ui/icons" = "1.0.0"
+"@fret_ui/icons" = "0.1.0"
 "#,
         )
         .unwrap();

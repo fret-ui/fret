@@ -174,7 +174,7 @@ export component CodeEditorHeader(
                 direction: .ltr,
                 font_weight: 600,
                 color: $StudioTokens.text.primary,
-                truncate: true,
+                truncate: .middle,
                 selectable: true,
             ) as export part editor_path: Skin<Paint, Typography> {
                 when container.w < 16rem {

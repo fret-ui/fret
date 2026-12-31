@@ -24,7 +24,7 @@ component Wrapper() {
     ui::Leaf() {
         export part { trigger }
         export on { edit }
-        fill header => slot
+        export slot { header }
     }
 }
 export component Main() {
@@ -77,21 +77,21 @@ export component Main() {
             &leaf_index,
             "header",
             "titlebar",
-            "fill titlebar => slot header",
+            "header = titlebar",
             "fill header(",
         ),
         (
             &wrapper_index,
             "header(title",
             "titlebar",
-            "fill header => slot titlebar",
+            "titlebar = header",
             "fill titlebar(",
         ),
         (
             &leaf_index,
             "title:",
             "label",
-            "fill header => slot",
+            "export slot { header }",
             "fill header(label: caption)",
         ),
     ] {

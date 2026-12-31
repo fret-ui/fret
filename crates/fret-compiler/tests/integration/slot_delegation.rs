@@ -23,7 +23,7 @@ component Leaf(items: List<Int>) {
     }
 }
 component Wrapper() {
-    Leaf(items: [1, 2]) { fill body => slot }
+    Leaf(items: [1, 2]) { export slot body }
 }
 export component Outer() {
     Wrapper() { fill body => slot editor }
@@ -82,7 +82,7 @@ export component Main() { Wrapper() }
 fn slot_delegation_keeps_callee_root_cardinality_through_multiple_calls() {
     let source = r#"@fret(1)
 component Leaf() { slot inner { text("default") } }
-component Wrapper() { Leaf() { fill inner => slot } }
+component Wrapper() { Leaf() { export slot inner } }
 component Outer() { Wrapper() { fill inner => slot outer } }
 export component Main() { frame { Outer() FILL } }
 "#;
@@ -92,6 +92,45 @@ export component Main() { frame { Outer() FILL } }
     }
     let result = compile(&source.replace("FILL", "{ fill outer { frame; frame } }"));
     assert!(result.diagnostics.iter().any(|d| d.code == "E301"));
+}
+
+#[test]
+fn named_fill_to_bare_slot_delegates_to_default_slot() {
+    let source = r#"@fret(1)
+component Leaf() {
+    row {
+        slot accessories { text("inner default") }
+    }
+}
+export component Entry() {
+    Leaf() { fill accessories => slot }
+}
+export component Main() {
+    col {
+        Entry()
+        Entry() { text("caller child") }
+    }
+}
+"#;
+    let result = compile(source);
+    assert!(result.fretb.is_some(), "{:#?}", result.diagnostics);
+    let default_slot = result.component_contracts["main.fret"]
+        .values()
+        .flat_map(|component| &component.slots)
+        .find(|slot| slot.name.is_empty())
+        .expect("Entry should expose an unnamed default slot");
+    assert!(default_slot.has_fallback && !default_slot.required);
+    assert!(
+        result.component_contracts["main.fret"]
+            .values()
+            .filter(|component| component
+                .slots
+                .iter()
+                .any(|slot| slot.name == "accessories"))
+            .count()
+            == 1,
+        "only Leaf should expose named `accessories`; Entry delegates it to default `slot`"
+    );
 }
 
 #[test]

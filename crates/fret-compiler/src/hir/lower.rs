@@ -2292,7 +2292,7 @@ impl<'a> Builder<'a> {
                         Forward {
                             kind: ForwardKind::Slot,
                             inner: first,
-                            effective_outer: outer.or(first),
+                            effective_outer: outer,
                             explicit_outer: outer.is_some(),
                             has_binder_list: parens,
                             caps: None,

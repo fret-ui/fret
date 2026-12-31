@@ -120,6 +120,6 @@ export component Input(
                 slot suffix
             }
         }
-        fill error => slot
+        export slot error
     }
 }

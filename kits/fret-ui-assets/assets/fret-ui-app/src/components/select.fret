@@ -618,6 +618,6 @@ export component Select<K>(
                 }
             }
         }
-        fill error => slot
+        export slot error
     }
 }
