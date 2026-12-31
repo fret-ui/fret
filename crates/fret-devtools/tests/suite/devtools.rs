@@ -1305,6 +1305,15 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
     let selected = get(scene.model("store_model"), "selected");
     assert_eq!(get(selected, "status"), &"redacted".into());
     assert_eq!(get(selected, "value"), &UiValue::Null);
+    let rows = get(scene.model("store_model"), "rows").as_list().unwrap();
+    for path in [credential, mirror] {
+        let row = rows
+            .iter()
+            .find(|row| get(row, "id") == &path.0.into())
+            .unwrap();
+        assert_eq!(get(row, "redacted"), &true.into());
+        assert_eq!(get(row, "name"), &UiValue::Null);
+    }
     assert_eq!(scene.model("store_draft"), &"".into());
     scene.action(actions::APPLY_DRAFT, "overwrite attempt");
     assert_eq!(

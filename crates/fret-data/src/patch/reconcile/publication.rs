@@ -1040,8 +1040,12 @@ fn prepare_bundle_candidate(
 ) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError> {
     let owner = mount.binding_owner().unwrap_or_default();
     let mut dormant = None;
+    let mut reviewed = FxHashSet::default();
     let mut outputs = crate::runtime::mount::ControllerOutputs::default();
     for _ in 0..96 {
+        // A selected body may introduce another controller. Defer each new part
+        // for one pass, then let the controller's normal dormancy decision win.
+        let deferred = std::cell::RefCell::new(SmallVec::<[u64; 4]>::new());
         let (prepared, _) = store.prepare_mount_result(owner, |store| {
             prepare(
                 tree,
@@ -1049,10 +1053,20 @@ fn prepare_bundle_candidate(
                 BundleReconcile {
                     force: force
                         || mount.children_dirty()
+                        || !reviewed.is_empty()
                         || dormant.is_some()
                         || !outputs.is_empty()
                         || controllers.pending(tree, store, mount),
                     dormant_children: dormant.as_ref(),
+                    defer_children: Some(&|id, controller, role| {
+                        if !controllers.defer_reload_children(controller, role)
+                            || reviewed.contains(&id)
+                        {
+                            return false;
+                        }
+                        deferred.borrow_mut().push(id);
+                        true
+                    }),
                     retained_output: Some(&|node, name| {
                         controllers.retained_output(mount, node, name)
                     }),
@@ -1079,7 +1093,13 @@ fn prepare_bundle_candidate(
                 }
                 Ok::<_, BundleError>(candidate)
             })?;
-            if next.is_some() || next_outputs.is_some() || store.value_revision() != revision {
+            let deferred = deferred.into_inner();
+            if !deferred.is_empty()
+                || next.is_some()
+                || next_outputs.is_some()
+                || store.value_revision() != revision
+            {
+                reviewed.extend(deferred);
                 dormant = next.or(dormant);
                 if let Some(samples) = next_outputs {
                     outputs = samples;

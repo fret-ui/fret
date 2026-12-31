@@ -1041,11 +1041,14 @@ export component Main(){ col(w:360px,h:300px){
         .collect::<Vec<_>>();
     assert_eq!(buttons.len(), 4);
     for (i, button) in buttons.into_iter().enumerate() {
+        // An unkeyed row reveals its actions on hover before accepting a click.
+        ui.dispatch(PointerPhase::Move([0., 0.]).at(PointerId::Mouse, center(&ui.tree, button)));
         ui.click(button);
-        assert_eq!(ui.action_names().len(), usize::from(i != 3));
         if i == 3 {
+            assert!(ui.action_names().is_empty());
             assert!(!ui.tree.set_focus_in(ui.mount.root(), button));
         } else {
+            assert_eq!(ui.action_names(), ["keyed"]);
             assert!(ui.tree.set_focus_in(ui.mount.root(), button));
             ui.key(KeyCode::Space);
             assert_eq!(ui.action_names(), ["keyed"]);
