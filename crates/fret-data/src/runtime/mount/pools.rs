@@ -207,8 +207,83 @@ fn include_schema(diff: &mut ThemeScopeDiff, schema: u16, effects: u8) {
     }
 }
 
+// Static length operands are shared by all instances of a binding. Token
+// operands stay separate because the cascade can replace their units at runtime.
+#[derive(Debug, Clone, Default)]
+struct PoolUnits {
+    clamps: Vec<u8>,
+    calcs: Vec<u8>,
+    metrics: Vec<u8>,
+}
+
+impl PoolUnits {
+    fn read(bundle: &FretBundle) -> Result<Self, LoadError> {
+        use fret_loader::{METRIC_LITERAL, TEXT_METRIC_RECORD_LEN, TEXT_METRICS_HEADER_LEN};
+        let mut units = Self::default();
+        if let Some(bytes) = bundle.section(SectionKind::SizingAndCalcPool) {
+            let mut reader = Reader::new(bytes);
+            let header = reader.record(16)?;
+            let clamps = reader.take(header.count(0)?, 24)?;
+            for _ in 0..header.count(4)? {
+                let count = reader.record(4)?.byte(0)?;
+                let mut mask = 0;
+                for _ in 0..count {
+                    let term = reader.record(8)?;
+                    mask |= super::dirty::length_units(
+                        u64::from(term.word(0)?) << 32 | u64::from(term.word(4)?),
+                    );
+                }
+                units.calcs.push(mask);
+            }
+            for clamp in clamps.0.as_chunks::<24>().0 {
+                let mut mask = 0;
+                for operand in clamp.as_chunks::<8>().0 {
+                    let raw = SafeBytes(operand);
+                    // Intrinsic size keywords and token references have no literal units.
+                    let tag = raw.word(4)?;
+                    if !matches!(tag, 0..=2 | 7..=9) {
+                        mask |= units.length((tag, raw.word(0)?));
+                    }
+                }
+                units.clamps.push(mask);
+            }
+        }
+        if let Some(bytes) = bundle.section(SectionKind::TextMetricsPool) {
+            let mut reader = Reader::new(bytes);
+            let count = reader.record(TEXT_METRICS_HEADER_LEN)?.count(0)?;
+            for _ in 0..count {
+                let record = reader.record(TEXT_METRIC_RECORD_LEN)?;
+                let mut mask = 0;
+                // Only font size and letter spacing are length columns.
+                for offset in [8, 7 * 8] {
+                    if record.byte(offset)? == METRIC_LITERAL {
+                        mask |= units.length((
+                            u32::from(record.byte(offset + 1)?),
+                            record.word(offset + 4)?,
+                        ));
+                    }
+                }
+                units.metrics.push(mask);
+            }
+        }
+        Ok(units)
+    }
+
+    fn length(&self, (tag, bits): (u32, u32)) -> u8 {
+        if tag == fret_loader::LEN_TAG_STATIC_CALC {
+            self.calcs
+                .get(bits as usize)
+                .copied()
+                .unwrap_or(super::dirty::ALL_UNITS)
+        } else {
+            super::dirty::length_units(u64::from(tag) << 32 | u64::from(bits))
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Pools {
+    units: PoolUnits,
     pub(super) texture_paths: super::resources::TexturePaths,
     pub(super) tokens: BTreeMap<Address, Token>,
     pub(super) token_names: BTreeMap<String, Address>,
@@ -224,6 +299,41 @@ pub(super) struct Pools {
 }
 
 impl Pools {
+    pub(super) fn binding_units(&self, binding: Binding) -> u8 {
+        let masks = match binding.pool {
+            1 => &self.units.clamps,
+            2 => &self.units.calcs,
+            5 => &self.units.metrics,
+            // Ink and background image templates store no scaled lengths.
+            // Image slice insets are already pixels.
+            _ => return 0,
+        };
+        masks
+            .get(binding.handle as usize)
+            .copied()
+            .unwrap_or(super::dirty::ALL_UNITS)
+    }
+
+    pub(super) fn token_units(&self, token: Token) -> u8 {
+        match token.tag {
+            1 => self.units.length((token.words[1], token.words[0])),
+            12 => {
+                let Some(style) = self.text_styles.get(token.words[0] as usize) else {
+                    return 0;
+                };
+                let mut units = 0;
+                if style.present_mask & (1 << 1) != 0 {
+                    units |= self.units.length(style.font_size_parts);
+                }
+                if style.present_mask & (1 << 6) != 0 {
+                    units |= self.units.length(style.letter_spacing_parts);
+                }
+                units
+            }
+            _ => 0,
+        }
+    }
+
     pub(super) fn matches_token_key(&self, address: Address, key: &str) -> bool {
         let key = key.trim_start_matches('$');
         let Some((schema, _)) = key.split_once('.') else {
@@ -395,6 +505,7 @@ impl Pools {
         let metrics = counters::<1>(bundle, SectionKind::TextMetricsPool);
         let resources = counters::<2>(bundle, SectionKind::AssetAndFontTable);
         let mut pools = Self {
+            units: PoolUnits::read(bundle)?,
             texture_paths: super::resources::TexturePaths::read(bundle),
             counts: PoolRelocationBase {
                 static_ink_base: paint[0],

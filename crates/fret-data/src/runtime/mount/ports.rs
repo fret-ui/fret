@@ -664,12 +664,6 @@ pub(super) struct ValueStep {
 }
 
 impl ValueStep {
-    // An unlinked row reserves its value ordinal, but no frame or node.
-    pub(super) const VACANT: Self = Self {
-        target: (None, OP_LOAD_PARAM, 0),
-        value: Value::Output,
-    };
-
     pub(super) fn argument(frame: usize, actual: ParameterBinding) -> Self {
         Self {
             target: (Some(frame), OP_LOAD_PARAM, actual.slot),
@@ -1499,26 +1493,21 @@ impl MountedBundle {
         Ok(())
     }
 
-    pub(super) fn value_steps(&self) -> Vec<ValueStep> {
-        let mut steps: Vec<_> = self
-            .bundle
-            .rom
-            .globals
-            .iter()
-            .flat_map(|id| {
-                let owner = &self.bundle.rom.owners[id];
-                let declaration = &owner.records[0];
-                owner.refs(declaration).filter_map(move |binding| {
-                    (declaration.tag == rom::COMPUTED).then_some(ValueStep {
-                        target: (None, OP_LOAD_STATE, binding.slot?),
-                        value: Value::Live(LiveBinding::Value {
-                            binding,
-                            theme_parent: None,
-                        }),
-                    })
+    pub(super) fn value_steps(&self) -> super::Slots<ValueStep> {
+        let mut steps = super::Slots::default();
+        steps.extend(self.bundle.rom.globals.iter().flat_map(|id| {
+            let owner = &self.bundle.rom.owners[id];
+            let declaration = &owner.records[0];
+            owner.refs(declaration).filter_map(move |binding| {
+                (declaration.tag == rom::COMPUTED).then_some(ValueStep {
+                    target: (None, OP_LOAD_STATE, binding.slot?),
+                    value: Value::Live(LiveBinding::Value {
+                        binding,
+                        theme_parent: None,
+                    }),
                 })
             })
-            .collect();
+        }));
         if self.bundle.port_schedule.is_empty() {
             for (frame, instance) in self.bundle.instances.indexed() {
                 steps.extend(
