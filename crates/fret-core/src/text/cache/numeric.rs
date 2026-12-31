@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use fret_render::{GlyphKey, PositionedGlyph};
 use parley::{PositionedLayoutItem, fontique::QueryFont, layout::Glyph};
+use rustc_hash::FxHashMap;
 use skrifa::{FontRef, MetadataProvider};
 use smallvec::SmallVec;
 
@@ -52,6 +53,9 @@ pub(super) struct NumericProfiles(VecDeque<Profile>);
 struct NumericGlyphs {
     key: GlyphKey,
     table: Box<[Glyph; 128]>,
+    pairs: FxHashMap<(u8, u8), f32>,
+    uniform_digits: bool,
+    monospaced: bool,
     line: NumericLine,
     baseline: f32,
 }
@@ -76,15 +80,108 @@ impl TextShaper {
             || style
                 .locale
                 .is_some_and(|locale| locale.len() > MAX_COUNTER_BYTES)
-            || style.font_variations.spilled()
+            || !style.font_variations.is_empty()
             || (width == AvailableSpace::MinContent && style.wraps())
         {
             return None;
         }
+        if text.is_empty() || text.len() > MAX_COUNTER_BYTES || text.trim() != text {
+            return None;
+        }
         let repertoire = repertoire(text)?;
+        // Tiny unwrapped switches already share complete shapes. Keep their
+        // geometry available for alternating display and semantic queries.
+        if !style.wraps()
+            && text.len() <= 3
+            && text.bytes().filter(u8::is_ascii_alphabetic).count() >= 2
+        {
+            return None;
+        }
+        let profile = self.profile(key, repertoire, style, scale)?;
+        // Monospaced labels with no positioning benefit from preserving a
+        // complete shared shape for wrap and editor transitions.
+        if repertoire & DIGITS == 0 && profile.monospaced {
+            return None;
+        }
+        let mut line = profile.line;
+        let mut pen = 0.0;
+        out.clear();
+        out.reserve(text.len().max(8));
+        let mut push = |code: u8, next: u8| {
+            let glyph = profile.table[usize::from(code)];
+            out.push(PositionedGlyph {
+                key: GlyphKey {
+                    glyph_id: glyph.id as u16,
+                    ..profile.key
+                },
+                x: (glyph.x + pen) / scale,
+                y: (glyph.y + profile.baseline) / scale,
+            });
+            pen += if code.is_ascii_digit() || next.is_ascii_digit() || next == 0 {
+                glyph.advance
+            } else {
+                profile
+                    .pairs
+                    .get(&(code, next))
+                    .copied()
+                    .unwrap_or(glyph.advance)
+            };
+        };
+        if text.is_ascii() {
+            let bytes = text.as_bytes();
+            for (i, &byte) in bytes.iter().enumerate() {
+                push(byte, bytes.get(i + 1).copied().unwrap_or_default());
+            }
+        } else {
+            let mut chars = text.char_indices().peekable();
+            while let Some((_, ch)) = chars.next() {
+                push(
+                    code(ch)?,
+                    chars.peek().and_then(|&(_, c)| code(c)).unwrap_or_default(),
+                );
+            }
+        }
+        line.advance = pen;
+        line.measured.size.0 = super::logical_measure_width(pen, scale);
+        line.fits(style, width).then_some(line)
+    }
+
+    pub(super) fn equivalent_digits(
+        &mut self,
+        key: super::LayoutKey,
+        text: &str,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+    ) -> bool {
+        if style.direction == TextDirection::Rtl
+            || !style.font_features.is_empty()
+            || !style.font_variations.is_empty()
+            || style.letter_spacing != 0.
+            || style.word_spacing != 0.
+        {
+            return false;
+        }
+        let Some(seen) = repertoire(text) else {
+            return false;
+        };
+        seen & DIGITS != 0
+            && self
+                .profile(key, seen, style, scale)
+                .is_some_and(|p| p.uniform_digits)
+    }
+
+    fn profile(
+        &mut self,
+        key: super::LayoutKey,
+        repertoire: u128,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+    ) -> Option<&NumericGlyphs> {
+        let request = repertoire;
+        let repertoire = repertoire | DIGITS;
         let index = self.numeric_profiles.0.iter().position(|profile| {
             // A failed proof for a larger alphabet says nothing about its subsets.
-            (profile.repertoire == repertoire
+            (profile.repertoire == request
                 || (profile.glyphs.is_some() && profile.repertoire & repertoire == repertoire))
                 && profile.scale == scale
                 && profile.style.font_size == Length::Px(style.font_size)
@@ -93,7 +190,9 @@ impl TextShaper {
         if let Some(profile) = index.and_then(|index| self.numeric_profiles.0.remove(index)) {
             self.numeric_profiles.0.push_front(profile);
         } else {
-            let glyphs = self.probe_numeric(key, repertoire, style, scale);
+            let (repertoire, glyphs) = self
+                .probe_numeric(key, request, style, scale)
+                .map_or((request, None), |(mask, g)| (mask, Some(g)));
             if self.numeric_profiles.0.len() == MAX_PROFILES {
                 self.numeric_profiles.0.pop_back();
             }
@@ -104,31 +203,7 @@ impl TextShaper {
                 glyphs,
             });
         }
-        let profile = self.numeric_profiles.0.front()?.glyphs.as_ref()?;
-        let glyphs = || text.bytes().map(|byte| profile.table[usize::from(byte)]);
-        let mut line = profile.line;
-        line.advance = glyphs().map(|glyph| glyph.advance).sum();
-        line.measured.size.0 = super::logical_measure_width(line.advance, line.scale);
-        if !line.fits(style, width) {
-            return None;
-        }
-        let mut pen = 0.0;
-        out.clear();
-        // Keep room for a short counter to cross a digit boundary or add a sign or suffix.
-        out.reserve(text.len().max(8));
-        out.extend(glyphs().map(|glyph| {
-            let x = (glyph.x + pen) / line.scale;
-            pen += glyph.advance;
-            PositionedGlyph {
-                key: GlyphKey {
-                    glyph_id: glyph.id as u16,
-                    ..profile.key
-                },
-                x,
-                y: (glyph.y + profile.baseline) / line.scale,
-            }
-        }));
-        Some(line)
+        self.numeric_profiles.0.front()?.glyphs.as_ref()
     }
 
     fn probe_numeric(
@@ -137,36 +212,66 @@ impl TextShaper {
         repertoire: u128,
         style: ResolvedTextStyle<'_>,
         scale: f32,
-    ) -> Option<NumericGlyphs> {
+    ) -> Option<(u128, NumericGlyphs)> {
         let (primary, _) = self.primary_family(style)?;
         let face = FontRef::from_index(primary.blob.as_ref(), primary.index).ok()?;
         let cmap = face.charmap();
-        let mut bytes = SmallVec::<[u8; 24]>::from_slice(b"0123456789");
-        bytes.extend(
-            (b' '..=b'z').filter(|&ch| !ch.is_ascii_digit() && repertoire & (1 << ch) != 0),
-        );
-        // Keep every space in the middle of the probe line.
-        bytes.push(b'0');
-        let text = std::str::from_utf8(&bytes).ok()?;
-        let mut ids = SmallVec::<[u16; 32]>::new();
-        for byte in text.bytes() {
-            let id = u16::try_from(cmap.map(byte)?.to_u32()).ok()?;
-            if id == 0 {
-                return None;
-            }
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
+        let digits = repertoire & DIGITS != 0;
+        let repertoire = repertoire | DIGITS;
+        let mut chars = SmallVec::<[char; 100]>::new();
+        let mut ids = SmallVec::<[u16; 100]>::new();
+        let mut mask = 0;
+        // Amortize one proof over a whole face. If it contains ligatures or
+        // marks, retry just the requested alphabet before conceding to Parley.
+        let proof = [!(1u128 << 96), repertoire]
+            .into_iter()
+            .find_map(|wanted| {
+                if wanted & repertoire != repertoire {
+                    return None;
+                }
+                mask = 0;
+                chars.clear();
+                ids.clear();
+                for ch in ('0'..='9')
+                    .chain((' '..='~').filter(|c| !c.is_ascii_digit()))
+                    .chain(EXTRAS)
+                {
+                    let bit = 1u128 << code(ch)?;
+                    if wanted & bit != 0
+                        && let Some(id) = cmap.map(ch)
+                        && id.to_u32() != 0
+                    {
+                        ids.push(u16::try_from(id.to_u32()).ok()?);
+                        chars.push(ch);
+                        mask |= bit;
+                    }
+                }
+                if mask & repertoire != repertoire {
+                    return None;
+                }
+                font_proof::prove(&face, &ids)
+            })?;
+        if !digits && proof.monospaced {
+            return None;
         }
-        font_proof::independent(face, &mut ids)?;
-
+        // Digit separators isolate every base advance and every reachable
+        // XAdvance pair. This samples Parley's actual feature selection and
+        // font-unit scaling in a single shaping pass, without adding floats.
+        let mut sample = String::new();
+        for &ch in &chars {
+            sample.extend([ch, '0']);
+        }
+        for &(i, j) in &proof.pairs {
+            sample.extend([chars[i], chars[j], '0']);
+        }
+        let text = sample.as_str();
         let mut layout = std::mem::take(&mut self.probe_layout);
         self.record_reshape(key);
         self.build(&mut layout, text, None, None, style, scale);
         layout.break_all_lines(None);
-        let glyphs = self.numeric_glyphs(&layout, text, style, &primary, &ids);
+        let glyphs = self.numeric_glyphs(&layout, text, style, &primary, (&chars, &ids, proof));
         self.probe_layout = layout;
-        glyphs
+        Some((mask, glyphs?))
     }
 
     fn numeric_glyphs(
@@ -175,10 +280,10 @@ impl TextShaper {
         text: &str,
         style: ResolvedTextStyle<'_>,
         primary: &QueryFont,
-        ids: &[u16],
+        (chars, ids, proof): (&[char], &[u16], font_proof::Proof),
     ) -> Option<NumericGlyphs> {
         let scale = layout.scale();
-        let bytes = text.as_bytes();
+
         let line = layout.get(0)?;
         let mut items = line.items();
         let PositionedLayoutItem::GlyphRun(run) = items.next()? else {
@@ -195,28 +300,49 @@ impl TextShaper {
             return None;
         }
         let mut table = Box::new([Glyph::default(); 128]);
+        let mut pairs = FxHashMap::default();
         let mut glyphs = run.glyphs();
-        for (index, cluster) in run.run().clusters().enumerate() {
-            let byte = usize::from(*bytes.get(index)?);
+        let mut clusters = run.run().clusters();
+        let mut input = text.char_indices();
+        let mut read = |index: usize| {
+            let (start, ch) = input.next()?;
+            let cluster = clusters.next()?;
             let glyph = glyphs.next()?;
-            if cluster.text_range() != (index..index + 1)
-                || !ids.contains(&u16::try_from(glyph.id).ok()?)
+            if ch != chars[index]
+                || cluster.text_range() != (start..start + ch.len_utf8())
+                || glyph.id != u32::from(ids[index])
                 || glyph.advance != cluster.advance()
                 || !glyph.advance.is_finite()
-                || glyph.advance <= 0.0
-                || (table[byte].id != 0 && table[byte] != glyph)
+                || glyph.advance <= 0.
+                || glyph.x != 0.
+                || glyph.y != 0.
             {
                 return None;
             }
-            table[byte] = glyph;
+            Some(glyph)
+        };
+        for (i, &ch) in chars.iter().enumerate() {
+            table[code(ch)? as usize] = read(i)?;
+            if read(0)? != table[b'0' as usize] {
+                return None;
+            }
         }
-        if glyphs.next().is_some()
-            || bytes.iter().any(|&byte| table[usize::from(byte)].id == 0)
-            || (style.tabular_nums
-                && table[b'0' as usize..=b'9' as usize]
-                    .iter()
-                    .any(|glyph| glyph.advance != table[b'0' as usize].advance))
-        {
+        for (i, j) in proof.pairs {
+            let pair = (code(chars[i])?, code(chars[j])?);
+            let glyph = read(i)?;
+            if read(j)? != table[pair.1 as usize] || read(0)? != table[b'0' as usize] {
+                return None;
+            }
+            pairs.insert(pair, glyph.advance);
+        }
+        if glyphs.next().is_some() || clusters.next().is_some() || input.next().is_some() {
+            return None;
+        }
+        let uniform_digits = proof.uniform_digits
+            && table[b'0' as usize..=b'9' as usize]
+                .iter()
+                .all(|g| g.advance == table[b'0' as usize].advance);
+        if style.tabular_nums && !uniform_digits {
             return None;
         }
         let key = GlyphKey {
@@ -229,7 +355,10 @@ impl TextShaper {
         let block = text_block(layout, 1, trim);
         Some(NumericGlyphs {
             key,
+            monospaced: proof.monospaced,
             table,
+            pairs,
+            uniform_digits,
             baseline,
             line: NumericLine {
                 scale,
@@ -237,6 +366,7 @@ impl TextShaper {
                 height: layout.height() / scale,
                 trim,
                 measured: MeasuredText {
+                    lines: 1,
                     size: (0.0, block.height),
                     first_line: Some(FirstLine {
                         baseline: baseline / scale,
@@ -254,22 +384,27 @@ impl NumericProfiles {
     }
 }
 
+const EXTRAS: [char; 4] = ['—', '×', '•', '±'];
+fn code(ch: char) -> Option<u8> {
+    if (' '..='~').contains(&ch) {
+        Some(ch as u8)
+    } else {
+        EXTRAS.iter().position(|&c| c == ch).map(|i| i as u8 + 1)
+    }
+}
 fn repertoire(text: &str) -> Option<u128> {
-    if text.is_empty() || text.len() > MAX_COUNTER_BYTES || text.trim() != text {
-        return None;
-    }
-    let mut seen = 0_u128;
-    let mut letters = 0;
-    let mut space = false;
-    for byte in text.bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' => letters += 1,
-            b' ' if !space => (),
-            b'0'..=b'9' | b'.' | b'-' | b'+' | b':' | b'%' | b'/' | b'!' | b',' => (),
-            _ => return None,
+    let mut mask = 0;
+    if text.is_ascii() {
+        for byte in text.bytes() {
+            if !(b' '..=b'~').contains(&byte) {
+                return None;
+            }
+            mask |= 1 << byte;
         }
-        seen |= 1 << byte;
-        space = byte == b' ';
+    } else {
+        for ch in text.chars() {
+            mask |= 1 << code(ch)?;
+        }
     }
-    (seen & DIGITS != 0 && letters <= 4).then_some(seen | DIGITS)
+    Some(mask)
 }

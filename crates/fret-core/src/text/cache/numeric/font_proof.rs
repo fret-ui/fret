@@ -1,74 +1,66 @@
-//! Conservative OpenType checks for reusing one glyph and advance per ASCII character.
-//!
-//! Consider every lookup, including alternate feature variations. If a sequence lookup can
-//! reach this repertoire, use Parley. Fonts with missing or unfamiliar table data also fall back.
+//! Prove a static alphabet with independent digits and horizontal pair advances.
 
 use skrifa::{FontRef, Tag};
-use smallvec::SmallVec;
 
-pub(super) fn independent(font: FontRef<'_>, ids: &mut SmallVec<[u16; 32]>) -> Option<()> {
+#[derive(Default)]
+pub(super) struct Proof {
+    pub uniform_digits: bool,
+    pub monospaced: bool,
+    pub pairs: Vec<(usize, usize)>,
+}
+
+pub(super) fn prove(font: &FontRef<'_>, ids: &[u16]) -> Option<Proof> {
     let table = |tag: [u8; 4]| font.table_data(Tag::new(&tag)).map(|data| data.as_bytes());
-    if [*b"mort", *b"morx", *b"kerx", *b"DMAP"]
+    if [*b"mort", *b"morx", *b"kerx", *b"DMAP", *b"fvar", *b"trak"]
         .into_iter()
         .any(|tag| table(tag).is_some())
     {
         return None;
     }
-    if let Some(gsub) = table(*b"GSUB") {
-        let lookups = subtables(gsub, 7)?;
-        loop {
-            let before = ids.len();
-            for &(kind, data) in &lookups {
-                if kind == 1 {
-                    for index in 0..ids.len() {
-                        let glyph = ids[index];
-                        if let Some(row) = coverage(data.at(2)?, glyph)? {
-                            let next = match data.u16(0)? {
-                                1 => glyph.wrapping_add(data.u16(4)?),
-                                2 if row < data.count(4)? => data.u16(6 + row * 2)?,
-                                _ => return None,
-                            };
-                            if !ids.contains(&next) {
-                                if next == 0 || ids.len() >= 128 {
-                                    return None;
-                                }
-                                ids.push(next);
-                            }
-                        }
-                    }
-                }
-            }
-            if ids.len() == before {
-                break;
+    if let Some(gdef) = table(*b"GDEF").map(Table)
+        && gdef.u16(4)? != 0
+    {
+        let classes = gdef.at(4)?;
+        for &id in ids {
+            if class(classes, id)? == 3 {
+                return None;
             }
         }
-        for (kind, data) in lookups {
+    }
+    if let Some(gsub) = table(*b"GSUB") {
+        for (kind, data, _) in subtables(gsub, 7)? {
             match kind {
-                1 => (),
                 4 => ligatures_miss(data, ids)?,
                 5 | 6 if data.u16(0)? == 3 => context_misses(data, kind == 6, ids)?,
-                2..=6 | 8 => coverage_misses(data.at(2)?, ids)?,
+                1..=6 | 8 => coverage_misses(data.at(2)?, ids)?,
                 _ => return None,
             }
         }
     }
-    // Tracking adds the same advance to each ASCII grapheme at the probed size.
-    // Legacy kerning can change an individual pair, including substituted glyphs.
     if let Some(kern) = table(*b"kern") {
         legacy_kern_is_zero(Table(kern), ids)?;
     }
+    let count = Table(table(*b"hhea")?).count(34)?.checked_sub(1)?;
+    let hmtx = Table(table(*b"hmtx")?);
+    let advance = |id: u16| hmtx.u16(usize::from(id).min(count) * 4);
+    let first = advance(ids[0])?;
+    let mut proof = Proof {
+        uniform_digits: first > 0 && ids[..10].iter().all(|&id| advance(id) == Some(first)),
+        ..Proof::default()
+    };
     if let Some(gpos) = table(*b"GPOS") {
-        for (kind, data) in subtables(gpos, 9)? {
+        for (kind, data, flags) in subtables(gpos, 9)? {
             match kind {
-                1 => (),
-                2 => pair_positions_are_zero(data, ids)?,
+                // IgnoreMarks cannot skip over a member of the proven alphabet.
+                2 if flags & !8 == 0 => pair_positions(data, ids, &mut proof)?,
                 7 | 8 if data.u16(0)? == 3 => context_misses(data, kind == 8, ids)?,
-                3..=8 => coverage_misses(data.at(2)?, ids)?,
+                1..=8 => coverage_misses(data.at(2)?, ids)?,
                 _ => return None,
             }
         }
     }
-    Some(())
+    proof.monospaced = proof.pairs.is_empty() && ids.iter().all(|&id| advance(id) == Some(first));
+    Some(proof)
 }
 
 fn legacy_kern_is_zero(table: Table<'_>, ids: &[u16]) -> Option<()> {
@@ -127,14 +119,30 @@ impl<'a> Table<'a> {
     }
 }
 
-fn subtables(bytes: &[u8], extension: u16) -> Option<Vec<(u16, Table<'_>)>> {
+fn subtables(bytes: &[u8], extension: u16) -> Option<Vec<(u16, Table<'_>, u16)>> {
     let table = Table(bytes);
     if table.u16(0)? != 1 {
         return None;
     }
     let lookups = table.at(8)?;
+    // Nested lookups can only run through a contextual rule, all of which
+    // must miss. Check every top-level feature, regardless of language.
+    if table.u16(2)? != 0 || lookups.count(0)? > 4096 {
+        return None;
+    }
+    let features = table.at(6)?;
+    let mut reachable = vec![false; lookups.count(0)?];
+    for i in 0..features.count(0)? {
+        let feature = features.at(6 + i * 6)?;
+        for j in 0..feature.count(2)? {
+            *reachable.get_mut(feature.count(4 + j * 2)?)? = true;
+        }
+    }
     let mut subtables = Vec::new();
-    for index in 0..lookups.count(0)? {
+    for (index, active) in reachable.into_iter().enumerate() {
+        if !active {
+            continue;
+        }
         let lookup = lookups.at(2 + index * 2)?;
         let kind = lookup.u16(0)?;
         for index in 0..lookup.count(4)? {
@@ -142,11 +150,12 @@ fn subtables(bytes: &[u8], extension: u16) -> Option<Vec<(u16, Table<'_>)>> {
                 return None;
             }
             let data = lookup.at(6 + index * 2)?;
-            subtables.push(if kind == extension {
+            let (kind, data) = if kind == extension {
                 data.extension()?
             } else {
                 (kind, data)
-            });
+            };
+            subtables.push((kind, data, lookup.u16(2)?));
         }
     }
     Some(subtables)
@@ -234,13 +243,29 @@ fn ligatures_miss(data: Table<'_>, ids: &[u16]) -> Option<()> {
     Some(())
 }
 
-fn pair_positions_are_zero(data: Table<'_>, ids: &[u16]) -> Option<()> {
+fn pair_positions(data: Table<'_>, ids: &[u16], proof: &mut Proof) -> Option<()> {
     let formats = data.u16(4)? | data.u16(6)?;
     if formats & !0xff != 0 {
         return None;
     }
     let stride = (data.u16(4)?.count_ones() + data.u16(6)?.count_ones()) as usize * 2;
-    for &glyph in ids {
+    let mut record = |left: usize, right: usize, table: Table<'_>, at: usize| {
+        if zero_record(table, at, stride).is_some() {
+            return Some(());
+        }
+        if left < 10
+            || right < 10
+            || data.u16(4)? != 4
+            || data.u16(6)? != 0
+            || proof.pairs.len() >= 2048
+        {
+            return None;
+        }
+        table.u16(at)?;
+        proof.pairs.push((left, right));
+        Some(())
+    };
+    for (i, &glyph) in ids.iter().enumerate() {
         let Some(row) = coverage(data.at(2)?, glyph)? else {
             continue;
         };
@@ -249,8 +274,9 @@ fn pair_positions_are_zero(data: Table<'_>, ids: &[u16]) -> Option<()> {
                 let pairs = data.at(10 + row * 2)?;
                 for index in 0..pairs.count(0)? {
                     let at = 2 + index * (stride + 2);
-                    if ids.contains(&pairs.u16(at)?) {
-                        zero_record(pairs, at + 2, stride)?;
+                    let id = pairs.u16(at)?;
+                    for (j, _) in ids.iter().enumerate().filter(|&(_, g)| *g == id) {
+                        record(i, j, pairs, at + 2)?;
                     }
                 }
             }
@@ -260,14 +286,14 @@ fn pair_positions_are_zero(data: Table<'_>, ids: &[u16]) -> Option<()> {
                 if left >= data.count(12)? {
                     return None;
                 }
-                for &right in ids {
+                for (j, &right) in ids.iter().enumerate() {
                     let right = class(data.at(10)?, right)?;
                     if right >= right_count {
                         return None;
                     }
                     let cell = left.checked_mul(right_count)?.checked_add(right)?;
                     let at = cell.checked_mul(stride)?.checked_add(16)?;
-                    zero_record(data, at, stride)?;
+                    record(i, j, data, at)?;
                 }
             }
             _ => return None,

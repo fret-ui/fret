@@ -1303,10 +1303,11 @@ impl UiTree {
         if !matches!(self.kinds[id], NodeKind::Text(_))
             || self.text_edit(id).is_some()
             || self.kinds.has_leaf_ink_effects(id)
-            || !self
-                .resolve_node_text_decoration(id, Default::default())
-                .line
-                .is_empty()
+            || (!self.text_decoration_overrides.is_empty() || self.is_exiting_snapshot(id))
+                && !self
+                    .resolve_node_text_decoration(id, Default::default())
+                    .line
+                    .is_empty()
         {
             return None;
         }
@@ -1315,7 +1316,11 @@ impl UiTree {
         let origin = self
             .text_alignment(id, None, self.authored_semantics(id))
             .origin(content, [0.; 2], snap, env.block, false);
-        let margin = env.margin + self.glyph_modifier_displacement(id);
+        let margin = if self.text_glyph_modifiers.is_empty() {
+            env.margin
+        } else {
+            env.margin + self.glyph_modifier_displacement(id)
+        };
         let top = origin[1] - margin;
         let bottom = origin[1] + env.block.height + env.block.top_trim + margin;
         (top.is_finite() && bottom.is_finite()).then_some([top, bottom])

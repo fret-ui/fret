@@ -155,6 +155,109 @@ impl Metrics {
     }
 }
 
+// A template owns no shape, source string, or glyphs. Non-digits stay in
+// place, so adjacent runs and punctuation cannot alias a different break map.
+const TEMPLATE_BYTES: usize = 256;
+const TEMPLATE_COUNT: usize = 64;
+
+struct EquivalentMetrics {
+    normalized: SmallVec<[u8; TEMPLATE_BYTES]>,
+    style: TextStyle,
+    scale: f32,
+    revision: u64,
+    metrics: Metrics,
+    definite: Option<(u32, MeasuredText)>,
+}
+
+#[derive(Default)]
+pub(super) struct MeasuredTemplates(Vec<EquivalentMetrics>);
+
+fn normalize(byte: u8) -> u8 {
+    if byte.is_ascii_digit() { b'0' } else { byte }
+}
+
+impl MeasuredTemplates {
+    pub(super) fn bytes(&self) -> usize {
+        self.0.capacity() * size_of::<EquivalentMetrics>()
+    }
+
+    pub(super) fn eligible(input: MeasureInput<'_>) -> bool {
+        let style = input.style;
+        input.text.len() <= TEMPLATE_BYTES
+            && style.font_family.len() <= 22
+            && style.locale.is_none_or(|l| l.len() <= 22)
+            && style.decoration == Default::default()
+            && style.gradient.is_none()
+            && style.shadow.is_none()
+            && style.stroke.is_none()
+            && input.text.bytes().any(|b| b.is_ascii_digit())
+    }
+
+    pub(super) fn find(&self, input: MeasureInput<'_>) -> Option<usize> {
+        self.0.iter().position(|t| {
+            t.revision == input.font_rev
+                && t.scale == input.scale
+                && t.normalized.len() == input.text.len()
+                && input
+                    .text
+                    .bytes()
+                    .map(normalize)
+                    .eq(t.normalized.iter().copied())
+                && input.matches_style(&t.style)
+        })
+    }
+
+    pub(super) fn get(
+        &self,
+        index: usize,
+        width: AvailableSpace,
+        metrics: &mut Metrics,
+    ) -> Option<MeasuredText> {
+        let t = &self.0[index];
+        metrics.merge(t.metrics);
+        if let AvailableSpace::Definite(w) = width
+            && let Some((bits, size)) = t.definite
+            && bits == w.to_bits()
+        {
+            return Some(size);
+        }
+        metrics.get(width, t.scale)
+    }
+
+    pub(super) fn store(
+        &mut self,
+        index: Option<usize>,
+        input: MeasureInput<'_>,
+        width: AvailableSpace,
+        size: MeasuredText,
+        metrics: Metrics,
+    ) {
+        if let Some(i) = index {
+            self.0.swap(0, i);
+        } else {
+            if self.0.len() == TEMPLATE_COUNT {
+                self.0.pop();
+            }
+            self.0.insert(
+                0,
+                EquivalentMetrics {
+                    normalized: input.text.bytes().map(normalize).collect(),
+                    style: input.style.to_cached(),
+                    scale: input.scale,
+                    revision: input.font_rev,
+                    metrics,
+                    definite: None,
+                },
+            );
+        }
+        let t = &mut self.0[0];
+        t.metrics = metrics;
+        if let AvailableSpace::Definite(w) = width {
+            t.definite = Some((w.to_bits(), size));
+        }
+    }
+}
+
 pub(super) struct MeasuredEntry {
     text: SmallVec<[u8; 24]>,
     style: Arc<TextStyle>,
@@ -238,6 +341,7 @@ mod tests {
     fn shared_metrics_fill_only_missing_intrinsic_probes() {
         let probe = |width| {
             Some(MeasuredText {
+                lines: 1,
                 size: (width, 16.),
                 first_line: None,
             })
@@ -315,6 +419,7 @@ mod tests {
                     (
                         TextPresentation::default(),
                         PrepareUse {
+                            home: None,
                             shared: false,
                             numeric_width: None,
                         },

@@ -870,6 +870,7 @@ pub(crate) const BAND_THRESHOLD: usize = 32;
 /// Conservative sibling intervals in traversal order. Exceptional subtrees are
 /// kept separately so a moving child cannot widen every subsequent prefix.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct ChildBands {
     edges: Vec<[f32; 2]>,
     always: Vec<usize>,
@@ -936,8 +937,48 @@ impl Envelope {
     }
 }
 
+/// Only direct children of an indexed group pay for these two slots. Edges
+/// are accumulated at y=0, never recovered by subtracting a large scroll offset.
+#[derive(Debug, Default)]
+pub(crate) struct LocalBands<K> {
+    slots: [Option<(K, [f32; 2])>; 2],
+}
+
+impl<K: PartialEq> LocalBands<K> {
+    pub(crate) fn get(&self, key: &K) -> Option<[f32; 2]> {
+        self.slots
+            .iter()
+            .flatten()
+            .find(|(k, _)| k == key)
+            .map(|(_, edges)| *edges)
+    }
+    pub(crate) fn remember(&mut self, key: K, edges: Option<[f32; 2]>) {
+        if let Some(edges) = edges.filter(|e| e.iter().all(|v| v.is_finite()))
+            && self.get(&key).is_none()
+        {
+            self.slots[1] = self.slots[0].take();
+            self.slots[0] = Some((key, edges));
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LocalHit {
+    revision: u64,
+    bands: LocalBands<[f32; 2]>,
+}
+
+impl Envelope {
+    pub(crate) fn translate(&mut self, y: f32) {
+        self.edges = self.edges.map(|e| e.map(|v| v + y));
+        self.y = y;
+    }
+}
+
 #[derive(Debug)]
 struct HitFrame {
+    local: bool,
+    nested: bool,
     id: NodeId,
     next: usize,
     clipped: bool,
@@ -954,6 +995,9 @@ struct HitGroup {
 
 #[derive(Debug, Default)]
 struct HitBands {
+    local: rustc_hash::FxHashMap<NodeId, LocalHit>,
+    #[cfg(test)]
+    evaluations: usize,
     order: Option<u64>,
     groups: SparseSecondaryMap<NodeId, HitGroup>,
     stack: Vec<HitFrame>,
@@ -988,10 +1032,40 @@ impl HitBands {
         } else if children.len() >= BAND_THRESHOLD {
             self.groups.remove(id);
         }
-        let rect = tree.spatial.bounds[id];
+        let mut rect = tree.spatial.bounds[id];
+        let local =
+            !indexed && !children.is_empty() && self.stack.last().is_some_and(|p| p.indexed);
+        if local {
+            rect.y = 0.;
+            let row = self.local.entry(id).or_insert_with(|| LocalHit {
+                revision: crate::tree::next_identity(),
+                bands: Default::default(),
+            });
+            if let Some(edges) = row.bands.get(&[rect.width, rect.height]) {
+                self.stack.push(HitFrame {
+                    id,
+                    next: children.len(),
+                    clipped,
+                    indexed,
+                    local,
+                    nested: false,
+                    envelope: Envelope {
+                        y: 0.,
+                        edges: Some(edges),
+                    },
+                });
+                return;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.evaluations += 1;
+        }
         let edges = (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
             .then_some([rect.y, rect.y + rect.height]);
         self.stack.push(HitFrame {
+            local,
+            nested: indexed,
             id,
             next: 0,
             clipped,
@@ -1012,6 +1086,7 @@ impl HitBands {
                 frame.next += 1;
                 let clipped = frame.clipped;
                 if tree.layers().is_layer_root(child) {
+                    frame.nested = true;
                     if frame.indexed {
                         self.groups[frame.id].intervals.push(None);
                     }
@@ -1020,11 +1095,24 @@ impl HitBands {
                 }
                 continue;
             }
-            let Some(frame) = self.stack.pop() else { break };
+            let Some(mut frame) = self.stack.pop() else {
+                break;
+            };
+            if frame.local {
+                let rect = tree.spatial.bounds[frame.id];
+                if !frame.nested
+                    && let Some(row) = self.local.get_mut(&frame.id)
+                {
+                    row.bands
+                        .remember([rect.width, rect.height], frame.envelope.edges);
+                }
+                frame.envelope.translate(rect.y);
+            }
             if frame.indexed {
                 self.groups[frame.id].intervals.finish();
             }
             if let Some(parent) = self.stack.last_mut() {
+                parent.nested |= frame.nested;
                 if parent.indexed {
                     self.groups[parent.id].intervals.push(frame.envelope.edges);
                 }
@@ -1035,6 +1123,28 @@ impl HitBands {
 }
 
 impl UiTree {
+    #[cfg(test)]
+    pub(crate) fn hit_band_evaluations(&self) -> usize {
+        self.spatial.hit.evaluations
+    }
+
+    pub(crate) fn local_band_revision(&self, id: NodeId) -> Option<u64> {
+        self.spatial.hit.local.get(&id).map(|row| row.revision)
+    }
+
+    // The hit and paint indices share the same invalidation fence. Local
+    // placement of the row itself is supplied by the caller at every rebuild.
+    pub(crate) fn invalidate_band_path(&mut self, id: NodeId) {
+        if self.spatial.hit.local.is_empty() {
+            return;
+        }
+        let mut cursor = Some(id);
+        while let Some(node) = cursor {
+            self.spatial.hit.local.remove(&node);
+            cursor = self.parent(node);
+        }
+    }
+
     pub(crate) fn dynamic_band_node(&self, id: NodeId) -> bool {
         self.transforms.contains_key(id)
             || self.layer_projections.contains_key(id)
@@ -1050,6 +1160,7 @@ impl UiTree {
     }
 
     pub(crate) fn band_geometry_changed(&mut self, id: NodeId) {
+        self.invalidate_band_path(id);
         if self
             .ancestors(id)
             .skip(1)
@@ -1090,9 +1201,20 @@ impl UiTree {
             return;
         }
         let mut hit = std::mem::take(&mut self.spatial.hit);
+        #[cfg(test)]
+        {
+            hit.evaluations = 0;
+        }
         let dirty = hit.dirty_root.take();
         hit.peak_sort = 0;
         if full {
+            hit.local.retain(|&id, _| {
+                self.parent(id)
+                    .is_some_and(|p| self.children(p).len() >= BAND_THRESHOLD)
+            });
+            if hit.local.capacity() > hit.local.len().max(8) * 4 {
+                hit.local.shrink_to_fit();
+            }
             hit.groups
                 .retain(|id, _| self.children(id).len() >= BAND_THRESHOLD);
         }
@@ -1159,6 +1281,7 @@ impl SpatialCache {
     }
 
     pub(crate) fn remove(&mut self, id: NodeId) {
+        self.hit.local.remove(&id);
         self.transformed.remove(id);
         self.paint_transforms.remove(id);
     }
@@ -1509,7 +1632,7 @@ impl UiTree {
         let changed = self.spatial.write(id, local);
         if changed {
             self.dirty_hit_branch(id);
-            self.mark_subtree_paint(id);
+            self.mark_layout_paint(id);
         }
         self.note_shared_element_layout(id, old, local);
         if !changed {

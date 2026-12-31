@@ -1947,6 +1947,8 @@ impl UiTree {
     }
 
     fn text_change_preserves_layout(&self, id: NodeId, next: &str, decorative: bool) -> bool {
+        #[cfg(test)]
+        TEXT_LAYOUT_PROOFS.set(TEXT_LAYOUT_PROOFS.get() + 1);
         use crate::layout::{AlignItems, AxisSizing, Length, Overflow};
         use crate::text::WhiteSpace;
 
@@ -2014,10 +2016,18 @@ impl UiTree {
         text: SmolStr,
         decorative: bool,
     ) -> Result<(), TreeError> {
+        if decorative
+            && !self.text_edits.contains_key(id)
+            && matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str())
+        {
+            return Ok(());
+        }
         if !self.text_change_preserves_layout(id, &text, decorative) {
             return self.set_kind(id, NodeKind::Text(text));
         }
-        if matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str()) {
+        if !decorative
+            && matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str())
+        {
             return Ok(());
         }
         self.kinds.clear_cached_text(id);
@@ -2736,6 +2746,7 @@ impl UiTree {
     }
 
     pub(crate) fn ink_extent_changed(&mut self, id: NodeId) {
+        self.invalidate_band_path(id);
         let surface = self.layout_surface_root(id);
         if let Some(entry) = self.surface_paint.entry(surface) {
             let revision = entry.or_default();
@@ -2771,6 +2782,18 @@ impl UiTree {
 
     /// Retained paint stamps advance independently of the transient dirty queue.
     pub(crate) fn mark_subtree_paint(&mut self, id: NodeId) {
+        self.invalidate_band_path(id);
+        self.advance_paint_revision(id);
+    }
+
+    pub(crate) fn mark_layout_paint(&mut self, id: NodeId) {
+        if let Some(parent) = self.parent(id) {
+            self.invalidate_band_path(parent);
+        }
+        self.advance_paint_revision(id);
+    }
+
+    fn advance_paint_revision(&mut self, id: NodeId) {
         // Keep frozen spatial bounds, but release placement before restoring live layout.
         if self.styles.sizing.virtual_offsets.contains_key(id) && self.is_exiting_snapshot(id) {
             self.retire_virtual_offset(id);
@@ -3498,5 +3521,25 @@ fn removing_child_subtrees_validates_the_whole_batch_and_keeps_sibling_order()
     assert_eq!(tree.children(parent), [a, c]);
     tree.remove_child_subtrees(parent, &[c, a])?;
     assert!(tree.children(parent).is_empty());
+    Ok(())
+}
+
+#[cfg(test)]
+std::thread_local! {static TEXT_LAYOUT_PROOFS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+#[test]
+fn unchanged_decorative_text_skips_layout_proof() -> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("42".into()), NodeStyle::default());
+    tree.clear_dirty();
+    TEXT_LAYOUT_PROOFS.set(0);
+    for _ in 0..127 {
+        tree.set_text_decorative_fixed(id, "42")?;
+    }
+    assert!(tree.dirty_nodes().is_empty());
+    assert!(tree.dirty_flags(id).is_empty());
+    assert_eq!(TEXT_LAYOUT_PROOFS.get(), 0);
+    tree.set_text_decorative_fixed(id, "43")?;
+    assert_eq!(TEXT_LAYOUT_PROOFS.get(), 1);
     Ok(())
 }

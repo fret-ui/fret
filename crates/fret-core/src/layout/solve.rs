@@ -2099,6 +2099,11 @@ mod single_line {
         violation: f32,
         frozen: bool,
         definite_height: bool,
+        cross_size: Option<f32>,
+        cross_min: Option<f32>,
+        cross_max: Option<f32>,
+        cross_floor: f32,
+        cross_margin: f32,
         stretch: bool,
     }
 
@@ -2365,6 +2370,11 @@ mod single_line {
                 main,
                 cross: 0.,
                 margin: margin.width,
+                cross_size: size.height,
+                cross_min: min.height,
+                cross_max: max.height,
+                cross_floor: a.size((padding + border).sum_axes()).height,
+                cross_margin: margin.height,
                 violation: 0.,
                 frozen: false,
                 stretch,
@@ -2442,30 +2452,24 @@ mod single_line {
             known: Option<f32>,
         ) -> f32 {
             let a = self.axis;
-            let s = tree.outer_style(node_id(i.id));
-            let parent = a.size(self.basis_parent);
-            let width = self.edge_basis;
-            let min = a.size(s.min_size().maybe_resolve(parent, no_calc)).height;
-            let max = a.size(s.max_size().maybe_resolve(parent, no_calc)).height;
-            let margin = a
-                .size(s.margin().resolve_or_zero(width, no_calc).sum_axes())
-                .height;
+            let min = i.cross_min;
+            let max = i.cross_max;
+            let margin = i.cross_margin;
             if let Some(line) = known
                 && i.stretch
             {
-                let max = a
-                    .size(s.max_size().maybe_resolve(a.size(self.inner), no_calc))
-                    .height;
+                // Percentage constraints resolve again against the final inner size.
+                let max = if self.inner == self.basis_parent {
+                    max
+                } else {
+                    let s = tree.outer_style(node_id(i.id));
+                    a.size(s.max_size().maybe_resolve(a.size(self.inner), no_calc))
+                        .height
+                };
                 i.cross = (line - margin).max(0.).maybe_clamp(min, max);
             } else {
-                let floor = a
-                    .size(
-                        (s.padding().resolve_or_zero(width, no_calc)
-                            + s.border().resolve_or_zero(width, no_calc))
-                        .sum_axes(),
-                    )
-                    .height;
-                let cross = a.size(s.size().maybe_resolve(parent, no_calc)).height;
+                let floor = i.cross_floor;
+                let cross = i.cross_size;
                 let value = cross.unwrap_or_else(|| {
                     let available = self
                         .available

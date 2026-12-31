@@ -7,7 +7,7 @@ use super::super::{
 };
 use crate::{
     NodeId, NodeKind, UiTree,
-    spatial::{BAND_THRESHOLD, ChildBands, Envelope, PixelGrid, snap_world},
+    spatial::{BAND_THRESHOLD, ChildBands, Envelope, LocalBands, PixelGrid, snap_world},
     text::TextLayoutCache,
 };
 use fret_render::{
@@ -22,6 +22,9 @@ mod tests;
 #[derive(Debug, Default)]
 pub(in super::super) struct ClipChildBands {
     stamp: Option<BandStamp>,
+    local: rustc_hash::FxHashMap<NodeId, LocalBands<LocalKey>>,
+    #[cfg(test)]
+    evaluations: usize,
     stack: Vec<PaintFrame>,
     groups: rustc_hash::FxHashMap<usize, ClipGroup>,
 }
@@ -32,12 +35,22 @@ struct BandStamp {
     geometry: u64,
     layout: u64,
     ink_extent: u64,
+    global: u64,
     scale_bits: u32,
     fonts: FontScope,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct LocalKey {
+    revision: u64,
+    size: [f32; 2],
+    nodes: usize,
+}
+
 #[derive(Debug)]
 struct PaintFrame {
+    local: Option<(LocalKey, f32)>,
+    nested: bool,
     index: usize,
     clipped: bool,
     indexed: bool,
@@ -46,6 +59,7 @@ struct PaintFrame {
 
 #[derive(Debug, Default)]
 struct ClipGroup {
+    active: bool,
     starts: Vec<usize>,
     intervals: ChildBands,
 }
@@ -64,20 +78,40 @@ impl ClipChildBands {
             geometry: tree.surface_geometry_revision(root),
             layout: tree.surface_layout_revision(root),
             ink_extent: tree.surface_paint_revision(root).ink_extent,
+            global: tree.global_paint_revision(),
             scale_bits: scale.to_bits(),
             fonts,
         };
         if self.stamp == Some(stamp) {
             return 0;
         }
-        if self.stamp.is_some_and(|old| old.order != stamp.order) {
-            self.groups.retain(|&index, _| index < nodes.len());
+        #[cfg(test)]
+        {
+            self.evaluations = 0;
+        }
+        if let Some(old) = self.stamp {
+            if old.fonts != fonts
+                || old.scale_bits != stamp.scale_bits
+                || old.global != stamp.global
+            {
+                self.local.clear();
+            } else if old.order != stamp.order {
+                self.local
+                    .retain(|&id, _| tree.local_band_revision(id).is_some());
+                if self.local.capacity() > self.local.len().max(8) * 4 {
+                    self.local.shrink_to_fit();
+                }
+            }
+        }
+        for group in self.groups.values_mut() {
+            group.active = false;
         }
         self.stamp = Some(stamp);
         let surface = tree.layout_surface_root(root);
         // Preorder gives us the end of each branch. Close frames bottom-up so
         // nested groups consume the same child envelope as their parent.
-        for (i, node) in nodes.iter().enumerate() {
+        let mut i = 0;
+        while let Some(node) = nodes.get(i) {
             let id = node.id;
             let clipped = self.stack.last().is_some_and(|p| p.clipped)
                 || tree.styles.clip_axes(id).contains(&true)
@@ -85,31 +119,63 @@ impl ClipChildBands {
             let indexed = clipped && node.end > i + 1 && tree.children(id).len() >= BAND_THRESHOLD;
             if indexed {
                 let group = self.groups.entry(i + 1).or_default();
+                group.active = true;
                 group.starts.clear();
                 group.intervals.clear();
-            } else {
-                self.groups.remove(&(i + 1));
             }
-            let rect = tree.local_bounds(id).unwrap_or_default();
-            let edges = if clipped {
+            let mut rect = tree.local_bounds(id).unwrap_or_default();
+            let local =
+                if !indexed && node.end > i + 1 && self.stack.last().is_some_and(|p| p.indexed) {
+                    tree.local_band_revision(id).map(|revision| {
+                        let key = LocalKey {
+                            revision,
+                            size: [rect.width, rect.height],
+                            nodes: node.end - i,
+                        };
+                        (key, std::mem::take(&mut rect.y))
+                    })
+                } else {
+                    None
+                };
+            let cached = local.and_then(|(key, _)| self.local.get(&id)?.get(&key));
+            let edges = if cached.is_some() {
+                cached
+            } else if clipped {
+                #[cfg(test)]
+                {
+                    self.evaluations += 1;
+                }
                 paint_envelope(tree, surface, id, rect, scale, fonts)
             } else {
                 None
             };
             self.stack.push(PaintFrame {
+                local,
+                nested: indexed,
                 index: i,
                 clipped,
                 indexed,
                 envelope: Envelope { y: rect.y, edges },
             });
-            while let Some(frame) = self.stack.pop_if(|frame| nodes[frame.index].end == i + 1) {
+            i = if cached.is_some() { node.end } else { i + 1 };
+            while let Some(mut frame) = self.stack.pop_if(|frame| nodes[frame.index].end == i) {
+                if let Some((key, y)) = frame.local {
+                    if !frame.nested && frame.envelope.edges.is_some() {
+                        self.local
+                            .entry(nodes[frame.index].id)
+                            .or_default()
+                            .remember(key, frame.envelope.edges);
+                    }
+                    frame.envelope.translate(y);
+                }
                 if frame.indexed {
                     let group = self.groups.entry(frame.index + 1).or_default();
-                    group.starts.push(i + 1);
+                    group.starts.push(i);
                     crate::spatial::shrink_sparse(&mut group.starts);
                     group.intervals.finish();
                 }
                 if let Some(parent) = self.stack.last_mut() {
+                    parent.nested |= frame.nested;
                     parent.envelope.include(frame.envelope);
                     if parent.indexed {
                         let group = self.groups.entry(parent.index + 1).or_default();
@@ -119,6 +185,7 @@ impl ClipChildBands {
                 }
             }
         }
+        self.groups.retain(|_, group| group.active);
         if self.groups.capacity() > self.groups.len() * 4 {
             self.groups.shrink_to_fit();
         }
@@ -199,8 +266,8 @@ fn paint_envelope(
     if tree.dynamic_band_node(id) || tree.emits_paint_scope(id) {
         return None;
     }
-    let style = PaintStyle::new(tree, id);
-    let ink = rect.outset(style.border.sanitized(), tree.band_decoration_outset(id));
+    let border = tree.styles.painted_border(id, tree.layout.direction(id));
+    let ink = rect.outset(border.sanitized(), tree.band_decoration_outset(id));
     let (mut top, mut bottom) = (ink.y, ink.y + ink.height);
     if let NodeKind::Icon(icon) = &tree.kinds[id]
         && icon.stroke_outset() > 0.
@@ -812,4 +879,94 @@ impl PaintCache {
             _ => ScrollDrawList::Visible(out),
         }
     }
+}
+
+#[test]
+fn reordered_rows_reuse_local_bands_and_match_a_cold_walk() {
+    use crate::{
+        NodeStyle,
+        layout::{FlexDirection, LayoutPass, Length, Overflow, ViewportMetrics},
+        paint::extract_draw_list,
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.flex_direction = FlexDirection::Column;
+            s.overflow_y = Overflow::Scroll;
+            s.width = Length::Percent(100.);
+            s.height = Length::Px(100.);
+        }),
+    );
+    let mut rows = Vec::new();
+    for _ in 0..500 {
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_shrink = 0.;
+                    s.height = Length::Px(20.);
+                    s.flex_direction = FlexDirection::Row;
+                    s.background = fret_render::Color::WHITE;
+                }),
+            )
+            .unwrap();
+        rows.push(row);
+        for _ in 0..3 {
+            tree.spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(20.);
+                    s.height = Length::Px(18.);
+                }),
+            )
+            .unwrap();
+        }
+    }
+    let mut cache = PaintCache::new();
+    let mut text = TextLayoutCache::new();
+    let mut out = DrawList::new();
+    let key = (tree.id(), root);
+    let mut draw = |tree: &mut UiTree, width, expect_hit| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([width, 100.])));
+        extract_draw_list(tree, root, &mut text, &mut cache, 1., &mut out);
+        let order = &cache.orders[&key];
+        let mut cold = ClipChildBands::default();
+        cold.refresh(tree, root, &order.nodes, 1., text.font_scope());
+        let actual = &order.bands.groups[&1];
+        let expected = &cold.groups[&1];
+        assert_eq!(actual.starts, expected.starts);
+        assert_eq!(actual.intervals, expected.intervals);
+        if expect_hit {
+            assert!(
+                order.bands.evaluations < cold.evaluations / 10,
+                "{} paint evaluations",
+                order.bands.evaluations
+            );
+            assert!(
+                tree.hit_band_evaluations() < tree.len() / 10,
+                "{} hit evaluations",
+                tree.hit_band_evaluations()
+            );
+        }
+        for i in 0..5 {
+            let row = tree.children(root)[i];
+            assert_eq!(tree.hit_test(root, [75., i as f32 * 20. + 5.]), Some(row));
+            assert_eq!(
+                tree.hit_test(root, [25., i as f32 * 20. + 5.]),
+                Some(tree.children(row)[1])
+            );
+        }
+    };
+    draw(&mut tree, 120., false);
+    rows.reverse();
+    tree.reorder_children(root, &rows).unwrap();
+    draw(&mut tree, 120., true);
+    draw(&mut tree, 160., false);
+    draw(&mut tree, 120., true);
+    let leaf = tree.children(rows[3])[0];
+    tree.set_paint_transform(leaf, Some(Affine2d::translation([0., -40.])));
+    draw(&mut tree, 120., false);
 }
