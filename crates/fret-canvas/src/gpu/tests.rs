@@ -219,3 +219,42 @@ fn inline_materials_skip_invalid_opacity_and_emit_four_vertices() {
         }
     }
 }
+
+#[test]
+fn hairlines_conserve_coverage_without_widening_hit_geometry_or_doubling_seams() {
+    for scale in [1.0, 2.0] {
+        for pixels in [0.01, 0.1, 0.25, 0.5, 0.75, 1.0, 2.0] {
+            let width = pixels / scale;
+            let line = |a, b| {
+                SegmentInstance::solid([a, 0.0], [b, 0.0], width, scale, Miter(0.0), Miter(0.0), A)
+                    .unwrap()
+            };
+            let (left, right) = (line(0.0, 6.0), line(6.0, 12.0));
+            let curve = SdfCurveInstance::new(
+                [[0., 0.], [4., 0.], [8., 0.], [12., 0.]],
+                width,
+                StrokeLineCap::Round,
+                A,
+            )
+            .unwrap();
+            assert_eq!(right.signed_distance([7.0, 0.0]), -width * 0.5);
+            assert_eq!(curve.signed_distance([6.0, 0.0], scale), -width * 0.5);
+            assert_eq!(right.bounds().height, (pixels.max(1.0) + 2.0) / scale);
+            assert_eq!(
+                curve.bounds(scale).unwrap().height,
+                (pixels.max(1.0) + 4.0) / scale
+            );
+            for phase in [0., 0.25, 0.5, 0.75, 1.] {
+                let point = [6., phase / scale];
+                let expected = if pixels < 1.0 {
+                    pixels * (1.0 - phase)
+                } else {
+                    (0.5 + pixels * 0.5 - phase).clamp(0.0, 1.0)
+                };
+                assert_eq!(left.coverage(point), 0.0);
+                assert_eq!(right.coverage(point), expected);
+                assert_eq!(curve.coverage(point, scale), expected);
+            }
+        }
+    }
+}

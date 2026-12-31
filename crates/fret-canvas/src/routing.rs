@@ -146,6 +146,16 @@ pub fn smooth_step_path(
             && (from[cross_axis] - to[cross_axis]) * end_sign >= 0.0
         {
             waypoints.push(corner(to[axis], from[cross_axis]));
+        } else if from[cross_axis] == to[cross_axis] {
+            // The elbow coincides with a lead. Approach the other port from farther out.
+            let track = to[cross_axis] + end_sign * lead;
+            waypoints.extend([corner(from[axis], track), corner(to[axis], track)]);
+        } else if from[axis] == to[axis] {
+            let track = from[axis] + start_sign * lead;
+            waypoints.extend([
+                corner(track, from[cross_axis]),
+                corner(track, to[cross_axis]),
+            ]);
         } else {
             waypoints.push(corner(from[axis], to[cross_axis]));
         }

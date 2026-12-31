@@ -1,10 +1,11 @@
 use fret_canvas::gpu::{
-    CANVAS_DOT_GRID_MATERIAL, CANVAS_SEGMENT_MATERIAL, DOT_GRID_SHADER_WGSL, DotGridInstance,
-    SEGMENT_SDF_SHADER_WGSL,
+    CANVAS_CURVE_MATERIAL, CANVAS_DOT_GRID_MATERIAL, CANVAS_SEGMENT_MATERIAL,
+    CURVE_SDF_SHADER_WGSL, DOT_GRID_SHADER_WGSL, DotGridInstance, SEGMENT_SDF_SHADER_WGSL,
+    SdfCurveInstance,
     SegmentCap::{Butt, Miter, Round},
     SegmentInstance,
 };
-use fret_render::{Color, DrawList, MaterialId, Rect, UiSurface};
+use fret_render::{Color, DrawList, MaterialId, Rect, StrokeLineCap, UiSurface};
 use fret_wgpu::{WgpuUiRenderer, ortho_projection};
 
 use super::{
@@ -201,6 +202,83 @@ fn phased_grid_matches_snapped_centers_and_half_open_viewport_at_both_dprs() {
                 assert_eq!(at(&pixels, limit, limit - 1), [0; 4]);
                 assert_eq!(at(&pixels, limit - 1, limit), [0; 4]);
             }
+        }
+    }
+}
+
+#[test]
+fn canvas_stroke_shaders_validate_without_an_adapter() {
+    use fret_wgpu::renderer::QUAD_SHADER_PRELUDE;
+    use wgpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    for shader in [SEGMENT_SDF_SHADER_WGSL, CURVE_SDF_SHADER_WGSL] {
+        let source = format!("{QUAD_SHADER_PRELUDE}\n{shader}");
+        let module = wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        Validator::new(ValidationFlags::all(), Capabilities::default())
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    }
+}
+
+#[test]
+fn subpixel_segments_and_cubics_match_coverage_across_phases_and_dprs() {
+    for scale in [1.0, 2.0] {
+        // One six-pixel band per width and phase. Linear controls make the two
+        // primitives directly comparable, including the round end caps.
+        let mut rows = Vec::new();
+        for pixels in [0.1, 0.25, 0.5, 0.75, 1.0] {
+            for phase in [0.0, 0.25, 0.5, 0.75] {
+                let y = (6.0 * rows.len() as f32 + 2.5 + phase) / scale;
+                let points = [16., 48., 80., 112.].map(|x| [x / scale, y]);
+                let segment = SegmentInstance::solid(
+                    points[0],
+                    points[3],
+                    pixels / scale,
+                    scale,
+                    Round,
+                    Round,
+                    RED,
+                )
+                .unwrap();
+                let curve =
+                    SdfCurveInstance::new(points, pixels / scale, StrokeLineCap::Round, RED)
+                        .unwrap();
+                rows.push((segment, curve));
+            }
+        }
+        for (name, shader, label) in [
+            (CANVAS_SEGMENT_MATERIAL, SEGMENT_SDF_SHADER_WGSL, "segment"),
+            (CANVAS_CURVE_MATERIAL, CURVE_SDF_SHADER_WGSL, "curve"),
+        ] {
+            let is_curve = name == CANVAS_CURVE_MATERIAL;
+            let pixels = render(name, shader, scale, |list, id| {
+                for (segment, curve) in &rows {
+                    assert!(if is_curve {
+                        curve.emit(list, id, scale)
+                    } else {
+                        segment.emit(list, id, 1.0)
+                    });
+                }
+            });
+            compare(
+                &format!("canvas-hairline-{label}-{scale}x"),
+                &pixels,
+                scale,
+                |point| {
+                    let Some((segment, curve)) = rows.get((point[1] * scale / 6.0) as usize) else {
+                        return [0.0; 4];
+                    };
+                    let alpha = if is_curve {
+                        curve.coverage(point, scale)
+                    } else {
+                        segment.coverage(point)
+                    };
+                    [alpha, 0.0, 0.0, alpha]
+                },
+            );
         }
     }
 }

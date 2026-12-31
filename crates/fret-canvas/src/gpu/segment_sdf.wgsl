@@ -9,8 +9,9 @@
     let len = max(length(ab), 1e-4);
     let dir = ab / len;
     let norm = vec2f(-dir.y, dir.x);
-    let half_w = p1.x;
-    let pad = half_w + 1.0 / max(p1.y, 0.25);
+    let scale = max(p1.y, 0.25);
+    let half_w = max(p1.x, 0.5 / scale);
+    let pad = half_w + 1.0 / scale;
     let start_extra = select(0.0, half_w * abs(p1.z - 10.0), p1.z >= 1.5);
     let end_extra = select(0.0, half_w * abs(p1.w - 10.0), p1.w >= 1.5);
     let unit = vec2f(f32(v >> 1u), f32(v & 1u));
@@ -58,8 +59,9 @@ fn wire_cap_sd(
     let proj = dot(pa, dir);
     let side = -pa.x * dir.y + pa.y * dir.x;
     let t = clamp(proj / len, 0.0, 1.0);
-    let half_w = p1.x;
     let scale = max(p1.y, 0.25);
+    let half_w = max(p1.x, 0.5 / scale);
+    let attenuation = clamp(2.0 * p1.x * scale, 0.0, 1.0);
 
     let perp = abs(side);
     let sd_line = perp - half_w;
@@ -67,7 +69,7 @@ fn wire_cap_sd(
     let sd_end = wire_cap_sd(proj - len, side, half_w, perp, sd_line, p1.w, false);
     let sd = max(sd_start, sd_end);
 
-    let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0);
+    let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0) * attenuation;
     // Interpolate in premultiplied linear RGBA so transparent endpoints never bleed chroma.
     let premul_a = vec4f(col_a.rgb * col_a.a, col_a.a);
     let premul_b = vec4f(col_b.rgb * col_b.a, col_b.a);

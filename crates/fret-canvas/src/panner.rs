@@ -193,7 +193,9 @@ impl ViewPanner {
         }
         if self.apply_view(center, zoom) {
             self.pan_velocity = [0.0; 2];
+            self.velocity_tracker.reset();
             self.zoom_motion = None;
+            self.pinch = None;
             true
         } else {
             false
@@ -401,14 +403,19 @@ impl ViewPanner {
             return false;
         }
         let zoom = (self.zoom * factor).clamp(self.min_zoom, self.max_zoom);
-        if zoom == self.zoom {
-            return true;
+        if zoom != self.zoom {
+            let anchor = self.screen_to_data(cursor);
+            let pane_center = rect_center(self.pane);
+            let center = std::array::from_fn(|axis| {
+                anchor[axis] - (cursor[axis] - pane_center[axis]) / zoom
+            });
+            if !self.apply_view(center, zoom) {
+                return false;
+            }
         }
-        let anchor = self.screen_to_data(cursor);
-        let pane_center = rect_center(self.pane);
-        let center =
-            std::array::from_fn(|axis| anchor[axis] - (cursor[axis] - pane_center[axis]) / zoom);
-        self.apply_view(center, zoom)
+        // Even a clamped zoom supersedes the old glide or rebound target.
+        self.zoom_motion = None;
+        true
     }
 
     /// Takes a wheel delta in logical pixels, positive for zooming in.
@@ -864,7 +871,9 @@ impl ViewPanner {
     }
 
     /// Fits nonempty bounds in the pane with padding per edge. A point centers at the current
-    /// zoom. `None`, invalid bounds, or padding that leaves no content area leave the view intact.
+    /// zoom. Returns `true` when the best available view was applied. Pan bounds and zoom
+    /// limits can prevent full containment or the requested padding. A rejected fit returns
+    /// `false` and leaves the current view intact.
     pub fn fit_to_bounds(&mut self, data_bounds: Option<Rect>, padding: f64) -> bool {
         let Some(bounds) = data_bounds.filter(|&rect| valid_rect(rect)) else {
             return false;

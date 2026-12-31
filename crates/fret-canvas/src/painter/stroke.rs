@@ -57,9 +57,9 @@ impl StrokeUnion {
             segments.push(Segment::new(points[points.len() - 1], points[0], stroke));
         }
 
-        for segment in segments.iter().flatten() {
-            add_contour(edges, &segment.corners);
-        }
+        visit_runs(segments, points, closed, |corners| {
+            add_contour(edges, corners)
+        });
         visit_joins(segments, points, closed, |contour| {
             add_contour(edges, contour)
         });
@@ -94,48 +94,72 @@ impl StrokeUnion {
             }
         };
 
-        // Adjacent fills must share a path to accumulate coverage at a subpixel edge.
-        // Collapse straight runs before dividing the contours into bounded paths.
-        let count = self.segments.len();
-        let continues = |index: usize| {
-            let previous = (index + count - 1) % count;
-            self.segments[previous].is_some()
-                && self.segments[index].is_some()
-                && continues_straight(
-                    points[previous],
-                    points[index],
-                    points[(index + 1) % points.len()],
-                )
-        };
-        let first = if closed && continues(0) {
-            (1..count).find(|&index| !continues(index)).unwrap_or(0)
-        } else {
-            0
-        };
-        let mut run: Option<[Point; 4]> = None;
-        for offset in 0..count {
-            let index = (first + offset) % count;
-            let segment = self.segments[index];
-            if let (Some(corners), Some(segment)) = (&mut run, segment)
-                && continues(index)
-            {
-                corners[1] = segment.corners[1];
-                corners[2] = segment.corners[2];
-            } else {
-                if let Some(corners) = run {
-                    write(&corners);
-                }
-                run = segment.map(|segment| segment.corners);
-            }
-        }
-        if let Some(corners) = run {
-            write(&corners);
-        }
+        visit_runs(&self.segments, points, closed, &mut write);
         visit_joins(&self.segments, points, closed, write);
         if !data.is_empty() {
             paths.push(IconPath::new(data, IconStyle::Fill));
         }
         Some(Icon::new_with_mask_identity(paths, bounds, previous))
+    }
+}
+
+// Simplify only the filled rectangles. Joins still use the original directed
+// segments, including those at the ends of a retraced run.
+fn visit_runs(
+    segments: &[Option<Segment>],
+    points: &[Point],
+    closed: bool,
+    mut visit: impl FnMut(&[Point]),
+) {
+    let mut last = None;
+    let mut write = |corners: &[Point; 4]| {
+        let [a, b, c, d] = *corners;
+        // Reversing a segment rotates its clockwise corner list by two.
+        if last != Some(*corners) && last != Some([c, d, a, b]) {
+            visit(corners);
+            last = Some(*corners);
+        }
+    };
+    let count = segments.len();
+    let continues = |index: usize| {
+        let previous = (index + count - 1) % count;
+        let (Some(a), Some(b)) = (segments[previous], segments[index]) else {
+            return false;
+        };
+        // Require an exact shared face and collinear outer sides after f32 rounding.
+        a.corners[1] == b.corners[0]
+            && a.corners[2] == b.corners[3]
+            && continues_straight(a.corners[0], a.corners[1], b.corners[1])
+            && continues_straight(a.corners[3], a.corners[2], b.corners[2])
+            && continues_straight(
+                points[previous],
+                points[index],
+                points[(index + 1) % points.len()],
+            )
+    };
+    let first = if closed && continues(0) {
+        (1..count).find(|&index| !continues(index)).unwrap_or(0)
+    } else {
+        0
+    };
+    let mut run: Option<[Point; 4]> = None;
+    for offset in 0..count {
+        let index = (first + offset) % count;
+        let segment = segments[index];
+        if let (Some(corners), Some(segment)) = (&mut run, segment)
+            && continues(index)
+        {
+            corners[1] = segment.corners[1];
+            corners[2] = segment.corners[2];
+        } else {
+            if let Some(corners) = run {
+                write(&corners);
+            }
+            run = segment.map(|segment| segment.corners);
+        }
+    }
+    if let Some(corners) = run {
+        write(&corners);
     }
 }
 

@@ -30,6 +30,56 @@ pub(super) fn lerp(start: Wide, end: Wide, fraction: f64) -> Wide {
     std::array::from_fn(|axis| start[axis] * (1.0 - fraction) + end[axis] * fraction)
 }
 
+pub(super) fn cubic_point([start, first, second, end]: [Wide; 4], fraction: f64) -> Wide {
+    let left = lerp(start, first, fraction);
+    let middle = lerp(first, second, fraction);
+    let right = lerp(second, end, fraction);
+    lerp(
+        lerp(left, middle, fraction),
+        lerp(middle, right, fraction),
+        fraction,
+    )
+}
+
+/// Tight centerline bounds for finite, widened cubic controls. Only interior
+/// stationary points can extend the box formed by the two endpoints.
+pub(super) fn cubic_tight_bounds(points: [Wide; 4]) -> Option<Bounds> {
+    if !points.into_iter().flatten().all(f64::is_finite) {
+        return None;
+    }
+    let [start, first, second, end] = points;
+    let mut bounds = Bounds::points([start, end])?;
+    let mut include = |t: f64| {
+        if t > 0.0 && t < 1.0 {
+            bounds.include(cubic_point(points, t));
+        }
+    };
+    for axis in 0..2 {
+        // Form the derivative / 3 from differences to cancel translations first.
+        let c = first[axis] - start[axis];
+        let middle = second[axis] - first[axis];
+        let last = end[axis] - second[axis];
+        let b = 2.0 * (middle - c);
+        let a = (last - middle) - (middle - c);
+        if a == 0.0 {
+            if b != 0.0 {
+                include(-c / b);
+            }
+            continue;
+        }
+        let discriminant = b.mul_add(b, -4.0 * a * c);
+        if discriminant >= 0.0 {
+            // Choose the non-cancelling root, then recover its partner by the product.
+            let q = -0.5 * (b + discriminant.sqrt().copysign(b));
+            include(q / a);
+            if q != 0.0 {
+                include(c / q);
+            }
+        }
+    }
+    Some(bounds)
+}
+
 pub(super) fn dot(left: Wide, right: Wide) -> f64 {
     left[0] * right[0] + left[1] * right[1]
 }

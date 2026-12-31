@@ -122,17 +122,21 @@ impl SegmentInstance {
         )
     }
 
+    fn effective_half_width(&self) -> f32 {
+        self.half_width.max(0.5 / self.scale)
+    }
+
     /// Conservative logical bounds including miter reach and the AA fringe.
     pub fn bounds(&self) -> Rect {
+        let half_width = self.effective_half_width();
         let extra = |mode: f32| {
             if mode >= 1.5 {
-                self.half_width * (mode - 10.0).abs()
+                half_width * (mode - 10.0).abs()
             } else {
                 0.0
             }
         };
-        let pad =
-            self.half_width + 1.0 / self.scale + extra(self.start_mode).max(extra(self.end_mode));
+        let pad = half_width + 1.0 / self.scale + extra(self.start_mode).max(extra(self.end_mode));
         let [ax, ay] = self.start;
         let [bx, by] = self.end;
         let x = ax.min(bx) - pad;
@@ -167,9 +171,13 @@ impl SegmentInstance {
         .is_ok()
     }
 
-    /// Shader distance in logical pixels. A half-open cut returns the shader's
-    /// outside sentinel on the excluded side instead of antialiasing the seam.
+    /// Geometric distance at the original width in logical pixels. A half-open cut
+    /// returns the shader's outside sentinel on the excluded side of the seam.
     pub fn signed_distance(&self, point: [f32; 2]) -> f32 {
+        self.distance_at_width(point, self.half_width)
+    }
+
+    fn distance_at_width(&self, point: [f32; 2], half_width: f32) -> f32 {
         let dx = self.end[0] - self.start[0];
         let dy = self.end[1] - self.start[1];
         let length = |x: f32, y: f32| (x * x + y * y).sqrt();
@@ -179,12 +187,12 @@ impl SegmentInstance {
         let y = point[1] - self.start[1];
         let proj = x * tx + y * ty;
         let side = -x * ty + y * tx;
-        let line = side.abs() - self.half_width;
+        let line = side.abs() - half_width;
         let cap = |axial: f32, mode: f32, start: bool| {
             if mode < 0.5 {
                 length(axial.max(0.0), line.max(0.0)) + axial.max(line).min(0.0)
             } else if mode < 1.5 {
-                length(axial.max(0.0), side) - self.half_width
+                length(axial.max(0.0), side) - half_width
             } else {
                 let plane = (if start { -axial } else { axial }) + (mode - 10.0) * side;
                 let outside = if start { plane < 0.0 } else { plane >= 0.0 };
@@ -194,8 +202,11 @@ impl SegmentInstance {
         cap(-proj, self.start_mode, true).max(cap(proj - len, self.end_mode, false))
     }
 
-    /// Analytic coverage at a surface-local point, before clipping, tint and opacity.
+    /// Analytic coverage before clipping, tint and opacity. Strokes narrower than a
+    /// physical pixel use a one-pixel footprint scaled by their physical width.
     pub fn coverage(&self, point: [f32; 2]) -> f32 {
-        (0.5 - self.signed_distance(point) * self.scale).clamp(0.0, 1.0)
+        let attenuation = (2.0 * self.half_width * self.scale).clamp(0.0, 1.0);
+        let distance = self.distance_at_width(point, self.effective_half_width());
+        (0.5 - distance * self.scale).clamp(0.0, 1.0) * attenuation
     }
 }

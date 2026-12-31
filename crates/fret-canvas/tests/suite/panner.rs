@@ -599,3 +599,38 @@ fn viewport_motion_interruption_clamps_rebound_cancels_stale_glide_and_handles_t
     assert!(!tiny.is_animating());
     assert!((tiny.zoom() - 1e-20).abs() <= 1e-32);
 }
+
+#[test]
+fn immediate_zoom_supersedes_a_pending_glide_even_at_a_limit() {
+    let mut view = ViewPanner::new(Rect::new(0., 0., 100., 100.), 0.1, 4.0).unwrap();
+    for factor in [2.0, 4.0, 1.0] {
+        assert!(view.zoom_wheel_glided([25., 25.], -30.0));
+        assert!(view.is_animating());
+        assert!(!view.zoom_at([-1., 0.], factor));
+        assert!(view.is_animating());
+        assert!(view.zoom_at([75., 75.], factor));
+        let state = (view.center(), view.zoom());
+        assert!(!view.tick(0.5));
+        assert_eq!((view.center(), view.zoom()), state);
+    }
+}
+
+#[test]
+fn setting_or_fitting_a_view_discards_the_pinch_anchor_only_on_success() {
+    let mut view = ViewPanner::new(Rect::new(0., 0., 100., 100.), 0.1, 4.0).unwrap();
+    for fit in [false, true] {
+        assert!(view.begin_pinch([20., 20.]));
+        assert!(!view.set_view([f64::NAN; 2], 1.0));
+        assert!(view.is_pinching());
+        if fit {
+            assert!(view.fit_to_bounds(Some(Rect::new(0., 0., 2000., 2000.)), 10.));
+            assert_eq!(view.zoom(), 0.1);
+        } else {
+            assert!(view.set_view([45., 50.], 2.0));
+        }
+        let state = (view.center(), view.zoom());
+        assert!(!view.is_pinching());
+        assert!(!view.update_pinch([30., 30.], 0.1));
+        assert_eq!((view.center(), view.zoom()), state);
+    }
+}

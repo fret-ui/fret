@@ -229,3 +229,47 @@ fn miter_limit_bevels_the_outer_corner_and_keeps_one_pixel_aa() {
     assert_eq!(miter.coverage([1.75, -1.0], 1.0), 0.75);
     assert_eq!(bevel.coverage([1.0, -1.0], 1.0), 0.5);
 }
+
+#[test]
+fn extrema_bound_strokes_without_painting_the_whole_control_hull() {
+    use crate::geometry::{Bounds, cubic_point, wide};
+    for (points, hull_area, tight_area) in [
+        (
+            [[0., 0.], [0., 100.], [100., -100.], [100., 0.]],
+            21836.,
+            6756.,
+        ),
+        (
+            [[0., 0.], [1000., 1000.], [-1000., -1000.], [100., 0.]],
+            4024036.,
+            313190.,
+        ),
+        // Linear derivative in y, constant derivative in x.
+        ([[0., 0.], [1., 4.], [2., 4.], [3., 0.]], 90., 81.),
+        ([[2., 3.]; 4], 36., 36.),
+    ] {
+        let curve = SdfCurveInstance::new(points, 2.0, StrokeLineCap::Round, Color::WHITE).unwrap();
+        let rect = curve.bounds(1.0).unwrap();
+        let controls = points.map(wide);
+        let hull = Bounds::points(controls)
+            .unwrap()
+            .expanded(3.0)
+            .rect()
+            .unwrap();
+        assert_eq!(hull.width * hull.height, hull_area);
+        assert!(
+            (rect.width * rect.height - tight_area).abs() < 0.5,
+            "{rect:?}"
+        );
+        let bounds = Bounds::from_rect(rect).unwrap();
+        for i in 0..=4096 {
+            let point = cubic_point(controls, f64::from(i) / 4096.0);
+            for pad in [-3.0, 3.0] {
+                assert!(
+                    bounds.contains(point.map(|v| v + pad)),
+                    "{rect:?} {point:?}"
+                );
+            }
+        }
+    }
+}

@@ -491,3 +491,111 @@ fn assert_valid_bounds(bounds: Rect) {
     );
     assert!(bounds.width > 0.0 && bounds.height > 0.0);
 }
+
+#[test]
+fn closed_dynamic_squares_join_every_corner_at_subpath_changes_and_path_end() {
+    let mut path = fret_canvas::PathBuilder::new();
+    for x in [0.0, 20.0] {
+        path.move_to([x, 0.0])
+            .line_to([x, 0.0])
+            .line_to([x + 10., 0.])
+            .line_to([x + 10., 10.])
+            .line_to([x, 10.])
+            .close();
+    }
+    let mut list = DrawList::new();
+    Painter2D::new().emit_dynamic_path(
+        path.as_path(),
+        Stroke {
+            width: 2.0,
+            color: Color::WHITE,
+        },
+        0.25,
+        &mut list,
+    );
+    assert_eq!(list.commands().len(), 16);
+    for (commands, x) in list.commands().as_chunks::<8>().0.iter().zip([0.0, 20.0]) {
+        let mut centers = Vec::new();
+        for command in commands {
+            match *command {
+                DrawCmd::SdfQuad { .. } => (),
+                DrawCmd::GlyphRun {
+                    source: fret_render::GlyphRunSource::Icon { bounds, .. },
+                    ..
+                } => centers.push([bounds.x + 1.0, bounds.y + 1.0]),
+                _ => panic!("unexpected command {command:?}"),
+            }
+        }
+        assert_eq!(centers, [[x + 10., 0.], [x + 10., 10.], [x, 10.], [x, 0.]]);
+    }
+}
+
+#[test]
+fn grid_clips_outer_lines_and_skips_invalid_widths_and_invisible_ink() {
+    let grid = |line_width, minor_color, major_color| CanvasCmd::Grid {
+        rect: Rect::new(1., 1., 20., 20.),
+        spacing_x: 10.,
+        spacing_y: 10.,
+        origin: [1.; 2],
+        major_every: 2,
+        minor_color,
+        major_color,
+        line_width,
+    };
+    let mut painter = Painter2D::new();
+    let mut list = DrawList::new();
+    let mut mesh = Vec::new();
+    for width in [-1.0, 0.0, f32::NAN, f32::INFINITY] {
+        painter.push(grid(width, Color::WHITE, Color::WHITE));
+    }
+    painter.push(grid(1.0, Color::TRANSPARENT, Color::TRANSPARENT));
+    painter.emit_draw_list(&mut list, 0.25);
+    painter.tessellate(0.25, &mut mesh);
+    assert!(list.commands().is_empty() && mesh.is_empty());
+    painter.push(grid(4.0, Color::TRANSPARENT, Color::WHITE));
+    painter.emit_draw_list(&mut list, 0.25);
+    painter.tessellate(0.25, &mut mesh);
+    assert_eq!(list.commands().len(), 4);
+    assert_eq!(mesh.len(), 8);
+    for cmd in list.commands() {
+        let DrawCmd::SdfQuad { bounds, .. } = cmd else {
+            panic!("{cmd:?}")
+        };
+        assert!(bounds.x >= 1.0 && bounds.y >= 1.0);
+        assert!(bounds.x + bounds.width <= 21.0 && bounds.y + bounds.height <= 21.0);
+    }
+    assert!(
+        mesh.iter()
+            .flat_map(|t| t.points)
+            .flatten()
+            .all(|v| (1.0..=21.0).contains(&v))
+    );
+}
+
+#[test]
+fn retraced_and_straight_runs_tessellate_as_one_rectangle_before_sweep_budgets() {
+    let retraced = (0..=1000)
+        .map(|i| [if i % 2 == 0 { 0.0 } else { 20.0 }, 0.0])
+        .collect();
+    let straight = (0..=20_000).map(|i| [i as f32 / 1000.0, 0.0]).collect();
+    for points in [retraced, straight, vec![[0., 0.], [20., 0.], [5., 0.]]] {
+        let mut painter = Painter2D::new();
+        painter.push(CanvasCmd::Polyline {
+            points,
+            stroke_width: 2.0,
+            color: Color::WHITE,
+            closed: false,
+        });
+        let mut mesh = Vec::new();
+        painter.tessellate(0.25, &mut mesh);
+        let area: f32 = mesh
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.points;
+                oriented_area(a, b, c) * 0.5
+            })
+            .sum();
+        assert_eq!(area, 40.0);
+        assert!(mesh.len() <= 4);
+    }
+}

@@ -415,3 +415,50 @@ fn selection_preserves_subpixel_chords_at_large_origins() {
         assert!(lasso.intersects_clipped_cubic(cubic, 0.05, &rect));
     }
 }
+
+#[test]
+fn cubic_lengths_retain_subpixel_chords_at_large_translations() {
+    let points = [[0., 0.], [0., 64.], [64., 64.], [64., 0.]];
+    let shifted = points.map(|point| point.map(|v| v + 134_217_728.0));
+    for t in [0.125, 0.5, 1.0] {
+        let sample = sample_cubic_at_t(points, t);
+        assert_eq!(sample.arc_length, sample_cubic_at_t(shifted, t).arc_length);
+        let by_arc = sample_cubic_at_arc_fraction(points, t, 0.01);
+        let translated = sample_cubic_at_arc_fraction(shifted, t, 0.01);
+        assert_eq!(by_arc.arc_length, translated.arc_length);
+        assert!((by_arc.t - translated.t).abs() < 1e-6);
+        assert!((translated.arc_length - 128.0 * f64::from(t)).abs() < 0.01);
+    }
+    assert!((sample_cubic_at_t(shifted, 1.0).arc_length - 128.).abs() < 0.2);
+}
+
+#[test]
+fn zero_radius_pick_keeps_exact_midpoint_of_nearly_flat_cubic() {
+    let cubic = [[0., 0.], [1., 2_f32.powi(-25)], [2., 0.], [3., 0.]];
+    let query = [1.5, 3.0 * 2_f32.powi(-28)];
+    let hit = hit_test_cubic(cubic, query, 0.25, 0.0).unwrap();
+    assert_eq!((hit.t, hit.point, hit.distance), (0.5, query, 0.0));
+}
+
+#[test]
+fn orthogonal_leads_detour_when_the_only_elbow_would_reverse_direction() {
+    for (start, end, from, to) in [
+        ([0., 0.], [5., -10.], [1., 0.], [0., 1.]),
+        ([5., -10.], [0., 0.], [0., 1.], [1., 0.]),
+    ] {
+        let path = smooth_step_path(start, end, from, to, 0.0, 10.0);
+        let mut directions = Vec::new();
+        path.flatten(0.1, |edge| {
+            let [a, b] = edge.points;
+            let delta = [b[0] - a[0], b[1] - a[1]];
+            assert_ne!(delta[0] == 0.0, delta[1] == 0.0);
+            directions.push(delta);
+        });
+        assert_eq!(directions[0], from.map(|v| 10.0 * v));
+        assert_eq!(*directions.last().unwrap(), to.map(|v| -10.0 * v));
+        for pair in directions.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            assert!(a[0] * b[0] + a[1] * b[1] >= 0.0, "{directions:?}");
+        }
+    }
+}

@@ -67,30 +67,51 @@ impl Painter2D {
         if !stroke.visible() {
             return;
         }
+        let mut join = |start, out: &mut DrawList| {
+            let join = self.round_join.get_or_insert_with(|| {
+                Icon::new_with_mask_identity(
+                    [IconPath::new(
+                        "M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z",
+                        IconStyle::Fill,
+                    )],
+                    Rect::new(0.0, 0.0, 2.0, 2.0),
+                    None,
+                )
+            });
+            if let Some(bounds) = circle_bounds(start, stroke.width * 0.5) {
+                out.push_icon(join, bounds, stroke.color);
+            }
+        };
+        let mut subpath = 0;
+        let mut first = None;
         let mut previous = None;
+        let closing = |index, first: Option<Point>, last| {
+            first
+                .filter(|&point| last == Some(point) && path.subpath_is_closed(index) == Some(true))
+        };
         path.flatten(tolerance, |edge| {
+            if subpath != edge.subpath_index {
+                if let Some(point) = closing(subpath, first, previous) {
+                    join(point, out);
+                }
+                subpath = edge.subpath_index;
+                first = None;
+                previous = None;
+            }
             let [start, end] = edge.points;
             let Some(segment) = Segment::new(start, end, stroke) else {
                 return;
             };
-            if previous == Some((edge.subpath_index, start)) {
-                let join = self.round_join.get_or_insert_with(|| {
-                    Icon::new_with_mask_identity(
-                        [IconPath::new(
-                            "M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z",
-                            IconStyle::Fill,
-                        )],
-                        Rect::new(0.0, 0.0, 2.0, 2.0),
-                        None,
-                    )
-                });
-                if let Some(bounds) = circle_bounds(start, stroke.width * 0.5) {
-                    out.push_icon(join, bounds, stroke.color);
-                }
+            first.get_or_insert(start);
+            if previous == Some(start) {
+                join(start, out);
             }
             segment.emit(out);
-            previous = Some((edge.subpath_index, end));
+            previous = Some(end);
         });
+        if let Some(point) = closing(subpath, first, previous) {
+            join(point, out);
+        }
     }
 
     /// Immediately emits a borrowed centerline using the recorder's stroke scratch.
@@ -288,11 +309,6 @@ impl Painter2D {
         mut visit: impl FnMut(Shape<'_>),
     ) {
         for command in self.commands() {
-            let mut line = |start, end, stroke| {
-                if let Some(segment) = Segment::new(start, end, stroke) {
-                    visit(Shape::Line(segment));
-                }
-            };
             match command {
                 CanvasCmd::Polyline {
                     points,
@@ -363,7 +379,7 @@ impl Painter2D {
                     major_color,
                     line_width,
                 } => {
-                    if !valid_rect(*rect) {
+                    if !valid_rect(*rect) || !line_width.is_finite() || *line_width <= 0.0 {
                         continue;
                     }
                     let right = rect.x + rect.width;
@@ -386,14 +402,19 @@ impl Painter2D {
                                 } else {
                                     ([rect.x, tick], [right, tick])
                                 };
-                                line(
-                                    start,
-                                    end,
-                                    Stroke {
-                                        width: *line_width,
-                                        color,
-                                    },
-                                );
+                                let stroke = Stroke {
+                                    width: *line_width,
+                                    color,
+                                };
+                                if stroke.visible()
+                                    && let Some(mut segment) = Segment::new(start, end, stroke)
+                                {
+                                    // Both stock quads and triangles consume these axis-aligned corners.
+                                    for corner in &mut segment.corners {
+                                        corner[axis] = corner[axis].clamp(min, max);
+                                    }
+                                    visit(Shape::Line(segment));
+                                }
                             },
                         );
                     }
@@ -412,7 +433,9 @@ impl Painter2D {
                     };
                     if stroke.visible() {
                         dashed(points, *dash_len, *gap_len, *phase, |start, end| {
-                            line(start, end, stroke)
+                            if let Some(segment) = Segment::new(start, end, stroke) {
+                                visit(Shape::Line(segment));
+                            }
                         });
                     }
                 }
@@ -564,6 +587,13 @@ fn joined_mask(
     previous: Option<IconMaskIdentity>,
 ) -> Option<Icon> {
     if let Some(triangles) = union.joined_triangles(points, stroke, closed) {
+        // A single sweep trapezoid needs just one mask contour, without its diagonal.
+        if let [[a, b, c], [start, end, d]] = triangles
+            && a == start
+            && c == end
+        {
+            return path_mask(std::iter::once([*a, *b, *c, *d].as_slice()), previous);
+        }
         path_mask(
             triangles.iter().map(|triangle| triangle.as_slice()),
             previous,
