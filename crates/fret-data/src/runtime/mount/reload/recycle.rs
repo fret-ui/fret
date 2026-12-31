@@ -1,6 +1,6 @@
 //! Shared eligibility checks for preserving a physical row across occupants.
 
-use super::super::{Instance, Retained, UiTree, dirty::Features};
+use super::super::{Instance, LiveBinding, MountedBundle, Retained, UiTree, dirty::Features};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum RecycleMode {
@@ -11,14 +11,49 @@ pub(super) enum RecycleMode {
 
 impl RecycleMode {
     pub(super) fn accepts_frame(self, frame: &Instance) -> bool {
-        // A direct rebind keeps value steps linked and dirties their inputs.
-        // Only parked frames lose their input samples and skip value updates.
-        frame.channels.is_empty()
-            && (self == Self::VirtualRebind || frame.live_bindings.is_empty())
-            && (self != Self::VirtualPark
-                || (frame.actuals.is_empty()
-                    && frame.values.is_empty()
-                    && frame.contexts.is_empty()))
+        frame.channels.is_empty() && (self != Self::KeyedSwap || frame.live_bindings.is_empty())
+    }
+
+    pub(super) fn accepts_frame_in_row(
+        self,
+        mount: &MountedBundle,
+        frame: &Instance,
+        frames: &std::ops::Range<usize>,
+    ) -> bool {
+        // Local state has a sample but no live producer. Never transfer it to
+        // the next occupant, even when there is no write channel on the frame.
+        if !self.accepts_frame(frame)
+            || frame.values.len()
+                != frame
+                    .live_bindings
+                    .iter()
+                    .filter(|live| {
+                        matches!(live, LiveBinding::Value { .. }) && live.target().is_some()
+                    })
+                    .count()
+            || frame
+                .actuals
+                .iter()
+                .any(|actual| !frames.contains(&actual.source))
+        {
+            return false;
+        }
+        if self == Self::VirtualRebind {
+            return true;
+        }
+        // Activation can replay ordinary value bindings in frame order. Context
+        // providers and keyed value watches need their original linker instead.
+        let replayable = |dag| {
+            !mount
+                .bundle
+                .rom
+                .reads_keyed_table(&mount.bundle.program, dag)
+        };
+        frame.contexts.is_empty()
+            && frame.actuals.iter().all(|actual| replayable(actual.binding.dag))
+            && frame.live_bindings.iter().all(|live| {
+                matches!(live, LiveBinding::Value { binding, .. } if replayable(binding.dag))
+            })
     }
 
     pub(super) fn accepts_node(self, tree: &UiTree, node: &Retained) -> bool {

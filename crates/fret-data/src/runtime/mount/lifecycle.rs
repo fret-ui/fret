@@ -551,7 +551,12 @@ impl MountedBundle {
         if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
             dirty.recycle_keyed_row(frame, false);
         }
-        self.bundle.instances[frame].parameters.clear();
+        let instance = &mut self.bundle.instances[frame];
+        instance.parameters.clear();
+        // Keep declared value slots discoverable by the invalidation linker.
+        for value in instance.values.values_mut() {
+            *value = UiValue::Null;
+        }
         self.clear_row_event_values(frame);
     }
 

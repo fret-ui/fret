@@ -4,7 +4,7 @@ use super::super::{
     BundleError, DataStore, MountedBundle, NodeId, UiTree, UiValue, VirtualAdapterSnapshot,
     VirtualAdapters,
     build::{SiteIdentity, VirtualRow, VirtualWindow, site_identity, virtual_row_identity},
-    rom, tree_error,
+    rom, style, tree_error,
     virtual_window::{
         AdmitWindowScratch, EditPin, EditPins, Occupant, Placement, ReadingView, WindowGeometry,
         WindowTracks, admit_window_into, occupant_value,
@@ -40,6 +40,7 @@ pub(crate) struct VirtualUpdateScratch {
     writes: Vec<(usize, u16, UiValue)>,
     orders: Vec<OrderPlan>,
     recycled: Vec<RecycledRow>,
+    recycled_frames: Vec<(usize, SiteIdentity)>,
     recycled_nodes: Vec<(usize, SiteIdentity)>,
     undo: Vec<(usize, u16, UiValue)>,
     undo_text_hashes: Vec<(usize, u64)>,
@@ -60,6 +61,7 @@ impl super::super::ScratchBuffer for VirtualUpdateScratch {
         self.editors.clear();
         self.writes.clear();
         self.recycled.clear();
+        self.recycled_frames.clear();
         self.recycled_nodes.clear();
         self.spare_windows.append(&mut self.windows);
         self.spare_windows.retain_mut(WindowUpdate::reset_for_reuse);
@@ -84,17 +86,15 @@ impl VirtualUpdateScratch {
 
 #[derive(Clone)]
 pub(in crate::runtime::mount) struct SpareSlot {
-    frame: usize,
+    frames: Range<usize>,
     pub(in crate::runtime::mount) nodes: Range<usize>,
-    single_frame: bool,
 }
 
 impl From<&VirtualRow> for SpareSlot {
     fn from(row: &VirtualRow) -> Self {
         Self {
-            frame: row.frames.start,
+            frames: row.frames.clone(),
             nodes: row.nodes.clone(),
-            single_frame: row.frames.len() == 1,
         }
     }
 }
@@ -184,8 +184,8 @@ enum GeometryUpdate {
 
 pub(super) struct RecycledRow {
     change: SlotChange,
-    frame: usize,
-    identity: SiteIdentity,
+    // Ranges into the identity buffers in VirtualUpdateScratch.
+    frames: Range<usize>,
     nodes: Range<usize>,
     roots: SmallVec<[usize; 1]>,
 }
@@ -454,7 +454,7 @@ impl MountedBundle {
                     };
                     scratch.recycled.push(recycled);
                 }
-                let slots = self.bundle.instances[slot.frame]
+                let slots = self.bundle.instances[slot.frames.start]
                     .loop_inputs
                     .ok_or(rom::INVALID)?;
                 let mut changes = SmallVec::<[(u16, UiValue); 2]>::new();
@@ -484,7 +484,7 @@ impl MountedBundle {
                 scratch.writes.extend(
                     changes
                         .into_iter()
-                        .map(|(key, value)| (slot.frame, key, value)),
+                        .map(|(key, value)| (slot.frames.start, key, value)),
                 );
                 update.planned_rows.push(PlannedRow {
                     prior_slot: prior,
@@ -617,32 +617,83 @@ impl MountedBundle {
         change: SlotChange,
         scratch: &mut VirtualUpdateScratch,
     ) -> Result<Option<RecycledRow>, BundleError> {
-        let owned = &mut scratch.owned_nodes;
-        let recycled_nodes = &mut scratch.recycled_nodes;
-        let frame = row.frame;
-        if !row.single_frame
+        if row.frames.is_empty()
             || row.nodes.is_empty()
             || self.bundle.sandbox.is_some()
-            || self.bundle.structural_virtual_rows.contains(&frame)
             || !self.host.mods.is_empty()
             || self
                 .bundle
                 .port_schedule
                 .has_native_output_in(row.nodes.clone())
-            || self.bundle.port_schedule.touches_frame(frame)
         {
             return Ok(None);
         }
-        let instance = &self.bundle.instances[frame];
         let mode = if change == SlotChange::Rebind {
             RecycleMode::VirtualRebind
         } else {
             RecycleMode::VirtualPark
         };
-        if !mode.accepts_frame(instance) {
-            return Ok(None);
+        // The loop frame inherits the outer caller. Every component below it
+        // must be an ordinary call from an earlier frame in this same slot.
+        let frames = &mut scratch.recycled_frames;
+        let frames_start = frames.len();
+        let root = row.frames.start;
+        for frame in row.frames.clone() {
+            let Some(instance) = self.bundle.instances.get(frame) else {
+                return Ok(None);
+            };
+            if self.bundle.structural_virtual_rows.contains(&frame)
+                || self.bundle.port_schedule.touches_frame(frame)
+                || !mode.accepts_frame_in_row(self, instance, &row.frames)
+            {
+                return Ok(None);
+            }
+            let next = if frame == root {
+                let Some(inputs) = instance.loop_inputs else {
+                    return Ok(None);
+                };
+                if inputs.source.is_some()
+                    || instance.lexical_parent != Some(inputs.parent)
+                    || row.frames.contains(&inputs.parent)
+                {
+                    return Ok(None);
+                }
+                identity
+            } else {
+                let Some((caller, record)) = instance.caller else {
+                    return Ok(None);
+                };
+                if !(root..frame).contains(&caller)
+                    || instance.lexical_parent.is_some()
+                    || instance.loop_inputs.is_some()
+                    || instance.state_scope != frame
+                {
+                    return Ok(None);
+                }
+                let parent = &self.bundle.instances[caller];
+                let owner = &self.bundle.rom.owners[&parent.owner];
+                if instance.identity
+                    != site_identity(&self.bundle.program, parent.identity, owner, record)?
+                {
+                    return Ok(None);
+                }
+                site_identity(
+                    &self.bundle.program,
+                    frames[frames_start + (caller - root)].1,
+                    owner,
+                    record,
+                )?
+            };
+            frames.push((frame, next));
         }
-        let owner = &self.bundle.rom.owners[&instance.owner];
+        // A component subtree must be free of focus, IME and portal owners.
+        let node_mode = if row.frames.len() > 1 {
+            RecycleMode::VirtualPark
+        } else {
+            mode
+        };
+        let owned = &mut scratch.owned_nodes;
+        let recycled_nodes = &mut scratch.recycled_nodes;
         let nodes_start = recycled_nodes.len();
         let mut roots = SmallVec::new();
         owned.clear();
@@ -652,14 +703,20 @@ impl MountedBundle {
         for index in row.nodes.clone() {
             let node = &self.bundle.nodes[index];
             let site = node.record as usize;
-            if node.instance != frame
-                || node.host_container
-                    && (node.host_slot.is_some()
-                        || !crate::schema::registered_tag(&self.bundle.tags, &node.tag)
-                            .is_some_and(crate::patch::TagSpec::is_part_boundary))
+            if !row.frames.contains(&node.instance) {
+                return Ok(None);
+            }
+            let instance = &self.bundle.instances[node.instance];
+            let owner = &self.bundle.rom.owners[&instance.owner];
+            if node.host_container
+                && (node.host_slot.is_some()
+                    || !crate::schema::registered_tag(&self.bundle.tags, &node.tag)
+                        .is_some_and(crate::patch::TagSpec::is_part_boundary))
                 || !node.writebacks.is_empty()
                 || node.theme_scope.is_some()
-                || !mode.accepts_node(tree, node)
+                || !node_mode.accepts_node(tree, node)
+                || node.parent != window.parent
+                    && !node.parent.is_some_and(|p| row.nodes.contains(&p))
                 || node.props.iter().any(|prop| prop.directive.is_some())
                 || tree.parent(node.node)
                     != Some(
@@ -673,12 +730,16 @@ impl MountedBundle {
                 || node.identity
                     != site_identity(&self.bundle.program, instance.identity, owner, site)?
             {
-                recycled_nodes.truncate(nodes_start);
                 return Ok(None);
             }
             recycled_nodes.push((
                 index,
-                site_identity(&self.bundle.program, identity, owner, site)?,
+                site_identity(
+                    &self.bundle.program,
+                    frames[frames_start + (node.instance - root)].1,
+                    owner,
+                    site,
+                )?,
             ));
             if node.parent == window.parent {
                 roots.push(index);
@@ -687,8 +748,7 @@ impl MountedBundle {
         let nodes_end = recycled_nodes.len();
         Ok(Some(RecycledRow {
             change,
-            frame,
-            identity,
+            frames: frames_start..frames.len(),
             nodes: nodes_start..nodes_end,
             roots,
         }))
@@ -724,17 +784,48 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
         row: &RecycledRow,
-        nodes: &[(usize, SiteIdentity)],
+        scratch: &VirtualUpdateScratch,
     ) -> Result<(), BundleError> {
-        self.park_virtual_frame(row.frame);
+        for &(frame, _) in &scratch.recycled_frames[row.frames.clone()] {
+            self.park_virtual_frame(frame);
+        }
         for &index in &row.roots {
             tree.set_slot_hidden(self.bundle.nodes[index].node, true);
             self.bundle.virtual_row_roots.remove(&index);
         }
-        for &(index, _) in &nodes[row.nodes.clone()] {
+        for &(index, _) in &scratch.recycled_nodes[row.nodes.clone()] {
             self.park_virtual_node(tree, store, index)?;
         }
         Ok(())
+    }
+
+    // Parked frames skip ValueSteps, including reads of external paths that
+    // may have settled while hidden. Restore all samples and event inputs in
+    // the same order as the ordinary component value pass before projection.
+    fn activate_virtual_frame(&mut self, frame: usize, tree: &mut UiTree, store: &DataStore) {
+        for i in 0..self.bundle.instances[frame].actuals.len() {
+            let actual = self.bundle.instances[frame].actuals[i];
+            let inputs = style::Inputs::app(
+                self,
+                store,
+                Some(actual.source),
+                actual.theme_parent,
+                Some(tree),
+            );
+            let value = style::owned(&self.bundle.program, actual.binding, &inputs, tree)
+                .unwrap_or_default();
+            self.bundle.instances[frame]
+                .parameters
+                .insert(actual.slot, value);
+            self.queue_event_value((Some(frame), fret_loader::OP_LOAD_PARAM, actual.slot));
+        }
+        for i in 0..self.bundle.instances[frame].live_bindings.len() {
+            let live = self.bundle.instances[frame].live_bindings[i];
+            self.evaluate_live(frame, live, store, tree);
+            if let Some((opcode, slot)) = live.target() {
+                self.queue_event_value((Some(frame), opcode, slot));
+            }
+        }
     }
 
     fn rollback_virtual_update(
@@ -745,11 +836,11 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         for row in &scratch.recycled {
             match row.change {
-                SlotChange::Activate => {
-                    self.park_virtual_row(tree, store, row, &scratch.recycled_nodes)?
-                }
+                SlotChange::Activate => self.park_virtual_row(tree, store, row, scratch)?,
                 SlotChange::Deactivate => {
-                    self.bundle.parked_frames.remove(&row.frame);
+                    for &(frame, _) in &scratch.recycled_frames[row.frames.clone()] {
+                        self.bundle.parked_frames.remove(&frame);
+                    }
                 }
                 SlotChange::Rebind => {}
             }
@@ -770,7 +861,20 @@ impl MountedBundle {
         // Failed projection may already have captured the replacement's
         // keys. Relink against restored parameters on this cold error path.
         if let Some(previous) = self.bundle.lifecycle.invalidation.take() {
+            // The lexical linker identifies loop slots by their presence. Parked
+            // rows have no samples, but must still receive future item writes.
+            for &frame in &self.bundle.parked_frames {
+                let instance = &mut self.bundle.instances[frame];
+                if let Some(inputs) = instance.loop_inputs {
+                    for slot in [inputs.item, inputs.index].into_iter().flatten() {
+                        instance.parameters.insert(slot, UiValue::Null);
+                    }
+                }
+            }
             let mut restored = super::super::dirty::Invalidation::build(self, tree, store);
+            for &frame in &self.bundle.parked_frames {
+                self.bundle.instances[frame].parameters.clear();
+            }
             restored.inherit_pending(store, previous);
             self.bundle.lifecycle.invalidation = Some(restored);
         }
@@ -797,7 +901,7 @@ impl MountedBundle {
         for row in scratch
             .recycled
             .iter()
-            .filter(|row| row.change == SlotChange::Deactivate)
+            .filter(|row| row.change == SlotChange::Deactivate || row.frames.len() > 1)
         {
             for &(index, _) in &scratch.recycled_nodes[row.nodes.clone()] {
                 if !RecycleMode::VirtualPark.accepts_node(tree, &self.bundle.nodes[index]) {
@@ -837,20 +941,17 @@ impl MountedBundle {
             }
         }
         for row in &scratch.recycled {
-            if row.change == SlotChange::Deactivate {
-                // Suppress even independently dirty reads. Keep samples until commit succeeds.
-                self.bundle.parked_frames.insert(row.frame);
-                continue;
-            }
-            if row.change == SlotChange::Activate {
-                self.bundle.parked_frames.remove(&row.frame);
-                if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
-                    for &(index, _) in &scratch.recycled_nodes[row.nodes.clone()] {
-                        dirty.mark_node(index);
-                    }
+            for &(frame, _) in &scratch.recycled_frames[row.frames.clone()] {
+                if row.change == SlotChange::Deactivate {
+                    // Suppress independently dirty reads but retain samples until commit.
+                    self.bundle.parked_frames.insert(frame);
+                    continue;
                 }
+                if row.change == SlotChange::Activate {
+                    self.bundle.parked_frames.remove(&frame);
+                }
+                self.prepare_row_recycle(frame);
             }
-            self.prepare_row_recycle(row.frame);
         }
         scratch.undo.clear();
         for (frame, slot, value) in scratch.writes.drain(..) {
@@ -862,6 +963,18 @@ impl MountedBundle {
             }
             self.queue_event_value((Some(frame), fret_loader::OP_LOAD_PARAM, slot));
         }
+        for row in &scratch.recycled {
+            if row.change == SlotChange::Activate {
+                for &(frame, _) in &scratch.recycled_frames[row.frames.clone()] {
+                    self.activate_virtual_frame(frame, tree, store);
+                }
+                if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
+                    for &(index, _) in &scratch.recycled_nodes[row.nodes.clone()] {
+                        dirty.mark_node(index);
+                    }
+                }
+            }
+        }
         self.publish_event_values();
         scratch.undo_text_hashes.clear();
         let projecting = || {
@@ -872,7 +985,11 @@ impl MountedBundle {
                 .flat_map(|row| &scratch.recycled_nodes[row.nodes.clone()])
         };
         for &(index, _) in projecting() {
-            if let Some(hash) = self.bundle.nodes[index].projected_text_hash.take() {
+            // Only editor text is staged until commit. Ordinary text may already
+            // have changed on failure, so let rollback reproject its old value.
+            if let Some(hash) = self.bundle.nodes[index].projected_text_hash.take()
+                && tree.text_edit(self.bundle.nodes[index].node).is_some()
+            {
                 scratch.undo_text_hashes.push((index, hash));
             }
         }
@@ -900,8 +1017,10 @@ impl MountedBundle {
                 .iter()
                 .flat_map(|row| row.roots.iter().map(|&index| self.bundle.nodes[index].node)),
         );
-        for row in scratch.recycled.drain(..) {
-            self.bundle.instances[row.frame].identity = row.identity;
+        for row in &scratch.recycled {
+            for &(frame, identity) in &scratch.recycled_frames[row.frames.clone()] {
+                self.bundle.instances[frame].identity = identity;
+            }
             for &index in &row.roots {
                 let root = self.bundle.nodes[index].node;
                 tree.retire_reset_occupant(root).ok_or(rom::INVALID)?;
@@ -910,9 +1029,9 @@ impl MountedBundle {
                 }
             }
             if row.change == SlotChange::Deactivate {
-                self.park_virtual_row(tree, store, &row, &scratch.recycled_nodes)?;
+                self.park_virtual_row(tree, store, row, scratch)?;
             }
-            for &(index, identity) in &scratch.recycled_nodes[row.nodes] {
+            for &(index, identity) in &scratch.recycled_nodes[row.nodes.clone()] {
                 self.bundle.nodes[index].identity = identity;
                 if row.change != SlotChange::Deactivate {
                     self.recycle_node(tree, store, index);
@@ -982,14 +1101,14 @@ impl MountedBundle {
                                 super::super::build::VirtualRowRoot {
                                     adapter: id.clone(),
                                     generation: next_gen,
-                                    frame: slot.frame,
+                                    frame: slot.frames.start,
                                     region: planned.occupant.region(window.budget),
                                     occupant: planned.occupant.clone(),
                                 },
                             );
                         }
                         VirtualRow {
-                            frames: slot.frame..slot.frame + 1,
+                            frames: slot.frames.clone(),
                             nodes: slot.nodes.clone(),
                             public_geometry: true,
                             lease: self
