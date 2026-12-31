@@ -1096,7 +1096,7 @@ impl UiTree {
             .get(id)
             .is_some_and(|entry| self.owns_projected_foreground(id, entry.own.color_ink))
         {
-            self.invalidate_global_paint();
+            self.invalidate_paint_content();
         }
     }
 
@@ -1680,7 +1680,7 @@ impl UiTree {
         });
         self.dirty_visuals = true;
         self.layout.dirty_all_surfaces();
-        self.invalidate_global_paint();
+        self.invalidate_paint_content();
     }
 
     pub(super) fn refresh_theme_subtree_if_used(&mut self, root: NodeId) {
@@ -1769,7 +1769,7 @@ impl UiTree {
         }
         self.dirty_visuals = true;
         self.layout.dirty_all_surfaces();
-        self.invalidate_global_paint();
+        self.invalidate_paint_content();
     }
 
     pub(super) fn refresh_typography_node(&mut self, id: NodeId, geometry: bool) {

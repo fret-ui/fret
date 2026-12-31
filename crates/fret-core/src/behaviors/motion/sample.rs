@@ -272,10 +272,9 @@ impl UiTree {
             super::TransitionSnap::None
         };
         let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
-        // Outer shadows and compositing scopes stay exceptional while present.
-        // Only entering or leaving that set changes the spatial proof.
-        let scope = (prop.shadow().is_some() || prop == MotionProperty::Opacity)
-            .then(|| self.emits_paint_scope(id));
+        // A quad shadow can cross a clip edge without changing compositing.
+        let ink = (prop.shadow().is_some() || prop == MotionProperty::Opacity)
+            .then(|| self.band_ink_key(id));
         let mut transform = self.transform(id).unwrap_or_default();
         let channel = prop
             .transform(&mut transform)
@@ -297,7 +296,7 @@ impl UiTree {
             }
             return false;
         }
-        if scope.is_some_and(|old| old != self.emits_paint_scope(id)) {
+        if ink.is_some_and(|old| old != self.band_ink_key(id)) {
             self.ink_extent_changed(id);
         }
         if prop.spatial() {

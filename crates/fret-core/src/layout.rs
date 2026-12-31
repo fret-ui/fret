@@ -2656,6 +2656,16 @@ impl LayoutState {
                     solve_roots.insert(node);
                     break;
                 }
+                // A pending parent belongs to the same layout surface and
+                // will clear its own path, independent of iteration order.
+                // Stable probes, however, do not propagate invalidation.
+                if next.is_some_and(|parent| {
+                    pending
+                        .get(&parent)
+                        .is_some_and(|work| work.style || !work.stable_measure)
+                }) {
+                    break;
+                }
             }
         }
         // Multiple edits can schedule both a boundary and an enclosing solve. Make
