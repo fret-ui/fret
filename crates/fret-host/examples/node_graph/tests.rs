@@ -541,3 +541,19 @@ fn inline_stepper_owns_pointer_and_keyboard_and_updates_material() -> Result<()>
     assert_eq!(r.app.bridge.wake_demand(), WakeDemand::Parked);
     Ok(())
 }
+
+#[test]
+fn procedural_dot_grid_wgsl_validates_without_a_gpu() {
+    use wgpu::naga::{front::wgsl, valid};
+
+    let source = format!(
+        "{}\n{}",
+        fret_render::QUAD_SHADER_PRELUDE,
+        fret_graph::GRAPH_GRID_SHADER_WGSL
+    );
+    let module = wgsl::parse_str(&source)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+        .validate(&module)
+        .expect("procedural graph dot-grid shader");
+}

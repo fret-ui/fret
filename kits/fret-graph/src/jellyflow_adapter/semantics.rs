@@ -39,19 +39,22 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         let Some(node) = self.store.graph().nodes.get(&item.id) else {
             return false;
         };
+        let label = self.formatter.format(CanvasA11yElement::Node {
+            item,
+            title: self.title(item.id),
+            kind_label: Some(&node.kind),
+        });
+        if let Some(existing) = tree.authored_semantics(card)
+            && existing.label.as_deref() == Some(label.as_str())
+            && existing.flags.contains(SemanticsFlags::SELECTED) == item.selected
+        {
+            return true;
+        }
         let mut semantics = tree
             .authored_semantics(card)
             .cloned()
             .unwrap_or_else(|| SemanticsNode::new(SemanticsRole::ListItem));
-        semantics.label = Some(
-            self.formatter
-                .format(CanvasA11yElement::Node {
-                    item,
-                    title: self.title(item.id),
-                    kind_label: Some(&node.kind),
-                })
-                .into(),
-        );
+        semantics.label = Some(label.into());
         semantics.flags.set(SemanticsFlags::SELECTED, item.selected);
         tree.node_mut(card)
             .and_then(|mut card| card.set_semantics(Some(semantics)))

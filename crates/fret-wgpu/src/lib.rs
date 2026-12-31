@@ -53,6 +53,7 @@ pub use staging::{
     DEFAULT_STAGING_CHUNK_SIZE, FrameRingUpload, STAGING_TEXTURE_ROW_ALIGNMENT, StagingError,
     StagingRing,
 };
+pub use studio_materials::register_quad_material;
 pub use submission::submit_checked;
 #[cfg(feature = "vello")]
 pub use vello_layer::{

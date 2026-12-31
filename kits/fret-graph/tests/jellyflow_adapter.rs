@@ -1545,3 +1545,132 @@ fn host_can_reject_duplicate_and_clipboard_shortcuts_without_local_edits() {
         assert_eq!(f.bridge.store().redo_len(), 0);
     }
 }
+
+#[test]
+fn uniform_halo_crossings_avoid_clip_polygons_and_keep_zero_allocs() {
+    let mut profile = instant();
+    profile.scene.edge_crossings = EdgeCrossingPolicy::Halo {
+        width_px: 24.,
+        max_crossings: 8,
+    };
+    let mut f = Fixture::new(profile);
+    f.bridge = f.bridge.with_edge_style(|_, _, _, _| {
+        Some(
+            fret_graph::EdgeInk::gradient(
+                Color::from_srgb8(244, 114, 182, 255),
+                Color::from_srgb8(167, 139, 250, 255),
+            )
+            .with_target_marker(EdgeMarkerKind::None),
+        )
+    });
+    let mut draw = DrawList::new();
+    let mut record = || {
+        draw.clear();
+        f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    };
+    record();
+    assert_eq!(measure_allocations(record).1, 0);
+    let polygon_clips = draw
+        .commands()
+        .iter()
+        .filter(|cmd| matches!(cmd, DrawCmd::PushClip(fret_render::ClipShape::Polygon(_))))
+        .count();
+    assert_eq!(
+        polygon_clips, 0,
+        "uniform Halo-crossing wires must emit zero polygon clip changes"
+    );
+    let feathered = draw.commands().iter().any(|cmd| {
+        matches!(cmd, DrawCmd::SdfQuad { fill, .. } if fill.a > 0. && fill.a < 0.95 && fill.r > 0.1)
+    });
+    assert!(
+        feathered,
+        "uniform Halo-crossing wires must preserve feathered translucent alpha around crossings"
+    );
+}
+
+#[test]
+fn procedural_grid_material_emits_single_quad_and_keeps_zero_allocs() {
+    let mut f = Fixture::new(instant());
+    let mut cpu_draw = DrawList::new();
+    f.bridge.record_sandwich(&mut cpu_draw, |_, _, _| {});
+    let cpu_quads = cpu_draw
+        .commands()
+        .iter()
+        .filter(|cmd| matches!(cmd, DrawCmd::SdfQuad { .. }))
+        .count();
+
+    let mut paint = fret_graph::GraphPaint::dark();
+    paint.grid_material = Some(fret_render::MaterialId(42));
+    f.bridge.set_paint(paint);
+    f.frame();
+
+    let mut gpu_draw = DrawList::new();
+    let mut record = || {
+        gpu_draw.clear();
+        f.bridge.record_sandwich(&mut gpu_draw, |_, _, _| {});
+    };
+    record();
+    assert_eq!(measure_allocations(record).1, 0);
+    let gpu_quads = gpu_draw
+        .commands()
+        .iter()
+        .filter(|cmd| matches!(cmd, DrawCmd::SdfQuad { .. }))
+        .count();
+    let material_cmds: Vec<_> = gpu_draw
+        .commands()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::CustomMaterial {
+                material,
+                payload,
+                vertex_count,
+                ..
+            } if *material == fret_render::MaterialId(42) => Some((
+                *vertex_count,
+                gpu_draw.material_payload(*payload).unwrap().len(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(material_cmds, vec![(4, 64)]);
+    assert!(
+        cpu_quads > gpu_quads + 200,
+        "procedural grid should eliminate hundreds of dot SdfQuads (cpu={cpu_quads}, gpu={gpu_quads})"
+    );
+}
+
+#[test]
+fn graph_paint_presets_meet_wcag_contrast_floors() {
+    let contrast = |fg: Color, bg: Color| {
+        fret_render::color::measure_contrast(fg, bg, Some(bg))
+            .unwrap()
+            .wcag_ratio
+    };
+    for (name, p, floor) in [
+        ("dark", fret_graph::GraphPaint::dark(), 4.5),
+        ("light", fret_graph::GraphPaint::light(), 4.5),
+        (
+            "high_contrast",
+            fret_graph::GraphPaint::high_contrast(),
+            7.0,
+        ),
+    ] {
+        for (pair, fg, bg) in [
+            ("port/background", p.port, p.background),
+            ("selection/background", p.selection, p.background),
+            ("connection_ok/background", p.connection_ok, p.background),
+            (
+                "connection_rejected/background",
+                p.connection_rejected,
+                p.background,
+            ),
+            ("port/node", p.port, p.node),
+        ] {
+            let ratio = contrast(fg, bg);
+            assert!(
+                ratio >= floor,
+                "{name} {pair} contrast {ratio:.2}:1 < {floor}:1"
+            );
+        }
+    }
+}

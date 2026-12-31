@@ -534,3 +534,57 @@ fn feedback_slot_keeps_the_marquee_above_real_card_content() {
     assert!(index(palette.background) < header);
     assert!(index(palette.selection_fill) > header);
 }
+
+#[test]
+fn warm_sync_cards_and_semantics_skip_redundant_tree_mutations() {
+    use fret_core::paint::{PaintCache, extract_draw_list_with_overlay};
+
+    let mut s = Scene::new();
+    let item = s.bridge.frame().unwrap().foreground_nodes[0];
+    let card_root = s.find("card");
+    assert!(
+        s.bridge
+            .project_slot_semantics(&mut s.ui.tree, &item, &s.cards)
+    );
+    s.layout();
+    let root = s.ui.root();
+    let (tree, text) = s.ui.tree_and_text_cache();
+    let mut draw = DrawList::new();
+    extract_draw_list_with_overlay(
+        tree,
+        root,
+        text,
+        &mut PaintCache::new(),
+        1.,
+        &mut draw,
+        &mut s.bridge,
+    );
+    s.ui.tree.clear_dirty();
+    assert!(s.ui.tree.dirty_nodes().is_empty());
+
+    // Re-running sync_cards and semantics projection on an unchanged frame must not dirty the card.
+    s.bridge.request_frame();
+    let plan = s.bridge.begin_frame(s.pane).unwrap();
+    s.cards.sync_cards(&mut s.ui.tree, plan);
+    assert!(
+        s.ui.tree.dirty_flags(card_root).is_empty(),
+        "stationary card root was dirtied by unchanged sync_cards"
+    );
+    assert!(
+        s.ui.tree.dirty_nodes().is_empty(),
+        "unchanged sync_cards queued dirty nodes: {:?}",
+        s.ui.tree.dirty_nodes()
+    );
+    s.ui.layout();
+    s.bridge
+        .finish_frame_from_tree(&mut s.ui.tree, &s.cards)
+        .unwrap();
+    assert!(
+        s.bridge
+            .project_slot_semantics(&mut s.ui.tree, &item, &s.cards)
+    );
+    assert!(
+        s.ui.tree.dirty_flags(card_root).is_empty(),
+        "unchanged semantics projection dirtied card root"
+    );
+}

@@ -24,7 +24,7 @@ use jellyflow::{
     PublishHitsOutcome, ViewSize, ViewportSettleWake,
 };
 
-pub use paint::GraphPaint;
+pub use paint::{GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GraphPaint};
 mod cards;
 pub use cards::{CardSlot, RetainedCards};
 mod projection;
@@ -135,7 +135,9 @@ pub enum GraphIntent<'a> {
     Redo,
     /// Duplicate the selected nodes at the requested offset.
     Duplicate {
+        /// Selected node IDs to duplicate.
         nodes: &'a [jellyflow::NodeId],
+        /// Canvas-space offset to apply to the duplicated copies.
         offset: CanvasPoint,
     },
     /// Copy the selection and its internal edges to the host clipboard.
@@ -754,14 +756,16 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         if !matches!(pass, Pass::Feedback) {
             self.painter.underlay(
                 out,
-                panel,
-                palette,
-                frame,
-                self.engine.view(),
-                ink_options,
-                self.custom_card_chrome,
-                &resolve_accent,
-                &resolve_edge,
+                paint::UnderlayCtx {
+                    panel,
+                    paint: palette,
+                    frame,
+                    view: self.engine.view(),
+                    options: ink_options,
+                    custom_card_chrome: self.custom_card_chrome,
+                    node_accent: &resolve_accent,
+                    edge_style: &resolve_edge,
+                },
             );
             retained(out, frame, opacity);
         }

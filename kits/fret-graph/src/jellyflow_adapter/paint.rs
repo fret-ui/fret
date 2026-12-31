@@ -2,8 +2,8 @@ mod wire;
 
 use fret_canvas::{Painter2D, Stroke};
 use fret_render::{
-    Affine2d, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList, QuadPaint,
-    Rect, SnapMode,
+    Affine2d, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList, MaterialId,
+    QuadPaint, Rect, SnapMode,
 };
 use jellyflow::{
     CanvasPalette, CanvasView, DebugOverlayScene, EdgeId, EdgeInkPlanOptions, EdgeVisualRole,
@@ -13,37 +13,102 @@ use jellyflow::{
 };
 
 use super::EdgeInk;
+
+/// Stable custom material name for the procedural single-quad graph dot grid.
+pub const GRAPH_GRID_MATERIAL: &str = "@fret_ui/graph/dot-grid";
+
+/// WGSL source (append after `fret_render::QUAD_SHADER_PRELUDE`) that renders the adaptive
+/// minor/major dot grid in a single batched quad, replacing thousands of per-dot `SdfQuad`s.
+pub const GRAPH_GRID_SHADER_WGSL: &str = r"
+@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
+    return fret_quad_vertex(v, i, 0.0);
+}
+
+@fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
+    let item = fret_instances[input.instance];
+    let clip_cov = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
+    let p0 = fret_material_payload_vec4(item, 0u);
+    let p1 = fret_material_payload_vec4(item, 1u);
+    let minor_col = fret_material_payload_vec4(item, 2u);
+    let major_col = fret_material_payload_vec4(item, 3u);
+
+    let pos = input.unit * item.bounds.zw;
+    let origin = p0.xy;
+    let step_px = max(p0.z, 1.0);
+    let size = p0.w;
+    let scale = max(p1.z, 0.25);
+
+    let cell = round((pos - origin) / step_px);
+    let raw_center = origin + cell * step_px;
+    let half = size * 0.5;
+    let snapped_tl = round((raw_center - vec2f(half)) * scale) / scale;
+    let center = snapped_tl + vec2f(half);
+
+    let dist = length(pos - center);
+    let dot_cov = clamp(0.5 + (half - dist) * scale, 0.0, 1.0);
+    let sx = cell.x + p1.x;
+    let sy = cell.y + p1.y;
+    let mx = abs(sx - 4.0 * round(sx * 0.25));
+    let my = abs(sy - 4.0 * round(sy * 0.25));
+    let is_major = (mx < 0.25) && (my < 0.25);
+    let col = select(minor_col, major_col, is_major);
+    let alpha = col.a * dot_cov * clip_cov;
+    return fret_target_color(vec4f(col.rgb * alpha, alpha));
+}
+";
+
+/// Palette and rendering knobs for [`crate::JellyflowFretBridge`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GraphPaint {
-    /// Grid pitch in canvas units and dot diameter in logical pixels.
+    /// Grid pitch in canvas units.
     pub grid_spacing: f32,
+    /// Dot diameter in logical pixels.
     pub dot_size: f32,
     /// Opt into the open arrow inherited from Jellyflow edge constructors.
     pub show_default_arrows: bool,
+    /// Surface display scale factor for physical pixel snapping.
     pub scale_factor: f32,
+    /// Whether to draw the background dot grid.
     pub show_grid: bool,
+    /// Optional registered [`GRAPH_GRID_MATERIAL`] ID to render the dot grid in a single GPU quad.
+    /// When `None`, the painter falls back to CPU/standard `SdfQuad` dots.
+    pub grid_material: Option<MaterialId>,
+    /// Canvas backdrop fill.
     pub background: Color,
+    /// Minor dot grid ink.
     pub grid_minor: Color,
+    /// Major (4x4 octave) dot grid ink.
     pub grid_major: Color,
+    /// Group / comment container fill.
     pub group: Color,
+    /// Default node card body fill.
     pub node: Color,
+    /// Default node card header and border ink.
     pub header: Color,
+    /// Default port and resting wire ink.
     pub port: Color,
+    /// Selection ring, active wire, and focus indicator ink.
     pub selection: Color,
+    /// Valid connection preview and splice indicator ink.
     pub connection_ok: Color,
+    /// Rejected connection preview and knife-cut ink.
     pub connection_rejected: Color,
+    /// Translucent marquee and minimap viewport lens fill.
     pub selection_fill: Color,
 }
 
-impl Default for GraphPaint {
-    fn default() -> Self {
+impl GraphPaint {
+    /// Studio dark slate palette.
+    #[must_use]
+    pub fn dark() -> Self {
         Self {
             grid_spacing: 24.0,
             dot_size: 1.6,
             scale_factor: 1.0,
             show_default_arrows: false,
             show_grid: true,
+            grid_material: None,
             background: Color::from_srgb8(22, 26, 33, 255),
             grid_minor: Color::from_srgb8(55, 62, 75, 255),
             grid_major: Color::from_srgb8(76, 85, 99, 255),
@@ -57,6 +122,71 @@ impl Default for GraphPaint {
             selection_fill: Color::from_srgb8(105, 174, 255, 38),
         }
     }
+
+    /// Clean daylight canvas palette meeting WCAG AA contrast floors.
+    #[must_use]
+    pub fn light() -> Self {
+        Self {
+            grid_spacing: 24.0,
+            dot_size: 1.6,
+            scale_factor: 1.0,
+            show_default_arrows: false,
+            show_grid: true,
+            grid_material: None,
+            background: Color::from_srgb8(245, 247, 250, 255),
+            grid_minor: Color::from_srgb8(204, 211, 222, 255),
+            grid_major: Color::from_srgb8(162, 172, 188, 255),
+            group: Color::from_srgb8(100, 116, 139, 28),
+            node: Color::from_srgb8(255, 255, 255, 255),
+            header: Color::from_srgb8(110, 120, 136, 255),
+            port: Color::from_srgb8(72, 82, 98, 255),
+            selection: Color::from_srgb8(25, 104, 184, 255),
+            connection_ok: Color::from_srgb8(11, 118, 82, 255),
+            connection_rejected: Color::from_srgb8(196, 49, 49, 255),
+            selection_fill: Color::from_srgb8(25, 104, 184, 34),
+        }
+    }
+
+    /// High-contrast accessibility palette meeting WCAG AAA contrast floors.
+    #[must_use]
+    pub fn high_contrast() -> Self {
+        Self {
+            grid_spacing: 24.0,
+            dot_size: 2.0,
+            scale_factor: 1.0,
+            show_default_arrows: false,
+            show_grid: true,
+            grid_material: None,
+            background: Color::from_srgb8(0, 0, 0, 255),
+            grid_minor: Color::from_srgb8(118, 118, 118, 255),
+            grid_major: Color::from_srgb8(192, 192, 192, 255),
+            group: Color::from_srgb8(255, 255, 255, 36),
+            node: Color::from_srgb8(16, 16, 16, 255),
+            header: Color::from_srgb8(255, 255, 255, 255),
+            port: Color::from_srgb8(255, 255, 255, 255),
+            selection: Color::from_srgb8(255, 255, 0, 255),
+            connection_ok: Color::from_srgb8(0, 255, 255, 255),
+            connection_rejected: Color::from_srgb8(255, 120, 120, 255),
+            selection_fill: Color::from_srgb8(255, 255, 0, 56),
+        }
+    }
+}
+
+impl Default for GraphPaint {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+pub(super) struct UnderlayCtx<'a> {
+    pub panel: Rect,
+    pub paint: GraphPaint,
+    pub frame: &'a FramePlan,
+    pub view: &'a CanvasView,
+    pub options: EdgeInkPlanOptions,
+    pub custom_card_chrome: bool,
+    pub node_accent: &'a dyn Fn(JfNodeId, bool) -> Option<Color>,
+    pub edge_style: &'a dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
 }
 
 #[derive(Debug, Default)]
@@ -65,19 +195,17 @@ pub(super) struct FramePainter {
 }
 
 impl FramePainter {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn underlay(
-        &mut self,
-        out: &mut DrawList,
-        panel: Rect,
-        paint: GraphPaint,
-        frame: &FramePlan,
-        view: &CanvasView,
-        options: EdgeInkPlanOptions,
-        custom_card_chrome: bool,
-        node_accent: &dyn Fn(JfNodeId, bool) -> Option<Color>,
-        edge_style: &dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
-    ) {
+    pub(super) fn underlay(&mut self, out: &mut DrawList, ctx: UnderlayCtx<'_>) {
+        let UnderlayCtx {
+            panel,
+            paint,
+            frame,
+            view,
+            options,
+            custom_card_chrome,
+            node_accent,
+            edge_style,
+        } = ctx;
         quad(out, panel, paint.background, Color::TRANSPARENT, 0.0);
         if paint.show_grid {
             grid(out, panel, paint, frame.viewport);
@@ -289,6 +417,51 @@ fn grid(out: &mut DrawList, panel: Rect, paint: GraphPaint, view: jellyflow::Vie
     };
     let scale = paint.scale_factor.clamp(0.25, 8.0);
     let size = (paint.dot_size.clamp(1.0, 6.0) * scale).round().max(1.0) / scale;
+    if let Some(material) = paint.grid_material {
+        let axis_origin_and_phase = |pan: f32, extent: f32| -> Option<(f32, f32)> {
+            let mut ticks = layer.axis_ticks(pan, 0., extent.max(layer.step_px * 5.0), Some(4));
+            let first = ticks.next()?;
+            let mut major_offset = if first.is_major { 0u32 } else { 4 };
+            for step in 1u32..4 {
+                let Some(tick) = ticks.next() else { break };
+                if tick.is_major {
+                    major_offset = step;
+                    break;
+                }
+            }
+            let phase = ((4 - (major_offset % 4)) % 4) as f32;
+            Some((first.pos_px, phase))
+        };
+        if let (Some((ox, px)), Some((oy, py))) = (
+            axis_origin_and_phase(view.pan.x, panel.width),
+            axis_origin_and_phase(view.pan.y, panel.height),
+        ) {
+            let floats = [
+                ox,
+                oy,
+                layer.step_px,
+                size,
+                px,
+                py,
+                scale,
+                0.0,
+                paint.grid_minor.r,
+                paint.grid_minor.g,
+                paint.grid_minor.b,
+                paint.grid_minor.a,
+                paint.grid_major.r,
+                paint.grid_major.g,
+                paint.grid_major.b,
+                paint.grid_major.a,
+            ];
+            let mut payload = [0u8; 64];
+            for (dst, value) in payload.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
+                *dst = value.to_le_bytes();
+            }
+            out.push_material(panel, material, &payload, 1.0, 4);
+            return;
+        }
+    }
     let snap = |pos: f32| ((pos - size * 0.5) * scale).round() / scale;
     let columns = layer.axis_ticks(view.pan.x, 0., panel.width, Some(4));
     for y in layer.axis_ticks(view.pan.y, 0., panel.height, Some(4)) {
@@ -506,6 +679,7 @@ pub(super) fn with_opacity(mut paint: GraphPaint, opacity: f32) -> GraphPaint {
         scale_factor: _,
         show_default_arrows: _,
         show_grid: _,
+        grid_material: _,
         background,
         grid_minor,
         grid_major,

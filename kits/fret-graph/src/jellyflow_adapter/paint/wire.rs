@@ -97,12 +97,14 @@ impl WirePainter {
             if let Some(style) = style {
                 scratch.paint(
                     out,
-                    frame,
-                    commands,
-                    gaps,
-                    live.map(|item| (item, view)),
-                    style,
-                    paint.scale_factor,
+                    StrokeDrawCtx {
+                        frame,
+                        commands,
+                        gaps,
+                        live: live.map(|item| (item, view)),
+                        ink: style,
+                        scale_factor: paint.scale_factor,
+                    },
                 );
             }
         };
@@ -177,29 +179,38 @@ impl WirePainter {
         if let Some(ink) = resolve_edge_ink(input, &palette, fade, |c| c.a > 0.) {
             self.scratch.paint(
                 out,
-                frame,
-                &path.commands,
-                &[],
-                None,
-                &ink,
-                paint.scale_factor,
+                StrokeDrawCtx {
+                    frame,
+                    commands: &path.commands,
+                    gaps: &[],
+                    live: None,
+                    ink: &ink,
+                    scale_factor: paint.scale_factor,
+                },
             );
         }
     }
 }
 
+struct StrokeDrawCtx<'a> {
+    frame: &'a FramePlan,
+    commands: &'a [PathCommand],
+    gaps: &'a [EdgeCrossingGap],
+    live: Option<(&'a EdgePaintItem, &'a CanvasView)>,
+    ink: &'a ResolvedEdgeInk<Color>,
+    scale_factor: f32,
+}
+
 impl StrokeScratch {
-    #[allow(clippy::too_many_arguments)]
-    fn paint(
-        &mut self,
-        out: &mut DrawList,
-        frame: &FramePlan,
-        commands: &[PathCommand],
-        gaps: &[EdgeCrossingGap],
-        live: Option<(&EdgePaintItem, &CanvasView)>,
-        ink: &ResolvedEdgeInk<Color>,
-        scale_factor: f32,
-    ) {
+    fn paint(&mut self, out: &mut DrawList, ctx: StrokeDrawCtx<'_>) {
+        let StrokeDrawCtx {
+            frame,
+            commands,
+            gaps,
+            live,
+            ink,
+            scale_factor,
+        } = ctx;
         let clip = ViewRect::new(ViewPoint::default(), frame.viewport_size);
         let tapered =
             ink.tapered && (ink.width_px != ink.end_width_px || ink.role_multiplier != 1.);
@@ -290,10 +301,18 @@ impl StrokeScratch {
             &mut scratch.intervals,
             &mut scratch.run,
             |run| {
-                if tapered || !ribbon.fades.is_empty() {
+                if tapered {
                     ribbon.paint_run(out, run, &prepared, ink);
                 } else {
-                    paint_uniform_run(out, run, &prepared, ink, scale_factor);
+                    paint_uniform_run(
+                        out,
+                        run,
+                        &prepared,
+                        ink,
+                        &ribbon.fades,
+                        &ribbon.stops,
+                        scale_factor,
+                    );
                 }
             },
         );
@@ -325,8 +344,9 @@ impl RibbonPainter {
                     self.stops.extend([span.start + delta, span.end - delta]);
                 }
             }
-            if ink.has_gradient {
-                let n = (prepared.total_length_px / 5.).ceil().clamp(1., 1024.) as usize;
+            if tapered && ink.has_gradient {
+                let step = (prepared.total_length_px / 48.).max(12.);
+                let n = (prepared.total_length_px / step).ceil().clamp(1., 64.) as usize;
                 self.stops
                     .extend((1..n).map(|i| prepared.total_length_px * i as f64 / n as f64));
             }
@@ -379,41 +399,101 @@ fn paint_uniform_run(
     run: &[StrokeSample],
     prepared: &PreparedEdgeStroke,
     ink: &ResolvedEdgeInk<Color>,
+    fades: &[Range<f64>],
+    stops: &[f64],
     scale_factor: f32,
 ) {
-    let mut overlap = 0.0;
-    for pair in run.windows(2) {
-        let [a, b] = [pair[0], pair[1]];
+    let mut overlap = 0.0f32;
+    let mut prev_opaque = false;
+    let emit_subspan = |out: &mut DrawList,
+                        a: StrokeSample,
+                        b: StrokeSample,
+                        d0: f64,
+                        d1: f64,
+                        overlap: &mut f32,
+                        prev_opaque: &mut bool| {
         let span = b.distance_px - a.distance_px;
-        // Sample color even on long straight segments.
+        let sub_span = d1 - d0;
+        if span <= 0. || sub_span <= 0. {
+            return;
+        }
+        let p_at = |d: f64| {
+            let u = ((d - a.distance_px) / span).clamp(0., 1.) as f32;
+            [
+                a.point.x + (b.point.x - a.point.x) * u,
+                a.point.y + (b.point.y - a.point.y) * u,
+            ]
+        };
         let n = if ink.has_gradient {
-            (span / 5.).ceil().clamp(1., 128.) as usize
+            let step = (prepared.total_length_px / 36.).max(12.);
+            (sub_span / step).ceil().clamp(1., 48.) as usize
         } else {
             1
         };
-        let mut from = xy(a.point);
+        let mut from = p_at(d0);
         for i in 1..=n {
-            let t = i as f32 / n as f32;
-            let to = [
-                a.point.x + (b.point.x - a.point.x) * t,
-                a.point.y + (b.point.y - a.point.y) * t,
-            ];
-            let mid = prepared
-                .interval
-                .progress(a.distance_px + span * (i as f64 - 0.5) / n as f64)
-                as f32;
-            let color = mix(ink.start_color, ink.end_color, mid);
+            let seg_d0 = d0 + sub_span * (i - 1) as f64 / n as f64;
+            let seg_d1 = d0 + sub_span * i as f64 / n as f64;
+            let to = p_at(seg_d1);
+            let mid_d = (seg_d0 + seg_d1) * 0.5;
+            let mid = prepared.interval.progress(mid_d) as f32;
+            let mut color = mix(ink.start_color, ink.end_color, mid);
+            if !fades.is_empty() {
+                color = fade(color, crossing_coverage(fades, mid_d));
+            }
+            let seg_len = (seg_d1 - seg_d0) as f32;
+            let opaque = color.a >= 1.0;
             // Cover the antialiased butt joint inside an opaque run. Keep
-            // exact ends at dashes, crossing gaps and translucent fades.
+            // exact ends at dashes, crossing gaps and translucent halo fades.
             let mut start = from;
-            if color.a >= 1.0 && span > 0. {
-                let factor = overlap * n as f32 / span as f32;
+            if opaque && *prev_opaque && seg_len > 0. {
+                let factor = *overlap / seg_len;
                 start[0] -= (to[0] - from[0]) * factor;
                 start[1] -= (to[1] - from[1]) * factor;
             }
-            overlap = (0.5 / scale_factor.max(0.5)).min(span as f32 / n as f32);
-            Painter2D::emit_segments(out, [[start, to]], stroke(color, ink.width_px));
+            *overlap = (0.5 / scale_factor.max(0.5)).min(seg_len);
+            *prev_opaque = opaque;
+            if color.a > 0. {
+                Painter2D::emit_segments(out, [[start, to]], stroke(color, ink.width_px));
+            }
             from = to;
+        }
+    };
+    for pair in run.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if stops.is_empty() {
+            emit_subspan(
+                out,
+                a,
+                b,
+                a.distance_px,
+                b.distance_px,
+                &mut overlap,
+                &mut prev_opaque,
+            );
+            continue;
+        }
+        let mut cursor = a.distance_px;
+        let idx = stops.partition_point(|&s| s <= cursor);
+        for &stop in &stops[idx..] {
+            if stop >= b.distance_px {
+                break;
+            }
+            if stop > cursor {
+                emit_subspan(out, a, b, cursor, stop, &mut overlap, &mut prev_opaque);
+                cursor = stop;
+            }
+        }
+        if b.distance_px > cursor {
+            emit_subspan(
+                out,
+                a,
+                b,
+                cursor,
+                b.distance_px,
+                &mut overlap,
+                &mut prev_opaque,
+            );
         }
     }
 }

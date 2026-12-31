@@ -7,7 +7,7 @@ use fret_core::{
 };
 use fret_data::{BlueprintError, DataStore, frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_graph::{
-    CardSlot, GraphPaint, RetainedCards,
+    CardSlot, GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GraphPaint, RetainedCards,
     jellyflow_adapter::{EdgeInk, JellyflowFretBridge},
 };
 use fret_host::{
@@ -386,17 +386,32 @@ impl CardViews {
         tree.set_control_hidden(self.group_label, group.is_none());
         if let Some(item) = group {
             use fret_core::layout::{Length, Position};
-            let _ = tree.node_mut(self.group_label).and_then(|mut node| {
-                node.edit_style(|s| {
-                    s.position = Position::Absolute;
-                    s.inset.left = Some(Length::Px(item.screen_top_left.x));
-                    s.inset.top = Length::Px(item.screen_top_left.y);
-                    s.w = None;
-                    s.width = Length::Px(item.screen_size.width);
-                    s.h = None;
-                    s.height = Length::Px(28. * frame.viewport.zoom.clamp(0.45, 1.45));
-                })
+            let left = Some(Length::Px(item.screen_top_left.x));
+            let top = Length::Px(item.screen_top_left.y);
+            let width = Length::Px(item.screen_size.width);
+            let height = Length::Px(28. * frame.viewport.zoom.clamp(0.45, 1.45));
+            let unchanged = tree.style(self.group_label).is_some_and(|s| {
+                s.position == Position::Absolute
+                    && s.inset.left == left
+                    && s.inset.top == top
+                    && s.w.is_none()
+                    && s.width == width
+                    && s.h.is_none()
+                    && s.height == height
             });
+            if !unchanged {
+                let _ = tree.node_mut(self.group_label).and_then(|mut node| {
+                    node.edit_style(|s| {
+                        s.position = Position::Absolute;
+                        s.inset.left = left;
+                        s.inset.top = top;
+                        s.w = None;
+                        s.width = width;
+                        s.h = None;
+                        s.height = height;
+                    })
+                });
+            }
         }
         for (index, item) in frame.foreground_nodes.iter().enumerate() {
             let Some(view) = self.views.iter_mut().find(|v| v.id == item.id) else {
@@ -407,37 +422,52 @@ impl CardViews {
                 bridge.project_slot_semantics(tree, item, &self.slots);
                 view.selected = Some(item.selected);
             }
+            let z = index as i32;
+            let opacity = if item.muted { 0.58 } else { 1. };
             let root = self.slots.get(item.id).unwrap().root();
-            let _ = tree.node_mut(root).and_then(|mut node| {
-                node.edit_style(|s| {
-                    s.z_index = index as i32;
-                    s.opacity = if item.muted { 0.58 } else { 1. };
-                })
-            });
+            let unchanged = tree
+                .style(root)
+                .is_some_and(|s| s.z_index == z && s.opacity == opacity);
+            if !unchanged {
+                let _ = tree.node_mut(root).and_then(|mut node| {
+                    node.edit_style(|s| {
+                        s.z_index = z;
+                        s.opacity = opacity;
+                    })
+                });
+            }
         }
-        for &(port, socket, ty) in &self.sockets {
+        let light = is_light_paint(&paint);
+        for &(port, node, ty) in &self.sockets {
             let hovered = frame.presentation.hovered_port == Some(port);
             let compatible = bridge.port_compatibility(port);
             let color = match compatible {
                 Some(true) => paint.connection_ok,
                 Some(false) if hovered => paint.connection_rejected,
-                _ => ty.color(is_light_paint(&paint)),
+                _ => ty.color(light),
             };
-            let _ = tree.node_mut(socket).and_then(|mut node| {
-                node.edit_style(|s| {
-                    s.background = color;
-                    s.border_color = if hovered {
-                        paint.selection
-                    } else {
-                        paint.background
-                    };
-                    s.opacity = if !hovered && compatible == Some(false) {
-                        0.3
-                    } else {
-                        1.
-                    };
-                })
+            let border = if hovered {
+                paint.selection
+            } else {
+                paint.background
+            };
+            let opacity: f32 = if !hovered && compatible == Some(false) {
+                0.3
+            } else {
+                1.
+            };
+            let unchanged = tree.style(node).is_some_and(|s| {
+                s.background == color && s.border_color == border && s.opacity == opacity
             });
+            if !unchanged {
+                let _ = tree.node_mut(node).and_then(|mut node| {
+                    node.edit_style(|s| {
+                        s.background = color;
+                        s.border_color = border;
+                        s.opacity = opacity;
+                    })
+                });
+            }
         }
     }
 }
@@ -725,6 +755,7 @@ impl Workbench {
 
     pub(super) fn prepare_frame(&mut self, input: SurfaceFrameInput) {
         self.input = Some(input);
+        self.paint.scale_factor = input.scale_factor();
         self.frame_pending = true;
     }
 
@@ -760,6 +791,7 @@ impl HostApp for Workbench {
 
     fn on_gpu_recovered(&mut self, _: &mut SharedGpuContext) {
         self.preview = None;
+        self.paint.grid_material = None;
     }
 
     fn before_frame(
@@ -771,6 +803,14 @@ impl HostApp for Workbench {
         input: SurfaceFrameInput,
         _: &mut TextLayoutCache,
     ) -> FrameRequests {
+        if self.paint.grid_material.is_none() {
+            self.paint.grid_material = Some(fret_wgpu::register_quad_material(
+                &gpu.device,
+                &mut gpu.renderer,
+                GRAPH_GRID_MATERIAL,
+                GRAPH_GRID_SHADER_WGSL,
+            ));
+        }
         self.preview
             .get_or_insert_with(|| Sphere::new(&gpu.device, &mut gpu.renderer))
             .draw(&gpu.queue, encoder, self.material);

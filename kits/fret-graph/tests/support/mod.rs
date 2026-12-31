@@ -25,6 +25,8 @@ impl Canvas {
             fret_base::CONTROL_TAGS,
         )
         .unwrap();
+        ui.tree
+            .set_shortcut_platform(fret_core::input::ShortcutPlatform::Control);
         ui.pump(Duration::ZERO).unwrap();
         let pane = ui.tree.find_by_key(ui.root(), "pane").unwrap();
         engine.hide_minimap_override();
