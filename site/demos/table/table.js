@@ -24,7 +24,10 @@ function fallback(error) {
   byId('fallback').hidden = false;
   capability('Preview', message(error));
   for (const {renderer} of backends.values()) renderer.free();
+  backends.clear();
+  backend = undefined;
   studio?.free();
+  studio = undefined;
 }
 
 function wake() {
@@ -34,6 +37,7 @@ function wake() {
 
 function draw(now) {
   frame = undefined;
+  if (signal.aborted || !backend || backend.lost) return;
   try {
     const delay = studio.tick(now);
     const retry = backend.renderer.present(studio);
@@ -48,9 +52,12 @@ function draw(now) {
     const next = `${preset.selectedOptions[0].text} · ${state.summary} · ${selected}`;
     const summary = `${next} · ${state.draw_commands} commands${calls}`;
     if (byId('telemetry').textContent !== summary) byId('telemetry').textContent = summary;
-    if (next !== lastAnnouncement) {
-      announce.textContent = next;
-      lastAnnouncement = next;
+    // Visible row ranges change on every scroll. Only announce user actions.
+    const announcement = [preset.selectedOptions[0].text, state.filter, state.focus_label, selected]
+      .filter(Boolean).join(' · ');
+    if (announcement !== lastAnnouncement) {
+      announce.textContent = announcement;
+      lastAnnouncement = announcement;
     }
     if (retry || delay === 0) wake();
     else if (delay !== undefined) deadline = setTimeout(wake, delay);
@@ -65,6 +72,7 @@ function draw(now) {
 }
 
 async function switchTo(name, reason) {
+  if (signal.aborted) return;
   toggle.disabled = true;
   const reused = backends.has(name);
   try {
@@ -74,7 +82,19 @@ async function switchTo(name, reason) {
         ? await wasm.TableGpu.create(element, wake)
         : new wasm.TableCpu(element);
       if (signal.aborted) { renderer.free(); return; }
-      backends.set(name, {name, element, renderer});
+      const entry = {name, element, renderer, lost: false};
+      if (name === 'Canvas2D') {
+        element.addEventListener('contextlost', (event) => {
+          event.preventDefault();
+          entry.lost = true;
+        }, {signal});
+        element.addEventListener('contextrestored', () => {
+          entry.lost = false;
+          renderer.invalidate();
+          if (backend === entry) wake();
+        }, {signal});
+      }
+      backends.set(name, entry);
     }
     const next = backends.get(name);
     next.renderer.activate(studio);
@@ -86,6 +106,7 @@ async function switchTo(name, reason) {
     capability(name, reason ? `WebGPU unavailable. ${message(reason)}` : 'Asset workbench', true);
     wake();
   } catch (error) {
+    if (signal.aborted) return;
     if (name === 'WebGPU') {
       const dead = backends.get('WebGPU');
       if (dead) {
@@ -93,7 +114,7 @@ async function switchTo(name, reason) {
         if (backend === dead) backend = undefined;
         dead.renderer.free();
       }
-      if (reused && !signal.aborted) return switchTo('WebGPU', reason);
+      if (reused) return switchTo('WebGPU', reason);
       return switchTo('Canvas2D', error);
     }
     fallback(error);
@@ -101,6 +122,7 @@ async function switchTo(name, reason) {
 }
 
 function resize() {
+  if (signal.aborted) return;
   studio.resize(surface.clientWidth, surface.clientHeight, window.devicePixelRatio || 1);
   wake();
 }

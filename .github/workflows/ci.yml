@@ -170,6 +170,8 @@ jobs:
           cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features editor --bin editor-bench
           cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features graph --bin graph-bench --all-targets -- -D warnings
           cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features graph --bin graph-bench
+          cargo test --locked --manifest-path benches/fret-bench/Cargo.toml --features table --bin table-bench
+          cargo clippy --locked --manifest-path benches/fret-bench/Cargo.toml --features table --bin table-bench --all-targets -- -D warnings
           # The Zed extension does not commit its lockfile.
           cargo generate-lockfile --manifest-path editors/zed/Cargo.toml
           cargo check --locked --manifest-path editors/zed/Cargo.toml

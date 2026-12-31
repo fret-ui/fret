@@ -5,7 +5,7 @@
 .table .flagship-hint { background: var(--demo-panel); }
 .table #backend-toggle, .table #telemetry { margin-inline-start: auto; }
 .table #viewport { overflow-x: auto; overscroll-behavior-inline: contain; }
-.table #surface { height: clamp(440px, 70vh, 960px); user-select: none; touch-action: none; }
+.table #surface { min-width: 320px; height: clamp(440px, 70vh, 960px); user-select: none; touch-action: none; }
 .table #surface:focus-visible { outline: 2px solid var(--accent); }
 .table .example-source {
   display: flex;

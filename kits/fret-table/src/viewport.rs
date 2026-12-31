@@ -101,6 +101,11 @@ pub struct TableWindowBuffers {
 }
 
 impl TableWindowBuffers {
+    /// Borrows the last assembled window, if one has been projected into this storage.
+    pub fn current(&self) -> Option<&TableWindow> {
+        self.window.as_ref()
+    }
+
     pub(crate) fn update(
         &mut self,
         assemble: impl FnOnce(Option<TableWindow>) -> TableWindow,

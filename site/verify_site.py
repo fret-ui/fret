@@ -166,7 +166,8 @@ WASM_BUNDLES = {
     "demos/rich-editor/pkg/rich_editor_web": 1_740_000,
     # Node Graph measured 4,670,489 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/node-graph/pkg/node_graph_web": 5_138_000,
-    "demos/table/pkg/table_web": 5_000_000,
+    # Table & Grid measured 4,230,886 B (Rust 1.100.0, wasm-opt 134, no source features).
+    "demos/table/pkg/table_web": 4_660_000,
     # Dopesheet measured 4,488,540 B (Rust 1.100.0, wasm-opt 134, no source features).
     "demos/dopesheet/pkg/dopesheet_web": 4_940_000,
     # Release + wasm-bindgen gzip before wasm-opt: 5,457,049 and 5,659,140 bytes.
@@ -499,7 +500,7 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "demos/rich-editor/index.html": {"main", "fallback", "surface", "keys", "controls", "document", "theme",
                                          "direction", "stream", "editor-input", "telemetry", "capability"},
         "demos/table/index.html": {"main", "fallback", "workbench", "viewport", "surface", "keys", "controls",
-                                   "theme", "direction", "preset", "select-all", "clear-selection", "reset",
+                                   "theme", "direction", "preset", "filter", "filter-controls", "select-all", "clear-selection", "reset",
                                    "backend-toggle", "telemetry", "status", "capability", "a11y-announce"},
         "demos/dopesheet/index.html": {"main", "fallback", "workbench", "viewport", "surface", "keys", "controls",
                                       "theme", "mode", "preset", "fit", "reset", "backend-toggle", "telemetry",

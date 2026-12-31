@@ -414,20 +414,26 @@ impl Workload for TableScene {
             return;
         }
         let max_x = WIDE as f64 * COL;
-        self.scroll = [(max_x - WIDTH) / 2., 87_500. * ROW];
+        const TOP_ROW: usize = 87_500;
+        self.scroll = [(max_x - WIDTH) / 2., TOP_ROW as f64 * ROW];
         let table = &mut self.tables.get_mut(self.body).unwrap().table;
         // Two independent corners. Their contributions grow, overlap and retract
         // without committing or enumerating the covered cells.
         let span = 32 - (i % 64).abs_diff(32);
-        // The second seat's moving edge crosses the fixed viewport each cycle.
-        let extent = 40 + span * 30;
+        // Only the peak covers the entire viewport. Consecutive full frames
+        // would completely mask the second seat's moving corner.
+        let extent = if span == 32 {
+            WIDE
+        } else {
+            40 + span * (TOP_ROW / 100 - 40) / 31
+        };
         for (seat, start, x, y) in [
             (SeatId::PRIMARY, [0., 0.], extent, extent * 100),
             (
                 SeatId(2),
                 [max_x, ROWS as f64 * ROW],
-                516 - span,
-                85_000 - span * 2_000,
+                496 + span % 9,
+                TOP_ROW + 1 + span % 19,
             ),
         ] {
             table.preview_marquee(
@@ -932,7 +938,7 @@ mod tests {
     fn hundred_million_cells_preview_two_seats_without_allocating() {
         let (mut surface, mut scene) = TableScene::new(true);
         let initial = step(&mut surface, &mut scene, 0);
-        assert_eq!(initial.selected, 40 * 4000 + 484 * 15000);
+        assert_eq!(initial.selected, 40 * 4000 + 504 * 12_499);
         let window = scene.window(&mut surface.tree);
         assert_eq!(
             (window.row_count(), window.column_count()),
@@ -943,8 +949,8 @@ mod tests {
             for i in 1..=64 {
                 scene.input(i);
                 let t = 32 - i.abs_diff(32);
-                let a = 40 + 30 * t;
-                let (width, height) = (484 + t, 15_000 + 2000 * t);
+                let a = if t == 32 { 1000 } else { 40 + t * 835 / 31 };
+                let (width, height) = (504 - t % 9, 12_499 - t % 19);
                 let overlap =
                     (a + width).saturating_sub(1000) * (a * 100 + height).saturating_sub(100_000);
                 assert_eq!(scene.selected, 100 * a * a + width * height - overlap);
@@ -958,9 +964,25 @@ mod tests {
             initial.selected
         );
         check_frame(&surface);
+        // Inspect the actual selected fills after extraction, including the
+        // transitions into and out of the all-selected frame.
+        fn painted(surface: &Surface) -> usize {
+            let commands = surface.output.list.commands();
+            commands
+                .iter()
+                .filter(
+                    |cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == rgb(0x22518a)),
+                )
+                .count()
+        }
+        let mut previous = painted(&surface);
+        assert!(previous > 0);
         let frames = allocation_counter::measure(|| {
-            for i in [12, 16, 21, 32, 48, 64] {
+            for i in 1..=64 {
                 step(&mut surface, &mut scene, i);
+                let current = painted(&surface);
+                assert_ne!(current, previous, "visible selection at frame {i}");
+                previous = current;
             }
         });
         assert_eq!(frames.bytes_total, 0, "warmed CPU through paint");

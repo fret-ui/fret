@@ -455,26 +455,26 @@ cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features dop
 
 The [table-bench](../benches/fret-bench/src/bin/table_bench.rs) harness (`--features table`) measures real-GPU (`Offscreen`, `1280 × 720` logical, `2560 × 1440` physical @ DPR `2.0`, `Rgba8Unorm`, Rust `1.100.0`, `--release`, `128` samples, Noto Sans text shaping) throughput across `fret-table` (relational data table powered by `gridloom-core`) and `fret-grid` (zero-external-engine 2D spatial tile & matrix grid):
 
-1. **`TableVirtualScroll100k`**: 100,000 flat rows × 16 columns (2 pinned left + 12 scrollable center + 2 pinned right), sorted with live facet counts, scrolling simultaneously on both axes.
-2. **`TableCellMarquee100M`**: 100,000 rows × 1,000 columns (**100,000,000 cells**) driving dual-seat bounded rectangular cell-marquee expansion, overlap, shrinkage, and union `selected_cell_count()` queries every frame.
+1. **`TableVirtualScroll100k`**: 100,000 flat rows × 16 columns (2 pinned left + 12 scrollable center + 2 pinned right), pre-sorted by descending order number, with status facets verified during setup. Measured frames scroll both axes.
+2. **`TableCellMarquee100M`**: 100,000 rows × 1,000 columns (**100,000,000 cells**) driving dual-seat bounded rectangular cell-marquee expansion, overlap, shrinkage, and union `selected_cell_count()` queries every frame. The second seat sweeps the visible cells so the selected fills change on each frame.
 3. **`GridAssetCatalog50k`**: 50,000 categorized assets across 625 sections in `GridLayout::Responsive` with sticky headers, continuous vertical scroll, periodic width reflow, and lazy `AllExcept` `selected_view().len()` counting.
 4. **`GridSparseInventoryMatrix`**: 200 × 200 sparse `GridLayout::Matrix` populated with 11,429 inventory items, scrolling diagonally with live hover, selection, and bidirectional cell lookups.
 
 ### Table & grid frame times on Metal (`--release`, Apple M4 Pro, 2560 × 1440 @ DPR 2.0)
 
-`CPU max alloc` measures peak host-thread allocations from input through draw-list extraction (`cpu_max_allocated_bytes`, excluding `wgpu` driver overhead); `Input max alloc` covers the input/query stage alone.
+`CPU max alloc` measures peak host-thread allocations from input through draw-list extraction (`cpu_max_allocated_bytes`, excluding `wgpu` driver overhead); `Input max alloc` covers the input/query stage alone. Measurements use `FRET_BENCH_WARMUP=16` (plus initial scene warmup) and `128` measured samples per workload.
 
 | Workload | `input` p50 | `layout` p50 | `paint` p50 | `wgpu_prepare` p50 | `wgpu_render` p50 | **Total p50 / p95** | Peak draw calls | Instance upload | `Input` / `CPU` max alloc |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `TableVirtualScroll100k` | 0.0005 ms | 2.017 ms | 0.329 ms | 0.966 ms | 1.418 ms | **4.685 / 9.894 ms** | **4** | 103,152 B | **0 B** / 262,948 B |
-| `TableCellMarquee100M` | 0.0010 ms | 0.280 ms | 0.001 ms | 0.002 ms | 0.503 ms | **0.808 / 1.332 ms** | **2** | 12,176 B | **0 B** / **0 B** |
-| `GridAssetCatalog50k` | 0.0010 ms | 0.313 ms | 0.059 ms | 0.687 ms | 0.817 ms | **1.917 / 2.545 ms** | **5** | 88,160 B | 76,352 B / 618,546 B |
-| `GridSparseInventoryMatrix` | 0.0029 ms | 0.567 ms | 0.143 ms | 0.682 ms | 0.871 ms | **2.294 / 2.852 ms** | **3** | 68,672 B | **0 B** / 554,024 B |
+| `TableVirtualScroll100k` | 0.0004 ms | 1.968 ms | 0.332 ms | 0.956 ms | 1.372 ms | **4.604 / 5.806 ms** | **4** | 103,152 B | **0 B** / 263,361 B |
+| `TableCellMarquee100M` | 0.0018 ms | 0.306 ms | 0.165 ms | 0.172 ms | 1.695 ms | **2.335 / 2.559 ms** | **2** | 12,432 B | **0 B** / **0 B** |
+| `GridAssetCatalog50k` | 0.0010 ms | 0.277 ms | 0.054 ms | 0.671 ms | 0.839 ms | **1.876 / 2.776 ms** | **5** | 88,160 B | 76,352 B / 420,196 B |
+| `GridSparseInventoryMatrix` | 0.0018 ms | 0.470 ms | 0.128 ms | 0.624 ms | 0.830 ms | **2.064 / 2.285 ms** | **3** | 68,672 B | **0 B** / 554,289 B |
 
-In `TableCellMarquee100M`, dual-seat marquee preview updates plus union cell counting complete in **`0.0010 ms` p50 / `0.0034 ms` p95** with **`0 B`** host-thread allocation across the entire input-to-draw-list frame.
+In `TableCellMarquee100M`, every measured frame updates dual-seat bounded cell-marquee regions across 100,000,000 cells, computes exact union cell counts (`0.0018 ms` p50 / `0.0043 ms` p95), and repaints changed visible cell selection fills with **`0 B`** host-thread allocation across the entire input-to-draw-list frame.
 
 ### Reproduce the table & grid benchmark run
 
 ```bash
-cargo run --manifest-path benches/fret-bench/Cargo.toml --release --features table --bin table-bench
+FRET_BENCH_WARMUP=16 cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --features table --bin table-bench
 ```

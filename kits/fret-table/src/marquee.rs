@@ -134,6 +134,28 @@ impl MarqueeViewport {
 }
 
 impl Table {
+    /// Projects a rectangle to row ranks and per-pane column ranks without changing
+    /// selection. These geometric spans include disabled cells and synthetic rows.
+    /// Whole-row marquees leave all three column spans empty.
+    pub fn marquee_ranges(
+        &mut self,
+        marquee: TableMarquee,
+    ) -> Option<(Range<usize>, [Range<usize>; 3])> {
+        if !valid(marquee) {
+            return None;
+        }
+        self.prepare_rows();
+        let rows = overlapping_rows(self.engine.row_axis(), interval(marquee, 1));
+        let ranges = match marquee.target {
+            MarqueeTarget::Rows => std::array::from_fn(|_| 0..0),
+            MarqueeTarget::Cells => self
+                .columns
+                .view(self.engine.solved_columns())
+                .overlapping(interval(marquee, 0), self.direction),
+        };
+        Some((rows, ranges))
+    }
+
     /// Selects a content rectangle immediately. Additive selection preserves existing keys.
     pub fn select_marquee(&mut self, marquee: TableMarquee, additive: bool) -> bool {
         if !valid(marquee) {
@@ -174,11 +196,9 @@ impl Table {
         denied_rows: impl Iterator<Item = &'a RowKey>,
         denied_cells: impl Iterator<Item = &'a CellKey> + Clone,
     ) -> bool {
-        if !valid(marquee) {
+        let Some((rows, ranges)) = self.marquee_ranges(marquee) else {
             return false;
-        }
-        self.prepare_rows();
-        let rows = overlapping_rows(self.engine.row_axis(), interval(marquee, 1));
+        };
         match marquee.target {
             MarqueeTarget::Rows => {
                 let topology = row_topology(
@@ -198,7 +218,6 @@ impl Table {
             }
             MarqueeTarget::Cells => {
                 let columns = self.columns.view(self.engine.solved_columns());
-                let ranges = columns.overlapping(interval(marquee, 0), self.direction);
                 if self.selected_cells.mode() == SelectionMode::Single {
                     // Only the first eligible cell can contribute in single mode.
                     let rows = if ranges.iter().all(Range::is_empty) {

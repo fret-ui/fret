@@ -56,12 +56,13 @@ impl Surface {
 }
 
 #[derive(Serialize)]
-struct Telemetry {
+struct Telemetry<'a> {
     preset: &'static str,
     theme: &'static str,
     filter: &'static str,
     cursor: &'static str,
-    summary: String,
+    summary: &'a str,
+    focus_label: &'a str,
     selected: usize,
     unit: &'static str,
     draw_commands: usize,
@@ -82,22 +83,28 @@ pub struct TableWeb {
     damage: DamageRegion,
     draw_calls: Option<u32>,
     theme: &'static str,
+    chrome_dirty: bool,
 }
 
-fn publish(store: &mut DataStore, scene: &Scene, theme: &str) -> Result<()> {
+fn publish_chrome(store: &mut DataStore, scene: &Scene, theme: &str) -> Result<()> {
     let (title, hint) = scene.heading();
-    let (count, unit) = scene.selected();
     for (key, value) in [
         ("studio.theme", theme),
         ("studio.title", title),
         ("studio.hint", hint),
         ("studio.facet", scene.filter()),
-        ("studio.summary", &scene.summary()),
-        ("studio.selection", &format!("{count} {unit} selected")),
     ] {
         let path = store.path(key);
         store.try_set(path, value.into())?;
     }
+    Ok(())
+}
+fn publish_status(store: &mut DataStore, scene: &Scene) -> Result<()> {
+    let (count, unit) = scene.selected();
+    let summary = store.path("studio.summary");
+    let selection = store.path("studio.selection");
+    store.try_set(summary, scene.summary.as_str().into())?;
+    store.try_set(selection, format!("{count} {unit} selected").into())?;
     Ok(())
 }
 impl TableWeb {
@@ -117,7 +124,8 @@ impl TableWeb {
         tree.set_reduced_motion(reduced);
         let mut store = DataStore::new();
         let scene = Scene::new(scene::PRESETS[0])?;
-        publish(&mut store, &scene, "dark")?;
+        publish_chrome(&mut store, &scene, "dark")?;
+        publish_status(&mut store, &scene)?;
         let paths = [
             "studio.theme",
             "studio.title",
@@ -184,14 +192,39 @@ impl TableWeb {
             damage: DamageRegion::FULL,
             draw_calls: None,
             theme: "dark",
+            chrome_dirty: false,
         })
+    }
+    fn canvas_focused(&self) -> bool {
+        self.ui.tree.focused().is_none_or(|id| {
+            id == self.renderer.canvas || self.ui.tree.parent(id) == Some(self.renderer.canvas)
+        })
+    }
+    fn cancel_interaction(&mut self) {
+        let ui = &mut self.ui;
+        let pointer = ui
+            .tree
+            .drag_session()
+            .map(|session| session.pointer())
+            .or_else(|| self.scene.drag.as_ref().map(|d| d.id));
+        if let Some(id) = pointer {
+            ui.controls.dispatch(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.root,
+                InputEvent::PointerCancel { id },
+                DispatchOptions::default(),
+            );
+            self.parked = false;
+        }
+        self.scene.cancel();
     }
     fn dispatch(&mut self, event: InputEvent) -> Result<bool> {
         self.parked = false;
         let ui = &mut self.ui;
         let allow = |_: &UiTree, _, node, payload: &fret_core::input::DragPayload, zone| {
             matches!(&self.scene.view, View::Grid(g)
-                if g.matrix && g.grid.allows_drop_from(&g.grid, node, payload, zone))
+                if g.matrix && self.scene.hover.is_some() && g.grid.allows_drop_from(&g.grid, node, payload, zone))
         };
         let response = ui.controls.dispatch(
             &mut ui.tree,
@@ -201,6 +234,7 @@ impl TableWeb {
             DispatchOptions::default().with_drop_allowed(&allow),
         );
         let batch = ui.runtime().publish([&mut self.mount], |_, _, _, _| {})?;
+        let mut filter = None;
         for item in batch.actions {
             if !item.is_deliverable_in(&ui.tree) {
                 continue;
@@ -210,7 +244,7 @@ impl TableWeb {
                     payload: Some(v), ..
                 } => {
                     if let Some(value) = v.as_str() {
-                        self.scene.set_filter(value)?;
+                        filter = Some(value.to_owned());
                     }
                 }
                 UiAction::DragEnd {
@@ -235,6 +269,9 @@ impl TableWeb {
                 _ => {}
             }
         }
+        if let Some(value) = filter {
+            self.set_filter(&value)?;
+        }
         Ok(response.consumed)
     }
     fn frame(&self) -> PresentableFrame<'_> {
@@ -247,14 +284,19 @@ impl TableWeb {
             damage: self.damage,
         }
     }
-    fn snapshot(&self) -> Telemetry {
+    fn snapshot(&self) -> Telemetry<'_> {
         let (selected, unit) = self.scene.selected();
         Telemetry {
             preset: self.scene.preset,
             theme: self.theme,
             filter: self.scene.filter(),
             cursor: self.scene.cursor(),
-            summary: self.scene.summary(),
+            summary: &self.scene.summary,
+            focus_label: if self.canvas_focused() {
+                &self.scene.focus_label
+            } else {
+                ""
+            },
             selected,
             unit,
             draw_commands: self.ui.list.commands().len(),
@@ -294,23 +336,28 @@ impl TableWeb {
         let scene = &mut self.scene;
         let mount = &mut self.mount;
         let renderer = &mut self.renderer;
-        if scene.dirty {
-            publish(rt.frame.store, scene, self.theme)?;
+        let chrome_changed = std::mem::take(&mut self.chrome_dirty);
+        if chrome_changed {
+            publish_chrome(rt.frame.store, scene, self.theme)?;
+        }
+        // Layout feedback only publishes pending container queries. Resolve
+        // changed chrome geometry first, then publish the current viewport's
+        // footer through the normal mount pass, including scroll-only frames.
+        if chrome_changed || input.needs_layout(rt.frame.tree, rt.frame.text) {
+            rt.flush([&mut *mount])?;
+            rt.layout_for_input(input, SurfaceFrameInput::layout)?;
+        }
+        if scene.dirty || rt.frame.tree.bounds(renderer.canvas) != Some(scene.bounds) {
+            scene.layout(rt.frame.tree, renderer.canvas)?;
+            publish_status(rt.frame.store, scene)?;
+            renderer.dirty = true;
         }
         rt.flush([&mut *mount])?;
         let result = rt.finish_with_layout_feedback(
             input,
             (scene, mount, renderer),
             |_, input, tree, text| input.layout(tree, text),
-            |(scene, mount, renderer), rt| {
-                if scene.dirty || rt.frame.tree.bounds(renderer.canvas) != Some(scene.bounds) {
-                    scene.layout(rt.frame.tree, renderer.canvas)?;
-                    publish(rt.frame.store, scene, self.theme)?;
-                    renderer.dirty = true;
-                }
-                rt.flush([&mut **mount])?;
-                Ok::<_, Box<dyn std::error::Error>>(())
-            },
+            |(_, mount, _), rt| Ok::<_, Box<dyn std::error::Error>>(rt.flush([&mut **mount])?),
             |(scene, mount, renderer), frame| {
                 renderer.prepare(scene, mount, frame, input.scale_factor())?;
                 Ok(Some(renderer))
@@ -351,7 +398,7 @@ impl TableWeb {
     pub fn resize(&mut self, width: f32, height: f32, dpr: f32) {
         let size = Size::with_max_edge(width, height, dpr, 4096);
         if size != self.size {
-            self.scene.cancel();
+            self.cancel_interaction();
             self.size = size;
             self.ui
                 .tree
@@ -359,13 +406,23 @@ impl TableWeb {
         }
     }
     pub fn set_preset(&mut self, name: &str) -> Result<(), String> {
-        let next = Scene::new(name).map_err(|e| e.to_string())?;
+        if !scene::PRESETS.contains(&name) {
+            return Err("Unknown asset view".into());
+        }
+        self.cancel_interaction();
         if let View::Grid(g) = &mut self.scene.view
             && g.matrix
         {
             g.grid.detach_nodes(&mut self.ui.tree, |_, _| {});
         }
-        self.scene = next;
+        if self.scene.preset == name {
+            self.scene.reset().map_err(|e| e.to_string())?;
+        } else {
+            // Release the previous backing data before growing WASM memory.
+            self.scene = Scene::empty(name).map_err(|e| e.to_string())?;
+            self.scene.populate().map_err(|e| e.to_string())?;
+        }
+        self.chrome_dirty = true;
         self.last_raf_ns = None;
         Ok(())
     }
@@ -376,26 +433,34 @@ impl TableWeb {
             "high-contrast" => "high-contrast",
             _ => return Err("Unknown theme".into()),
         };
+        self.chrome_dirty = true;
         self.scene.dirty = true;
         Ok(())
     }
     pub fn set_rtl(&mut self, rtl: bool) {
-        self.scene.cancel();
+        self.cancel_interaction();
         self.ui
             .tree
             .set_root_language(if rtl { Direction::Rtl } else { Direction::Ltr }, None);
     }
     pub fn set_filter(&mut self, value: &str) -> Result<(), String> {
-        self.scene.set_filter(value).map_err(|e| e.to_string())
+        self.cancel_interaction();
+        self.scene.set_filter(value).map_err(|e| e.to_string())?;
+        self.chrome_dirty = true;
+        Ok(())
     }
     pub fn select_all(&mut self) {
+        self.cancel_interaction();
         self.scene.select_all();
     }
     pub fn clear_selection(&mut self) {
+        self.cancel_interaction();
         self.scene.clear();
     }
     pub fn has_selection_or_drag(&self) -> bool {
-        self.scene.drag.is_some() || self.scene.selected().0 != 0
+        self.ui.tree.drag_session().is_some()
+            || self.scene.drag.is_some()
+            || self.scene.selected().0 != 0
     }
     pub fn pointer(
         &mut self,
@@ -406,17 +471,61 @@ impl TableWeb {
         sample: &[f32],
         bits: u8,
     ) -> Result<bool, String> {
-        let [x, y, dx, dy] = *sample else {
+        let pointer = input::pointer_id(device, id);
+        if self.scene.drag.as_ref().is_some_and(|d| d.id != pointer) {
+            return Ok(false);
+        }
+        if matches!(kind, "pointercancel" | "pointerleave") {
+            let active = self.scene.drag.is_some() || self.ui.tree.drag_session().is_some();
+            self.cancel_interaction();
+            if active && kind == "pointercancel" {
+                return Ok(true);
+            }
+            let event = if kind == "pointerleave" {
+                InputEvent::PointerLeave { id: pointer }
+            } else {
+                InputEvent::PointerCancel { id: pointer }
+            };
+            return self.dispatch(event).map_err(|e| e.to_string());
+        }
+        let [x, y, ..] = *sample else {
             return Ok(false);
         };
+        let dx = sample.get(2).copied().unwrap_or_default();
+        let dy = sample.get(3).copied().unwrap_or_default();
+        if ![x, y, dx, dy].into_iter().all(f32::is_finite)
+            || !matches!(kind, "pointerdown" | "pointerup" | "pointermove")
+        {
+            return Ok(false);
+        }
         let r = self.scene.bounds;
         let rtl = self.rtl();
         let mods = input::modifiers(bits);
         self.ui.tree.set_input_modifiers(mods);
         let p = [if rtl { r.width - (x - r.x) } else { x - r.x }, y - r.y];
+        let matrix = matches!(&self.scene.view, View::Grid(g) if g.matrix);
+        let inside = r.contains(x, y);
+        if kind == "pointerdown" && inside && button == 0 {
+            if self.scene.drag.is_some() {
+                self.cancel_interaction();
+            }
+            self.ui.tree.set_focus(Some(self.renderer.canvas));
+        }
+        if matrix
+            && !self.scene.in_content(p)
+            && kind == "pointerup"
+            && (self.ui.tree.drag_session().is_some()
+                || matches!(
+                    self.scene.drag.as_ref().map(|d| d.gesture),
+                    Some(scene::Gesture::Transfer(_))
+                ))
+        {
+            self.cancel_interaction();
+            return Ok(true);
+        }
         let old = self.scene.hover;
         let consumed = (kind != "pointerdown" || button == 0)
-            && self.scene.pointer(&self.ui.tree, kind, id, p, mods);
+            && self.scene.pointer(&self.ui.tree, kind, pointer, p, mods);
         if old != self.scene.hover {
             self.renderer.dirty = true;
             self.ui
@@ -426,8 +535,20 @@ impl TableWeb {
         if consumed {
             return Ok(true);
         }
-        let mirror =
-            rtl && matches!(&self.scene.view,View::Grid(g) if g.matrix) && r.contains(x, y);
+        if matrix && inside && !self.scene.in_content(p) {
+            // The matrix mounts into the full canvas. Treat entering the track
+            // as leaving its item surface, preserving capture for re-entry.
+            return match kind {
+                "pointerdown" => Ok(true),
+                "pointermove" => self
+                    .dispatch(InputEvent::PointerLeave { id: pointer })
+                    .map_err(|e| e.to_string()),
+                _ => self
+                    .dispatch(InputEvent::PointerCancel { id: pointer })
+                    .map_err(|e| e.to_string()),
+            };
+        }
+        let mirror = rtl && matrix && inside;
         let xy = [if mirror { p[0] + r.x } else { x }, y];
         let delta = [if mirror { -dx } else { dx }, dy];
         if let Some(event) = input::pointer(kind, device, id, button, &xy, &delta) {
@@ -437,7 +558,7 @@ impl TableWeb {
         }
     }
     pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, bits: u8) -> bool {
-        if !self.scene.bounds.contains(x, y) {
+        if ![x, y, dx, dy].into_iter().all(f32::is_finite) || !self.scene.bounds.contains(x, y) {
             return false;
         }
         let (dx, dy) = if bits & 1 != 0 && dx == 0. {
@@ -500,7 +621,7 @@ impl TableWeb {
             }
             return Ok(true);
         }
-        if self.scene.key(key, input::modifiers(bits), self.rtl()) {
+        if self.canvas_focused() && self.scene.key(key, input::modifiers(bits), self.rtl()) {
             return Ok(true);
         }
         self.dispatch(input::keyboard(key, code, bits, true, repeat))
@@ -512,7 +633,7 @@ impl TableWeb {
     }
     pub fn window_focus(&mut self, focused: bool) -> Result<(), String> {
         if !focused {
-            self.scene.cancel();
+            self.cancel_interaction();
         }
         self.dispatch(InputEvent::WindowFocus(focused))
             .map_err(|e| e.to_string())?;

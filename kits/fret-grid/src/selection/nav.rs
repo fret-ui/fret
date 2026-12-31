@@ -25,6 +25,25 @@ impl Grid {
         self.selection.active.get(&seat).map(|active| active.column)
     }
 
+    /// Moves the standalone primary cursor to an item and reveals it, leaving
+    /// selection and the range anchor intact.
+    pub fn set_selection_cursor(&mut self, key: &RowKey) -> bool {
+        if self.selection.bound
+            || !self
+                .items(None, SeatId::PRIMARY)
+                .eligibility(key)
+                .is_focusable()
+        {
+            return false;
+        }
+        let Some(cell) = self.cell_of(key) else {
+            return false;
+        };
+        self.set_cursor_for_seat(SeatId::PRIMARY, key.clone());
+        self.reveal_cell(cell);
+        true
+    }
+
     /// Moves to an occupied item in the given direction and scrolls it into view.
     /// Shift extends from the anchor; Ctrl or Command alone moves only the cursor.
     pub fn move_selection(

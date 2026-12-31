@@ -23,6 +23,9 @@ mod presenters {
             studio.draw_calls = None;
             self.presenter.invalidate();
         }
+        pub fn invalidate(&mut self) {
+            self.presenter.invalidate();
+        }
         pub fn present(&mut self, studio: &TableWeb) -> Result<bool, JsError> {
             self.presenter.present_frame(studio.frame())?;
             Ok(false)
@@ -132,6 +135,7 @@ pub(super) struct Renderer {
     pub dirty: bool,
     list: DrawList,
     labels: Vec<LayerLabel>,
+    scratch: String,
     icons: HashMap<&'static str, Icon>,
 }
 impl Renderer {
@@ -166,6 +170,7 @@ impl Renderer {
             dirty: true,
             list: DrawList::new(),
             labels: Vec::new(),
+            scratch: String::new(),
             icons,
         })
     }
@@ -188,22 +193,24 @@ impl Renderer {
             p,
             rtl: frame.tree.root_direction() == Direction::Rtl,
             labels: &mut self.labels,
+            scratch: &mut self.scratch,
             index: 0,
             icons: &self.icons,
             text: frame.text,
             scale,
         };
         let r = scene.bounds;
-        let clip = painter.rect(0., 0., r.width - BAR, r.height - BAR);
+        let content = scene.content_rect();
+        let clip = painter.rect(content.x, content.y, content.width, content.height);
         ctx.with_clip(clip, 0., |ctx| match &scene.view {
             View::Table(s) => painter.table(ctx, s),
             View::Grid(g) => painter.grid(ctx, g),
         });
         for axis in 0..2 {
             let track = if axis == 0 {
-                painter.rect(0., r.height - BAR, r.width, BAR)
+                painter.rect(0., content.height, r.width, BAR)
             } else {
-                painter.rect(r.width - BAR, 0., BAR, r.height - BAR)
+                painter.rect(content.width, 0., BAR, content.height)
             };
             ctx.fill_rect(track, p.base);
             if let Some((start, len)) = scene.thumb(axis) {
@@ -236,6 +243,7 @@ struct Painter<'a> {
     p: Palette,
     rtl: bool,
     labels: &'a mut Vec<LayerLabel>,
+    scratch: &'a mut String,
     index: usize,
     icons: &'a HashMap<&'static str, Icon>,
     text: &'a mut TextLayoutCache,
@@ -255,7 +263,7 @@ impl Painter<'_> {
         &mut self,
         ctx: &mut EditorPaintContext<'_>,
         mut rect: Rect,
-        text: &str,
+        text: impl std::fmt::Display,
         color: Color,
         bold: bool,
     ) {
@@ -264,7 +272,10 @@ impl Painter<'_> {
         }
         let label = &mut self.labels[self.index];
         self.index += 1;
-        label.set_text(text);
+        use std::fmt::Write;
+        self.scratch.clear();
+        write!(self.scratch, "{text}").unwrap();
+        label.set_text(self.scratch);
         label.prepare(self.text, self.scale, 13., bold);
         if self.rtl {
             rect.x += (rect.width - label.width()).max(0.);
@@ -275,7 +286,7 @@ impl Painter<'_> {
         ctx.push_icon(&self.icons[name], r, color);
     }
     fn table(&mut self, ctx: &mut EditorPaintContext<'_>, s: &Sheet) {
-        let w = &s.window;
+        let w = s.window();
         let p = self.p;
         let (tint, accent) = p.tones[1];
         let hover = self.scene.hover;
@@ -287,7 +298,7 @@ impl Painter<'_> {
                 .and_then(|pt| s.divider(pt[0]))
                 .map(|c| c.index),
         };
-        let height = self.scene.bounds.height - BAR;
+        let height = self.scene.content_rect().height;
         let width = w.viewport[0] as f32;
         ctx.fill_rect(self.rect(0., 0., width, HEADER), p.raised);
         for c in w.columns.iter().filter(|c| c.visible) {
@@ -342,17 +353,13 @@ impl Painter<'_> {
                         self.label(
                             ctx,
                             self.rect(x + cw - 16., 0., 13., HEADER),
-                            &(i + 1).to_string(),
+                            i + 1,
                             accent,
                             true,
                         );
                     }
                 }
-                let handle = if c.pin == ColumnPin::Right {
-                    x
-                } else {
-                    x + cw - 2.
-                };
+                let handle = Sheet::handle(c);
                 ctx.fill_rect(self.rect(handle, 12., 2., 16.), p.grip);
                 ctx.with_clip(self.rect(x, HEADER, cw, height - HEADER), 0., |ctx| {
                     for row in &w.rows {
@@ -367,8 +374,7 @@ impl Painter<'_> {
                         let h = row.height as f32;
                         let cell = Cell::new(row.index, c.index);
                         let r = self.rect(x, y, cw, h);
-                        let selected =
-                            s.table.cell_selected(key, &c.key) || s.table.is_row_selected(key);
+                        let selected = s.selected_at(cell, key, &c.key);
                         let bg = if selected {
                             tint
                         } else if active.is_some_and(|a| a.row == cell.row) {
@@ -471,17 +477,17 @@ impl Painter<'_> {
                                 self.label(
                                     ctx,
                                     self.rect(left + len + 10., y, 44., h),
-                                    &format!("{n}%"),
+                                    format_args!("{n}%"),
                                     ink,
                                     false,
                                 );
                             }
                             _ => {
                                 let value = match c.key.as_str() {
-                                    "Version" => format!("v{n:02}"),
-                                    "Size" => format!("{:.1} MB", n as f32 / 10.),
-                                    "Triangles" => format!("{},{:03}", n / 1000, n % 1000),
-                                    "Updated" => format!("Jun {n:02}"),
+                                    "Version" => format_args!("v{n:02}"),
+                                    "Size" => format_args!("{:.1} MB", n as f32 / 10.),
+                                    "Triangles" => format_args!("{},{:03}", n / 1000, n % 1000),
+                                    "Updated" => format_args!("Jun {n:02}"),
                                     "Owner" => {
                                         let tone = text.as_bytes()[0] as usize % 4;
                                         let (bg, fg) = p.tones[tone];
@@ -498,19 +504,21 @@ impl Painter<'_> {
                                             true,
                                         );
                                         left += 30.;
-                                        text.into()
+                                        format_args!("{text}")
                                     }
-                                    _ if v.is_none() => "–".into(),
-                                    _ if text.is_empty() => format!("{:.1} MB", n as f32 / 10.),
-                                    _ => text.into(),
+                                    _ if v.is_none() => format_args!("–"),
+                                    _ if text.is_empty() => {
+                                        format_args!("{:.1} MB", n as f32 / 10.)
+                                    }
+                                    _ => format_args!("{text}"),
                                 };
-                                if c.index == 0 && s.table.is_row_selected(key) {
+                                if c.index == 0 && selected {
                                     ink = accent;
                                 }
                                 self.label(
                                     ctx,
                                     self.rect(left, y, x + cw - left - 6., h),
-                                    &value,
+                                    value,
                                     ink,
                                     false,
                                 );
@@ -523,8 +531,7 @@ impl Painter<'_> {
                                         return false;
                                     };
                                     s.table.columns().get(ci).is_some_and(|c| {
-                                        s.table.is_row_selected(k)
-                                            || s.table.cell_selected(k, &c.key)
+                                        s.selected_at(Cell::new(ri, ci), k, &c.key)
                                     })
                                 })
                             };
@@ -617,7 +624,7 @@ impl Painter<'_> {
                         .item(key)
                         .and_then(|i| i.value.as_u64())
                         .unwrap_or_default() as usize;
-                    let idx = (id * 7 + id / 5) % 4;
+                    let idx = item_type(id);
                     let (bg, fg) = p.tones[idx];
                     let selected = g.grid.selected_view().contains(key);
                     let focused = g.grid.selection_cursor() == Some(key);
@@ -666,7 +673,7 @@ impl Painter<'_> {
                         self.label(
                             ctx,
                             self.rect(x + 15., y + 46., w - 30., 24.),
-                            &format!("{} {:02}", TYPES[idx], id + 1),
+                            format_args!("{} {:02}", TYPES[idx], id + 1),
                             p.ink,
                             true,
                         );
@@ -674,14 +681,14 @@ impl Painter<'_> {
                         self.label(
                             ctx,
                             self.rect(x + 15., y + 56., w - 30., 22.),
-                            &format!("{} {:05}", TYPES[idx], id + 1),
+                            format_args!("{} {:05}", TYPES[idx], id + 1),
                             p.ink,
                             true,
                         );
                         self.label(
                             ctx,
                             self.rect(x + 15., y + 78., w - 30., 20.),
-                            &format!("v{:02}   ·   {} MB", id % 17 + 1, id * 67 % 93 + 1),
+                            format_args!("v{:02}   ·   {} MB", id % 17 + 1, id * 67 % 93 + 1),
                             p.muted,
                             false,
                         );
@@ -695,6 +702,7 @@ impl Painter<'_> {
         {
             let [sx, sy] = d.start;
             if matches!(d.gesture, Gesture::Select { .. }) {
+                let y = y.max(g.inset() as f32);
                 let r = self.rect(x.min(sx), y.min(sy), (x - sx).abs(), (y - sy).abs());
                 ctx.fill_rect(r, p.tones[1].1.modulate_alpha(0.1));
                 ctx.stroke_rect(r, 1., p.tones[1].1);

@@ -68,7 +68,7 @@ export component Workbench() {
                 }
             }
         }
-        frame &canvas(w: 100%, h: 1fr, direction: .ltr, overflow: .clip, bg: $AppTokens.surface.raised, a11y_label: title)
+        frame &canvas(focusable: true, w: 100%, h: 1fr, direction: .ltr, overflow: .clip, bg: $AppTokens.surface.raised, a11y_label: title)
         row(
             w: 100%,
             pad_x: 18dp,
