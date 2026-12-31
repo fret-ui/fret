@@ -322,7 +322,7 @@ mod tests {
         sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
     };
 
-    use fret_core::UiTree;
+    use fret_core::{UiTree, layout::Display};
     use fret_data::{
         DataStore,
         blueprint::parse_blueprint_with_tags,
@@ -509,8 +509,15 @@ export component Main() {
             .unwrap();
         mounted.stage_virtual_adapter(id, snapshot).unwrap();
         mounted.flush(&mut tree, &mut store).unwrap();
-        assert_eq!(tree.children(viewport).len(), 3);
-        assert_eq!(tree.children(viewport)[0], one);
+        let (active, parked): (Vec<_>, Vec<_>) = tree
+            .children(viewport)
+            .iter()
+            .copied()
+            .partition(|&node| tree.effective_layout_display(node) != Some(Display::None));
+        assert_eq!(active.len(), 3);
+        assert_eq!(parked.len(), 1);
+        assert_eq!(active[0], one);
+        assert_eq!(tree.text_content(one).unwrap().as_str(), "One");
         assert_eq!(source.pulls.load(Relaxed), 2);
     }
 
