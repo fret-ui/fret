@@ -18,6 +18,7 @@ const WARP_ECHO_TOLERANCE_PX: f64 = 1.5;
 /// Active acquisition strategy for a continuous widget scrub.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum ContinuousGrabMode {
+    /// No continuous pointer gesture is active.
     #[default]
     Inactive,
     /// Native pointer lock succeeded; raw `DeviceEvent::PointerMotion` is the sole displacement source.
@@ -25,7 +26,9 @@ pub enum ContinuousGrabMode {
     /// Native pointer lock failed; cursor warps back to `anchor` near surface edges and
     /// `CursorMoved` deltas (minus suppressed warp echoes) are the sole displacement source.
     Warp {
+        /// Physical client position to warp back to.
         anchor: [f64; 2],
+        /// Expected cursor echo of the last warp.
         pending_warp: Option<[f64; 2]>,
     },
     /// Native lock and warp both failed; pointer is confined within the window.
@@ -45,14 +48,17 @@ pub struct ContinuousGrab {
 }
 
 impl ContinuousGrab {
+    /// Create a grab with no captured pointer.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Current displacement strategy.
     pub fn mode(&self) -> ContinuousGrabMode {
         self.mode
     }
 
+    /// Whether the grab is currently active.
     pub fn is_active(&self) -> bool {
         !matches!(self.mode, ContinuousGrabMode::Inactive)
     }

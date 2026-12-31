@@ -204,9 +204,11 @@ fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkA
     #[cfg(not(target_os = "macos"))]
     {
         #[cfg(target_os = "linux")]
-        let x11 = super::super::files::xid(_window).and_then(|_| _host.x11.get());
+        let x11 = super::super::files::xid(_window).map(|_| &_host.x11);
         #[cfg(target_os = "linux")]
-        let desktop_work_area = x11.as_deref().and_then(x11_work_area);
+        let desktop_work_area = x11
+            .and_then(|session| session.work_area())
+            .and_then(physical_rect);
         let primary = _window.primary_monitor();
         _window
             .available_monitors()
@@ -224,10 +226,10 @@ fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkA
                 };
                 #[cfg(target_os = "linux")]
                 let bounds = x11
-                    .as_deref()
-                    .and_then(|(connection, _)| {
-                        x11_crtc_bounds(connection, u32::try_from(monitor.native_id()).ok()?)
+                    .and_then(|session| {
+                        session.crtc_bounds(u32::try_from(monitor.native_id()).ok()?)
                     })
+                    .and_then(physical_rect)
                     .or_else(mode_bounds)?;
                 #[cfg(not(target_os = "linux"))]
                 let bounds = mode_bounds()?;
@@ -248,47 +250,6 @@ fn query_monitors(_host: &HostSession, _window: &dyn Window) -> Vec<MonitorWorkA
     }
 }
 
-#[cfg(target_os = "linux")]
-fn x11_crtc_bounds(
-    connection: &x11rb::rust_connection::RustConnection,
-    crtc: u32,
-) -> Option<PhysicalRect> {
-    use std::io::IoSlice;
-    use x11rb::connection::RequestConnection;
-
-    // RandR GetCrtcInfo. The CRTC reply gives the rotated desktop extent.
-    let extension = connection.extension_information("RANDR").ok()??;
-    let mut request = [extension.major_opcode, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    request[2..4].copy_from_slice(&3_u16.to_ne_bytes());
-    request[4..8].copy_from_slice(&crtc.to_ne_bytes());
-    request[8..12].copy_from_slice(&x11rb::CURRENT_TIME.to_ne_bytes());
-    let reply = connection
-        .send_request_with_reply::<u32>(&[IoSlice::new(&request)], Vec::new())
-        .ok()?
-        .raw_reply()
-        .ok()?;
-    crtc_reply_bounds(&reply)
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub(in crate::session) fn crtc_reply_bounds(reply: &[u8]) -> Option<PhysicalRect> {
-    let [1, 0, .., x0, x1, y0, y1, w0, w1, h0, h1] = *reply.get(..20)? else {
-        return None;
-    };
-    let width = u16::from_ne_bytes([w0, w1]);
-    let height = u16::from_ne_bytes([h0, h1]);
-    if width == 0 || height == 0 {
-        return None;
-    }
-    PhysicalRect::new(
-        i16::from_ne_bytes([x0, x1]).into(),
-        i16::from_ne_bytes([y0, y1]).into(),
-        width.into(),
-        height.into(),
-    )
-    .ok()
-}
-
 fn monitor_area(bounds: PhysicalRect, work_area: Option<PhysicalRect>) -> PhysicalRect {
     let Some(area) = work_area else { return bounds };
     let x = bounds.x().max(area.x());
@@ -302,73 +263,19 @@ fn monitor_area(bounds: PhysicalRect, work_area: Option<PhysicalRect>) -> Physic
     }
 }
 
-#[cfg(target_os = "linux")]
-fn x11_work_area(
-    (connection, screen): &super::super::files::X11Connection,
-) -> Option<PhysicalRect> {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
-
-    let root = connection.setup().roots.get(*screen)?.root;
-    let current = connection.intern_atom(true, b"_NET_CURRENT_DESKTOP").ok()?;
-    let work_area = connection.intern_atom(true, b"_NET_WORKAREA").ok()?;
-    let desktop = connection
-        .get_property(
-            false,
-            root,
-            current.reply().ok()?.atom,
-            AtomEnum::CARDINAL,
-            0,
-            1,
-        )
-        .ok()?
-        .reply()
-        .ok()?
-        .value32()?
-        .next()?;
-    let area = connection
-        .get_property(
-            false,
-            root,
-            work_area.reply().ok()?.atom,
-            AtomEnum::CARDINAL,
-            desktop.checked_mul(4)?,
-            4,
-        )
-        .ok()?
-        .reply()
-        .ok()?;
-    let mut values = area.value32()?;
-    PhysicalRect::new(
-        f64::from(values.next()? as i32),
-        f64::from(values.next()? as i32),
-        f64::from(values.next()?),
-        f64::from(values.next()?),
-    )
-    .ok()
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn physical_rect([x, y, width, height]: [f64; 4]) -> Option<PhysicalRect> {
+    PhysicalRect::new(x, y, width, height).ok()
 }
 
 #[cfg(target_os = "windows")]
 fn windows_work_area(bounds: PhysicalRect) -> Option<PhysicalRect> {
-    use winsafe::{HMONITOR, RECT, co};
-
-    let rect = RECT {
-        left: bounds.x() as i32,
-        top: bounds.y() as i32,
-        right: bounds.max().x() as i32,
-        bottom: bounds.max().y() as i32,
-    };
-    let work = HMONITOR::MonitorFromRect(rect, co::MONITOR::DEFAULTTONEAREST)
-        .GetMonitorInfo()
-        .ok()?
-        .rcWork;
-    PhysicalRect::new(
-        work.left.into(),
-        work.top.into(),
-        f64::from(work.right) - f64::from(work.left),
-        f64::from(work.bottom) - f64::from(work.top),
-    )
-    .ok()
+    physical_rect(fret_platform_windows::screen::monitor_work_area([
+        bounds.x() as i32,
+        bounds.y() as i32,
+        bounds.max().x() as i32,
+        bounds.max().y() as i32,
+    ])?)
 }
 
 pub fn desktop_cursor(host: &HostSession, source: HostWindowId) -> Option<PhysicalPoint> {
@@ -383,18 +290,15 @@ pub fn desktop_cursor(host: &HostSession, source: HostWindowId) -> Option<Physic
     }
     #[cfg(target_os = "windows")]
     {
-        let cursor = winsafe::GetCursorPos().ok()?;
-        PhysicalPoint::new(cursor.x.into(), cursor.y.into()).ok()
+        let [x, y] = fret_platform_windows::screen::cursor_position()?;
+        PhysicalPoint::new(x.into(), y.into()).ok()
     }
     #[cfg(target_os = "linux")]
     {
-        let cursor = host
+        let [x, y] = host
             .x11
-            .query_pointer(super::super::files::xid(window.as_ref())?)?;
-        cursor
-            .same_screen
-            .then(|| PhysicalPoint::new(cursor.root_x.into(), cursor.root_y.into()).ok())
-            .flatten()
+            .cursor_position(super::super::files::xid(window.as_ref())?)?;
+        PhysicalPoint::new(x.into(), y.into()).ok()
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     None

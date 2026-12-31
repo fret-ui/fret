@@ -11,6 +11,7 @@ use std::{
 
 static NEXT_EYEDROPPER_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Opaque identity of one screen sampling request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EyedropperRequestId(u64);
 
@@ -22,6 +23,7 @@ pub struct EyedropperSample {
 }
 
 impl EyedropperSample {
+    /// Reject nonfinite channels and clamp negative components and out-of-range alpha.
     pub fn new(color: Color) -> Option<Self> {
         [color.r, color.g, color.b, color.a]
             .into_iter()
@@ -36,32 +38,44 @@ impl EyedropperSample {
                 source: None,
             })
     }
+    /// Attach a provider-specific source description.
     #[must_use]
     pub fn with_source(mut self, source: impl Into<String>) -> Self {
         self.source = Some(source.into());
         self
     }
+    /// Sampled linear color with HDR values preserved.
     pub fn color(&self) -> Color {
         self.color
     }
+    /// Optional provider source description.
     pub fn source(&self) -> Option<&str> {
         self.source.as_deref()
     }
 }
 
+/// Terminal status of a screen sampling request.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EyedropperOutcome {
+    /// A color was selected.
     Sampled(Color),
+    /// Sampling ended without a selection.
     Cancelled,
+    /// The provider could not return a sample.
     Unavailable,
 }
 
+/// Backend for asynchronous screen color selection.
 pub trait EyedropperProvider: Debug {
+    /// Whether the current session supports sampling.
     fn is_supported(&self) -> bool;
+    /// Start sampling and report acceptance.
     fn begin(&mut self, id: EyedropperRequestId) -> bool;
+    /// Revoke the specified sampling request.
     fn cancel(&mut self, id: EyedropperRequestId);
     /// Pop one completion, returning None when the queue is empty.
     fn poll(&mut self) -> Option<(EyedropperRequestId, EyedropperOutcome)>;
+    /// Poll for a completion belonging to this request.
     fn poll_for(
         &mut self,
         id: EyedropperRequestId,
@@ -70,6 +84,7 @@ pub trait EyedropperProvider: Debug {
     }
 }
 
+/// Fallback provider that declines every sampling request.
 #[derive(Debug, Default)]
 pub struct NullEyedropperProvider {
     _private: (),
@@ -88,6 +103,7 @@ impl EyedropperProvider for NullEyedropperProvider {
     }
 }
 
+/// Coordinates one active sampling request and rejects stale completions.
 #[derive(Debug)]
 pub struct EyedropperService {
     provider: Box<dyn EyedropperProvider>,
@@ -102,6 +118,7 @@ impl Default for EyedropperService {
 }
 
 impl EyedropperService {
+    /// Create an idle service with the given backend.
     pub fn new(provider: impl EyedropperProvider + 'static) -> Self {
         Self {
             provider: Box::new(provider),
@@ -109,13 +126,16 @@ impl EyedropperService {
             unavailable: false,
         }
     }
+    /// Cancel the current request before replacing the backend.
     pub fn set_provider(&mut self, provider: impl EyedropperProvider + 'static) {
         self.cancel();
         self.provider = Box::new(provider);
     }
+    /// Check availability on the active provider.
     pub fn is_supported(&self) -> bool {
         self.provider.is_supported()
     }
+    /// Identity of the current request, if any.
     pub fn active(&self) -> Option<EyedropperRequestId> {
         self.active
     }
@@ -137,12 +157,14 @@ impl EyedropperService {
         }
         self.active
     }
+    /// Revoke the request and clear any pending refusal.
     pub fn cancel(&mut self) {
         self.unavailable = false;
         if let Some(id) = self.active.take() {
             self.provider.cancel(id);
         }
     }
+    /// Take the current request's outcome once it is ready.
     pub fn poll(&mut self) -> Option<EyedropperOutcome> {
         if std::mem::take(&mut self.unavailable) {
             return Some(EyedropperOutcome::Unavailable);
@@ -185,12 +207,15 @@ struct SampleQueue {
 pub struct MockEyedropperProvider(Rc<RefCell<SampleQueue>>);
 
 impl MockEyedropperProvider {
+    /// Snapshot requests accepted by the test provider.
     pub fn started(&self) -> Vec<EyedropperRequestId> {
         self.0.borrow().started.clone()
     }
+    /// Snapshot requests cancelled by the service.
     pub fn cancelled(&self) -> Vec<EyedropperRequestId> {
         self.0.borrow().cancelled.clone()
     }
+    /// Queue an outcome for a simulated request.
     pub fn complete(&self, id: EyedropperRequestId, outcome: EyedropperOutcome) {
         self.0.borrow_mut().completed.push_back((id, outcome));
     }

@@ -75,9 +75,11 @@ impl Default for DockCaptureLimits {
 
 #[cfg(feature = "backend-cpu")]
 impl DockCaptureLimits {
+    /// Maximum width or height of a captured image in pixels.
     pub fn max_edge(self) -> u32 {
         self.max_edge
     }
+    /// Maximum size of the decoded RGBA buffer in bytes.
     pub fn max_rgba_bytes(self) -> usize {
         self.max_rgba_bytes
     }
@@ -124,12 +126,15 @@ pub struct DockComposite {
 
 #[cfg(feature = "backend-cpu")]
 impl DockComposite {
+    /// Composite width and height in pixels.
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
+    /// Borrow the composite RGBA pixels.
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
     }
+    /// Consume the composite and return its RGBA buffer.
     pub fn into_rgba(self) -> Vec<u8> {
         self.rgba
     }
@@ -212,10 +217,17 @@ pub use fret_dockspace::{
 };
 
 records! {
+    /// Initial window properties and presentation policy for a native host.
     #[derive(Debug, Clone)]
     #[non_exhaustive]
     pub struct HostConfig {
-        pub title: String, pub width: u32, pub height: u32,
+        /// Initial native title.
+        pub title: String,
+        /// Initial logical client width.
+        pub width: u32,
+        /// Initial logical client height.
+        pub height: u32,
+        /// Optional initial outer position.
         pub position: Option<[i32; 2]>,
         /// Window clear in linear RGBA. Use `Color::TRANSPARENT` to clear to transparent.
         pub clear_color: Color,
@@ -223,7 +235,9 @@ records! {
         pub min_size: Option<[u32; 2]>,
         /// Maximum client size in native logical pixels.
         pub max_size: Option<[u32; 2]>,
+        /// Allow interactive resizing.
         pub resizable: bool,
+        /// Request native window decorations.
         pub decorations: bool,
         /// Integrate the titlebar on macOS or use a frameless client on other platforms.
         /// Configure the primary dock's drag region with [WindowChromeSlots::with_client_titlebar].
@@ -235,18 +249,22 @@ records! {
         /// WGPU presentation mode. Unsupported explicit modes fall back to automatic vsync.
         #[cfg(feature = "backend-wgpu")]
         pub present_mode: wgpu::PresentMode,
+        /// Color output configuration for the display surface.
         #[cfg(feature = "backend-wgpu")]
         pub display_color: crate::surface::DisplayColor,
         /// `None` follows the system theme.
         pub theme: Option<winit::window::Theme>,
         /// Enables the F12 inspector shortcut with the `devtools` feature.
         pub visual_inspector: bool,
+        /// Policy for resolving logical units to physical pixels.
         pub ui_scale_policy: fret_core::UiScalePolicy,
+        /// Rounding applied to the resolved UI scale.
         pub ui_scale_snap: fret_core::UiScaleSnap,
     }
 }
 
 impl HostConfig {
+    /// Initialize a window with the supplied title and logical dimensions.
     pub fn new(title: impl Into<String>, width: u32, height: u32) -> Self {
         Self {
             title: title.into(),
@@ -280,69 +298,104 @@ records! {
 }
 
 records! {
+    /// Failure while starting or operating a host session.
     #[derive(Debug, Error)]
     #[non_exhaustive]
     pub enum HostError {
+        /// External driver configuration or transport failed.
         #[cfg(feature = "external-driver")]
         #[error(transparent)]
         ExternalDriver(#[from] automation::ExternalDriverError),
+        /// The native event loop failed.
         #[error(transparent)]
         EventLoop(#[from] winit::error::EventLoopError),
+        /// A native window could not be created.
         #[error(transparent)]
         Window(#[from] winit::error::CreateWindowError),
+        /// A required native window handle was unavailable.
         #[error(transparent)]
         WindowHandle(#[from] raw_window_handle::HandleError),
+        /// A texture update failed.
         #[error(transparent)]
         TextureUpload(#[from] crate::TextureUploadError),
+        /// The GPU backend reported an error.
         #[error("GPU: {0}")]
         Gpu(String),
+        /// The GPU renderer failed to draw a frame.
         #[error(transparent)]
         #[cfg(feature = "backend-wgpu")]
         Render(#[from] fret_wgpu::RenderError),
+        /// The software presenter failed.
         #[cfg(feature = "backend-cpu")]
         #[error(transparent)]
         Cpu(#[from] crate::CpuPresentError),
+        /// Both GPU startup and CPU fallback failed.
         #[cfg(all(feature = "backend-cpu", feature = "backend-wgpu"))]
         #[error("GPU startup failed ({gpu}), and software fallback failed ({cpu})")]
-        BackendStartup { gpu: String, #[source] cpu: Box<HostError> },
+        BackendStartup {
+            /// Original GPU startup diagnostic.
+            gpu: String,
+            /// Failure from the software fallback.
+            #[source]
+            cpu: Box<HostError>,
+        },
+        /// Software rendering was requested but disabled at build time.
         #[error("the CPU backend requires the backend-cpu feature")]
         CpuBackendDisabled,
+        /// GPU rendering was requested but disabled at build time.
         #[error("the GPU backend requires the backend-wgpu feature")]
         GpuBackendDisabled,
+        /// Software presentation was requested with a shared GPU.
         #[error("a shared GPU requires the Auto or Wgpu backend")]
         CpuWithSharedGpu,
+        /// No presentation backend is enabled.
         #[error("the selected rendering backend is unavailable")]
         BackendUnavailable,
+        /// A UI blueprint could not be processed.
         #[error(transparent)]
         Blueprint(#[from] fret_data::BlueprintError),
+        /// A mounted UI bundle reported an error.
         #[error(transparent)]
         Bundle(#[from] fret_data::runtime::BundleError),
+        /// The visual inspector failed.
         #[cfg(feature = "devtools")]
         #[error(transparent)]
         Inspector(#[from] fret_devtools::DevToolsError),
+        /// A vector layer operation failed.
         #[cfg(feature = "vello")]
         #[error(transparent)]
         Vello(#[from] fret_wgpu::VelloLayerError),
+        /// The platform cannot present this popup.
         #[error("native popup positioning is unavailable for this owner and anchor")]
         PopupUnavailable,
+        /// The surface already has an open popup.
         #[error("popup surface {0:?} is already open")]
         PopupAlreadyOpen(SurfaceId),
+        /// No surface is registered with this ID.
         #[error("surface {0:?} is not registered and could not be restored")]
         MissingSurface(SurfaceId),
+        /// The surface is already attached to a presentation.
         #[error("surface {0:?} already has a presentation")]
         SurfaceAlreadyPresented(SurfaceId),
+        /// The requested window is unavailable.
         #[error("window {0:?} is unavailable")]
         WindowUnavailable(HostWindowId),
+        /// The surface is currently unpresented.
         #[error("surface {0:?} has no window presentation")]
         SurfaceNotPresented(SurfaceId),
+        /// The target window refused pointer capture.
         #[error("window {0:?} rejected the pointer lock request")]
         PointerLockRejected(HostWindowId),
+        /// The session has started shutting down.
         #[error("the session is closing")]
         SessionClosing,
+        /// The requested docking operation could not be completed.
         #[error("dock transaction was rejected")]
         Dock,
+        /// The dock compositor received an invalid draw list.
         #[error("a dock pane produced an incompatible or invalid draw list")]
         InvalidDockDrawList,
+        /// The docking engine rejected the operation.
         #[error(transparent)]
         DockEngine(#[from] dockspace::DockError),
     }
@@ -509,7 +562,15 @@ records! {
     /// Logical surface state survives a window move. GPU pass state belongs to the native window.
     #[derive(Debug)]
     pub struct HostedSurface {
-        pub tree: UiTree, pub store: DataStore, pub controls: BaseRuntime, pub root: NodeId,
+        /// Retained UI nodes for this surface.
+        pub tree: UiTree,
+        /// Data backing the surface's bindings.
+        pub store: DataStore,
+        /// Control runtime for the retained tree.
+        pub controls: BaseRuntime,
+        /// Root node dispatched and presented by the host.
+        pub root: NodeId,
+        /// Statistics from the GPU frame.
         #[cfg(feature = "backend-wgpu")]
         pub frame_stats: FrameStats,
         paint_cache: PaintCache, list: DrawList,
@@ -673,6 +734,7 @@ impl HostedSurface {
         }
     }
 
+    /// Move out the retiring surface and leave a minimal empty tree in its place.
     pub fn take_on_destroy(&mut self) -> Box<Self> {
         let mut tree = fret_core::UiTree::new();
         let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
@@ -683,6 +745,7 @@ impl HostedSurface {
     }
 
     accessors! {
+        /// Combine a retained tree, bindings and controls into a hosted surface.
         pub fn new(mut tree: UiTree, store: DataStore, controls: BaseRuntime, root: NodeId) -> Self = {
             tree.set_default_shortcut_platform(ShortcutPlatform::from_os(std::env::consts::OS));
             Self {
@@ -1089,6 +1152,7 @@ impl HostedSurface {
         self.list.set_debug_labels_enabled(enabled);
     }
 
+    /// Borrow the surface's retained draw commands.
     pub fn draw_list(&self) -> &DrawList {
         &self.list
     }
@@ -1574,22 +1638,38 @@ fn app_measure(
 }
 
 records! {
+    /// Operation to apply on the native event loop.
     #[derive(Debug)]
     #[non_exhaustive]
     pub enum HostCommand {
-        OpenWindow { surface: SurfaceId, config: HostConfig },
+        /// Present a surface in a new native window.
+        OpenWindow {
+            /// Registered surface to present.
+            surface: SurfaceId,
+            /// Initial window properties.
+            config: HostConfig,
+        },
         /// Reconfigure the primary dock's top and bottom surfaces on the event loop.
         SetWindowChromeSlots(WindowChromeSlots),
+        /// Float a pane inside the docking workspace.
         FloatPane(SurfaceId),
         /// Presents a dock pane in its own native window while retaining its logical state.
         TearOutPane(SurfaceId),
+        /// Return a floating pane to the dock.
         DockPane(SurfaceId),
+        /// Close the specified dock tab.
         CloseTab(SurfaceId),
+        /// Bring the requested surface into view.
         Show(SurfaceId),
         /// Opens a menu with keyboard navigation and light dismissal.
         OpenPopup(NativePopup),
         /// Opens a popup with an explicit activation and dismissal policy.
-        OpenPopupWithPolicy { popup: NativePopup, policy: NativePopupPolicy },
+        OpenPopupWithPolicy {
+            /// Surface and anchor for the popup.
+            popup: NativePopup,
+            /// Popup activation and dismissal rules.
+            policy: NativePopupPolicy,
+        },
         /// Closes the popup currently presented for this surface.
         ClosePopup(SurfaceId),
         /// Closes a captured opening if it is still current.
@@ -1599,9 +1679,16 @@ records! {
         OpenAnchoredMenu(AnchoredMenuPopup),
         /// Closes an anchored menu presented as a native popup, overlay portal, or in-tree fallback.
         CloseAnchoredMenu(SurfaceId),
-        Zoom { window: HostWindowId, factor: f64 },
+        /// Change the UI zoom of a window.
+        Zoom {
+            /// Window to rescale.
+            window: HostWindowId,
+            /// Requested zoom multiplier.
+            factor: f64,
+        },
         /// Delivers the committed workspace to [`HostApp::workspace_snapshot`].
         SnapshotWorkspace,
+        /// Schedule a frame for this surface.
         Redraw(SurfaceId),
         /// Exports the bounded presentation history through [`HostApp::blackbox_snapshot`].
         SnapshotBlackbox,
@@ -1613,38 +1700,131 @@ records! {
         ResumeGraphics,
         /// Flushes mounted bindings and native semantics. Visual changes schedule a redraw.
         FlushSemantics(SurfaceId),
+        /// Release the vector layer associated with a texture.
         #[cfg(feature = "vello")]
         RemoveVelloLayer(fret_render::TextureId),
         /// Acquires capture in the focused window, or releases that window's capture.
-        SetPointerLock { window: HostWindowId, owner: LockOwner },
+        SetPointerLock {
+            /// Window owning the pointer lock.
+            window: HostWindowId,
+            /// Requested capture owner or release state.
+            owner: LockOwner,
+        },
         /// Sets the native title. Titles containing NUL bytes are reported to [`HostApp::on_error`].
-        SetTitle { window: HostWindowId, title: String },
-        SetIcon { window: HostWindowId, icon: Option<Icon> },
-        SetMaximized { window: HostWindowId, maximized: bool },
-        SetMinimized { window: HostWindowId, minimized: bool },
-        SetFullscreen { window: HostWindowId, fullscreen: Option<Fullscreen> },
+        SetTitle {
+            /// Window to rename.
+            window: HostWindowId,
+            /// New native title.
+            title: String,
+        },
+        /// Replace or clear the window icon.
+        SetIcon {
+            /// Window to update.
+            window: HostWindowId,
+            /// Icon to install, or `None` to clear it.
+            icon: Option<Icon>,
+        },
+        /// Change the maximized state.
+        SetMaximized {
+            /// Window to update.
+            window: HostWindowId,
+            /// Whether to maximize the window.
+            maximized: bool,
+        },
+        /// Change the minimized state.
+        SetMinimized {
+            /// Window to update.
+            window: HostWindowId,
+            /// Whether to minimize the window.
+            minimized: bool,
+        },
+        /// Enter or leave fullscreen presentation.
+        SetFullscreen {
+            /// Window to update.
+            window: HostWindowId,
+            /// Fullscreen mode, or `None` to restore windowed presentation.
+            fullscreen: Option<Fullscreen>,
+        },
         /// Issue from the mouse press on a custom title bar.
-        DragWindow { window: HostWindowId },
+        DragWindow {
+            /// Window to move interactively.
+            window: HostWindowId,
+        },
         /// Issue from the mouse press on a custom resize handle.
-        DragResizeWindow { window: HostWindowId, direction: ResizeDirection },
-        SetWindowLevel { window: HostWindowId, level: WindowLevel },
-        RequestUserAttention { window: HostWindowId, request: Option<UserAttentionType> },
+        DragResizeWindow {
+            /// Window to resize interactively.
+            window: HostWindowId,
+            /// Edge or corner being dragged.
+            direction: ResizeDirection,
+        },
+        /// Change a window's stacking level.
+        SetWindowLevel {
+            /// Window to restack.
+            window: HostWindowId,
+            /// Requested stacking level.
+            level: WindowLevel,
+        },
+        /// Request or withdraw a platform attention signal.
+        RequestUserAttention {
+            /// Window requesting attention.
+            window: HostWindowId,
+            /// Attention level, or `None` to withdraw.
+            request: Option<UserAttentionType>,
+        },
         /// Updates the native document-edited indicator on macOS.
-        SetDocumentEdited { window: HostWindowId, edited: bool },
+        SetDocumentEdited {
+            /// Window representing the document.
+            window: HostWindowId,
+            /// Whether the document has unsaved changes.
+            edited: bool,
+        },
+        /// Request closure of the entire session.
         Exit,
     }
+    /// Message delivered to the native event loop.
     #[derive(Debug)]
     #[non_exhaustive]
     pub enum HostEvent {
+        /// Service pending external driver work.
         #[cfg(feature = "external-driver")]
         ExternalDriver,
-        Accessibility { window_id: WindowId, event: AccessEvent },
+        /// Process a native accessibility event.
+        Accessibility {
+            /// Native window receiving the event.
+            window_id: WindowId,
+            /// Accessibility adapter notification.
+            event: AccessEvent,
+        },
+        /// Handle a GPU error or device loss.
         #[cfg(feature = "backend-wgpu")]
-        GpuError { device: Arc<DeviceErrorState>, error: Arc<str>, lost: bool },
+        GpuError {
+            /// Reporting device generation.
+            device: Arc<DeviceErrorState>,
+            /// Backend diagnostic.
+            error: Arc<str>,
+            /// Whether the device was lost.
+            lost: bool,
+        },
         /// A visible dock group header button was activated.
-        DockHeaderAction { window: HostWindowId, node: DockNodeId, action: HeaderActionId },
+        DockHeaderAction {
+            /// Window containing the dock group.
+            window: HostWindowId,
+            /// Group containing the activated header.
+            node: DockNodeId,
+            /// Activated header control.
+            action: HeaderActionId,
+        },
+        /// Execute an ordered batch of host operations.
         Commands(Vec<HostCommand>),
-        GpuDrained(HostWindowId), ResolveClose { plan: ClosePlan, decision: CloseDecision },
+        /// A window's submitted GPU work has drained.
+        GpuDrained(HostWindowId),
+        /// Resolve a previously deferred close request.
+        ResolveClose {
+            /// Original close scope and generation.
+            plan: ClosePlan,
+            /// Application decision for that scope.
+            decision: CloseDecision,
+        },
     }
 }
 
@@ -1853,10 +2033,13 @@ impl Drop for HostEventReceiver {
     }
 }
 
+/// How the host schedules subsequent frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RedrawPolicy {
+    /// Wait for an explicit redraw or wake demand.
     #[default]
     OnDemand,
+    /// Request another frame after each presentation.
     Continuous,
 }
 
@@ -1864,7 +2047,9 @@ pub enum RedrawPolicy {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct FrameRequests {
+    /// Scheduling policy for this surface.
     pub redraw: RedrawPolicy,
+    /// Additional surfaces affected by the update.
     pub siblings: Vec<SurfaceId>,
 }
 
@@ -1878,17 +2063,24 @@ impl FrameRequests {
 /// Distinguishes closing one native window from leaving the entire session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
+    /// Only the requested window is closing.
     Window,
+    /// The entire host session is exiting.
     SessionExit,
 }
 
+/// Application response to a close request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseDecision {
+    /// Approve the current close plan.
     Allow,
+    /// Keep the window open.
     Cancel,
+    /// Await a later decision for the same plan.
     Defer,
 }
 
+/// Generation-bound set of surfaces covered by a close decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosePlan {
     window: HostWindowId,
@@ -1897,6 +2089,7 @@ pub struct ClosePlan {
 }
 
 impl ClosePlan {
+    /// Window whose contents are covered by the plan.
     pub const fn window(&self) -> HostWindowId {
         self.window
     }
@@ -1907,21 +2100,28 @@ impl ClosePlan {
     }
 }
 
+/// How surface activation affects the current document.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceRole {
     /// Window chrome is utility UI. Other surfaces activate documents.
     Automatic,
+    /// Activate this surface as a document.
     #[default]
     Document,
+    /// Preserve the previous document on activation.
     Utility,
 }
 
+/// Most recently active document and its containing window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActiveDocumentPane {
+    /// Window hosting the active document.
     pub window: HostWindowId,
+    /// Document surface in that window.
     pub surface: SurfaceId,
 }
 
+/// Application callbacks for native lifecycle, input, rendering and command delivery.
 pub trait HostApp {
     /// Notifies the application when a native window moves to a new outer physical position.
     fn on_window_moved(&mut self, _id: HostWindowId, _position: [i32; 2], _scale: f32) {}
@@ -1957,6 +2157,7 @@ pub trait HostApp {
         Ok(None)
     }
 
+    /// Handle driver startup and announce the listening endpoint by default.
     #[cfg(feature = "external-driver")]
     fn external_driver_ready(
         &mut self,
@@ -2188,6 +2389,7 @@ pub trait HostApp {
     }
 
     accessors! {
+        /// Receive a proxy for posting work once the host event loop is ready.
         fn ready(&mut self, _proxy: HostEventProxy) -> () = ();
         #[cfg(feature = "backend-wgpu")]
         /// Drops application-owned GPU allocations when the device is lost or graphics are suspended.
@@ -2254,10 +2456,12 @@ pub trait HostApp {
             _action: fret_core::ActionId, _prompt: &str) -> bool = false;
         /// Decides a modal dismissal before it changes focus, drafts, or the layer stack.
         fn accept_dismiss_attempt(&mut self, _id: SurfaceId, _ui: &HostedSurface, _attempt: fret_core::behaviors::DismissAttempt) -> bool = true;
+        /// Deliver interaction cues emitted by a surface.
         fn on_cues(&mut self, _id: SurfaceId, _cues: &[UiCue]) -> () = ();
         /// Optionally collects a snapshot of renderer batch boundaries for this frame.
         #[cfg(feature = "backend-wgpu")]
         fn wants_batch_trace(&self, _id: SurfaceId) -> bool = false;
+        /// Inspect the batch boundaries requested for this GPU frame.
         #[cfg(feature = "backend-wgpu")]
         fn batch_trace(&mut self, _id: SurfaceId, _trace: &mut dyn Iterator<Item = fret_wgpu::BatchBreak>) -> () = ();
         /// Receives a successfully presented WGPU frame.
@@ -2275,9 +2479,11 @@ pub trait HostApp {
         /// Receives a successfully presented software frame and its capability counters.
         fn cpu_presented(&mut self, _surface: SurfaceId, _window: HostWindowId, _stats: fret_cpu::CpuFrameStats)
             -> Vec<HostCommand> = Vec::new();
+        /// Approve, veto or defer a window or session close plan.
         fn on_close(&mut self, _plan: &ClosePlan, _reason: CloseReason) -> CloseDecision = CloseDecision::Allow;
         /// Receives the solved dock surface after native presentation.
         fn dock_presented(&mut self, _window: HostWindowId, _surface: &SolvedSurface) -> () = ();
+        /// Override the title displayed for a dock pane.
         fn pane_title(&self, _surface: SurfaceId) -> Option<&str> = None;
         /// Classifies focused surfaces. Automatic treats committed window chrome as utility UI.
         fn surface_role(&self, _surface: SurfaceId) -> SurfaceRole = SurfaceRole::Automatic;
@@ -2285,9 +2491,12 @@ pub trait HostApp {
         fn active_document_context(&mut self, _document: Option<ActiveDocumentPane>) -> () = ();
         /// Receives the snapshot requested by [`HostCommand::SnapshotWorkspace`].
         fn workspace_snapshot(&mut self, _json: Vec<u8>) -> () = ();
+        /// Recreate a saved tab by its stable surface identity.
         fn restore_tab(&mut self, _id: SurfaceId) -> Option<HostedSurface> = None;
+        /// Report whether content at a point permits dock interactions.
         fn pointer_clearance(&mut self, _id: SurfaceId, _ui: &HostedSurface, _point: [f32; 2])
             -> PointerClearance = PointerClearance::Unobstructed;
+        /// Receive a diagnostic for a native window operation.
         fn on_error(&mut self, _window: HostWindowId, error: &str) -> () = eprintln!("Fret: {error}");
     }
 }
@@ -2295,6 +2504,7 @@ pub trait HostApp {
 impl HostApp for () {}
 
 records! {
+    /// Owns the surfaces, windows, rendering resources and event routing for one application.
     pub struct HostSession {
         #[cfg(feature = "external-driver")]
         external_driver: Option<automation::ExternalDriverConfig>,
@@ -2304,6 +2514,8 @@ records! {
         driver_denied_windows: HashMap<HostWindowId, std::sync::Weak<()>>,
         #[cfg(target_os = "windows")]
         modal_redraw: ModalRedraw,
+        #[cfg(feature = "backend-wgpu")]
+        spare_frame_stats: Option<Box<FrameStats>>,
         config: HostConfig, surfaces: Surfaces, windows: Windows,
         shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
@@ -2652,6 +2864,7 @@ impl HostSession {
     }
 
     accessors! {
+        /// Create a session with the default font policy and a primary surface.
         pub fn new(config: HostConfig, primary: impl Into<Box<HostedSurface>>) -> Self =
             Self::new_with_fonts(config, primary, FontPolicy::default());
         pub(crate) fn new_with_fonts(config: HostConfig, primary: impl Into<Box<HostedSurface>>, policy: FontPolicy) -> Self =
@@ -2662,6 +2875,7 @@ impl HostSession {
         pub fn with_gpu(config: HostConfig, primary: impl Into<Box<HostedSurface>>, gpu: SharedGpuConfig) -> Result<Self, HostError> = {
             Self::with_gpu_and_fonts(config, primary, gpu, FontPolicy::default())
         };
+        /// Create a session with application-owned GPU resources and a font policy.
         #[cfg(feature = "backend-wgpu")]
         pub fn with_gpu_and_fonts(config: HostConfig, primary: impl Into<Box<HostedSurface>>, gpu: SharedGpuConfig, fonts: FontPolicy) -> Result<Self, HostError> =
             Self::from_app(config, primary.into(), fonts, None, Some(gpu));
@@ -2714,6 +2928,8 @@ impl HostSession {
                 on_action: None, texture_wake_revision: 0, profiler: None,
                 #[cfg(target_os = "windows")]
                 modal_redraw: ModalRedraw::default(),
+                #[cfg(feature = "backend-wgpu")]
+                spare_frame_stats: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,
@@ -2748,6 +2964,7 @@ impl HostSession {
             let (surface, ui) = window.active_surface(&mut self.surfaces)?;
             Some((window, surface, ui, &mut self.text))
         };
+        /// Register a tab with its retention policy, returning false if the ID is in use.
         #[must_use]
         pub fn add_tab(&mut self, id: SurfaceId, ui: impl Into<Box<HostedSurface>>, lifecycle: KeepLifecycle) -> bool = {
             use std::collections::hash_map::Entry;
@@ -2792,6 +3009,7 @@ impl HostSession {
         }
     }
 
+    /// Access the session driver to configure host-side behavior.
     pub fn driver_mut(&mut self) -> &mut HostSessionDriver {
         &mut self.driver
     }
@@ -2801,11 +3019,13 @@ impl HostSession {
         &mut self.rendering.uploads
     }
 
+    /// Access the GPU render slot registry.
     #[cfg(feature = "backend-wgpu")]
     pub fn render_slots(&mut self) -> &mut crate::RenderSlots {
         &mut self.rendering.slots
     }
 
+    /// Start native event processing and dispatch callbacks until the session ends.
     pub fn run(mut self, mut app: impl HostApp + 'static) -> Result<(), HostError> {
         #[cfg(feature = "external-driver")]
         if self.external_driver.is_none() {

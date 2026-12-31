@@ -1,6 +1,32 @@
-use winit::window::Theme;
+//! Accessibility and appearance settings from the XDG desktop portal.
 
-use super::HostEnvironment;
+/// Appearance preferences after applying desktop-specific fallbacks.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct PortalPreferences {
+    /// Explicit dark or light preference, or no override.
+    pub dark: Option<bool>,
+    /// Prefer higher contrast between foreground and background.
+    pub high_contrast: bool,
+    /// Prefer fewer animations.
+    pub reduced_motion: bool,
+    /// Prefer opaque surfaces.
+    pub reduced_transparency: bool,
+    /// Text scale multiplier, falling back to one for malformed settings.
+    pub text_scale_factor: f32,
+}
+
+impl Default for PortalPreferences {
+    fn default() -> Self {
+        Self {
+            dark: None,
+            high_contrast: false,
+            reduced_motion: false,
+            reduced_transparency: false,
+            text_scale_factor: 1.0,
+        }
+    }
+}
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const DESKTOP: &str = "org.gnome.desktop.interface";
@@ -36,13 +62,13 @@ impl Setting {
 }
 
 fn apply(
-    environment: &mut HostEnvironment,
+    environment: &mut PortalPreferences,
     mut setting: impl FnMut(&str, &str) -> Option<Setting>,
 ) {
-    environment.theme = match setting(APPEARANCE, "color-scheme") {
-        Some(Setting::Choice(1)) => Some(Theme::Dark),
-        Some(Setting::Choice(2)) => Some(Theme::Light),
-        _ => environment.theme,
+    environment.dark = match setting(APPEARANCE, "color-scheme") {
+        Some(Setting::Choice(1)) => Some(true),
+        Some(Setting::Choice(2)) => Some(false),
+        _ => environment.dark,
     };
     environment.high_contrast = setting(APPEARANCE, "contrast")
         .and_then(Setting::enabled)
@@ -70,8 +96,9 @@ fn apply(
         .unwrap_or(1.0);
 }
 
+/// Read one settings snapshot, returning `None` if the bus or portal fails.
 #[cfg(target_os = "linux")]
-pub(super) fn read(environment: &mut HostEnvironment) {
+pub fn read() -> Option<PortalPreferences> {
     use std::{collections::HashMap, time::Duration};
 
     use zbus::{OwnedVariant, connection};
@@ -93,16 +120,17 @@ pub(super) fn read(environment: &mut HostEnvironment) {
             .await?;
         reply.body().deserialize()
     });
-    if let Ok(settings) = settings {
-        apply(environment, |namespace, name| {
-            let value = settings.get(namespace)?.get(name)?;
-            u32::try_from(value)
-                .ok()
-                .map(Setting::Choice)
-                .or_else(|| bool::try_from(value).ok().map(Setting::Toggle))
-                .or_else(|| f64::try_from(value).ok().map(Setting::Scale))
-        });
-    }
+    let settings = settings.ok()?;
+    let mut preferences = PortalPreferences::default();
+    apply(&mut preferences, |namespace, name| {
+        let value = settings.get(namespace)?.get(name)?;
+        u32::try_from(value)
+            .ok()
+            .map(Setting::Choice)
+            .or_else(|| bool::try_from(value).ok().map(Setting::Toggle))
+            .or_else(|| f64::try_from(value).ok().map(Setting::Scale))
+    });
+    Some(preferences)
 }
 
 #[cfg(test)]
@@ -120,8 +148,8 @@ mod tests {
 
     #[test]
     fn portal_appearance_settings_take_precedence_over_desktop_defaults() {
-        let mut environment = HostEnvironment {
-            theme: Some(Theme::Light),
+        let mut environment = PortalPreferences {
+            dark: Some(false),
             ..Default::default()
         };
         apply(&mut environment, |namespace, key| match (namespace, key) {
@@ -133,7 +161,7 @@ mod tests {
             (DESKTOP, "text-scaling-factor") => Some(Setting::Scale(2.0)),
             _ => None,
         });
-        assert_eq!(environment.theme, Some(Theme::Dark));
+        assert_eq!(environment.dark, Some(true));
         assert!(
             environment.high_contrast
                 && environment.reduced_motion
@@ -144,8 +172,8 @@ mod tests {
 
     #[test]
     fn portal_uses_desktop_fallbacks_and_ignores_malformed_values() {
-        let mut environment = HostEnvironment {
-            theme: Some(Theme::Light),
+        let mut environment = PortalPreferences {
+            dark: Some(false),
             ..Default::default()
         };
         apply(&mut environment, |namespace, key| match (namespace, key) {
@@ -156,7 +184,7 @@ mod tests {
             (DESKTOP, "text-scaling-factor") => Some(Setting::Scale(-1.0)),
             _ => None,
         });
-        assert_eq!(environment.theme, Some(Theme::Light));
+        assert_eq!(environment.dark, Some(false));
         assert!(environment.high_contrast && environment.reduced_motion);
         assert!(!environment.reduced_transparency);
         assert_eq!(environment.text_scale_factor, 1.0);

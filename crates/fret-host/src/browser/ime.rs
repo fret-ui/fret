@@ -17,9 +17,13 @@ const COMPOSITION_TAIL_NS: u64 = 100_000_000;
 /// A textarea value and selection, relative to a grapheme-aligned document window.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SurroundingText {
+    /// UTF-8 text mirrored into the proxy control.
     pub text: String,
+    /// UTF-16 offset of the excerpt in the document.
     pub document_start_utf16: usize,
+    /// Selection in UTF-16 units relative to the excerpt.
     pub selection_utf16: Utf16Range,
+    /// Whether the focus endpoint precedes the anchor.
     pub selection_backward: bool,
 }
 
@@ -35,9 +39,13 @@ impl fmt::Debug for SurroundingText {
 /// Current fixed-position textarea projection in visual viewport CSS coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImeProxySnapshot {
+    /// Editor occupant owning this projection.
     pub target: OccupantId,
+    /// Caret rectangle in visual viewport CSS pixels.
     pub caret_css: Rect,
+    /// Suggested HTML input mode.
     pub input_mode: &'static str,
+    /// Optional virtual keyboard action label.
     pub enter_key_hint: Option<&'static str>,
     /// Leave the textarea's value and selection alone during an active DOM composition.
     pub surrounding: Option<SurroundingText>,
@@ -77,32 +85,49 @@ impl ImeProxySnapshot {
 /// The action to take synchronously while still in the original key handler.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrowserKeyDown {
+    /// Send the translated event to the UI tree.
     Dispatch(InputEvent),
     /// Allow the browser to deliver composition, text input or a native clipboard event.
     BrowserDefault,
+    /// Suppress the browser's default key handling.
     PreventDefault,
 }
 
+/// DOM editing phase used to avoid duplicate text delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserInputPhase {
-    BeforeInput { cancelable: bool },
+    /// Notification before the DOM value changes.
+    BeforeInput {
+        /// Whether the browser allows cancellation of this edit.
+        cancelable: bool,
+    },
+    /// Notification after the DOM value changed.
     Input,
 }
 
 /// Normalized DOM input types. Clipboard and composition events have their own handlers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserTextEdit<'a> {
+    /// Insert the supplied text.
     Insert(&'a str),
+    /// Delete toward the start of the document.
     DeleteBackward,
+    /// Delete toward the end of the document.
     DeleteForward,
+    /// Insert a line break.
     LineBreak,
+    /// Defer to the composition handlers.
     Composition,
+    /// Defer to the clipboard handlers.
     Clipboard,
 }
 
+/// Result of translating a DOM text edit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct BrowserTextResult {
+    /// Whether to call `preventDefault` on this event.
     pub prevent_default: bool,
+    /// Whether the edit was handled by the proxy.
     pub consumed: bool,
 }
 
@@ -129,6 +154,7 @@ impl EditorSession {
     }
 }
 
+/// Tracks the focused editor and reconciles browser text and composition events.
 #[derive(Debug, Default)]
 pub struct ImeProxy {
     seat: SeatId,
@@ -268,6 +294,7 @@ impl ImeProxy {
             .then_some(editor.target.node)
     }
 
+    /// End proxy focus and clear pending composition state.
     pub fn blur(&mut self, tree: &mut UiTree, root: NodeId) {
         if let Some(id) = self.current(tree, root) {
             tree.with_input_origin(root, self.seat, |tree| tree.discard_text_preedit(root, id));
@@ -275,6 +302,7 @@ impl ImeProxy {
         *self = Self::with_seat(self.seat);
     }
 
+    /// Start composition for the focused editor if eligible.
     pub fn composition_start(&mut self, tree: &mut UiTree, root: NodeId) -> bool {
         let Some(id) = self.current(tree, root) else {
             return false;
@@ -291,6 +319,7 @@ impl ImeProxy {
         (tree.text_edit(id)?.doc_revision() == self.composition?).then_some(id)
     }
 
+    /// Replace the current browser preedit for the active editor.
     pub fn composition_update(
         &mut self,
         tree: &mut UiTree,
@@ -321,6 +350,7 @@ impl ImeProxy {
         result.consumed
     }
 
+    /// Finish the active composition and reconcile its committed text.
     pub fn composition_end(
         &mut self,
         tree: &mut UiTree,

@@ -3428,7 +3428,6 @@ dependencies = [
  "accesskit 0.25.2",
  "accesskit_xplat",
  "arboard",
- "clipboard-win",
  "dockspace",
  "fret-a11y",
  "fret-base",
@@ -3454,12 +3453,7 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "wgpu",
- "windows-registry",
  "winit 0.31.0-beta.5",
- "winsafe",
- "wl-clipboard-rs",
- "x11rb 0.14.0",
- "zbus 6.11.0",
 ]
 
 [[package]]
@@ -3469,6 +3463,11 @@ version = "0.1.0"
 [[package]]
 name = "fret-platform-linux"
 version = "0.1.0"
+dependencies = [
+ "wl-clipboard-rs",
+ "x11rb 0.14.0",
+ "zbus 6.11.0",
+]
 
 [[package]]
 name = "fret-platform-macos"
@@ -3484,7 +3483,10 @@ dependencies = [
 name = "fret-platform-windows"
 version = "0.1.0"
 dependencies = [
+ "clipboard-win",
  "windows 0.62.2",
+ "windows-registry",
+ "winsafe",
 ]
 
 [[package]]

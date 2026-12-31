@@ -15,6 +15,7 @@ pub struct CpuPresenter {
 }
 
 impl CpuPresenter {
+    /// Create a software presenter using the canvas's 2D drawing context.
     pub fn new(canvas: HtmlCanvasElement) -> Result<Self, CpuPresentError> {
         let context = canvas
             .get_context("2d")

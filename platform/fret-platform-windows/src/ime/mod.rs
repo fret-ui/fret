@@ -10,12 +10,18 @@ pub use window::WindowsIme;
 
 /// Surface, occupant, session and document publication at callback entry.
 pub type Stamp = [u64; 4];
+/// A relative UTF-16 range paired with its composition style.
 pub type Clause = (Range<usize>, PreeditClauseStyle);
+/// Visual state assigned to a run of preedit text by IMM32.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreeditClauseStyle {
+    /// Unconverted input.
     Raw,
+    /// Converted text outside the active target.
     Converted,
+    /// The current conversion target.
     TargetSelected,
+    /// Input marked invalid by the IME.
     Error,
 }
 
@@ -46,9 +52,13 @@ pub fn attribute_clauses(text: &str, attributes: &[u8]) -> Vec<Clause> {
 /// A rectangle in physical pixels relative to the HWND's client origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysicalRect {
+    /// Left edge in pixels.
     pub left: i32,
+    /// Top edge in pixels.
     pub top: i32,
+    /// Right edge in pixels.
     pub right: i32,
+    /// Bottom edge in pixels.
     pub bottom: i32,
 }
 
@@ -56,14 +66,20 @@ pub struct PhysicalRect {
 #[derive(PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Win32ImeEvent {
+    /// Composition has started.
     Enabled,
+    /// New marked text and its formatting.
     Preedit {
+        /// Scalar-aligned runs relative to the marked string.
         clauses: Vec<Clause>,
+        /// Current composition string.
         text: String,
         /// Directed anchor and caret relative to the preedit, in UTF-16 units.
         selection_utf16: Option<[usize; 2]>,
     },
+    /// Final text to insert.
     Commit(String),
+    /// Discard uncommitted marked text.
     Cancel,
 }
 

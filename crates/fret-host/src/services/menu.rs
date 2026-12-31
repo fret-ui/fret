@@ -16,16 +16,22 @@ static NEXT_NATIVE_MENU_REVISION: AtomicU64 = AtomicU64::new(1);
 /// Commands retain the interner identity of the projecting tree.
 pub use fret_core::ActionId as CommandId;
 
+/// Identity of one published menu projection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativeMenuRevision(pub(super) u64);
 
+/// Result of synchronizing a projected menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuSyncUpdate {
+    /// A new projection was published.
     Updated(NativeMenuRevision),
+    /// The previous projection remains current.
     Unchanged(NativeMenuRevision),
+    /// The projection targets an invalid surface.
     InvalidSurface,
 }
 
+/// Command selected from a specific menu publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuActivation {
     surface: MenuSurfaceId,
@@ -33,11 +39,16 @@ pub struct MenuActivation {
     revision: NativeMenuRevision,
 }
 
+/// Notification queued by a native menu backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuProviderEvent {
+    /// A command was selected.
     Activated(MenuActivation),
+    /// A context menu closed.
     Dismissed {
+        /// Dismissed menu's surface.
         surface: MenuSurfaceId,
+        /// Publication visible at dismissal.
         revision: NativeMenuRevision,
     },
 }
@@ -52,6 +63,7 @@ impl MenuProviderEvent {
 }
 
 impl MenuActivation {
+    /// Associate a selected command with its source menu and revision.
     pub fn new(
         surface: impl Into<MenuSurfaceId>,
         command: CommandId,
@@ -63,34 +75,45 @@ impl MenuActivation {
             revision,
         }
     }
+    /// Source menu surface name.
     pub fn surface(&self) -> &str {
         &self.surface
     }
+    /// Selected command identity.
     pub fn command(&self) -> CommandId {
         self.command
     }
+    /// Publication that supplied the command.
     pub fn revision(&self) -> NativeMenuRevision {
         self.revision
     }
 }
 
+/// Backend for native menu presentation and deferred activation delivery.
 pub trait NativeMenuProvider: Debug {
+    /// Publish the current application menu bar.
     fn sync_menu_bar(&mut self, revision: NativeMenuRevision, menu: &ProjectedMenu);
+    /// Present a context menu at the requested position.
     fn show_context_menu(
         &mut self,
         revision: NativeMenuRevision,
         anchor_logical: [f32; 2],
         menu: &ProjectedMenu,
     ) -> bool;
+    /// Close the context menu for this surface.
     fn dismiss_context_menu(&mut self, surface: MenuSurfaceId);
+    /// Remove the application menu bar.
     fn clear_menu_bar(&mut self) {}
+    /// Take queued command selections.
     fn drain_activations(&mut self) -> Vec<MenuActivation>;
+    /// Take selections and dismissal notifications.
     fn drain_events(&mut self) -> Vec<MenuProviderEvent> {
         self.drain_activations()
             .into_iter()
             .map(MenuProviderEvent::Activated)
             .collect()
     }
+    /// Drain events for the specified publications when supported.
     fn drain_events_for(&mut self, revisions: &[NativeMenuRevision]) -> Vec<MenuProviderEvent> {
         self.drain_events()
             .into_iter()
@@ -99,6 +122,7 @@ pub trait NativeMenuProvider: Debug {
     }
 }
 
+/// Fallback provider that presents no native menus.
 #[derive(Debug, Default)]
 pub struct NullMenuProvider {
     _private: (),
@@ -142,6 +166,7 @@ fn enabled(menu: &ProjectedMenu, command: CommandId) -> bool {
     })
 }
 
+/// Tracks published menus and filters events by revision.
 #[derive(Debug)]
 pub struct NativeMenuBridge {
     provider: Box<dyn NativeMenuProvider>,
@@ -157,6 +182,7 @@ impl Default for NativeMenuBridge {
 }
 
 impl NativeMenuBridge {
+    /// Create a bridge around the supplied native backend.
     pub fn new(provider: impl NativeMenuProvider + 'static) -> Self {
         Self {
             provider: Box::new(provider),
@@ -186,10 +212,12 @@ impl NativeMenuBridge {
         )
     }
 
+    /// Update the menu bar if its projection changed.
     pub fn sync_menu_bar(&mut self, menu: &ProjectedMenu) -> MenuSyncUpdate {
         self.sync_menu_bar_for_context(0, menu)
     }
 
+    /// Synchronize the menu bar for a particular application context.
     pub fn sync_menu_bar_for_context(
         &mut self,
         context_key: u64,
@@ -214,6 +242,7 @@ impl NativeMenuBridge {
         MenuSyncUpdate::Updated(revision)
     }
 
+    /// Open a context menu and track its publication.
     pub fn show_context_menu(
         &mut self,
         anchor_logical: [f32; 2],
@@ -241,6 +270,7 @@ impl NativeMenuBridge {
         Some(revision)
     }
 
+    /// Close the currently tracked context menu.
     pub fn dismiss_context_menu(&mut self) {
         if let Some(context) = self.context.take() {
             self.provider
@@ -293,10 +323,12 @@ impl NativeMenuBridge {
         selections
     }
 
+    /// Take the pending dismissal flag and reset it.
     pub fn take_context_dismissed(&mut self) -> bool {
         std::mem::take(&mut self.context_dismissed)
     }
 
+    /// Whether the bridge currently tracks an open context menu.
     pub fn has_active_context_menu(&self) -> bool {
         self.context.is_some()
     }
@@ -331,21 +363,26 @@ struct MenuRecording {
 pub struct RecordingMenuProvider(Rc<RefCell<MenuRecording>>);
 
 impl RecordingMenuProvider {
+    /// Snapshot menu bars published to the test provider.
     pub fn bars(&self) -> Vec<(NativeMenuRevision, ProjectedMenu)> {
         self.0.borrow().bars.clone()
     }
+    /// Snapshot context menu presentations and positions.
     pub fn contexts(&self) -> Vec<(NativeMenuRevision, [f32; 2], ProjectedMenu)> {
         self.0.borrow().contexts.clone()
     }
+    /// Snapshot dismissed context surfaces.
     pub fn dismissed(&self) -> Vec<MenuSurfaceId> {
         self.0.borrow().dismissed.clone()
     }
+    /// Simulate a native command selection.
     pub fn activate(&self, activation: MenuActivation) {
         self.0
             .borrow_mut()
             .events
             .push_back(MenuProviderEvent::Activated(activation));
     }
+    /// Simulate a dismissal initiated by the operating system.
     pub fn os_dismiss(&self, surface: impl Into<MenuSurfaceId>, revision: NativeMenuRevision) {
         self.0
             .borrow_mut()
@@ -355,6 +392,7 @@ impl RecordingMenuProvider {
                 revision,
             });
     }
+    /// Number of times the test provider cleared the menu bar.
     pub fn menu_bar_clears(&self) -> usize {
         self.0.borrow().menu_bar_clears
     }

@@ -5,19 +5,24 @@ use winit::window::{Theme, Window, WindowId};
 use super::{HostApp, HostedSurface, SurfaceCoordinates};
 use crate::SurfaceId;
 
-#[cfg(any(target_os = "linux", test))]
-mod portal;
-
 /// Preferences for one native window. Insets use platform logical pixels before UI zoom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostEnvironment {
+    /// Preferred window appearance, if known.
     pub theme: Option<Theme>,
+    /// Prefer stronger foreground contrast.
     pub high_contrast: bool,
+    /// Minimize animated transitions.
     pub reduced_motion: bool,
+    /// Prefer opaque backgrounds.
     pub reduced_transparency: bool,
+    /// System multiplier for text sizing.
     pub text_scale_factor: f32,
+    /// Preferred system locale identifier.
     pub locale: Option<String>,
+    /// Insets to keep clear in logical window pixels.
     pub safe_area: Edges<f32>,
+    /// Thresholds used to resolve responsive layout classes.
     pub breakpoints: Breakpoints,
 }
 
@@ -145,27 +150,12 @@ impl HostEnvironment {
 
     #[cfg(target_os = "windows")]
     fn read_accessibility(&mut self, _: &dyn Window, _: Option<&Self>) {
-        let root = windows_registry::CURRENT_USER;
-        self.high_contrast = root
-            .open(r"Control Panel\Accessibility\HighContrast")
-            .and_then(|key| key.get_string("Flags"))
-            .ok()
-            .and_then(|flags| flags.parse::<u32>().ok())
-            .is_some_and(|flags| flags & 1 != 0);
-        self.reduced_motion = root
-            .open(r"Control Panel\Desktop\WindowMetrics")
-            .and_then(|key| key.get_string("MinAnimate"))
-            .is_ok_and(|enabled| enabled == "0");
-        self.reduced_transparency = root
-            .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-            .and_then(|key| key.get_u32("EnableTransparency"))
-            .is_ok_and(|enabled| enabled == 0);
-        if let Ok(percent) = root
-            .open(r"Software\Microsoft\Accessibility")
-            .and_then(|key| key.get_u32("TextScaleFactor"))
-            && percent > 0
-        {
-            self.text_scale_factor = percent as f32 / 100.0;
+        let preferences = fret_platform_windows::environment::accessibility_preferences();
+        self.high_contrast = preferences.high_contrast;
+        self.reduced_motion = preferences.reduced_motion;
+        self.reduced_transparency = preferences.reduced_transparency;
+        if let Some(scale) = preferences.text_scale_factor {
+            self.text_scale_factor = scale;
         }
     }
 
@@ -177,8 +167,15 @@ impl HostEnvironment {
             self.reduced_motion = cached.reduced_motion;
             self.reduced_transparency = cached.reduced_transparency;
             self.text_scale_factor = cached.text_scale_factor;
-        } else {
-            portal::read(self);
+        } else if let Some(preferences) = fret_platform_linux::portal::read() {
+            self.theme = preferences
+                .dark
+                .map(|dark| if dark { Theme::Dark } else { Theme::Light })
+                .or(self.theme);
+            self.high_contrast = preferences.high_contrast;
+            self.reduced_motion = preferences.reduced_motion;
+            self.reduced_transparency = preferences.reduced_transparency;
+            self.text_scale_factor = preferences.text_scale_factor;
         }
     }
 

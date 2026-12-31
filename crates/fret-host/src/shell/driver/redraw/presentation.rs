@@ -163,7 +163,11 @@ impl<A: HostApp> Driver<A> {
         self.sync_popups(event_loop, id);
         let mut commands = match presentation {
             #[cfg(feature = "backend-wgpu")]
-            PresentedFrame::Wgpu(stats) => self.app.presented(surface, id, stats),
+            PresentedFrame::Wgpu(stats) => {
+                let commands = self.app.presented(surface, id, *stats);
+                self.session.spare_frame_stats = Some(stats);
+                commands
+            }
             #[cfg(feature = "backend-cpu")]
             PresentedFrame::Cpu(Some(stats)) => self.app.cpu_presented(surface, id, stats),
             #[cfg(feature = "backend-cpu")]

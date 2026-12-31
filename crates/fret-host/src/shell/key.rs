@@ -7,18 +7,28 @@ use crate::records;
 /// Winit's logical and physical key state, also usable by headless drivers.
 #[derive(Debug)]
 pub struct NativeKey<'a> {
+    /// Logical key reported by the platform.
     pub key: &'a Key,
+    /// Logical key with modifiers removed, if available.
     pub key_without_modifiers: Option<Key>,
+    /// Physical key location when known.
     pub physical_key: Option<PhysicalKey>,
+    /// Press or release state.
     pub state: ElementState,
+    /// Whether the platform generated a repeat.
     pub repeat: bool,
+    /// Text produced by the key event.
     pub text: Option<&'a str>,
+    /// Modifiers active during the event.
     pub modifiers: Modifiers,
+    /// Whether the right Alt key is held for layout-specific input.
     pub right_alt: bool,
+    /// Whether the window system synthesized this event.
     pub is_synthetic: bool,
 }
 
 impl NativeKey<'_> {
+    /// Combine a winit key event with current modifier and layout state.
     pub fn from_winit(
         event: &KeyEvent,
         modifiers: NativeModifiers,
@@ -190,12 +200,7 @@ fn lock_keys() -> [bool; 2] {
 }
 
 #[cfg(target_os = "windows")]
-fn lock_keys() -> [bool; 2] {
-    [
-        winsafe::GetKeyState(winsafe::co::VK::CAPITAL).1,
-        winsafe::GetKeyState(winsafe::co::VK::NUMLOCK).1,
-    ]
-}
+use fret_platform_windows::input::lock_keys;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 thread_local! {

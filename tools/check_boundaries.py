@@ -228,6 +228,12 @@ FORBIDDEN_EXTERNAL_DEPS: dict[str, set[str]] = {
     "fret-host": set(PROC_MACRO_DEPS),
 }
 
+HOST_RAW_OS_DEPS = {
+    "objc2", "objc2-app-kit", "objc2-foundation", "kqueue",
+    "windows", "windows-sys", "windows-registry", "winsafe", "clipboard-win",
+    "wl-clipboard-rs", "x11rb", "zbus",
+}
+
 ALLOWED_EXTERNAL_DEPS = {
     "fret-syntax": set(),
     "fret-loader": set(),
@@ -250,9 +256,9 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
-    "fret-platform-windows": {"windows", "windows-core"},
+    "fret-platform-windows": {"windows", "winsafe", "clipboard-win", "windows-registry"},
     "fret-platform-macos": {"kqueue", "objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
-    "fret-platform-linux": set(),
+    "fret-platform-linux": {"wl-clipboard-rs", "x11rb", "zbus"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "png", "pollster", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
@@ -1805,6 +1811,8 @@ def check_platform_adapter_dependencies(pkg: dict, errors: list[str]) -> None:
     is_host = name == "fret-host" and path == ROOT / "crates/fret-host/Cargo.toml"
     for dep in pkg["dependencies"]:
         dependency = dep["name"]
+        if is_host and dependency in HOST_RAW_OS_DEPS:
+            errors.append(f"{location}: raw OS dependency {dependency} belongs in a platform adapter")
         target = PLATFORM_ADAPTER_TARGETS.get(dependency)
         if target and (not is_host or dep.get("kind") is not None or dep.get("target") != target):
             errors.append(
@@ -4990,7 +4998,7 @@ def host_concurrency_issue(path: Path, tokens: list[str], groups: dict[int, int]
 def check_host_concurrency_hygiene(sources: Mapping[Path, str], errors: list[str]) -> None:
     host = ROOT / "crates/fret-host/src"
     for path, line, issue in production_rust_violations(sources, host_concurrency_issue, markers=("join", "ok")):
-        if path.is_relative_to(host):
+        if path.is_relative_to(host) or path.is_relative_to(ROOT / "platform"):
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {issue}")
 
 
@@ -6625,7 +6633,7 @@ def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
     check_host_sources(host_sources, errors)
-    check_host_concurrency_hygiene(host_sources, errors)
+    check_host_concurrency_hygiene({**host_sources, **files.rust_sources(ROOT / "platform")}, errors)
     base_sources = files.rust_sources(ROOT / "crates/fret-base/src")
     check_base_seat_hygiene(base_sources, errors)
     controls = base_sources.copy()

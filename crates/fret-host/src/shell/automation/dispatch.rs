@@ -38,6 +38,7 @@ impl Drop for ClockOwner {
     }
 }
 
+/// Executes driver commands while retaining observations, virtual time and captures.
 #[derive(Debug, Default)]
 pub struct ExternalDriverExecutor {
     pub(super) limits: ExternalDriverLimits,
@@ -612,6 +613,7 @@ fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
 }
 
 impl ExternalDriverExecutor {
+    /// Create an executor with budgets capped by protocol limits.
     pub fn with_limits(limits: ExternalDriverLimits) -> Self {
         Self {
             limits: ExternalDriverLimits::default().tighten(limits),
@@ -619,6 +621,7 @@ impl ExternalDriverExecutor {
         }
     }
 
+    /// Run a request without an application callback handler.
     pub fn execute_headless(
         &mut self,
         session: &mut HostSession,
@@ -627,6 +630,7 @@ impl ExternalDriverExecutor {
         self.execute_headless_with_app(session, &mut (), request)
     }
 
+    /// Run a headless request and dispatch application callbacks.
     pub fn execute_headless_with_app(
         &mut self,
         session: &mut HostSession,
@@ -636,6 +640,7 @@ impl ExternalDriverExecutor {
         self.execute(&mut Host::Headless(session, app), request)
     }
 
+    /// Rebase surfaces using this executor's virtual clock to host time.
     pub fn release_clock(&mut self, session: &mut HostSession) {
         let owner = std::mem::take(&mut self.clock);
         let released = *owner.0.get_or_init(Instant::now);

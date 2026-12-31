@@ -208,21 +208,30 @@ fn derive_splitter(chrome: Color, active_ink: Color) -> Color {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DockTabIndicatorPlacement {
+    /// Draw the indicator above the tab.
     #[default]
     Top,
+    /// Draw the indicator below the tab.
     Bottom,
 }
 
+/// Palette and decoration metrics for dock groups, tabs and placement guides.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DockChromeTheme {
+    /// Hover fill for interactive chrome.
     pub hover: Color,
+    /// Pressed control fill.
     pub pressed: Color,
+    /// Keyboard focus accent.
     pub focus: Color,
+    /// Dock chrome background.
     pub chrome: Color,
+    /// Selected tab fill.
     pub selected: Color,
     /// Header action tooltip background. Falls back to the selected tab fill.
     pub tooltip_fill: Option<Color>,
+    /// Foreground color for labels and symbols.
     pub ink: Color,
     /// Optional override for active tab text and close-icon ink. Inherits `ink` when `None`.
     pub active_tab_ink: Option<Color>,
@@ -232,28 +241,43 @@ pub struct DockChromeTheme {
     pub splitter: Option<Color>,
     /// Pointer hover and resize overrides, with contrasting defaults.
     pub splitter_hover: Option<Color>,
+    /// Optional splitter color during a drag.
     pub splitter_dragging: Option<Color>,
+    /// Shadow tint around a group.
     pub group_shadow: Option<Color>,
+    /// Border tint for the active group.
     pub active_group_border: Option<Color>,
+    /// Edge carrying the selected tab marker.
     pub active_tab_indicator_placement: DockTabIndicatorPlacement,
     /// Logical diameter before clipping to the header, from 0 to 24.
     pub dirty_indicator_size: f32,
     /// Logical pixels before applying the system text scale.
     pub tab_font_size: Option<f32>,
+    /// Optional font weight for tab labels.
     pub tab_font_weight: Option<u16>,
     /// CSS family list. Static strings keep theme snapshots copyable.
     pub tab_font_family: Option<&'static str>,
     /// Optional override for the active tab indicator bar. Inherits `focus` when `None`.
     pub active_tab_indicator: Option<Color>,
+    /// Thickness of the active tab marker.
     pub active_tab_indicator_height: f32,
+    /// Drop preview fill.
     pub preview: Color,
+    /// Outline of the proposed drop region.
     pub preview_border: Color,
+    /// Inactive placement guide fill.
     pub guide_fill: Color,
+    /// Inactive placement guide outline.
     pub guide_border: Color,
+    /// Targeted guide fill.
     pub guide_active_fill: Color,
+    /// Targeted guide outline.
     pub guide_active_border: Color,
+    /// Inactive guide symbol color.
     pub guide_cue: Color,
+    /// Targeted guide symbol color.
     pub guide_active_cue: Color,
+    /// Placement guide shadow tint.
     pub guide_shadow: Color,
     /// Outer radius of pane cards in logical pixels.
     pub group_corner_radius: f32,
@@ -307,22 +331,27 @@ impl DockChromeTheme {
         }
     }
 
+    /// Use the dark studio palette.
     pub fn studio_dark() -> Self {
         Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::dark())
     }
 
+    /// Use the slate variation of the dark studio palette.
     pub fn studio_slate_dark() -> Self {
         Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::slate_dark())
     }
 
+    /// Use the light studio palette.
     pub fn studio_light() -> Self {
         Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::light())
     }
 
+    /// Use the high-contrast studio palette.
     pub fn studio_high_contrast() -> Self {
         Self::from_studio_tokens(fret_dockspace::StudioChromeTokens::high_contrast())
     }
 
+    /// Choose a palette from system appearance preferences.
     pub fn from_environment(theme: Option<Theme>, high_contrast: bool) -> Self {
         match (theme, high_contrast) {
             (Some(Theme::Light), false) => Self::light(),
@@ -466,6 +495,7 @@ impl DockChromeTheme {
         }
     }
 
+    /// Default dark dock palette.
     pub fn dark() -> Self {
         Self {
             hover: Color::from_srgb8(68, 80, 98, 255),
@@ -507,6 +537,7 @@ impl DockChromeTheme {
         }
     }
 
+    /// Default light dock palette.
     pub fn light() -> Self {
         Self {
             hover: Color::from_srgb8(204, 218, 242, 255),
@@ -641,13 +672,17 @@ impl Default for DockChromeTheme {
     }
 }
 
+/// Layout inputs for dock headers and labels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct DockMetrics {
+    /// Reading order for dock controls.
     pub direction: LayoutDirection,
     /// Unscaled root em size in logical pixels.
     pub root_font_size: f32,
+    /// Multiplier applied to the base font size.
     pub font_scale: f32,
+    /// Base header height in logical pixels.
     pub header_height: f64,
 }
 impl Default for DockMetrics {
@@ -661,6 +696,7 @@ impl Default for DockMetrics {
     }
 }
 impl DockMetrics {
+    /// Combine system text scaling with a layout direction.
     pub fn from_system(
         environment: &crate::session::HostEnvironment,
         direction: LayoutDirection,

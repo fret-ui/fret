@@ -31,9 +31,13 @@ use crate::{HostWindowId, SurfaceId};
 /// Otherwise, presents an anchored popover in the owner's active surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NativePopup {
+    /// Window that owns the popup.
     pub owner: HostWindowId,
+    /// Surface to present in a separate window.
     pub surface: SurfaceId,
+    /// Node used to position the popup.
     pub anchor: NodeId,
+    /// Alignment and collision handling for the popup.
     pub placement: Placement,
     /// Overrides the work area in the selected monitor's physical coordinates.
     /// On macOS the origin and extent use that monitor's backing scale.

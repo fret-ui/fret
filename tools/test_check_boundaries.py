@@ -1174,6 +1174,19 @@ class HostConcurrencyBoundaryTests(unittest.TestCase):
         check_boundaries.check_host_concurrency_hygiene({self.src / "worker.rs": source}, errors)
         return [error.removeprefix("crates/fret-host/src/worker.rs:") for error in errors]
 
+    def test_platform_adapters_reject_blocking_drop_and_discarded_poison(self):
+        for adapter in ("windows", "linux", "macos", "future"):
+            path = f"platform/fret-platform-{adapter}/src/clipboard/worker.rs"
+            errors = []
+            check_boundaries.check_host_concurrency_hygiene({check_boundaries.ROOT / path: (
+                "impl Drop for Worker { fn drop(&mut self) { self.thread.join(); } }\n"
+                "fn read() { state.lock().ok(); }\n"
+                "#[cfg(test)] fn fixture() { state.lock().ok(); }"
+            )}, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertIn(f"{path}:1: blocking join()", errors[0])
+            self.assertIn(f"{path}:2: .lock().ok()", errors[1])
+
     def test_direct_and_qualified_joins_inside_drop_are_rejected(self):
         errors = self.diagnostics('''\
 impl<T> ::core::ops::Drop for Worker<T> where T: Clone {
@@ -2851,17 +2864,30 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("third-party/fret-host/Cargo.toml: dockspace", stderr)
 
+    def test_host_bans_raw_os_packages_even_when_renamed_or_target_specific(self):
+        names = ("objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-sys",
+                 "windows-registry", "winsafe", "clipboard-win", "wl-clipboard-rs", "x11rb", "zbus")
+        for kind in (None, "build", "dev"):
+            with self.subTest(kind=kind):
+                status, _, stderr, _ = self.report(dependencies={"fret-host": [
+                    {"name": name, "rename": f"alias_{i}", "kind": kind, "target": "cfg(unix)"}
+                    for i, name in enumerate(names)
+                ]})
+                self.assertEqual(status, 1)
+                for name in names:
+                    self.assertIn(f"crates/fret-host/Cargo.toml: raw OS dependency {name} belongs", stderr)
+
     def test_host_and_adapter_accept_windows_target_dependencies(self):
         target = 'cfg(target_os = "windows")'
         status, _, stderr, _ = self.report(dependencies={
             "fret-host": [{"name": "fret-platform-windows", "rename": "platform", "target": target}],
             "fret-platform-windows": [
                 {"name": "windows", "target": target},
-                {"name": "windows-core", "rename": "win_core", "target": target},
+                {"name": "winsafe", "rename": "win_safe", "target": target},
             ],
         }, resolved={"Cargo.toml": {
             "fret-host": [self.edge("fret-platform-windows", alias="platform", target=target)],
-            "fret-platform-windows": [self.edge("windows", target=target), self.edge("windows-core", target=target)],
+            "fret-platform-windows": [self.edge("windows", target=target), self.edge("winsafe", target=target)],
             "windows": [self.edge("windows-core")],
             "windows-core": [self.edge("windows-implement")],
         }}, proc_macros=("windows-implement",))
@@ -2908,12 +2934,12 @@ class BoundaryReportTests(unittest.TestCase):
             {"name": "serde", "kind": "dev"},
             {"name": "windows-implement", "rename": "macros", "kind": "build"},
             {"name": "windows"},
-            {"name": "windows-core", "kind": "dev", "target": "cfg(unix)"},
+            {"name": "winsafe", "kind": "dev", "target": "cfg(unix)"},
         ]})
         self.assertEqual(status, 1)
         self.assertIn("fret-platform-windows: disallowed internal dependencies ['fret-core']", stderr)
         self.assertIn("fret-platform-windows: forbidden external dependencies ['serde', 'windows-implement']", stderr)
-        for name in ("windows", "windows-core"):
+        for name in ("windows", "winsafe"):
             self.assertIn(f'fret-platform-windows/Cargo.toml: {name} requires cfg(target_os = "windows")', stderr)
 
     def test_adapter_requires_its_own_unsafe_operation_lint(self):

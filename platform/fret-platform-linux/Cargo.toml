@@ -16,3 +16,8 @@ exclude = ["/tests/"]
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = "0.9"
+x11rb = { version = "0.14", default-features = false }
+zbus = "6.8"

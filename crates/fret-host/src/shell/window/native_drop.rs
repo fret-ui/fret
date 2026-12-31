@@ -54,38 +54,24 @@ records! {
     }
     #[cfg(target_os = "windows")]
     pub(in crate::session) fn native_drop_target(host: &HostSession, _source: HostWindowId) -> Option<(HostWindowId, PhysicalPosition<f64>)> {
-        use winsafe::{GetCursorPos, HWND};
-        let cursor = GetCursorPos().ok()?;
-        let native = HWND::WindowFromPoint(cursor)?;
-        let (&id, _) = host.windows.iter().find(|(_, w)| !w.retiring && matches!(
-            w.window.window_handle().map(|handle| handle.as_raw()),
-            Ok(RawWindowHandle::Win32(handle)) if handle.hwnd.get() == native.ptr() as isize,
-        ))?;
-        let point = native.ScreenToClient(cursor).ok()?;
-        Some((id, PhysicalPosition::new(f64::from(point.x), f64::from(point.y))))
+        let candidates = host.windows.iter().filter(|(_, w)| !w.retiring).filter_map(|(&id, w)| {
+            let RawWindowHandle::Win32(handle) = w.window.window_handle().ok()?.as_raw() else {return None};
+            Some((handle.hwnd, id))
+        });
+        let (id, [x, y]) = fret_platform_windows::window::drop_target(candidates)?;
+        Some((id, PhysicalPosition::new(f64::from(x), f64::from(y))))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     pub(in crate::session) fn native_drop_target(host: &HostSession, source: HostWindowId) -> Option<(HostWindowId, PhysicalPosition<f64>)> {
         #[cfg(target_os = "linux")]
         {
-            use x11rb::connection::Connection;
-            let source = host.windows.get(&source)?;
-            files::xid(source.window.as_ref())?;
-            let x11 = host.x11.get();
-            let (connection, screen) = x11.as_deref()?;
-            let mut native = connection.setup().roots.get(*screen)?.root;
-            for _ in 0..32 {
-                let pointer = host.x11.query_pointer(native)?;
-                if let Some((&id, window)) = host.windows.iter().find(|(_, window)|
-                    !window.retiring && files::xid(window.window.as_ref()) == Some(native)) {
-                    let point = PhysicalPosition::new(pointer.win_x.into(), pointer.win_y.into());
-                    window.point(point)?;
-                    return pointer.same_screen.then_some((id, point));
-                }
-                if pointer.child == 0 || !pointer.same_screen { return None; }
-                native = pointer.child;
-            }
-            None
+            files::xid(host.windows.get(&source)?.window.as_ref())?;
+            let ((&id, window), [x,y]) = host.x11.drop_target(|native| {
+                host.windows.iter().find(|(_, window)| !window.retiring && files::xid(window.window.as_ref()) == Some(native))
+            })?;
+            let point = PhysicalPosition::new(x.into(), y.into());
+            window.point(point)?;
+            Some((id, point))
         }
         #[cfg(not(target_os = "linux"))]
         {

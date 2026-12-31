@@ -41,6 +41,7 @@ pub struct BrowserDom {
 }
 
 impl BrowserDom {
+    /// Project accessibility nodes under the given DOM mount.
     pub fn new(mount: HtmlElement) -> Self {
         Self {
             mount,
@@ -338,6 +339,7 @@ impl BrowserDom {
         }
     }
 
+    /// Handle a native clipboard event for the focused editor.
     pub fn native_clipboard(
         tree: &mut UiTree,
         root: NodeId,

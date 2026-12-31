@@ -9,11 +9,17 @@ use fret_core::{
 #[derive(Debug, Default, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct BrowserGamepadSnapshot {
+    /// Browser gamepad slot.
     pub index: u32,
+    /// Device identification string.
     pub id: String,
+    /// Whether the device is currently connected.
     pub connected: bool,
+    /// Whether the browser uses the standard button and axis layout.
     pub standard_mapping: bool,
+    /// Pressed state and analog value for each button.
     pub buttons: Vec<(bool, f32)>,
+    /// Signed analog axis values.
     pub axes: Vec<f32>,
 }
 
@@ -33,13 +39,18 @@ impl BrowserGamepadSnapshot {
 /// Unknown hardware uses the core's default gamepad prompts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserGamepadFamily {
+    /// Fallback button labels.
     Generic,
+    /// PlayStation button labels.
     PlayStation,
+    /// Nintendo button labels.
     Nintendo,
+    /// Xbox button labels.
     Xbox,
 }
 
 impl BrowserGamepadFamily {
+    /// Infer a controller family from the reported identifier.
     pub fn from_id(id: &str) -> Self {
         let id = id.to_ascii_lowercase();
         let matches = |names: &[&str]| names.iter().any(|name| id.contains(*name));
@@ -54,6 +65,7 @@ impl BrowserGamepadFamily {
         }
     }
 
+    /// Resolve the controller's button glyph set.
     pub fn glyphs(self) -> ControllerGlyphFamily {
         match self {
             Self::Generic | Self::Xbox => ControllerGlyphFamily::Xbox,
@@ -68,13 +80,18 @@ impl BrowserGamepadFamily {
 pub enum BrowserGamepadEvent {
     /// Assign glyphs before delivering the device's first input.
     Connected {
+        /// Input seat allocated to the controller.
         seat: SeatId,
+        /// Labels to display in input prompts.
         glyph_family: ControllerGlyphFamily,
     },
     /// Route one normalized input through the retained tree.
     Input(InputEvent),
     /// Retire the seat after all neutral releases for the device.
-    Disconnected { seat: SeatId },
+    Disconnected {
+        /// Seat released by the disconnected controller.
+        seat: SeatId,
+    },
 }
 
 impl BrowserGamepadEvent {
@@ -236,6 +253,7 @@ pub struct BrowserGamepadPoller {
 }
 
 impl BrowserGamepadPoller {
+    /// Look up the current seat for a browser slot.
     pub fn seat(&self, index: u32) -> Option<SeatId> {
         self.pads.get(&index).map(|pad| pad.seat)
     }
@@ -332,6 +350,7 @@ impl BrowserGamepadPoller {
         target_arch = "wasm32",
         any(feature = "backend-cpu", feature = "backend-wgpu")
     ))]
+    /// Read navigator gamepads and emit changes since the last poll.
     pub fn poll_navigator(&mut self, navigator: &web_sys::Navigator) -> Vec<InputEvent> {
         use wasm_bindgen::JsCast;
         use web_sys::{Gamepad, GamepadButton, GamepadMappingType};

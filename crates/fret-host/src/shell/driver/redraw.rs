@@ -85,9 +85,19 @@ use crate::{HostWindowId, SurfaceId};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 enum PresentedFrame {
     #[cfg(feature = "backend-wgpu")]
-    Wgpu(FrameStats),
+    Wgpu(Box<FrameStats>),
     #[cfg(feature = "backend-cpu")]
     Cpu(Option<fret_cpu::CpuFrameStats>),
+}
+
+#[cfg(feature = "backend-wgpu")]
+impl PresentedFrame {
+    // Keep the enum small and reuse the allocation across successive presentations.
+    fn wgpu(host: &mut HostSession, stats: FrameStats) -> Self {
+        let mut slot = host.spare_frame_stats.take().unwrap_or_default();
+        *slot = stats;
+        Self::Wgpu(slot)
+    }
 }
 
 #[cfg(any(
