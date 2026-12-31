@@ -5,11 +5,11 @@ import "../themes/accent.fret" as brand
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { AppTokens } from "../themes/light.fret"
+import { AppTokens, motion_instant } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { FocusSkin, FocusOutlineSkin } from "./chrome.fret"
+import { SolidFocusSkin, FocusOutlineSkin } from "./chrome.fret"
 
 import { ScrollOrientation } from "./scroll_area.fret"
 
@@ -29,55 +29,86 @@ export struct DataTableRow {
     cells: List<DataTableColumn>
 }
 
-export skin TableRowSkin {
-    ...FocusSkin
+export skin TableRootSkin {
+    bg: $AppTokens.surface.raised
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    overflow: .clip
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin TableHeaderSkin {
     bg: $AppTokens.surface.raised
     border_bottom: { width: 1px, color: $AppTokens.border.subtle }
-    when .hover && !.selected {
-        bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.5)
-    }
+    when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+}
+
+export skin TableFooterSkin {
+    bg: $AppTokens.surface.muted_subtle
+    border_top: { width: 1px, color: $AppTokens.border.subtle }
+    font_weight: 500
+    when .high_contrast { border_top_color: $AppTokens.border.strong }
+}
+
+skin TableSelectionSkin {
+    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
     when .selected {
         bg: $AppTokens.accent.selection_subtle
         when .high_contrast {
             box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong }
         }
     }
-    when .active { border_color: $AppTokens.accent.selection_mark }
+    else when .hover { bg: $AppTokens.surface.muted_subtle }
+    when .selected || .reduced_motion || .high_contrast {
+        @transition(prop: .bg, duration: motion_instant, curve: .linear)
+    }
+}
+
+export skin TableRowSkin {
+    ...SolidFocusSkin(inset: true)
+    ...TableSelectionSkin
+    bg: .transparent
+    cursor: .default
+    when !.last_item {
+        border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+        when .active { border_bottom_color: $AppTokens.accent.selection_mark }
+        when .high_contrast { border_bottom_color: $AppTokens.border.strong }
+    }
 }
 
 skin TableTextSkin {
-    pad_start: $AppTokens.space.md
-    pad_end: $AppTokens.space.md
+    pad_x: $AppTokens.space.md
     text_style: $AppTokens.font.body
     line_height: 1.4x
+    color: $AppTokens.text.primary
 }
 
-skin TableHeadingSkin {
+export skin TableHeadingSkin {
     ...TableTextSkin
-    color: $AppTokens.text.secondary
     font_weight: 500
-    when .high_contrast { color: $AppTokens.text.primary }
+}
+
+export skin TableSortSkin {
+    ...TableHeadingSkin
+    ...SolidFocusSkin(inset: true)
+    bg: .transparent
+    border_width: 0px
+    cursor: .default
+    when .pressed { bg: $AppTokens.surface.pressed }
+    else when .hover { bg: $AppTokens.surface.muted_subtle }
 }
 
 export skin TableCellSkin {
     ...FocusOutlineSkin
     ...TableTextSkin
+    ...TableSelectionSkin
     font_numeric: .tabular
-    color: $AppTokens.text.primary
-    when .selected {
-        bg: $AppTokens.accent.selection_subtle
-        when .high_contrast {
-            box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong }
-        }
-    }
-    when .hover && !.selected {
-        bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.hover, 0.5)
-    }
 }
 
 struct TableContext {
     variant: DataTableVariant = .Default
-    row_height: Int = 40
+    row_height: Int = 36
 }
 
 context table_context: TableContext = {}
@@ -97,6 +128,8 @@ export component TableViewport(
     let effective_height = row_height ?? (ctx.row_height * 1dp)
     scroll_view(
         key: "data_table_viewport",
+        skin: SolidFocusSkin(inset: true),
+        radius: .concentric,
         w: 100%,
         h: viewport_height * 1dp,
         ...root,
@@ -110,7 +143,7 @@ export component TableViewport(
         ) * $view.hud_scale * 1px,
         overscroll: .contain,
         role: .box,
-    ) as export part table_viewport: Skin<Paint> {
+    ) @item_group as export part table_viewport: Skin<Paint> {
         slot
     }
 }
@@ -118,20 +151,11 @@ export component TableViewport(
 export component TableRoot(
     label: String = t("fret-ui-app-data-table"),
     variant: DataTableVariant = .Default,
-    row_height: Int = 40,
+    row_height: Int = 36,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    col(
-        key: "table_root",
-        w: 100%,
-        bg: $AppTokens.surface.raised,
-        radius: radii::radius_md(),
-        border: { width: 1px, color: $AppTokens.border.subtle },
-        overflow: .clip,
-        ...root,
-        role: .table,
-        a11y_label: label,
-    ) as export part table_root: Skin<Paint> {
+    col(key: "table_root", w: 100%, skin: TableRootSkin, ...root, role: .table, a11y_label: label)
+        as export part table_root: Skin<Paint> {
         when variant == .Card { border_width: 0px; radius: 0px }
         provide table_context: { variant: variant, row_height: row_height }
         slot
@@ -139,32 +163,23 @@ export component TableRoot(
 }
 
 export component TableHeader(...root: Props<Layout, Paint, Typography, A11y>) {
-    col(
-        w: 100%,
-        bg: $AppTokens.surface.raised,
-        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
-        ...root,
-        role: .box,
-    ) as export part table_header: Skin<Paint> {
+    col(w: 100%, skin: TableHeaderSkin, ...root, role: .box)
+        @item_group
+        as export part table_header: Skin<Paint> {
         slot
     }
 }
 
 export component TableBody(...root: Props<Layout, Paint, Typography, A11y>) {
-    col(w: 100%, ...root, role: .box) as export part table_body: Skin<Paint> {
+    col(w: 100%, ...root, role: .box) @item_group as export part table_body: Skin<Paint> {
         slot
     }
 }
 
 export component TableFooter(...root: Props<Layout, Paint, Typography, A11y>) {
-    col(
-        w: 100%,
-        bg: $AppTokens.surface.elevated,
-        border_top: { width: 1px, color: $AppTokens.border.subtle },
-        font_weight: 500,
-        ...root,
-        role: .box,
-    ) as export part table_footer: Skin<Paint, Typography> {
+    col(w: 100%, skin: TableFooterSkin, ...root, role: .box)
+        @item_group
+        as export part table_footer: Skin<Paint, Typography> {
         slot
     }
 }
@@ -198,18 +213,52 @@ component TableSortTrigger(label: String, direction: SortDirection, numeric: Boo
         w: 100%,
         h: 100%,
         align_y: .center,
-        skin: [TableHeadingSkin, FocusOutlineSkin(validates: false)],
-        bg: #00000000,
-        border_width: 0px,
+        skin: TableSortSkin,
         a11y_label: label,
-    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
-        when .hover { bg: $AppTokens.surface.hover }
-        when .pressed {
-            bg: $AppTokens.surface.pressed
-            @transition(prop: .bg, duration: 0ms, curve: .linear)
-        }
+    )
+        @wire(headless::Button::Trigger)
+        state_scope table_sort_head
+        as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         SortHeading(label: label, direction: direction, numeric: numeric)
+    }
+}
+
+component TableResizeHandle<K>(column_key: K?) {
+    frame &resize_divider(
+        key: "data_table_resize",
+        anchor: .end,
+        align_x: .center,
+        align_y: .center,
+        bg: .transparent,
+        w: 12dp,
+        h: 100%,
+        cursor: .col_resize,
+        hit: .opaque,
+    ) as export part handle: Skin<Paint> {
+        when column_key != null { item_key: column_key }
+        frame(
+            key: "data_table_resize_indicator",
+            w: 1px,
+            h: 16dp,
+            radius: radii::radius_grip(),
+            corner_smoothing: 0.0,
+            bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.25),
+            hit: .none,
+            a11y: .decorative,
+        ) {
+            when .high_contrast { bg: $AppTokens.border.default }
+            when &resize_divider.hover {
+                w: 2dp
+                h: 20dp
+                bg: $AppTokens.border.strong
+            }
+            when &resize_divider.pressed {
+                w: 2dp
+                h: 24dp
+                bg: brand::solid_primary()
+            }
+        }
     }
 }
 
@@ -220,6 +269,7 @@ export component TableHead(
     resizable: Bool = false,
     column_key: String? = null,
     numeric: Bool = false,
+    checkbox: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event sort()
@@ -230,8 +280,8 @@ export component TableHead(
         .Descending => .descending,
         .None => .none,
     }
-    row(
-        w: 1fr,
+    stack(
+        w: checkbox ? max(36dp, 1rem + 20dp) : 1fr,
         h: col_height,
         align_y: .center,
         overflow: resizable ? .clip : .visible,
@@ -244,7 +294,7 @@ export component TableHead(
         if resizable {
             row(
                 key: sortable ? "data_table_sortable_header" : "data_table_static_header",
-                w: 1fr,
+                w: 100%,
                 h: 100%,
                 align_y: .center,
                 distribute: numeric ? .end : .start,
@@ -252,7 +302,7 @@ export component TableHead(
                 role: .columnheader,
                 aria_sort: sort_attr,
                 a11y_label: label != "" ? label : null,
-            ) {
+            ) state_scope table_sort_head {
                 when column_key != null { item_key: column_key }
                 if sortable {
                     TableSortTrigger(label: label, direction: sort_direction, numeric: numeric) {
@@ -267,48 +317,22 @@ export component TableHead(
                                 label,
                                 w: clamp(0dp, .fit, 100%),
                                 text_align: numeric ? .end : .start,
+                                max_lines: 1,
                                 truncate: true,
                             )
                         }
                     }
                 }
             }
-            frame &resize_divider(
-                key: "data_table_resize",
-                align_x: .center,
-                align_y: .center,
-                bg: #00000000,
-                w: 12dp,
-                h: 100%,
-                cursor: .col_resize,
-                hit: .opaque,
-            ) as export part table_resize_handle: Skin<Paint> {
-                when column_key != null { item_key: column_key }
-                frame(
-                    key: "data_table_resize_indicator",
-                    w: 1px,
-                    h: 18dp,
-                    radius: radii::radius_grip(),
-                    bg: $AppTokens.border.subtle,
-                    hit: .none,
-                    a11y: .decorative,
-                ) {
-                    when &resize_divider.hover || .high_contrast {
-                        scale_x: 2.0
-                        bg: $AppTokens.border.strong
-                    }
-                    when &resize_divider.pressed {
-                        scale_x: 2.0
-                        bg: brand::solid_primary()
-                    }
-                }
-            }
+            TableResizeHandle::<String>(column_key: column_key)
+                as export part table_resize_handle = handle
         } else if sortable {
             TableSortTrigger(label: label, direction: sort_direction, numeric: numeric) {
                 on activate => emit self::sort()
             }
         } else if sort_direction != .None {
-            row(w: 100%, h: 100%, align_y: .center, skin: TableHeadingSkin) {
+            row(w: 100%, h: 100%, align_y: .center, skin: TableHeadingSkin)
+                state_scope table_sort_head {
                 SortHeading(label: label, direction: sort_direction, numeric: numeric)
             }
         } else {
@@ -319,12 +343,14 @@ export component TableHead(
                 distribute: numeric ? .end : .start,
                 skin: TableHeadingSkin,
             ) {
+                when checkbox { pad_end: 0dp }
                 slot {
                     if label != "" {
                         text(
                             label,
                             w: clamp(0dp, .fit, 100%),
                             text_align: numeric ? .end : .start,
+                            max_lines: 1,
                             truncate: true,
                         )
                     }
@@ -338,10 +364,11 @@ export component TableCell(
     label: String = "",
     numeric: Bool = false,
     wrap: Bool = false,
+    checkbox: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     row(
-        w: 1fr,
+        w: checkbox ? max(36dp, 1rem + 20dp) : 1fr,
         align_y: .center,
         distribute: numeric ? .end : .start,
         skin: TableCellSkin,
@@ -349,15 +376,18 @@ export component TableCell(
         ...root,
         role: .cell,
     ) as export part table_cell: Skin<Paint, Typography> {
+        when checkbox { pad_end: 0dp }
         slot {
             if label != "" {
                 text(
                     label,
                     w: clamp(0dp, .fit, 100%),
                     text_align: numeric ? .end : .start,
-                    truncate: !wrap,
                     overflow_wrap: wrap ? .anywhere : .normal,
-                )
+                ) {
+                    when !wrap { max_lines: 1; truncate: true }
+                    when numeric { direction: .ltr }
+                }
             }
         }
     }
@@ -372,8 +402,8 @@ export component TableCaption(
         align_x: .center,
         pad_x: $AppTokens.space.md,
         pad_y: $AppTokens.space.sm,
-        color: $AppTokens.text.secondary,
-        font_size: $AppTokens.font.size_sm,
+        color: $AppTokens.text.muted,
+        font_size: $AppTokens.font.size_md,
         line_height: 1.4x,
         ...root,
         role: .text,
@@ -401,9 +431,10 @@ component TableCells(row: DataTableRow, wrap_cells: Bool = false) {
             pad_y: wrap_cells ? $AppTokens.space.xs : 0dp,
             item_key: cell.id,
             role: .cell,
-            truncate: !wrap_cells,
             overflow_wrap: wrap_cells ? .anywhere : .normal,
-        ) as export part cell: Skin<Paint, Typography>
+        ) as export part cell: Skin<Paint, Typography> {
+            when !wrap_cells { max_lines: 1; truncate: true }
+        }
     }
 }
 
@@ -440,35 +471,54 @@ component DataTableRowView(
     }
 }
 
+component SortGlyph(direction: SortDirection) {
+    Icon(
+        glyph: match direction {
+            .Ascending => $Icons.arrow_up,
+            .Descending => $Icons.arrow_down,
+            .None => $Icons.sort,
+        },
+        size: min(0.875rem, 20dp),
+        color: direction == .None ? $AppTokens.text.muted : $AppTokens.text.primary,
+        a11y: .decorative,
+    ) {
+        when direction == .None {
+            opacity: 0.4
+            when .high_contrast { opacity: 0.85 }
+            when scope::table_sort_head.hover || scope::table_sort_head.focus_visible || scope::table_sort_head.pressed {
+                opacity: 1.0
+                color: $AppTokens.text.primary
+            }
+        }
+    }
+}
+
 component SortHeading(label: String, direction: SortDirection, numeric: Bool = false) {
     row(
         w: 100%,
         h: 100%,
         align_y: .center,
         distribute: numeric ? .end : .start,
-        gap: $AppTokens.space.xs,
+        gap: 6dp,
         hit: .none,
     ) {
+        if numeric {
+            SortGlyph(direction: direction)
+        }
         text(
             label,
-            w: numeric ? .fit : 1fr,
+            w: clamp(0dp, .fit, 1fr),
             font_size: $AppTokens.font.size_md,
             line_height: 1.4x,
             font_weight: 500,
             text_align: numeric ? .end : .start,
+            max_lines: 1,
             truncate: true,
             hit: .none,
         )
-        Icon(
-            glyph: match direction {
-                .Ascending => $Icons.arrow_up,
-                .Descending => $Icons.arrow_down,
-                .None => $Icons.sort,
-            },
-            size: 12dp,
-            color: direction == .None ? $AppTokens.text.muted : $AppTokens.text.primary,
-            a11y: .decorative,
-        )
+        if !numeric {
+            SortGlyph(direction: direction)
+        }
     }
 }
 
@@ -497,37 +547,22 @@ export component DataTable(
     let empty_rows: List<DataTableRow> = []
     let is_empty = empty || (adapter == null && rows != null && len(rows ?? empty_rows) == 0)
     let column_height = max(40dp, table_row_extent(row_height))
-    col(
-        key: "data_table",
-        w: 100%,
-        bg: $AppTokens.surface.raised,
-        radius: radii::radius_md(),
-        border: { width: 1px, color: $AppTokens.border.subtle },
-        overflow: .clip,
-        ...root,
-        role: .table,
-        a11y_label: label,
-    ) as export part root: Skin<Paint> {
+    col(key: "data_table", w: 100%, skin: TableRootSkin, ...root, role: .table, a11y_label: label)
+        as export part root: Skin<Paint> {
         when variant == .Card { border_width: 0px; radius: 0px }
-        if show_header {
+        if show_header && has_slot(header) {
             row(
                 w: 100%,
                 align_y: .center,
                 pad_y: $AppTokens.space.sm,
                 pad_x: $AppTokens.space.md,
-                border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+                skin: TableHeaderSkin,
             ) as export part header: Skin<Paint> {
                 slot header
             }
         }
-        row(
-            key: "data_table_columns",
-            w: 100%,
-            bg: $AppTokens.surface.raised,
-            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
-            align_y: .center,
-            role: .row,
-        ) as export part columns: Skin<Paint> {
+        row(key: "data_table_columns", w: 100%, skin: TableHeaderSkin, align_y: .center, role: .row)
+            as export part columns: Skin<Paint> {
             slot columns {
                 if let headings = columns {
                     if rows == null && len(headings) > 0 {
@@ -535,7 +570,7 @@ export component DataTable(
                         frame(w: 0px, h: column_height, hit: .none, a11y: .decorative)
                     }
                     for column in headings key column.id {
-                        row(
+                        stack(
                             w: 1fr,
                             h: column_height,
                             align_y: .center,
@@ -546,13 +581,11 @@ export component DataTable(
                             if sortable {
                                 button(
                                     key: column.id,
-                                    w: 1fr,
+                                    w: 100%,
                                     h: 100%,
                                     align_x: .center,
                                     align_y: .center,
-                                    skin: [TableHeadingSkin, FocusOutlineSkin(validates: false)],
-                                    bg: #00000000,
-                                    border_width: 0px,
+                                    skin: TableSortSkin,
                                     item_key: column.id,
                                     role: .columnheader,
                                     aria_sort: match active_sort {
@@ -561,79 +594,43 @@ export component DataTable(
                                         .None => .none,
                                     },
                                     a11y_label: column.label,
-                                ) as export part column: Skin<Paint, Typography> {
-                                    when .hover { bg: $AppTokens.surface.hover }
-                                    when .pressed {
-                                        bg: $AppTokens.surface.pressed
-                                        @transition(prop: .bg, duration: 0ms, curve: .linear)
-                                    }
+                                )
+                                    state_scope table_sort_head
+                                    as export part column: Skin<Paint, Typography> {
                                     on click => emit self::sort(column.id)
                                     SortHeading(label: column.label, direction: active_sort)
                                 }
                             } else if active_sort != .None {
                                 row(
                                     key: column.id,
-                                    w: 1fr,
+                                    w: 100%,
                                     h: 100%,
                                     item_key: column.id,
                                     role: .columnheader,
                                     skin: TableHeadingSkin,
                                     aria_sort: active_sort == .Ascending ? .ascending : .descending,
                                     a11y_label: column.label,
-                                ) as export part column: Skin<Paint, Typography> {
+                                )
+                                    state_scope table_sort_head
+                                    as export part column: Skin<Paint, Typography> {
                                     SortHeading(label: column.label, direction: active_sort)
                                 }
                             } else {
                                 text(
                                     column.label,
                                     key: column.id,
-                                    w: 1fr,
+                                    w: 100%,
                                     skin: TableHeadingSkin,
                                     item_key: column.id,
                                     role: .columnheader,
                                     a11y_label: column.label,
+                                    max_lines: 1,
                                     truncate: true,
                                 ) as export part column: Skin<Paint, Typography>
                             }
                             if rows == null {
-                                frame &resize_divider(
-                                    key: "data_table_resize",
-                                    align_x: .center,
-                                    align_y: .center,
-                                    bg: #00000000,
-                                    w: 12dp,
-                                    h: 100%,
-                                    cursor: .col_resize,
-                                    hit: .opaque,
-                                    item_key: column.id,
-                                ) as export part resize_divider: Skin<Paint> {
-                                    frame(
-                                        key: "data_table_resize_indicator",
-                                        w: 1px,
-                                        h: 18dp,
-                                        radius: radii::radius_grip(),
-                                        bg: mix_color(
-                                            $AppTokens.border.default,
-                                            $AppTokens.border.strong,
-                                            0.55,
-                                        ),
-                                        hit: .none,
-                                        a11y: .decorative,
-                                    ) {
-                                        when .high_contrast {
-                                            w: 2dp
-                                            bg: $AppTokens.border.strong
-                                        }
-                                        when &resize_divider.hover {
-                                            w: 2dp
-                                            bg: $AppTokens.border.strong
-                                        }
-                                        when &resize_divider.pressed {
-                                            w: 2dp
-                                            bg: brand::solid_primary()
-                                        }
-                                    }
-                                }
+                                TableResizeHandle::<RowKey>(column_key: column.id)
+                                    as export part resize_divider = handle
                             }
                         }
                     }
@@ -661,8 +658,21 @@ export component DataTable(
                 }
             } else if is_empty {
                 slot empty {
-                    text(empty_label, color: $AppTokens.text.secondary)
-                        as export part empty: Skin<Paint, Typography>
+                    row(
+                        w: 100%,
+                        h: clamp(viewport_height * 1dp, .fit, .unbounded),
+                        pad: $AppTokens.space.lg,
+                        align_y: .center,
+                    ) {
+                        text(
+                            empty_label,
+                            w: 1fr,
+                            text_style: $AppTokens.font.body,
+                            text_align: .center,
+                            color: $AppTokens.text.muted,
+                            overflow_wrap: .anywhere,
+                        ) as export part empty: Skin<Paint, Typography>
+                    }
                 }
             } else {
                 slot row {

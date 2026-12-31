@@ -134,10 +134,10 @@ export component Checkbox(
         key: "checkbox",
         w: clamp(app_target($env.pointer_coarse, 0dp), .fit, 100%),
         skin: ChoiceControlSkin(invalid: is_invalid, coarse: $env.pointer_coarse),
+        a11y_label: label,
         ...root,
         value <=>? checked,
         disabled: disabled,
-        a11y_label: label,
         aria_invalid: is_invalid,
     ) @wire(headless::Checkbox::Trigger) as export part trigger: Skin<Paint, Typography> {
         CheckboxMark(invalid: is_invalid)
@@ -161,7 +161,9 @@ export component Checkbox(
                 as export part glyph = glyph: Skin<Paint>
                 @visual_from(&trigger, .indeterminate, .disabled)
         }
-        text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere)
-            as export part label: Skin<Paint, Typography>
+        if label != "" {
+            text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere)
+                as export part label: Skin<Paint, Typography>
+        }
     }
 }

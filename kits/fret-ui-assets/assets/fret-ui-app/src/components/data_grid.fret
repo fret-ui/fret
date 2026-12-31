@@ -7,30 +7,70 @@ import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./chrome.fret"
 
 import { ScrollOrientation } from "./scroll_area.fret"
 
+export skin DataGridSkin {
+    ...AppTextSkin
+    text_style: $AppTokens.font.body
+    bg: $AppTokens.surface.base
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
+    overflow: .clip
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
+export skin DataGridHeaderSkin {
+    h: clamp(40dp, .fit, .unbounded)
+    pad_x: $AppTokens.space.lg
+    pad_y: 0.5rem
+    gap: $AppTokens.space.sm
+    align_y: .center
+    font_weight: 500
+    bg: $AppTokens.surface.muted_subtle
+    radius: .concentric
+    radius_bottom: 0dp
+    border_bottom: { width: 1px, color: $AppTokens.border.subtle }
+    when .high_contrast { border_bottom: { width: 1px, color: $AppTokens.border.strong } }
+}
+
 export skin GridTileSkin {
-    ...FocusSkin
+    cursor: .default
     pad: $AppTokens.space.xs
     radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.subtle }
-    when .hover && !.selected {
-        bg: $AppTokens.surface.hover
-        border_color: $AppTokens.border.strong
+    when !.selected {
+        when .pressed { bg: $AppTokens.surface.pressed }
+        else when .hover {
+            bg: $AppTokens.surface.hover
+            border_color: $AppTokens.border.strong
+        }
     }
+    ...FocusSkin
     when .selected {
-        bg: $AppTokens.accent.selection_subtle;
-        border_color: $AppTokens.accent.selection_mark
+        bg: $AppTokens.accent.selection_subtle
+        border_color: $AppTokens.surface.dark && !$AppTokens.contrast.high ? $AppTokens.border.choice : $AppTokens.accent.selection_mark
     }
     when .drop_target { border_color: $AppTokens.status.info }
-    when .active && !.focus_visible {
-        outline: { width: 1px, offset: -1px, color: $AppTokens.border.strong }
+    when .active && !.focus_visible && !.drop_target {
+        outline: { width: 1px, offset: -2px, color: $AppTokens.border.strong }
+    }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        border_style: .dashed
+        when .focus_visible { outline: { width: 2px, color: $AppTokens.border.focus } }
+    }
+    when .high_contrast && !.selected {
+        when .disabled || (!.drop_target && !.focus_visible) {
+            border_color: $AppTokens.border.strong
+        }
     }
 }
 
 export skin GridCategorySkin {
     bg: $AppTokens.surface.elevated
     color: $AppTokens.text.secondary
-    font_weight: 600
+    font_weight: 500
     pad_x: $AppTokens.space.sm
 }
 
@@ -47,6 +87,8 @@ component GridViewport<Selection>(
     anchor_end: Bool,
     multiple: Bool,
     scroll_axis: ScrollOrientation,
+    empty: Bool,
+    empty_label: String,
     inout? selection: Selection,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DataGrid {
@@ -61,6 +103,7 @@ component GridViewport<Selection>(
         overflow_x: scroll_axis == .Vertical ? .visible : .scroll,
         overflow_y: scroll_axis == .Horizontal ? .visible : .scroll,
         overscroll: .contain,
+        cursor: .default,
         focusable: true,
         a11y_label: label,
         tile_width: tile_width * 1dp,
@@ -74,7 +117,29 @@ component GridViewport<Selection>(
         multiple: multiple,
         selection <=>? selection,
     ) as export part viewport: Skin<Paint> {
-        slot
+        if empty {
+            slot empty {
+                col(
+                    w: 100%,
+                    h: clamp(viewport_height * 1dp, .fit, .unbounded),
+                    pad: $AppTokens.space.lg,
+                    align_y: .center,
+                ) {
+                    text(
+                        empty_label,
+                        w: 100%,
+                        text_align: .center,
+                        overflow_wrap: .anywhere,
+                        color: $AppTokens.text.secondary,
+                    ) as export part empty: Skin<Paint, Typography>
+                }
+            }
+        } else {
+            flow(w: 100%, h: .fit, dir: .row, wrap: true, gap: $AppTokens.space.xs) {
+                slot category
+                slot tile
+            }
+        }
     }
 }
 
@@ -100,24 +165,9 @@ export component DataGrid(
 ) {
     event select(value: RowKey?)
     event select_multiple(keys: List<RowKey>)
-    col(
-        w: 100%,
-        bg: $AppTokens.surface.base,
-        skin: AppTextSkin,
-        border: { width: 1px, color: $AppTokens.border.subtle },
-        radius: radii::radius_lg(),
-        overflow: .clip,
-        gap: $AppTokens.space.xs,
-        ...root,
-        a11y_label: label,
-    ) as export part root: Skin<Paint> {
-        if show_header {
-            row(
-                w: 100%,
-                bg: $AppTokens.surface.elevated,
-                gap: $AppTokens.space.sm,
-                align_y: .center,
-            ) as export part header: Skin<Paint> {
+    col(w: 100%, skin: DataGridSkin, ...root, a11y_label: label) as export part root: Skin<Paint> {
+        if show_header && has_slot(header) {
+            row(w: 100%, skin: DataGridHeaderSkin) as export part header: Skin<Paint> {
                 slot header
             }
         }
@@ -136,19 +186,13 @@ export component DataGrid(
                     anchor_end: anchor_end,
                     multiple: true,
                     scroll_axis: scroll_axis,
+                    empty: empty,
+                    empty_label: empty_label,
                     selection <=>? selected_keys,
-                ) as export part viewport = viewport {
+                ) {
+                    export part { viewport, empty }
+                    export slot { empty, category, tile }
                     on select(keys) => emit self::select_multiple(keys)
-                    if empty {
-                        slot empty {
-                            text(empty_label, color: $AppTokens.text.secondary)
-                                as export part empty: Skin<Paint, Typography>
-                        }
-                    }
-                    flow(w: 100%, h: .fit, dir: .row, wrap: true, gap: $AppTokens.space.xs) {
-                        slot category
-                        slot tile
-                    }
                 }
             } else {
                 GridViewport(
@@ -164,19 +208,13 @@ export component DataGrid(
                     anchor_end: anchor_end,
                     multiple: false,
                     scroll_axis: scroll_axis,
+                    empty: empty,
+                    empty_label: empty_label,
                     selection <=>? selection,
-                ) as export part viewport = viewport {
+                ) {
+                    export part { viewport, empty }
+                    export slot { empty, category, tile }
                     on select(value) => emit self::select(value)
-                    if empty {
-                        slot empty {
-                            text(empty_label, color: $AppTokens.text.secondary)
-                                as export part empty: Skin<Paint, Typography>
-                        }
-                    }
-                    flow(w: 100%, h: .fit, dir: .row, wrap: true, gap: $AppTokens.space.xs) {
-                        slot category
-                        slot tile
-                    }
                 }
             }
         }

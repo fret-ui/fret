@@ -1,31 +1,41 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
-import { ScrollBounce, ScrollOrientation } from "./scroll_area.fret"
+import {
+    ScrollBounce,
+    ScrollOrientation,
+    ScrollThumbSkin,
+    ScrollTrackSkin,
+    ScrollViewportSkin,
+} from "./scroll_area.fret"
 
-component VirtualListScrollHost(...root: Props<Layout, Paint, Typography, Motion, A11y>) wraps headless::ScrollArea {
-    stack(
-        key: "virtual_list",
-        w: 100%,
-        h: 240dp,
-        ...root,
-        visibility: .scrolling,
-        min_thumb_length: 18,
-    ) @scroll_scope {
-        slot viewport(handle: &viewport, part: viewport)
-        frame(key: "virtual_list_focus", size: 100%, hit: .none, a11y: .decorative)
-            @visual_from(&viewport, .focus_visible) {
-            when .focus_visible {
-                outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
-            }
-        }
-    }
+export skin VirtualListSkin {
+    bg: .transparent
+    radius: .concentric
+    corner_smoothing: radii::radius_smoothing()
+    cursor: .default
+    when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
+}
+
+skin VirtualListStatusSkin {
+    w: 100%
+    h: clamp(100%, .fit, .unbounded)
+    align_y: .center
+    pad_x: $AppTokens.space.md
+    pad_y: 0.5rem
+    text_style: $AppTokens.font.body
+    color: $AppTokens.text.muted
+    text_align: .center
+    overflow_wrap: .anywhere
 }
 
 export component VirtualList<T>(
     adapter: VirtualAdapter<T>?,
     label: String = t("fret-ui-app-scroll-area"),
     orientation: ScrollOrientation = .Vertical,
+    visibility: Visibility = .scrolling,
     estimated_extent: Length = 2.5rem,
     empty: Bool = false,
     loading: Bool = false,
@@ -33,53 +43,120 @@ export component VirtualList<T>(
     loading_label: String = t("fret-ui-app-loading"),
     overscroll: String = "contain",
     scroll_bounce: ScrollBounce? = null,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
-    VirtualListScrollHost(...root) {
-        fill viewport {
-            scroll_view(
-                key: "virtual_list_viewport",
-                w: 100%,
-                h: 100%,
-                axis: orientation == .Horizontal ? .x : .y,
-                overscroll: overscroll == "contain" ? .contain : .propagate,
-                scroll_bounce: scroll_bounce,
-                a11y_label: label,
-            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {
-                if loading {
-                    slot loading {
+    pad: Length = 0dp,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
+) wraps headless::ScrollArea {
+    // A virtual window has one axis. Keep .Both on the vertical list path.
+    let horizontal = orientation == .Horizontal
+    let min_thumb_length = 18dp
+    let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
+    // Keep the thumb clear of the 2dp inset focus outline even with square corners.
+    let track_end_pad = radii::radius_md() == 0dp ? 2dp : $AppTokens.space.xs
+    stack(
+        key: "virtual_list",
+        w: 100%,
+        h: 240dp,
+        skin: VirtualListSkin,
+        overflow: .clip,
+        ...root,
+        visibility: visibility,
+        min_thumb_length: min_thumb_length,
+    ) @scroll_scope {
+        // The virtual window must stay directly inside its viewport.
+        scroll_view(
+            key: "virtual_list_viewport",
+            skin: ScrollViewportSkin,
+            corner_smoothing: radii::radius_smoothing(),
+            w: 100%,
+            h: 100%,
+            pad: pad,
+            axis: horizontal ? .x : .y,
+            overscroll: overscroll == "contain" ? .contain : .propagate,
+            scroll_bounce: scroll_bounce,
+            a11y_label: label,
+        ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {
+            if loading {
+                slot loading {
+                    col(skin: VirtualListStatusSkin) {
                         text(
                             loading_label,
                             w: 100%,
-                            pad: $AppTokens.space.md,
                             color: $AppTokens.text.secondary,
                             role: .status,
                             a11y_live: .polite,
                         ) as export part loading: Skin<Paint, Typography>
                     }
-                } else if empty || adapter == null {
-                    slot empty {
-                        text(
-                            empty_label,
-                            w: 100%,
-                            pad: $AppTokens.space.md,
-                            color: $AppTokens.text.muted,
-                            role: .status,
-                        ) as export part empty_state: Skin<Paint, Typography>
-                    }
-                } else if let window = adapter {
-                    for item, index in @virtual(
-                        window,
-                        extent: estimated_extent,
-                        capacity: 64,
-                        overscan: 4,
-                    ) {
-                        col(w: orientation == .Horizontal ? .fit : 100%, h: .fit)
-                            as export part item: Skin<Layout, Paint> {
-                            slot item(item: item, index: index)
-                        }
+                }
+            } else if empty || adapter == null {
+                slot empty {
+                    col(skin: VirtualListStatusSkin) {
+                        text(empty_label, w: 100%, role: .status)
+                            as export part empty_state: Skin<Paint, Typography>
                     }
                 }
+            } else if let window = adapter {
+                for item, index in @virtual(
+                    window,
+                    extent: estimated_extent,
+                    capacity: 64,
+                    overscan: 4,
+                ) {
+                    col(w: horizontal ? .fit : 100%, h: .fit)
+                        as export part item: Skin<Layout, Paint> {
+                        slot item(item: item, index: index)
+                    }
+                }
+            }
+        }
+        if horizontal {
+            frame(
+                key: "virtual_list_horizontal_track",
+                w: 100%,
+                h: 10dp,
+                pad_x: track_end_pad,
+                anchor: .bottom_start,
+                hit: .opaque,
+                skin: ScrollTrackSkin,
+                corner_smoothing: 0.0,
+            )
+                @wire(headless::ScrollArea::HorizontalTrack)
+                as export part horizontal_track: Skin<Paint, Motion> {
+                frame(
+                    key: "virtual_list_horizontal_thumb",
+                    w: min_thumb_length,
+                    h: 6dp,
+                    hit_slop: thumb_hit_slop,
+                    skin: ScrollThumbSkin,
+                    corner_smoothing: 0.0,
+                    a11y_label: label,
+                )
+                    @wire(headless::ScrollArea::HorizontalThumb)
+                    as export part horizontal_thumb: Skin<Paint, Motion>
+            }
+        } else {
+            frame(
+                key: "virtual_list_track",
+                w: clamp(0dp, 10dp, 100vw),
+                h: 100%,
+                pad_y: track_end_pad,
+                anchor: .top_end,
+                hit: .opaque,
+                skin: ScrollTrackSkin,
+                corner_smoothing: 0.0,
+            )
+                @wire(headless::ScrollArea::VerticalTrack)
+                as export part vertical_track: Skin<Paint, Motion> {
+                frame(
+                    key: "virtual_list_thumb",
+                    w: 6dp,
+                    h: min_thumb_length,
+                    hit_slop: thumb_hit_slop,
+                    skin: ScrollThumbSkin,
+                    corner_smoothing: 0.0,
+                    a11y_label: label,
+                )
+                    @wire(headless::ScrollArea::VerticalThumb)
+                    as export part vertical_thumb: Skin<Paint, Motion>
             }
         }
     }

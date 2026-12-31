@@ -1,26 +1,31 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
-import { ScrollBounce, ScrollThumbSkin, ScrollTrackSkin } from "./scroll_area.fret"
+import {
+    ScrollBounce,
+    ScrollThumbSkin,
+    ScrollTrackSkin,
+    ScrollViewportSkin,
+} from "./scroll_area.fret"
 
-component VirtualGridScrollHost(...root: Props<Layout, Paint, Typography, Motion, A11y>) wraps headless::ScrollArea {
-    stack(
-        key: "virtual_grid",
-        w: 100%,
-        h: 240dp,
-        ...root,
-        visibility: .scrolling,
-        min_thumb_length: 18,
-    ) @scroll_scope {
-        slot viewport(handle: &viewport, part: viewport)
-        frame(key: "virtual_grid_focus", size: 100%, hit: .none, a11y: .decorative)
-            @visual_from(&viewport, .focus_visible) {
-            when .focus_visible {
-                outline: { width: 2dp, offset: -2dp, color: $AppTokens.border.focus }
-            }
-        }
-        slot tracks
-    }
+export skin VirtualGridStatusSkin {
+    w: 100%
+    self_align_y: .center
+    pad: $AppTokens.space.md
+    text_style: $AppTokens.font.body
+    text_align: .center
+    overflow_wrap: .anywhere
+    color: $AppTokens.text.muted
+    when .high_contrast { color: $AppTokens.text.primary }
+}
+
+export skin VirtualGridCornerSkin {
+    bg: .transparent
+    radius: .concentric
+    radius_top: 0dp
+    radius_start: 0dp
 }
 
 export component VirtualGrid<T>(
@@ -34,100 +39,128 @@ export component VirtualGrid<T>(
     loading_label: String = t("fret-ui-app-loading"),
     overscroll: String = "contain",
     scroll_bounce: ScrollBounce? = null,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
-    VirtualGridScrollHost(...root) {
-        fill viewport {
-            scroll_view(
-                key: "virtual_grid_viewport",
-                w: 100%,
-                h: 100%,
-                axis: .both,
-                overscroll: overscroll == "contain" ? .contain : .propagate,
-                scroll_bounce: scroll_bounce,
-                a11y_label: label,
-            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {
-                if loading {
-                    slot loading {
-                        text(
-                            loading_label,
-                            w: 100%,
-                            pad: $AppTokens.space.md,
-                            color: $AppTokens.text.secondary,
-                            role: .status,
-                            a11y_live: .polite,
-                        ) as export part loading: Skin<Paint, Typography>
-                    }
-                } else if empty || adapter == null {
-                    slot empty {
-                        text(
-                            empty_label,
-                            w: 100%,
-                            pad: $AppTokens.space.md,
-                            color: $AppTokens.text.muted,
-                            role: .status,
-                        ) as export part empty_state: Skin<Paint, Typography>
-                    }
-                } else if let window = adapter {
-                    for cell, (row, col) in @virtual(
-                        window,
-                        row_extent: row_extent,
-                        col_extent: col_extent,
-                        capacity: 512,
-                        rows: 32,
-                        cols: 16,
-                        overscan: 1,
-                    ) {
-                        frame(w: col_extent, h: .fit) as export part cell: Skin<Layout, Paint> {
-                            slot cell(item: cell.value, cell: cell, row: row, col: col)
-                        }
+    visibility: Visibility = .scrolling,
+    pad: Length = 0dp,
+    ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
+) wraps headless::ScrollArea {
+    let track_size = 10dp
+    let thumb_size = 6dp
+    let min_thumb_length = 18dp
+    let thumb_hit_slop = $env.pointer_coarse ? 19dp : 8dp
+    let track_end_pad = radii::radius_md() == 0dp ? $AppTokens.space.hairline : $AppTokens.space.xs
+    stack(
+        key: "virtual_grid",
+        w: 100%,
+        h: 240dp,
+        radius: .concentric,
+        corner_smoothing: radii::radius_smoothing(),
+        overflow: .clip,
+        ...root,
+        isolation: .isolate,
+        visibility: visibility,
+        min_thumb_length: min_thumb_length,
+    ) @scroll_scope {
+        // Virtual cells must remain direct children of the two-axis viewport.
+        scroll_view(
+            key: "virtual_grid_viewport",
+            skin: ScrollViewportSkin,
+            size: 100%,
+            pad: pad,
+            axis: .both,
+            overscroll: overscroll == "contain" ? .contain : .propagate,
+            scroll_bounce: scroll_bounce,
+            cursor: .default,
+            a11y_label: label,
+        ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {
+            when .high_contrast && !.focus_visible {
+                outline: { width: 1px, offset: -1px, color: $AppTokens.border.strong }
+            }
+            if loading {
+                slot loading {
+                    text(
+                        loading_label,
+                        skin: VirtualGridStatusSkin,
+                        role: .status,
+                        a11y_live: .polite,
+                    ) as export part loading: Skin<Paint, Typography>
+                }
+            } else if empty || adapter == null {
+                slot empty {
+                    text(empty_label, skin: VirtualGridStatusSkin, role: .status)
+                        as export part empty_state: Skin<Paint, Typography>
+                }
+            } else if let window = adapter {
+                for cell, (row, col) in @virtual(
+                    window,
+                    row_extent: row_extent,
+                    col_extent: col_extent,
+                    capacity: 512,
+                    rows: 32,
+                    cols: 16,
+                    overscan: 1,
+                ) {
+                    frame(w: col_extent, h: .fit) as export part cell: Skin<Layout, Paint> {
+                        slot cell(item: cell.value, cell: cell, row: row, col: col)
                     }
                 }
             }
         }
-        fill tracks {
+        frame(
+            key: "virtual_grid_track",
+            w: clamp(0dp, track_size, 100vw),
+            h: 100% - track_size,
+            pad_y: track_end_pad,
+            anchor: .top_end,
+            hit: .opaque,
+            skin: ScrollTrackSkin,
+            corner_smoothing: 0.0,
+        )
+            @wire(headless::ScrollArea::VerticalTrack)
+            as export part vertical_track: Skin<Paint, Motion> {
             frame(
-                key: "virtual_grid_track",
-                w: clamp(0dp, 8dp, 100vw),
-                h: 100% - 8dp,
-                anchor: .top_end,
-                hit: .opaque,
-                skin: ScrollTrackSkin,
+                key: "virtual_grid_thumb",
+                w: thumb_size,
+                h: min_thumb_length,
+                hit_slop: thumb_hit_slop,
+                skin: ScrollThumbSkin,
+                corner_smoothing: 0.0,
+                a11y_label: label,
             )
-                @wire(headless::ScrollArea::VerticalTrack)
-                as export part vertical_track: Skin<Paint> {
-                frame(
-                    key: "virtual_grid_thumb",
-                    w: 6dp,
-                    h: 18dp,
-                    hit_slop: 8dp,
-                    skin: ScrollThumbSkin,
-                    a11y_label: label,
-                )
-                    @wire(headless::ScrollArea::VerticalThumb)
-                    as export part vertical_thumb: Skin<Paint>
-            }
-            frame(
-                key: "virtual_grid_horizontal_track",
-                w: 100% - 8dp,
-                h: 8dp,
-                anchor: .bottom_start,
-                hit: .opaque,
-                skin: ScrollTrackSkin,
-            )
-                @wire(headless::ScrollArea::HorizontalTrack)
-                as export part horizontal_track: Skin<Paint> {
-                frame(
-                    key: "virtual_grid_horizontal_thumb",
-                    w: 18dp,
-                    h: 6dp,
-                    hit_slop: 8dp,
-                    skin: ScrollThumbSkin,
-                    a11y_label: label,
-                )
-                    @wire(headless::ScrollArea::HorizontalThumb)
-                    as export part horizontal_thumb: Skin<Paint>
-            }
+                @wire(headless::ScrollArea::VerticalThumb)
+                as export part vertical_thumb: Skin<Paint, Motion>
         }
+        frame(
+            key: "virtual_grid_horizontal_track",
+            w: 100% - track_size,
+            h: track_size,
+            pad_x: track_end_pad,
+            anchor: .bottom_start,
+            hit: .opaque,
+            skin: ScrollTrackSkin,
+            corner_smoothing: 0.0,
+        )
+            @wire(headless::ScrollArea::HorizontalTrack)
+            as export part horizontal_track: Skin<Paint, Motion> {
+            frame(
+                key: "virtual_grid_horizontal_thumb",
+                w: min_thumb_length,
+                h: thumb_size,
+                hit_slop: thumb_hit_slop,
+                skin: ScrollThumbSkin,
+                corner_smoothing: 0.0,
+                a11y_label: label,
+            )
+                @wire(headless::ScrollArea::HorizontalThumb)
+                as export part horizontal_thumb: Skin<Paint, Motion>
+        }
+        frame(
+            key: "virtual_grid_corner",
+            size: track_size,
+            anchor: .bottom_end,
+            hit: .none,
+            a11y: .decorative,
+            opacity: scroll.can_scroll_x && scroll.can_scroll_y ? 1.0 : 0.0,
+            skin: VirtualGridCornerSkin,
+        ) as export part corner: Skin<Paint>
     }
 }

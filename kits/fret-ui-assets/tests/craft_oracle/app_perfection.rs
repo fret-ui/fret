@@ -1126,7 +1126,7 @@ export component Scene() {
         )
         DataTable(show_header: false, columns: [{ id: 1u64, label: "Resizable" }])
         frame(key: "selected_fill", size: 1dp, bg: $AppTokens.accent.selection_subtle)
-        frame(key: "rest_handle_fill", size: 1dp, bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.55))
+        frame(key: "rest_handle_fill", size: 1dp, bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.25))
         frame(key: "handle_fill", size: 1dp, bg: $AppTokens.border.strong)
     }
 }"#.replace("PALETTE", theme);
@@ -1173,14 +1173,14 @@ export component Scene() {
         );
         let rest_pill = required_bounds(&ui, mark);
         assert!(
-            rest_pill.width > 0. && rest_pill.width <= 1.5 && (rest_pill.height - 18.).abs() < 0.5
+            rest_pill.width > 0. && rest_pill.width <= 1.5 && (rest_pill.height - 16.).abs() < 0.5
         );
         ui.hover(&Finder::Id(divider), true).unwrap();
         ui.pump(Duration::from_millis(250)).unwrap();
         assert!(ui.tree.pseudo_state(divider).contains(PseudoState::HOVERED));
         assert!(required_bounds(&ui, divider).width >= 10.);
         let pill = required_bounds(&ui, mark);
-        assert!(pill.width >= 1.5 && pill.width <= 2.5 && (pill.height - 18.).abs() < 0.5);
+        assert!(pill.width >= 1.5 && pill.width <= 2.5 && (pill.height - 20.).abs() < 0.5);
         assert_eq!(ui.tree.style(divider).unwrap().background.a, 0.);
         assert_eq!(
             ui.tree.style(mark).unwrap().background,

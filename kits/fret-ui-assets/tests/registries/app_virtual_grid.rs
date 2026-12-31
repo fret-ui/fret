@@ -360,7 +360,6 @@ fn virtual_grid_keeps_keyboard_focus_and_mirrors_scroll_tracks() {
         let scene = SCENE.replace("light", theme);
         let mut ui = mount_grid(&scene, window(1, 0, 0), [544., 272.], direction, 1.);
         let viewport = keyed(&ui, "virtual_grid_viewport");
-        let ring = keyed(&ui, "virtual_grid_focus");
         let vertical = keyed(&ui, "virtual_grid_track");
         let horizontal = keyed(&ui, "virtual_grid_horizontal_track");
         for track in [vertical, horizontal] {
@@ -393,7 +392,12 @@ fn virtual_grid_keeps_keyboard_focus_and_mirrors_scroll_tracks() {
         assert_eq!(ui.tree.focused(), Some(viewport));
         assert!(ui.tree.focus_visible());
         assert_eq!(
-            ui.tree.style(ring).unwrap().decoration.unwrap().ring_width,
+            ui.tree
+                .style(viewport)
+                .unwrap()
+                .decoration
+                .unwrap()
+                .ring_width,
             2.
         );
         capture_fixture(&mut ui, name);
