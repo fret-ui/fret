@@ -109,7 +109,7 @@ export skin BadgeSizeSkin(size: BadgeSize = .Default) {
     align_y: .center
     overflow: .clip
     font_weight: 500
-    line_height: 1.25x
+    line_height: $AppTokens.font.leading_snug
     font_numeric: .tabular
     match size {
         .Sm => {
@@ -140,9 +140,9 @@ export skin BadgeSizeSkin(size: BadgeSize = .Default) {
 }
 
 export skin BadgeSurfaceSkin(variant: BadgeVariant = .Default) {
-    bg: #00000000
+    bg: .transparent
     color: badge_variant_ink(variant)
-    border: { width: 1px, color: #00000000 }
+    border: { width: 1px, color: .transparent }
     match variant {
         .Default => {
             bg: brand::solid_primary()

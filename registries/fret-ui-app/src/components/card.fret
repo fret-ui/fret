@@ -96,7 +96,11 @@ export component CardHeader(
     }
 }
 
-export component CardTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+export component CardTitle(
+    title: String = "",
+    heading_level: Int? = 3,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
     consume card_size as size
     row(
         w: 100%,
@@ -114,7 +118,13 @@ export component CardTitle(title: String = "", ...root: Props<Layout, Paint, Typ
     ) as export part card_title: Skin<Paint, Typography> {
         slot {
             if title != "" {
-                text(title, w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere)
+                text(
+                    title,
+                    w: clamp(0dp, .fit, 100%),
+                    role: .heading,
+                    heading_level: heading_level,
+                    overflow_wrap: .anywhere,
+                )
             }
         }
     }
@@ -190,7 +200,8 @@ component FrameHeading(
                 w: clamp(0dp, .fit, 100%),
                 font_size: $AppTokens.font.size_lg,
                 font_weight: 500,
-                line_height: 1.3x,
+                line_height: $AppTokens.font.leading_snug,
+                letter_spacing: $AppTokens.font.tracking_tight,
                 text_align: .start,
                 overflow_wrap: .anywhere,
             ) as export part title: Skin<Paint, Typography>
@@ -201,7 +212,7 @@ component FrameHeading(
                 w: clamp(0dp, .fit, 100%),
                 color: $AppTokens.text.muted,
                 font_size: $AppTokens.font.size_md,
-                line_height: 1.4x,
+                line_height: $AppTokens.font.leading_relaxed,
                 text_align: .start,
                 overflow_wrap: .anywhere,
                 selectable: true,

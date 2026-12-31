@@ -1,0 +1,388 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { app_target } from "../themes/comfortable.fret"
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+import { AppTextSkin } from "./chrome.fret"
+
+import {
+    ButtonSize,
+    ButtonSizeSkin,
+    ButtonVariant,
+    button_extent,
+    button_height_limit,
+    button_ink,
+} from "./button.fret"
+
+import { ShortcutBinding, ShortcutPlatform } from "./kbd.fret"
+
+import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
+
+import { PopupArrowGlyph } from "./popup_chrome.fret"
+
+import {
+    CompoundMenuCheckboxItem,
+    CompoundMenuGroup,
+    CompoundMenuItem,
+    CompoundMenuLabel,
+    CompoundMenuRadioGroup,
+    CompoundMenuRadioItem,
+    CompoundMenuSeparator,
+    CompoundMenuShortcut,
+    CompoundMenuSubTrigger,
+    DropdownMenuTriggerSkin,
+    MenuItemVariant,
+    MenuPanelSkin,
+    MenuViewport,
+    menu_open_state,
+    menu_radio_group,
+    menu_radio_host_owned,
+    menu_safe_corridor,
+    menu_show_arrow,
+} from "./menu_shared.fret"
+
+export component DropdownMenuRoot(
+    default_open: Bool = false,
+    inout? open: Bool,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int? = null,
+    placement_margin: Int = 4,
+    menu_group: String? = null,
+    close_on_select: Bool? = null,
+    show_arrow: Bool = false,
+    safe_corridor: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select(RowKey?)
+    event dismiss()
+    col &menu(
+        key: "dropdown_menu",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        side: anchor_side(side),
+        align: anchor_align(align),
+        placement_gap: placement_gap != null ? 1dp * (placement_gap ?? 0) : (
+            show_arrow ? null : 4dp
+        ),
+        placement_margin: 1dp * placement_margin,
+        menu_group: menu_group,
+        close_on_select: close_on_select,
+        safe_corridor: safe_corridor,
+    ) as export part root: Skin<Paint> {
+        provide menu_open_state: &menu.open
+        provide menu_show_arrow: show_arrow
+        provide menu_safe_corridor: safe_corridor ?? true
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select(key: next) => emit self::select(next)
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+/// Emits `open()` when `attached` is `false`; when `attached: true`, handle `on activate` on the wrapped control.
+export component DropdownMenuTrigger(
+    label: String = t("fret-ui-app-menu-open"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    show_chevron: Bool = true,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Trigger {
+    event open()
+    consume menu_open_state as is_open
+    let coarse = $env.pointer_coarse
+    let icon_side = button_extent(.Md, coarse)
+    row &trigger(
+        key: "dropdown_menu_trigger",
+        skin: [
+            attached ? null : DropdownMenuTriggerSkin(variant: variant),
+            attached ? null : ButtonSizeSkin(size: size),
+        ],
+        w: size == .Icon ? icon_side : clamp(app_target(coarse, 0dp), .fit, .unbounded),
+        align_x: .center,
+        align_y: .center,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        when !attached && size == .Icon { h: icon_side }
+        when !attached && coarse && size != .Icon {
+            h: clamp(button_extent(size, true), .fit, button_height_limit(size))
+        }
+        on click => {
+            if !attached && !is_open {
+                emit self::open()
+            }
+        }
+        slot {
+            if !attached {
+                text(label)
+                if show_chevron && size != .Icon {
+                    Icon(
+                        glyph: $Icons.chevron_down,
+                        size: 1rem,
+                        color: match variant {
+                            .Solid | .Destructive | .DestructiveSolid => button_ink(variant),
+                            _ => $AppTokens.text.muted,
+                        },
+                        a11y: .decorative,
+                    ) @visual_from(&trigger, .disabled) {
+                        when .disabled && (
+                            variant == .Outline || variant == .Secondary || variant == .Ghost
+                        ) { color: $AppTokens.text.disabled }
+                        when .disabled && .high_contrast { color: $AppTokens.text.primary }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DropdownMenuContent(
+    min_width: Length = 8rem,
+    show_arrow: Bool? = null,
+    label: String? = null,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::Menu::Content {
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    col(key: "menu_content", skin: MenuPanelSkin(min_width: min_width), a11y_label: label, ...root)
+        as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        MenuViewport(pad: pad) {
+            slot
+        }
+        slot arrow {
+            if show_arrow ?? inherited_show_arrow {
+                DropdownMenuArrow() as export part arrow = arrow
+            }
+        }
+    }
+}
+
+export component DropdownMenuGroup(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuGroup(label: label, ...root) as export part menu_group = menu_group {
+        fill => slot
+    }
+}
+
+export component DropdownMenuLabel(
+    label: String = "",
+    inset: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuLabel(label: label, inset: inset, ...root) as export part heading = heading
+}
+
+export component DropdownMenuItem(
+    label: String = "",
+    item_key: RowKey? = null,
+    icon: AssetRef<Icon>? = null,
+    shortcut: String? = null,
+    variant: MenuItemVariant = .Default,
+    inset: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Entry {
+    event select(RowKey?)
+    CompoundMenuItem(
+        label: label,
+        item_key: item_key,
+        icon: icon,
+        shortcut: shortcut,
+        variant: variant,
+        inset: inset,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { label, icon, shortcut }
+        on select(next) => emit self::select(next)
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component DropdownMenuCheckboxItem(
+    label: String = "",
+    default_checked: Bool = false,
+    inout? checked: Bool,
+    item_key: RowKey? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Entry {
+    event change(Bool)
+    event select()
+    CompoundMenuCheckboxItem(
+        label: label,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component DropdownMenuRadioGroup<K>(
+    group: String = "",
+    value: K? = null,
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Menu::MenuRadioGroup {
+    CompoundMenuRadioGroup::<K>(group: group, value: value, label: label, ...root)
+        as export part menu_radio_group = menu_radio_group {
+        fill => slot
+    }
+}
+
+export component DropdownMenuRadioItem<K>(
+    label: String = "",
+    value: K? = null,
+    default_checked: Bool = false,
+    inout? checked: Bool,
+    item_key: K? = null,
+    group: String? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::Entry {
+    event change(Bool)
+    event select()
+    CompoundMenuRadioItem::<K>(
+        label: label,
+        value: value,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        group: group,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component DropdownMenuSeparator(...root: Props<Layout, Paint, A11y>) {
+    CompoundMenuSeparator(...root) as export part separator = separator
+}
+
+export component DropdownMenuShortcut(
+    label: String = "",
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuShortcut(label: label, chord: chord, binding: binding, platform: platform, ...root)
+        as export part shortcut = shortcut
+}
+
+export component DropdownMenuSub(
+    default_open: Bool = false,
+    inout? open: Bool,
+    disabled: Bool = false,
+    safe_corridor: Bool? = null,
+    show_arrow: Bool? = null,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu {
+    event open_change(Bool)
+    event select(RowKey?)
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    consume menu_safe_corridor as inherited_corridor
+    let resolved_corridor = safe_corridor ?? inherited_corridor
+    col(
+        w: 100%,
+        h: .fit,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        safe_corridor: resolved_corridor,
+    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint, Typography> {
+        provide menu_show_arrow: show_arrow ?? inherited_show_arrow
+        provide menu_safe_corridor: resolved_corridor
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select(key: next) => emit self::select(next)
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component DropdownMenuSubTrigger(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    inset: Bool = false,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::MenuSubTrigger {
+    CompoundMenuSubTrigger(
+        label: label,
+        icon: icon,
+        inset: inset,
+        disabled: disabled,
+        attached: attached,
+        ...root,
+    ) as export part menu_sub_trigger = menu_sub_trigger {
+        export part { icon, label }
+        fill => slot
+    }
+}
+
+export component DropdownMenuSubContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::Menu::Content {
+    event dismiss()
+    DropdownMenuContent(show_arrow: show_arrow, label: label, pad: pad, min_width: 6rem, ...root)
+        as export part content = content {
+        export part { arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
+    }
+}
+
+export component DropdownMenuArrow() {
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        PopupArrowGlyph() @wire(headless::Menu::Arrow) as export part arrow = arrow
+    }
+}

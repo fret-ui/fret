@@ -154,7 +154,7 @@ export skin TooltipContentSkin {
     ...PopupMotionSkin(tooltip: true)
     w: clamp(0dp, .fit, min(17rem, max(0dp, 100vw - 16dp)))
     h: clamp(0dp, .fit, max(0dp, 100vh - 16dp))
-    line_height: 1.25x
+    line_height: $AppTokens.font.leading_snug
     pad_x: $AppTokens.space.md
     pad_y: 6dp
     border: { width: 0px, color: .transparent }

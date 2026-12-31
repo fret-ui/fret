@@ -131,7 +131,11 @@ export component EmptyMedia(
     }
 }
 
-export component EmptyTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+export component EmptyTitle(
+    title: String = "",
+    heading_level: Int? = 3,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
     consume empty_compact as compact
     if has_slot() {
         col(w: 100%, align_x: .center, skin: EmptyTitleSkin(compact: compact), ...root)
@@ -143,6 +147,8 @@ export component EmptyTitle(title: String = "", ...root: Props<Layout, Paint, Ty
             title,
             w: clamp(0dp, .fit, 100%),
             display: title == "" ? .none : .auto,
+            role: .heading,
+            heading_level: heading_level,
             skin: EmptyTitleSkin(compact: compact),
             ...root,
         ) as export part title: Skin<Paint, Typography>

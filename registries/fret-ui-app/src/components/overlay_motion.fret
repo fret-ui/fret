@@ -196,7 +196,7 @@ export skin TactilePressMotionSkin(subtle: Bool = true, has_popup: Bool = false)
             ),
         )
         when .pressed {
-            transform: subtle ? { y: 1px } : { y: 1.5px, scale: 0.96 }
+            transform: { y: subtle ? 1px : 1.5px, scale: subtle ? 1.0 : 0.96 }
             @transition(prop: .scale_x, duration: motion_instant, curve: .linear)
             @transition(prop: .scale_y, duration: motion_instant, curve: .linear)
             @transition(prop: .y, duration: motion_instant, curve: .linear)

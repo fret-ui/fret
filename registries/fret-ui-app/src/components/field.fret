@@ -91,7 +91,7 @@ export skin FieldRootSkin {
 export skin FieldLabelSkin(invalid: Bool = false, disabled: Bool = false) {
     font_size: $AppTokens.font.size_md
     font_weight: 500
-    line_height: 1.4x
+    line_height: $AppTokens.font.line_height
     color: $AppTokens.text.primary
     when invalid || .invalid { color: $AppTokens.status.danger_ink }
     when disabled || .disabled { color: $AppTokens.text.disabled }
@@ -100,14 +100,14 @@ export skin FieldLabelSkin(invalid: Bool = false, disabled: Bool = false) {
 export skin FieldDescriptionSkin(disabled: Bool = false) {
     color: $AppTokens.text.muted
     font_size: $AppTokens.font.size_md
-    line_height: 1.5x
+    line_height: $AppTokens.font.leading_relaxed
     when disabled || .disabled { color: $AppTokens.text.disabled }
 }
 
 export skin FieldErrorSkin {
     color: $AppTokens.status.danger_ink
     font_size: $AppTokens.font.size_md
-    line_height: 1.4x
+    line_height: $AppTokens.font.line_height
     gap: $AppTokens.space.xs
 }
 

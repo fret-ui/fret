@@ -59,7 +59,7 @@ export skin SidebarButtonSkin(current: Bool, coarse: Bool) {
     border: { width: 1px, color: .transparent }
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
-    line_height: 1.4x
+    line_height: $AppTokens.font.line_height
     when current {
         bg: $AppTokens.surface.hover
         border_color: $AppTokens.border.subtle

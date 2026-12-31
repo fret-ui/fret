@@ -80,7 +80,7 @@ export skin TableRowSkin {
 skin TableTextSkin {
     pad_x: $AppTokens.space.md
     text_style: $AppTokens.font.body
-    line_height: 1.4x
+    line_height: $AppTokens.font.line_height
     color: $AppTokens.text.primary
 }
 
@@ -404,7 +404,7 @@ export component TableCaption(
         pad_y: $AppTokens.space.sm,
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_md,
-        line_height: 1.4x,
+        line_height: $AppTokens.font.line_height,
         ...root,
         role: .text,
     ) as export part table_caption: Skin<Paint, Typography> {
@@ -509,7 +509,7 @@ component SortHeading(label: String, direction: SortDirection, numeric: Bool = f
             label,
             w: clamp(0dp, .fit, 1fr),
             font_size: $AppTokens.font.size_md,
-            line_height: 1.4x,
+            line_height: $AppTokens.font.line_height,
             font_weight: 500,
             text_align: numeric ? .end : .start,
             max_lines: 1,

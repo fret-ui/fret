@@ -86,7 +86,7 @@ skin ButtonGroupTextSkin {
     bg: $AppTokens.surface.elevated
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
-    line_height: 1.0x
+    line_height: $AppTokens.font.leading_none
     font_weight: 500
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     pad_y: 0.25rem

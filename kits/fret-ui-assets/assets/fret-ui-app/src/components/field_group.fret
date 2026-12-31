@@ -26,6 +26,7 @@ export skin FieldGroupErrorSkin {
 
 export component FieldGroup(
     title: String = "",
+    heading_level: Int? = 2,
     description: String = "",
     message_mode: FieldMessageMode? = null,
     hint: String = "",
@@ -65,6 +66,7 @@ export component FieldGroup(
                                 font_size: $AppTokens.font.size_lg,
                                 font_weight: 500,
                                 role: .heading,
+                                heading_level: heading_level,
                                 overflow_wrap: .anywhere,
                             ) as export part title: Skin<Paint, Typography>
                         }

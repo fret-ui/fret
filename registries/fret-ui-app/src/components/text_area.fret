@@ -1,4 +1,6 @@
 @fret(1)
+import { AppTokens } from "../themes/light.fret"
+
 import { EditorInk, Field, FieldMessageMode, FieldSkin } from "./field.fret"
 
 export skin TextAreaFrameSkin(invalid: Bool = false) {
@@ -10,7 +12,7 @@ export skin TextAreaEditorSkin {
     ...EditorInk
     w: 100%
     h: 100%
-    line_height: 1.5x
+    line_height: $AppTokens.font.leading_relaxed
 }
 
 struct TextAreaOptions {

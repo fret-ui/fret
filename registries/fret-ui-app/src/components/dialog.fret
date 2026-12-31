@@ -323,12 +323,17 @@ export component DialogHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-export component DialogTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Dialog::OverlayTitle {
+export component DialogTitle(
+    title: String = "",
+    heading_level: Int? = 2,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Dialog::OverlayTitle {
     text(
         title,
         key: "dialog_title",
         w: 100%,
         skin: DialogTitleSkin,
+        heading_level: heading_level,
         overflow_wrap: .anywhere,
         ...root,
     ) as export part overlay_title: Skin<Paint, Typography>

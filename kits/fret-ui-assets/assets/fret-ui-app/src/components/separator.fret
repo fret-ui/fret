@@ -34,7 +34,7 @@ export component Separator(
         align_x: .center,
         align_y: .center,
         gap: has_label ? $AppTokens.space.sm : 0dp,
-        bg: has_label ? #00000000 : line_bg,
+        bg: has_label ? .transparent : line_bg,
         skin: SeparatorLabelSkin(has_label: has_label),
         role: .separator,
         aria_orientation: vertical ? .vertical : .horizontal,

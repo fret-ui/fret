@@ -33,7 +33,13 @@ export import "./components/popover.fret"
 
 export import "./components/tooltip.fret"
 
+export import "./components/menu_shared.fret"
+
 export import "./components/menu.fret"
+
+export import "./components/dropdown_menu.fret"
+
+export import "./components/context_menu.fret"
 
 export import "./components/tabs.fret"
 

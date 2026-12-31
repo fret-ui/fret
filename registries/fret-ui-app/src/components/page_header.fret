@@ -15,6 +15,7 @@ export skin PageHeaderSkin(divider: Bool = true) {
 
 export component PageHeader(
     title: String,
+    heading_level: Int? = 1,
     divider: Bool = true,
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -37,6 +38,7 @@ export component PageHeader(
                     title,
                     w: clamp(0dp, .fit, 100%),
                     role: .heading,
+                    heading_level: heading_level,
                     font_size: $AppTokens.font.size_3xl,
                     font_weight: 600,
                     line_height: $AppTokens.font.leading_snug,

@@ -60,9 +60,6 @@ struct CommandPaletteContext {
 
 context command_palette_ctx: CommandPaletteContext = {}
 
-// Bind a prefilled query on the root so the controller can filter before the first edit.
-context command_query: String
-
 // The fixed-window adapter uses the same scalable baseline as its authored row.
 const command_row_extent: Length = 4.25rem
 
@@ -166,6 +163,7 @@ export component CommandSeparator(...root: Props<Layout, Paint, A11y>) wraps hea
 
 export component CommandRoot(
     inout? query: String,
+    default_query: String = "",
     pages: List<String> = [],
     title: String = t("fret-ui-app-command-palette"),
     local_filter: Bool = true,
@@ -187,6 +185,8 @@ export component CommandRoot(
         skin: AppTextSkin,
         ...root,
         open: true,
+        query <=>? query,
+        default_query: default_query,
         presentation: .embedded,
         authored_results: authored_results,
         loading: loading,
@@ -195,9 +195,7 @@ export component CommandRoot(
         local_filter: local_filter,
         has_parent_page: len(pages) > 0,
     ) as export part root: Skin<Paint> {
-        provide command_query <=>? query
         provide command_palette_ctx: { modal: false, pages: pages, show_close_button: false }
-        when is_provided(query) { query: query }
         on select(key: next) => {
             if let key = next {
                 emit self::select(key)
@@ -223,6 +221,7 @@ export component CommandDialog(
     inout? open: Bool,
     default_open: Bool = false,
     inout? query: String,
+    default_query: String = "",
     pages: List<String> = [],
     title: String = t("fret-ui-app-command-palette"),
     description: String = "",
@@ -241,9 +240,6 @@ export component CommandDialog(
     event dismiss()
     event select(RowKey)
     event back()
-    // The headless port has no default_open. Bind writes to the fallback and
-    // supply its initial read explicitly when the caller omits the channel.
-    state local_open: Bool = default_open
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     let effective_inset = min(placement_inset, max(12dp, $view.h / 8))
     col(
@@ -251,7 +247,10 @@ export component CommandDialog(
         w: .fit,
         skin: AppTextSkin,
         ...root,
-        open <=>? open ?? local_open,
+        open <=>? open,
+        default_open: default_open,
+        query <=>? query,
+        default_query: default_query,
         placement_inset: effective_inset,
         presentation: .modal,
         authored_results: authored_results,
@@ -263,14 +262,11 @@ export component CommandDialog(
         local_filter: local_filter,
         has_parent_page: len(pages) > 0,
     ) as export part root: Skin<Paint> {
-        provide command_query <=>? query
         provide command_palette_ctx: {
             modal: true,
             pages: pages,
             show_close_button: show_close_button,
         }
-        when is_provided(query) { query: query }
-        when !is_provided(open) { open: local_open }
         on open_change(open: next) => emit self::open_change(next)
         on select(key: next) => {
             if let key = next {
@@ -356,7 +352,6 @@ export component CommandInput(
 ) {
     event back()
     consume command_palette_ctx as ctx
-    consume inout command_query as root_query
     let pages = ctx.pages
     let show_close_btn = show_close ?? ctx.show_close_button
     row(
@@ -397,7 +392,7 @@ export component CommandInput(
             key: ctx.facade ? "command_palette_search" : "command_input",
             w: 1fr,
             skin: CommandSearchSkin(coarse: $env.pointer_coarse),
-            value <=>? query ?? root_query using .change,
+            value <=>? query using .change,
             placeholder: placeholder,
             a11y_label: placeholder,
             autofocus: ctx.modal || ctx.facade,
@@ -510,7 +505,7 @@ export component CommandItem<K>(
                 label,
                 w: 100%,
                 font_size: $AppTokens.font.size_md,
-                line_height: 1.4x,
+                line_height: $AppTokens.font.line_height,
                 truncate: true,
             )
                 @wire(headless::CommandPalette::OptionLabel)
@@ -521,7 +516,7 @@ export component CommandItem<K>(
                         desc,
                         color: $AppTokens.text.secondary,
                         font_size: $AppTokens.font.size_sm,
-                        line_height: 1.4x,
+                        line_height: $AppTokens.font.line_height,
                         max_lines: 2,
                         truncate: true,
                     ) @visual_from(&option, .disabled) {
@@ -536,7 +531,7 @@ export component CommandItem<K>(
                             reason,
                             color: $AppTokens.text.disabled,
                             font_size: $AppTokens.font.size_xs,
-                            line_height: 1.4x,
+                            line_height: $AppTokens.font.line_height,
                             max_lines: 2,
                             truncate: true,
                         )
@@ -729,7 +724,7 @@ export component CommandOption(
                 item.label,
                 w: 100%,
                 font_size: $AppTokens.font.size_md,
-                line_height: 1.4x,
+                line_height: $AppTokens.font.line_height,
                 truncate: true,
             )
                 @wire(headless::CommandPalette::OptionLabel)
@@ -740,7 +735,7 @@ export component CommandOption(
                         detail,
                         color: $AppTokens.text.secondary,
                         font_size: $AppTokens.font.size_sm,
-                        line_height: 1.4x,
+                        line_height: $AppTokens.font.line_height,
                         max_lines: 2,
                         truncate: true,
                     ) @visual_from(&option, .disabled) {
@@ -754,7 +749,7 @@ export component CommandOption(
                         reason,
                         color: $AppTokens.text.disabled,
                         font_size: $AppTokens.font.size_xs,
-                        line_height: 1.4x,
+                        line_height: $AppTokens.font.line_height,
                         max_lines: 2,
                         truncate: true,
                     )
@@ -830,6 +825,7 @@ skin CommandPaletteModalSkin {
 
 export component CommandPalette(
     inout? query: String,
+    default_query: String = "",
     items: List<CommandOptionData>? = null,
     // Supply the current query's matches when filling the results slot.
     matches: List<CommandOptionData>? = null,
@@ -866,9 +862,8 @@ export component CommandPalette(
     event dismiss()
     event select(RowKey)
     event back()
-    state local_open: Bool = default_open
     // The results slot needs the live editor value even without a caller binding.
-    state local_query: String = ""
+    state local_query: String = default_query
     let scrim = modal_scrim($env.prefers_high_contrast, $env.prefers_reduced_transparency)
     let effective_query = is_provided(query) ? query : local_query
     let empty_items: List<CommandOptionData> = []
@@ -891,8 +886,10 @@ export component CommandPalette(
         local_filter: effective_local_filter,
         has_parent_page: len(pages) > 0,
         ...root,
-        open <=>? open ?? local_open,
-        query: effective_query,
+        open <=>? open,
+        default_open: default_open,
+        query <=>? query ?? local_query,
+        default_query: default_query,
         placement_inset: effective_inset,
         presentation: modal ? .modal : .embedded,
         authored_results: virtualized || items != null || matches != null || groups != null,
@@ -904,7 +901,6 @@ export component CommandPalette(
             pages: pages,
             show_close_button: show_close,
         }
-        when !is_provided(open) { open: local_open }
         on open_change(open: next) => emit self::open_change(next)
         on select(key: next) => {
             if let key = next {
@@ -947,7 +943,6 @@ export component CommandPalette(
             when modal { anchor: .center }
             on dismiss => emit self::dismiss()
             CommandInput(
-                query <=>? query ?? local_query,
                 placeholder: search_label,
                 back_label: back_label,
                 close_label: close_label,

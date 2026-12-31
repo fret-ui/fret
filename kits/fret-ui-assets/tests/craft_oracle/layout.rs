@@ -472,7 +472,7 @@ export component Scene() {
         assert!(bounds.y >= frame_bounds.y - 0.5);
         assert!(bounds.y + bounds.height <= frame_bounds.y + frame_bounds.height + 0.5);
         let close = ui.tree.bounds(close).unwrap();
-        assert_eq!([close.width, close.height], [32.0, 32.0]);
+        assert_eq!([close.width, close.height], [40.0, 40.0]);
         assert!(close.x + close.width <= bounds.x + bounds.width + 0.5);
     }
     capture_fixture(&mut ui, "d2-tag-input-2x.png");

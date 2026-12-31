@@ -21,7 +21,7 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = fal
     radius: radii::radius_sm()
     border: { width: 1px, color: .transparent }
     text_style: $AppTokens.font.body
-    line_height: 1.4x
+    line_height: $AppTokens.font.line_height
     color: $AppTokens.text.primary
     cursor: .default
     when coarse { h: clamp(app_target(coarse, 0dp), .fit, .unbounded) }

@@ -113,7 +113,7 @@ export(package) component ToastCard(
             "",
             w: 1fr,
             color: toast_ink(tone),
-            line_height: 1.5x,
+            line_height: $AppTokens.font.leading_relaxed,
             overflow_wrap: .anywhere,
             max_lines: 4,
             selectable: true,
@@ -293,7 +293,7 @@ export component Toast(
                         title,
                         color: toast_ink(tone),
                         font_weight: 500,
-                        line_height: 1.5x,
+                        line_height: $AppTokens.font.leading_snug,
                         overflow_wrap: .anywhere,
                     ) as export part title: Skin<Paint, Typography>
                     if has_description {
@@ -302,6 +302,7 @@ export component Toast(
                                 text(
                                     message,
                                     color: $AppTokens.text.secondary,
+                                    line_height: $AppTokens.font.leading_relaxed,
                                     overflow_wrap: .anywhere,
                                     selectable: true,
                                 ) as export part message: Skin<Paint, Typography>

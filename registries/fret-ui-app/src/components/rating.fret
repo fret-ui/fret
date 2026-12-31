@@ -35,7 +35,7 @@ export skin RatingSkin(invalid: Bool = false) {
     corner_smoothing: radii::radius_smoothing()
     font_family: $AppTokens.font.ui
     font_size: $AppTokens.font.size_3xl
-    line_height: 1.2x
+    line_height: $AppTokens.font.leading_snug
     cursor: .default
     when invalid || .invalid { outline: { width: 1px, color: $AppTokens.status.danger } }
     ...FocusOutlineSkin(invalid: invalid)

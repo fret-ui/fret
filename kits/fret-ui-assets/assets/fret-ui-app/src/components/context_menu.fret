@@ -1,0 +1,391 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+import { AppTextSkin, ValidatedAppControl } from "./chrome.fret"
+
+import { DropdownMenuContent, DropdownMenuSub } from "./dropdown_menu.fret"
+
+import { ShortcutBinding, ShortcutPlatform } from "./kbd.fret"
+
+import { Submenu } from "./menu.fret"
+
+import {
+    CompoundMenuCheckboxItem,
+    CompoundMenuGroup,
+    CompoundMenuItem,
+    CompoundMenuLabel,
+    CompoundMenuRadioGroup,
+    CompoundMenuRadioItem,
+    CompoundMenuSeparator,
+    CompoundMenuShortcut,
+    CompoundMenuSubTrigger,
+    MenuCheckRequest,
+    MenuDecoration,
+    MenuEntry,
+    MenuItem,
+    MenuItemVariant,
+    MenuPanelSkin,
+    MenuViewport,
+    menu_open_state,
+    menu_radio_group,
+    menu_radio_host_owned,
+    menu_safe_corridor,
+    menu_show_arrow,
+} from "./menu_shared.fret"
+
+import { PopupArrowGlyph } from "./popup_chrome.fret"
+
+export component ContextMenu(
+    items: List<MenuItem> = [],
+    selected: RowKey? = null,
+    close_on_select: Bool? = null,
+    depth_label: String = t("fret-ui-app-menu-depth"),
+    palette_label: String = t("fret-ui-app-command-palette"),
+    label: String = t("fret-ui-app-context-menu"),
+    attached: Bool = false,
+    placement_point: (Number, Number)? = null,
+    menu_group: String? = null,
+    // Match ContextMenuRoot and existing writable Bool channels exactly.
+    inout? open: Bool,
+    default_open: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event select(RowKey)
+    event fallback(RowKey)
+    event check_request(MenuCheckRequest)
+    event open_change(Bool)
+    event dismiss()
+    ContextMenuRoot(
+        open <=>? open,
+        default_open: default_open,
+        close_on_select: close_on_select,
+        placement_point: placement_point,
+        menu_group: menu_group,
+        label: label,
+        ...root,
+    ) {
+        export part root = root
+        on open_change(next) => emit self::open_change(next)
+        ContextMenuTrigger(key: "menu_trigger", label: label, attached: attached) {
+            export part trigger = trigger
+            fill => slot
+        }
+        ContextMenuContent(label: label) {
+            export part content = content
+            on dismiss => emit self::dismiss()
+            slot items {
+                for item in items key item.id {
+                    if item.kind == .Submenu || len(item.items) > 0 {
+                        Submenu(
+                            item: item,
+                            selected: selected,
+                            close_on_select: close_on_select,
+                            depth_label: depth_label,
+                            palette_label: palette_label,
+                        ) {
+                            export part entry = entry
+                            on select(key) => emit self::select(key)
+                            on fallback(key) => emit self::fallback(key)
+                            on check_request(request) => emit self::check_request(request)
+                        }
+                    } else if item.separator || item.kind == .Separator || item.kind == .Label {
+                        MenuDecoration(item: item)
+                    } else {
+                        MenuEntry(item: item, selected: selected, close_on_select: close_on_select)
+                            @wire(headless::ContextMenu::Entry) {
+                            export part { entry, label, indicator }
+                            on select(key) => emit self::select(key)
+                            on check_request(request) => emit self::check_request(request)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ContextMenuRoot(
+    default_open: Bool = false,
+    inout? open: Bool,
+    placement_point: (Number, Number)? = null,
+    menu_group: String? = null,
+    close_on_select: Bool? = null,
+    show_arrow: Bool = false,
+    safe_corridor: Bool? = null,
+    label: String = t("fret-ui-app-context-menu"),
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::ContextMenu {
+    event open_change(Bool)
+    event select(RowKey?)
+    event dismiss()
+    col &context_menu(
+        key: "context_menu",
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        default_open: default_open,
+        placement_point: placement_point,
+        menu_group: menu_group,
+        close_on_select: close_on_select,
+        safe_corridor: safe_corridor,
+        a11y_label: label,
+    ) as export part root: Skin<Paint> {
+        provide menu_open_state: &context_menu.open
+        provide menu_show_arrow: show_arrow
+        provide menu_safe_corridor: safe_corridor ?? true
+        provide menu_radio_group: ""
+        provide menu_radio_host_owned: false
+        on open_change(open: next) => emit self::open_change(next)
+        on select(key: next) => emit self::select(next)
+        on dismiss => emit self::dismiss()
+        slot
+    }
+}
+
+export component ContextMenuTrigger(
+    label: String = t("fret-ui-app-context-menu"),
+    attached: Bool = false,
+    disabled: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::ContextMenu::Trigger {
+    row(
+        key: "context_menu_trigger",
+        skin: ValidatedAppControl(coarse: $env.pointer_coarse),
+        cursor: .default,
+        display: attached ? .contents : .auto,
+        a11y_label: attached ? null : label,
+        disabled: disabled,
+        ...root,
+    ) as export part trigger: Skin<Paint, Typography> {
+        slot {
+            if !attached {
+                text(label)
+            }
+        }
+    }
+}
+
+export component ContextMenuContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::ContextMenu::Content {
+    event dismiss()
+    consume menu_show_arrow as inherited_show_arrow
+    col(key: "menu_content", skin: MenuPanelSkin(min_width: 9rem), a11y_label: label, ...root)
+        as export part content: Skin<Paint, Typography> {
+        on dismiss => emit self::dismiss()
+        MenuViewport(pad: pad) {
+            slot
+        }
+        slot arrow {
+            if show_arrow ?? inherited_show_arrow {
+                frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+                    PopupArrowGlyph()
+                        @wire(headless::ContextMenu::Arrow)
+                        as export part arrow = arrow
+                }
+            }
+        }
+    }
+}
+
+export component ContextMenuGroup(
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuGroup(label: label, ...root) as export part menu_group = menu_group {
+        fill => slot
+    }
+}
+
+export component ContextMenuLabel(
+    label: String = "",
+    inset: Bool = false,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    CompoundMenuLabel(label: label, inset: inset, ...root) as export part heading = heading
+}
+
+export component ContextMenuItem(
+    label: String = "",
+    item_key: RowKey? = null,
+    icon: AssetRef<Icon>? = null,
+    shortcut: String? = null,
+    variant: MenuItemVariant = .Default,
+    inset: Bool = false,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event select(RowKey?)
+    CompoundMenuItem(
+        label: label,
+        item_key: item_key,
+        icon: icon,
+        shortcut: shortcut,
+        variant: variant,
+        inset: inset,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { label, icon, shortcut }
+        on select(next) => emit self::select(next)
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component ContextMenuCheckboxItem(
+    label: String = "",
+    default_checked: Bool = false,
+    inout? checked: Bool,
+    item_key: RowKey? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event change(Bool)
+    event select()
+    CompoundMenuCheckboxItem(
+        label: label,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component ContextMenuRadioGroup<K>(
+    group: String = "",
+    value: K? = null,
+    label: String = "",
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::ContextMenu::MenuRadioGroup {
+    CompoundMenuRadioGroup::<K>(group: group, value: value, label: label, ...root)
+        as export part menu_radio_group = menu_radio_group {
+        fill => slot
+    }
+}
+
+export component ContextMenuRadioItem<K>(
+    label: String = "",
+    value: K? = null,
+    default_checked: Bool = false,
+    inout? checked: Bool,
+    item_key: K? = null,
+    group: String? = null,
+    shortcut: String? = null,
+    disabled: Bool = false,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event change(Bool)
+    event select()
+    CompoundMenuRadioItem::<K>(
+        label: label,
+        value: value,
+        default_checked: default_checked,
+        checked <=>? checked,
+        item_key: item_key,
+        group: group,
+        shortcut: shortcut,
+        disabled: disabled,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export part { indicator, label, shortcut }
+        on change(next) => emit self::change(next)
+        on select => emit self::select()
+        fill => slot
+        fill shortcut => slot shortcut
+    }
+}
+
+export component ContextMenuSeparator(...root: Props<Layout, Paint, A11y>) {
+    CompoundMenuSeparator(...root) as export part separator = separator
+}
+
+export component ContextMenuShortcut(
+    label: String = "",
+    chord: String? = null,
+    binding: ShortcutBinding? = null,
+    platform: ShortcutPlatform? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    CompoundMenuShortcut(label: label, chord: chord, binding: binding, platform: platform, ...root)
+        as export part shortcut = shortcut
+}
+
+export component ContextMenuSub(
+    default_open: Bool = false,
+    inout? open: Bool,
+    disabled: Bool = false,
+    safe_corridor: Bool? = null,
+    show_arrow: Bool? = null,
+    close_on_select: Bool? = null,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    DropdownMenuSub(
+        default_open: default_open,
+        open <=>? open,
+        disabled: disabled,
+        safe_corridor: safe_corridor,
+        show_arrow: show_arrow,
+        close_on_select: close_on_select,
+        ...root,
+    ) as export part entry = entry {
+        export on { open_change, select, dismiss }
+        fill => slot
+    }
+}
+
+export component ContextMenuSubTrigger(
+    label: String = "",
+    icon: AssetRef<Icon>? = null,
+    inset: Bool = false,
+    disabled: Bool = false,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Menu::MenuSubTrigger {
+    CompoundMenuSubTrigger(
+        label: label,
+        icon: icon,
+        inset: inset,
+        disabled: disabled,
+        attached: attached,
+        ...root,
+    ) as export part menu_sub_trigger = menu_sub_trigger {
+        export part { icon, label }
+        fill => slot
+    }
+}
+
+export component ContextMenuSubContent(
+    show_arrow: Bool? = null,
+    label: String? = null,
+    pad: Length = $AppTokens.space.xs,
+    ...root: Props<Layout - pad, Paint, Typography, Transform, Motion, Composite, A11y>,
+) wraps headless::Menu::Content {
+    event dismiss()
+    DropdownMenuContent(show_arrow: show_arrow, label: label, pad: pad, ...root)
+        as export part content = content {
+        export part { arrow }
+        on dismiss => emit self::dismiss()
+        fill => slot
+        fill arrow => slot arrow
+    }
+}

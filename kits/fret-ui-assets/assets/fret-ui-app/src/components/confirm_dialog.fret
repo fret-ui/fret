@@ -203,6 +203,7 @@ export component AlertDialogMedia(
 
 export component AlertDialogTitle(
     title: String = "",
+    heading_level: Int? = 2,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::AlertDialog::OverlayTitle {
     consume alert_dialog_size as dialog_size
@@ -211,6 +212,7 @@ export component AlertDialogTitle(
         key: "dialog_title",
         w: 100%,
         skin: DialogTitleSkin,
+        heading_level: heading_level,
         overflow_wrap: .anywhere,
         text_align: dialog_size == .Sm ? .center : .start,
         ...root,

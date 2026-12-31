@@ -81,7 +81,7 @@ skin TagChipSkin {
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_xs
     font_weight: 500
-    line_height: 1.25x
+    line_height: $AppTokens.font.leading_snug
     radius: radii::radius_sm()
     corner_smoothing: radii::radius_smoothing()
     when .active { outline: { width: 2px, color: $AppTokens.border.focus } }
@@ -1065,7 +1065,7 @@ component TagEditor(
                     w: clamp(50%, 1fr, 100%),
                     role: .alert,
                     font_size: $AppTokens.font.size_sm,
-                    line_height: 1.2x,
+                    line_height: $AppTokens.font.leading_snug,
                     color: $AppTokens.status.danger_ink,
                     overflow_wrap: .anywhere,
                     selectable: true,

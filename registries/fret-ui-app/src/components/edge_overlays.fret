@@ -484,9 +484,19 @@ component EdgeHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-component EdgeTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
-    text(title, key: "edge_title", w: 100%, skin: EdgeTitleSkin, ...root)
-        as export part overlay_title: Skin<Paint, Typography>
+component EdgeTitle(
+    title: String = "",
+    heading_level: Int? = 2,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) {
+    text(
+        title,
+        key: "edge_title",
+        w: 100%,
+        skin: EdgeTitleSkin,
+        heading_level: heading_level,
+        ...root,
+    ) as export part overlay_title: Skin<Paint, Typography>
 }
 
 component EdgeDescription(
@@ -611,8 +621,13 @@ export component SheetHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-export component SheetTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Sheet::OverlayTitle {
-    EdgeTitle(title: title, ...root) as export part overlay_title = overlay_title
+export component SheetTitle(
+    title: String = "",
+    heading_level: Int? = 2,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Sheet::OverlayTitle {
+    EdgeTitle(title: title, heading_level: heading_level, ...root)
+        as export part overlay_title = overlay_title
 }
 
 export component SheetDescription(
@@ -771,8 +786,13 @@ export component DrawerHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-export component DrawerTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Drawer::OverlayTitle {
-    EdgeTitle(title: title, ...root) as export part overlay_title = overlay_title
+export component DrawerTitle(
+    title: String = "",
+    heading_level: Int? = 2,
+    ...root: Props<Layout, Paint, Typography, A11y>,
+) wraps headless::Drawer::OverlayTitle {
+    EdgeTitle(title: title, heading_level: heading_level, ...root)
+        as export part overlay_title = overlay_title
 }
 
 export component DrawerDescription(

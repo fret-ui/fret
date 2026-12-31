@@ -92,7 +92,7 @@ export skin TagSkin(variant: TagVariant = .Default, size: TagSize = .Default) {
     border: { width: 1px, color: $AppTokens.border.outline }
     color: $AppTokens.text.primary
     font_weight: 500
-    line_height: 1.25x
+    line_height: $AppTokens.font.leading_snug
     font_numeric: .tabular
     match size {
         .Sm => {

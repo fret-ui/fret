@@ -128,7 +128,7 @@ export skin OptionSkin {
     corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
-    line_height: 1.4x
+    line_height: $AppTokens.font.line_height
     when .active { bg: $AppTokens.surface.elevated }
     when .high_contrast {
         when .selected && !.pressed { bg: $AppTokens.accent.selection_subtle }
@@ -230,8 +230,10 @@ export component SelectContent(
     ...root: Props<Layout - pad, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select::Content {
     event dismiss()
-    // Preserve the row budget inside the inset and the two 1px panel edges.
-    let panel_limit = choice_results_limit(max_height, grouped) + 2 * pad + 2px
+    // Preserve the first complete row inside the padded viewport even at 2x, plus the two 1px panel edges.
+    let min_height = choice_results_limit(0dp, grouped) + 2 * pad
+    let results_limit = min(480dp, max(min_height, max_height))
+    let panel_limit = results_limit + 2px
     col(
         key: "select_options",
         w: clamp(0dp, .fit, 100vw),
@@ -277,7 +279,7 @@ export(package) component ChoiceLabel(
         pad_y: 0.25rem,
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_xs,
-        line_height: 1.4x,
+        line_height: $AppTokens.font.line_height,
         font_weight: 500,
         truncate: true,
         ...root,
