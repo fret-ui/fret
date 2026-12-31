@@ -2268,7 +2268,6 @@ EXISTING_LITERAL_SEAMS = {
         "A11yScrollFrame": "dt : Duration, scrolling : bool",
     },
     "crates/fret-a11y/src/virtual_viewport.rs": {
-        "VirtualItem": "key : Box < str >, node : Option < NodeId >",
         "VirtualViewport": (
             "container : NodeId, total_count : usize, visible : Range < usize >, fixed_nodes : & ' a [ NodeId "
             "], a11y_focused_item : Option < ( usize , VirtualItem ) >"
@@ -2371,10 +2370,6 @@ EXISTING_LITERAL_SEAMS = {
         "SlotField": "name : String, ty : String",
     },
     "crates/fret-compiler/src/diagnostics.rs": {
-        "CompilerDiagnostic": (
-            "code : String, severity : Severity, path : String, span : Option < ( u32 , u32 ) >, message : "
-            "String, suggestion : Option < String >"
-        ),
         "LintRuleSpec": "name : & ' static str, group : LintGroup, default_level : LintLevel, summary : & ' static str",
         "LintSetting": "level : LintLevel, priority : i32",
     },
@@ -2392,7 +2387,6 @@ EXISTING_LITERAL_SEAMS = {
             "nominal : std :: collections :: BTreeMap < u16 , HostType >, actions : std :: collections :: "
             "BTreeMap < String , u16 >"
         ),
-        "NodeSource": "owner : u16, record : u32, path : String, span : ( u32 , u32 )",
         "PackageResolution": (
             "manifests : std :: collections :: BTreeMap < String , PackageManifest >, dependencies : std :: "
             "collections :: BTreeMap < String , std :: collections :: BTreeMap < String , String > >"
@@ -2408,7 +2402,6 @@ EXISTING_LITERAL_SEAMS = {
         "ControlsSpec": "catalog : String",
         "CursorAssetSpec": "file : String, hotspot : [ u32 ; 2 ]",
         "DependencySpec": "version : Option < String >, path : Option < String >, workspace : bool",
-        "FontFamilySpec": "files : Vec < String >, fallback : Vec < String >",
         "I18nSpec": "canonical : String, locales : Vec < String >",
         "ManifestUsageReport": (
             "used_dependencies : BTreeSet < String >, used_font_families : BTreeSet < String >, "
@@ -2764,7 +2757,6 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-core/src/text/cache.rs": {
         "FullTextMetrics": "size : [ f32 ; 2 ], lines : usize, max_lines : Option < usize >, overflow : TextOverflow",
-        "GlyphFont": "face : FontData, normalized_coords : Vec < i16 >, synthesis : Synthesis, cap_height_ratio : f32",
     },
     "crates/fret-core/src/text/effect.rs": {
         "TextModifierRange": "start : f32, end : f32, falloff : f32, progress : f32, unit : TextModifierUnit",
@@ -2799,10 +2791,6 @@ EXISTING_LITERAL_SEAMS = {
         ),
     },
     "crates/fret-core/src/text/style.rs": {
-        "TextDecoration": (
-            "line : TextDecorationLine, color : Option < Color >, thickness : Option < f32 >, offset : Option "
-            "< f32 >"
-        ),
         "TextShadow": "offset : [ f32 ; 2 ], color : Color",
         "TextStroke": "width : f32, color : Color",
     },
@@ -3292,10 +3280,6 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-host/src/browser/ime.rs": {
         "BrowserTextResult": "prevent_default : bool, consumed : bool",
-        "ImeProxySnapshot": (
-            "target : OccupantId, caret_css : Rect, input_mode : & ' static str, enter_key_hint : Option < & "
-            "' static str >, surrounding : Option < SurroundingText >"
-        ),
         "SurroundingText": (
             "text : String, document_start_utf16 : usize, selection_utf16 : Utf16Range, selection_backward : "
             "bool"
@@ -3505,9 +3489,6 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-syntax/src/span.rs": {
         "TextEdit": "range : TextRange, replacement : String",
     },
-    "crates/fret-wgpu/src/atlas.rs": {
-        "GlyphAtlasBudget": "max_pages : usize, max_bytes : u64",
-    },
     "crates/fret-wgpu/src/renderer/prepare.rs": {
         "InstanceUpload": (
             "queue : & ' a wgpu :: Queue, encoder : & ' a mut wgpu :: CommandEncoder, belt : & ' a mut wgpu "
@@ -3607,10 +3588,6 @@ EXISTING_LITERAL_SEAMS = {
         "TimeSlot": "time : Time, label : SmolStr",
     },
     "kits/fret-dockspace/src/input.rs": {
-        "DockInputOutcome": (
-            "repaint : bool, close_outcome : Option < CloseOutcome >, focus_item : Option < ItemId >, "
-            "manipulating : bool, window_effects : Vec < DockEffect >"
-        ),
         "DockPointerButton": "device : InputDeviceId, pointer : PointerId, button : PointerButton",
         "PaneCapture": "placement : PanePlacement, local : [ f32 ; 2 ]",
     },
@@ -3668,12 +3645,6 @@ EXISTING_LITERAL_SEAMS = {
     "kits/fret-game/src/compass.rs": {
         "CompassProjection": "x : f32, delta_deg : f32, edge : Option < CompassEdge >, elevation : Elevation",
     },
-    "kits/fret-game/src/hotbar.rs": {
-        "CooldownProjection": (
-            "fill : CooldownFill, recharge_progress : f32, gcd_progress : f32, charges : u16, max_charges : "
-            "NonZeroU16, ready : bool, ready_pulse : f32, selected : bool"
-        ),
-    },
     "kits/fret-game/src/inventory.rs": {
         "CompareTooltip": "primary : Rect, comparison : Rect, side : PlacementSide",
         "InventoryMove": (
@@ -3726,9 +3697,6 @@ EXISTING_LITERAL_SEAMS = {
             "ColorCurve, particle_shape : ParticleShape, blend : ParticleBlend, align_to_velocity : bool, "
             "user_data : u32"
         ),
-    },
-    "kits/fret-game/src/resource_bar.rs": {
-        "ResourceBarProjection": "current : f32, ghost_trail : f32, preview : f32, shield : f32",
     },
     "kits/fret-game/src/skill_graph.rs": {
         "SkillEdge": "from : SkillNodeId, to : SkillNodeId",
@@ -4205,10 +4173,15 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
                  "TexturePaint", "DecorationView")
 
 
-def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
+def check_public_structs(
+    sources: dict[Path, str],
+    errors: list[str],
+    *,
+    check_stale: bool = False,
+) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 634),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 623),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:
@@ -4224,6 +4197,8 @@ def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
         parsed[relative] = records, defaults
         base = relative.parent if relative.stem in ("lib", "mod", "main") else relative.with_suffix("")
         excluded.update(base.joinpath(*child) for child in children)
+    matched_fixed: set[tuple[str, str]] = set()
+    matched_debt: set[tuple[str, str]] = set()
     for path, (records, defaults) in parsed.items():
         if path.with_suffix("") in excluded or any(parent in excluded for parent in path.parents):
             continue
@@ -4236,9 +4211,25 @@ def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
                         and NON_DEFAULTABLE.get((key, name)) != fields):
                     errors.append(f"{key}:{line}: {name} needs Default for downstream configuration")
                 continue
-            allowed = FIXED_RECORDS.get(key, {}).get(name) or EXISTING_LITERAL_SEAMS.get(key, {}).get(name)
-            if allowed != fields:
+            fixed = FIXED_RECORDS.get(key, {}).get(name)
+            debt = EXISTING_LITERAL_SEAMS.get(key, {}).get(name)
+            if fixed == fields:
+                matched_fixed.add((key, name))
+            elif debt == fields:
+                matched_debt.add((key, name))
+            else:
                 errors.append(f"{key}:{line}: {name} needs a private field or #[non_exhaustive] and Default")
+    if check_stale:
+        for label, table, matched in (
+            ("fixed ABI", FIXED_RECORDS, matched_fixed),
+            ("evolution debt", EXISTING_LITERAL_SEAMS, matched_debt),
+        ):
+            for key, entries in table.items():
+                for name in entries:
+                    if (key, name) not in matched:
+                        errors.append(
+                            f"{key}: stale public struct {label} allowlist entry {name}"
+                        )
 
 
 class _SourceTree(MutableMapping[Path, str]):
@@ -6709,7 +6700,7 @@ def main() -> int:
     check_official_registry_sources(legacy_sources, errors)
     check_user_facing_naming(legacy_sources, errors)
     check_hardened_seams(legacy_sources, errors)
-    check_public_structs(legacy_sources, errors)
+    check_public_structs(legacy_sources, errors, check_stale=True)
     check_public_dependency_types(legacy_sources, errors)
     check_legacy_rust_symbols(legacy_sources, errors)
     check_host_ime_sources(legacy_sources, errors)

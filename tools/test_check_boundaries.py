@@ -2140,6 +2140,21 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
                 check_boundaries.check_public_structs({}, errors)
                 self.assertIn("allowlist grew", errors[0])
 
+    def test_stale_public_struct_allowlist_entries_are_rejected(self):
+        path = check_boundaries.ROOT / "crates/fret-new/src/lib.rs"
+        with patch.dict(check_boundaries.EXISTING_LITERAL_SEAMS, {"crates/fret-new/src/lib.rs": {"Ghost": "x : u8"}}, clear=True), \
+             patch.dict(check_boundaries.FIXED_RECORDS, {}, clear=True):
+            errors = []
+            check_boundaries.check_public_structs(
+                {path: "#[non_exhaustive]\npub struct Ghost { pub x: u8 }"},
+                errors,
+                check_stale=True,
+            )
+            self.assertEqual(
+                errors,
+                ["crates/fret-new/src/lib.rs: stale public struct evolution debt allowlist entry Ghost"],
+            )
+
     def test_fret_node_header_skips_state_scope_and_bare_directives(self):
         source = (
             '@fret(1)\n'
@@ -2362,6 +2377,7 @@ class BoundaryReportTests(unittest.TestCase):
             check_boundaries.ROOT / path: "\n".join(f"#[non_exhaustive]\npub struct {name};" for name in names)
             for path, names in check_boundaries.HARDENED_SEAM_STRUCTS.items()
         }
+        orig_check_public_structs = check_boundaries.check_public_structs
         with (
             patch.dict(os.environ, {"CARGO_NET_OFFLINE": offline}),
             patch.object(check_boundaries.subprocess, "check_output", side_effect=check_output),
@@ -2378,6 +2394,10 @@ class BoundaryReportTests(unittest.TestCase):
             patch.object(check_boundaries, "walk_source_roots", return_value=()),
             patch.object(check_boundaries, "collect_legacy_sources",
                          return_value=seam_sources | (legacy_sources or {}) | (library_sources or {})),
+            patch.object(check_boundaries, "check_public_structs",
+                         side_effect=lambda sources, errors, **_kw: orig_check_public_structs(
+                             sources, errors, check_stale=False
+                         )),
             redirect_stdout(stdout), redirect_stderr(stderr),
         ):
             status = check_boundaries.main()
