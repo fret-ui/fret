@@ -63,7 +63,9 @@ impl HeadlessEditor {
     ) -> Result<Vec<HostCommand>> {
         match id {
             SCENE => self.app.prepare_scene(ui, input, &mut self.text)?,
-            CONSOLE => self.app.prepare_console(ui)?,
+            CONSOLE => self
+                .app
+                .prepare_console_frame(id, ui, input, &mut self.text)?,
             PREVIEW => self.app.prepare_preview(ui)?,
             _ => self.app.prepare_instance(id, ui)?,
         }
@@ -406,7 +408,7 @@ impl Gpu {
                     encoder,
                 );
             }
-            CONSOLE => app.prepare_console(ui)?,
+            CONSOLE => app.prepare_console_frame(id, ui, input, text)?,
             PREVIEW => app.prepare_preview(ui)?,
             _ => app.prepare_instance(id, ui)?,
         }
@@ -3139,6 +3141,34 @@ mod tests {
                 "{first:?} {second:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn restored_console_plans_the_first_frame_at_the_window_height() -> Result<()> {
+        let (mut editor, _, mut logs, _) = HeadlessEditor::new()?;
+        editor.app.on_surface_destroyed(CONSOLE, &mut logs);
+        let mut logs = editor.app.restore_tab(CONSOLE).unwrap();
+        editor.frame(CONSOLE, &mut logs, [SIZE[0], 420], Duration::ZERO)?;
+
+        let rows = &editor.app.console.rows;
+        let viewport = logs.tree.scroll_viewport_rect(rows.panel).unwrap();
+        let bottom = rows.axis.scroll_limit(f64::from(viewport.height));
+        let first = rows.axis.lookup(bottom);
+        assert_eq!(
+            rows.window,
+            first.saturating_sub(3)..editor.app.console.count
+        );
+        assert!(
+            rows.window
+                .clone()
+                .all(|i| rows.pool.row_mount(&i).is_some())
+        );
+        assert_eq!(rows.offset, bottom);
+        assert_eq!(
+            logs.tree.scroll_offset(rows.panel)[1],
+            logs.tree.scroll_limit(rows.panel)[1]
+        );
         Ok(())
     }
 
