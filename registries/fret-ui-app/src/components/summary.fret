@@ -8,6 +8,11 @@ export skin MetricTileSkin {
     gap: $AppTokens.space.sm
 }
 
+skin EmbeddedMetricSkin {
+    text_style: $AppTokens.font.body
+    color: $AppTokens.text.primary
+}
+
 skin MetricCaptionSkin {
     color: $AppTokens.text.secondary
     font_size: $AppTokens.font.size_sm
@@ -29,9 +34,16 @@ export component MetricTile(
     label: String,
     value: String,
     detail: String = "",
+    compact: Bool = false,
+    embedded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: 100%, skin: MetricTileSkin, ...root) as export part root: Skin<Paint, Typography> {
+    col(
+        w: 100%,
+        skin: embedded ? EmbeddedMetricSkin : MetricTileSkin,
+        gap: compact ? $AppTokens.space.xs : $AppTokens.space.sm,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
         if has_slot(action) {
             row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
                 text(label, w: 1fr, skin: MetricCaptionSkin, font_weight: 500)
@@ -45,7 +57,7 @@ export component MetricTile(
         text(
             value,
             skin: SummaryValueSkin,
-            font_size: $AppTokens.font.size_3xl,
+            font_size: compact ? $AppTokens.font.size_2xl : $AppTokens.font.size_3xl,
             font_weight: 600,
             text_align: .start,
             selectable: true,

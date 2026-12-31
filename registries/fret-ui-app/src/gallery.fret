@@ -207,7 +207,7 @@ component RecentExport(name: String, detail: String, label: String, tone: Status
     ) {
         Icon(glyph: $Icons.file, size: 20dp, color: $AppTokens.text.muted, a11y: .decorative)
         col(w: 1fr, gap: $AppTokens.space.xs, overflow_wrap: .anywhere) {
-            text(name, selectable: true)
+            text(name, w: 100%, truncate: .middle, selectable: true)
             text(
                 detail,
                 text_style: $AppTokens.font.code,
@@ -579,7 +579,7 @@ component GalleryCraft() {
             }
         }
         Frame(title: t("fret-ui-app-gallery-summaries")) {
-            MetricTile(label: t("fret-ui-app-gallery-preview-cache"), value: "72%")
+            MetricTile(label: t("fret-ui-app-gallery-preview-cache"), value: "72%", compact: true)
             ComparisonRow(label: "PNG", primary: "1920 × 1080", secondary: "sRGB")
         }
     }
@@ -640,6 +640,7 @@ component GalleryCollections(hosted_collections: Bool) {
             col(w: clamp(280dp, 1fr, 480dp), gap: $AppTokens.space.lg) {
                 CardFrame(title: "Preview assets", show_footer: false) {
                     DataGrid(
+                        embedded: true,
                         tile_width: 120,
                         tile_height: 72,
                         viewport_height: 148,
