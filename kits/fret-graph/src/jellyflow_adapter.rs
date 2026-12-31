@@ -24,7 +24,10 @@ use jellyflow::{
     PublishHitsOutcome, ViewSize, ViewportSettleWake,
 };
 
-pub use paint::{GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GraphPaint};
+pub use paint::{
+    GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL, GRAPH_WIRE_SHADER_WGSL,
+    GraphPaint,
+};
 mod cards;
 pub use cards::{CardSlot, RetainedCards};
 mod projection;

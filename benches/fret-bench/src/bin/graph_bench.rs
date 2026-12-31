@@ -1,0 +1,751 @@
+//! Real-GPU stage benchmarks for large `fret-graph` shader-graph scenes (500 nodes / 1,000 wires).
+#![forbid(unsafe_code)]
+
+use fret_base::{BaseRuntime, CONTROL_TAGS};
+use fret_bench::{
+    Report,
+    fret_support::{FrameOutput, offscreen::Offscreen},
+    print_reports,
+    profile::{ChromeTraceRecorder, FrameTimeline, GpuMetrics, measure_frame, profile_with},
+    samples, wanted, warmup,
+};
+use fret_core::{
+    InputEvent, InputOrigin, NodeId, PointerButton, PointerId, UiTree,
+    input::{PointerPhase, ShortcutPlatform},
+    layout::{LayoutPass, ViewportMetrics},
+    paint::{PaintCache, extract_draw_list_with_overlay},
+};
+use fret_data::{DataStore, patch::MountOptions, runtime::MountedBundle};
+use fret_graph::{
+    EdgeInk, GRAPH_CANVAS_TAG, GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL,
+    GRAPH_WIRE_SHADER_WGSL, GraphPaint, JellyflowFretBridge,
+    jellyflow::{
+        CanvasEngine, CanvasPoint, CanvasProfile, CanvasRect, CanvasSize, Edge, EdgeCrossingPolicy,
+        EdgeId, EdgeMarkerKind, EdgeRoute, EdgeVisualRole, Graph, GraphStore, MotionProfile, Node,
+        NodeId as GraphNodeId, NodeLod, OffscreenIndicatorPolicy, Port, PortDirection,
+        ViewportTransform,
+    },
+};
+use fret_host::driver_core::{DriverInput, InputTarget, dispatch_input};
+use fret_render::{ClipShape, Color, DrawCmd, MaterialId, Rect};
+use serde_json::{Value, json};
+use std::{env, time::Instant};
+
+const SIZE: [u32; 2] = [1280, 800];
+const PANE_UI: &str = r#"@fret(1)
+export component Main() {
+    stack(w: 1280px, h: 800px) {
+        render_slot(key: "pane", size: .fill, hit: .opaque, focusable: true, a11y_label: "Shader Graph")
+        render_slot(key: "feedback", size: .fill, hit: .none)
+    }
+}
+"#;
+
+const COLS: usize = 25;
+const ROWS: usize = 20;
+const NODE_COUNT: usize = COLS * ROWS; // 500 foreground nodes
+const EDGE_COUNT: usize = NODE_COUNT * 2; // 1,000 crossing shader-noodle wires
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Case {
+    Cold,
+    PanGpu,
+    PanCpuFallback,
+    ZoomLodSweep,
+    DragNode,
+}
+
+use Case::*;
+
+const CASES: [Case; 5] = [Cold, PanGpu, PanCpuFallback, ZoomLodSweep, DragNode];
+
+impl Case {
+    fn id(self) -> &'static str {
+        match self {
+            Cold => "NodeGraph500.cold",
+            PanGpu => "NodeGraph500.pan_120hz",
+            PanCpuFallback => "NodeGraph500.pan_cpu_fallback_120hz",
+            ZoomLodSweep => "NodeGraph500.zoom_120hz",
+            DragNode => "NodeGraph500.drag_node_120hz",
+        }
+    }
+
+    fn matches_prefix(self, prefix: &str) -> bool {
+        !prefix.is_empty() && self.id().starts_with(prefix)
+    }
+
+    fn hz(self) -> Option<u32> {
+        match self {
+            Cold => None,
+            _ => Some(120),
+        }
+    }
+
+    fn uses_gpu_materials(self) -> bool {
+        !matches!(self, PanCpuFallback)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NodeMeta {
+    lane: u8,
+}
+
+fn node_accent(node: &Node<NodeMeta>, selected: bool, paint: &GraphPaint) -> Option<Color> {
+    if selected {
+        return Some(paint.selection);
+    }
+    let palette = [
+        Color::from_srgb8(116, 152, 232, 255),
+        Color::from_srgb8(146, 118, 224, 255),
+        Color::from_srgb8(74, 188, 140, 255),
+        Color::from_srgb8(216, 156, 92, 255),
+        Color::from_srgb8(204, 108, 118, 255),
+    ];
+    Some(palette[usize::from(node.data.lane) % palette.len()])
+}
+
+fn edge_ink(
+    graph: &Graph<NodeMeta, (), ()>,
+    id: EdgeId,
+    role: EdgeVisualRole,
+    paint: &GraphPaint,
+) -> Option<EdgeInk> {
+    let edge = graph.edges.get(&id)?;
+    let start = graph
+        .nodes
+        .get(&edge.source)
+        .and_then(|n| node_accent(n, false, paint))
+        .unwrap_or(paint.port);
+    let end = graph
+        .nodes
+        .get(&edge.target)
+        .and_then(|n| node_accent(n, false, paint))
+        .unwrap_or(paint.selection);
+    let width = match role {
+        EdgeVisualRole::Selected => 3.0,
+        EdgeVisualRole::Hovered | EdgeVisualRole::Emphasized => 2.6,
+        _ => 1.9,
+    };
+    Some(EdgeInk::gradient(start, end).with_width(width))
+}
+
+fn build_shader_graph() -> (Graph<NodeMeta, (), ()>, GraphNodeId) {
+    let mut graph = Graph::new();
+    let mut groups = Vec::with_capacity(10);
+    for g in 0..10usize {
+        let gx = (g % 5) as f32 * 1160.0 - 24.0;
+        let gy = (g / 5) as f32 * 1440.0 - 32.0;
+        let id = graph.add_node(Node::container_frame(
+            "Group",
+            CanvasRect::new(CanvasPoint::new(gx, gy), CanvasSize::new(1110.0, 1380.0)),
+            NodeMeta {
+                lane: (g % 5) as u8,
+            },
+        ));
+        groups.push(id);
+    }
+
+    let mut nodes = Vec::with_capacity(NODE_COUNT);
+    let mut out_ports = Vec::with_capacity(NODE_COUNT);
+    let mut in_ports = Vec::with_capacity(NODE_COUNT);
+
+    for row in 0..ROWS {
+        for col in 0..COLS {
+            let group = groups[(row / 10) * 5 + (col / 5)];
+            let x = col as f32 * 232.0 + if row % 2 == 1 { 42.0 } else { 0.0 };
+            let y = row as f32 * 142.0;
+            let node = Node::new(
+                "ShaderOp",
+                CanvasPoint::new(x, y),
+                NodeMeta {
+                    lane: ((col + row) % 5) as u8,
+                },
+            )
+            .with_fixed_size(CanvasSize::new(164.0, 88.0))
+            .with_container(group);
+            let id = graph.add_node(node);
+            let p_in = graph.add_port(Port::new(id, "in", PortDirection::In));
+            let p_out = graph.add_port(Port::new(id, "out", PortDirection::Out));
+            nodes.push(id);
+            in_ports.push(p_in);
+            out_ports.push(p_out);
+        }
+    }
+
+    // Two deterministic wires per node (horizontal neighbor + diagonal cross-row wire)
+    // guarantee dense Halo crossings across every camera window.
+    for row in 0..ROWS {
+        for col in 0..COLS {
+            let i = row * COLS + col;
+            let next_col = (col + 1) % COLS;
+            let diag_row = (row + 1) % ROWS;
+            let cross_row = (row + 2) % ROWS;
+            let target_a = diag_row * COLS + next_col;
+            let target_b = cross_row * COLS + ((col + 2) % COLS);
+            for target in [target_a, target_b] {
+                graph.add_edge(
+                    Edge::between_ports(nodes[i], out_ports[i], nodes[target], in_ports[target])
+                        .with_route(EdgeRoute::shader_noodle())
+                        .with_target_marker(EdgeMarkerKind::None),
+                );
+            }
+        }
+    }
+
+    let drag_target = nodes[3 * COLS + 3];
+    (graph, drag_target)
+}
+
+struct Scene {
+    case: Case,
+    tree: UiTree,
+    store: DataStore,
+    controls: BaseRuntime,
+    #[allow(dead_code)]
+    mount: MountedBundle,
+    active_touches: Vec<PointerId>,
+    root: NodeId,
+    pane: NodeId,
+    bridge: JellyflowFretBridge<NodeMeta, (), ()>,
+    paint_cache: PaintCache,
+    output: FrameOutput,
+    drag_target: GraphNodeId,
+    drag_active: bool,
+    drag_pos: [f32; 2],
+    now_ns: u64,
+    grid_material: Option<MaterialId>,
+    wire_material: Option<MaterialId>,
+    max_wire_polygon_clips: usize,
+    max_push_transforms: usize,
+    max_crossing_gaps: usize,
+    max_quad_commands: usize,
+    max_material_commands: usize,
+    max_paint_allocated_bytes: u64,
+    seen_full: bool,
+    seen_compact: bool,
+    seen_overview: bool,
+}
+
+impl Scene {
+    fn new(
+        case: Case,
+        grid_material: Option<MaterialId>,
+        wire_material: Option<MaterialId>,
+    ) -> Self {
+        let mut tags = CONTROL_TAGS.to_vec();
+        tags.push(GRAPH_CANVAS_TAG);
+        let compiled = fret_bench::fret_support::compile(PANE_UI, &tags);
+        let mut tree = UiTree::new();
+        tree.set_shortcut_platform(ShortcutPlatform::Control);
+        let mut store = DataStore::new();
+        let mount = compiled
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    track_changes: true,
+                    ..Default::default()
+                },
+            )
+            .expect("mount pane");
+        let root = mount.root();
+        let mut controls = BaseRuntime::default();
+        controls
+            .attach(&mut tree, &mut store, &mount)
+            .expect("attach controls");
+        let pane = tree.find_by_key(root, "pane").expect("pane node");
+        let feedback = tree.find_by_key(root, "feedback").expect("feedback node");
+
+        let mut output = FrameOutput::default();
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([SIZE[0] as f32, SIZE[1] as f32]))
+                .with_text(&mut output.text, 1.0),
+        );
+
+        let (graph, drag_target) = build_shader_graph();
+        let mut profile = CanvasProfile::shader_graph().with_motion(MotionProfile::instant());
+        profile.scene.edge_crossings = EdgeCrossingPolicy::subtle();
+        profile.scene.offscreen_indicators = OffscreenIndicatorPolicy::standard();
+        profile.scene.compact_zoom = Some(0.72);
+        profile.scene.overview_zoom = Some(0.32);
+
+        let mut engine = CanvasEngine::new(profile);
+        let initial_viewport = match case {
+            DragNode => ViewportTransform::new(CanvasPoint::new(-260.0, -180.0), 1.0).unwrap(),
+            _ => ViewportTransform::new(CanvasPoint::new(-420.0, -240.0), 0.92).unwrap(),
+        };
+        engine.set_viewport(initial_viewport);
+
+        let graph_store = GraphStore::new(graph)
+            .with_edge_defaults(EdgeRoute::shader_noodle(), EdgeMarkerKind::None);
+
+        let mut paint = GraphPaint::dark();
+        if case.uses_gpu_materials() {
+            paint.grid_material = grid_material;
+            paint.wire_material = wire_material;
+        }
+
+        let mut bridge = JellyflowFretBridge::mount(&mut tree, &mount, pane, engine, graph_store)
+            .expect("mount bridge")
+            .with_edge_style(edge_ink)
+            .with_node_accent(node_accent);
+        bridge.set_paint(paint);
+        assert!(bridge.set_feedback_slot(&tree, Some(feedback)));
+
+        let mut scene = Self {
+            case,
+            tree,
+            store,
+            controls,
+            mount,
+            active_touches: Vec::new(),
+            root,
+            pane,
+            bridge,
+            paint_cache: PaintCache::new(),
+            output,
+            drag_target,
+            drag_active: false,
+            drag_pos: [0.0, 0.0],
+            now_ns: 0,
+            grid_material,
+            wire_material,
+            max_wire_polygon_clips: 0,
+            max_push_transforms: 0,
+            max_crossing_gaps: 0,
+            max_quad_commands: 0,
+            max_material_commands: 0,
+            max_paint_allocated_bytes: 0,
+            seen_full: false,
+            seen_compact: false,
+            seen_overview: false,
+        };
+
+        if case != Cold {
+            scene.step_update();
+            scene.step_paint();
+        }
+        scene
+    }
+
+    fn reset_observations(&mut self) {
+        self.max_wire_polygon_clips = 0;
+        self.max_push_transforms = 0;
+        self.max_crossing_gaps = 0;
+        self.max_quad_commands = 0;
+        self.max_material_commands = 0;
+        self.max_paint_allocated_bytes = 0;
+        self.seen_full = false;
+        self.seen_compact = false;
+        self.seen_overview = false;
+    }
+
+    fn send_pointer(&mut self, event: InputEvent) {
+        let response = dispatch_input(
+            InputTarget {
+                tree: &mut self.tree,
+                store: &mut self.store,
+                controls: &mut self.controls,
+                root: self.root,
+                active_touches: &mut self.active_touches,
+            },
+            DriverInput {
+                event: &event,
+                origin: InputOrigin::Real,
+                scroll: None,
+                pointer: (None, None),
+            },
+            |_| None,
+        );
+        self.bridge.handle_input(
+            &mut self.tree,
+            self.root,
+            &event,
+            &response,
+            self.now_ns,
+            false,
+        );
+    }
+
+    fn input(&mut self, i: usize) {
+        self.now_ns += 8_333_333;
+        match self.case {
+            Cold => {}
+            PanGpu | PanCpuFallback => {
+                // Smooth figure-8 pan across dense crossing region.
+                let phase = (i as f32) * 0.09;
+                let pan_x = -620.0 + phase.cos() * 260.0;
+                let pan_y = -360.0 + (phase * 1.5).sin() * 190.0;
+                let vp = ViewportTransform::new(CanvasPoint::new(pan_x, pan_y), 0.92).unwrap();
+                self.bridge.set_viewport(&mut self.tree, vp);
+            }
+            ZoomLodSweep => {
+                // Sweep continuously from Full (1.15) -> Compact (0.60) -> Overview (0.22) -> Full.
+                let t = (i % 64) as f32 / 63.0;
+                let wave = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+                let zoom = 1.15 * (0.22f32 / 1.15).powf(wave);
+                let pan_x = -180.0 * zoom;
+                let pan_y = -110.0 * zoom;
+                let vp = ViewportTransform::new(CanvasPoint::new(pan_x, pan_y), zoom).unwrap();
+                self.bridge.set_viewport(&mut self.tree, vp);
+            }
+            DragNode => {
+                if !self.drag_active {
+                    let frame = self.bridge.frame().expect("warm frame before drag");
+                    let target = frame
+                        .foreground_nodes
+                        .iter()
+                        .find(|n| n.id == self.drag_target)
+                        .expect("drag target node visible");
+                    let start = [
+                        target.screen_top_left.x + target.screen_size.width * 0.5,
+                        target.screen_top_left.y + target.screen_size.height * 0.5,
+                    ];
+                    let down =
+                        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start);
+                    self.send_pointer(down);
+                    self.drag_pos = start;
+                    self.drag_active = true;
+                } else {
+                    let phase = (i as f32) * 0.16;
+                    let dx = phase.cos() * 14.0;
+                    let dy = phase.sin() * 10.0;
+                    self.drag_pos[0] += dx;
+                    self.drag_pos[1] += dy;
+                    let mv = PointerPhase::Move([dx, dy]).at(PointerId::Mouse, self.drag_pos);
+                    self.send_pointer(mv);
+                }
+            }
+        }
+    }
+
+    fn step_update(&mut self) {
+        let pane_bounds = self.tree.bounds(self.pane).unwrap_or(Rect::new(
+            0.,
+            0.,
+            SIZE[0] as f32,
+            SIZE[1] as f32,
+        ));
+        self.bridge
+            .update_frame(pane_bounds, |_, _, _| {})
+            .expect("update graph frame");
+    }
+
+    fn step_paint(&mut self) {
+        self.output.list.clear();
+        extract_draw_list_with_overlay(
+            &self.tree,
+            self.root,
+            &mut self.output.text,
+            &mut self.paint_cache,
+            1.0,
+            &mut self.output.list,
+            &mut self.bridge,
+        );
+    }
+
+    fn observe(&mut self) {
+        let mut polygon_clips = 0usize;
+        let mut push_transforms = 0usize;
+        let mut quad_commands = 0usize;
+        let mut material_commands = 0usize;
+        for cmd in self.output.list.commands() {
+            match cmd {
+                DrawCmd::PushClip(ClipShape::Polygon(_)) => polygon_clips += 1,
+                DrawCmd::PushTransform(_) => push_transforms += 1,
+                DrawCmd::SdfQuad { .. } => quad_commands += 1,
+                DrawCmd::CustomMaterial { .. } => material_commands += 1,
+                _ => {}
+            }
+        }
+        // Offscreen indicators draw 1 triangle clip each; any polygon clip beyond those
+        // would indicate a wire fell back to per-segment polygon clipping.
+        let indicator_triangles = self
+            .bridge
+            .frame()
+            .map_or(0, |f| f.offscreen_indicators().len());
+        let wire_polygon_clips = polygon_clips.saturating_sub(indicator_triangles);
+        self.max_wire_polygon_clips = self.max_wire_polygon_clips.max(wire_polygon_clips);
+        self.max_push_transforms = self.max_push_transforms.max(push_transforms);
+        self.max_quad_commands = self.max_quad_commands.max(quad_commands);
+        self.max_material_commands = self.max_material_commands.max(material_commands);
+        if let Some(frame) = self.bridge.frame() {
+            match frame.lod {
+                NodeLod::Full => self.seen_full = true,
+                NodeLod::Compact => self.seen_compact = true,
+                NodeLod::Overview => self.seen_overview = true,
+            }
+            let gaps: usize = frame
+                .edge_plan
+                .resting_edges
+                .iter()
+                .chain(&frame.edge_plan.elevated_edges)
+                .map(|e| frame.edge_plan.crossing_gaps(e).len())
+                .sum();
+            self.max_crossing_gaps = self.max_crossing_gaps.max(gaps);
+        }
+    }
+
+    fn frame(
+        &mut self,
+        i: usize,
+        render: impl FnOnce(&FrameOutput) -> (GpuMetrics, Instant, Instant),
+    ) -> (GpuMetrics, FrameTimeline, u64) {
+        let mut cpu_allocated_bytes = 0u64;
+        let t0 = Instant::now();
+        let input_alloc = allocation_counter::measure(|| self.input(i));
+        cpu_allocated_bytes += input_alloc.bytes_total as u64;
+        let t1 = Instant::now();
+        let ctrl_alloc = allocation_counter::measure(|| {
+            self.bridge.advance(&mut self.tree, self.now_ns);
+        });
+        cpu_allocated_bytes += ctrl_alloc.bytes_total as u64;
+        let t2 = Instant::now();
+        // No blueprint VM flush needed on canvas-only interactions.
+        let t3 = Instant::now();
+        let layout_alloc = allocation_counter::measure(|| {
+            self.step_update();
+        });
+        cpu_allocated_bytes += layout_alloc.bytes_total as u64;
+        let t4 = Instant::now();
+        let paint_alloc = allocation_counter::measure(|| {
+            self.step_paint();
+        });
+        let paint_bytes = paint_alloc.bytes_total as u64;
+        self.max_paint_allocated_bytes = self.max_paint_allocated_bytes.max(paint_bytes);
+        cpu_allocated_bytes += paint_bytes;
+        let t5 = Instant::now();
+        let (gpu, prepared, completed) = render(&self.output);
+        let timeline = FrameTimeline {
+            setup: None,
+            input: t0..t1,
+            controls: t1..t2,
+            vm_flush: t2..t3,
+            layout_text: t3..t4,
+            paint_extract: t4..t5,
+            wgpu_prepare: t5..prepared,
+            wgpu_render: prepared..completed,
+        };
+        (gpu, timeline, cpu_allocated_bytes)
+    }
+
+    fn details(&self, gpu_receipt: Value) -> Value {
+        json!({
+            "nodes": NODE_COUNT,
+            "edges": EDGE_COUNT,
+            "render_mode": if self.case.uses_gpu_materials()
+                && self.grid_material.is_some()
+                && self.wire_material.is_some()
+            {
+                "gpu_batched_grid_and_wires"
+            } else {
+                "cpu_sdf_dots_and_transform_wires"
+            },
+            "max_wire_polygon_clips": self.max_wire_polygon_clips,
+            "max_push_transforms": self.max_push_transforms,
+            "max_crossing_gaps": self.max_crossing_gaps,
+            "max_quad_commands": self.max_quad_commands,
+            "max_material_commands": self.max_material_commands,
+            "max_paint_allocated_bytes": self.max_paint_allocated_bytes,
+            "lods_seen": {
+                "full": self.seen_full,
+                "compact": self.seen_compact,
+                "overview": self.seen_overview,
+            },
+            "gpu": gpu_receipt,
+        })
+    }
+}
+
+fn run(case: Case, trace: &mut ChromeTraceRecorder) -> Report {
+    let mut gpu = Offscreen::new(SIZE, false).expect("offscreen wgpu adapter");
+    let grid_material = gpu.register_quad_material(GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL);
+    let wire_material = gpu.register_quad_material(GRAPH_WIRE_MATERIAL, GRAPH_WIRE_SHADER_WGSL);
+    let mut scene = Scene::new(case, Some(grid_material), Some(wire_material));
+    let (warm, count) = if case == Cold {
+        (0, 1)
+    } else {
+        (
+            warmup(),
+            env::var_os("FRET_BENCH_SAMPLES").map_or(64, |_| samples()),
+        )
+    };
+    let report = profile_with(case.id(), warm, count, case.hz(), trace, |i| {
+        if i == warm {
+            scene.reset_observations();
+        }
+        let measured = measure_frame(|| {
+            scene.frame(i, |output| {
+                gpu.resize(SIZE);
+                gpu.render_stamped(output)
+            })
+        });
+        if i >= warm {
+            scene.observe();
+        }
+        measured
+    });
+    let profile = report.profile().expect("profile summary");
+    assert_eq!(
+        scene.max_wire_polygon_clips,
+        0,
+        "{}: uniform Halo wires must emit 0 polygon clips",
+        case.id()
+    );
+    assert!(
+        scene.max_crossing_gaps > 0,
+        "{}: expected visible Halo wire crossing gaps",
+        case.id()
+    );
+    if case.uses_gpu_materials() {
+        assert!(
+            scene.max_material_commands > 100,
+            "{}: expected procedural grid + batched wire material commands",
+            case.id()
+        );
+        assert_eq!(
+            profile.gpu_metrics.batch_breaks.transform_change,
+            0,
+            "{}: batched GPU wires must have 0 transform_change batch breaks",
+            case.id()
+        );
+    } else {
+        assert_eq!(scene.max_material_commands, 0);
+        assert_eq!(profile.gpu_metrics.custom_materials, 0);
+    }
+    if matches!(case, PanGpu | PanCpuFallback | DragNode) {
+        assert_eq!(
+            scene.max_paint_allocated_bytes,
+            0,
+            "{}: warm paint extraction must allocate 0 B on CPU",
+            case.id()
+        );
+    }
+    if case == ZoomLodSweep && count >= 64 {
+        assert!(
+            scene.seen_full && scene.seen_compact && scene.seen_overview,
+            "{}: zoom sweep must exercise Full, Compact, and Overview LODs",
+            case.id()
+        );
+    }
+    report.with_details(scene.details(gpu.receipt()))
+}
+
+fn main() {
+    let mut trace = ChromeTraceRecorder::from_env();
+    let mut reports = Vec::new();
+    let filter = env::var("FRET_BENCH_WORKLOAD").ok();
+    for case in CASES {
+        if wanted(case.id())
+            || filter
+                .as_deref()
+                .is_some_and(|prefix| case.matches_prefix(prefix))
+        {
+            reports.push(run(case, &mut trace));
+        }
+    }
+    assert!(!reports.is_empty(), "unknown FRET_BENCH_WORKLOAD");
+    trace.write().expect("write Chrome trace");
+    print_reports("graph-bench", &reports);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_gpu(_: &FrameOutput) -> (GpuMetrics, Instant, Instant) {
+        let now = Instant::now();
+        (GpuMetrics::default(), now, now)
+    }
+
+    #[test]
+    fn gpu_materials_eliminate_wire_transforms_and_pan_paint_is_zero_alloc() {
+        let mut gpu_scene = Scene::new(PanGpu, Some(MaterialId(7)), Some(MaterialId(8)));
+        let mut cpu_scene = Scene::new(PanCpuFallback, None, None);
+
+        for i in 0..8 {
+            gpu_scene.frame(i, fake_gpu);
+            cpu_scene.frame(i, fake_gpu);
+        }
+        gpu_scene.reset_observations();
+        cpu_scene.reset_observations();
+
+        for i in 8..24 {
+            gpu_scene.frame(i, fake_gpu);
+            gpu_scene.observe();
+            cpu_scene.frame(i, fake_gpu);
+            cpu_scene.observe();
+        }
+
+        assert_eq!(
+            gpu_scene.max_paint_allocated_bytes, 0,
+            "warm pan paint extraction allocated on CPU"
+        );
+        assert_eq!(
+            cpu_scene.max_paint_allocated_bytes, 0,
+            "warm CPU-fallback pan paint extraction allocated on CPU"
+        );
+        assert_eq!(gpu_scene.max_wire_polygon_clips, 0);
+        assert_eq!(cpu_scene.max_wire_polygon_clips, 0);
+        assert!(gpu_scene.max_crossing_gaps > 0);
+        assert!(gpu_scene.max_material_commands > 100);
+        assert_eq!(cpu_scene.max_material_commands, 0);
+        // Pane + feedback use at most 2 outer transforms; CPU fallback pushes thousands of per-segment transforms.
+        assert!(
+            gpu_scene.max_push_transforms <= 2,
+            "expected <= 2 transforms with batched wire material, got {}",
+            gpu_scene.max_push_transforms
+        );
+        assert!(
+            cpu_scene.max_push_transforms > 2_000,
+            "expected CPU fallback to emit >2,000 per-segment transforms, got {}",
+            cpu_scene.max_push_transforms
+        );
+    }
+
+    #[test]
+    fn zoom_sweep_hits_all_three_lods_without_polygon_clips() {
+        let mut scene = Scene::new(ZoomLodSweep, Some(MaterialId(7)), Some(MaterialId(8)));
+        for i in 0..64 {
+            scene.frame(i, fake_gpu);
+            scene.observe();
+        }
+        assert!(scene.seen_full && scene.seen_compact && scene.seen_overview);
+        assert_eq!(scene.max_wire_polygon_clips, 0);
+        assert!(scene.max_push_transforms <= 2);
+        assert!(scene.max_crossing_gaps > 0);
+    }
+
+    #[test]
+    fn drag_node_reroutes_wires_live_without_polygon_clips() {
+        let mut scene = Scene::new(DragNode, Some(MaterialId(7)), Some(MaterialId(8)));
+        let before = scene
+            .bridge
+            .frame()
+            .unwrap()
+            .foreground_nodes
+            .iter()
+            .find(|n| n.id == scene.drag_target)
+            .unwrap()
+            .screen_top_left;
+        for i in 0..24 {
+            scene.frame(i, fake_gpu);
+            scene.observe();
+        }
+        let after = scene
+            .bridge
+            .frame()
+            .unwrap()
+            .foreground_nodes
+            .iter()
+            .find(|n| n.id == scene.drag_target)
+            .unwrap()
+            .screen_top_left;
+        assert!(scene.bridge.engine().has_active_gesture());
+        assert_ne!(after, before);
+        assert_eq!(scene.max_wire_polygon_clips, 0);
+        assert!(scene.max_crossing_gaps > 0);
+    }
+}

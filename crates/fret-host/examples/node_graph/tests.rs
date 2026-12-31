@@ -546,14 +546,21 @@ fn inline_stepper_owns_pointer_and_keyboard_and_updates_material() -> Result<()>
 fn procedural_dot_grid_wgsl_validates_without_a_gpu() {
     use wgpu::naga::{front::wgsl, valid};
 
-    let source = format!(
-        "{}\n{}",
-        fret_render::QUAD_SHADER_PRELUDE,
-        fret_graph::GRAPH_GRID_SHADER_WGSL
-    );
-    let module = wgsl::parse_str(&source)
-        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
-    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
-        .validate(&module)
-        .expect("procedural graph dot-grid shader");
+    for (label, body) in [
+        (
+            "procedural graph dot-grid shader",
+            fret_graph::GRAPH_GRID_SHADER_WGSL,
+        ),
+        (
+            "batched graph wire-segment shader",
+            fret_graph::GRAPH_WIRE_SHADER_WGSL,
+        ),
+    ] {
+        let source = format!("{}\n{}", fret_render::QUAD_SHADER_PRELUDE, body);
+        let module = wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("{label}:\n{}", error.emit_to_string(&source)));
+        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+            .validate(&module)
+            .expect(label);
+    }
 }

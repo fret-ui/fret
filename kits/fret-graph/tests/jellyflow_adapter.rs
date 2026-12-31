@@ -1674,3 +1674,64 @@ fn graph_paint_presets_meet_wcag_contrast_floors() {
         }
     }
 }
+
+#[test]
+fn batched_wire_material_eliminates_per_segment_transforms_and_keeps_zero_allocs() {
+    let mut profile = instant();
+    profile.scene.edge_crossings = jellyflow::EdgeCrossingPolicy::subtle();
+    let mut fixture = Fixture::new(profile);
+    fixture.bridge = fixture.bridge.with_edge_style(|_, _, _, _| {
+        Some(
+            fret_graph::EdgeInk::gradient(
+                Color::from_srgb8(255, 161, 80, 255),
+                Color::from_srgb8(98, 177, 255, 255),
+            )
+            .with_target_marker(jellyflow::EdgeMarkerKind::None),
+        )
+    });
+    let mut paint = fret_graph::GraphPaint::dark();
+    paint.show_grid = false;
+    paint.wire_material = Some(fret_render::MaterialId(99));
+    fixture.bridge.set_paint(paint);
+    fixture.frame();
+
+    let mut draw = DrawList::new();
+    let mut record = || {
+        draw.clear();
+        fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    };
+    for _ in 0..4 {
+        record();
+    }
+    let (_, allocs) = measure_allocations(record);
+    assert_eq!(allocs, 0);
+
+    let push_transforms = draw
+        .commands()
+        .iter()
+        .filter(|cmd| matches!(cmd, DrawCmd::PushTransform(_)))
+        .count();
+    let wire_materials = draw
+        .commands()
+        .iter()
+        .filter(|cmd| {
+            matches!(
+                cmd,
+                DrawCmd::CustomMaterial {
+                    material,
+                    vertex_count: 4,
+                    ..
+                } if *material == fret_render::MaterialId(99)
+            )
+        })
+        .count();
+    // Only the outer pane translation PushTransform should be emitted — zero per-segment wire transforms!
+    assert!(
+        push_transforms <= 1,
+        "batched wire material must emit zero per-segment transforms, saw {push_transforms}"
+    );
+    assert!(
+        wire_materials > 0,
+        "expected batched wire CustomMaterial commands"
+    );
+}

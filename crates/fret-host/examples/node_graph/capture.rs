@@ -56,6 +56,12 @@ pub(crate) fn capture(dir: &Path) -> Result<()> {
         fret_graph::GRAPH_GRID_MATERIAL,
         fret_graph::GRAPH_GRID_SHADER_WGSL,
     ));
+    app.paint.wire_material = Some(fret_wgpu::register_quad_material(
+        &device,
+        &mut renderer,
+        fret_graph::GRAPH_WIRE_MATERIAL,
+        fret_graph::GRAPH_WIRE_SHADER_WGSL,
+    ));
     fs::create_dir_all(dir)?;
     let mut now = Instant::now();
     let mut sphere = super::app::Sphere::new(&device, &mut renderer);

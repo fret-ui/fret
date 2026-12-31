@@ -138,6 +138,10 @@ impl Offscreen {
         self.size = size;
     }
 
+    pub fn register_quad_material(&mut self, name: &str, wgsl: &str) -> fret_render::MaterialId {
+        fret_wgpu::register_quad_material(&self.device, &mut self.renderer, name, wgsl)
+    }
+
     pub fn render(&mut self, frame: &FrameOutput) -> Gpu {
         let (stats, _, _) = self.render_frame(frame);
         totals(stats)

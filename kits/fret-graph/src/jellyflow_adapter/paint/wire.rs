@@ -1,7 +1,7 @@
-use super::{dot, fade, mix, polygon, stroke, triangle, xy};
+use super::{WireSegmentDesc, dot, fade, mix, polygon, stroke, triangle, wire_segment, xy};
 use crate::{GraphPaint, jellyflow_adapter::EdgeInk};
 use fret_canvas::{Painter2D, Stroke};
-use fret_render::{Color, DrawList};
+use fret_render::{Color, DrawList, MaterialId};
 use jellyflow::{
     CanvasView, EdgeCrossingGap, EdgeCrossingPolicy, EdgeId, EdgeInkInput, EdgeInkPalette,
     EdgeInkPlan, EdgeInkPlanOptions, EdgeMarkerKind, EdgePaintItem, EdgePaintOrderItem, EdgeStyle,
@@ -104,6 +104,7 @@ impl WirePainter {
                         live: live.map(|item| (item, view)),
                         ink: style,
                         scale_factor: paint.scale_factor,
+                        wire_material: paint.wire_material,
                     },
                 );
             }
@@ -186,6 +187,7 @@ impl WirePainter {
                     live: None,
                     ink: &ink,
                     scale_factor: paint.scale_factor,
+                    wire_material: paint.wire_material,
                 },
             );
         }
@@ -199,6 +201,7 @@ struct StrokeDrawCtx<'a> {
     live: Option<(&'a EdgePaintItem, &'a CanvasView)>,
     ink: &'a ResolvedEdgeInk<Color>,
     scale_factor: f32,
+    wire_material: Option<MaterialId>,
 }
 
 impl StrokeScratch {
@@ -210,6 +213,7 @@ impl StrokeScratch {
             live,
             ink,
             scale_factor,
+            wire_material,
         } = ctx;
         let clip = ViewRect::new(ViewPoint::default(), frame.viewport_size);
         let tapered =
@@ -306,12 +310,15 @@ impl StrokeScratch {
                 } else {
                     paint_uniform_run(
                         out,
-                        run,
-                        &prepared,
-                        ink,
-                        &ribbon.fades,
-                        &ribbon.stops,
-                        scale_factor,
+                        UniformRunCtx {
+                            run,
+                            prepared: &prepared,
+                            ink,
+                            fades: &ribbon.fades,
+                            stops: &ribbon.stops,
+                            scale_factor,
+                            wire_material,
+                        },
                     );
                 }
             },
@@ -394,15 +401,26 @@ impl RibbonPainter {
     }
 }
 
-fn paint_uniform_run(
-    out: &mut DrawList,
-    run: &[StrokeSample],
-    prepared: &PreparedEdgeStroke,
-    ink: &ResolvedEdgeInk<Color>,
-    fades: &[Range<f64>],
-    stops: &[f64],
+struct UniformRunCtx<'a> {
+    run: &'a [StrokeSample],
+    prepared: &'a PreparedEdgeStroke,
+    ink: &'a ResolvedEdgeInk<Color>,
+    fades: &'a [Range<f64>],
+    stops: &'a [f64],
     scale_factor: f32,
-) {
+    wire_material: Option<MaterialId>,
+}
+
+fn paint_uniform_run(out: &mut DrawList, ctx: UniformRunCtx<'_>) {
+    let UniformRunCtx {
+        run,
+        prepared,
+        ink,
+        fades,
+        stops,
+        scale_factor,
+        wire_material,
+    } = ctx;
     let mut overlap = 0.0f32;
     let mut prev_opaque = false;
     let emit_subspan = |out: &mut DrawList,
@@ -424,6 +442,41 @@ fn paint_uniform_run(
                 a.point.y + (b.point.y - a.point.y) * u,
             ]
         };
+        if let Some(material) = wire_material {
+            let from = p_at(d0);
+            let to = p_at(d1);
+            let mut color_a = mix(
+                ink.start_color,
+                ink.end_color,
+                prepared.interval.progress(d0) as f32,
+            );
+            let mut color_b = mix(
+                ink.start_color,
+                ink.end_color,
+                prepared.interval.progress(d1) as f32,
+            );
+            if !fades.is_empty() {
+                color_a = fade(color_a, crossing_coverage(fades, d0));
+                color_b = fade(color_b, crossing_coverage(fades, d1));
+            }
+            if color_a.a > 0. || color_b.a > 0. {
+                let round_caps = color_a.a >= 0.999 && color_b.a >= 0.999;
+                wire_segment(
+                    out,
+                    WireSegmentDesc {
+                        material,
+                        start: from,
+                        end: to,
+                        width: ink.width_px,
+                        scale: scale_factor,
+                        round_caps,
+                        start_color: color_a,
+                        end_color: color_b,
+                    },
+                );
+            }
+            return;
+        }
         let n = if ink.has_gradient {
             let step = (prepared.total_length_px / 36.).max(12.);
             (sub_span / step).ceil().clamp(1., 48.) as usize

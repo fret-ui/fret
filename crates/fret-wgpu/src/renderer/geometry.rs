@@ -207,6 +207,7 @@ impl WgpuUiRenderer {
         let mut world = IDENTITY;
         let mut interned_transform: Option<usize> = Some(0);
         let mut pure_translation: Option<[f32; 2]> = Some([0.0; 2]);
+        let mut last_custom_material = None;
         let surface_clip = ClipState::new(surface_bounds);
         let mut clip = surface_clip;
         let world_space = pass.signature.world_space;
@@ -887,37 +888,58 @@ impl WgpuUiRenderer {
                         pass.signature.layer_target,
                         geometry.layers.scope(),
                     )?;
-                    let registered = self
-                        .materials
-                        .get(&(material, target))
-                        .filter(|m| m.distance_pipeline.is_none())
-                        .ok_or(RenderError::MissingMaterial(material))?;
-                    revisions
-                        .materials
-                        .insert((material, target, registered.revision));
-                    let groups = registered
-                        .extra_groups
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if let Some(missing) = registered
-                        .extra_layouts
-                        .iter()
-                        .zip(groups.iter())
-                        .position(|(layout, group)| layout.is_some() && group.is_none())
+                    let (shader_clipped, enforce_rect_scissor, batchable) = if let Some((
+                        cached_id,
+                        cached_target,
+                        sc,
+                        ers,
+                        bat,
+                    )) =
+                        last_custom_material
+                        && cached_id == material
+                        && cached_target == target
                     {
-                        return Err(RenderError::MissingMaterialBindGroup(
-                            material,
-                            missing as u32 + 1,
-                        ));
-                    }
-                    if !registered.shader_clipped && pass.signature.world_space {
-                        return Err(RenderError::WorldMaterialRequiresShaderClip(material));
-                    }
+                        (sc, ers, bat)
+                    } else {
+                        let registered = self
+                            .materials
+                            .get(&(material, target))
+                            .filter(|m| m.distance_pipeline.is_none())
+                            .ok_or(RenderError::MissingMaterial(material))?;
+                        revisions
+                            .materials
+                            .insert((material, target, registered.revision));
+                        let groups = registered
+                            .extra_groups
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if let Some(missing) = registered
+                            .extra_layouts
+                            .iter()
+                            .zip(groups.iter())
+                            .position(|(layout, group)| layout.is_some() && group.is_none())
+                        {
+                            return Err(RenderError::MissingMaterialBindGroup(
+                                material,
+                                missing as u32 + 1,
+                            ));
+                        }
+                        if !registered.shader_clipped && pass.signature.world_space {
+                            return Err(RenderError::WorldMaterialRequiresShaderClip(material));
+                        }
+                        let flags = (
+                            registered.shader_clipped,
+                            registered.enforce_rect_scissor,
+                            registered.batchable,
+                        );
+                        last_custom_material = Some((material, target, flags.0, flags.1, flags.2));
+                        flags
+                    };
                     if vertex_count == 0 {
                         continue;
                     }
-                    let scissor = if registered.shader_clipped {
-                        if registered.enforce_rect_scissor
+                    let scissor = if shader_clipped {
+                        if enforce_rect_scissor
                             && geometry.world_bounds.is_none()
                             && clip.shaped_chain == 0
                             && clip.chain != 0
@@ -948,7 +970,7 @@ impl WgpuUiRenderer {
                     let key = BatchKey {
                         scissor,
                         vertex_count,
-                        barrier: vertex_count != 4 || !registered.batchable,
+                        barrier: vertex_count != 4 || !batchable,
                         ..BatchKey::new(Draw(DrawPipeline::Custom(material.0)), transform)
                     };
                     stats.custom_materials +=

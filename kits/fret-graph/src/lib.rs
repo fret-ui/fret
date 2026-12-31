@@ -8,8 +8,8 @@ pub use jellyflow;
 pub use jellyflow::LayoutCoordinatePolicy;
 pub use jellyflow_adapter::{
     CardSlot, EdgeInk, EdgeStyleFn, GRAPH_CANVAS_TAG, GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL,
-    GraphBinding, GraphIntent, GraphPaint, GraphPastePlacement, GraphProjection,
-    JellyflowFretBridge, NodeAccentFn, RetainedCards,
+    GRAPH_WIRE_MATERIAL, GRAPH_WIRE_SHADER_WGSL, GraphBinding, GraphIntent, GraphPaint,
+    GraphPastePlacement, GraphProjection, JellyflowFretBridge, NodeAccentFn, RetainedCards,
 };
 
 #[cfg(test)]

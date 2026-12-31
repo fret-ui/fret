@@ -7,7 +7,8 @@ use fret_core::{
 };
 use fret_data::{BlueprintError, DataStore, frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_graph::{
-    CardSlot, GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GraphPaint, RetainedCards,
+    CardSlot, GRAPH_GRID_MATERIAL, GRAPH_GRID_SHADER_WGSL, GRAPH_WIRE_MATERIAL,
+    GRAPH_WIRE_SHADER_WGSL, GraphPaint, RetainedCards,
     jellyflow_adapter::{EdgeInk, JellyflowFretBridge},
 };
 use fret_host::{
@@ -792,6 +793,7 @@ impl HostApp for Workbench {
     fn on_gpu_recovered(&mut self, _: &mut SharedGpuContext) {
         self.preview = None;
         self.paint.grid_material = None;
+        self.paint.wire_material = None;
     }
 
     fn before_frame(
@@ -809,6 +811,14 @@ impl HostApp for Workbench {
                 &mut gpu.renderer,
                 GRAPH_GRID_MATERIAL,
                 GRAPH_GRID_SHADER_WGSL,
+            ));
+        }
+        if self.paint.wire_material.is_none() {
+            self.paint.wire_material = Some(fret_wgpu::register_quad_material(
+                &gpu.device,
+                &mut gpu.renderer,
+                GRAPH_WIRE_MATERIAL,
+                GRAPH_WIRE_SHADER_WGSL,
             ));
         }
         self.preview
