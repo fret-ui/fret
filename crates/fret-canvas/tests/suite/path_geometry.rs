@@ -415,3 +415,89 @@ fn selection_preserves_subpixel_chords_at_large_origins() {
         assert!(lasso.intersects_clipped_cubic(cubic, 0.05, &rect));
     }
 }
+
+#[test]
+fn cubic_lengths_retain_subpixel_chords_at_large_translations() {
+    let points = [[0., 0.], [0., 64.], [64., 64.], [64., 0.]];
+    let shifted = points.map(|point| point.map(|v| v + 134_217_728.0));
+    for t in [0.125, 0.5, 1.0] {
+        let sample = sample_cubic_at_t(points, t);
+        assert_eq!(sample.arc_length, sample_cubic_at_t(shifted, t).arc_length);
+        let by_arc = sample_cubic_at_arc_fraction(points, t, 0.01);
+        let translated = sample_cubic_at_arc_fraction(shifted, t, 0.01);
+        assert_eq!(by_arc.arc_length, translated.arc_length);
+        assert!((by_arc.t - translated.t).abs() < 1e-6);
+        assert!((translated.arc_length - 128.0 * f64::from(t)).abs() < 0.01);
+    }
+    let total = sample_cubic_at_arc_fraction(shifted, 1.0, 0.01).arc_length;
+    let [a, b, c, end] = shifted;
+    let mut path = PathBuilder::new();
+    path.move_to(a).cubic_to(b, c, end);
+    for hit in [
+        hit_test_cubic(shifted, end, 0.01, 0.0),
+        hit_test_path(path.as_path(), end, 0.01, 0.0),
+    ] {
+        let hit = hit.unwrap();
+        assert_eq!((hit.t, hit.arc_length), (1.0, total));
+    }
+    assert!((sample_cubic_at_t(shifted, 1.0).arc_length - 128.).abs() < 0.2);
+}
+
+#[test]
+fn zero_radius_pick_keeps_exact_midpoint_of_nearly_flat_cubic() {
+    let cubic = [[0., 0.], [1., 2_f32.powi(-25)], [2., 0.], [3., 0.]];
+    let query = [1.5, 3.0 * 2_f32.powi(-28)];
+    let hit = hit_test_cubic(cubic, query, 0.25, 0.0).unwrap();
+    assert_eq!((hit.t, hit.point, hit.distance), (0.5, query, 0.0));
+}
+
+#[test]
+fn orthogonal_leads_detour_when_the_only_elbow_would_reverse_direction() {
+    for (start, end, from, to) in [
+        ([0., 0.], [5., -10.], [1., 0.], [0., 1.]),
+        ([5., -10.], [0., 0.], [0., 1.], [1., 0.]),
+    ] {
+        for radius in [0.0, 1.0, 8.0] {
+            let path = smooth_step_path(start, end, from, to, radius, 10.0);
+            let mut edges = Vec::new();
+            path.flatten(0.05, |edge| edges.push(edge.points));
+            let [first, next] = edges[0];
+            let [previous, last] = *edges.last().unwrap();
+            assert_eq!((first, last), (start, end));
+            for (port, bend, dir) in [(first, next, from), (last, previous, to)] {
+                let length = distance(port, bend);
+                assert_eq!(
+                    [bend[0] - port[0], bend[1] - port[1]],
+                    dir.map(|v| v * length)
+                );
+                // The horizontal lead keeps its full offset. A full vertical lead
+                // would intersect it, so reserve half the gap even after rounding.
+                assert!(
+                    length >= if dir[0] != 0.0 { 10.0 } else { 5.0 },
+                    "{edges:?}"
+                );
+            }
+            for (i, &[a, b]) in edges.iter().enumerate() {
+                assert_ne!(a, b);
+                if radius == 0.0 {
+                    assert!(a[0] == b[0] || a[1] == b[1]);
+                }
+                if let Some(&[_, c]) = edges.get(i + 1) {
+                    assert!(
+                        (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) >= 0.0,
+                        "{edges:?}"
+                    );
+                }
+                for &[c, d] in edges.iter().skip(i + 2) {
+                    // Even the bounding boxes of nonadjacent chords must be disjoint.
+                    assert!(
+                        (0..2)
+                            .any(|k| a[k].max(b[k]) < c[k].min(d[k])
+                                || c[k].max(d[k]) < a[k].min(b[k])),
+                        "{edges:?}"
+                    );
+                }
+            }
+        }
+    }
+}

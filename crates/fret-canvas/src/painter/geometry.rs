@@ -1,67 +1,10 @@
-use fret_render::{Affine2d, Color, DrawCmd, DrawList, Rect};
+use fret_render::Rect;
 
 use super::super::MAX_GRID_LINES;
-use super::{Point, Stroke, solid_quad};
+use super::Point;
+pub(super) use super::commands::Segment;
 
 const MAX_DASH_INTERVALS: usize = 8192;
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Segment {
-    pub corners: [Point; 4],
-    pub color: Color,
-    start: Point,
-    end: Point,
-    size: Point,
-    direction: Point,
-}
-
-impl Segment {
-    pub fn new(start: Point, end: Point, stroke: Stroke) -> Option<Self> {
-        let [dx, dy] = difference(start, end);
-        let length = dx.hypot(dy);
-        if !length.is_finite() || length == 0.0 || length > f64::from(f32::MAX) {
-            return None;
-        }
-        let direction = [dx / length, dy / length];
-        let half_width = f64::from(stroke.width) * 0.5;
-        let normal = [-direction[1] * half_width, direction[0] * half_width];
-        let offset = |point: Point, sign: f64| {
-            std::array::from_fn(|axis| (f64::from(point[axis]) + sign * normal[axis]) as f32)
-        };
-        let corners = [
-            offset(start, -1.0),
-            offset(end, -1.0),
-            offset(end, 1.0),
-            offset(start, 1.0),
-        ];
-        bounds(&corners)?;
-        Some(Self {
-            corners,
-            color: stroke.color,
-            start,
-            end,
-            size: [length as f32, stroke.width],
-            direction: direction.map(|value| value as f32),
-        })
-    }
-
-    pub fn emit(self, out: &mut DrawList) {
-        if self.start[0] == self.end[0] || self.start[1] == self.end[1] {
-            if let Some(bounds) = bounds(&self.corners) {
-                solid_quad(out, bounds, self.color);
-            }
-            return;
-        }
-        let [cos, sin] = self.direction;
-        let transform = Affine2d::from_cols([cos, sin], [-sin, cos], self.start);
-        let local = Rect::new(0.0, -self.size[1] * 0.5, self.size[0], self.size[1]);
-        if valid_rect(transform.bounds(local)) {
-            out.push_transform(transform.matrix());
-            solid_quad(out, local, self.color);
-            out.push(DrawCmd::PopTransform);
-        }
-    }
-}
 
 pub(super) fn bounds(points: &[Point]) -> Option<Rect> {
     point_bounds(points.iter().copied())
@@ -108,7 +51,7 @@ pub(super) fn valid_rect(rect: Rect) -> bool {
         && rect.y + rect.height > rect.y
 }
 
-fn difference(from: Point, to: Point) -> [f64; 2] {
+pub(super) fn difference(from: Point, to: Point) -> [f64; 2] {
     std::array::from_fn(|axis| f64::from(to[axis]) - f64::from(from[axis]))
 }
 

@@ -3,7 +3,8 @@
 use fret_render::{Color, DrawList, MaterialId, Rect, StrokeLineCap};
 
 use super::geometry::{
-    Bounds, Point, Wide, cross, dot, lerp, narrow, normal, offset, sub, unit, wide,
+    Bounds, Point, Wide, cross, cubic_point, cubic_tight_bounds, dot, lerp, narrow, normal, offset,
+    sub, unit, wide,
 };
 
 #[cfg(test)]
@@ -20,6 +21,7 @@ const ERROR_PX: f64 = 1.0 / 32.0;
 /// One cubic's surface-local control points, stroke width, cap and linear RGBA16F tint.
 /// A join instance uses the same four points for its convex outline.
 /// The 48-byte encoding fits in Fret's existing inline material payload.
+/// Subpixel attenuation assumes uniform scaling matching `scale_factor`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct SdfCurveInstance {
@@ -119,26 +121,51 @@ impl SdfCurveInstance {
         bytes
     }
 
-    /// Conservative control-hull bounds with stroke and AA fringe, in logical pixels.
+    /// Bounds the cubic's extrema or the join polygon, including caps and the AA fringe.
     pub fn bounds(self, scale_factor: f32) -> Option<Rect> {
-        let width = f64::from(self.half_width)
-            * match self.cap {
-                3 => 0.0,
-                2 => std::f64::consts::SQRT_2,
-                _ => 1.0,
+        let scale = physical_scale(scale_factor);
+        let points = self.points.map(wide);
+        let (bounds, width) = if self.cap == 3 {
+            (Bounds::points(points)?, 0.0)
+        } else {
+            let radius = f64::from(self.half_width).max(0.5 / scale);
+            let width = if self.cap == 2 {
+                radius * std::f64::consts::SQRT_2
+            } else {
+                radius
             };
-        Bounds::points(self.points.map(wide))?
-            .expanded(width + 2.0 / physical_scale(scale_factor))
-            .rect()
+            (cubic_tight_bounds(points)?, width)
+        };
+        bounds.expanded(width + 2.0 / scale).rect()
     }
 
     /// Appends a four-vertex material draw if the instance has representable surface bounds.
     pub fn emit(self, out: &mut DrawList, material: MaterialId, scale_factor: f32) -> bool {
+        self.emit_with_opacity(out, material, scale_factor, 1.0)
+    }
+
+    /// Emits a curve with an additional opacity multiplier, skipping invisible or invalid draws.
+    pub fn emit_with_opacity(
+        self,
+        out: &mut DrawList,
+        material: MaterialId,
+        scale_factor: f32,
+        opacity: f32,
+    ) -> bool {
+        if !opacity.is_finite() || opacity <= 0.0 {
+            return false;
+        }
         let Some(bounds) = self.bounds(scale_factor) else {
             return false;
         };
-        out.push_material(bounds, material, &self.material_payload(), 1.0, 4);
-        true
+        out.try_push_material(
+            bounds,
+            material,
+            &self.material_payload(),
+            opacity.min(1.0),
+            4,
+        )
+        .is_ok()
     }
 
     /// CPU oracle for the shader's piecewise analytic stroke. Each quadratic is evaluated at
@@ -197,11 +224,18 @@ impl SdfCurveInstance {
             && self.signed_distance(point, scale_factor) <= slop.max(0.0)
     }
 
-    /// Coverage for a one-pixel logical footprint. The shader projects this footprint with
-    /// derivatives for nonuniform and perspective transforms.
+    /// Coverage for a one-physical-pixel footprint. Hairlines use that minimum width
+    /// with proportional opacity. The shader derives its footprint under nonuniform
+    /// and perspective transforms.
     pub fn coverage(self, point: [f32; 2], scale_factor: f32) -> f32 {
-        (0.5 - self.signed_distance(point, scale_factor) * physical_scale(scale_factor) as f32)
-            .clamp(0.0, 1.0)
+        let scale = physical_scale(scale_factor) as f32;
+        let mut stroke = self;
+        let pixel = scale.recip().max(1e-5);
+        let attenuation = (2.0 * self.half_width / pixel).clamp(0.0, 1.0);
+        if self.cap != 3 {
+            stroke.half_width = self.half_width.max(0.5 * pixel);
+        }
+        (0.5 - stroke.signed_distance(point, scale_factor) * scale).clamp(0.0, 1.0) * attenuation
     }
 }
 
@@ -211,17 +245,6 @@ fn physical_scale(scale_factor: f32) -> f64 {
     } else {
         1.0
     }
-}
-
-fn cubic_point([start, first, second, end]: [Wide; 4], fraction: f64) -> Wide {
-    let left = lerp(start, first, fraction);
-    let middle = lerp(first, second, fraction);
-    let right = lerp(second, end, fraction);
-    lerp(
-        lerp(left, middle, fraction),
-        lerp(middle, right, fraction),
-        fraction,
-    )
 }
 
 fn stroke_distance(

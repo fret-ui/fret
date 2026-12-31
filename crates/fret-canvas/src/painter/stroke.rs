@@ -4,9 +4,10 @@ use fret_render::{Icon, IconMaskIdentity, IconPath, IconStyle};
 
 use super::{
     Point, Stroke,
-    geometry::{Segment, point_bounds, turn},
+    geometry::{Segment, turn},
     write_contour,
 };
+use crate::geometry::{Bounds, wide};
 
 const MAX_UNION_WORK: usize = 1_048_576;
 const MAX_UNION_EVENTS: usize = 65_536;
@@ -57,9 +58,9 @@ impl StrokeUnion {
             segments.push(Segment::new(points[points.len() - 1], points[0], stroke));
         }
 
-        for segment in segments.iter().flatten() {
-            add_contour(edges, &segment.corners);
-        }
+        visit_runs(segments, points, stroke, closed, |corners| {
+            add_contour(edges, corners)
+        });
         visit_joins(segments, points, closed, |contour| {
             add_contour(edges, contour)
         });
@@ -71,10 +72,11 @@ impl StrokeUnion {
     pub(super) fn fallback_mask(
         &self,
         points: &[Point],
+        stroke: Stroke,
         closed: bool,
         previous: Option<IconMaskIdentity>,
     ) -> Option<Icon> {
-        let bounds = point_bounds(self.segments.iter().flatten().flat_map(|s| s.corners))?;
+        let mut bounds = None;
         let mut seen = HashSet::new();
         let mut paths = Vec::new();
         let mut data = String::new();
@@ -86,6 +88,9 @@ impl StrokeUnion {
             }
             key.sort_unstable();
             if seen.insert(key) {
+                if let Some(extent) = Bounds::points(contour.iter().copied().map(wide)) {
+                    extent.include_in(&mut bounds);
+                }
                 write_contour(&mut data, contour);
                 if seen.len() == MASK_CONTOURS_PER_PATH {
                     paths.push(IconPath::new(std::mem::take(&mut data), IconStyle::Fill));
@@ -94,48 +99,75 @@ impl StrokeUnion {
             }
         };
 
-        // Adjacent fills must share a path to accumulate coverage at a subpixel edge.
-        // Collapse straight runs before dividing the contours into bounded paths.
-        let count = self.segments.len();
-        let continues = |index: usize| {
-            let previous = (index + count - 1) % count;
-            self.segments[previous].is_some()
-                && self.segments[index].is_some()
-                && continues_straight(
-                    points[previous],
-                    points[index],
-                    points[(index + 1) % points.len()],
-                )
-        };
-        let first = if closed && continues(0) {
-            (1..count).find(|&index| !continues(index)).unwrap_or(0)
-        } else {
-            0
-        };
-        let mut run: Option<[Point; 4]> = None;
-        for offset in 0..count {
-            let index = (first + offset) % count;
-            let segment = self.segments[index];
-            if let (Some(corners), Some(segment)) = (&mut run, segment)
-                && continues(index)
-            {
-                corners[1] = segment.corners[1];
-                corners[2] = segment.corners[2];
-            } else {
-                if let Some(corners) = run {
-                    write(&corners);
-                }
-                run = segment.map(|segment| segment.corners);
-            }
-        }
-        if let Some(corners) = run {
-            write(&corners);
-        }
+        visit_runs(&self.segments, points, stroke, closed, &mut write);
         visit_joins(&self.segments, points, closed, write);
         if !data.is_empty() {
             paths.push(IconPath::new(data, IconStyle::Fill));
         }
-        Some(Icon::new_with_mask_identity(paths, bounds, previous))
+        Some(Icon::new_with_mask_identity(
+            paths,
+            bounds?.rect()?,
+            previous,
+        ))
+    }
+}
+
+// Simplify only the filled rectangles. Joins still use the original directed
+// segments, including those at the ends of a retraced run.
+fn visit_runs(
+    segments: &[Option<Segment>],
+    points: &[Point],
+    stroke: Stroke,
+    closed: bool,
+    mut visit: impl FnMut(&[Point]),
+) {
+    let mut last = None;
+    let mut write = |corners: &[Point; 4]| {
+        let [a, b, c, d] = *corners;
+        // Reversing a segment rotates its clockwise corner list by two.
+        if last != Some(*corners) && last != Some([c, d, a, b]) {
+            visit(corners);
+            last = Some(*corners);
+        }
+    };
+    let count = segments.len();
+    let continues = |index: usize| {
+        let previous = (index + count - 1) % count;
+        // Offsetting each short edge rounds its corners independently. Only the
+        // centerline can reliably identify a straight, forward slanted run.
+        segments[previous].is_some()
+            && segments[index].is_some()
+            && continues_straight(
+                points[previous],
+                points[index],
+                points[(index + 1) % points.len()],
+            )
+    };
+    let first = if closed && continues(0) {
+        (1..count).find(|&index| !continues(index)).unwrap_or(0)
+    } else {
+        0
+    };
+    let mut begin = first;
+    while begin < first + count {
+        let mut end = begin + 1;
+        while end < first + count && continues(end % count) {
+            end += 1;
+        }
+        if end > begin + 1
+            && let Some(merged) =
+                Segment::new(points[begin % count], points[end % points.len()], stroke)
+        {
+            write(&merged.corners);
+        } else {
+            // A combined span can exceed the representable segment length.
+            for index in begin..end {
+                if let Some(segment) = segments[index % count] {
+                    write(&segment.corners);
+                }
+            }
+        }
+        begin = end;
     }
 }
 
@@ -369,5 +401,33 @@ mod tests {
             );
             assert_eq!(triangles.capacity(), expected.len());
         }
+    }
+
+    #[test]
+    fn slanted_collinear_run_matches_one_rectangle_in_sweep_and_fallback() {
+        let points: Vec<_> = (0..=32_769)
+            .map(|i| {
+                let x = i as f32 / 1000.0;
+                [x, x / 4.0]
+            })
+            .collect();
+        let stroke = Stroke {
+            width: 4.0,
+            color: Color::WHITE,
+        };
+        let mut union = StrokeUnion::default();
+        let endpoints = [points[0], points[32_769]];
+        let expected = union
+            .joined_triangles(&endpoints, stroke, false)
+            .unwrap()
+            .to_vec();
+        assert!(!expected.is_empty());
+        assert_eq!(
+            union.joined_triangles(&points, stroke, false).unwrap(),
+            expected
+        );
+        let icon = union.fallback_mask(&points, stroke, false, None).unwrap();
+        assert_eq!(icon.paths().len(), 1);
+        assert_eq!(icon.paths()[0].data.matches('M').count(), 1);
     }
 }

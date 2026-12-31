@@ -24,6 +24,8 @@ use pixel_fixtures::*;
 
 #[path = "support/atlas_pages.rs"]
 mod atlas_pages;
+#[path = "support/canvas_materials.rs"]
+mod canvas_materials;
 #[path = "support/clipping.rs"]
 mod clipping;
 #[path = "support/external_textures.rs"]

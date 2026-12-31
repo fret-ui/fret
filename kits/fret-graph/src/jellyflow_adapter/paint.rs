@@ -1,6 +1,9 @@
 mod wire;
 
-use fret_canvas::{Painter2D, Stroke};
+use fret_canvas::{
+    Painter2D, Stroke,
+    gpu::{DotGridInstance, SegmentCap as WireCap, SegmentInstance},
+};
 use fret_render::{
     Affine2d, BorderWidths, ClipPolygon, ClipShape, Color, Corners, DrawCmd, DrawList, MaterialId,
     QuadPaint, Rect, SnapMode,
@@ -22,134 +25,13 @@ pub const GRAPH_WIRE_MATERIAL: &str = "@fret_ui/graph/wire-segment";
 
 /// WGSL source (append after `fret_render::QUAD_SHADER_PRELUDE`) that renders the adaptive
 /// minor/major dot grid in a single batched quad, replacing thousands of per-dot `SdfQuad`s.
-pub const GRAPH_GRID_SHADER_WGSL: &str = r"
-@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
-    return fret_quad_vertex(v, i, 0.0);
-}
-
-fn fret_round_half_away(v: vec2f) -> vec2f {
-    return sign(v) * floor(abs(v) + vec2f(0.5));
-}
-
-@fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
-    let item = fret_instances[input.instance];
-    let clip_cov = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
-    let p0 = fret_material_payload_vec4(item, 0u);
-    let p1 = fret_material_payload_vec4(item, 1u);
-    let minor_col = fret_material_payload_vec4(item, 2u);
-    let major_col = fret_material_payload_vec4(item, 3u);
-
-    let pos = input.unit * item.bounds.zw;
-    let origin = p0.xy;
-    let step_int = max(p0.z, 1.0);
-    let step_frac = p1.w;
-    let step_px = step_int + step_frac;
-    let size = p0.w;
-    let scale = max(p1.z, 0.25);
-
-    let cell = fret_round_half_away((pos - origin) / step_px);
-    // Evaluate origin + cell * step_frac first in a single FMA before adding exact integer
-    // cell * step_int in a second FMA so Metal fast-math cannot fold step_frac back into step_px
-    // or lose low bits of origin against large integer coordinates.
-    let raw_center = fma(cell, vec2f(step_int), fma(cell, vec2f(step_frac), origin));
-    let half = size * 0.5;
-    let snapped_tl = fret_round_half_away((raw_center - vec2f(half)) * scale) / scale;
-    let center = snapped_tl + vec2f(half);
-
-    let dist = length(pos - center);
-    let dot_cov = clamp(0.5 + (half - dist) * scale, 0.0, 1.0);
-    let sx = cell.x + p1.x;
-    let sy = cell.y + p1.y;
-    let mx = abs(sx - 4.0 * round(sx * 0.25));
-    let my = abs(sy - 4.0 * round(sy * 0.25));
-    let is_major = (mx < 0.25) && (my < 0.25);
-    let col = select(minor_col, major_col, is_major);
-    let alpha = col.a * dot_cov * clip_cov;
-    return fret_target_color(vec4f(col.rgb * alpha, alpha));
-}
-";
+pub const GRAPH_GRID_SHADER_WGSL: &str = fret_canvas::gpu::DOT_GRID_SHADER_WGSL;
 
 /// WGSL source (append after `fret_render::QUAD_SHADER_PRELUDE`) that renders oriented graph
 /// wire and minimap edge segments in a single batched draw call with tight oriented-quad vertex
 /// expansion, analytical SDF anti-aliasing, independent start/end cap modes (butt, round, or
 /// half-open angle-bisector miter/seam), and premultiplied linear-RGB gradient interpolation.
-pub const GRAPH_WIRE_SHADER_WGSL: &str = r"
-@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {
-    let item = fret_instances[i];
-    let p0 = fret_material_payload_vec4(item, 0u);
-    let p1 = fret_material_payload_vec4(item, 1u);
-    let a = p0.xy;
-    let b = p0.zw;
-    let ab = b - a;
-    let len = max(length(ab), 1e-4);
-    let dir = ab / len;
-    let norm = vec2f(-dir.y, dir.x);
-    let half_w = p1.x;
-    let pad = half_w + 1.0 / max(p1.y, 0.25);
-    let start_extra = select(0.0, half_w * abs(p1.z - 10.0), p1.z >= 1.5);
-    let end_extra = select(0.0, half_w * abs(p1.w - 10.0), p1.w >= 1.5);
-    let unit = vec2f(f32(v >> 1u), f32(v & 1u));
-    let along = mix(-pad - start_extra, len + pad + end_extra, unit.x);
-    let across = mix(-pad, pad, unit.y);
-    let point = a + dir * along + norm * across;
-    return fret_vertex(point, unit, i);
-}
-
-fn wire_cap_sd(
-    axial: f32,
-    side: f32,
-    half_w: f32,
-    perp: f32,
-    sd_line: f32,
-    mode: f32,
-    is_start: bool,
-) -> f32 {
-    // mode < 0.5: AA butt cap; 0.5..1.5: round join; >= 1.5: half-open bisector miter/seam with k = mode - 10.0.
-    let q = vec2f(axial, sd_line);
-    let sd_butt = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0);
-    let sd_round = length(vec2f(max(axial, 0.0), perp)) - half_w;
-    let k = mode - 10.0;
-    let signed_plane = select(axial + k * side, -axial + k * side, is_start);
-    let seam_out = select(signed_plane >= 0.0, signed_plane < 0.0, is_start);
-    let sd_seam = select(sd_line, 1e4, seam_out);
-    return select(select(sd_butt, sd_round, mode >= 0.5), sd_seam, mode >= 1.5);
-}
-
-@fragment fn fs_main(input: FretVertex) -> @location(0) vec4f {
-    let item = fret_instances[input.instance];
-    let clip_cov = fret_clip_coverage(input, item.clip) * fret_material_opacity(item);
-    let p0 = fret_material_payload_vec4(item, 0u);
-    let p1 = fret_material_payload_vec4(item, 1u);
-    let col_a = fret_material_payload_vec4(item, 2u);
-    let col_b = fret_material_payload_vec4(item, 3u);
-
-    let pos = input.point;
-    let a = p0.xy;
-    let b = p0.zw;
-    let ab = b - a;
-    let len = max(length(ab), 1e-4);
-    let dir = ab / len;
-    let pa = pos - a;
-    let proj = dot(pa, dir);
-    let side = -pa.x * dir.y + pa.y * dir.x;
-    let t = clamp(proj / len, 0.0, 1.0);
-    let half_w = p1.x;
-    let scale = max(p1.y, 0.25);
-
-    let perp = abs(side);
-    let sd_line = perp - half_w;
-    let sd_start = wire_cap_sd(-proj, side, half_w, perp, sd_line, p1.z, true);
-    let sd_end = wire_cap_sd(proj - len, side, half_w, perp, sd_line, p1.w, false);
-    let sd = max(sd_start, sd_end);
-
-    let stroke_cov = clamp(0.5 - sd * scale, 0.0, 1.0);
-    // Interpolate in premultiplied linear RGBA so transparent endpoints never bleed chroma.
-    let premul_a = vec4f(col_a.rgb * col_a.a, col_a.a);
-    let premul_b = vec4f(col_b.rgb * col_b.a, col_b.a);
-    let premul = mix(premul_a, premul_b, t);
-    return fret_target_color(premul * (stroke_cov * clip_cov));
-}
-";
+pub const GRAPH_WIRE_SHADER_WGSL: &str = fret_canvas::gpu::SEGMENT_SDF_SHADER_WGSL;
 
 /// Palette and rendering knobs for [`crate::JellyflowFretBridge`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -540,32 +422,19 @@ fn grid(out: &mut DrawList, panel: Rect, paint: GraphPaint, view: jellyflow::Vie
             while exact_step < 14.0 {
                 exact_step *= 2.0;
             }
-            let step_int = exact_step.floor();
-            let step_frac = (exact_step - step_int) as f32;
-            let floats = [
-                ox,
-                oy,
-                step_int as f32,
+            if let Some(grid) = DotGridInstance::new(
+                panel,
+                [ox, oy],
+                exact_step,
+                [px, py],
                 size,
-                px,
-                py,
                 scale,
-                step_frac,
-                paint.grid_minor.r,
-                paint.grid_minor.g,
-                paint.grid_minor.b,
-                paint.grid_minor.a,
-                paint.grid_major.r,
-                paint.grid_major.g,
-                paint.grid_major.b,
-                paint.grid_major.a,
-            ];
-            let mut payload = [0u8; 64];
-            for (dst, value) in payload.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
-                *dst = value.to_le_bytes();
+                paint.grid_minor,
+                paint.grid_major,
+            ) && grid.emit(out, material, 1.0)
+            {
+                return;
             }
-            out.push_material(panel, material, &payload, 1.0, 4);
-            return;
         }
     }
     let snap = |pos: f32| ((pos - size * 0.5) * scale).round() / scale;
@@ -917,33 +786,6 @@ fn triangle(out: &mut DrawList, points: [[f32; 2]; 3], color: Color) {
     polygon(out, &points, color);
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum WireCap {
-    Butt,
-    Round,
-    /// Half-open angle-bisector plane (`k = 0.0` is a perpendicular collinear seam).
-    Miter(f32),
-}
-
-impl WireCap {
-    const MAX_MITER_K: f32 = 1.25;
-
-    fn encode(self) -> f32 {
-        match self {
-            Self::Butt => 0.0,
-            Self::Round => 1.0,
-            Self::Miter(k) => 10.0 + k.clamp(-Self::MAX_MITER_K, Self::MAX_MITER_K),
-        }
-    }
-
-    fn extra_extent(self, half_w: f32) -> f32 {
-        match self {
-            Self::Miter(k) => half_w * k.abs().min(Self::MAX_MITER_K),
-            Self::Butt | Self::Round => 0.0,
-        }
-    }
-}
-
 pub(super) struct WireSegmentDesc {
     pub material: MaterialId,
     pub start: [f32; 2],
@@ -957,53 +799,18 @@ pub(super) struct WireSegmentDesc {
 }
 
 pub(super) fn wire_segment(out: &mut DrawList, seg: WireSegmentDesc) {
-    let half_w = seg.width * 0.5;
-    if !(half_w > 0.0 && half_w.is_finite()) {
-        return;
+    if let Some(instance) = SegmentInstance::new(
+        seg.start,
+        seg.end,
+        seg.width,
+        seg.scale,
+        seg.start_cap,
+        seg.end_cap,
+        seg.start_color,
+        seg.end_color,
+    ) {
+        instance.emit(out, seg.material, 1.0);
     }
-    let dx = seg.end[0] - seg.start[0];
-    let dy = seg.end[1] - seg.start[1];
-    if !(dx.is_finite() && dy.is_finite()) || dx * dx + dy * dy <= 1e-8 {
-        return;
-    }
-    let scale = seg.scale.clamp(0.25, 8.0);
-    let pad = half_w
-        + 1.0 / scale
-        + seg
-            .start_cap
-            .extra_extent(half_w)
-            .max(seg.end_cap.extra_extent(half_w));
-    let min_x = seg.start[0].min(seg.end[0]) - pad;
-    let min_y = seg.start[1].min(seg.end[1]) - pad;
-    let max_x = seg.start[0].max(seg.end[0]) + pad;
-    let max_y = seg.start[1].max(seg.end[1]) + pad;
-    let bounds = Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
-    if !valid_bounds(bounds) {
-        return;
-    }
-    let floats = [
-        seg.start[0],
-        seg.start[1],
-        seg.end[0],
-        seg.end[1],
-        half_w,
-        scale,
-        seg.start_cap.encode(),
-        seg.end_cap.encode(),
-        seg.start_color.r,
-        seg.start_color.g,
-        seg.start_color.b,
-        seg.start_color.a,
-        seg.end_color.r,
-        seg.end_color.g,
-        seg.end_color.b,
-        seg.end_color.a,
-    ];
-    let mut payload = [0u8; 64];
-    for (dst, value) in payload.as_chunks_mut::<4>().0.iter_mut().zip(floats) {
-        *dst = value.to_le_bytes();
-    }
-    out.push_material(bounds, seg.material, &payload, 1.0, 4);
 }
 
 fn polygon(out: &mut DrawList, points: &[[f32; 2]], color: Color) -> bool {

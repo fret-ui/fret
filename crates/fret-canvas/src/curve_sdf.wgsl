@@ -269,17 +269,21 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let spread = length(vec2<f32>(span.x - span.y, 2.0 * shear));
     let pixel = max(sqrt(0.5 * (trace + spread)), 1e-5);
     let area = max(abs(determinant(footprint)), 1e-10);
+    let min_pixel = min(pixel, max(area / pixel, 1e-5));
     let cap = stroke.y;
+    let radius = bitcast<f32>(stroke.x);
+    let base_aa = max(min_pixel, 1e-5);
+    let attenuation = clamp(2.0 * radius / base_aa, 0.0, 1.0);
     var distance: f32;
     if cap == 3u {
         distance = curve_join_distance(curve_at_query(points, input.point));
     } else {
-        distance = curve_distance(points, input.point, bitcast<f32>(stroke.x), cap, pixel / area);
+        let eff_radius = max(radius, 0.5 * base_aa);
+        distance = curve_distance(points, input.point, eff_radius, cap, pixel / area);
     }
     let gradient = length(vec2<f32>(dpdx(distance), dpdy(distance)));
-    let min_pixel = min(pixel, max(area / pixel, 1e-5));
     let aa = clamp(gradient, min_pixel, pixel);
-    let coverage = clamp(0.5 - distance / aa, 0.0, 1.0) * clip * fret_material_opacity(item);
+    let coverage = clamp(0.5 - distance / aa, 0.0, 1.0) * attenuation * clip * fret_material_opacity(item);
     let color = vec4<f32>(curve_half_color(stroke.z), curve_half_color(stroke.z >> 16u),
         curve_half_color(stroke.w), curve_half_color(stroke.w >> 16u));
     return fret_target_color(fret_premultiply(color) * coverage);

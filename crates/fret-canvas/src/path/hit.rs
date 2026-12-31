@@ -1,10 +1,10 @@
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, ops::ControlFlow};
 
 use super::super::geometry::{
     Point, Wide, distance, distance_sq, finite, lerp, narrow, normal, on_segment, project, sub,
     tolerance_or_default, wide,
 };
-use super::{Bezier, Curve, FlattenedEdge, Span, VectorPath};
+use super::{Bezier, Curve, Span, VectorPath, WideEdge};
 
 /// Closest point on a tested centerline within the caller's distance threshold.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,9 +58,10 @@ pub fn hit_test_polyline(
         .enumerate()
     {
         if points.into_iter().all(finite) {
-            let next = arc + distance(wide(points[0]), wide(points[1]));
+            let points = points.map(wide);
+            let next = arc + distance(points[0], points[1]);
             nearest.visit(
-                FlattenedEdge {
+                WideEdge {
                     points,
                     t: [0.0, 1.0],
                     arc_length: [arc, next],
@@ -89,11 +90,11 @@ pub fn hit_test_cubic(
     }
     let mut arc = 0.0;
     Curve::Bezier(curve).flatten(tolerance, |points, range, span| {
-        let next = arc + distance(wide(points[0]), wide(points[1]));
+        let next = arc + distance(points[0], points[1]);
         nearest.visit(
-            FlattenedEdge {
+            WideEdge {
                 points,
-                t: range.map(|parameter| parameter as f32),
+                t: range,
                 arc_length: [arc, next],
                 subpath_index: 0,
                 segment_index: 0,
@@ -136,10 +137,10 @@ impl Nearest {
         })
     }
 
-    fn visit(&mut self, edge: FlattenedEdge, span: Span) {
+    fn visit(&mut self, edge: WideEdge, span: Span) {
         match span {
             Span::Line => {
-                let ends = edge.points.map(wide);
+                let ends = edge.points;
                 let fraction = project(ends, self.query);
                 self.consider(edge, self.chord_point(ends, fraction), fraction);
             }
@@ -149,7 +150,7 @@ impl Nearest {
                 let angle = delta[1].atan2(delta[0]);
                 let fraction =
                     ((angle - arc.start) * arc.sweep.signum()).rem_euclid(TAU) / arc.sweep.abs();
-                let [start, end] = edge.t.map(f64::from);
+                let [start, end] = edge.t;
                 self.consider(edge, arc.point(start), 0.0);
                 self.consider(edge, arc.point(end), 1.0);
                 if (start..=end).contains(&fraction) {
@@ -163,7 +164,7 @@ impl Nearest {
         }
     }
 
-    fn refine(&mut self, edge: FlattenedEdge, curve: Bezier, range: [f64; 2], depth: u8) {
+    fn refine(&mut self, edge: WideEdge, curve: Bezier, range: [f64; 2], depth: u8) {
         if curve.bounds().distance_sq(self.query) > self.best_sq {
             return;
         }
@@ -210,17 +211,17 @@ impl Nearest {
         }
     }
 
-    fn consider(&mut self, edge: FlattenedEdge, point: Wide, parameter: f64) {
+    fn consider(&mut self, edge: WideEdge, point: Wide, parameter: f64) {
         let squared = distance_sq(point, self.query);
         if squared > self.best_sq || (squared == self.best_sq && self.hit.is_some()) {
             return;
         }
         self.best_sq = squared;
-        let chord_fraction = project(edge.points.map(wide), point);
+        let chord_fraction = project(edge.points, point);
         self.hit = Some(PathHit {
             point: narrow(point),
             distance: squared.sqrt() as f32,
-            t: interpolate(edge.t.map(f64::from), parameter) as f32,
+            t: interpolate(edge.t, parameter) as f32,
             arc_length: interpolate(edge.arc_length, chord_fraction),
             subpath_index: edge.subpath_index,
             segment_index: edge.segment_index,
@@ -237,16 +238,20 @@ pub fn sample_cubic_at_t(cubic: [Point; 4], t: f32) -> PathSample {
     let parameter = fraction(t);
     let point = curve.point(parameter);
     let mut arc_length = 0.0;
-    curve.flatten(tolerance_or_default(0.0), |leaf, range| {
-        let ends = leaf.ends().map(|point| wide(narrow(point)));
-        if range[0] < parameter {
-            let ratio = if range[1] <= parameter {
+    let _ = curve.try_flatten(tolerance_or_default(0.0), |leaf, range| {
+        let ends = leaf.ends();
+        let length = distance(ends[0], ends[1]);
+        if parameter <= range[1] {
+            let ratio = if parameter == range[1] {
                 1.0
             } else {
                 project(ends, point)
             };
-            arc_length += distance(ends[0], ends[1]) * ratio;
+            arc_length += length * ratio;
+            return ControlFlow::Break(());
         }
+        arc_length += length;
+        ControlFlow::Continue(())
     });
     sample(curve, parameter, arc_length)
 }
@@ -260,7 +265,7 @@ pub fn sample_cubic_at_arc_fraction(cubic: [Point; 4], amount: f32, tolerance: f
     let tolerance = tolerance_or_default(tolerance);
     let mut total = 0.0;
     let length = |leaf: Bezier| {
-        let [start, end] = leaf.ends().map(|point| wide(narrow(point)));
+        let [start, end] = leaf.ends();
         distance(start, end)
     };
     curve.flatten(tolerance, |leaf, _| total += length(leaf));
@@ -269,21 +274,28 @@ pub fn sample_cubic_at_arc_fraction(cubic: [Point; 4], amount: f32, tolerance: f
     if amount == 0.0 || amount == 1.0 || total == 0.0 {
         return sample(curve, amount, target);
     }
+    let parameter = parameter_at_length(curve, tolerance, target, length);
+    sample(curve, parameter, target)
+}
+
+fn parameter_at_length(
+    curve: Bezier,
+    tolerance: f64,
+    target: f64,
+    mut length: impl FnMut(Bezier) -> f64,
+) -> f64 {
     let mut arc = 0.0;
-    let mut parameter = None;
-    curve.flatten(tolerance, |leaf, range| {
-        if parameter.is_some() {
-            return;
-        }
+    let parameter = curve.try_flatten(tolerance, |leaf, range| {
         let span_length = length(leaf);
         if span_length > 0.0 && arc + span_length >= target {
             let local =
                 leaf.parameter_at_chord_fraction(((target - arc) / span_length).clamp(0.0, 1.0));
-            parameter = Some(interpolate(range, local));
+            return ControlFlow::Break(interpolate(range, local));
         }
         arc += span_length;
+        ControlFlow::Continue(())
     });
-    sample(curve, parameter.unwrap_or(1.0), target)
+    parameter.break_value().unwrap_or(1.0)
 }
 
 fn sample(curve: Bezier, parameter: f64, arc_length: f64) -> PathSample {
@@ -317,4 +329,22 @@ fn fraction(value: f32) -> f64 {
 
 fn interpolate([start, end]: [f64; 2], fraction: f64) -> f64 {
     start * (1.0 - fraction) + end * fraction
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arc_lookup_stops_in_the_first_leaf_for_a_near_start_target() {
+        let curve = Bezier::cubic([[0., 0.], [0., 64.], [64., 64.], [64., 0.]]).unwrap();
+        let mut visits = 0;
+        let t = parameter_at_length(curve, 1e-12, 0.01, |leaf| {
+            visits += 1;
+            let [a, b] = leaf.ends();
+            distance(a, b)
+        });
+        assert!(t > 0.0 && t < 1.0 / 4096.0);
+        assert_eq!(visits, 1);
+    }
 }

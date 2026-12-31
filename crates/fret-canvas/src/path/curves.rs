@@ -139,7 +139,11 @@ impl Bezier {
         let mut high: f64 = 1.0;
         for _ in 0..32 {
             let middle = low.midpoint(high);
-            if project(ends, self.point(middle)) < fraction {
+            let projected = project(ends, self.point(middle));
+            if projected == fraction {
+                return middle;
+            }
+            if projected < fraction {
                 low = middle;
             } else {
                 high = middle;

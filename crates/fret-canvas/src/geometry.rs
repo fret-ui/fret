@@ -30,6 +30,97 @@ pub(super) fn lerp(start: Wide, end: Wide, fraction: f64) -> Wide {
     std::array::from_fn(|axis| start[axis] * (1.0 - fraction) + end[axis] * fraction)
 }
 
+pub(super) fn cubic_point([start, first, second, end]: [Wide; 4], fraction: f64) -> Wide {
+    let left = lerp(start, first, fraction);
+    let middle = lerp(first, second, fraction);
+    let right = lerp(second, end, fraction);
+    lerp(
+        lerp(left, middle, fraction),
+        lerp(middle, right, fraction),
+        fraction,
+    )
+}
+
+/// Tight centerline bounds for finite, widened cubic controls. Only interior
+/// stationary points can extend the box formed by the two endpoints.
+pub(super) fn cubic_tight_bounds(points: [Wide; 4]) -> Option<Bounds> {
+    if !points.into_iter().flatten().all(f64::is_finite) {
+        return None;
+    }
+    let [start, first, second, end] = points;
+    let mut bounds = Bounds::points([start, end])?;
+    // A root next to the far endpoint can round to exactly 1. Solve in both
+    // directions so its small parameter is computed directly, never as 1 - t.
+    for controls in [points, [end, second, first, start]] {
+        if include_extrema(controls, &mut bounds).is_none() {
+            return Bounds::points(points);
+        }
+    }
+    Some(bounds)
+}
+
+fn include_extrema(points: [Wide; 4], bounds: &mut Bounds) -> Option<()> {
+    let [start, first, second, end] = points;
+    for axis in 0..2 {
+        // A stationary endpoint on an already bounded axis must not force a
+        // control-hull fallback on the other axis.
+        let extent = start[axis].min(end[axis])..=start[axis].max(end[axis]);
+        if extent.contains(&first[axis]) && extent.contains(&second[axis]) {
+            continue;
+        }
+        // Form the derivative / 3 from differences to cancel translations first.
+        let c = first[axis] - start[axis];
+        let middle = second[axis] - first[axis];
+        let last = end[axis] - second[axis];
+        let b = 2.0 * (middle - c);
+        let a = (last - middle) - (middle - c);
+        let mut include = |t: f64| {
+            if !t.is_finite() {
+                return None;
+            }
+            // Overlap the two passes around the midpoint to tolerate root rounding.
+            if t > 0.0 && t <= 0.75 {
+                let point = cubic_point(points, t);
+                if !point.into_iter().all(f64::is_finite) {
+                    return None;
+                }
+                // If cancellation could cost even f32 precision at the extremum,
+                // retain the hull instead of relying on the computed coordinate.
+                let magnitude = cubic_point(points.map(|p| p.map(f64::abs)), t)[axis];
+                if 16.0 * f64::EPSILON * magnitude
+                    > f64::from(f32::EPSILON) * point[axis].abs().max(1.0)
+                {
+                    return None;
+                }
+                bounds.include(point);
+            }
+            Some(())
+        };
+        if a == 0.0 {
+            if b != 0.0 {
+                include(-c / b)?;
+            }
+            continue;
+        }
+        let product = 4.0 * a * c;
+        let discriminant = b.mul_add(b, -product);
+        // A nearly cancelled discriminant cannot reliably separate the roots.
+        if !discriminant.is_finite()
+            || (product > 0.0 && discriminant.abs() <= 8.0 * f64::EPSILON * (b * b + product))
+        {
+            return None;
+        }
+        if discriminant >= 0.0 {
+            let q = -0.5 * (b + discriminant.sqrt().copysign(b));
+            include(q / a)?;
+            if q != 0.0 {
+                include(c / q)?;
+            }
+        }
+    }
+    Some(())
+}
+
 pub(super) fn dot(left: Wide, right: Wide) -> f64 {
     left[0] * right[0] + left[1] * right[1]
 }
@@ -202,4 +293,34 @@ pub(super) fn rect_axis(min: f64, max: f64) -> Option<(f32, f32)> {
         span = span.next_up();
     }
     (start + span).is_finite().then_some((start, span))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reversed_cubic_finds_an_extremum_closer_than_one_ulp_to_the_end() {
+        let points = [-10.0, -1e36, 1e19, -10.0].map(|x| [x, 0.0]);
+        let mut reversed = points;
+        reversed.reverse();
+        let bounds = cubic_tight_bounds(points).unwrap();
+        assert_eq!(bounds, cubic_tight_bounds(reversed).unwrap());
+        assert!((bounds.max[0] - 65.0).abs() < 1e-10, "{bounds:?}");
+        assert!(bounds.contains(cubic_point(reversed, 5e-18)));
+    }
+
+    #[test]
+    fn a_stationary_axis_does_not_loosen_the_other_axis() {
+        let points = [[0., 0.], [1., 4.], [1., 4.], [1., 0.]];
+        assert_eq!(cubic_tight_bounds(points).unwrap().max, [1., 3.]);
+    }
+
+    #[test]
+    fn ill_conditioned_extrema_use_the_finite_control_hull() {
+        for controls in [[-1.0, f64::MAX, -f64::MAX, 1.0], [-3e30, 1e30, 1e30, -3e30]] {
+            let points = controls.map(|x| [x, 0.0]);
+            assert_eq!(cubic_tight_bounds(points), Bounds::points(points));
+        }
+    }
 }
