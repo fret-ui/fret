@@ -101,12 +101,14 @@ impl ClipChildBands {
             {
                 self.local.clear();
             } else if old.order != stamp.order {
-                self.local.retain(|id, _| {
-                    revisions.contains_key(id)
-                        && tree
-                            .parent(*id)
-                            .is_some_and(|p| tree.children(p).len() >= BAND_THRESHOLD)
+                revisions.retain(|id, _| {
+                    tree.parent(*id)
+                        .is_some_and(|p| tree.children(p).len() >= BAND_THRESHOLD)
                 });
+                if revisions.capacity() > revisions.len().max(8) * 4 {
+                    revisions.shrink_to_fit();
+                }
+                self.local.retain(|id, _| revisions.contains_key(id));
                 if self.local.capacity() > self.local.len().max(8) * 4 {
                     self.local.shrink_to_fit();
                 }

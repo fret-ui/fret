@@ -93,6 +93,8 @@ impl Proof {
             pairs.sort_unstable();
             pairs.dedup();
         }
+        self.pairs
+            .retain(|p| self.excluded.binary_search(p).is_err());
         (self.pairs.len() + self.excluded.len() <= 2048).then_some(())
     }
 }
