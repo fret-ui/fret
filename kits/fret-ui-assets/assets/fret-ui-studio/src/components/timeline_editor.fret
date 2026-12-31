@@ -33,7 +33,7 @@ export skin StudioTimelineReadoutSkin(primary: Bool = false) {
     pad_x: $StudioTokens.space.sm
     font_family: $StudioTokens.font.mono
     font_size: $StudioTokens.font.size_sm
-    line_height: $StudioTokens.font.leading_snug
+    line_height: $StudioTokens.font.leading_none
     font_numeric: .tabular
     direction: .ltr
     color: $StudioTokens.text.secondary
@@ -144,6 +144,9 @@ component TimelineToggle(label: String, inout checked: Bool = state(false)) wrap
     event change(checked: Bool)
     row(
         w: .fit,
+        h: .fit,
+        pad_y: 1dp,
+        hit_slop: 2dp,
         align_y: .center,
         skin: StudioSelectionSkin(selected: checked),
         bg_clip: .padding_box,
@@ -319,8 +322,10 @@ export component TimelineEditor(
             grid(
                 w: .fit,
                 cols: [.fit, .fit, .fit],
-                gap: $StudioTokens.space.sm,
-                pad: $StudioTokens.space.sm,
+                gap_x: $StudioTokens.space.sm,
+                gap_y: $StudioTokens.space.xs,
+                pad_x: $StudioTokens.space.sm,
+                pad_y: $StudioTokens.space.xs,
                 align_y: .center,
             ) {
                 row(

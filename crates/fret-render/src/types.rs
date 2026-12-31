@@ -183,11 +183,15 @@ impl Rect {
         {
             return None;
         }
-        let x = self.x.max(other.x);
-        let y = self.y.max(other.y);
-        let width = (self.x + self.width).min(other.x + other.width) - x;
-        let height = (self.y + self.height).min(other.y + other.height) - y;
-        (width > 0.0 && height > 0.0).then_some(Self::new(x, y, width, height))
+        let x0 = f64::from(self.x).max(f64::from(other.x));
+        let y0 = f64::from(self.y).max(f64::from(other.y));
+        let x1 = (f64::from(self.x) + f64::from(self.width))
+            .min(f64::from(other.x) + f64::from(other.width));
+        let y1 = (f64::from(self.y) + f64::from(self.height))
+            .min(f64::from(other.y) + f64::from(other.height));
+        let width = (x1 - x0) as f32;
+        let height = (y1 - y0) as f32;
+        (width > 0.0 && height > 0.0).then_some(Self::new(x0 as f32, y0 as f32, width, height))
     }
 
     /// Translates the rectangle by the supplied offset.
@@ -674,5 +678,12 @@ mod tests {
             valid.intersection(Rect::new(4.0, 5.0, 10.0, 10.0)),
             Some(Rect::new(4.0, 5.0, 6.0, 5.0))
         );
+    }
+
+    #[test]
+    fn rect_intersection_preserves_unclipped_extent_under_fractional_origin() {
+        let inner = Rect::new(221.0, 249.8, 175.0, 40.0);
+        let viewport = Rect::new(0.0, 0.0, 672.0, 560.0);
+        assert_eq!(inner.intersection(viewport), Some(inner));
     }
 }

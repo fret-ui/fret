@@ -118,7 +118,7 @@ export component DockTabBar(
         on change(key) => emit self::change(key)
         row(
             skin: DockTabBarHeaderSkin,
-            h: clamp(max($StudioDensityTokens.density.chrome, 1.8rem), .fit, 64dp),
+            h: clamp(max($StudioDensityTokens.density.chrome, 1.35rem), .fit, 64dp),
             gap: $StudioTokens.space.sm,
         ) @container(axis: .inline) {
             scroll_view(
