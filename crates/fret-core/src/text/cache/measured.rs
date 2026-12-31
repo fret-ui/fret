@@ -4,8 +4,8 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use super::{
-    AvailableSpace, LayoutKey, Length, MeasuredText, ResolvedTextStyle, TextContent, TextStyle,
-    entries::Entries, spilled_bytes,
+    AvailableSpace, LayoutKey, Length, MeasuredText, ResolvedTextStyle, TextContent, TextDirection,
+    TextStyle, entries::Entries, spilled_bytes,
 };
 
 #[derive(Clone, Copy)]
@@ -183,7 +183,8 @@ impl MeasuredTemplates {
 
     pub(super) fn eligible(input: MeasureInput<'_>) -> bool {
         let style = input.style;
-        input.text.len() <= TEMPLATE_BYTES
+        style.direction != TextDirection::Rtl
+            && input.text.len() <= TEMPLATE_BYTES
             && style.font_family.len() <= 22
             && style.locale.is_none_or(|l| l.len() <= 22)
             && style.decoration == Default::default()
@@ -208,20 +209,19 @@ impl MeasuredTemplates {
     }
 
     pub(super) fn get(
-        &self,
+        &mut self,
         index: usize,
         width: AvailableSpace,
         metrics: &mut Metrics,
     ) -> Option<MeasuredText> {
         let t = &self.0[index];
         metrics.merge(t.metrics);
-        if let AvailableSpace::Definite(w) = width
-            && let Some((bits, size)) = t.definite
-            && bits == w.to_bits()
-        {
-            return Some(size);
-        }
-        metrics.get(width, t.scale)
+        let size = match (width, t.definite) {
+            (AvailableSpace::Definite(w), Some((bits, size))) if bits == w.to_bits() => size,
+            _ => metrics.get(width, t.scale)?,
+        };
+        self.0[..=index].rotate_right(1);
+        Some(size)
     }
 
     pub(super) fn store(
@@ -233,7 +233,7 @@ impl MeasuredTemplates {
         metrics: Metrics,
     ) {
         if let Some(i) = index {
-            self.0.swap(0, i);
+            self.0[..=i].rotate_right(1);
         } else {
             if self.0.len() == TEMPLATE_COUNT {
                 self.0.pop();
@@ -335,6 +335,37 @@ mod tests {
         let mut cache = TextLayoutCache::with_budget(bytes);
         assert_eq!(cache.register_font_bytes(ttf_noto_sans::REGULAR), 1);
         cache
+    }
+
+    #[test]
+    fn template_hits_and_updates_preserve_recency_and_exclude_rtl() {
+        let style = TextStyle::default();
+        let input = |text| MeasureInput {
+            text,
+            style: style.resolved(14.),
+            scale: 1.,
+            font_rev: 0,
+        };
+        let rtl = TextStyle::default().with(|s| s.direction = TextDirection::Rtl);
+        assert!(!MeasuredTemplates::eligible(MeasureInput {
+            style: rtl.resolved(14.),
+            ..input("ID 1")
+        }));
+        let mut templates = MeasuredTemplates::default();
+        let size = MeasuredText {
+            lines: 1,
+            size: (20., 14.),
+            first_line: None,
+        };
+        let width = AvailableSpace::Definite(40.);
+        for label in ["A1", "B1", "C1"] {
+            templates.store(None, input(label), width, size, Metrics::default());
+        }
+        templates.store(Some(2), input("A2"), width, size, Metrics::default());
+        assert_eq!(templates.find(input("C2")), Some(1));
+        templates.get(2, width, &mut Metrics::default()).unwrap();
+        assert_eq!(templates.find(input("B2")), Some(0));
+        assert_eq!(templates.find(input("A2")), Some(1));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::super::{
 };
 use crate::{
     NodeId, NodeKind, UiTree,
-    spatial::{BAND_THRESHOLD, ChildBands, Envelope, LocalBands, PixelGrid, snap_world},
+    spatial::{BAND_THRESHOLD, BandFrame, ChildBands, LocalBands, PixelGrid, snap_world},
     text::TextLayoutCache,
 };
 use fret_render::{
@@ -37,6 +37,8 @@ struct BandStamp {
     ink_extent: u64,
     global: u64,
     scale_bits: u32,
+    root_font_size_bits: u32,
+    snapped: bool,
     fonts: FontScope,
 }
 
@@ -49,12 +51,10 @@ struct LocalKey {
 
 #[derive(Debug)]
 struct PaintFrame {
-    local: Option<(LocalKey, f32)>,
-    nested: bool,
+    band: BandFrame<LocalKey>,
     index: usize,
     clipped: bool,
     indexed: bool,
-    envelope: Envelope,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +80,8 @@ impl ClipChildBands {
             ink_extent: tree.surface_paint_revision(root).ink_extent,
             global: tree.global_paint_revision(),
             scale_bits: scale.to_bits(),
+            root_font_size_bits: tree.layout_font_size(root).to_bits(),
+            snapped: tree.screen_snap(root).is_some(),
             fonts,
         };
         if self.stamp == Some(stamp) {
@@ -89,15 +91,22 @@ impl ClipChildBands {
         {
             self.evaluations = 0;
         }
+        let mut revisions = tree.paint_band_revisions();
         if let Some(old) = self.stamp {
             if old.fonts != fonts
                 || old.scale_bits != stamp.scale_bits
+                || old.root_font_size_bits != stamp.root_font_size_bits
+                || old.snapped != stamp.snapped
                 || old.global != stamp.global
             {
                 self.local.clear();
             } else if old.order != stamp.order {
-                self.local
-                    .retain(|&id, _| tree.local_band_revision(id).is_some());
+                self.local.retain(|id, _| {
+                    revisions.contains_key(id)
+                        && tree
+                            .parent(*id)
+                            .is_some_and(|p| tree.children(p).len() >= BAND_THRESHOLD)
+                });
                 if self.local.capacity() > self.local.len().max(8) * 4 {
                     self.local.shrink_to_fit();
                 }
@@ -123,65 +132,49 @@ impl ClipChildBands {
                 group.starts.clear();
                 group.intervals.clear();
             }
-            let mut rect = tree.local_bounds(id).unwrap_or_default();
+            let rect = tree.local_bounds(id).unwrap_or_default();
             let local =
-                if !indexed && node.end > i + 1 && self.stack.last().is_some_and(|p| p.indexed) {
-                    tree.local_band_revision(id).map(|revision| {
-                        let key = LocalKey {
-                            revision,
-                            size: [rect.width, rect.height],
-                            nodes: node.end - i,
-                        };
-                        (key, std::mem::take(&mut rect.y))
-                    })
-                } else {
-                    None
-                };
-            let cached = local.and_then(|(key, _)| self.local.get(&id)?.get(&key));
-            let edges = if cached.is_some() {
-                cached
-            } else if clipped {
+                !indexed && node.end > i + 1 && self.stack.last().is_some_and(|p| p.indexed);
+            let key = local.then(|| LocalKey {
+                revision: *revisions
+                    .entry(id)
+                    .or_insert_with(crate::tree::next_identity),
+                size: [rect.width, rect.height],
+                nodes: node.end - i,
+            });
+            let (band, cached) = BandFrame::begin(&self.local, id, indexed, key, rect, |rect| {
+                if !clipped {
+                    return None;
+                }
                 #[cfg(test)]
                 {
                     self.evaluations += 1;
                 }
                 paint_envelope(tree, surface, id, rect, scale, fonts)
-            } else {
-                None
-            };
+            });
             self.stack.push(PaintFrame {
-                local,
-                nested: indexed,
+                band,
                 index: i,
                 clipped,
                 indexed,
-                envelope: Envelope { y: rect.y, edges },
             });
-            i = if cached.is_some() { node.end } else { i + 1 };
-            while let Some(mut frame) = self.stack.pop_if(|frame| nodes[frame.index].end == i) {
-                if let Some((key, y)) = frame.local {
-                    if !frame.nested && frame.envelope.edges.is_some() {
-                        self.local
-                            .entry(nodes[frame.index].id)
-                            .or_default()
-                            .remember(key, frame.envelope.edges);
-                    }
-                    frame.envelope.translate(y);
-                }
+            i = if cached { node.end } else { i + 1 };
+            while let Some(frame) = self.stack.pop_if(|frame| nodes[frame.index].end == i) {
+                let edges = frame.band.finish(
+                    &mut self.local,
+                    nodes[frame.index].id,
+                    self.stack.last_mut().map(|p| &mut p.band),
+                );
                 if frame.indexed {
                     let group = self.groups.entry(frame.index + 1).or_default();
                     group.starts.push(i);
                     crate::spatial::shrink_sparse(&mut group.starts);
                     group.intervals.finish();
                 }
-                if let Some(parent) = self.stack.last_mut() {
-                    parent.nested |= frame.nested;
-                    parent.envelope.include(frame.envelope);
-                    if parent.indexed {
-                        let group = self.groups.entry(parent.index + 1).or_default();
-                        group.starts.push(frame.index);
-                        group.intervals.push(frame.envelope.edges);
-                    }
+                if let Some(parent) = self.stack.last().filter(|p| p.indexed) {
+                    let group = self.groups.entry(parent.index + 1).or_default();
+                    group.starts.push(frame.index);
+                    group.intervals.push(edges);
                 }
             }
         }
@@ -969,4 +962,197 @@ fn reordered_rows_reuse_local_bands_and_match_a_cold_walk() {
     let leaf = tree.children(rows[3])[0];
     tree.set_paint_transform(leaf, Some(Affine2d::translation([0., -40.])));
     draw(&mut tree, 120., false);
+}
+
+#[cfg(test)]
+mod local_band_tests {
+    use super::*;
+    use crate::{
+        NodeStyle,
+        layout::{FlexDirection, LayoutPass, Length, Overflow, Position, ViewportMetrics},
+        text::TextStyle,
+    };
+    use fret_render::{Icon, IconPath, IconStyle, QuadDecoration};
+
+    fn stroke() -> NodeKind {
+        NodeKind::Icon(
+            Icon::new([IconPath::new("M0 0H10", IconStyle::Stroke { width: 4. })])
+                .with_view_box(Rect::new(0., 0., 10., 10.)),
+        )
+    }
+
+    struct Scene {
+        tree: UiTree,
+        root: NodeId,
+        row: NodeId,
+        leaf: NodeId,
+        text: TextLayoutCache,
+        order: PaintOrder,
+    }
+
+    impl Scene {
+        fn new(kind: NodeKind) -> Self {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_direction = FlexDirection::Column;
+                    s.overflow_y = Overflow::Scroll;
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Px(60.);
+                }),
+            );
+            for _ in 0..BAND_THRESHOLD {
+                tree.spawn_child(
+                    root,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Px(80.);
+                        s.height = Length::Px(20.);
+                        s.flex_shrink = 0.;
+                    }),
+                )
+                .unwrap();
+            }
+            let row = tree.children(root)[2];
+            let leaf = tree
+                .spawn_child(
+                    row,
+                    kind,
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Px(60.);
+                        s.height = Length::Px(20.);
+                        s.flex_shrink = 0.;
+                    }),
+                )
+                .unwrap();
+            Self {
+                tree,
+                root,
+                row,
+                leaf,
+                text: TextLayoutCache::new(),
+                order: PaintOrder::default(),
+            }
+        }
+
+        fn layout(&mut self, width: f32, font: f32) {
+            let mut view = ViewportMetrics::new([width, 60.]);
+            view.root_font_size = font;
+            self.tree.layout(
+                LayoutPass::new(view)
+                    .for_surface(UiSurface::Offscreen {
+                        width,
+                        height: 60.,
+                        scale_factor: 1.,
+                    })
+                    .with_text(&mut self.text, 1.),
+            );
+            assert!(self.tree.screen_snap(self.root).is_none());
+        }
+
+        fn refresh(&mut self) {
+            let order = &mut self.order;
+            order.refresh(&self.tree, self.root, &mut Vec::new(), true);
+            let fonts = self.text.font_scope();
+            order
+                .bands
+                .refresh(&self.tree, self.root, &order.nodes, 1., fonts);
+            let mut cold = ClipChildBands::default();
+            cold.refresh(&self.tree, self.root, &order.nodes, 1., fonts);
+            assert_eq!(order.bands.groups[&1].intervals, cold.groups[&1].intervals);
+        }
+
+        fn warm(&mut self) {
+            self.layout(100., 12.);
+            self.refresh();
+            assert!(self.order.bands.local.contains_key(&self.row));
+        }
+    }
+
+    #[test]
+    fn fixed_rem_text_recomputes_ink_when_root_font_changes() {
+        let mut scene = Scene::new(NodeKind::Text("x".into()));
+        scene.text.register_font_bytes(font_test_data::AHEM);
+        scene
+            .tree
+            .set_text_style(
+                scene.leaf,
+                Some(TextStyle::default().with(|s| {
+                    s.font_size = Length::Rem(1.);
+                    s.font_family = "Ahem".into();
+                })),
+            )
+            .unwrap();
+        scene.warm();
+        let bounds = scene.tree.bounds(scene.leaf);
+        let before = scene.order.bands.groups[&1].intervals.clone();
+        scene.layout(100., 40.);
+        assert_eq!(scene.tree.bounds(scene.leaf), bounds);
+        scene.refresh();
+        assert_ne!(scene.order.bands.groups[&1].intervals, before);
+    }
+
+    #[test]
+    fn enabling_snap_at_unit_scale_makes_stroked_rows_exceptional() {
+        let mut scene = Scene::new(stroke());
+        scene.warm();
+        assert!(scene.tree.set_screen_pixel_grid(scene.root, 1., [0.; 2]));
+        scene.refresh();
+        assert_eq!(scene.order.bands.groups[&1].intervals.exceptions(), &[2]);
+    }
+
+    #[test]
+    fn percentage_padding_changes_ink_inside_an_unchanged_row() {
+        let mut scene = Scene::new(NodeKind::Box);
+        scene.tree.set_kind(scene.row, stroke()).unwrap();
+        scene
+            .tree
+            .node_mut(scene.row)
+            .unwrap()
+            .edit_style(|s| s.padding.top = Length::Percent(10.))
+            .unwrap();
+        scene
+            .tree
+            .node_mut(scene.leaf)
+            .unwrap()
+            .edit_style(|s| {
+                s.position = Position::Absolute;
+                s.inset.top = Length::Px(0.);
+                s.inset.left = Some(Length::Px(0.));
+                s.height = Length::Px(4.);
+            })
+            .unwrap();
+        scene.warm();
+        let bounds = scene.tree.bounds(scene.row);
+        let before = scene.order.bands.groups[&1].intervals.clone();
+        let content = scene.tree.content_bounds(scene.row);
+        let child = scene.tree.local_bounds(scene.leaf);
+        scene.layout(150., 12.);
+        assert_eq!(scene.tree.bounds(scene.row), bounds);
+        assert_eq!(scene.tree.local_bounds(scene.leaf), child);
+        assert_ne!(scene.tree.content_bounds(scene.row), content);
+        scene.refresh();
+        assert_ne!(scene.order.bands.groups[&1].intervals, before);
+    }
+
+    #[test]
+    fn paint_only_changes_repopulate_local_bands_without_input_or_layout() {
+        let mut scene = Scene::new(NodeKind::Box);
+        scene.warm();
+        for width in [5., 10.] {
+            scene
+                .tree
+                .node_mut(scene.leaf)
+                .unwrap()
+                .edit_style(|s| {
+                    s.decoration = Some(QuadDecoration::default().with(|d| d.ring_width = width));
+                })
+                .unwrap();
+            scene.refresh();
+            scene.tree.ink_extent_changed(scene.root);
+            scene.refresh();
+            assert_eq!(scene.order.bands.evaluations, BAND_THRESHOLD);
+        }
+    }
 }

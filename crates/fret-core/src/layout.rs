@@ -4730,7 +4730,7 @@ fn publish_layout(
         }
         if !geometry_changed {
             // Paint also uses the published padding, border, gutter, direction and reveal box.
-            tree.mark_layout_paint(id);
+            tree.mark_subtree_paint(id);
         }
         if geometry_changed || scroll_changed || post == PostState::ScrollChanged {
             let surface = scope

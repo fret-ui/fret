@@ -4,6 +4,7 @@ use fret_render::{
     Affine2d, BorderWidths, ClipBox, ClipContour, ClipPolygon, Corners, Homography2d, PixelSnap,
     Rect,
 };
+use rustc_hash::FxHashMap;
 use slotmap::SparseSecondaryMap;
 
 use crate::{
@@ -870,7 +871,7 @@ pub(crate) const BAND_THRESHOLD: usize = 32;
 /// Conservative sibling intervals in traversal order. Exceptional subtrees are
 /// kept separately so a moving child cannot widen every subsequent prefix.
 #[derive(Debug, Default)]
-#[cfg_attr(test, derive(PartialEq))]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) struct ChildBands {
     edges: Vec<[f32; 2]>,
     always: Vec<usize>,
@@ -923,13 +924,13 @@ pub(crate) fn shrink_sparse<T>(items: &mut Vec<T>) {
 /// Coordinates are relative to the parent. A single unbounded descendant
 /// makes this branch exceptional, without widening the adjacent siblings.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Envelope {
-    pub(crate) y: f32,
-    pub(crate) edges: Option<[f32; 2]>,
+struct Envelope {
+    y: f32,
+    edges: Option<[f32; 2]>,
 }
 
 impl Envelope {
-    pub(crate) fn include(&mut self, child: Self) {
+    fn include(&mut self, child: Self) {
         self.edges = self
             .edges
             .zip(child.edges)
@@ -945,14 +946,14 @@ pub(crate) struct LocalBands<K> {
 }
 
 impl<K: PartialEq> LocalBands<K> {
-    pub(crate) fn get(&self, key: &K) -> Option<[f32; 2]> {
+    fn get(&self, key: &K) -> Option<[f32; 2]> {
         self.slots
             .iter()
             .flatten()
             .find(|(k, _)| k == key)
             .map(|(_, edges)| *edges)
     }
-    pub(crate) fn remember(&mut self, key: K, edges: Option<[f32; 2]>) {
+    fn remember(&mut self, key: K, edges: Option<[f32; 2]>) {
         if let Some(edges) = edges.filter(|e| e.iter().all(|v| v.is_finite()))
             && self.get(&key).is_none()
         {
@@ -962,28 +963,67 @@ impl<K: PartialEq> LocalBands<K> {
     }
 }
 
+/// A cached row is accumulated in its own coordinates. A nested group
+/// must be visited even if all its descendants have bounded ink.
 #[derive(Debug)]
-struct LocalHit {
-    revision: u64,
-    bands: LocalBands<[f32; 2]>,
+pub(crate) struct BandFrame<K> {
+    local: Option<(K, f32)>,
+    pub(crate) nested: bool,
+    envelope: Envelope,
 }
 
-impl Envelope {
-    pub(crate) fn translate(&mut self, y: f32) {
-        self.edges = self.edges.map(|e| e.map(|v| v + y));
-        self.y = y;
+impl<K: Default + PartialEq> BandFrame<K> {
+    pub(crate) fn begin(
+        cache: &FxHashMap<NodeId, LocalBands<K>>,
+        id: NodeId,
+        indexed: bool,
+        key: Option<K>,
+        mut rect: Rect,
+        evaluate: impl FnOnce(Rect) -> Option<[f32; 2]>,
+    ) -> (Self, bool) {
+        let local = key.map(|key| (key, std::mem::take(&mut rect.y)));
+        let cached = local.as_ref().and_then(|(key, _)| cache.get(&id)?.get(key));
+        let edges = cached.or_else(|| evaluate(rect));
+        (
+            Self {
+                local,
+                nested: indexed,
+                envelope: Envelope { y: rect.y, edges },
+            },
+            cached.is_some(),
+        )
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        cache: &mut FxHashMap<NodeId, LocalBands<K>>,
+        id: NodeId,
+        parent: Option<&mut Self>,
+    ) -> Option<[f32; 2]> {
+        if let Some((key, y)) = self.local {
+            if !self.nested && self.envelope.edges.is_some() {
+                cache
+                    .entry(id)
+                    .or_default()
+                    .remember(key, self.envelope.edges);
+            }
+            self.envelope.edges = self.envelope.edges.map(|e| e.map(|v| v + y));
+        }
+        if let Some(parent) = parent {
+            parent.nested |= self.nested;
+            parent.envelope.include(self.envelope);
+        }
+        self.envelope.edges
     }
 }
 
 #[derive(Debug)]
 struct HitFrame {
-    local: bool,
-    nested: bool,
+    band: BandFrame<[f32; 2]>,
     id: NodeId,
     next: usize,
     clipped: bool,
     indexed: bool,
-    envelope: Envelope,
 }
 
 #[derive(Debug, Default)]
@@ -995,7 +1035,7 @@ struct HitGroup {
 
 #[derive(Debug, Default)]
 struct HitBands {
-    local: rustc_hash::FxHashMap<NodeId, LocalHit>,
+    local: FxHashMap<NodeId, LocalBands<[f32; 2]>>,
     #[cfg(test)]
     evaluations: usize,
     order: Option<u64>,
@@ -1032,45 +1072,24 @@ impl HitBands {
         } else if children.len() >= BAND_THRESHOLD {
             self.groups.remove(id);
         }
-        let mut rect = tree.spatial.bounds[id];
+        let rect = tree.spatial.bounds[id];
         let local =
             !indexed && !children.is_empty() && self.stack.last().is_some_and(|p| p.indexed);
-        if local {
-            rect.y = 0.;
-            let row = self.local.entry(id).or_insert_with(|| LocalHit {
-                revision: crate::tree::next_identity(),
-                bands: Default::default(),
-            });
-            if let Some(edges) = row.bands.get(&[rect.width, rect.height]) {
-                self.stack.push(HitFrame {
-                    id,
-                    next: children.len(),
-                    clipped,
-                    indexed,
-                    local,
-                    nested: false,
-                    envelope: Envelope {
-                        y: 0.,
-                        edges: Some(edges),
-                    },
-                });
-                return;
+        let key = local.then_some([rect.width, rect.height]);
+        let (band, cached) = BandFrame::begin(&self.local, id, indexed, key, rect, |rect| {
+            #[cfg(test)]
+            {
+                self.evaluations += 1;
             }
-        }
-        #[cfg(test)]
-        {
-            self.evaluations += 1;
-        }
-        let edges = (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
-            .then_some([rect.y, rect.y + rect.height]);
+            (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
+                .then_some([rect.y, rect.y + rect.height])
+        });
         self.stack.push(HitFrame {
-            local,
-            nested: indexed,
+            band,
             id,
-            next: 0,
+            next: if cached { children.len() } else { 0 },
             clipped,
             indexed,
-            envelope: Envelope { y: rect.y, edges },
         });
     }
 
@@ -1086,7 +1105,7 @@ impl HitBands {
                 frame.next += 1;
                 let clipped = frame.clipped;
                 if tree.layers().is_layer_root(child) {
-                    frame.nested = true;
+                    frame.band.nested = true;
                     if frame.indexed {
                         self.groups[frame.id].intervals.push(None);
                     }
@@ -1095,28 +1114,19 @@ impl HitBands {
                 }
                 continue;
             }
-            let Some(mut frame) = self.stack.pop() else {
+            let Some(frame) = self.stack.pop() else {
                 break;
             };
-            if frame.local {
-                let rect = tree.spatial.bounds[frame.id];
-                if !frame.nested
-                    && let Some(row) = self.local.get_mut(&frame.id)
-                {
-                    row.bands
-                        .remember([rect.width, rect.height], frame.envelope.edges);
-                }
-                frame.envelope.translate(rect.y);
-            }
             if frame.indexed {
                 self.groups[frame.id].intervals.finish();
             }
-            if let Some(parent) = self.stack.last_mut() {
-                parent.nested |= frame.nested;
-                if parent.indexed {
-                    self.groups[parent.id].intervals.push(frame.envelope.edges);
-                }
-                parent.envelope.include(frame.envelope);
+            let edges = frame.band.finish(
+                &mut self.local,
+                frame.id,
+                self.stack.last_mut().map(|p| &mut p.band),
+            );
+            if let Some(parent) = self.stack.last().filter(|p| p.indexed) {
+                self.groups[parent.id].intervals.push(edges);
             }
         }
     }
@@ -1128,13 +1138,32 @@ impl UiTree {
         self.spatial.hit.evaluations
     }
 
-    pub(crate) fn local_band_revision(&self, id: NodeId) -> Option<u64> {
-        self.spatial.hit.local.get(&id).map(|row| row.revision)
+    // Paint extraction borrows the tree immutably. Register only indexed rows,
+    // once per refresh, independently of whether a hit index was ever built.
+    pub(crate) fn paint_band_revisions(&self) -> std::sync::MutexGuard<'_, FxHashMap<NodeId, u64>> {
+        self.spatial
+            .paint_bands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    // The hit and paint indices share the same invalidation fence. Local
-    // placement of the row itself is supplied by the caller at every rebuild.
-    pub(crate) fn invalidate_band_path(&mut self, id: NodeId) {
+    pub(crate) fn invalidate_paint_band_path(&mut self, id: NodeId) {
+        let revisions = self
+            .spatial
+            .paint_bands
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if revisions.is_empty() {
+            return;
+        }
+        let mut cursor = Some(id);
+        while let Some(node) = cursor {
+            revisions.remove(&node);
+            cursor = self.links.get(node).and_then(|links| links.parent);
+        }
+    }
+
+    pub(crate) fn invalidate_hit_band_path(&mut self, id: NodeId) {
         if self.spatial.hit.local.is_empty() {
             return;
         }
@@ -1160,7 +1189,8 @@ impl UiTree {
     }
 
     pub(crate) fn band_geometry_changed(&mut self, id: NodeId) {
-        self.invalidate_band_path(id);
+        self.invalidate_hit_band_path(id);
+        self.invalidate_paint_band_path(id);
         if self
             .ancestors(id)
             .skip(1)
@@ -1266,6 +1296,7 @@ impl UiTree {
 #[derive(Debug, Default)]
 pub(crate) struct SpatialCache {
     hit: HitBands,
+    paint_bands: std::sync::Mutex<FxHashMap<NodeId, u64>>,
     bounds: DenseColumn<Rect>,
     transformed: SparseSecondaryMap<NodeId, TransformSpace>,
     paint_transforms: SparseSecondaryMap<NodeId, Affine2d>,
@@ -1282,6 +1313,10 @@ impl SpatialCache {
 
     pub(crate) fn remove(&mut self, id: NodeId) {
         self.hit.local.remove(&id);
+        self.paint_bands
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         self.transformed.remove(id);
         self.paint_transforms.remove(id);
     }
@@ -1295,6 +1330,7 @@ impl SpatialCache {
         record: &mut dyn FnMut(&'static str, &mut dyn FnMut()),
     ) {
         release_column(record, "spatial.hit", self.hit);
+        release_column(record, "spatial.paint_bands", self.paint_bands);
         release_column(record, "spatial.bounds", self.bounds);
         release_column(record, "spatial.transformed", self.transformed);
         release_column(record, "spatial.paint_transforms", self.paint_transforms);
@@ -2973,6 +3009,67 @@ mod tests {
             }
             assert!(!tree.spatial.dirty_transforms);
             assert!(tree.spatial.dirty_affine_roots.is_empty());
+        }
+    }
+
+    #[test]
+    fn hit_slop_invalidates_cached_scroll_rows_but_colors_do_not() {
+        use crate::layout::{EdgeInsets, FlexDirection, LayoutPass, Length, ViewportMetrics};
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.overflow_y = Overflow::Scroll;
+                s.flex_direction = FlexDirection::Column;
+            }),
+        );
+        for _ in 0..BAND_THRESHOLD {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.height = Length::Px(20.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        }
+        let row = tree.children(root)[2];
+        let child = tree
+            .spawn_child(
+                row,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(40.);
+                    s.height = Length::Px(20.);
+                }),
+            )
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100., 60.])));
+        let point = [10., 34.];
+        assert_eq!(tree.hit_test(root, point), Some(tree.children(root)[1]));
+        tree.set_background(child, fret_render::Color::WHITE)
+            .unwrap();
+        tree.set_text_color(row, fret_render::Color::BLACK).unwrap();
+        assert!(tree.spatial.hit.local.contains_key(&row));
+        for slop in [10., 0.] {
+            tree.node_mut(child)
+                .unwrap()
+                .edit_style(|s| s.hit_slop = EdgeInsets::all(Length::Px(slop)))
+                .unwrap();
+            assert!(tree.hit_bands(root).is_none());
+            let linear = tree.hit_test(root, point);
+            assert_eq!(
+                linear,
+                Some(if slop > 0. {
+                    child
+                } else {
+                    tree.children(root)[1]
+                })
+            );
+            tree.refresh_hit_bands();
+            assert!(tree.hit_bands(root).is_some());
+            assert_eq!(tree.hit_test(root, point), linear);
         }
     }
 

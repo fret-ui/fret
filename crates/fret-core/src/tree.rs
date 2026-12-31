@@ -2017,6 +2017,7 @@ impl UiTree {
         decorative: bool,
     ) -> Result<(), TreeError> {
         if decorative
+            && !self.kinds.has_cached_text(id)
             && !self.text_edits.contains_key(id)
             && matches!(self.text_content(id), Some(TextContent::Plain(old)) if old == text.as_str())
         {
@@ -2409,6 +2410,7 @@ impl UiTree {
             self.band_geometry_changed(id);
         }
         if old.hit.4 != new.hit.4 {
+            self.invalidate_hit_band_path(id);
             self.dirty_hit_branch(id);
         }
         if old.hit.2 != new.hit.2 {
@@ -2718,7 +2720,14 @@ impl UiTree {
                         }
                     }
                 }
-                self.mark_subtree_paint(id);
+                if cause == InvalidationCause::Topology {
+                    self.invalidate_hit_band_path(id);
+                }
+                if color_only {
+                    self.advance_paint_revision(id);
+                } else {
+                    self.mark_subtree_paint(id);
+                }
             }
             if flags.intersects(TEXT_LAYOUT) {
                 self.dirty_visuals = true;
@@ -2746,7 +2755,7 @@ impl UiTree {
     }
 
     pub(crate) fn ink_extent_changed(&mut self, id: NodeId) {
-        self.invalidate_band_path(id);
+        self.invalidate_paint_band_path(id);
         let surface = self.layout_surface_root(id);
         if let Some(entry) = self.surface_paint.entry(surface) {
             let revision = entry.or_default();
@@ -2782,13 +2791,14 @@ impl UiTree {
 
     /// Retained paint stamps advance independently of the transient dirty queue.
     pub(crate) fn mark_subtree_paint(&mut self, id: NodeId) {
-        self.invalidate_band_path(id);
+        self.invalidate_paint_band_path(id);
         self.advance_paint_revision(id);
     }
 
     pub(crate) fn mark_layout_paint(&mut self, id: NodeId) {
         if let Some(parent) = self.parent(id) {
-            self.invalidate_band_path(parent);
+            self.invalidate_hit_band_path(parent);
+            self.invalidate_paint_band_path(parent);
         }
         self.advance_paint_revision(id);
     }
@@ -3526,6 +3536,22 @@ fn removing_child_subtrees_validates_the_whole_batch_and_keeps_sibling_order()
 
 #[cfg(test)]
 std::thread_local! {static TEXT_LAYOUT_PROOFS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+
+#[test]
+fn decorative_update_materializes_equal_scratch_text_on_intrinsic_nodes() -> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("old".into()), NodeStyle::default());
+    let next = tree.push_scratch_str("fresh").unwrap();
+    assert!(tree.set_node_text_from_scratch(id, next));
+    tree.set_text_decorative_fixed(id, "fresh")?;
+    assert_eq!(tree.kind(id), Some(&NodeKind::Text("fresh".into())));
+    assert!(matches!(
+        tree.text_content(id),
+        Some(TextContent::Plain("fresh"))
+    ));
+    assert!(!tree.kinds.has_cached_text(id));
+    Ok(())
+}
 
 #[test]
 fn unchanged_decorative_text_skips_layout_proof() -> Result<(), TreeError> {

@@ -2459,7 +2459,7 @@ mod single_line {
                 && i.stretch
             {
                 // Percentage constraints resolve again against the final inner size.
-                let max = if self.inner == self.basis_parent {
+                let max = if self.inner.height == self.basis_parent.height {
                     max
                 } else {
                     let s = tree.outer_style(node_id(i.id));

@@ -3089,10 +3089,14 @@ impl TextLayoutCache {
         } else {
             None
         };
-        let home = self
-            .shaper
-            .short_layouts
-            .slot(input.text, input.style, input.scale);
+        // Equivalent counters share metrics without retaining a shape per spelling.
+        let home = if template.is_some() {
+            None
+        } else {
+            self.shaper
+                .short_layouts
+                .slot(input.text, input.style, input.scale)
+        };
         if let Some(shared) = home.and_then(|slot| {
             self.shaper
                 .short_layouts
@@ -5995,6 +5999,10 @@ mod shared_text_tests {
                     "re",
                     "rd",
                     "P00   42",
+                    "    Mesh  /  Object 42",
+                    "  P00   42",
+                    " ",
+                    "   ",
                     "Message 1000000",
                     "Web store",
                     "Open",
@@ -6040,7 +6048,14 @@ mod shared_text_tests {
                         a.glyphs.last().unwrap().key.font_id
                     );
                 }
-                let reject = text.contains(['`', '́', 'ש', 'ב', '漢']);
+                if text.trim().is_empty() {
+                    assert_eq!(
+                        a.layout.full_width().to_bits(),
+                        b.layout.full_width().to_bits()
+                    );
+                    assert_eq!(a.layout.width().to_bits(), b.layout.width().to_bits());
+                }
+                let reject = text.ends_with(' ') || text.contains(['`', '́', 'ש', 'ב', '漢']);
                 assert_eq!(a.numeric.is_none(), reject, "{text:?}");
                 if let Some(line) = a.numeric {
                     assert_eq!(b.layout.len(), line.measured.lines);
@@ -6084,6 +6099,84 @@ mod shared_text_tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn desktop_counter_profiles_match_parley_with_and_without_digit_kerning() {
+        let Some(windows) = std::env::var_os("WINDIR") else {
+            return;
+        };
+        let fonts = std::path::Path::new(&windows).join("Fonts");
+        for file in ["segoeui.ttf", "arial.ttf", "consola.ttf"] {
+            let Ok(bytes) = std::fs::read(fonts.join(file)) else {
+                continue;
+            };
+            let mut actual = TextLayoutCache::new();
+            let mut oracle = TextLayoutCache::new();
+            for cache in [&mut actual, &mut oracle] {
+                assert_eq!(cache.register_font_bytes(&bytes), 1);
+            }
+            let mut tree = UiTree::new();
+            let key = (
+                tree.id(),
+                tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+            );
+            let style = TextStyle::default();
+            let style = style.resolved(14.);
+            for value in ["42", "11", "111", "    Mesh  /  Object 42", "  P00   42"] {
+                let a = actual.shape(
+                    key,
+                    value.into(),
+                    style,
+                    (None, 1.),
+                    TextPresentation::default(),
+                    (ShapePurpose::Display, false),
+                );
+                let b = oracle.shape(
+                    key,
+                    value.into(),
+                    style,
+                    (None, 1.),
+                    TextPresentation::default(),
+                    (ShapePurpose::Display, true),
+                );
+                assert_eq!(a.glyphs, b.glyphs, "{file} {value}");
+                if let Some(line) = a.numeric {
+                    assert_eq!(
+                        bits(line.measured),
+                        bits(MeasuredText::new(
+                            &b.layout,
+                            b.layout.width(),
+                            1,
+                            b.cap_trim,
+                            None
+                        )),
+                        "{file} {value}"
+                    );
+                } else {
+                    assert!(value.contains("11"), "{file} {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_static_labels_share_the_same_layout() {
+        let mut tree = UiTree::new();
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let style = TextStyle::default();
+        for len in [65, 128, 256] {
+            let label = "a".repeat(len);
+            let layouts = [(); 2].map(|_| {
+                let id = tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default());
+                let key = (tree.id(), id);
+                cache.shape_glyph_runs(key, &label, style.resolved(14.), None, 1.);
+                Arc::clone(&cache.entries.get(key).unwrap().layout)
+            });
+            assert!(Arc::ptr_eq(&layouts[0], &layouts[1]), "{len}");
+        }
+    }
+
     #[test]
     fn wrapped_order_measurements_share_only_metrics() {
         let mut tree = UiTree::new();
@@ -6121,6 +6214,9 @@ mod shared_text_tests {
                 assert_eq!(a.lines, b.lines);
                 assert_eq!(bits(a), bits(b), "{i} {mode:?}");
             }
+            let pool = &mut actual.shaper.short_layouts;
+            let slot = pool.slot(&text, style, 1.25).unwrap();
+            assert!(pool.find(slot, &text, style, 1.25).is_none());
             if (120..124).contains(&i) {
                 visible.push((key, text));
             }

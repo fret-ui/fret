@@ -44,7 +44,14 @@ struct Profile {
     style: TextStyle,
     repertoire: u128,
     scale: f32,
-    glyphs: Option<NumericGlyphs>,
+    data: ProfileData,
+}
+
+enum ProfileData {
+    Rejected,
+    // No digit has requested a shape yet. This proof covers the entire mask.
+    Monospaced,
+    Ready(NumericGlyphs),
 }
 
 #[derive(Default)]
@@ -54,6 +61,8 @@ struct NumericGlyphs {
     key: GlyphKey,
     table: Box<[Glyph; 128]>,
     pairs: FxHashMap<(u8, u8), f32>,
+    excluded: Vec<(u8, u8)>,
+    leading_space: Option<bool>,
     uniform_digits: bool,
     monospaced: bool,
     line: NumericLine,
@@ -85,7 +94,7 @@ impl TextShaper {
         {
             return None;
         }
-        if text.is_empty() || text.len() > MAX_COUNTER_BYTES || text.trim() != text {
+        if text.is_empty() || text.len() > MAX_COUNTER_BYTES || text.ends_with(' ') {
             return None;
         }
         let repertoire = repertoire(text)?;
@@ -97,11 +106,21 @@ impl TextShaper {
         {
             return None;
         }
-        let profile = self.profile(key, repertoire, style, scale)?;
+        let profile = self.profile(key, repertoire, style, scale, text.starts_with(' '))?;
         // Monospaced labels with no positioning benefit from preserving a
         // complete shared shape for wrap and editor transitions.
         if repertoire & DIGITS == 0 && profile.monospaced {
             return None;
+        }
+        if !profile.excluded.is_empty() {
+            let mut previous = 0;
+            for ch in text.chars() {
+                let current = code(ch)?;
+                if profile.excluded.binary_search(&(previous, current)).is_ok() {
+                    return None;
+                }
+                previous = current;
+            }
         }
         let mut line = profile.line;
         let mut pen = 0.0;
@@ -166,7 +185,7 @@ impl TextShaper {
         };
         seen & DIGITS != 0
             && self
-                .profile(key, seen, style, scale)
+                .profile(key, seen, style, scale, text.starts_with(' '))
                 .is_some_and(|p| p.uniform_digits)
     }
 
@@ -176,34 +195,90 @@ impl TextShaper {
         repertoire: u128,
         style: ResolvedTextStyle<'_>,
         scale: f32,
+        leading: bool,
     ) -> Option<&NumericGlyphs> {
         let request = repertoire;
         let repertoire = repertoire | DIGITS;
         let index = self.numeric_profiles.0.iter().position(|profile| {
             // A failed proof for a larger alphabet says nothing about its subsets.
             (profile.repertoire == request
-                || (profile.glyphs.is_some() && profile.repertoire & repertoire == repertoire))
+                || (!matches!(profile.data, ProfileData::Rejected)
+                    && profile.repertoire & repertoire == repertoire))
                 && profile.scale == scale
                 && profile.style.font_size == Length::Px(style.font_size)
                 && profile.style.resolved(style.font_size) == style
         });
-        if let Some(profile) = index.and_then(|index| self.numeric_profiles.0.remove(index)) {
-            self.numeric_profiles.0.push_front(profile);
-        } else {
-            let (repertoire, glyphs) = self
-                .probe_numeric(key, request, style, scale)
-                .map_or((request, None), |(mask, g)| (mask, Some(g)));
-            if self.numeric_profiles.0.len() == MAX_PROFILES {
-                self.numeric_profiles.0.pop_back();
+        let cached = index.and_then(|index| self.numeric_profiles.0.remove(index));
+        let mut profile = match cached {
+            Some(profile)
+                if !matches!(profile.data, ProfileData::Monospaced) || request & DIGITS == 0 =>
+            {
+                profile
             }
-            self.numeric_profiles.0.push_front(Profile {
-                style: style.to_cached(),
-                repertoire,
-                scale,
-                glyphs,
-            });
+            _ => {
+                let (repertoire, data) = self
+                    .probe_numeric(key, request, style, scale)
+                    .unwrap_or((request, ProfileData::Rejected));
+                if self.numeric_profiles.0.len() == MAX_PROFILES {
+                    self.numeric_profiles.0.pop_back();
+                }
+                Profile {
+                    style: style.to_cached(),
+                    repertoire,
+                    scale,
+                    data,
+                }
+            }
+        };
+        if leading
+            && let ProfileData::Ready(glyphs) = &mut profile.data
+            && (!glyphs.monospaced || request & DIGITS != 0)
+            && glyphs.leading_space.is_none()
+        {
+            glyphs.leading_space = Some(self.check_leading_space(key, style, scale, glyphs));
         }
-        self.numeric_profiles.0.front()?.glyphs.as_ref()
+        self.numeric_profiles.0.push_front(profile);
+        match &self.numeric_profiles.0.front()?.data {
+            ProfileData::Ready(glyphs) if !leading || glyphs.leading_space == Some(true) => {
+                Some(glyphs)
+            }
+            _ => None,
+        }
+    }
+
+    // The alphabet sample measures an interior space. Verify once that a
+    // leading neutral resolves to the same run, metrics and advance.
+    fn check_leading_space(
+        &mut self,
+        key: super::LayoutKey,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+        profile: &NumericGlyphs,
+    ) -> bool {
+        let mut layout = std::mem::take(&mut self.probe_layout);
+        self.record_reshape(key);
+        self.build(&mut layout, " 0", None, None, style, scale);
+        layout.break_all_lines(None);
+        let valid = layout.get(0).is_some_and(|line| {
+            let mut items = line.items();
+            let Some(PositionedLayoutItem::GlyphRun(run)) = items.next() else {
+                return false;
+            };
+            let face = &self.instances[profile.key.font_id as usize].face;
+            layout.len() == 1
+                && !layout.is_rtl()
+                && layout.height() / scale == profile.line.height
+                && items.next().is_none()
+                && run.offset() == 0.
+                && run.baseline() == profile.baseline
+                && run.run().font().data.id() == face.data.id()
+                && run.run().font().index == face.index
+                && run
+                    .glyphs()
+                    .eq([profile.table[b' ' as usize], profile.table[b'0' as usize]])
+        });
+        self.probe_layout = layout;
+        valid
     }
 
     fn probe_numeric(
@@ -212,11 +287,11 @@ impl TextShaper {
         repertoire: u128,
         style: ResolvedTextStyle<'_>,
         scale: f32,
-    ) -> Option<(u128, NumericGlyphs)> {
+    ) -> Option<(u128, ProfileData)> {
         let (primary, _) = self.primary_family(style)?;
         let face = FontRef::from_index(primary.blob.as_ref(), primary.index).ok()?;
         let cmap = face.charmap();
-        let digits = repertoire & DIGITS != 0;
+        let needs_digits = repertoire & DIGITS != 0;
         let repertoire = repertoire | DIGITS;
         let mut chars = SmallVec::<[char; 100]>::new();
         let mut ids = SmallVec::<[u16; 100]>::new();
@@ -249,10 +324,12 @@ impl TextShaper {
                 if mask & repertoire != repertoire {
                     return None;
                 }
-                font_proof::prove(&face, &ids)
+                font_proof::prove(&face, &ids, style.tabular_nums)
             })?;
-        if !digits && proof.monospaced {
-            return None;
+        // Defer the sample until the first counter. Plain labels already
+        // need their own Parley shape and must not pin an unissued font.
+        if proof.monospaced && !needs_digits {
+            return Some((mask, ProfileData::Monospaced));
         }
         // Digit separators isolate every base advance and every reachable
         // XAdvance pair. This samples Parley's actual feature selection and
@@ -271,7 +348,7 @@ impl TextShaper {
         layout.break_all_lines(None);
         let glyphs = self.numeric_glyphs(&layout, text, style, &primary, (&chars, &ids, proof));
         self.probe_layout = layout;
-        Some((mask, glyphs?))
+        Some((mask, ProfileData::Ready(glyphs?)))
     }
 
     fn numeric_glyphs(
@@ -345,6 +422,11 @@ impl TextShaper {
         if style.tabular_nums && !uniform_digits {
             return None;
         }
+        let mut excluded = Vec::with_capacity(proof.excluded.len());
+        for (i, j) in proof.excluded {
+            excluded.push((code(chars[i])?, code(chars[j])?));
+        }
+        excluded.sort_unstable();
         let key = GlyphKey {
             font_id: self.intern(run.run()),
             glyph_id: 0,
@@ -356,6 +438,8 @@ impl TextShaper {
         Some(NumericGlyphs {
             key,
             monospaced: proof.monospaced,
+            leading_space: None,
+            excluded,
             table,
             pairs,
             uniform_digits,
@@ -407,4 +491,45 @@ fn repertoire(text: &str) -> Option<u128> {
         }
     }
     Some(mask)
+}
+
+#[test]
+fn monospaced_labels_reuse_one_profile_without_evicting_counters() {
+    use crate::{NodeKind, NodeStyle, UiTree, text::TextLayoutCache};
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(font_test_data::AHEM);
+    let mut tree = UiTree::new();
+    let key = (
+        tree.id(),
+        tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+    );
+    let style = TextStyle::default().with(|s| s.font_family = "Ahem".into());
+    let mut glyphs = Vec::new();
+    let mut prepare = |text, size| {
+        cache.shaper.prepare_numeric(
+            key,
+            text,
+            style.resolved(size),
+            1.,
+            AvailableSpace::MaxContent,
+            &mut glyphs,
+        )
+    };
+    assert!(prepare("42", 14.).is_some());
+    for label in [
+        "Alpha", "Beta", "Gamma", "Delta", "Orange", "Yellow", "Blue", "Grey", "Green", "Black",
+    ] {
+        assert!(prepare(label, 16.).is_none());
+    }
+    assert!(prepare("1234", 16.).is_some());
+    assert!(prepare("    Mesh  /  Object 42", 16.).is_some());
+    assert!(prepare("  P00   42", 16.).is_some());
+    let profiles = &cache.shaper.numeric_profiles.0;
+    assert_eq!(profiles.len(), 2);
+    assert!(
+        profiles
+            .iter()
+            .all(|p| matches!(&p.data, ProfileData::Ready(g) if g.monospaced))
+    );
+    assert_eq!(profiles[1].style.font_size, Length::Px(14.));
 }

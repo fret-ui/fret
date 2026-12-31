@@ -9,7 +9,7 @@ use super::{Length, ResolvedTextStyle, TextLayout, TextStyle, hash_resolved_styl
 
 const MAX_SLOTS: usize = 2048;
 const EMPTY: u16 = u16::MAX;
-const MAX_TEXT: usize = 64;
+const MAX_TEXT: usize = 256;
 const MIN_SLOT_BYTES: usize = 3_584;
 const MAX_SLOT_BYTES: usize = 96 * 1024;
 
