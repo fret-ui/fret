@@ -548,7 +548,7 @@ impl UiTree {
         sources.sort_by_key(|source| (source.owner.map(|owner| owner.node), source.reason));
         let leases: Vec<_> = self.wake_leases_at(surface_root, monotonic_ns).collect();
         for lease in &leases {
-            demand = demand.combine(lease.lease.demand);
+            demand = demand.combine(lease.lease().demand());
         }
         Some(SurfaceWakeSnapshot {
             monotonic_ns,

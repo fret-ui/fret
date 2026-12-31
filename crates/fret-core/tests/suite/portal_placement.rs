@@ -994,10 +994,8 @@ fn controller_depth_starts_at_the_routed_root_in_a_portal() {
             surface,
             PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, [10.; 2]),
             Default::default(),
-            PointerDispatchOptions {
-                collect_gestures: Some(&mut collect),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default()
+                .with(|options| options.collect_gestures = Some(&mut collect)),
         );
         let _ = tree.advance_gestures(100_000_000);
         let winner = tree

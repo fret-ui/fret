@@ -63,6 +63,7 @@ impl HostSession {
         Ok(())
     }
 
+    /// Effective external driver configuration, if enabled.
     pub fn external_driver_config(&self) -> Option<&ExternalDriverConfig> {
         self.external_driver.as_ref()
     }

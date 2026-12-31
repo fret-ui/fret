@@ -96,13 +96,18 @@ pub(crate) fn describe_editors(descriptor: &mut TagDescriptor) {
 /// its own component, field controls, layout, and labels.
 #[derive(Debug)]
 pub struct InspectorParts {
+    /// Bindings for the selection and descriptor-backed projections.
     pub model: crate::ModelInspectorParts,
     tree: TreeId,
     store: StoreId,
     root: NodeId,
+    /// Editor node accepting the field search query.
     pub filter: NodeId,
+    /// Container for the projected field rows.
     pub sections: NodeId,
+    /// Store path holding the filter text.
     pub query: PathId,
+    /// Host source path for the editable row projection.
     pub rows: PathId,
     routes: HashMap<SmolStr, RowRoute>,
     next_routes: HashMap<SmolStr, RowRoute>,
@@ -110,24 +115,34 @@ pub struct InspectorParts {
     row_fields: Vec<(&'static str, UiValue)>,
 }
 
+/// Failure to attach or update a mounted inspector skin.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum InspectorSkinError {
+    /// The attachment does not match the live mount, tree, or store.
     #[error("the inspector attachment belongs to a different mount, tree, or data store")]
     ForeignMount,
+    /// The named binding is absent or incompatible with its required use.
     #[error("the inspector skin must expose a valid `{0}` port")]
     Port(&'static str),
+    /// The skin lacks a usable node for the named part.
     #[error("the inspector skin must expose a `{0}` part")]
     Part(&'static str),
+    /// Blueprint processing failed while preparing the skin.
     #[error(transparent)]
     Blueprint(#[from] BlueprintError),
 }
 
+/// Routing result for a published inspector action.
 #[derive(Debug, PartialEq)]
 pub enum InspectorAction {
+    /// Leave this action for another handler.
     Forward,
+    /// The inspector consumed the action without returning a document receipt.
     Handled,
+    /// The document accepted the edit and returned its canonical changes.
     Applied(EditReceipt),
+    /// The edit failed with feedback for the author.
     Rejected(WriteRejection),
 }
 
@@ -177,6 +192,7 @@ impl InspectorParts {
     /// Registers the inspector's editable `InspectorFieldRow` model and required parts.
     pub const TAG_SPEC: CustomTagSpec = crate::ModelInspectorParts::TAG_SPEC;
 
+    /// Validates the live root, editable row bindings, and required skin parts.
     pub fn attach(
         tree: &UiTree,
         store: &DataStore,
@@ -217,6 +233,7 @@ impl InspectorParts {
         })
     }
 
+    /// Returns the mounted node owning these inspector parts.
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -586,6 +603,7 @@ impl InspectorParts {
         (route.generation == controller.row_generation(path)).then_some(route)
     }
 
+    /// Resolves a current whole-field row to a picker inside the sections container.
     pub fn color_edit_target(
         &self,
         controller: &InspectorController,

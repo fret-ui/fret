@@ -65,7 +65,7 @@ export component Main() {
     // The dismissal runs before the next mount flush can hide the private panel.
     ui.key(KeyCode::Escape);
     let batch = ui.store.publish_frame(&mut ui.tree, []).unwrap();
-    assert!(batch.actions.is_empty(), "{:?}", batch.actions);
+    assert!(batch.actions().is_empty(), "{:?}", batch.actions());
     assert!(ui.open("panel"));
 }
 
@@ -118,9 +118,9 @@ export component Main() {{
         ui.key(KeyCode::Escape);
         let batch = ui.store.publish_frame(&mut ui.tree, []).unwrap();
         assert!(
-            batch.actions.is_empty(),
+            batch.actions().is_empty(),
             "{tag}{options}: {:?}",
-            batch.actions
+            batch.actions()
         );
         assert!(ui.open("panel"), "{tag}{options}");
         let path = ui.store.find_path("second_open").unwrap();
@@ -247,7 +247,7 @@ fn host_closes_delegated_submenu_and_parent_before_tab_continues(submenu_first: 
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(
@@ -289,7 +289,7 @@ fn delegated_submenu_tab_respects_explicit_focus_when_host_closes_both() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         assert_eq!(ui.tree.focused(), Some(ui.node("before")));
@@ -306,7 +306,7 @@ fn delegated_submenu_tab_requires_authored_submenu_acceptance() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(ui.tree.focused(), Some(ui.node("before")));
@@ -344,7 +344,7 @@ fn delegated_submenu_tab_is_stale_if_the_submenu_reopens_before_the_parent_recei
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(ui.tree.focused(), Some(ui.node("before")));

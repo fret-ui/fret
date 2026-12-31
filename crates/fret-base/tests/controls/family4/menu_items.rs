@@ -105,7 +105,7 @@ fn radio_enter_on_selected_item_closes_and_group_writes_back_the_loser() {
     };
     let loser_key = receipt(one, false);
     let winner_key = receipt(two, true);
-    assert_eq!(loser_key.tx, winner_key.tx);
+    assert_eq!(loser_key.tx(), winner_key.tx());
     assert!(ui.acknowledge(winner_key, true, 10));
     assert_eq!(ui.value("one"), &UiValue::Bool(true));
     assert_eq!(ui.value("two"), &UiValue::Bool(false));
@@ -137,7 +137,7 @@ fn radio_publishes_loser_first_and_delayed_receipt_echo_cannot_reclaim_group() {
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap();
         let first = batch
-            .actions
+            .actions()
             .iter()
             .find(|action| action.edit_phase() == Some(EditPhase::Commit))
             .and_then(|action| ui.base.edit_key_for_action(&action.action))
@@ -152,7 +152,7 @@ fn radio_publishes_loser_first_and_delayed_receipt_echo_cannot_reclaim_group() {
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap();
         let loser = batch
-            .actions
+            .actions()
             .iter()
             .find_map(|item| match &item.action {
                 UiAction::SetPath {
@@ -164,7 +164,7 @@ fn radio_publishes_loser_first_and_delayed_receipt_echo_cannot_reclaim_group() {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(loser.tx, winner.tx);
+        assert_eq!(loser.tx(), winner.tx());
         assert!(ui.acknowledge(winner, true, earlier_revision + 1));
         assert!(ui.acknowledge(loser, false, earlier_revision + 1));
         let one = ui.base.control(ui.node("one")).unwrap();
@@ -220,7 +220,7 @@ fn radio_group_with_independent_authored_handlers_is_rejected_before_publication
         .store
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap();
-    assert!(batch.actions.is_empty() && batch.settlements.is_empty());
+    assert!(batch.actions().is_empty() && batch.settlements().is_empty());
     assert_eq!(ui.value("one"), &UiValue::Bool(true));
     assert_eq!(ui.value("two"), &UiValue::Bool(false));
 }

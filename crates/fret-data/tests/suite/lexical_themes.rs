@@ -1013,11 +1013,10 @@ fn sandbox_scrim_blur_enforces_static_bounds_and_radius_limit() {
 
     let make_policy = |max_blur_radius| {
         let mut policy = SandboxPolicy::for_mount(MountId("mod.scrim".into()));
-        policy.gpu_surface = Some(GpuSurfaceBounds {
-            attachment_extent: [512, 512],
-            max_scale: 2.0,
-            max_samples_per_pixel: NonZeroU32::MIN,
-        });
+        policy.gpu_surface = Some(
+            GpuSurfaceBounds::new([512, 512], 2.0, NonZeroU32::MIN)
+                .expect("valid GPU surface bounds"),
+        );
         policy.limits.gpu.max_blur_radius = max_blur_radius;
         policy.limits.gpu.max_backdrop_blurs = 2;
         policy
@@ -1053,7 +1052,7 @@ export component Main() {
     assert!(
         matches!(
             err,
-            BundleError::Sandbox(ref issue) if issue.kind == ValidationKind::GpuBoundsUnproved
+            BundleError::Sandbox(ref issue) if issue.kind() == &ValidationKind::GpuBoundsUnproved
         ),
         "{err:?}"
     );
@@ -1073,7 +1072,7 @@ export component Main() {
         matches!(
             limit_err,
             BundleError::Sandbox(ref issue)
-                if issue.kind == ValidationKind::GpuLimit(GpuAdmissionResource::BlurRadius)
+                if issue.kind() == &ValidationKind::GpuLimit(GpuAdmissionResource::BlurRadius)
         ),
         "{limit_err:?}"
     );

@@ -53,6 +53,7 @@ struct GlyphCoverage {
     clipped: usize,
 }
 
+/// Glyph sizes, coverage and text overlaps observed at one display and text scale.
 #[derive(Debug)]
 pub struct TextScaleSample {
     nodes: BTreeMap<NodePath, TextSample>,

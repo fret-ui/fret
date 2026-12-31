@@ -4,29 +4,43 @@ use serde::Deserialize;
 
 use crate::{EditError, Source, TextEdit};
 
+/// Multi-file edit request evaluated against source snapshots.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceEditBatch {
+    /// One group of edits per distinct target URI.
     pub files: Vec<FileEdits>,
 }
 
+/// Changes to a single revision of a document.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileEdits {
+    /// Logical URI identifying the source snapshot.
     pub uri: String,
     /// SHA-256 of the exact source bytes the offsets refer to.
     pub version: String,
+    /// Replacements expressed in original source byte offsets.
     pub edits: Vec<TextEdit>,
 }
 
+/// Failure planning a complete set of source changes.
 #[derive(Debug, thiserror::Error)]
 pub enum BatchError {
+    /// A target URI occurs more than once.
     #[error("duplicate edit target {0}")]
     Duplicate(String),
+    /// A target lacks a supplied source snapshot.
     #[error("edit target {0} has no source snapshot")]
     Missing(String),
+    /// A document failed revision or edit validation.
     #[error("{uri}: {error}")]
-    Edit { uri: String, error: EditError },
+    Edit {
+        /// URI of the rejected document.
+        uri: String,
+        /// Reason its edits cannot be applied.
+        error: EditError,
+    },
 }
 
 /// Plans a complete batch against caller-supplied snapshots without altering any input.

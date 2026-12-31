@@ -1,11 +1,13 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod catalog;
 mod compiler_diagnostics;
 pub mod context_pack;
 pub mod diagnostics;
 pub mod docs;
+/// Planning revision-checked edits across multiple source files.
 pub mod edit_batch;
 pub mod format;
 mod kit_tags;
@@ -18,6 +20,7 @@ pub mod patch;
 pub mod project;
 mod project_docs;
 pub mod pso_cache;
+/// Registry package mappings and portable installation paths.
 pub mod registry_lock;
 pub mod sandbox;
 mod schema;

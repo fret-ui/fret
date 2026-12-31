@@ -9,18 +9,28 @@ use fret_render::{
 
 use crate::BatchTrace;
 
+/// Rendering, layout, memory, or reload evidence attached to a frame mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FrameOverlayKind {
+    /// Region requiring repaint in the subject frame.
     Damage,
+    /// Start of a separate renderer batch.
     BatchBreak {
+        /// State or ordering change that prevented batching.
         reason: BatchBreakReason,
+        /// First instance index of the new batch.
         instance_start: u32,
     },
+    /// Extent of a separately composited layer.
     IsolatedLayer,
+    /// Container bounds with the axes proved available for sizing.
     Container(ContainerAxisProof),
+    /// Region accepted by an alpha hit mask.
     AlphaHit,
+    /// Memory attributed to a node, measured in bytes.
     NodeBytes(u32),
+    /// Reload decision for a node tracked across revisions.
     Survivor(ReloadDecision),
 }
 
@@ -40,12 +50,15 @@ impl FrameOverlayKind {
     }
 }
 
+/// Owned diagnostic mark copied out of a subject frame for the inspector.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct FrameOverlay {
+    /// Logical mark bounds clipped to the inspected viewport.
     pub bounds: Rect,
     /// Opaque diagnostic identity. Zero marks a surface-level event.
     pub node: u64,
+    /// Diagnostic payload that determines how the mark is rendered.
     pub kind: FrameOverlayKind,
 }
 
@@ -85,8 +98,10 @@ impl fmt::Debug for InspectorSnapshot {
 }
 
 impl InspectorSnapshot {
+    /// Maximum number of visible marks stored in one snapshot.
     pub const CAPACITY: usize = 512;
 
+    /// Starts an empty snapshot for a frame and its logical clipping rectangle.
     pub fn new(frame: u64, viewport: Rect) -> Self {
         Self {
             subject: None,
@@ -119,15 +134,19 @@ impl InspectorSnapshot {
         }
     }
 
+    /// Returns the subject frame ordinal supplied by the producer.
     pub fn frame(&self) -> u64 {
         self.frame
     }
+    /// Returns the logical bounds used to clip incoming marks.
     pub fn viewport(&self) -> Rect {
         self.viewport
     }
+    /// Reports whether visible marks were dropped because the snapshot filled up.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
+    /// Borrows accepted marks in recording order.
     pub fn marks(&self) -> &[FrameOverlay] {
         &self.marks[..self.len as usize]
     }
@@ -147,12 +166,14 @@ impl InspectorSnapshot {
         }
     }
 
+    /// Copies visible portions of the frame's damage region into the snapshot.
     pub fn record_damage(&mut self, damage: DamageRegion) {
         for bounds in damage.clip_to_bounds(self.viewport).iter() {
             self.record(0, bounds, FrameOverlayKind::Damage);
         }
     }
 
+    /// Captures visible batch boundaries with their reasons and first instance indices.
     pub fn record_batches(&mut self, batches: impl IntoIterator<Item = BatchTrace>) {
         for batch in batches {
             self.record(
@@ -190,14 +211,17 @@ impl InspectorSnapshot {
         }
     }
 
+    /// Records the viewport intersection of an isolated layer's rendered extent.
     pub fn record_layer_bounds(&mut self, bounds: Rect) {
         self.record(0, bounds, FrameOverlayKind::IsolatedLayer);
     }
 
+    /// Associates container sizing evidence with a node's visible logical bounds.
     pub fn record_container(&mut self, node: u64, bounds: Rect, axes: ContainerAxisProof) {
         self.record(node, bounds, FrameOverlayKind::Container(axes));
     }
 
+    /// Marks a node's visible area with its attributed memory cost in bytes.
     pub fn record_node_bytes(&mut self, node: u64, bounds: Rect, bytes: u32) {
         self.record(node, bounds, FrameOverlayKind::NodeBytes(bytes));
     }
@@ -233,6 +257,7 @@ impl InspectorSnapshot {
         }
     }
 
+    /// Records an already projected alpha hit region in surface coordinates.
     pub fn record_alpha_bounds(&mut self, node: u64, bounds: Rect) {
         self.record(node, bounds, FrameOverlayKind::AlphaHit);
     }

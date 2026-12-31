@@ -15,7 +15,7 @@ use fret_core::{
 use fret_data::{
     DataStore, FieldKind, UiReflect, UiSchema,
     blueprint::parse_blueprint_with_tags,
-    frame::{AuthoredEdit, EditSettlement, SettlementOutcome},
+    frame::{AuthoredEdit, SettlementOutcome},
     fret_schema, parse_blueprint,
     patch::{MountOptions, patch_blueprint},
     runtime::BundleMaterialBinding,
@@ -107,11 +107,9 @@ impl Skin {
                 &mut tree,
                 &mut store,
                 "InkPanel",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                }
-                .with_materials(vec![binding]),
+                MountOptions::default()
+                    .with(|options| options.track_changes = true)
+                    .with_materials(vec![binding]),
             )
             .unwrap();
         let root = mount.named_node("workbench").unwrap();
@@ -162,10 +160,10 @@ impl Skin {
             surface,
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device,
-                collect_gestures: None,
-            },
+            PointerDispatchOptions::default().with(|options| {
+                options.device = device;
+                options.collect_gestures = None;
+            }),
         );
         self.picker
             .handle_input(
@@ -330,10 +328,10 @@ fn value_session_releases_the_sampling_press_when_the_picker_cancels() {
     for command in [arm, cancel] {
         assert!(tree.trigger(command, &EventKind::Click, ChangeSource::Mouse));
         let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
-        for action in batch.actions {
+        for action in batch.actions() {
             assert!(
                 session
-                    .handle_action(tree, store, mount, &action, "ink.channel")
+                    .handle_action(tree, store, mount, action, "ink.channel")
                     .unwrap()
             );
         }
@@ -437,10 +435,8 @@ impl ValueSkin {
                 )
                 .unwrap()
         );
-        let options = PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        };
+        let options =
+            PointerDispatchOptions::default().with(|options| options.device = Some(device));
         let mut response = if let Some(sequence) = sequence {
             self.tree.dispatch_with_pointer_sequence(
                 root,
@@ -505,7 +501,7 @@ fn stale_release_does_not_finish_the_next_eyedropper_press() {
                     &mut ui.tree,
                     &mut ui.store,
                     &ui.mount,
-                    &batch.actions[0],
+                    &batch.actions()[0],
                     "ink.channel"
                 )
                 .unwrap()
@@ -725,14 +721,14 @@ fn value_eyedropper_leaves_another_seats_outside_click_available() {
         .store
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap();
-    assert_eq!(batch.actions.len(), 1);
+    assert_eq!(batch.actions().len(), 1);
     assert!(
         ui.session
             .handle_action(
                 &mut ui.tree,
                 &mut ui.store,
                 &ui.mount,
-                &batch.actions[0],
+                &batch.actions()[0],
                 "ink.channel"
             )
             .unwrap()
@@ -964,8 +960,8 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
             SeatId::PRIMARY,
         );
         let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-        assert_eq!(batch.actions.len(), 1);
-        let published = &batch.actions[0];
+        assert_eq!(batch.actions().len(), 1);
+        let published = &batch.actions()[0];
         assert!(
             !left
                 .handle_action(&mut tree, &mut store, &mount, published, action_name)
@@ -1007,19 +1003,20 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
         ChangeSource::Mouse,
         SeatId::PRIMARY,
     );
-    let mut batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [live] = batch.actions.as_mut_slice() else {
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let (_, mut actions, _, _) = batch.into_parts();
+    let [live] = actions.as_mut_slice() else {
         panic!("expected a channel action")
     };
     let UiAction::Trigger { tx, .. } = live.action else {
         unreachable!()
     };
-    live.edit = Some(AuthoredEdit {
+    live.edit = Some(AuthoredEdit::new(
+        fret_core::EditMode::Absolute(0.5.into()),
+        EditPhase::Live,
+        ChangeReason::Drag,
         tx,
-        phase: EditPhase::Live,
-        mode: fret_core::EditMode::Absolute(0.5.into()),
-        reason: ChangeReason::Drag,
-    });
+    ));
     assert!(
         right
             .handle_action(&mut tree, &mut store, &mount, live, action_name)
@@ -1032,7 +1029,7 @@ fn studio_sessions_route_a_shared_channel_action_to_its_source_picker() {
     );
 
     assert!(tree.remove_subtree(source));
-    live.edit.as_mut().unwrap().phase = EditPhase::Cancel;
+    live.edit = Some(live.edit.take().unwrap().with_phase(EditPhase::Cancel));
     assert!(
         !left
             .handle_action(&mut tree, &mut store, &mount, live, action_name)
@@ -1074,17 +1071,17 @@ fn studio_channel() -> (ValueSkin, fret_data::frame::PublishedAction) {
         .into(),
     ));
     tree.emit_trigger(alpha, action, Some(payload), ChangeSource::Mouse, SeatId(1));
-    let mut batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let mut published = batch.actions.pop().unwrap();
+    let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    let mut published = batch.into_published_actions().pop().unwrap();
     let UiAction::Trigger { tx, .. } = published.action else {
         unreachable!()
     };
-    published.edit = Some(AuthoredEdit {
+    published.edit = Some(AuthoredEdit::new(
+        fret_core::EditMode::Absolute(0.5.into()),
+        EditPhase::Live,
+        ChangeReason::Drag,
         tx,
-        phase: EditPhase::Live,
-        mode: fret_core::EditMode::Absolute(0.5.into()),
-        reason: ChangeReason::Drag,
-    });
+    ));
     (
         ValueSkin {
             tree,
@@ -1146,7 +1143,7 @@ fn studio_channel_rechecks_the_publishing_seat_and_rolls_back_after_a_modal_open
             assert!(ui.deliver_channel(&action));
             ui.assert_alpha(0.5);
         }
-        action.edit.as_mut().unwrap().phase = EditPhase::Commit;
+        action.edit = Some(action.edit.take().unwrap().with_phase(EditPhase::Commit));
         let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
         ui.tree
             .open_presentation(OpenPresentation::surface(
@@ -1217,7 +1214,7 @@ fn live_studio_alpha_excludes_other_seats_rail_edits_until_cancel() {
         .apply_value_edits(&mut ui.tree, &mut ui.store)
         .unwrap();
     ui.assert_alpha(0.5);
-    action.edit.as_mut().unwrap().phase = EditPhase::Cancel;
+    action.edit = Some(action.edit.take().unwrap().with_phase(EditPhase::Cancel));
     assert!(ui.deliver_channel(&action));
     ui.assert_alpha(0.75);
     assert!(!ui.picker().is_previewing());
@@ -1320,15 +1317,15 @@ fn multiselect_validation_keeps_the_working_color_and_allows_a_corrected_commit(
             &skin.mount,
             &mut inspector,
             &target,
-            &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+            &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
         )
         .unwrap();
     let issue = result.issue.unwrap();
     assert_eq!(issue.code, "tint.red_limit");
     assert!(result.refresh && !result.changed && !result.closed);
     let draft = inspector.draft("tint", None).unwrap();
-    assert_eq!(draft.mode, fret_core::EditMode::RelativeDelta(1.0));
-    assert_eq!(draft.issue.as_ref(), Some(&issue));
+    assert_eq!(draft.mode(), &fret_core::EditMode::RelativeDelta(1.0));
+    assert_eq!(draft.issue(), Some(&issue));
     assert_eq!(targets.0.each_ref().map(|tint| tint.0), baseline);
     assert_eq!(history.undo_len(), 0);
     assert!(skin.picker.picker().recent_swatches().is_empty());
@@ -1354,7 +1351,7 @@ fn multiselect_validation_keeps_the_working_color_and_allows_a_corrected_commit(
             &skin.mount,
             &mut inspector,
             &target,
-            &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+            &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
         )
         .unwrap();
     assert!(result.changed && result.issue.is_none());
@@ -1387,20 +1384,28 @@ fn accepted_alpha_supersedes_the_rejected_exposure_row() {
                 &skin.mount,
                 &mut inspector,
                 &target,
-                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+                &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
             )
             .unwrap();
-        let row = &inspector.view().sections[0].fields[0];
+        let view = inspector.view();
+        let row = &view.sections[0].fields()[0];
         if editor == "amp" {
             let issue = result.issue.unwrap();
             assert_eq!(issue.code, "tint.red_limit");
-            assert_eq!(row.draft.as_ref().unwrap().issue.as_ref(), Some(&issue));
+            assert_eq!(row.draft().unwrap().issue(), Some(&issue));
         } else {
             assert!(result.changed && result.issue.is_none());
-            assert!(row.draft.is_none());
-            assert!(row.channels.iter().all(|channel| channel.draft.is_none()));
+            assert!(row.draft().is_none());
+            assert!(
+                row.channels()
+                    .iter()
+                    .all(|channel| channel.draft().is_none())
+            );
             let accepted = Color { a: 0.25, ..HDR };
-            assert_eq!(row.value, fret_inspector::Consensus::Same(accepted.into()));
+            assert_eq!(
+                row.value(),
+                &fret_inspector::Consensus::Same(accepted.into())
+            );
             assert_eq!(targets.0[0].0, accepted);
             assert_eq!(skin.color(), accepted);
         }
@@ -1427,8 +1432,8 @@ fn commit_tint_text(
         panic!("expected one color edit from the text commit");
     };
     let edit = *edit;
-    assert_eq!(edit.phase, EditPhase::Commit);
-    let mut reflected = ReflectedSink(targets);
+    assert_eq!(edit.phase(), EditPhase::Commit);
+    let mut reflected = ReflectedSink::new(targets);
     let receipt = inspector
         .route_color_edit(
             &target,
@@ -1458,14 +1463,14 @@ fn multiselect_hex_distinguishes_rgb_and_rgba_in_both_lengths() {
             commit_tint_text(&mut skin, &mut targets, &mut history, ("notation", hex));
         let parsed = Color::from_hex(hex).unwrap();
         assert_eq!(
-            edit.kind,
+            edit.kind(),
             if rgb_only {
                 ColorEditKind::RgbOnly
             } else {
                 ColorEditKind::OneShot
             }
         );
-        assert_eq!(receipt.applied.changes.len(), 2);
+        assert_eq!(receipt.applied().changes().len(), 2);
         assert_eq!(
             targets.0.each_ref().map(|tint| tint.0),
             baseline.map(|color| Color {
@@ -1477,7 +1482,7 @@ fn multiselect_hex_distinguishes_rgb_and_rgba_in_both_lengths() {
         assert_eq!(history.undo_len(), 1);
         assert!(
             history
-                .try_undo(|edits| ReflectedSink(&mut targets)
+                .try_undo(|edits| ReflectedSink::new(&mut targets)
                     .apply(edits[0].reversed())
                     .map(drop))
                 .unwrap()
@@ -1501,10 +1506,10 @@ fn multiselect_rgb_submit_updates_other_targets_when_the_picker_color_matches() 
 
     let (edit, receipt) =
         commit_tint_text(&mut skin, &mut targets, &mut history, ("notation", "#3A6"));
-    assert_eq!(edit.kind, ColorEditKind::RgbOnly);
-    assert_eq!((edit.before, edit.after), (first, first));
-    assert_eq!(receipt.applied.changes.len(), 1);
-    assert_eq!(receipt.applied.changes[0].target.target, TargetId(1));
+    assert_eq!(edit.kind(), ColorEditKind::RgbOnly);
+    assert_eq!((edit.before(), edit.after()), (first, first));
+    assert_eq!(receipt.applied().changes().len(), 1);
+    assert_eq!(receipt.applied().changes()[0].target().target, TargetId(1));
     assert_eq!(
         targets.0.each_ref().map(|tint| tint.0),
         [
@@ -1518,7 +1523,7 @@ fn multiselect_rgb_submit_updates_other_targets_when_the_picker_color_matches() 
     assert_eq!(history.undo_len(), 1);
     assert!(
         history
-            .try_undo(|edits| ReflectedSink(&mut targets)
+            .try_undo(|edits| ReflectedSink::new(&mut targets)
                 .apply(edits[0].reversed())
                 .map(drop))
             .unwrap()
@@ -1545,10 +1550,10 @@ fn multiselect_alpha_commits_the_displayed_value_and_omits_noop_undo() {
 
         let (edit, receipt) =
             commit_tint_text(&mut skin, &mut targets, &mut history, ("alpha", text));
-        assert_eq!(edit.kind, ColorEditKind::Alpha { session: false });
-        assert_eq!((edit.before, edit.after), (first, first));
-        assert_eq!(receipt.applied.changes.len(), 1);
-        assert_eq!(receipt.applied.changes[0].target.target, TargetId(1));
+        assert_eq!(edit.kind(), ColorEditKind::Alpha { session: false });
+        assert_eq!((edit.before(), edit.after()), (first, first));
+        assert_eq!(receipt.applied().changes().len(), 1);
+        assert_eq!(receipt.applied().changes()[0].target().target, TargetId(1));
         assert_eq!(
             targets.0.each_ref().map(|tint| tint.0),
             [first, Color { a: 0.25, ..second }]
@@ -1556,11 +1561,11 @@ fn multiselect_alpha_commits_the_displayed_value_and_omits_noop_undo() {
         assert_eq!(history.undo_len(), 1);
 
         let (_, receipt) = commit_tint_text(&mut skin, &mut targets, &mut history, ("alpha", text));
-        assert!(receipt.applied.changes.is_empty());
+        assert!(receipt.applied().changes().is_empty());
         assert_eq!(history.undo_len(), 1);
         assert!(
             history
-                .try_undo(|edits| ReflectedSink(&mut targets)
+                .try_undo(|edits| ReflectedSink::new(&mut targets)
                     .apply(edits[0].reversed())
                     .map(drop))
                 .unwrap()
@@ -1780,10 +1785,7 @@ fn color_tracks_publish_slider_state_and_route_fine_steps_and_semantic_edits() {
         close_to(current.value, expected, 1e-7);
         assert!(matches!(
             skin.events().as_slice(),
-            [ColorPickerEvent::Edit(ColorEdit {
-                phase: EditPhase::Commit,
-                ..
-            })]
+            [ColorPickerEvent::Edit(edit)] if edit.phase() == EditPhase::Commit
         ));
     }
     let mut stale = SemanticActionRequest::new(&skin.tree, alpha, A::SET_VALUE, Some(0.9));
@@ -1864,9 +1866,9 @@ fn color_plane_exposes_independent_numeric_axes_and_commits_each_adjustment_once
         let [ColorPickerEvent::Edit(receipt)] = events.as_slice() else {
             panic!("expected one color edit receipt");
         };
-        assert_eq!(receipt.phase, EditPhase::Commit);
-        assert_eq!((receipt.before, receipt.after), (before, skin.color()));
-        assert_eq!(receipt.after.a, before.a);
+        assert_eq!(receipt.phase(), EditPhase::Commit);
+        assert_eq!((receipt.before(), receipt.after()), (before, skin.color()));
+        assert_eq!(receipt.after().a, before.a);
     }
     skin.click("perceptual");
     assert_eq!(
@@ -1956,10 +1958,7 @@ fn color_tracks_use_the_originating_seat_inside_local_traps_and_respect_global_m
         close_to(skin.picker.picker().number(channel), before - step, 1e-5);
         assert!(matches!(
             skin.events().as_slice(),
-            [ColorPickerEvent::Edit(ColorEdit {
-                phase: EditPhase::Commit,
-                ..
-            })]
+            [ColorPickerEvent::Edit(edit)] if edit.phase() == EditPhase::Commit
         ));
     }
 
@@ -2013,9 +2012,9 @@ fn secondary_seat_can_explicitly_commit_unchanged_alpha() {
     let [ColorPickerEvent::Edit(edit)] = events.as_slice() else {
         panic!("expected one explicit alpha edit");
     };
-    assert_eq!(edit.phase, EditPhase::Commit);
-    assert_eq!(edit.kind, ColorEditKind::Alpha { session: false });
-    assert_eq!(edit.before, edit.after);
+    assert_eq!(edit.phase(), EditPhase::Commit);
+    assert_eq!(edit.kind(), ColorEditKind::Alpha { session: false });
+    assert_eq!(edit.before(), edit.after());
 }
 
 #[test]
@@ -2046,12 +2045,12 @@ fn independent_skin_captures_plane_and_tracks_and_commits_keyboard_numbers() {
         panic!("expected one aborted gesture")
     };
     assert_eq!(
-        [begin.phase, live.phase, cancel.phase],
+        [begin.phase(), live.phase(), cancel.phase()],
         [EditPhase::Begin, EditPhase::Live, EditPhase::Cancel]
     );
-    assert_eq!(begin.tx, live.tx);
-    assert_eq!(begin.tx, cancel.tx);
-    assert_eq!(cancel.after, HDR);
+    assert_eq!(begin.tx(), live.tx());
+    assert_eq!(begin.tx(), cancel.tx());
+    assert_eq!(cancel.after(), HDR);
 
     skin.click("perceptual");
     skin.pointer(PointerPhase::Down(PointerButton::Primary), middle);
@@ -2060,11 +2059,7 @@ fn independent_skin_captures_plane_and_tracks_and_commits_keyboard_numbers() {
     let edits = skin.events();
     assert!(matches!(
         edits.last(),
-        Some(ColorPickerEvent::Edit(ColorEdit {
-            phase: EditPhase::Commit,
-            before: HDR,
-            ..
-        }))
+        Some(ColorPickerEvent::Edit(edit)) if edit.phase() == EditPhase::Commit && edit.before() == HDR
     ));
     let alpha = skin.node("opacity");
     skin.tree.set_focus(Some(alpha));
@@ -2119,18 +2114,15 @@ fn published_exposure_commit_applies_once_for_its_live_editor() {
             .store
             .publish_frame(&mut skin.tree, [&mut skin.mount])
             .unwrap();
-        assert!(batch.actions.is_empty());
-        let [
-            EditSettlement {
-                tx,
-                occupant: settled,
-                outcome: SettlementOutcome::Applied { .. },
-            },
-        ] = batch.settlements.as_slice()
-        else {
+        assert!(batch.actions().is_empty());
+        let [receipt] = batch.settlements() else {
             panic!("expected an applied local exposure commit");
         };
-        assert_eq!(*settled, occupant);
+        assert!(matches!(
+            receipt.outcome(),
+            SettlementOutcome::Applied { .. }
+        ));
+        assert_eq!(receipt.occupant(), occupant);
         assert_eq!(skin.color(), HDR);
         if retire {
             assert!(skin.tree.retire_occupant(editor).is_some());
@@ -2150,8 +2142,7 @@ fn published_exposure_commit_applies_once_for_its_live_editor() {
             assert_eq!(skin.color(), after);
             assert!(matches!(
                 skin.events().as_slice(),
-                [ColorPickerEvent::Edit(ColorEdit { tx: event_tx, phase: EditPhase::Commit,
-                    before: HDR, after: color, .. })] if event_tx == tx && *color == after
+                [ColorPickerEvent::Edit(edit)] if edit.tx() == receipt.tx() && edit.phase() == EditPhase::Commit && edit.before() == HDR && edit.after() == after
             ));
         }
         assert!(
@@ -2202,7 +2193,7 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
             (EditPhase::Begin, previous.clone()),
             (EditPhase::Commit, "3".into()),
         ] {
-            let mut proposal = CoreEditProposal::absolute(
+            let proposal = CoreEditProposal::absolute(
                 tx,
                 phase,
                 value,
@@ -2210,9 +2201,9 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
                 SeatId::PRIMARY,
                 skin.tree.surface_origin(skin.mount.root()),
             )
-            .with_occupant(origin);
-            proposal.writer = Some(WriterAuthority::MountedLocalPath(path));
-            proposal.address_revision = skin.store.revision(path);
+            .with_occupant(origin)
+            .with_writer(WriterAuthority::MountedLocalPath(path))
+            .with_address_revision(skin.store.revision(path));
             assert!(skin.tree.queue_path_proposal(
                 occupant,
                 path,
@@ -2255,12 +2246,10 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
             .unwrap();
         assert!(ingress.is_empty());
         assert_eq!(skin.store.public_value(rows_path), Some(&pending_rows));
-        assert!(batch.actions.is_empty());
-        assert!(matches!(batch.settlements.as_slice(), [EditSettlement {
-            tx: settled_tx,
-            occupant: settled_occupant,
-            outcome: SettlementOutcome::Applied { .. },
-        }] if *settled_tx == tx && *settled_occupant == occupant));
+        assert!(batch.actions().is_empty());
+        assert!(
+            matches!(batch.settlements(), [receipt] if receipt.tx() == tx && receipt.occupant() == occupant && matches!(receipt.outcome(), SettlementOutcome::Applied { .. }))
+        );
         if retire_origin {
             assert!(skin.tree.retire_occupant(origin.node).is_some());
             assert!(occupant.is_live_in(&skin.tree));
@@ -2277,7 +2266,7 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
         } else {
             assert_eq!(skin.color(), Color::from_linear(8.0, 2.0, 1.0, 0.4));
             assert!(
-                matches!(skin.events().as_slice(), [ColorPickerEvent::Edit(edit)] if edit.tx == tx)
+                matches!(skin.events().as_slice(), [ColorPickerEvent::Edit(edit)] if edit.tx() == tx)
             );
         }
         assert!(
@@ -2388,7 +2377,7 @@ fn independent_skin_uses_saved_recent_colors_and_rejects_stale_sampling_replies(
     };
     assert!(
         skin.picker
-            .accept_edit(&mut skin.tree, &mut skin.store, edit.tx, HDR)
+            .accept_edit(&mut skin.tree, &mut skin.store, edit.tx(), HDR)
             .unwrap()
     );
     skin.flush();
@@ -2400,7 +2389,7 @@ fn independent_skin_uses_saved_recent_colors_and_rejects_stale_sampling_replies(
     };
     assert!(
         skin.picker
-            .accept_edit(&mut skin.tree, &mut skin.store, edit.tx, chosen)
+            .accept_edit(&mut skin.tree, &mut skin.store, edit.tx(), chosen)
             .unwrap()
     );
     assert_eq!(skin.picker.picker().saved_swatches(), &[HDR]);
@@ -2484,10 +2473,10 @@ fn color_drag_is_owned_by_the_physical_device_even_when_pointer_ids_match() {
             surface,
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                collect_gestures: None,
-            },
+            PointerDispatchOptions::default().with(|options| {
+                options.device = Some(device);
+                options.collect_gestures = None;
+            }),
         );
         skin.picker
             .handle_input(
@@ -2532,10 +2521,7 @@ fn color_drag_is_owned_by_the_physical_device_even_when_pointer_ids_match() {
     );
     assert!(matches!(
         skin.events().as_slice(),
-        [ColorPickerEvent::Edit(ColorEdit {
-            phase: EditPhase::Commit,
-            ..
-        })]
+        [ColorPickerEvent::Edit(edit)] if edit.phase() == EditPhase::Commit
     ));
 }
 
@@ -2555,10 +2541,10 @@ fn color_drag_only_honors_explicit_cancellation_from_its_seat() {
         surface,
         down.clone(),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(DEVICE),
-            collect_gestures: None,
-        },
+        PointerDispatchOptions::default().with(|options| {
+            options.device = Some(DEVICE);
+            options.collect_gestures = None;
+        }),
     );
     assert_eq!(response.seat, SEAT);
     skin.picker
@@ -2577,7 +2563,7 @@ fn color_drag_only_honors_explicit_cancellation_from_its_seat() {
         panic!("expected an active color drag");
     };
     assert_eq!(
-        [begin.phase, live.phase],
+        [begin.phase(), live.phase()],
         [EditPhase::Begin, EditPhase::Live]
     );
 
@@ -2615,8 +2601,8 @@ fn color_drag_only_honors_explicit_cancellation_from_its_seat() {
         panic!("expected the drag to cancel once");
     };
     assert_eq!(
-        (cancel.tx, cancel.phase, cancel.after),
-        (begin.tx, EditPhase::Cancel, HDR)
+        (cancel.tx(), cancel.phase(), cancel.after()),
+        (begin.tx(), EditPhase::Cancel, HDR)
     );
     assert_eq!(skin.color(), HDR);
     assert!(
@@ -2654,10 +2640,7 @@ fn color_drag_cancels_on_reconcile_when_open_picker_becomes_uneditable() {
         assert!(skin.tree.pointer_capture(PointerId::Mouse).is_none());
         assert!(matches!(
             skin.events().as_slice(),
-            [ColorPickerEvent::Edit(ColorEdit {
-                phase: EditPhase::Cancel,
-                ..
-            })]
+            [ColorPickerEvent::Edit(edit)] if edit.phase() == EditPhase::Cancel
         ));
     }
 }

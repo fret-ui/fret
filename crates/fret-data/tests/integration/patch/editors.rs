@@ -10,7 +10,7 @@ use fret_data::{
 use fret_render::Color;
 use smol_str::SmolStr;
 
-use super::helpers::TRACK_CHANGES;
+use super::helpers::track_changes;
 
 #[test]
 fn edited_text_restores_literal_and_constant_expression_values_after_reload() {
@@ -99,7 +99,7 @@ export component Main() {{ text_input(value <=> label using .{name}); button {{ 
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         let _ = tree.dispatch(
@@ -134,7 +134,7 @@ export component Main() {{ text_input(value <=> label using .{name}); button {{ 
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         let _ = tree.dispatch(
@@ -233,7 +233,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     enter(&mut tree, Modifiers::PRIMARY);
@@ -438,7 +438,7 @@ fn reload_only_migrates_compatible_keyed_editor_sessions() {
         let mut mounted = document(&[field(identity, "width", "blur", "")])
             .compile(&[])
             .unwrap()
-            .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+            .mount(&mut tree, &mut store, "Main", track_changes())
             .unwrap();
         let _ = mounted.take_delta(&mut store);
         let root = mounted.root();
@@ -563,7 +563,10 @@ export component Main() { text_input &field(value <=> width) }"#;
         InputEvent::TextCommit(" live".into()),
         Default::default(),
     );
-    assert_eq!(store.publish_frame(&mut tree, []).unwrap().actions.len(), 2);
+    assert_eq!(
+        store.publish_frame(&mut tree, []).unwrap().actions().len(),
+        2
+    );
     let _ = tree.dispatch(
         root,
         InputEvent::ImePreedit {
@@ -615,7 +618,7 @@ export component Main() {
         .unwrap()
         .compile(&[])
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let root = mount.root();
     let outer = tree.children(root)[0];
@@ -684,7 +687,7 @@ export component Main() {
     .unwrap()
     .compile(&[])
     .unwrap()
-    .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+    .mount(&mut tree, &mut store, "Main", track_changes())
     .unwrap();
     let root = mount.root();
     let [input, scroll]: [_; 2] = tree.children(root).try_into().unwrap();

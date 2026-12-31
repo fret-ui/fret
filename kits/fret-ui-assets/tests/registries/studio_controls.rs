@@ -655,7 +655,7 @@ fn studio_log_console_filters_rows_and_exports_virtual_body_state() {
     tester.pump(Duration::ZERO).unwrap();
     assert!(package_fixtures::parts(&tester, "message").next().is_none());
     assert!(
-        tester.snapshot().nodes.iter().any(|node| matches!(
+        tester.snapshot().nodes().iter().any(|node| matches!(
             tester.tree.text_content(node.id),
             Some(fret_core::text::TextContent::Plain(value)) if value == "No entries"
         )),

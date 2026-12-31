@@ -862,12 +862,12 @@ export component Main() {
             &mut bar_ui.tree,
             &mut bar_ui.store,
             bar_ui.root,
-            ControlInput {
-                target: file_trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                file_trigger,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
         assert!(edit.is_some());
         assert!(bar_ui.tree.layers().contains(file_panel));
@@ -912,12 +912,12 @@ export component Main() {
             &mut bar_ui.tree,
             &mut bar_ui.store,
             bar_ui.root,
-            ControlInput {
-                target: edit_trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                edit_trigger,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
         assert!(edit.is_some());
         assert!(bar_ui.tree.layers().contains(edit_panel));
@@ -981,12 +981,12 @@ export component Main() {
             &mut bar_ui.tree,
             &mut bar_ui.store,
             bar_ui.root,
-            ControlInput {
-                target: file_trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                file_trigger,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
         assert!(reopen.is_some());
         assert!(bar_ui.tree.layers().contains(file_panel));
@@ -1262,12 +1262,12 @@ export component Main() {
             &mut bar_ui.tree,
             &mut bar_ui.store,
             bar_ui.root,
-            ControlInput {
-                target: file_trigger,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(
+                file_trigger,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
         let edit = edit.expect("activating file-trigger should return an EditKey");
         let actions: Vec<_> = bar_ui
@@ -1343,7 +1343,7 @@ export component Main() {
                 .store
                 .publish_frame(&mut bar_ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }

@@ -310,7 +310,7 @@ fn tab_removal_does_not_request_fallback_when_selection_changes_or_tabs_retire()
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         if path == "active" {
@@ -404,12 +404,12 @@ export component Main() {
             &mut ui.tree,
             &mut ui.store,
             ui.mount.root(),
-            ControlInput {
+            ControlInput::new(
                 target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Programmatic,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         )
     };
     assert!(activate(&mut ui).is_none());
@@ -866,12 +866,7 @@ export component Main() {
             &mut ui.tree,
             &mut ui.store,
             ui.mount.root(),
-            ControlInput {
-                target: node,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-                event,
-            },
+            ControlInput::new(node, ChangeSource::Programmatic, SeatId::PRIMARY, event),
         )
     };
     let choice = ui.node("choice");
@@ -931,12 +926,7 @@ export component Main() {
             &mut ui.tree,
             &mut ui.store,
             ui.mount.root(),
-            ControlInput {
-                target,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event,
-            },
+            ControlInput::new(target, ChangeSource::Keyboard, SeatId::PRIMARY, event),
         )
     };
     assert!(handle(&mut ui, ControlEvent::Commit(UiValue::Null)).is_none());
@@ -1037,17 +1027,17 @@ export component Main() {
                     &mut ui.tree,
                     &mut ui.store,
                     ui.mount.root(),
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Activate,
-                    },
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate,
+                    ),
                 )
                 .unwrap();
             let batch = ui.store.publish_frame(&mut ui.tree, []).unwrap();
-            let [request] = batch.actions.as_slice() else {
-                panic!("expected one accordion request, got {:?}", batch.actions);
+            let [request] = batch.actions() else {
+                panic!("expected one accordion request, got {:?}", batch.actions());
             };
             assert_eq!(request.edit_phase(), Some(EditPhase::Commit));
             assert!(

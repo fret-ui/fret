@@ -6,9 +6,13 @@ use crate::type_table::{TY_ANGLE_ID, TY_INT_ID, TY_NUMBER_ID, TY_RATIO_ID};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MathSignature {
+    /// One numeric input yielding a number.
     NumericToNumber = 0,
+    /// Two numeric inputs yielding a number.
     NumericPairToNumber = 1,
+    /// Numeric or angular input yielding a number.
     NumericOrAngleToNumber = 2,
+    /// Ordered numeric pair `(y, x)` yielding an angle.
     NumericPairToAngle = 3,
 }
 
@@ -23,6 +27,7 @@ impl MathSignature {
         }
     }
 
+    /// Returns the required positional argument count.
     pub const fn arity(self) -> usize {
         self.parameters().len()
     }
@@ -35,6 +40,7 @@ impl MathSignature {
         }
     }
 
+    /// Returns the exact built-in result type ID.
     pub const fn return_type(self) -> u16 {
         match self {
             Self::NumericPairToAngle => TY_ANGLE_ID,
@@ -52,6 +58,7 @@ pub struct MathIntrinsic {
 }
 
 impl MathIntrinsic {
+    /// All scalar functions recognized by the shared schema.
     pub const ALL: &'static [Self] = &[
         Self {
             name: "sin",
@@ -80,22 +87,27 @@ impl MathIntrinsic {
         },
     ];
 
+    /// Returns the spelling used in source calls.
     pub const fn name(self) -> &'static str {
         self.name
     }
 
+    /// Returns the arithmetic mode encoded in the VM instruction.
     pub const fn mode(self) -> u16 {
         self.mode
     }
 
+    /// Returns the operand and result constraints for this function.
     pub const fn signature(self) -> MathSignature {
         self.signature
     }
 
+    /// Resolves a source spelling to a supported scalar function.
     pub fn by_name(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|entry| entry.name == name)
     }
 
+    /// Resolves an arithmetic mode to a scalar function when applicable.
     pub fn by_mode(mode: u16) -> Option<Self> {
         Self::ALL.iter().copied().find(|entry| entry.mode == mode)
     }

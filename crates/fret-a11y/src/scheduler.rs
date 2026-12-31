@@ -41,6 +41,7 @@ impl A11yValueUpdate {
 
 /// Timing and intent for one call to [`crate::Accessibility::update_with_dt`].
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct A11yFrame<'a> {
     /// Elapsed time since the last timed call for this consumer and surface.
     pub dt: Duration,
@@ -54,13 +55,39 @@ pub struct A11yFrame<'a> {
     pub values: &'a [(NodeId, A11yValueUpdate)],
 }
 
+impl<'a> A11yFrame<'a> {
+    /// Starts a timed frame without controller scroll containers or value updates.
+    pub fn new(dt: Duration, scrolling: bool) -> Self {
+        Self {
+            dt,
+            scrolling,
+            scroll_containers: &[],
+            values: &[],
+        }
+    }
+
+    /// Supplies the semantic publication intents for this frame.
+    pub fn with_values(mut self, values: &'a [(NodeId, A11yValueUpdate)]) -> Self {
+        self.values = values;
+        self
+    }
+}
+
 /// Scroll timing for a native adapter's on-demand projection.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct A11yScrollFrame {
     /// Elapsed time since the last tick for this consumer and surface.
     pub dt: Duration,
     /// Report true during scroll motion and false on its final settle.
     pub scrolling: bool,
+}
+
+impl A11yScrollFrame {
+    /// Reports elapsed time and whether scroll motion is still active.
+    pub const fn new(dt: Duration, scrolling: bool) -> Self {
+        Self { dt, scrolling }
+    }
 }
 
 #[derive(Debug)]

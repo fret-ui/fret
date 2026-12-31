@@ -123,10 +123,7 @@ extern {body}"#
             tree,
             store,
             "PlayInEditor",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap()
 }
@@ -143,11 +140,10 @@ fn restricted_mod(
     policy.limits.max_overlays = 1;
     policy.limits.max_string_bytes = 64;
     policy.limits.gpu.max_backdrop_blurs = 0;
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [SIZE[0] as u32, SIZE[1] as u32],
-        max_scale: 1.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new([SIZE[0] as u32, SIZE[1] as u32], 1.0, NonZeroU32::MIN)
+            .expect("valid GPU surface bounds"),
+    );
     policy
         .allow_read("host.atlas.line")
         .allow_read("host.secret");
@@ -156,12 +152,11 @@ fn restricted_mod(
             tree,
             store,
             "Main",
-            MountOptions {
-                namespace: Some(namespace),
-                environment: EnvironmentScope::Shared(scene),
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.environment = EnvironmentScope::Shared(scene);
+                options.track_changes = true;
+            }),
             &policy,
         )
         .unwrap();
@@ -278,7 +273,7 @@ fn run_play_in_editor(pool: &GpuPool) {
     let graph_rect = dock_rect(GRAPH);
     let graph_mount=parse_blueprint(r#"@fret(1)
 export component Main() { render_slot(key:"graph",size:.fill,hit: .opaque, focusable: true, a11y_label: "Graph") }
-"#).unwrap().compile(&[]).unwrap().mount(&mut tree,&mut store,"Main",MountOptions{track_changes:true,..Default::default()}).unwrap();
+"#).unwrap().compile(&[]).unwrap().mount(&mut tree,&mut store,"Main",MountOptions::default().with(|options| options.track_changes = true)).unwrap();
     let graph_node = tree.find_by_key(graph_mount.root(), "graph").unwrap();
     tree.append_child(scene, graph_mount.root()).unwrap();
     tree.node_mut(graph_mount.root())

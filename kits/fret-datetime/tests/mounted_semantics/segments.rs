@@ -24,10 +24,7 @@ export component Field() wraps headless::DateField {
         (180.0, 80.0),
         DATETIME_TAGS,
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut mounted = ui
@@ -107,10 +104,7 @@ export component Clock() wraps headless::TimePicker {
         (200.0, 80.0),
         DATETIME_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut mounted = ui

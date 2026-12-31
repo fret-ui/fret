@@ -207,6 +207,7 @@ const TIME_PICKER_PARTS: [PartSpec; 4] = [
     optional_part(MERIDIEM),
 ];
 
+/// Declares the authored parts and events for a standalone calendar grid.
 pub const CALENDAR_TAG: CustomTagSpec = CustomTagSpec::new("calendar", &[])
     .with_parts(&CALENDAR_PARTS)
     .with_control_metadata(&[], &CALENDAR_RULES)
@@ -218,6 +219,7 @@ pub const CALENDAR_TAG: CustomTagSpec = CustomTagSpec::new("calendar", &[])
     })
     .with_projected_contract("fret-datetime", 1);
 
+/// Declares the date input and popup calendar contract for skins.
 pub const DATE_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_picker", &[])
     .with_parts(&[
         required_part(INPUT),
@@ -231,6 +233,7 @@ pub const DATE_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_picker", &[]
     })
     .with_projected_contract("fret-datetime", 1);
 
+/// Declares the clock segments and time picker events available to skins.
 pub const TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("time_picker", &[])
     .with_parts(&TIME_PICKER_PARTS)
     .with_control_metadata(&[], TIME_RULES)
@@ -240,6 +243,7 @@ pub const TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("time_picker", &[]
     })
     .with_projected_contract("fret-datetime", 1);
 
+/// Declares the segmented civil date editor contract for skins.
 pub const DATE_FIELD_TAG: CustomTagSpec = CustomTagSpec::new("date_field", &[])
     .with_parts(&DATE_FIELD_PARTS)
     .with_control_metadata(
@@ -279,6 +283,7 @@ const DATE_TIME_PICKER_RULES: [ProjectionSpec; 19] = [
     CALENDAR_RULES[14],
 ];
 
+/// Declares the combined date and clock editor contract for skins.
 pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_picker", &[])
     .with_parts(&[
         DATE_FIELD_PARTS[0],
@@ -499,6 +504,7 @@ fn calendar_label(state: &CalendarState, labels: &CalendarLocaleLabels) -> SmolS
     }
 }
 
+/// Writes date segments and validation feedback, returning whether the data changed.
 pub fn publish_date_field(store: &mut DataStore, path: PathId, state: &DateFieldState) -> bool {
     store.set(path, date_field_value(state, state.validation()))
 }
@@ -541,6 +547,7 @@ fn date_field_value(state: &DateFieldState, error: Option<DateValidationError>) 
     ])
 }
 
+/// Publishes the composite date and clock projection and reports whether it changed.
 pub fn publish_date_time_picker(
     store: &mut DataStore,
     path: PathId,
@@ -585,6 +592,7 @@ pub fn publish_date_time_picker(
     )
 }
 
+/// Publishes date text and popup state at the supplied data path.
 pub fn publish_date_picker(store: &mut DataStore, path: PathId, state: &DatePickerState) -> bool {
     let error = match state.validation() {
         DatePickerValidation::Valid => UiValue::Null,
@@ -615,6 +623,7 @@ pub fn publish_date_picker(store: &mut DataStore, path: PathId, state: &DatePick
     )
 }
 
+/// Publishes clock segments and slot suggestions at the supplied data path.
 pub fn publish_time_picker(store: &mut DataStore, path: PathId, state: &TimePickerState) -> bool {
     store.set(path, time_picker_value(state, false))
 }
@@ -675,17 +684,30 @@ fn object<const N: usize>(values: [(&'static str, UiValue); N]) -> UiValue {
     ))
 }
 
+/// Action resolved from a mounted calendar part or shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarTarget {
+    /// Activate a civil day on the visible page.
     Day(Date),
+    /// Enter the month or year containing this date.
     Period(Date),
-    Page { forward: bool, larger: bool },
+    /// Navigate by a page or a larger calendar interval.
+    Page {
+        /// Move toward later periods when true and earlier periods otherwise.
+        forward: bool,
+        /// Request the larger step, such as a year in day view.
+        larger: bool,
+    },
+    /// Switch to the next broader grid.
     DrillUp,
+    /// Toggle a month or year heading menu.
     Jump(CalendarJump),
+    /// Apply a shortcut relative to the supplied current date.
     Preset(DatePreset),
 }
 
 impl CalendarTarget {
+    /// Dispatches the target to a standalone calendar, ignoring off-page day activations.
     pub fn activate(self, calendar: &mut CalendarState) -> CalendarKeyAction {
         match self {
             Self::Day(date) if calendar.shows_date(date) => calendar.click_date(date),
@@ -698,6 +720,7 @@ impl CalendarTarget {
         }
     }
 
+    /// Dispatches the action through the date picker's selection transaction.
     pub fn activate_picker(self, picker: &mut DatePickerState) -> PickerUpdate<CalendarSelection> {
         match self {
             Self::Preset(preset) => picker.apply_preset(preset),
@@ -705,6 +728,7 @@ impl CalendarTarget {
         }
     }
 
+    /// Stages a calendar action in the combined date and time editor.
     pub fn activate_date_time(self, picker: &mut DateTimePickerState) -> PickerUpdate<DateTime> {
         picker.apply_calendar(|calendar| self.activate(calendar), false)
     }
@@ -769,6 +793,7 @@ impl DateTimeMount {
         })
     }
 
+    /// Borrows the authored parts associated with this mount.
     pub fn parts(&self) -> &MountedParts {
         &self.parts
     }
@@ -818,6 +843,7 @@ impl DateTimeMount {
         true
     }
 
+    /// Restores hidden parts and clears projected state from the tree.
     pub fn detach(&mut self, tree: &mut UiTree) {
         let hidden = self
             .hidden_dialog
@@ -854,6 +880,7 @@ impl DateTimeMount {
             .then(|| state.bind_edits(self.edit_binding))
     }
 
+    /// Binds date field edits to this mount for host settlement if it is live.
     pub fn bind_date_field_edits(
         &self,
         tree: &UiTree,
@@ -863,6 +890,7 @@ impl DateTimeMount {
             .then(|| state.bind_edits(self.edit_binding))
     }
 
+    /// Binds composite edits to this mount for host settlement if it is live.
     pub fn bind_date_time_picker_edits(
         &self,
         tree: &UiTree,
@@ -872,6 +900,7 @@ impl DateTimeMount {
             .then(|| state.bind_edits(self.edit_binding))
     }
 
+    /// Observes a revision of the host date only for the current live field binding.
     pub fn observe_date_field(
         &self,
         tree: &UiTree,
@@ -887,6 +916,7 @@ impl DateTimeMount {
         state.observe_external(value, revision)
     }
 
+    /// Observes a host date and time revision for the current composite binding.
     pub fn observe_date_time_picker(
         &self,
         tree: &UiTree,
@@ -902,6 +932,7 @@ impl DateTimeMount {
         state.observe_external(value, revision)
     }
 
+    /// Applies the host write result for a matching date field edit key.
     pub fn settle_date_field(
         &self,
         tree: &UiTree,
@@ -915,6 +946,7 @@ impl DateTimeMount {
         state.settle_edit(key, outcome)
     }
 
+    /// Applies the host write result for a matching composite edit key.
     pub fn settle_date_time_picker(
         &self,
         tree: &UiTree,
@@ -997,6 +1029,7 @@ impl DateTimeMount {
         self.part_for_hit(tree, tree.hit_test(surface, point)?)
     }
 
+    /// Finds the nearest owned part at or above the hit node.
     pub fn part_for_hit(&self, tree: &UiTree, hit: NodeId) -> Option<NodeId> {
         std::iter::successors(Some(hit), |&node| tree.parent(node))
             .find(|&node| self.parts.owns(tree, node))
@@ -1234,6 +1267,7 @@ impl DateTimeMount {
         projected
     }
 
+    /// Resolves a calendar activation within the current event seat's focus scope.
     pub fn calendar_target(
         &self,
         tree: &UiTree,
@@ -1341,6 +1375,7 @@ impl DateTimeMount {
         tree.text_content(input).map(|text| text.as_str())
     }
 
+    /// Projects input semantics, visibility and focus for the date picker popup.
     pub fn project_date_picker(&self, tree: &mut UiTree, state: &DatePickerState) -> bool {
         let Some(input) = self.date_input(tree) else {
             return false;
@@ -1481,6 +1516,7 @@ impl DateTimeMount {
         true
     }
 
+    /// Projects date segment semantics and validation feedback onto the mounted field.
     pub fn project_date_field(&self, tree: &mut UiTree, state: &DateFieldState) -> bool {
         if !self.live_binding(tree, DATE_FIELD_TAG) {
             return false;
@@ -1492,6 +1528,7 @@ impl DateTimeMount {
         true
     }
 
+    /// Projects both sets of segments for a combined date and clock editor.
     pub fn project_date_time_picker(
         &self,
         tree: &mut UiTree,
@@ -1578,6 +1615,7 @@ impl DateTimeMount {
         }
     }
 
+    /// Projects clock semantics and hides parts excluded by the time format.
     pub fn project_time_picker(&self, tree: &mut UiTree, state: &TimePickerState) -> bool {
         if !self.live_binding(tree, TIME_PICKER_TAG) {
             return false;
@@ -1658,6 +1696,7 @@ impl DateTimeMount {
         );
     }
 
+    /// Identifies the date segment represented by an owned node.
     pub fn date_segment(&self, tree: &UiTree, node: NodeId) -> Option<DateSegment> {
         if !self.parts.owns(tree, node) {
             return None;
@@ -1667,10 +1706,12 @@ impl DateTimeMount {
             .find_map(|(segment, part)| (self.parts.part(part) == Some(node)).then_some(segment))
     }
 
+    /// Looks up the mounted part for a date component, if present.
     pub fn date_segment_node(&self, segment: DateSegment) -> Option<NodeId> {
         self.parts.part(DATE_PARTS[segment as usize].1)
     }
 
+    /// Identifies the clock segment represented by an owned node.
     pub fn time_segment(&self, tree: &UiTree, node: NodeId) -> Option<TimeSegment> {
         if !self.parts.owns(tree, node) {
             return None;
@@ -1680,6 +1721,7 @@ impl DateTimeMount {
             .find_map(|(segment, part)| (self.parts.part(part) == Some(node)).then_some(segment))
     }
 
+    /// Looks up the mounted part for a clock component, if present.
     pub fn time_segment_node(&self, segment: TimeSegment) -> Option<NodeId> {
         TIME_PARTS.into_iter().find_map(|(candidate, part)| {
             (candidate == segment)
@@ -1968,6 +2010,7 @@ impl DateTimeMount {
         )
     }
 
+    /// Routes an accessibility action to a date segment after checking the live binding.
     pub fn date_field_action(
         &self,
         tree: &UiTree,

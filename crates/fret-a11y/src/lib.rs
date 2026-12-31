@@ -400,11 +400,19 @@ impl FocusGuard<'_> {
 
 /// Selects the AccessKit tree and logical-to-device scale of the presented surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct GraftTarget {
     /// Use [`TreeId::ROOT`] for a window tree or a stable ID for a grafted surface.
     pub tree_id: TreeId,
     /// Device pixels per logical pixel.
     pub scale: f64,
+}
+
+impl GraftTarget {
+    /// Selects the destination tree and its device pixels per logical pixel.
+    pub const fn new(tree_id: TreeId, scale: f64) -> Self {
+        Self { tree_id, scale }
+    }
 }
 
 /// Retains the topology and text positions already published to one consumer.
@@ -837,9 +845,9 @@ impl Accessibility {
         if !self.active {
             return Vec::new();
         }
-        let projection = surface_projection(tree, root, target.scale);
-        let dirty = self.needs_update(tree, root, target.tree_id, projection);
-        let tree_id = target.tree_id;
+        let GraftTarget { tree_id, scale } = target;
+        let projection = surface_projection(tree, root, scale);
+        let dirty = self.needs_update(tree, root, tree_id, projection);
         let (scale, origin) = projection;
         let same_surface = self.presents(tree, root, tree_id);
         let initial = !same_surface || self.cursor.is_none();
@@ -1881,7 +1889,7 @@ impl Accessibility {
             (Action::Click, None) => return widget(capability, None),
             (Action::Focus, None) => {
                 let focus = presentation::apply_focus(tree, root, id)?;
-                if let Some(request) = focus.widget {
+                if let Some(request) = focus.widget() {
                     return Some(ActionResult::Widget(request));
                 }
                 true

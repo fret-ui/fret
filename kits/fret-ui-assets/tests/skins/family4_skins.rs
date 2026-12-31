@@ -368,10 +368,7 @@ fn updates(
         &ui.tree,
         ui.root(),
         text,
-        GraftTarget {
-            tree_id: accesskit::TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(accesskit::TreeId::ROOT, 1.0),
     )
 }
 

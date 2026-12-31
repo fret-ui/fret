@@ -7,7 +7,7 @@ use fret_data::{
 };
 use smol_str::SmolStr;
 
-use super::helpers::TRACK_CHANGES;
+use super::helpers::track_changes;
 
 #[test]
 fn typed_key_mismatch_and_retired_mount_reject_without_modifying_the_store() {
@@ -113,7 +113,7 @@ export component Main() { Counter(label: label) }
         store
             .publish_frame(&mut left, [&mut left_mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     right_mount.flush(&mut right, &mut store).unwrap();
@@ -172,7 +172,7 @@ export component World() { text(f"World {score}") }
             .unwrap()
             .compile(&[])
             .unwrap()
-            .mount(tree, &mut store, template, TRACK_CHANGES)
+            .mount(tree, &mut store, template, track_changes())
             .unwrap()
     };
     let mut hud_mount = mount(&mut hud, "Hud");
@@ -247,7 +247,7 @@ export component Main() {{
         store
             .publish_frame(&mut tree, [&mut left])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(tree.text_content(a).unwrap().as_str(), "25 after");
@@ -333,7 +333,7 @@ export component Main() { text_input(value <=> score) }"#
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     a.unmount(&mut tree, &mut store);
@@ -420,7 +420,7 @@ export component Main() { text(label) }"#,
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(store.set_typed(label, "after".into()));
@@ -472,10 +472,7 @@ export component Main() { state count: Int = 2; out initial: Int = count; text(f
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                namespace: Some(namespace.clone()),
-                ..TRACK_CHANGES
-            },
+            track_changes().with(|options| options.namespace = Some(namespace.clone())),
         )
         .unwrap();
     let mut live = mount_blueprint(&mut other, &mut store, document(), "Main", None).unwrap();
@@ -598,10 +595,7 @@ computed derived: Int = 2 + 3; export component Main() { frame }"#,
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                namespace: Some(scope),
-                ..TRACK_CHANGES
-            },
+            track_changes().with(|options| options.namespace = Some(scope)),
         )
         .unwrap();
     assert!(mount.flush(&mut tree, &mut wrong).is_err());

@@ -186,7 +186,7 @@ export component Main() {
             .reload(&large, "Main", &mut tree, &mut store, replacement)
             .unwrap_err();
         assert!(
-            matches!(error,BundleError::Sandbox(issue) if issue.kind == fret_data::ValidationKind::Limit(fret_data::SandboxLimit::Nodes))
+            matches!(error,BundleError::Sandbox(issue) if issue.kind() == &fret_data::ValidationKind::Limit(fret_data::SandboxLimit::Nodes))
         );
         assert_eq!(mount.named_node("kept"), Some(kept));
     }
@@ -422,7 +422,7 @@ export component Main() { for item in [1, 2, 3] key item { row } }",
                 .reload(&expanded, "Main", &mut tree, &mut store, replacement)
                 .unwrap_err();
             assert!(
-                matches!(error, BundleError::Sandbox(issue) if issue.kind == ValidationKind::Limit(SandboxLimit::Nodes))
+                matches!(error, BundleError::Sandbox(issue) if issue.kind() == &ValidationKind::Limit(SandboxLimit::Nodes))
             );
             assert_eq!(mount.sandbox_policy().unwrap().limits.max_nodes, 2);
             assert_eq!(mount.named_node("kept"), Some(kept));

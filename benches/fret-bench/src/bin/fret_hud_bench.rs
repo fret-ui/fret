@@ -14,7 +14,7 @@ use fret_bench::{
 };
 use fret_core::{NodeId, NodeKind, UiTree};
 use fret_data::{
-    DataStore, GpuAdmissionLimits, GpuSurfaceBounds, MountId, SandboxPolicy, UiValue,
+    DataStore, GpuSurfaceBounds, MountId, SandboxPolicy, UiValue,
     patch::MountOptions,
     runtime::{BundleMountOptions, FretBundle},
 };
@@ -75,10 +75,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mount.root();
@@ -342,15 +339,13 @@ fn reject() -> Report {
     );
     let namespace = MountId("mod.bench".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: PAGE_SIZE,
-        max_scale: 1.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    });
-    policy.limits.gpu = GpuAdmissionLimits {
-        max_isolated_layers: 0,
-        ..policy.limits.gpu
-    };
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new(PAGE_SIZE, 1.0, NonZeroU32::MIN).expect("valid GPU surface bounds"),
+    );
+    policy.limits.gpu = policy
+        .limits
+        .gpu
+        .with(|options| options.max_isolated_layers = 0);
     let profile = MountProfile::default();
     let live = tree.len();
     let revision = store.value_revision();

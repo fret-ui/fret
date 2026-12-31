@@ -578,7 +578,11 @@ fn push_toast(
     timeout: Option<Duration>,
 ) -> ToastId {
     ui.base
-        .push_toast(&mut ui.tree, deck, Toast::new(message, timeout))
+        .push_toast(
+            &mut ui.tree,
+            deck,
+            Toast::new(message).with_timeout(timeout),
+        )
         .unwrap()
 }
 
@@ -598,7 +602,7 @@ fn focus_front_toast(ui: &mut FretTester, deck: ControlId) -> (NodeId, NodeId) {
         .toast_presentations(deck)
         .next()
         .unwrap()
-        .node
+        .node()
         .unwrap();
     let dismiss = toast_dismiss(ui, card);
     focus(ui, dismiss);
@@ -648,8 +652,8 @@ export component Main() {
     let card = |ui: &FretTester, id| {
         ui.base
             .toast_presentations(deck)
-            .find(|entry| entry.id == id)
-            .and_then(|entry| entry.node)
+            .find(|entry| entry.id() == id)
+            .and_then(|entry| entry.node())
             .expect("visible toast card")
     };
     let paint = |ui: &FretTester, node| {
@@ -686,9 +690,9 @@ export component Main() {
     let back = ui
         .base
         .toast_presentations(deck)
-        .find(|entry| entry.id == sync)
+        .find(|entry| entry.id() == sync)
         .unwrap();
-    assert!(!back.interactive && back.peek_offset > 0.0);
+    assert!(!back.interactive() && back.peek_offset() > 0.0);
     set(&mut ui, "expanded", true);
     ui.pump_until_settled().unwrap();
     assert_eq!(ui.tree.state_attr(viewport, "data-state"), Some("expanded"));
@@ -696,7 +700,7 @@ export component Main() {
     assert!(
         ui.base
             .toast_presentations(deck)
-            .all(|entry| entry.interactive && entry.peek_offset == 0.0)
+            .all(|entry| entry.interactive() && entry.peek_offset() == 0.0)
     );
     assert_eq!(paint(&ui, first), neutral);
     assert_eq!(paint(&ui, second), neutral);
@@ -705,7 +709,7 @@ export component Main() {
         (save, ToastOutcome::Success, "Saved", first, "success"),
         (sync, ToastOutcome::Error, "Sync failed", second, "danger"),
     ] {
-        let toast = Toast::new(message, None);
+        let toast = Toast::new(message);
         assert!(ui.base.settle_toast(&mut ui.tree, deck, id, outcome, toast));
         ui.pump_until_settled().unwrap();
         assert_eq!(card(&ui, id), retained);
@@ -723,7 +727,7 @@ export component Main() {
     // The fourth toast must inherit the freed slot, not the previous occupant's tone.
     let [info, warning] = ["info", "warning"].map(|tone| {
         ui.base
-            .push_toast_with_tone(&mut ui.tree, deck, Toast::new(tone, None), tone)
+            .push_toast_with_tone(&mut ui.tree, deck, Toast::new(tone), tone)
             .unwrap()
     });
     ui.pump_until_settled().unwrap();
@@ -755,13 +759,16 @@ fn toast_escape_ignores_repeat_after_slot_recycle_and_restores_the_opener() {
     frame(&mut ui);
     let opener = node(&ui, "opener");
     focus(&mut ui, opener);
-    assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id, first);
+    assert_eq!(
+        ui.base.toast_presentations(deck).next().unwrap().id(),
+        first
+    );
     let slot = ui
         .base
         .toast_presentations(deck)
         .next()
         .unwrap()
-        .node
+        .node()
         .unwrap();
     let dismiss = toast_dismiss(&ui, slot);
     for _ in 0..3 {
@@ -784,23 +791,23 @@ fn toast_escape_ignores_repeat_after_slot_recycle_and_restores_the_opener() {
     assert_eq!(
         ui.base
             .toast_presentations(deck)
-            .map(|toast| toast.id)
+            .map(|toast| toast.id())
             .collect::<Vec<_>>(),
         [next, third, fourth]
     );
     let recycled = ui
         .base
         .toast_presentations(deck)
-        .find(|entry| entry.id == fourth)
+        .find(|entry| entry.id() == fourth)
         .unwrap();
-    assert_eq!(recycled.node, Some(slot));
+    assert_eq!(recycled.node(), Some(slot));
     assert_ne!(ui.tree.semantics_id(dismiss), identity);
     let next_slot = ui
         .base
         .toast_presentations(deck)
         .next()
         .unwrap()
-        .node
+        .node()
         .unwrap();
     let focused = ui.tree.focused().expect("focus moves to the next toast");
     assert!(std::iter::successors(Some(focused), |&n| ui.tree.parent(n)).any(|n| n == next_slot));
@@ -810,12 +817,12 @@ fn toast_escape_ignores_repeat_after_slot_recycle_and_restores_the_opener() {
     });
     advance(&mut ui, 1500);
     let pending = ui.base.toast_presentations(deck).next().unwrap();
-    assert_eq!(pending.id, next);
-    assert_eq!(pending.timer, ToastTimer::Paused(Duration::from_secs(1)));
+    assert_eq!(pending.id(), next);
+    assert_eq!(pending.timer(), ToastTimer::Paused(Duration::from_secs(1)));
     ui.dispatch(InputEvent::KeyUp { stroke });
     for current in [next, third, fourth] {
         assert_eq!(
-            ui.base.toast_presentations(deck).next().unwrap().id,
+            ui.base.toast_presentations(deck).next().unwrap().id(),
             current
         );
         assert!(press(&mut ui, KeyCode::Escape).consumed);
@@ -837,8 +844,8 @@ fn toast_rtl_swipe_dismisses_to_logical_end_after_hover_focus_and_blur_pause() {
     frame(&mut ui);
     let timer = |ui: &FretTester| {
         let entry = ui.base.toast_presentations(deck).next().unwrap();
-        assert_eq!(entry.id, card_id);
-        entry.timer
+        assert_eq!(entry.id(), card_id);
+        entry.timer()
     };
     let ToastTimer::Paused(remaining) = timer(&ui) else {
         panic!("focus and hover pause the toast")
@@ -1099,7 +1106,7 @@ fn drawer_and_toast_matrix_ignores_old_deadlines_and_held_escape() {
         repeat: true,
     });
     advance(&mut ui, 350);
-    assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id, next);
+    assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id(), next);
     ui.dispatch(InputEvent::KeyUp { stroke });
     let notices = cursor.pull(&ui.tree);
     assert!(
@@ -1112,7 +1119,7 @@ fn drawer_and_toast_matrix_ignores_old_deadlines_and_held_escape() {
         .toast_presentations(deck)
         .next()
         .unwrap()
-        .node
+        .node()
         .unwrap();
     assert_eq!(native.node(card).role(), Role::Status);
     assert_eq!(native.node(card).label(), Some("Ready"));

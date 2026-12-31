@@ -105,6 +105,7 @@ impl AxisSettings {
 
 /// Repeat timing for an active stick or digital navigation hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GamepadRepeatSettings {
     /// Time from the first navigation step to the start of repeat.
     pub initial_delay: Duration,
@@ -112,6 +113,14 @@ pub struct GamepadRepeatSettings {
     pub repeat_interval: Duration,
     /// Fastest repeat cadence permitted at full analog deflection.
     pub min_interval: Duration,
+}
+
+impl GamepadRepeatSettings {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl Default for GamepadRepeatSettings {

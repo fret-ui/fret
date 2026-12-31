@@ -10,10 +10,12 @@ use crate::{seconds, unit, unit_direction, valid_rect};
 pub struct ParticleRng(u64);
 
 impl ParticleRng {
+    /// Starts a repeatable particle sequence from the supplied state.
     pub const fn seed(seed: u64) -> Self {
         Self(seed)
     }
 
+    /// Advances the generator and returns the next 64 random bits.
     pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut value = self.0;
@@ -58,36 +60,48 @@ impl ParticleRng {
     }
 }
 
+/// Inclusive sampling interval whose endpoints may appear in either order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RangeF32 {
+    /// Nominal lower endpoint in the sampled property's units.
     pub min: f32,
+    /// Nominal upper endpoint in the sampled property's units.
     pub max: f32,
 }
 
 impl RangeF32 {
+    /// Stores both endpoints for inclusive sampling.
     pub const fn new(min: f32, max: f32) -> Self {
         Self { min, max }
     }
 
+    /// Creates a fixed sample by setting both endpoints to the same value.
     pub const fn constant(value: f32) -> Self {
         Self::new(value, value)
     }
 
+    /// Draws uniformly between the endpoints using the supplied particle generator.
     pub fn sample(self, rng: &mut ParticleRng) -> f32 {
         rng.range_f32(self.min, self.max)
     }
 }
 
+/// Interpolation weight between adjacent particle keyframes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CurveEase {
+    /// Advance proportionally to elapsed segment time.
     #[default]
     Linear,
+    /// Accelerate quadratically from rest.
     EaseIn,
+    /// Decelerate quadratically toward the next stop.
     EaseOut,
+    /// Use a cubic transition with zero slope at both ends.
     SmoothStep,
 }
 
 impl CurveEase {
+    /// Maps normalized segment time to an interpolation weight in the unit interval.
     pub fn apply(self, t: f32) -> f32 {
         let t = unit(finite(t));
         match self {
@@ -181,6 +195,7 @@ impl ScalarCurve {
         Self(curve)
     }
 
+    /// Holds a single multiplier, substituting zero for nonfinite input.
     pub const fn constant(value: f32) -> Self {
         Self(Keyframes::constant(if value.is_finite() {
             value
@@ -194,6 +209,7 @@ impl ScalarCurve {
         self.0.set_stop(time, finite(value))
     }
 
+    /// Interpolates the scalar stops at normalized particle age.
     pub fn evaluate(&self, t: f32) -> f32 {
         self.0.evaluate(t, lerp)
     }
@@ -220,6 +236,7 @@ impl ColorCurve {
         Self(curve)
     }
 
+    /// Holds one straight RGBA color with channels clamped to the unit interval.
     pub fn constant(color: [f32; 4]) -> Self {
         Self(Keyframes::constant(
             color.map(|channel| unit(finite(channel))),
@@ -232,6 +249,7 @@ impl ColorCurve {
             .set_stop(time, color.map(|channel| unit(finite(channel))))
     }
 
+    /// Interpolates each straight RGBA channel at normalized particle age.
     pub fn evaluate(&self, t: f32) -> [f32; 4] {
         self.0.evaluate(t, |from, to, t| {
             std::array::from_fn(|axis| lerp(from[axis], to[axis], t))
@@ -248,20 +266,33 @@ impl Default for ColorCurve {
 /// Spawn locations in logical pixels. Circles and rings are sampled uniformly by area.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EmitterShape {
+    /// Spawn every particle at the supplied logical position.
     Point([f32; 2]),
+    /// Distribute particles uniformly over a disc.
     Circle {
+        /// Disc center in logical pixels.
         center: [f32; 2],
+        /// Disc radius in logical pixels.
         radius: f32,
     },
+    /// Distribute particles uniformly by area between two circles.
     Ring {
+        /// Shared circle center in logical pixels.
         center: [f32; 2],
+        /// Inner sampling distance in logical pixels.
         inner_radius: f32,
+        /// Outer sampling distance in logical pixels.
         outer_radius: f32,
     },
+    /// Sample along the perimeter of a logical rectangle.
     RectEdge(Rect),
+    /// Sample across the interior of a logical rectangle.
     RectArea(Rect),
+    /// Sample a position between two endpoints with a uniform interpolation weight.
     Line {
+        /// First endpoint in logical pixels.
         start: [f32; 2],
+        /// Second endpoint in logical pixels.
         end: [f32; 2],
     },
 }
@@ -306,22 +337,37 @@ impl EmitterShape {
 /// Declarative spawn configuration. Speed is in logical pixels per second and angles
 /// are clockwise radians in Y-down coordinates. Size is width and aspect ratio is width / height.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct EmitterConfig {
+    /// Distribution of initial positions in surface-local coordinates.
     pub shape: EmitterShape,
+    /// Range of lifetimes in seconds.
     pub lifetime: RangeF32,
+    /// Initial speed range in logical pixels per second before radial motion.
     pub speed: RangeF32,
+    /// Launch direction range in radians from the positive X axis.
     pub angle_rad: RangeF32,
     /// Additional outward speed relative to the emitter origin.
     pub radial_velocity: RangeF32,
+    /// Base width range in logical pixels before lifetime scaling.
     pub size: RangeF32,
+    /// Projected width divided by height.
     pub aspect_ratio: f32,
+    /// Initial orientation range in radians.
     pub rotation_rad: RangeF32,
+    /// Spin rate range in radians per second.
     pub angular_velocity_rad: RangeF32,
+    /// Width multiplier sampled over normalized age.
     pub size_curve: ScalarCurve,
+    /// Straight linear RGBA sampled over normalized age.
     pub color_curve: ColorCurve,
+    /// Projected silhouette or atlas sequence for emitted particles.
     pub particle_shape: ParticleShape,
+    /// Material compositing rule for emitted particles.
     pub blend: ParticleBlend,
+    /// Rotate particles by their direction of travel in addition to their spin.
     pub align_to_velocity: bool,
+    /// Host tag copied into each particle and its arrival event.
     pub user_data: u32,
 }
 
@@ -348,6 +394,7 @@ impl Default for EmitterConfig {
 }
 
 impl EmitterConfig {
+    /// Creates short-lived additive sparks aligned with their launch direction.
     pub fn spark_burst(origin: [f32; 2]) -> Self {
         Self {
             shape: EmitterShape::Point(origin),
@@ -390,6 +437,7 @@ impl EmitterConfig {
         }
     }
 
+    /// Creates spinning, upward-launched confetti quads that fade over time.
     pub fn soft_confetti(origin: [f32; 2]) -> Self {
         Self {
             shape: EmitterShape::Point(origin),
@@ -409,6 +457,7 @@ impl EmitterConfig {
         }
     }
 
+    /// Creates an expanding additive glow with outward motion from a small disc.
     pub fn radial_glow(origin: [f32; 2]) -> Self {
         Self {
             shape: EmitterShape::Circle {
@@ -430,32 +479,45 @@ impl EmitterConfig {
     }
 
     pub(super) fn sample(&self, rng: &mut ParticleRng, flash: bool) -> Option<ParticleInit> {
-        let origin = self.shape.origin()?;
-        let position = if flash {
-            origin
-        } else {
-            self.shape.sample(rng)
-        };
-        let heading = direction(self.angle_rad.sample(rng));
+        let Self {
+            shape,
+            lifetime,
+            speed,
+            angle_rad,
+            radial_velocity,
+            size,
+            aspect_ratio,
+            rotation_rad,
+            angular_velocity_rad,
+            size_curve,
+            color_curve,
+            particle_shape,
+            blend,
+            align_to_velocity,
+            user_data,
+        } = *self;
+        let origin = shape.origin()?;
+        let position = if flash { origin } else { shape.sample(rng) };
+        let heading = direction(angle_rad.sample(rng));
         let outward = unit_direction(sub(position, origin)).unwrap_or(heading);
         let velocity = add(
-            scale(heading, self.speed.sample(rng)),
-            scale(outward, self.radial_velocity.sample(rng)),
+            scale(heading, speed.sample(rng)),
+            scale(outward, radial_velocity.sample(rng)),
         );
         Some(ParticleInit {
             position,
             velocity,
-            lifetime: self.lifetime.sample(rng),
-            size: self.size.sample(rng),
-            aspect_ratio: self.aspect_ratio,
-            rotation_rad: self.rotation_rad.sample(rng),
-            angular_velocity_rad: self.angular_velocity_rad.sample(rng),
-            size_curve: self.size_curve,
-            color_curve: self.color_curve,
-            particle_shape: self.particle_shape,
-            blend: self.blend,
-            align_to_velocity: self.align_to_velocity,
-            user_data: self.user_data,
+            lifetime: lifetime.sample(rng),
+            size: size.sample(rng),
+            aspect_ratio,
+            rotation_rad: rotation_rad.sample(rng),
+            angular_velocity_rad: angular_velocity_rad.sample(rng),
+            size_curve,
+            color_curve,
+            particle_shape,
+            blend,
+            align_to_velocity,
+            user_data,
         })
     }
 }
@@ -463,18 +525,31 @@ impl EmitterConfig {
 /// Initial conditions returned by a custom spawn hook.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParticleInit {
+    /// Initial particle center in surface-local logical pixels.
     pub position: [f32; 2],
+    /// Initial motion in logical pixels per second.
     pub velocity: [f32; 2],
+    /// Requested duration in seconds before expiry.
     pub lifetime: f32,
+    /// Initial base width in logical pixels before curve scaling.
     pub size: f32,
+    /// Ratio of projected width to height.
     pub aspect_ratio: f32,
+    /// Initial orientation offset in radians.
     pub rotation_rad: f32,
+    /// Initial spin in radians per second.
     pub angular_velocity_rad: f32,
+    /// Scale applied to the base width over normalized lifetime.
     pub size_curve: ScalarCurve,
+    /// Straight linear RGBA evaluated over normalized lifetime.
     pub color_curve: ColorCurve,
+    /// Silhouette or flipbook assigned at spawn.
     pub particle_shape: ParticleShape,
+    /// Compositing rule assigned at spawn.
     pub blend: ParticleBlend,
+    /// Include the velocity heading when projecting rotation.
     pub align_to_velocity: bool,
+    /// Host-defined identifier returned on attraction field arrival.
     pub user_data: u32,
 }
 

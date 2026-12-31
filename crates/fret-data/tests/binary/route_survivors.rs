@@ -102,8 +102,8 @@ fn rejected_then_progressive_images_preserve_pending_consent_focus_and_one_commi
             assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
         }
         let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-        assert_eq!(batch.actions.len(), usize::from(chunk == 6));
-        for action in batch.actions {
+        assert_eq!(batch.actions().len(), usize::from(chunk == 6));
+        for action in batch.actions() {
             assert!(action.is_deliverable_in(&tree));
             assert!(
                 matches!(action.action, fret_core::UiAction::Trigger { action, source, .. } if source == button && store.action_interner().resolve(action) == Some("discard"))

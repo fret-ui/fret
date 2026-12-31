@@ -38,10 +38,7 @@ fn mount_game_story(story: &str, size: (f32, f32)) -> FretTester {
         size,
         &standard_tags(),
         DataStore::new(),
-        MountOptions {
-            input_roles,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.input_roles = input_roles),
     )
     .unwrap_or_else(|error| panic!("{story}: {error}"))
 }
@@ -843,10 +840,8 @@ fn radial_wheel_projects_the_second_players_stick_onto_the_shared_hub() {
         "Scene",
         (480., 440.),
         DataStore::new(),
-        MountOptions {
-            input_roles: vec![("player_two".into(), seat)],
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.input_roles = vec![("player_two".into(), seat)]),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();

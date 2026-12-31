@@ -29,10 +29,7 @@ fn physical_pointer_hover_survives_another_devices_leave_and_cancel() {
             root,
             event,
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         );
     };
     let a = InputDeviceId(1);

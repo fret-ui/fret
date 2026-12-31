@@ -145,9 +145,12 @@ fn canonical_zero(value: f32) -> f32 {
     if value == 0.0 { 0.0 } else { value }
 }
 
+/// Argument shape preserved when a host action crosses the JSON boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionWirePayload {
+    /// Encoded as `"absent"`. An explicit `null` is a positional payload.
     NoPayload,
+    /// One argument under `value`, even when the argument is itself an object.
     Payload(UiValue),
     /// Named arguments, represented as a plain object in a runtime action.
     Fields(Arc<UiObject>),
@@ -387,24 +390,34 @@ fn name_fields<'a>(names: impl Iterator<Item = &'a SmolStr>, values: &[UiValue])
     )
 }
 
+/// Portable action invocation identified by name across interner instances.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionWireEnvelope {
+    /// Host action name resolved against the receiving module.
     pub action: String,
+    /// Arguments in the wire representation of the declared codec, if any.
     pub payload: ActionWirePayload,
 }
 
+/// Failure to resolve, validate, or serialize a host action.
 #[derive(Debug, thiserror::Error)]
 pub enum ActionWireError {
+    /// The interner or module cannot resolve the requested action.
     #[error("unknown host action ID")]
     UnknownAction,
+    /// The descriptor references a payload layout without a linked declaration.
     #[error("the declared action's wire schema is unavailable")]
     SchemaUnavailable,
+    /// The outer object or argument shape violates the action envelope format.
     #[error("invalid action wire envelope")]
     InvalidEnvelope,
+    /// A payload value is unsupported or fails schema or codec validation.
     #[error("unsupported or invalid action wire value")]
     InvalidValue,
+    /// A signed integer lies outside the JavaScript safe range of ±(2⁵³ − 1).
     #[error("action wire integer is outside JavaScript's safe signed integer range")]
     UnsafeJsInteger,
+    /// Diagnostic from parsing the input JSON.
     #[error("{0}")]
     Json(String),
 }

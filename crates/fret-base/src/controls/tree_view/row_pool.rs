@@ -1610,7 +1610,7 @@ impl BaseRuntime {
                         candidate_scroll = reading.as_ref().map(|(anchor, leading)| {
                             let index = view
                                 .model
-                                .get(&anchor.key)
+                                .get(anchor.key())
                                 .and_then(|entry| entry.visible)
                                 .map(|visible| visible.index);
                             // Preserve signed canvas-relative offset (e.g. negative when a header

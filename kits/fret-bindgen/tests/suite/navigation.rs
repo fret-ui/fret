@@ -79,7 +79,7 @@ fn readonly_projection_dispatches_only_typed_navigation_requests() {
         let button = tree.find_by_key(mount.root(), key).unwrap();
         assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Keyboard));
         let batch = store.publish_frame(&mut tree, [mount]).unwrap();
-        let [event] = batch.actions.as_slice() else {
+        let [event] = batch.actions() else {
             panic!("expected one action")
         };
         assert_eq!(bindings.decode_action(&event.action), Some(expected));

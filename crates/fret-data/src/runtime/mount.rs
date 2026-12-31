@@ -3833,10 +3833,10 @@ impl MountedBundle {
         let end = pools::advance(self.bundle.end, pools.counts)?;
         // The candidate's ROM views are private until this point. Publishing a single
         // layer and its watermark commits all pool coordinates together.
-        let id = tree.register_mod_runtime(ModFrameUsage {
-            resources: mod_usage(declared),
-            blur_radius_dp: declared.max_blur_radius_dp,
-        });
+        let id = tree.register_mod_runtime(ModFrameUsage::default().with(|options| {
+            options.resources = mod_usage(declared);
+            options.blur_radius_dp = declared.max_blur_radius_dp;
+        }));
         self.host.mods.push(ModLayer {
             id,
             archive: archive.clone(),
@@ -4066,15 +4066,15 @@ pub(crate) fn sandbox_interaction_error(error: fret_core::TreeError) -> BundleEr
 }
 
 fn mod_usage(declared: StaticAdmissionSummary) -> ModRuntimeUsage {
-    ModRuntimeUsage {
-        offscreen_layers: u32::from(declared.offscreen_layers),
-        dynamic_ink_slots: u32::from(declared.dynamic_ink_slots),
-        dynamic_gradient_slots: u32::from(declared.dynamic_gradient_slots),
-        dynamic_clamp_calc_slots: u32::from(declared.dynamic_clamp_calc_slots),
-        total_anim_tracks: u32::from(declared.concurrent_anim_tracks),
-        font_atlas_bytes: u64::from(declared.font_atlas_bytes),
-        texture_atlas_bytes: u64::from(declared.texture_atlas_bytes),
-    }
+    ModRuntimeUsage::default().with(|options| {
+        options.offscreen_layers = u32::from(declared.offscreen_layers);
+        options.dynamic_ink_slots = u32::from(declared.dynamic_ink_slots);
+        options.dynamic_gradient_slots = u32::from(declared.dynamic_gradient_slots);
+        options.dynamic_clamp_calc_slots = u32::from(declared.dynamic_clamp_calc_slots);
+        options.total_anim_tracks = u32::from(declared.concurrent_anim_tracks);
+        options.font_atlas_bytes = u64::from(declared.font_atlas_bytes);
+        options.texture_atlas_bytes = u64::from(declared.texture_atlas_bytes);
+    })
 }
 
 fn mount_error(code: &'static str, message: &'static str) -> BundleError {

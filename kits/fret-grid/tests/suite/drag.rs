@@ -646,10 +646,7 @@ export component Transfer() {
             &mut tree,
             &mut store,
             "Transfer",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mounted.root();
@@ -1058,9 +1055,7 @@ fn grid_spring_hover_fires_once_and_retracts_its_deadline_on_leave() {
     for target in [&folder, &band] {
         assert!(grid.set_spring_load(
             target.clone(),
-            Some(SpringLoad {
-                dwell: Duration::from_millis(25)
-            })
+            Some(SpringLoad::new(Duration::from_millis(25)))
         ));
     }
     let (mut tree, root) = surface(&mut grid);

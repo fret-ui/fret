@@ -129,11 +129,10 @@ fn main() {
         (960., 640.),
         &tags,
         store,
-        MountOptions {
-            track_changes: true,
-            environment: EnvironmentScope::Initial(environment),
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| {
+            options.track_changes = true;
+            options.environment = EnvironmentScope::Initial(environment);
+        }),
     )
     .unwrap();
     let root = surface.root();

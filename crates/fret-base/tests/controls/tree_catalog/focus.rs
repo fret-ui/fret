@@ -73,7 +73,7 @@ fn search_exposes_ancestor_guides_and_sticky_metadata_then_restores_expansion() 
         ["forest", "spruce"]
     );
     let info = scene.view().row_info("spruce").unwrap();
-    assert_eq!(info.matched.unwrap().grapheme_ranges, [2..4, 5..6]);
+    assert_eq!(info.matched.unwrap().grapheme_ranges(), [2..4, 5..6]);
     assert_eq!(
         (info.depth, info.position_in_set, info.size_of_set),
         (1, 1, 1)
@@ -461,7 +461,7 @@ fn rename_keeps_its_begin_name_and_rejects_a_changed_model_version() {
                 .store
                 .publish_frame(&mut scene.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -486,7 +486,7 @@ fn delete_during_offscreen_reveal_does_not_target_the_old_active_row() {
             .store
             .publish_frame(&mut scene.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     scene.refresh();

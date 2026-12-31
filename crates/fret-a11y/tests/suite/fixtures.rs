@@ -50,15 +50,7 @@ pub(super) fn update(
     root: NodeId,
     text: &mut TextLayoutCache,
 ) -> TreeUpdate {
-    let updates = bridge.update(
-        tree,
-        root,
-        text,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
-    );
+    let updates = bridge.update(tree, root, text, GraftTarget::new(TreeId::ROOT, 1.0));
     let [update]: [TreeUpdate; 1] = updates.try_into().unwrap();
     update
 }

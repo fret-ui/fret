@@ -1,41 +1,77 @@
 use crate::TextRange;
+/// Machine-readable classification of a source or edit error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DiagnosticCode {
+    /// Module lacks its required grammar header.
     MissingHeader,
+    /// Revision header has invalid syntax.
     InvalidHeader,
+    /// Another revision header appears after the first.
     RepeatedHeader,
+    /// Requested grammar revision is unavailable.
     UnsupportedGrammarRevision,
+    /// Input bytes cannot be decoded as UTF-8.
     InvalidUtf8,
+    /// Numeric candidate violates the revision’s spelling or unit rules.
     InvalidNumberSuffix,
+    /// Hex color has an invalid spelling.
     InvalidColor,
+    /// String ends before its closing delimiter.
     UnterminatedString,
+    /// Block comment lacks its terminator.
     UnterminatedComment,
+    /// Unrecognized or incomplete escape sequence.
     InvalidEscape,
+    /// Token does not fit the current production.
     UnexpectedToken,
+    /// A value was required at this position.
     MissingExpression,
+    /// A required `:` separator is absent.
     MissingColon,
+    /// Multiple comparisons were chained without grouping.
     ChainedComparison,
+    /// Malformed selector or misplaced selector trivia.
     InvalidSelector,
+    /// Nesting exceeded the parser budget.
     DepthLimitExceeded,
+    /// Carriage return appears without a following LF.
     BareCarriageReturn,
+    /// Source contains a forbidden bidirectional formatting control.
     BidiControlCharacter,
+    /// Source contains a forbidden invisible control.
     ZeroWidthControlCharacter,
+    /// Disallowed control character in source text.
     ControlCharacter,
+    /// Input or edited source exceeds the byte budget.
     ByteLimitExceeded,
+    /// Token or restart checkpoint budget exhausted.
     TokenLimitExceeded,
+    /// Too many errors for further recovery.
     ErrorLimitExceeded,
+    /// Unrecognized or malformed directive.
     InvalidDirective,
+    /// Arguments do not satisfy the directive signature.
     InvalidDirectiveArguments,
+    /// Directive is incompatible with its attachment site.
     InvalidDirectiveTarget,
+    /// Directive is disallowed in visual rules.
     ForbiddenSkinDirective,
+    /// Public export attempts to expose a host binding.
     PublicExportHostBinding,
+    /// Wildcard is disallowed in this binding pattern.
     WildcardLetPattern,
+    /// Positional argument is invalid in this property list.
     InvalidPositionalProperty,
+    /// Required writable parameter has an invalid default.
     DefaultOnRequiredInout,
+    /// Identifier violates the naming rules for its role.
     InvalidIdentifier,
+    /// A modifier occurs more than once.
     DuplicateModifier,
+    /// Interpolation precision is malformed or outside the supported range.
     InvalidPrecision,
+    /// Edit endpoints are reversed or invalid UTF-8 boundaries.
     InvalidEdit,
 }
 impl DiagnosticCode {
@@ -56,15 +92,22 @@ impl DiagnosticCode {
     }
 }
 
+/// Source problem with a primary location and optional related spans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// Stable category for programmatic handling.
     pub code: DiagnosticCode,
+    /// Primary byte span, possibly empty for missing syntax.
     pub range: TextRange,
+    /// Additional byte spans that explain the failure.
     pub related: Vec<TextRange>,
+    /// Whether recovery inferred a missing delimiter at this location.
     pub inferred: bool,
+    /// Human-readable explanation of the problem.
     pub message: String,
 }
 impl Diagnostic {
+    /// Returns the language specification identifier when one is assigned.
     pub const fn spec_code(&self) -> Option<&'static str> {
         self.code.spec_code()
     }

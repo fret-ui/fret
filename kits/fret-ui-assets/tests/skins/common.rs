@@ -26,7 +26,7 @@ pub(super) fn inspector_store(
     targets: Vec<fret_inspector::TargetId>,
 ) -> fret_data::DataStore {
     let mut store = fret_data::DataStore::new();
-    let selection = fret_inspector::InspectorModel { document, targets }.to_value();
+    let selection = fret_inspector::InspectorModel::new(document, targets).to_value();
     let mut studio_model = selection.as_object().unwrap().clone();
     studio_model.insert("groups".into(), UiValue::List([].into()));
     for (name, value) in [

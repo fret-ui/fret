@@ -516,23 +516,19 @@ fn secondary_seat_typing_settles_the_pins_bound_value_and_completion() {
     assert_eq!(response.seat, seat);
     assert_eq!(ui.draft(), "123");
     let edit = ui.state().edit_key().unwrap();
-    assert_eq!(edit.seat, seat);
+    assert_eq!(edit.seat(), seat);
     let batch = ui.publish();
     assert!(
         batch
-            .settlements
+            .settlements()
             .iter()
-            .any(|receipt| receipt.tx.0 == edit.tx
-                && matches!(receipt.outcome, SettlementOutcome::Applied { .. }))
+            .any(|receipt| receipt.tx().0 == edit.tx()
+                && matches!(receipt.outcome(), SettlementOutcome::Applied { .. }))
     );
     assert_eq!(ui.state().accepted_value().as_str(), Some("123"));
     assert_eq!(ui.tree.focused(), Some(next));
     assert_eq!(ui.tree.focused_for_seat(seat), Some(editor));
-    let mut actions: Vec<_> = batch
-        .actions
-        .into_iter()
-        .map(|action| action.action)
-        .collect();
+    let mut actions: Vec<_> = batch.into_actions().collect();
     actions.extend(ui.actions());
     assert!(
         matches!(actions.as_slice(), [UiAction::Trigger { action, payload: Some(value), seat: origin, .. }]
@@ -540,7 +536,7 @@ fn secondary_seat_typing_settles_the_pins_bound_value_and_completion() {
             && ui.store.action_interner().resolve(*action) == Some("pin.complete")),
         "{actions:?}"
     );
-    assert!(ui.publish().actions.is_empty());
+    assert!(ui.publish().actions().is_empty());
 }
 
 #[test]
@@ -978,23 +974,19 @@ fn local_path_settles_before_completion_and_escape_cancels_enter_draft() {
     let batch = ui.publish();
     assert!(
         batch
-            .settlements
+            .settlements()
             .iter()
-            .any(|receipt| receipt.tx.0 == key.tx
-                && matches!(receipt.outcome, SettlementOutcome::Applied { .. }))
+            .any(|receipt| receipt.tx().0 == key.tx()
+                && matches!(receipt.outcome(), SettlementOutcome::Applied { .. }))
     );
     assert_eq!(ui.state().accepted_value().as_str(), Some("124"));
-    let mut completions: Vec<_> = batch
-        .actions
-        .into_iter()
-        .map(|action| action.action)
-        .collect();
+    let mut completions: Vec<_> = batch.into_actions().collect();
     completions.extend(ui.actions());
     assert!(
         matches!(completions.as_slice(), [UiAction::Trigger { payload: Some(value), .. }] if value.as_str() == Some("124")),
         "{completions:?}"
     );
-    assert!(ui.publish().actions.is_empty());
+    assert!(ui.publish().actions().is_empty());
 }
 
 #[test]

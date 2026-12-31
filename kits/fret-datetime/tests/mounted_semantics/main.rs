@@ -246,10 +246,7 @@ fn updates(tester: &mut FretTester, bridge: &mut Accessibility) -> Vec<TreeUpdat
         &tester.tree,
         tester.root(),
         &mut text,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     *tester.text_cache() = text;
     updates

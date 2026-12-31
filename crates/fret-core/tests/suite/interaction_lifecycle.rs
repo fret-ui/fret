@@ -192,10 +192,8 @@ fn blur_cancels_only_the_edit_from_the_dispatching_mouse_on_a_shared_seat() {
                 surface,
                 InputEvent::PointerCancel { id: pointer },
                 Default::default(),
-                PointerDispatchOptions {
-                    device: Some(mice[1 - editor_index]),
-                    ..Default::default()
-                },
+                PointerDispatchOptions::default()
+                    .with(|options| options.device = Some(mice[1 - editor_index])),
             );
             assert!(tree.pending_actions().is_empty());
             assert_eq!(
@@ -380,10 +378,7 @@ fn an_implicit_press_only_grants_one_exclusive_lease() {
         surface,
         PointerPhase::Down(button).at(pointer, [12.0; 2]),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     let press = tree.pointer_capture_for_device(device, pointer).unwrap();
     assert_eq!(press.target, target);
@@ -402,10 +397,7 @@ fn an_implicit_press_only_grants_one_exclusive_lease() {
         surface,
         PointerPhase::Up(button).at(pointer, [12.0; 2]),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     assert!(tree.pending_actions().is_empty());
     assert_eq!(tree.pointer_captures().count(), 0);
@@ -573,10 +565,10 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
             surface,
             PointerPhase::Down(button).at(touch, [12.0; 2]),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(gesture_device),
-                collect_gestures: Some(&mut collect),
-            },
+            PointerDispatchOptions::default().with(|options| {
+                options.device = Some(gesture_device);
+                options.collect_gestures = Some(&mut collect);
+            }),
         );
         assert_eq!(response.target, Some(editor));
         let gesture = tree

@@ -249,13 +249,10 @@ fn failed_binary_pool_reload_leaves_all_slots_and_paths_live() {
 #[test]
 fn binary_pool_reload_checks_the_pinned_host_schema() {
     let hash = load(IMAGE).header().binding_hash;
-    let options = CompiledBundleOptions {
-        bindings: BundleHostBindings {
-            host_schema_hash: Some(hash),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let options = CompiledBundleOptions::default().with(|config| {
+        config.bindings =
+            BundleHostBindings::default().with(|options| options.host_schema_hash = Some(hash))
+    });
     let original = runtime_module(IMAGE, options);
     let replacement = runtime_module(BINDINGS, Default::default());
     assert_ne!(hash, load(BINDINGS).header().binding_hash);
@@ -275,13 +272,10 @@ fn row_pool_keeps_its_abi_pin_without_resident_slots() {
     let pinned = || {
         runtime_module(
             IMAGE,
-            CompiledBundleOptions {
-                bindings: BundleHostBindings {
-                    host_schema_hash: Some(hash),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CompiledBundleOptions::default().with(|config| {
+                config.bindings = BundleHostBindings::default()
+                    .with(|options| options.host_schema_hash = Some(hash))
+            }),
         )
     };
     let unpinned = || runtime_module(IMAGE, Default::default());
@@ -345,11 +339,10 @@ fn consecutive_mount_and_pool_reloads_share_the_effective_sandbox() {
     let make = |profile| {
         super::module(
             bytes,
-            CompiledBundleOptions {
-                profile,
-                namespace: Some(namespace.clone()),
-                ..Default::default()
-            },
+            CompiledBundleOptions::default().with(|options| {
+                options.profile = profile;
+                options.namespace = Some(namespace.clone());
+            }),
         )
     };
     let original = make(initial.clone());
@@ -433,11 +426,10 @@ fn binary_pool_reload_rejects_a_candidate_over_sandbox_budget() {
     let make = |policy| {
         runtime_module(
             IMAGE,
-            CompiledBundleOptions {
-                profile: MountProfile::sandboxed(policy),
-                namespace: Some(namespace.clone()),
-                ..Default::default()
-            },
+            CompiledBundleOptions::default().with(|options| {
+                options.profile = MountProfile::sandboxed(policy);
+                options.namespace = Some(namespace.clone());
+            }),
         )
     };
     let original = make(policy.clone());
@@ -493,16 +485,15 @@ fn verified_binary_mount_and_pool_reload_bind_externs_actions_records_and_tokens
     let &[fret_data::runtime::BundleExtern { type_id: ty, .. }] = externs.as_slice() else {
         panic!("expected one public extern")
     };
-    let options = CompiledBundleOptions {
-        bindings: BundleHostBindings {
-            externs: vec!["host.contact".into()],
-            actions: vec!["host.choose".into()],
-            token_schemas: vec!["Palette".into()],
-            record_fields: BTreeMap::from([(ty, vec!["name".into(), "count".into()])]),
-            host_schema_hash: Some(initial.header().binding_hash),
-        },
-        ..Default::default()
-    };
+    let options = CompiledBundleOptions::default().with(|config| {
+        config.bindings = BundleHostBindings::default().with(|options| {
+            options.externs = vec!["host.contact".into()];
+            options.actions = vec!["host.choose".into()];
+            options.token_schemas = vec!["Palette".into()];
+            options.record_fields = BTreeMap::from([(ty, vec!["name".into(), "count".into()])]);
+            options.host_schema_hash = Some(initial.header().binding_hash);
+        })
+    });
     let module =
         CompiledModule::from_verified_bundle_with_options(initial, &[], options.clone()).unwrap();
     assert_eq!(
@@ -610,11 +601,10 @@ fn binary_row_templates_resolve_by_rom_site_across_modules() {
             entry: entry.into(),
         })
         .collect::<Vec<_>>();
-    let options = CompiledBundleOptions {
-        row_templates,
-        internal_row_entries: INTERNAL.into_iter().map(Into::into).collect(),
-        ..Default::default()
-    };
+    let options = CompiledBundleOptions::default().with(|options| {
+        options.row_templates = row_templates;
+        options.internal_row_entries = INTERNAL.into_iter().map(Into::into).collect();
+    });
     let mut invalid = options.clone();
     invalid.row_templates[0].entry = "Missing".into();
     assert!(

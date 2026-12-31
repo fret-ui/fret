@@ -219,26 +219,28 @@ pub(crate) fn step(
     view: ControlReadView<'_>,
 ) -> StepOutput<Option<Scrub>> {
     let mut output = StepOutput::default();
-    if !view.writable {
+    if !view.writable() {
         return output;
     }
     output.proposal = match event {
-        Event::Step { steps, snap } => state.step_proposal(view.displayed, steps, snap),
+        Event::Step { steps, snap } => state.step_proposal(view.displayed(), steps, snap),
         Event::Endpoint(upper) => state
             .endpoint(upper)
             .map(|value| EditProposal::absolute(value, EditPhase::Commit, ChangeReason::StepKey)),
-        Event::Wheel { steps, modifiers } => state.wheel_proposal(view.accepted, steps, modifiers),
+        Event::Wheel { steps, modifiers } => {
+            state.wheel_proposal(view.accepted(), steps, modifiers)
+        }
         Event::Text {
             syntax,
             text,
             phase,
             reason,
-        } => state.text_proposal(syntax, text, view.accepted, phase, reason),
+        } => state.text_proposal(syntax, text, view.accepted(), phase, reason),
         Event::Press {
             press,
             group_scale_speed,
         } => {
-            if let Some(baseline) = state.scrub_baseline(view.accepted) {
+            if let Some(baseline) = state.scrub_baseline(view.accepted()) {
                 let scale_speed = group_scale_speed.or(state.proportional.then_some(state.speed));
                 output.changes = Some(Scrub {
                     press,
@@ -255,7 +257,7 @@ pub(crate) fn step(
                     pointer_lock: press.lease.pointer() == PointerId::Mouse,
                     cancel_on_escape: true,
                 }));
-                let value = view.accepted.clone();
+                let value = view.accepted().clone();
                 output.proposal = if state.relative
                     && (scale_speed.is_some() || state.logarithmic && baseline > 0.0)
                 {
@@ -265,9 +267,9 @@ pub(crate) fn step(
                         EditPhase::Begin,
                         ChangeReason::Drag,
                     )
-                } else if state.mixed_delta_bounds(view.accepted).is_some() {
+                } else if state.mixed_delta_bounds(view.accepted()).is_some() {
                     state.mixed_delta_proposal(
-                        view.accepted,
+                        view.accepted(),
                         0.0,
                         false,
                         EditPhase::Begin,
@@ -301,7 +303,7 @@ pub(crate) fn step(
             if scrub.scale_speed.is_none()
                 && scrub.snapped
                 && !modifiers.ctrl
-                && let Some(displayed) = scalar(view.displayed)
+                && let Some(displayed) = scalar(view.displayed())
             {
                 scrub.anchor = displayed;
                 scrub.travel = 0.0;
@@ -317,8 +319,10 @@ pub(crate) fn step(
                     // Keep the bounded preview when applying the raw ratio would exceed
                     // this axis's range. A mixed value leaves the baselines to the host.
                     if state.relative
-                        && (*view.accepted == UiValue::Null
-                            || EditMode::ScaleRatio(ratio).apply_to(view.accepted).as_ref()
+                        && (*view.accepted() == UiValue::Null
+                            || EditMode::ScaleRatio(ratio)
+                                .apply_to(view.accepted())
+                                .as_ref()
                                 == Some(&value))
                     {
                         EditProposal::scale_ratio(value, ratio, EditPhase::Live, ChangeReason::Drag)
@@ -333,9 +337,9 @@ pub(crate) fn step(
                 output.changes = Some(scrub);
                 return output;
             }
-            if state.mixed_delta_bounds(view.accepted).is_some() {
+            if state.mixed_delta_bounds(view.accepted()).is_some() {
                 output.proposal = state.mixed_delta_proposal(
-                    view.accepted,
+                    view.accepted(),
                     scrub.anchor - scrub.baseline + travel,
                     scrub.snapped,
                     EditPhase::Live,
@@ -811,7 +815,7 @@ impl DragNumber {
     pub(crate) fn button_step(&self, control: &ControlState, part: PartId) -> Option<EditProposal> {
         self.can_step(control).then_some(())?;
         self.step_proposal(
-            self.step_view(control).displayed,
+            self.step_view(control).displayed(),
             button_steps(part)?,
             false,
         )
@@ -860,7 +864,7 @@ impl DragNumber {
     pub(crate) fn step_view<'a>(&self, control: &'a ControlState) -> ControlReadView<'a> {
         let mut view = control.read_view();
         if self.rejected_step(control) {
-            view.displayed = view.accepted;
+            view = ControlReadView::new(view.accepted(), view.accepted(), view.writable());
         }
         view
     }
@@ -873,7 +877,7 @@ impl DragNumber {
                     draft.phase == DraftPhase::Editing
                         && draft.scrub.is_none()
                         && draft.text.is_some()
-                        && !self.text_edit.is_some_and(|edit| edit.tx==draft.key.tx && edit.partial)
+                        && !self.text_edit.is_some_and(|edit| edit.tx==draft.key.tx() && edit.partial)
                         && control.draft_value().and_then(scalar).is_some()
                         && !matches!(control.issue(), Some(WriteIssue::Rejected(issue)) if issue.code == INVALID_NUMBER)
                 }))

@@ -476,19 +476,16 @@ pub(super) fn dispatch_surface_input_at(
         _ => Vec::new(),
     };
     let response = crate::driver_core::dispatch_input_with_files(
-        crate::driver_core::InputTarget {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            controls: &mut ui.controls,
-            root: ui.root,
-            active_touches: &mut ui.active_touches,
-        },
-        crate::driver_core::DriverInput {
-            event,
-            origin,
-            scroll,
-            pointer,
-        },
+        crate::driver_core::InputTarget::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.controls,
+            ui.root,
+            &mut ui.active_touches,
+        ),
+        crate::driver_core::DriverInput::new(event, origin)
+            .with_scroll(scroll)
+            .with_pointer(pointer.0, pointer.1),
         &files,
         clipboard,
     );

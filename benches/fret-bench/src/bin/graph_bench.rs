@@ -270,10 +270,7 @@ impl Scene {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .expect("mount pane");
         let root = mount.root();
@@ -375,19 +372,14 @@ impl Scene {
 
     fn send_pointer(&mut self, event: InputEvent) {
         let response = dispatch_input(
-            InputTarget {
-                tree: &mut self.tree,
-                store: &mut self.store,
-                controls: &mut self.controls,
-                root: self.root,
-                active_touches: &mut self.active_touches,
-            },
-            DriverInput {
-                event: &event,
-                origin: InputOrigin::Real,
-                scroll: None,
-                pointer: (None, None),
-            },
+            InputTarget::new(
+                &mut self.tree,
+                &mut self.store,
+                &mut self.controls,
+                self.root,
+                &mut self.active_touches,
+            ),
+            DriverInput::new(&event, InputOrigin::Real),
             |_| None,
         );
         self.bridge.handle_input(

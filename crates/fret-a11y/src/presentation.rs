@@ -360,10 +360,20 @@ impl SemanticTarget {
 /// Applied accessibility focus and any controller continuation it requires.
 #[derive(Debug)]
 pub struct SemanticFocus {
+    surface: NodeId,
+    widget: Option<SemanticActionRequest>,
+}
+
+impl SemanticFocus {
     /// Surface that owns the focus action, which may be a portal host.
-    pub surface: NodeId,
+    pub fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// Focus request to route through the controller, if applicable.
-    pub widget: Option<SemanticActionRequest>,
+    pub fn widget(&self) -> Option<SemanticActionRequest> {
+        self.widget
+    }
 }
 
 pub(crate) fn apply_focus(tree: &mut UiTree, surface: NodeId, id: NodeId) -> Option<SemanticFocus> {

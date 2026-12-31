@@ -69,10 +69,7 @@ impl FretTester {
     ) {
         self.assert_retained_invariants();
         let audit = self.surface_audit.as_mut().unwrap();
-        let target = GraftTarget {
-            tree_id: GRAFT,
-            scale: f64::from(self.environment.scale),
-        };
+        let target = GraftTarget::new(GRAFT, f64::from(self.environment.scale));
         frame.dt = self.elapsed - audit.clock;
         audit.clock = self.elapsed;
         let announcement = audit
@@ -785,10 +782,7 @@ mod tests {
                 root,
                 event,
                 Default::default(),
-                PointerDispatchOptions {
-                    device: Some(device),
-                    ..Default::default()
-                },
+                PointerDispatchOptions::default().with(|options| options.device = Some(device)),
             )
         };
         for (index, (device, target)) in devices.into_iter().zip([left, right]).enumerate() {
@@ -1060,10 +1054,7 @@ export component Main() {
         } else {
             id
         };
-        let target = GraftTarget {
-            tree_id: GRAFT,
-            scale: 1.0,
-        };
+        let target = GraftTarget::new(GRAFT, 1.0);
         let mut delta = audit.bridge.update_with_dt(
             &ui.tree,
             ui.root,
@@ -1093,10 +1084,7 @@ export component Main() {
             &ui.tree,
             ui.root,
             &mut ui.text,
-            GraftTarget {
-                tree_id: GRAFT,
-                scale: 1.0,
-            },
+            GraftTarget::new(GRAFT, 1.0),
         );
         ui.surface_audit.as_ref().unwrap().compare(&fresh, full);
     }

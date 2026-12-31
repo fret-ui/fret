@@ -2052,10 +2052,7 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
             &ui.tree,
             ui.root,
             &mut gallery.text_cache,
-            fret_host::a11y::GraftTarget {
-                tree_id: surface_tree_id,
-                scale: 1.0,
-            },
+            fret_host::a11y::GraftTarget::new(surface_tree_id, 1.0),
         );
         assert!(
             updates

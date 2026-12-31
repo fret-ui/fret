@@ -373,10 +373,7 @@ fn reload_frame() -> impl FnMut(usize) -> Measurement {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .expect("reload fixture mount");
     let root = mount.root();

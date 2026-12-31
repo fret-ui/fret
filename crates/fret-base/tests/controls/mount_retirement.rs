@@ -85,12 +85,12 @@ export component Row() {
             tree,
             store,
             surface,
-            ControlInput {
+            ControlInput::new(
                 target,
-                source: ChangeSource::Keyboard,
-                seat: SeatId::PRIMARY,
-                event: ControlEvent::Commit(true.into()),
-            },
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Commit(true.into()),
+            ),
         )
         .unwrap()
     };
@@ -165,12 +165,7 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 mount.root(),
-                ControlInput {
-                    target,
-                    source: ChangeSource::Keyboard,
-                    seat: SeatId::PRIMARY,
-                    event,
-                },
+                ControlInput::new(target, ChangeSource::Keyboard, SeatId::PRIMARY, event),
             )
             .unwrap()
         };
@@ -178,7 +173,7 @@ export component Main() {
         if drain_through.is_some() {
             assert!(matches!(
                 store.publish_frame(&mut tree, []).unwrap().into_actions().collect::<Vec<_>>().as_slice(),
-                [UiAction::SetPath { phase: EditPhase::Begin, tx, .. }] if tx.0 == key.tx
+                [UiAction::SetPath { phase: EditPhase::Begin, tx, .. }] if tx.0 == key.tx()
             ));
         }
         assert_eq!(
@@ -186,12 +181,12 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 mount.root(),
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: ChangeSource::Keyboard,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Commit(true.into()),
-                }
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Commit(true.into())
+                )
             ),
             Some(key)
         );
@@ -199,12 +194,12 @@ export component Main() {
         // Queue an authored event alongside the edit to exercise the publication order.
         assert!(tree.trigger(notice, &EventKind::Click, ChangeSource::Keyboard));
         assert!(tree.pending_actions().iter().any(|action| matches!(action,
-            UiAction::SetPath { phase: EditPhase::Commit, tx, .. } if tx.0 == key.tx
+            UiAction::SetPath { phase: EditPhase::Commit, tx, .. } if tx.0 == key.tx()
         )));
         if drain_through == Some(EditPhase::Commit) {
             let batch = store.publish_frame(&mut tree, []).unwrap();
-            assert!(matches!(batch.actions.as_slice(), [commit, notice_action]
-                if matches!(commit.action, UiAction::SetPath { phase: EditPhase::Commit, tx, .. } if tx.0 == key.tx)
+            assert!(matches!(batch.actions(), [commit, notice_action]
+                if matches!(commit.action, UiAction::SetPath { phase: EditPhase::Commit, tx, .. } if tx.0 == key.tx())
                     && matches!(notice_action.action, UiAction::Trigger { source, .. } if source == notice)
             ));
         }
@@ -213,7 +208,7 @@ export component Main() {
             .pending_actions()
             .iter()
             .filter_map(|action| match action {
-                UiAction::SetPath { phase, tx, .. } if tx.0 == key.tx => Some(*phase),
+                UiAction::SetPath { phase, tx, .. } if tx.0 == key.tx() => Some(*phase),
                 _ => None,
             })
             .collect();
@@ -240,7 +235,7 @@ export component Main() {
             .unwrap()
             .into_actions()
             .filter_map(|action| match action {
-                UiAction::SetPath { phase, tx, .. } if tx.0 == key.tx => Some(phase),
+                UiAction::SetPath { phase, tx, .. } if tx.0 == key.tx() => Some(phase),
                 _ => None,
             })
             .collect();

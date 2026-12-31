@@ -73,68 +73,103 @@ fn artifact_id() -> String {
     format!("{}-{sequence}", process::id())
 }
 
+/// Failure preparing, capturing or comparing an offscreen frame.
 #[derive(Debug, Error)]
 pub enum GoldenError {
+    /// No suitable GPU adapter could be acquired.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Adapter(#[from] wgpu::RequestAdapterError),
+    /// Creating the rendering device failed.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Device(#[from] wgpu::RequestDeviceError),
+    /// GPU renderer preparation failed.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Prepare(#[from] fret_wgpu::RenderError),
+    /// Device polling failed during readback.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Poll(#[from] wgpu::PollError),
+    /// GPU readback buffer mapping failed.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Map(#[from] wgpu::BufferAsyncError),
+    /// The mapping completion callback was unavailable or timed out.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Callback(#[from] std::sync::mpsc::RecvTimeoutError),
+    /// Reading the mapped pixel range failed.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     ReadPixels(#[from] wgpu::MapRangeError),
+    /// Offscreen readback failed outside the mapping steps.
     #[cfg(feature = "golden")]
     #[error(transparent)]
     Readback(ReadbackError),
+    /// Software rendering failed.
     #[error(transparent)]
     Cpu(#[from] CpuRenderError),
+    /// Fixture or diagnostic file access failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// PNG fixture decoding failed.
     #[error(transparent)]
     Decode(#[from] png::DecodingError),
+    /// PNG artifact encoding failed.
     #[error(transparent)]
     Encode(#[from] png::EncodingError),
+    /// Offscreen pixel dimensions are unsupported.
     #[error("invalid offscreen size {0:?}")]
     Size([u32; 2]),
+    /// Logical dimensions and scale cannot produce a valid pixel extent.
     #[error("viewport {logical:?} at scale {scale} has no valid pixel extent")]
-    ViewportSize { logical: [f32; 2], scale: f32 },
+    ViewportSize {
+        /// Logical viewport width and height.
+        logical: [f32; 2],
+        /// Physical pixels per logical unit.
+        scale: f32,
+    },
+    /// Offscreen dimensions disagree with the scaled viewport.
     #[error("offscreen size {actual:?} must match the viewport pixel extent {expected:?}")]
     SizeMismatch {
+        /// Required width and height in pixels.
         expected: [u32; 2],
+        /// Requested width and height in pixels.
         actual: [u32; 2],
     },
+    /// The tester needs a pump before its retained paint can be captured.
     #[error("the retained frame is stale; pump the tester before capturing it")]
     StalePaint,
+    /// Fixture must contain 8-bit sRGB RGBA pixels.
     #[error("expected an 8-bit sRGB RGBA PNG fixture")]
     Format,
+    /// The reference image could not be loaded.
     #[error("could not load fixture {fixture:?}: {source}. See {diagnostics:?}/report.html")]
     Baseline {
+        /// Requested reference PNG path.
         fixture: PathBuf,
+        /// Directory containing the failure report.
         diagnostics: PathBuf,
+        /// Underlying fixture failure.
         #[source]
         source: Box<GoldenError>,
     },
+    /// Captured output differs from the reference beyond tolerance.
     #[error(
         "fixture {fixture:?} differs from the capture ({expected:?} vs {actual:?}, {pixels} differing or missing pixels). See {diagnostics:?}"
     )]
     Difference {
+        /// Path of the reference image.
         fixture: PathBuf,
+        /// Reference width and height in pixels.
         expected: [u32; 2],
+        /// Captured width and height in pixels.
         actual: [u32; 2],
+        /// Count of differing or missing pixels.
         pixels: usize,
+        /// Directory containing comparison artifacts.
         diagnostics: PathBuf,
     },
 }
@@ -153,10 +188,12 @@ impl From<ReadbackError> for GoldenError {
     }
 }
 
+/// Per-channel and total pixel thresholds for image comparisons.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GoldenTolerance {
     /// A pixel differs if any of its four channels exceeds this byte delta.
     pub max_channel_delta: u8,
+    /// Maximum pixels allowed to exceed the channel threshold.
     pub max_differing_pixels: usize,
 }
 
@@ -167,6 +204,7 @@ enum PixelBudget {
     Parity(GoldenTolerance),
 }
 
+/// Tightly packed straight-alpha sRGB RGBA8 pixels in top-to-bottom row order.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RgbaImage {
     size: [u32; 2],
@@ -206,9 +244,11 @@ impl RgbaImage {
         Self { size, bytes }
     }
 
+    /// Returns width and height in physical pixels.
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
+    /// Borrows interleaved RGBA bytes from top row to bottom.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -336,9 +376,12 @@ fn capture_viewport(tester: &FretTester) -> Result<([f32; 2], [u32; 2]), GoldenE
     Ok((logical, pixels.map(|extent| extent as u32)))
 }
 
+/// Software-rendered frame and the work required to produce it.
 #[derive(Debug)]
 pub struct CpuCapture {
+    /// Captured straight-alpha sRGB pixels.
     pub image: RgbaImage,
+    /// CPU renderer counters for this frame.
     pub stats: CpuFrameStats,
 }
 
@@ -475,17 +518,22 @@ pub fn contrast_ratio(a: [u8; 4], b: [u8; 4]) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// GPU readback with rendering counters and device provenance.
 #[cfg(feature = "golden")]
 #[derive(Debug)]
 pub struct Capture {
+    /// Pixels recovered from the offscreen target.
     pub image: RgbaImage,
+    /// GPU rendering work recorded for this capture.
     pub stats: FrameStats,
     logical_size: [f32; 2],
+    /// Adapter information included in comparison diagnostics.
     pub adapter: wgpu::AdapterInfo,
 }
 
 #[cfg(feature = "golden")]
 impl Capture {
+    /// Checks the capture against a PNG fixture using the supplied pixel tolerance.
     pub fn assert_golden(
         &self,
         path: &Path,
@@ -615,6 +663,7 @@ pub struct GoldenRenderer {
 
 #[cfg(feature = "golden")]
 impl GoldenRenderer {
+    /// Acquires a GPU device and prepares the offscreen sRGB renderer.
     pub fn new() -> Result<Self, GoldenError> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -634,10 +683,12 @@ impl GoldenRenderer {
         })
     }
 
+    /// Borrows the device used to create compatible GPU resources.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }
 
+    /// Borrows the submission queue for uploads to the capture device.
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
@@ -758,6 +809,7 @@ impl GoldenRenderer {
         )
     }
 
+    /// Installs a material resource group for the golden target and reports acceptance.
     pub fn set_material_bind_group(
         &mut self,
         material: MaterialId,

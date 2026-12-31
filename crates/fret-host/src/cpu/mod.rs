@@ -16,12 +16,16 @@ pub use web::CpuPresenter;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CpuPresentError {
+    /// Software rasterization failed.
     #[error(transparent)]
     Render(#[from] CpuRenderError),
+    /// Framebuffer dimensions exceed the addressable buffer size.
     #[error("CPU framebuffer dimensions exceed the addressable byte count")]
     BufferSize,
+    /// Memory for the framebuffer could not be reserved.
     #[error("CPU framebuffer allocation failed ({0})")]
     Allocation(#[from] std::collections::TryReserveError),
+    /// The platform rejected a presentation operation.
     #[error("CPU presentation failed ({0})")]
     Platform(String),
 }

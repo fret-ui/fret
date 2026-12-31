@@ -22,11 +22,16 @@ use crate::stack::PromptDevice;
 /// Controller glyph family used when a seat's active input device is `ActiveInputDevice::Gamepad`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum GamepadGlyphStyle {
+    /// Use Xbox button names for face and shoulder controls.
     #[default]
     Xbox,
+    /// Use PlayStation face symbols and shoulder labels.
     PlayStation,
+    /// Use Nintendo button placement and names.
     Nintendo,
+    /// Use the Steam Deck controller glyph family.
     SteamDeck,
+    /// Use controller hints without a platform-specific family.
     Generic,
 }
 
@@ -57,9 +62,12 @@ impl GamepadGlyphStyle {
 /// Active prompt device resolved for a single seat, matching `@fret_ui/game::PromptDevice`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum SeatPromptDevice {
+    /// Show the keyboard or mouse binding.
     #[default]
     KeyboardMouse,
+    /// Resolve controller hints using the specified glyph family.
     Gamepad(GamepadGlyphStyle),
+    /// Prefer the touch-specific prompt when available.
     Touch,
 }
 
@@ -305,30 +313,37 @@ impl UnifiedBinding {
         self
     }
 
+    /// Returns the stable row key shared by the slot and legend projections.
     pub fn id(&self) -> &RowKey {
         &self.id
     }
 
+    /// Borrows the action description shown beside the binding.
     pub fn action_label(&self) -> &str {
         self.action_label.as_str()
     }
 
+    /// Returns the key or mouse hint for this action.
     pub fn keyboard(&self) -> &str {
         self.keyboard.as_str()
     }
 
+    /// Returns the gamepad hint before any family-specific override.
     pub fn gamepad(&self) -> &str {
         self.gamepad.as_str()
     }
 
+    /// Returns the optional hint for a touch interaction.
     pub fn touch(&self) -> Option<&str> {
         self.touch.as_deref()
     }
 
+    /// Reports whether the action contributes a hotbar slot hint.
     pub fn in_hotbar(&self) -> bool {
         self.in_hotbar
     }
 
+    /// Reports whether the action contributes a legend row.
     pub fn in_legend(&self) -> bool {
         self.in_legend
     }
@@ -372,10 +387,12 @@ pub struct HotbarSlotBinding {
 }
 
 impl HotbarSlotBinding {
+    /// Identifies the source binding for this hotbar slot.
     pub fn id(&self) -> &RowKey {
         &self.id
     }
 
+    /// Returns the slot's action name independently of its key hint.
     pub fn label(&self) -> &str {
         self.label.as_str()
     }
@@ -430,18 +447,22 @@ pub struct PromptLegendEntry {
 }
 
 impl PromptLegendEntry {
+    /// Identifies the binding represented by this legend row.
     pub fn id(&self) -> &RowKey {
         &self.id
     }
 
+    /// Returns the action description paired with the displayed glyph.
     pub fn action_label(&self) -> &str {
         self.action_label.as_str()
     }
 
+    /// Returns the keyboard or mouse hint retained in the legend.
     pub fn keyboard(&self) -> &str {
         self.keyboard.as_str()
     }
 
+    /// Returns the controller hint with any applicable family override.
     pub fn gamepad(&self) -> &str {
         self.gamepad.as_str()
     }
@@ -484,14 +505,17 @@ pub struct ActiveDevicePrompts {
 }
 
 impl ActiveDevicePrompts {
+    /// Identifies the seat whose bindings were projected.
     pub fn seat(&self) -> SeatId {
         self.seat
     }
 
+    /// Returns the input device reported by Core for this projection.
     pub fn active_device(&self) -> ActiveInputDevice {
         self.active_device
     }
 
+    /// Returns the resolved prompt family including gamepad style.
     pub fn prompt_device(&self) -> SeatPromptDevice {
         self.prompt_device
     }
@@ -630,6 +654,7 @@ pub struct SeatBindingMap {
 }
 
 impl SeatBindingMap {
+    /// Creates an empty shared binding list with no per-seat overrides.
     pub fn new() -> Self {
         Self::default()
     }

@@ -17,7 +17,9 @@ use super::{Error, invalid};
 /// An authored module and the resolved target of each of its imports or re-exports.
 #[derive(Debug)]
 pub struct Module {
+    /// Parsed declarations retained for source-level token inspection.
     pub syntax: ast::Module,
+    /// Maps decoded import and re-export paths to their resolved modules.
     pub imports: BTreeMap<String, AssetUri>,
 }
 
@@ -89,6 +91,7 @@ pub fn load_modules(
     load_modules_with_manifest(provider, entries, |_, source| read_manifest(source))
 }
 
+/// Loads the transitive imports of all entries with a caller-supplied manifest reader.
 #[doc(hidden)]
 pub fn load_modules_with_manifest(
     provider: &mut dyn AssetProvider,
@@ -103,6 +106,7 @@ pub fn load_modules_with_manifest(
     Ok(loader.modules)
 }
 
+/// Resolves an entry and returns its canonical module URI together with its import graph.
 #[doc(hidden)]
 pub fn load_entry(
     provider: &mut dyn AssetProvider,
@@ -111,6 +115,7 @@ pub fn load_entry(
     load_entry_with_manifest(provider, uri, |_, source| read_manifest(source))
 }
 
+/// Resolves an entry and its imports using the supplied reader for package manifests.
 #[doc(hidden)]
 pub fn load_entry_with_manifest(
     provider: &mut dyn AssetProvider,

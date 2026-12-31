@@ -29,15 +29,13 @@ fn opacity_track() -> KeyframeTrack {
 fn program() -> Arc<CompiledModule> {
     module(
         IMAGE,
-        CompiledBundleOptions {
-            bindings: BundleHostBindings {
-                externs: ["divisor", "increment", "factor", "take_product"]
+        CompiledBundleOptions::default().with(|config| {
+            config.bindings = BundleHostBindings::default().with(|options| {
+                options.externs = ["divisor", "increment", "factor", "take_product"]
                     .map(Into::into)
-                    .into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+                    .into()
+            })
+        }),
     )
 }
 

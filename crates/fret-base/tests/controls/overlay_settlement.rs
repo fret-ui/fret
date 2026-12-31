@@ -96,7 +96,7 @@ export component Main() {
         )
         .publish([&mut blueprint, &mut mounted], |_, _, _, _| {})
         .unwrap();
-        assert!(batch.actions.is_empty());
+        assert!(batch.actions().is_empty());
         assert_eq!(
             tree.layer_open_generation(panel).is_some(),
             change == Some(true)
@@ -185,12 +185,12 @@ impl Scene {
                     &mut self.tree,
                     &mut self.store,
                     root,
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        source: ChangeSource::Programmatic,
-                        seat: SeatId::PRIMARY,
-                        event: ControlEvent::Activate,
-                    },
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    ),
                 )
                 .is_some()
         );
@@ -411,12 +411,7 @@ fn rejecting_the_radio_loser_keeps_the_previous_selection_after_the_winner_recei
             &mut scene.tree,
             &mut scene.store,
             root,
-            ControlInput {
-                target: next,
-                seat,
-                source,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(next, source, seat, ControlEvent::Activate),
         )
         .unwrap();
     let actions = scene
@@ -440,7 +435,7 @@ fn rejecting_the_radio_loser_keeps_the_previous_selection_after_the_winner_recei
             } => {
                 assert_eq!(
                     (*actual, *source_kind, tx.0, *reason),
-                    (seat, source, winner.tx, ChangeReason::TriggerToggle)
+                    (seat, source, winner.tx(), ChangeReason::TriggerToggle)
                 );
                 Some((
                     *target,
@@ -539,7 +534,7 @@ fn controlled_radio_readback_settles_its_local_slot_peer() {
         .publish_frame(&mut scene.tree, [&mut scene.mount])
         .unwrap();
     assert!(matches!(
-        batch.actions.as_slice(),
+        batch.actions(),
         [action] if matches!(action.action, UiAction::Trigger { source, .. } if source == next)
     ));
     assert_eq!(
@@ -587,7 +582,7 @@ fn retiring_one_radio_occupant_releases_both_members_for_a_new_selection() {
 
     scene.activate("next");
     let second = scene.base.state(winner).unwrap().edit_key().unwrap();
-    assert_ne!(first.tx, second.tx);
+    assert_ne!(first.tx(), second.tx());
     assert!(!scene.base.acknowledge_write(
         &mut scene.tree,
         &mut scene.store,
@@ -636,12 +631,12 @@ fn mixed_host_and_mounted_local_radio_writers_reject_the_group_before_delivery()
                     &mut scene.tree,
                     &mut scene.store,
                     root,
-                    ControlInput {
-                        target: next,
-                        source: ChangeSource::Programmatic,
-                        seat: SeatId::PRIMARY,
-                        event: ControlEvent::Activate,
-                    },
+                    ControlInput::new(
+                        next,
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    ),
                 )
                 .is_none()
         );
@@ -649,7 +644,7 @@ fn mixed_host_and_mounted_local_radio_writers_reject_the_group_before_delivery()
             .store
             .publish_frame(&mut scene.tree, [&mut scene.mount])
             .unwrap();
-        assert!(batch.actions.is_empty() && batch.settlements.is_empty());
+        assert!(batch.actions().is_empty() && batch.settlements().is_empty());
         assert_eq!(
             [mounted_path, host_path].map(|path| scene.store.revision(path)),
             revisions
@@ -700,14 +695,14 @@ export component Main() {
                 .store
                 .publish_frame(&mut scene.tree, [&mut scene.mount])
                 .unwrap();
-            assert!(batch.actions.is_empty());
-            let [loser, winner] = batch.settlements.as_slice() else {
+            assert!(batch.actions().is_empty());
+            let [loser, winner] = batch.settlements() else {
                 panic!("expected both radio settlements, got {batch:?}");
             };
-            assert_eq!(loser.tx, winner.tx);
-            assert_ne!(loser.occupant, winner.occupant);
-            assert_eq!(loser.outcome, SettlementOutcome::Superseded);
-            assert_eq!(winner.outcome, SettlementOutcome::Superseded);
+            assert_eq!(loser.tx(), winner.tx());
+            assert_ne!(loser.occupant(), winner.occupant());
+            assert_eq!(loser.outcome(), SettlementOutcome::Superseded);
+            assert_eq!(winner.outcome(), SettlementOutcome::Superseded);
             scene.flush();
         },
         |scene| {
@@ -716,7 +711,7 @@ export component Main() {
                     .store
                     .publish_frame(&mut scene.tree, [])
                     .unwrap()
-                    .actions
+                    .actions()
                     .is_empty()
             );
             scene.flush();
@@ -828,10 +823,7 @@ export component Main() {
                 &mut scene.tree,
                 &mut scene.store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let escape = || InputEvent::KeyDown {
@@ -889,7 +881,7 @@ export component Main() {
                         .store
                         .publish_frame(&mut scene.tree, [])
                         .unwrap()
-                        .actions
+                        .actions()
                         .is_empty()
                 );
             }
@@ -934,7 +926,7 @@ fn toast_resumes_between_frames_from_the_input_clock_sample() {
         .push_toast(
             &mut scene.tree,
             deck,
-            Toast::new("Ready", Some(Duration::from_secs(1))),
+            Toast::new("Ready").with_timeout(Duration::from_secs(1)),
         )
         .unwrap();
     scene.step(2, 8 * SECOND + 100_000_000);
@@ -943,7 +935,7 @@ fn toast_resumes_between_frames_from_the_input_clock_sample() {
         .sample_timer_time(&scene.tree, 8 * SECOND + 400_000_000);
     scene.move_pointer(PointerId::Mouse, scene.point("card"));
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Paused(Duration::from_millis(600))
     );
 
@@ -965,7 +957,7 @@ fn toast_resumes_between_frames_from_the_input_clock_sample() {
     }
     scene.step(3, 20 * SECOND + 599_999_999);
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(Duration::from_nanos(1))
     );
     scene.step(4, 20 * SECOND + 600_000_000);
@@ -980,18 +972,26 @@ fn a_toast_arriving_after_a_parked_deadline_gets_its_full_timeout() {
     let timeout = Some(Duration::from_secs(1));
     scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Old", timeout))
+        .push_toast(
+            &mut scene.tree,
+            deck,
+            Toast::new("Old").with_timeout(timeout),
+        )
         .unwrap();
     scene.base.sample_timer_time(&scene.tree, 20 * SECOND);
     let next = scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("New", timeout))
+        .push_toast(
+            &mut scene.tree,
+            deck,
+            Toast::new("New").with_timeout(timeout),
+        )
         .unwrap();
     scene.step(2, 20 * SECOND);
     let presentation = scene.base.toast_presentations(deck).next().unwrap();
-    assert_eq!(presentation.id, next);
+    assert_eq!(presentation.id(), next);
     assert_eq!(
-        presentation.timer,
+        presentation.timer(),
         ToastTimer::Running(Duration::from_secs(1))
     );
     scene.step(3, 21 * SECOND);
@@ -1009,7 +1009,7 @@ fn toast_wake_deadline_survives_duplicate_frames_and_advances_to_the_next_card()
             .push_toast(
                 &mut scene.tree,
                 deck,
-                Toast::new(message, Some(Duration::from_secs(1))),
+                Toast::new(message).with_timeout(Duration::from_secs(1)),
             )
             .unwrap();
     }
@@ -1165,7 +1165,7 @@ fn another_seats_cancel_does_not_interrupt_a_toast_swipe() {
     let deck = scene.base.control(scene.node("deck")).unwrap();
     scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Swipe", None))
+        .push_toast(&mut scene.tree, deck, Toast::new("Swipe"))
         .unwrap();
     scene.layout();
     let pointer = PointerId::Mouse;
@@ -1193,7 +1193,7 @@ fn a_replaced_capture_on_the_same_toast_cannot_complete_the_old_swipe() {
     let deck = scene.base.control(scene.node("deck")).unwrap();
     scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Keep", None))
+        .push_toast(&mut scene.tree, deck, Toast::new("Keep"))
         .unwrap();
     scene.layout();
     let pointer = PointerId::Mouse;
@@ -1228,7 +1228,7 @@ fn surface_advances_toast_deadlines_before_the_authored_cascade() {
         .push_toast(
             &mut scene.tree,
             deck,
-            Toast::new("Ready", Some(Duration::from_secs(1))),
+            Toast::new("Ready").with_timeout(Duration::from_secs(1)),
         )
         .unwrap();
     scene.step(2, 8 * SECOND + SECOND / 2);

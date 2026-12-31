@@ -45,10 +45,7 @@ fn mounted_scene() -> (Scene, DataStore, MountedBundle) {
             &mut tree,
             &mut store,
             "Timeline",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let track = mount.named_node("track").unwrap();

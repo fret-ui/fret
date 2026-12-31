@@ -41,6 +41,7 @@ pub struct BrowserDom {
 }
 
 impl BrowserDom {
+    /// Project accessibility nodes under the given DOM mount.
     pub fn new(mount: HtmlElement) -> Self {
         Self {
             mount,
@@ -124,12 +125,13 @@ impl BrowserDom {
             style.set_property(property, &format!("{value}px"))?;
         }
         if let Some(mirror) = &snapshot.surrounding {
-            if textarea.value() != mirror.text {
-                textarea.set_value(&mirror.text);
+            if textarea.value() != mirror.text() {
+                textarea.set_value(mirror.text());
             }
-            let start = mirror.selection_utf16.start as u32;
-            let end = mirror.selection_utf16.end as u32;
-            let direction = if mirror.selection_backward {
+            let selection = mirror.selection_utf16();
+            let start = selection.start as u32;
+            let end = selection.end as u32;
+            let direction = if mirror.selection_backward() {
                 "backward"
             } else {
                 "forward"
@@ -338,6 +340,7 @@ impl BrowserDom {
         }
     }
 
+    /// Handle a native clipboard event for the focused editor.
     pub fn native_clipboard(
         tree: &mut UiTree,
         root: NodeId,

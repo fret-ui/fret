@@ -7,7 +7,7 @@
 //! let projector = fret_host::browser::AriaProjector::default();
 //! let _ = projector.is_reconciling_focus();
 //! ```
-
+#![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]

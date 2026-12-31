@@ -517,12 +517,7 @@ impl Hud {
                     &mut self.tree,
                     &mut self.store,
                     root,
-                    ControlInput {
-                        source,
-                        target,
-                        seat,
-                        event: ControlEvent::Activate,
-                    },
+                    ControlInput::new(target, source, seat, ControlEvent::Activate),
                 );
             }
             InputResponse::default().with(|response| response.consumed = true)
@@ -633,12 +628,13 @@ impl Hud {
             &mut self.tree,
             &mut self.store,
             &self.mount,
-            &batch.settlements,
+            batch.settlements(),
         );
-        for request in batch.confirmations {
+        let (_, actions, confirmations, _) = batch.into_parts();
+        for request in confirmations {
             self.store.resolve_confirmation(&self.tree, request, false);
         }
-        for item in batch.actions {
+        for item in actions {
             let UiAction::Trigger {
                 action,
                 source,

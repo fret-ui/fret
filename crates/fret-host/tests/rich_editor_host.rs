@@ -339,10 +339,7 @@ fn live_accesskit_tokens() {
         &h.ui.tree,
         h.ui.root,
         &mut h.cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.),
     );
     let parent = bridge.published_id(h.bridge.node()).unwrap();
     let b_node = updates[0]
@@ -375,10 +372,7 @@ fn live_accesskit_tokens() {
         &h.ui.tree,
         h.ui.root,
         &mut h.cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.),
     );
     let next = delta
         .iter()
@@ -1863,10 +1857,7 @@ fn companion_window_mounts_alongside_native_text_and_routes_actions() {
         &h.ui.tree,
         h.ui.root,
         &mut h.cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.),
     );
     let tree = accesskit_consumer::Tree::new(updates.remove(0), true);
     let mounted = |id| {

@@ -8,7 +8,7 @@ use fret_data::{
 };
 use fret_render::Color;
 
-use super::helpers::TRACK_CHANGES;
+use super::helpers::track_changes;
 
 #[test]
 fn custom_tag_contract_rejects_invalid_mounts_and_patches_atomically() {
@@ -53,7 +53,7 @@ export component Main() {
         .unwrap()
         .compile(&tags)
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let id = tree.children(mounted.root())[0];
     assert_eq!(mounted.named_output("current"), Some(&UiValue::I64(3)));
@@ -179,7 +179,7 @@ export component Main() {
         .unwrap()
         .compile(&tags)
         .unwrap()
-        .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+        .mount(&mut tree, &mut store, "Main", track_changes())
         .unwrap();
     let id = tree.children(mounted.root())[0];
     let background = Some(UiValue::Color(Color::from_srgb8(0x22, 0x44, 0x66, 0xff)));
@@ -265,7 +265,7 @@ fn retagging_a_custom_controller_clears_its_retired_projection() {
     .unwrap()
     .compile(&[CustomTagSpec::new("catalog", &[])])
     .unwrap()
-    .mount(&mut tree, &mut store, "Main", TRACK_CHANGES)
+    .mount(&mut tree, &mut store, "Main", track_changes())
     .unwrap();
     let root = mount.root();
     let node = tree.children(root)[0];

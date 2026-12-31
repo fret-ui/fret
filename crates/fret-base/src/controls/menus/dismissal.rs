@@ -668,7 +668,7 @@ impl BaseRuntime {
         if let Some(group) = self.take_radio_group_edit(key) {
             self.cancel_radio_group_edit(tree, group);
         }
-        let Behavior::Menus(menu) = &mut self.controls.get_mut(key.control)?.behavior else {
+        let Behavior::Menus(menu) = &mut self.controls.get_mut(key.control())?.behavior else {
             return None;
         };
         menu.selected_close

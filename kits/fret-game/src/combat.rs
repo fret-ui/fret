@@ -7,22 +7,28 @@ use fret_core::{NavDirection, UiValue};
 
 use crate::{seconds, stack::InputRoutePolicy, unit};
 
+/// Health threshold marked on one layer of the boss bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BossPhaseNotch {
+    /// Total remaining hit points at the phase transition.
     pub remaining_hp: u64,
     /// Position in the owning layer, from empty (0) to full (1).
     pub position: f32,
     stack_count: u64,
 }
 
+/// Current boss bar values and the thresholds on the visible layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BossPhaseBarProjection<'a> {
     /// Includes the currently visible layer. Zero denotes an empty bar.
     pub stack_count: u64,
+    /// Fraction of the current health layer still filled.
     pub fill: f32,
     /// Thresholds for the visible layer, in increasing position order.
     pub phase_notches: &'a [BossPhaseNotch],
+    /// Normalized progress toward staggering the boss.
     pub stagger: f32,
+    /// Accumulated hit damage since the last combo timeout.
     pub combo_damage: u64,
 }
 
@@ -75,6 +81,7 @@ impl BossPhaseBar {
         self.remaining_hp = remaining_hp;
     }
 
+    /// Sets stagger progress, clamping the fraction to zero through one.
     pub fn set_stagger(&mut self, fraction: f32) {
         self.stagger = unit(fraction);
     }
@@ -87,6 +94,7 @@ impl BossPhaseBar {
         }
     }
 
+    /// Advances the inactivity timer in seconds and clears damage when it expires.
     pub fn tick(&mut self, dt: f32) {
         self.combo_remaining = (self.combo_remaining - seconds(dt)).max(0.0);
         if self.combo_remaining == 0.0 {
@@ -94,6 +102,7 @@ impl BossPhaseBar {
         }
     }
 
+    /// Returns the current layer fill, relevant notches and combo feedback.
     pub fn project(&self) -> BossPhaseBarProjection<'_> {
         let (stack_count, fill) = stacked_hp(self.remaining_hp, self.hp_per_layer);
         let start = self
@@ -122,8 +131,10 @@ fn stacked_hp(hp: u64, hp_per_layer: NonZeroU64) -> (u64, f32) {
     (layer_index + 1, layer_hp as f32 / hp_per_layer as f32)
 }
 
+/// Keyed combat effect with priority and optional expiration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aura<K> {
+    /// Host identity used to update or remove the effect.
     pub key: K,
     /// Higher priorities come first. Equal priorities are ordered by key.
     pub priority: i32,
@@ -131,8 +142,10 @@ pub struct Aura<K> {
     pub remaining: Option<f32>,
 }
 
+/// Visible combat effect and its expiration hint for the skin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AuraProjection<'a, K> {
+    /// Borrows the active effect including its remaining lifetime.
     pub aura: &'a Aura<K>,
     /// Whether the skin should publish `[data-expiring]` for this aura.
     pub data_expiring: bool,
@@ -141,8 +154,11 @@ pub struct AuraProjection<'a, K> {
 /// Display tiers precede host priority, even at the extremes of the priority range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AuraKind {
+    /// Beneficial status effect.
     Buff,
+    /// Harmful status effect without a dispel prompt.
     Debuff,
+    /// Harmful effect that the player can dispel.
     DispellableDebuff,
 }
 
@@ -172,6 +188,7 @@ impl<K> AuraStrip<K> {
         }
     }
 
+    /// Subtracts elapsed seconds and drops expired timed effects.
     pub fn tick(&mut self, dt: f32) {
         let dt = seconds(dt);
         if dt == 0.0 {
@@ -191,6 +208,7 @@ impl<K> AuraStrip<K> {
         );
     }
 
+    /// Yields the highest-ranked effects up to the strip's display limit.
     pub fn visible(&self) -> impl ExactSizeIterator<Item = AuraProjection<'_, K>> {
         let visible_len = self.auras.len().min(self.visible_limit);
         self.auras[..visible_len]
@@ -235,6 +253,7 @@ impl<K> AuraStrip<K> {
         )
     }
 
+    /// Counts active effects omitted from the visible strip.
     pub fn overflow_count(&self) -> usize {
         self.auras.len().saturating_sub(self.visible_limit)
     }
@@ -282,6 +301,7 @@ impl<K: Ord> AuraStrip<K> {
         );
     }
 
+    /// Removes an effect by identity and reports whether it was present.
     pub fn remove(&mut self, key: &K) -> bool {
         let Some(index) = self.auras.iter().position(|entry| &entry.aura.key == key) else {
             return false;
@@ -291,22 +311,33 @@ impl<K: Ord> AuraStrip<K> {
     }
 }
 
+/// Nearby world object considered for an interaction prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorldInteractCandidate<K> {
+    /// Host identity of the possible interaction target.
     pub key: K,
+    /// Whether the player can interact with the object now.
     pub in_range: bool,
 }
 
+/// Prompt presentation chosen from the number of available targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorldInteractStage<'a, K> {
+    /// Show a nearby object before interaction is possible.
     Proximity {
+        /// First nearby target in host preference order.
         target: &'a K,
     },
+    /// Offer immediate interaction with the sole eligible object.
     InRange {
+        /// Object that will receive the interaction.
         target: &'a K,
     },
+    /// Let the player choose among multiple eligible objects.
     DisambiguationList {
+        /// Distinct in-range targets in host preference order.
         candidates: &'a [K],
+        /// Zero-based index of the current interaction target.
         selected: usize,
     },
 }
@@ -326,6 +357,7 @@ impl<K> Default for WorldInteractPrompt<K> {
 }
 
 impl<K> WorldInteractPrompt<K> {
+    /// Creates a prompt with no nearby or actionable targets.
     pub fn new() -> Self {
         Self {
             proximity: None,
@@ -334,6 +366,7 @@ impl<K> WorldInteractPrompt<K> {
         }
     }
 
+    /// Selects a proximity hint, single target or list, returning `None` for no candidates.
     pub fn project(&self) -> Option<WorldInteractStage<'_, K>> {
         match self.in_range.as_slice() {
             [] => self
@@ -348,6 +381,7 @@ impl<K> WorldInteractPrompt<K> {
         }
     }
 
+    /// Enables UI routing alongside gameplay only for a choice between targets.
     pub fn input_route_policy(&self) -> InputRoutePolicy {
         if self.in_range.len() > 1 {
             InputRoutePolicy::GAME_AND_UI
@@ -410,16 +444,23 @@ impl<K: Copy + Eq> WorldInteractPrompt<K> {
     }
 }
 
+/// Independently bounded notification queues in a combat feed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedLane {
+    /// Queue for ordinary combat or loot notifications.
     Regular = 0,
+    /// Reserved queue for rare drops or other exceptional events.
     HighRarity = 1,
 }
 
+/// Coalesced notification with a quantity and remaining display lifetime.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedEntry<K, T> {
+    /// Identity used to merge repeated notifications in this lane.
     pub key: K,
+    /// Most recent host data supplied for this key.
     pub payload: T,
+    /// Saturating sum of quantities merged into this entry.
     pub count: u32,
     /// Seconds until expiry.
     pub remaining: f32,
@@ -443,6 +484,7 @@ pub type LootTicker<K, T> = CombatFeed<K, T>;
 pub type KillFeed<K, T> = CombatFeed<K, T>;
 
 impl<K, T> CombatFeed<K, T> {
+    /// Allocates independent lane capacities, with zero disabling a lane.
     pub fn new(regular_capacity: usize, high_rarity_capacity: usize) -> Self {
         Self {
             lanes: [regular_capacity, high_rarity_capacity].map(|limit| FeedQueue {
@@ -470,6 +512,7 @@ impl<K, T> CombatFeed<K, T> {
         entries.range(entries.len().saturating_sub(slots)..)
     }
 
+    /// Advances both queues by elapsed seconds and removes expired entries.
     pub fn tick(&mut self, dt: f32) {
         let dt = seconds(dt);
         if dt == 0.0 {
@@ -519,12 +562,16 @@ impl<K: Eq, T> CombatFeed<K, T> {
     }
 }
 
+/// Combat result to display as a floating number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageNumberEvent {
+    /// Signed quantity supplied for numeric formatting.
     pub amount: f32,
+    /// Whether the hit should receive critical-hit emphasis.
     pub critical: bool,
 }
 
+/// Trajectory and lifetime for a floating combat number.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageNumberMotion {
     /// Lifetime in seconds.
@@ -535,8 +582,10 @@ pub struct DamageNumberMotion {
     pub arc_height: f32,
 }
 
+/// One active damage number with its current displacement and fade.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamageNumberProjection {
+    /// Original combat result to format at this position.
     pub event: DamageNumberEvent,
     /// Paint offset from the skin's anchor in logical pixels with positive Y down.
     pub offset: [f32; 2],
@@ -561,6 +610,7 @@ pub struct DamageNumberPool {
 }
 
 impl DamageNumberPool {
+    /// Allocates a fixed number of reusable damage display slots.
     pub fn new(capacity: usize) -> Self {
         Self {
             slots: vec![None; capacity].into_boxed_slice(),
@@ -568,6 +618,7 @@ impl DamageNumberPool {
         }
     }
 
+    /// Returns the total number of slots, including idle slots.
     pub fn capacity(&self) -> usize {
         self.slots.len()
     }
@@ -648,6 +699,7 @@ impl DamageNumberPool {
         Some(index)
     }
 
+    /// Advances lifetimes by elapsed seconds and releases expired slots.
     pub fn tick(&mut self, dt: f32) {
         let dt = seconds(dt);
         if dt == 0.0 {
@@ -663,6 +715,7 @@ impl DamageNumberPool {
         }
     }
 
+    /// Computes drift, arc and fade for an occupied slot, or `None` if unavailable.
     pub fn project(&self, slot: usize) -> Option<DamageNumberProjection> {
         let number = self.slots.get(slot)?.as_ref()?;
         let alpha = f64::from(number.remaining) / f64::from(number.motion.duration);

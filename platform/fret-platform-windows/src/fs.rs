@@ -26,6 +26,11 @@ unsafe extern "system" {
     fn RtlGetLastNtStatus() -> i32;
 }
 
+/// Compare native file creation timestamps without converting them to wall-clock time.
+pub fn same_creation_time(expected: &std::fs::Metadata, actual: &std::fs::Metadata) -> bool {
+    expected.creation_time() == actual.creation_time()
+}
+
 /// An opened regular asset file paired with open handles to every ancestor directory under its
 /// confined root so directory renames cannot escape the verified path during readback.
 #[derive(Debug)]

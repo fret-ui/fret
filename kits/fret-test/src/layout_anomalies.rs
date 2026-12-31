@@ -12,16 +12,22 @@ use crate::{FretTester, bundled_text_cache};
 /// One issue in the settled layout of a Fret surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutAnomaly {
+    /// Node exhibiting the problem.
     pub node: NodeId,
+    /// Geometry or text condition observed after settling.
     pub kind: LayoutAnomalyKind,
 }
 
+/// Reason a settled node failed the layout inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutAnomalyKind {
+    /// Expected visible content has no horizontal extent.
     ZeroWidth,
+    /// Expected visible content has no vertical extent.
     ZeroHeight,
     /// A non-scrolling clip cuts into the node's border box.
     ChildOverflow {
+        /// Ancestor whose clipping region cuts the child.
         container: NodeId,
     },
     /// The shaped text exceeds its content box or display line limit.

@@ -14,10 +14,12 @@ pub struct CapturedInput<'a> {
 }
 
 impl FretTester {
+    /// Binds the next input operation to a single-use capture lease.
     pub fn input(&mut self, id: CaptureId) -> CapturedInput<'_> {
         CapturedInput { tester: self, id }
     }
 
+    /// Claims a valid capture before dispatching the supplied event.
     pub fn dispatch_captured(
         &mut self,
         id: CaptureId,
@@ -29,6 +31,7 @@ impl FretTester {
 }
 
 impl CapturedInput<'_> {
+    /// Clicks a logical surface point with current modifiers.
     pub fn click(self, point: [f32; 2]) -> Result<(), TestError> {
         let root = self.tester.root();
         let options = ClickOptions::default().with_modifiers(
@@ -39,6 +42,7 @@ impl CapturedInput<'_> {
         self.click_with_options(point, options)
     }
 
+    /// Claims the capture and clicks an in-bounds point with explicit settings.
     pub fn click_with_options(
         self,
         point: [f32; 2],
@@ -65,15 +69,18 @@ impl CapturedInput<'_> {
         Ok(())
     }
 
+    /// Commits text to the current input target.
     pub fn type_text(self, text: &str) -> Result<InputResponse, TestError> {
         self.tester
             .dispatch_captured(self.id, InputEvent::TextCommit(text.into()))
     }
 
+    /// Presses and releases an unmodified logical key.
     pub fn press_key(self, key: KeyCode) -> Result<InputResponse, TestError> {
         self.hotkey(key, Modifiers::default())
     }
 
+    /// Sends a key chord and returns the key-down response.
     pub fn hotkey(self, key: KeyCode, modifiers: Modifiers) -> Result<InputResponse, TestError> {
         self.tester.claim_capture(self.id)?;
         let stroke = KeyStroke {
@@ -98,6 +105,7 @@ impl CapturedInput<'_> {
         Ok(response)
     }
 
+    /// Dispatches a wheel delta at a logical point on the captured surface.
     pub fn scroll(self, point: [f32; 2], delta: [f32; 2]) -> Result<InputResponse, TestError> {
         self.tester.claim_capture(self.id)?;
         self.check_point(point)?;

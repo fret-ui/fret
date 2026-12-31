@@ -11,18 +11,28 @@ use crate::{
     model::{TrackContent, TrackState},
 };
 
+/// Operation represented by one atomic timeline transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TimelineEdit {
+    /// Translate keys in time or value.
     MoveKeys,
+    /// Rescale the spacing of keys around an anchor.
     ScaleKeys,
+    /// Change curve handles or interpolation mode.
     EditTangent,
     /// Includes pasting from the clipboard.
     InsertKeys,
+    /// Remove keys from their tracks.
     DeleteKeys,
+    /// Create copies with fresh key identities.
     DuplicateKeys,
+    /// Record the loop region before and after a change.
     EditLoop(EditTransaction<Option<LoopRegion>>),
+    /// Record a marker insertion, movement, update or removal.
     EditMarker {
+        /// Stable identity retained across both sides of the edit.
         id: MarkerId,
+        /// Marker states before and after the edit, with absence represented by `None`.
         change: EditTransaction<Option<TimelineMarker>>,
     },
 }
@@ -36,16 +46,21 @@ impl TimelineEdit {
     }
 }
 
+/// Failure to prepare a command or obtain host acceptance.
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum TimelineCommandError<Rejection> {
+    /// The model rejected the requested edit before host acceptance.
     #[error(transparent)]
     Invalid(#[from] TimelineError),
+    /// The host declined the proposal with its own reason.
     #[error("the host rejected the timeline edit")]
     Rejected(Rejection),
 }
 
+/// Atomic change proposal with enough data for forward application and undo.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineTransaction {
+    /// Identifier shared by all changes in this proposal.
     pub id: TransactionId,
     seat: SeatId,
     edit: TimelineEdit,
@@ -72,6 +87,7 @@ impl TimelineTransaction {
         self.seat
     }
 
+    /// Describes the operation that produced this transaction.
     pub fn edit(&self) -> &TimelineEdit {
         &self.edit
     }
@@ -82,20 +98,29 @@ impl TimelineTransaction {
     }
 }
 
+/// Reversible changes to one track within a timeline transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TimelineChange {
+    /// Edit numeric keys and their outgoing interpolation overrides together.
     Curve {
+        /// Numeric track whose curve receives the edit.
         track: TrackId,
+        /// Curve states for applying and reversing the edit.
         edit: CurveTransaction,
+        /// Key identities with constant outgoing segments before and after the edit.
         held: EditTransaction<FxHashSet<CurveKeyId>>,
     },
+    /// Replace a discrete track's time-ordered event sequence.
     Events {
+        /// Event track whose keys are changing.
         track: TrackId,
+        /// Before and after sequences retaining event identities.
         edit: EditTransaction<Vec<EventKey>>,
     },
 }
 
 impl TimelineChange {
+    /// Returns the track to check against the change baseline.
     pub fn track(&self) -> TrackId {
         match self {
             Self::Curve { track, .. } | Self::Events { track, .. } => *track,
@@ -139,9 +164,12 @@ impl TimelineChange {
     }
 }
 
+/// Selects which side of a transaction is the expected baseline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineDirection {
+    /// Apply the recorded change or redo it.
     Forward,
+    /// Restore the state preceding the recorded change.
     Reverse,
 }
 

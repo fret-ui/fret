@@ -193,7 +193,7 @@ impl Transactions {
         for (id, edit) in &self.edits {
             let draft = edit.key.and_then(|key| {
                 ui.base
-                    .state(key.control)
+                    .state(key.control())
                     .filter(|state| state.edit_key() == Some(key))
             });
             if (edit.terminal.is_none() || draft.is_some()) && !edit.is_live(&ui.tree) {
@@ -260,7 +260,7 @@ impl Transactions {
                 let target = ui
                     .base
                     .proposal_for_action(&ui.tree, action)
-                    .and_then(|proposal| proposal.occupant);
+                    .and_then(|proposal| proposal.occupant());
                 let edit = Edit {
                     source,
                     source_occupant: ui.tree.occupant_id(source),

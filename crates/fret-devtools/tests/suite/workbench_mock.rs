@@ -57,18 +57,14 @@ fn cooked_preview_projects_record_editors_in_abi_order_and_tracks_bindings() {
     let module = CompiledModule::from_verified_bundle_with_options(
         image,
         &[],
-        CompiledBundleOptions {
-            bindings: BundleHostBindings {
-                externs: vec!["host.contact".into()],
-                actions: vec!["host.choose".into()],
-                record_fields: BTreeMap::from([(
-                    contact_type,
-                    vec!["name".into(), "count".into()],
-                )]),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CompiledBundleOptions::default().with(|config| {
+            config.bindings = BundleHostBindings::default().with(|options| {
+                options.externs = vec!["host.contact".into()];
+                options.actions = vec!["host.choose".into()];
+                options.record_fields =
+                    BTreeMap::from([(contact_type, vec!["name".into(), "count".into()])]);
+            })
+        }),
     )
     .unwrap();
     let mut preview = AutoMock::mount(&module, "Main", environment()).unwrap();

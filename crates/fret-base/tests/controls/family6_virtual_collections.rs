@@ -245,7 +245,7 @@ fn replay(ops: &[UiOp]) -> Result<(), &'static str> {
             UiOp::ReadAt(raw) => f64::from(raw).min(limit),
             _ => reading.as_ref().map_or(0.0, |reading| {
                 let new_position = |key| rows.iter().position(|row| row.0 == key);
-                let resolved = new_position(reading.key)
+                let resolved = new_position(*reading.key())
                     .or_else(|| {
                         old_order
                             .iter()
@@ -263,7 +263,7 @@ fn replay(ops: &[UiOp]) -> Result<(), &'static str> {
         };
         if !(0.0..=limit).contains(&offset)
             || old_limit > 0.0
-                && reading.as_ref().is_some_and(|anchor| anchor.at_tail)
+                && reading.as_ref().is_some_and(|anchor| anchor.at_tail())
                 && !matches!(op, UiOp::ReadAt(_))
                 && offset != limit
         {
@@ -279,7 +279,7 @@ fn replay(ops: &[UiOp]) -> Result<(), &'static str> {
             .filter(|index| *index < rows.len())
             .collect();
         let all = axis.plan(&frame, 3, &sticky, &pins);
-        pins.extend(all.sticky.map(|header| header.index));
+        pins.extend(all.sticky.map(|header| header.index()));
         let required = all
             .visible
             .clone()

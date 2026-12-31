@@ -130,12 +130,12 @@ impl MenuChain {
             &mut self.tree,
             &mut self.store,
             self.mount.root(),
-            ControlInput {
+            ControlInput::new(
                 target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Activate,
-            },
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Activate,
+            ),
         );
     }
 }

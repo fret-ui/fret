@@ -1178,10 +1178,9 @@ export component Main() {
             (320.0, 200.0),
             &fret_tooling::standard_tags(),
             store,
-            fret_data::patch::MountOptions {
-                environment: fret_data::patch::EnvironmentScope::Initial(env),
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.environment = fret_data::patch::EnvironmentScope::Initial(env)
+            }),
         )
         .unwrap();
         ui.set_viewport(env.viewport);

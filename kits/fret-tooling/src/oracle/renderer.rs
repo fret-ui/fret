@@ -7,6 +7,7 @@ use super::{Measurements, OracleFinding, OracleStatus, OracleVerdict};
 
 const MIN_FS_SIMPLE_RATIO: f64 = 0.98;
 
+/// Resting quad counts classified by simple shader eligibility.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RestingQuads {
     eligible: usize,
@@ -14,10 +15,12 @@ pub struct RestingQuads {
 }
 
 impl RestingQuads {
+    /// Returns the eligible fraction, or `None` when no quads were emitted.
     pub fn ratio(self) -> Option<f64> {
         (self.total != 0).then(|| self.eligible as f64 / self.total as f64)
     }
 
+    /// Reports eligibility against the 98% target when quads were sampled.
     pub fn finding(self) -> Option<OracleFinding> {
         let ratio = self.ratio()?;
         let verdict = if ratio < MIN_FS_SIMPLE_RATIO {
@@ -124,6 +127,7 @@ fn positive_length(value: f32) -> bool {
     value > 0.0 && (12.0 * value).is_finite()
 }
 
+/// Checks that a repeated frame uploads zero instance, clip and atlas bytes.
 pub fn warmed_upload_finding(instance_bytes: u64, atlas_bytes: u64) -> OracleFinding {
     let verdict = if instance_bytes == 0 && atlas_bytes == 0 {
         OracleVerdict::Pass

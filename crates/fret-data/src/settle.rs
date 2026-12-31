@@ -438,14 +438,14 @@ impl PublishedAction {
                     .vector_projection(bound)
                     .is_none_or(|(base, _)| base != path)
                 && !(phase == EditPhase::Cancel && store.projection_parent(bound) == Some(path)))
-                || edit.tx != tx
-                || edit.phase != phase
+                || edit.tx() != tx
+                || edit.phase() != phase
             {
                 return None;
             }
             if let UiAction::SetPath { path, mode, .. } = &mut action {
                 *path = bound;
-                mode.clone_from(&edit.mode);
+                mode.clone_from(edit.mode());
             }
         }
         Some(action)

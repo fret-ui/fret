@@ -40,7 +40,9 @@ impl Default for PollPace {
 }
 
 impl PollPace {
+    /// Fallback frame interval for a 60 Hz display.
     pub const DEFAULT_REFRESH_PERIOD: Duration = Duration::from_nanos(16_666_667);
+    /// Maximum early wake allowance, capped at half the current refresh interval.
     pub const JUDDER_GUARD: Duration = Duration::from_micros(500);
 
     /// Starts with an immediately due frame and the supplied refresh period.
@@ -61,6 +63,7 @@ impl PollPace {
         }
     }
 
+    /// Returns the frame interval currently used to schedule refreshes.
     pub fn refresh_period(&self) -> Duration {
         self.refresh_period
     }

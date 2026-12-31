@@ -1,15 +1,9 @@
 use fret_data::{UiValue, patch::MountOptions};
 use smol_str::SmolStr;
 
-pub(super) const TRACK_CHANGES: MountOptions = MountOptions {
-    namespace: None,
-    track_changes: true,
-    allow_incomplete_parameters: false,
-    environment: fret_data::patch::EnvironmentScope::Surface,
-    presentation_seat: fret_core::SeatId::PRIMARY,
-    input_roles: Vec::new(),
-    virtual_adapters: None,
-};
+pub(super) fn track_changes() -> MountOptions {
+    MountOptions::default().with(|options| options.track_changes = true)
+}
 
 pub(super) fn row(id: i64, label: &str) -> UiValue {
     UiValue::Object(

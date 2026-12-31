@@ -259,12 +259,12 @@ fn environment_changes_restyle_a_mounted_surface_and_preserve_a_wayland_theme_ev
     assert_eq!(token(&ui, "$env.font-scale"), Some(UiValue::F64(1.0)));
     assert_eq!(ui.tree.bounds(content).unwrap().width, 32.0);
 
-    app.breakpoints = Breakpoints {
-        sm: 0.0,
-        md: 320.0,
-        lg: 480.0,
-        xl: 600.0,
-    };
+    app.breakpoints = Breakpoints::default().with(|options| {
+        options.sm = 0.0;
+        options.md = 320.0;
+        options.lg = 480.0;
+        options.xl = 600.0;
+    });
     environment.sync(SurfaceId::ROOT, &mut ui, &mut app, &mut input, coordinates);
     ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut app)
         .unwrap();

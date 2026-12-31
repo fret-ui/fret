@@ -1517,27 +1517,22 @@ fn relative_edits_match_native_publication_and_allow_host_rejection() {
             Default::default(),
         );
         let published = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-        native.extend(
-            published
-                .actions
-                .into_iter()
-                .filter_map(|item| match item.action {
-                    UiAction::SetPath {
-                        mode: EditMode::RelativeDelta(delta),
-                        phase,
-                        ..
-                    } => Some((
-                        match phase {
-                            EditPhase::Begin => FRET_PHASE_BEGIN,
-                            EditPhase::Live => FRET_PHASE_LIVE,
-                            EditPhase::Commit => FRET_PHASE_COMMIT,
-                            EditPhase::Cancel => FRET_PHASE_CANCEL,
-                        },
-                        delta.to_bits(),
-                    )),
-                    _ => None,
-                }),
-        );
+        native.extend(published.into_actions().filter_map(|action| match action {
+            UiAction::SetPath {
+                mode: EditMode::RelativeDelta(delta),
+                phase,
+                ..
+            } => Some((
+                match phase {
+                    EditPhase::Begin => FRET_PHASE_BEGIN,
+                    EditPhase::Live => FRET_PHASE_LIVE,
+                    EditPhase::Commit => FRET_PHASE_COMMIT,
+                    EditPhase::Cancel => FRET_PHASE_CANCEL,
+                },
+                delta.to_bits(),
+            )),
+            _ => None,
+        }));
     }
     assert_eq!(
         native.iter().map(|(phase, _)| *phase).collect::<Vec<_>>(),

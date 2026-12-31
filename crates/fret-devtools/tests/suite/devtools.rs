@@ -53,13 +53,10 @@ fn binary_subject_inspection_keeps_value_and_dependency_traces_without_source_ma
     let module = CompiledModule::from_verified_bundle_with_options(
         image,
         &[],
-        CompiledBundleOptions {
-            bindings: BundleHostBindings {
-                externs: vec!["host.contact".into()],
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        CompiledBundleOptions::default().with(|config| {
+            config.bindings = BundleHostBindings::default()
+                .with(|options| options.externs = vec!["host.contact".into()])
+        }),
     )
     .unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
@@ -584,11 +581,10 @@ fn hard_reset_action_targets_the_selected_mount_and_cancels_preedit() {
                 &mut tree,
                 &mut store,
                 "Document",
-                MountOptions {
-                    track_changes: true,
-                    environment: EnvironmentScope::Shared(root),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.track_changes = true;
+                    options.environment = EnvironmentScope::Shared(root);
+                }),
             )
             .unwrap();
         tree.append_child(root, mount.root()).unwrap();
@@ -707,7 +703,7 @@ fn hard_reset_action_targets_the_selected_mount_and_cancels_preedit() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }

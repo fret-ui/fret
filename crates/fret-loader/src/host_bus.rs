@@ -1,26 +1,38 @@
 use crate::error::{LoadError, SafeBytes};
 
 crate::fingerprint::abi_constants! { HOST_BUS_CONSTANTS;
+    /// Host binding header size in bytes.
     pub const HOST_BUS_HEADER_LEN: usize = 32;
+    /// Byte stride shared by all five descriptor tables.
     pub const HOST_BUS_RECORD_LEN: usize = 32;
+    /// Largest material parameter block in bytes.
     pub const MAX_MATERIAL_PARAM_BYTES: u32 = 64;
 
+    /// Marks a slot as read-only.
     pub const EXTERN_FLAG_READONLY: u16 = 1 << 0;
+    /// Marks a read-only exported table.
     pub const EXTERN_FLAG_EXPORTED_TABLE: u16 = 1 << 3;
 
+    /// Marks a mandatory entry port.
     pub const ENTRY_PORT_FLAG_REQUIRED: u8 = 1 << 0;
+    /// Marks a writable entry parameter.
     pub const ENTRY_PORT_FLAG_INOUT: u8 = 1 << 1;
 }
 
+/// Direction and role of an entry component port.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EntryPortKind {
+    /// Parameter accepted by the entry component.
     CompParam = 0,
+    /// Event emitted by the entry component.
     Event = 1,
+    /// Value published by the entry component.
     Out = 2,
 }
 
 impl EntryPortKind {
+    /// Decodes a port tag, rejecting unknown roles.
     #[inline]
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
@@ -35,66 +47,97 @@ impl EntryPortKind {
 /// `0x0A HostBusBindings` 32 B section header (`§3.5`, App only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostBusHeader {
+    /// Number of host data slots.
     pub extern_count: u32,
+    /// Number of callable host actions.
     pub action_count: u32,
+    /// Number of controller protocol bindings.
     pub control_wrap_count: u32,
+    /// Number of material parameter layouts.
     pub material_count: u32,
+    /// Number of component ports exposed to the host.
     pub entry_port_count: u32,
 }
 
 /// Table 1 (`32 B`): Host `extern` slot descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternSlotDesc {
+    /// Hash of the external data key.
     pub key_hash: u64,
+    /// Fingerprint of the slot’s value layout.
     pub type_layout_hash: u64,
+    /// Host data slot identifier.
     pub slot_id: u32,
+    /// Storage required by the slot in bytes.
     pub byte_size: u32,
+    /// Required power-of-two alignment in bytes.
     pub byte_align: u16,
+    /// Access flags, with exported tables restricted to read-only access.
     pub flags: u16,
 }
 
 /// Table 2 (`32 B`): Host `action` dispatch descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionDesc {
+    /// Hash of the action’s host key.
     pub key_hash: u64,
+    /// Fingerprint of the action argument layout.
     pub payload_layout_hash: u64,
+    /// Dispatch identifier for this host action.
     pub action_id: u32,
+    /// Encoded argument size in bytes.
     pub payload_byte_size: u32,
+    /// Reserved by ABI v1 and required to be zero.
     pub flags: u32,
 }
 
 /// Table 3 (`32 B`): Headless controller wrapper descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlWrapDesc {
+    /// Hash of the wrapped controller’s nominal tag.
     pub controller_tag_hash: u64,
+    /// Fingerprint of the controller protocol.
     pub protocol_hash: u64,
+    /// Numeric tag used to resolve the controller.
     pub tag_id: u32,
+    /// Reserved by ABI v1 and required to be zero.
     pub flags: u32,
 }
 
 /// Table 4 (`32 B`): Custom material UBO layout descriptor (`<= 64 B`, 16 B aligned).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialParamLayout {
+    /// Hash of the registered material name.
     pub material_name_hash: u64,
+    /// Fingerprint of the material parameter schema.
     pub param_schema_hash: u64,
+    /// Material parameter block size in bytes.
     pub byte_size: u32,
+    /// Reserved by ABI v1 and required to be zero.
     pub flags: u32,
 }
 
 /// Table 5 (`32 B`): Root entry component parameter/event/out port descriptor (`§3.5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryPortDesc {
+    /// Hash of the owning entry component name.
     pub comp_name_hash: u64,
+    /// Hash of the port name within its component.
     pub port_name_hash: u64,
+    /// Fingerprint of the port value or payload layout.
     pub type_layout_hash: u64,
+    /// Distinguishes parameters, events and outputs.
     pub port_kind: EntryPortKind,
+    /// Required and inout bits, with inout restricted to parameters.
     pub flags: u8,
+    /// Numeric port identifier on the entry component.
     pub port_id: u16,
 }
 
 /// Zero-copy verified view over the 5 descriptor tables in `0x0A HostBusBindings`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedHostBusBindings<'a> {
+    /// Verified row counts for the five descriptor tables.
     pub header: HostBusHeader,
     extern_bytes: &'a [u8],
     action_bytes: &'a [u8],
@@ -104,6 +147,7 @@ pub struct VerifiedHostBusBindings<'a> {
 }
 
 impl<'a> VerifiedHostBusBindings<'a> {
+    /// Decodes the host data slot at a zero-based row index.
     pub fn extern_slot(&self, idx: usize) -> Option<ExternSlotDesc> {
         let off = idx.checked_mul(HOST_BUS_RECORD_LEN)?;
         let r = SafeBytes(self.extern_bytes);
@@ -120,6 +164,7 @@ impl<'a> VerifiedHostBusBindings<'a> {
         })
     }
 
+    /// Decodes the action signature at a zero-based row index.
     pub fn action(&self, idx: usize) -> Option<ActionDesc> {
         let off = idx.checked_mul(HOST_BUS_RECORD_LEN)?;
         let r = SafeBytes(self.action_bytes);
@@ -135,6 +180,7 @@ impl<'a> VerifiedHostBusBindings<'a> {
         })
     }
 
+    /// Decodes the controller binding at a zero-based row index.
     pub fn control_wrap(&self, idx: usize) -> Option<ControlWrapDesc> {
         let off = idx.checked_mul(HOST_BUS_RECORD_LEN)?;
         let r = SafeBytes(self.control_wrap_bytes);
@@ -149,6 +195,7 @@ impl<'a> VerifiedHostBusBindings<'a> {
         })
     }
 
+    /// Decodes the material layout at a zero-based row index.
     pub fn material(&self, idx: usize) -> Option<MaterialParamLayout> {
         let off = idx.checked_mul(HOST_BUS_RECORD_LEN)?;
         let r = SafeBytes(self.material_bytes);
@@ -163,6 +210,7 @@ impl<'a> VerifiedHostBusBindings<'a> {
         })
     }
 
+    /// Decodes the entry component port at a zero-based row index.
     pub fn entry_port(&self, idx: usize) -> Option<EntryPortDesc> {
         let off = idx.checked_mul(HOST_BUS_RECORD_LEN)?;
         let r = SafeBytes(self.entry_port_bytes);

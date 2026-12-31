@@ -24,14 +24,11 @@ export component Scene() {
         ("Using viewport tone", None, None),
     ];
     for (message, outcome, _) in cases {
-        let toast = Toast::new(
-            if outcome.is_some() {
+        let toast = Toast::new(if outcome.is_some() {
                 "Pending"
             } else {
                 message
-            },
-            None,
-        );
+            });
         let id = ui.base.push_toast(&mut ui.tree, viewport, toast).unwrap();
         if let Some(outcome) = outcome {
             assert!(ui.base.settle_toast(
@@ -39,7 +36,7 @@ export component Scene() {
                 viewport,
                 id,
                 outcome,
-                Toast::new(message, None),
+                Toast::new(message),
             ));
         }
     }
@@ -514,8 +511,7 @@ export component Scene() {
     .mount();
     let controller = ui.base.control(keyed(&ui, "toast_viewport")).unwrap();
     for text in ["First", "Second"] {
-        let mut toast = fret_base::Toast::new(text, None);
-        toast.action = Some(ui.store.action_interner_mut().intern("open"));
+        let toast = fret_base::Toast::new(text).with_action(Some(ui.store.action_interner_mut().intern("open")));
         ui.base.push_toast(&mut ui.tree, controller, toast).unwrap();
     }
     ui.pump(Duration::from_millis(300)).unwrap();

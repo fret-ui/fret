@@ -127,7 +127,7 @@ impl BaseRuntime {
                         origin,
                         EditProposal::absolute(value, EditPhase::Commit, reason),
                         |runtime, _, key, _| {
-                            if let Some(draft) = &mut runtime.controls[key.control].draft {
+                            if let Some(draft) = &mut runtime.controls[key.control()].draft {
                                 draft.intent = crate::write::EditIntent::FormReset;
                             }
                         },
@@ -655,7 +655,7 @@ impl BaseRuntime {
         };
         let submit = &pending.payload;
         if matches!(submit.outcome, Some(SettlementOutcome::Applied { .. }))
-            && !matches!(pending.key, SubmitWrite::Field(key) if generation != key.generation)
+            && !matches!(pending.key, SubmitWrite::Field(key) if generation != key.generation())
             && field.editor_occupant == Some(submit.editor)
             && submit.editor.is_live_in(tree)
             && pending.is_live(tree)
@@ -682,7 +682,7 @@ impl BaseRuntime {
         key: EditKey,
         outcome: SettlementOutcome,
     ) {
-        if let Some(control) = self.controls.get_mut(key.control)
+        if let Some(control) = self.controls.get_mut(key.control())
             && let Behavior::Form(behavior) = &mut control.behavior
             && let FormBehavior::Field(field) = behavior.as_mut()
             && let Some(pending) = field.pending_submit.get_mut()
@@ -701,11 +701,7 @@ impl BaseRuntime {
         tx: TransactionId,
         outcome: SettlementOutcome,
     ) -> bool {
-        let settlement = fret_data::frame::EditSettlement {
-            occupant: editor,
-            tx,
-            outcome,
-        };
+        let settlement = fret_data::frame::EditSettlement::new(tx, editor, outcome);
         if let Some(receipt) = settlement.text_receipt(tree) {
             tree.settle_text_edit(receipt);
         }

@@ -78,10 +78,8 @@ export component PaneB() {
                 &mut store,
                 blueprint.clone(),
                 template,
-                fret_data::patch::MountOptions {
-                    environment: EnvironmentScope::Shared(mount.root()),
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default()
+                    .with(|options| options.environment = EnvironmentScope::Shared(mount.root())),
             )
             .unwrap();
         tree.append_child(mount.named_node("panes").unwrap(), pane.root())
@@ -256,7 +254,7 @@ export component PaneB() {
     let credential = |id, child: &HostedSurface, parent: &HostedSurface, node| {
         use crate::session::popup::{NativePopupHop, popup_opener};
         let mut hop = NativePopupHop::new(id, child, popup_opener(parent, node).unwrap());
-        hop.presentation.presented = true;
+        hop.presentation = hop.presentation.with_presented(true);
         hop
     };
     let sibling_edge = credential(sibling, &sibling_ui, &ui, drag);

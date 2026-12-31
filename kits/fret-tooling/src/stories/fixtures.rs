@@ -11,12 +11,17 @@ const OUTLINER: [(u64, &str, &str, Option<u64>); 4] = [
 ];
 const CAMERA_KEY: u64 = OUTLINER[1].0;
 
+/// Built-in host data presets for standalone examples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StoryFixture {
+    /// Application workspace with dialog actions.
     AppWorkspace,
+    /// Application control examples with menu selection.
     AppCraft,
+    /// Sample collection data for list controls.
     AppCollections,
+    /// Studio data including scene and log examples.
     StudioWorkspace,
 }
 
@@ -31,6 +36,7 @@ impl StoryFixture {
         }
     }
 
+    /// Populates the store with this example’s starting host values.
     pub fn seed(self, store: &mut DataStore) {
         match self {
             Self::AppWorkspace => seed_workspace(store),
@@ -95,6 +101,7 @@ impl StoryFixture {
         }
     }
 
+    /// Returns the sample scene hierarchy for fixtures that support it.
     pub fn outliner_rows(self) -> Option<[TreeRow; 4]> {
         (self == Self::StudioWorkspace).then(|| {
             OUTLINER.map(|(_, key, label, parent)| {
@@ -120,6 +127,7 @@ impl StoryFixture {
         })
     }
 
+    /// Returns sample log entries for fixtures that provide them.
     pub fn log_rows(self) -> Option<[UiValue; 3]> {
         (self == Self::StudioWorkspace).then(|| {
             [
@@ -161,12 +169,15 @@ impl Default for StoryMotion {
 }
 
 impl StoryMotion {
+    /// Length of one complete motion traversal in milliseconds.
     pub const DURATION_MS: f64 = 200.0;
 
+    /// Whether playback is currently advancing.
     pub fn playing(&self) -> bool {
         self.playing
     }
 
+    /// Publishes time, eased progress, target and playback state to the store.
     pub fn publish(&self, store: &mut DataStore) {
         let position = self.time_ms / Self::DURATION_MS;
         let eased = position * position * (3.0 - 2.0 * position);
@@ -186,6 +197,7 @@ impl StoryMotion {
         }
     }
 
+    /// Handles gallery sampling, playback, reversal and stepping actions.
     pub fn apply_action(&mut self, action: &str, payload: &str) {
         match action {
             "gallery.motion.sample" => {
@@ -209,6 +221,7 @@ impl StoryMotion {
         }
     }
 
+    /// Moves by the supplied milliseconds in the active direction and stops at the target.
     pub fn advance(&mut self, millis: f64) {
         let delta = if self.opening { millis } else { -millis };
         self.time_ms = (self.time_ms + delta).clamp(0.0, Self::DURATION_MS);

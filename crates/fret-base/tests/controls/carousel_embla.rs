@@ -147,10 +147,8 @@ entry = "src/main.fret"
                 &mut store,
                 blueprint,
                 entry,
-                MountOptions {
-                    environment: EnvironmentScope::Initial(env),
-                    ..Default::default()
-                },
+                MountOptions::default()
+                    .with(|options| options.environment = EnvironmentScope::Initial(env)),
             )
             .unwrap();
         let mut scene = Self {
@@ -484,7 +482,7 @@ export component Main() {
         .store
         .publish_frame(&mut scene.tree, [&mut scene.mount])
         .unwrap()
-        .actions
+        .into_published_actions()
         .into_iter()
         .collect();
     assert!(
@@ -505,7 +503,7 @@ export component Main() {
         .store
         .publish_frame(&mut scene.tree, [&mut scene.mount])
         .unwrap()
-        .actions;
+        .into_published_actions();
     scene
         .base
         .flush(&mut scene.tree, &mut scene.store, &mut scene.mount)
@@ -1164,7 +1162,7 @@ export component Main() {
         .store
         .publish_frame(&mut scene.tree, [&mut scene.mount])
         .unwrap()
-        .actions;
+        .into_published_actions();
     scene
         .base
         .flush(&mut scene.tree, &mut scene.store, &mut scene.mount)
@@ -1915,12 +1913,11 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                namespace: Some(namespace),
-                track_changes: true,
-                environment: EnvironmentScope::Shared(surface),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+                options.environment = EnvironmentScope::Shared(surface);
+            }),
             &policy,
             CONTROL_TAGS,
         )

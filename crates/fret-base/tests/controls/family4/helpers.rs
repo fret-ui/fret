@@ -301,12 +301,7 @@ impl Ui {
             &mut self.tree,
             &mut self.store,
             root,
-            ControlInput {
-                target,
-                seat,
-                source: ChangeSource::Gamepad,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(target, ChangeSource::Gamepad, seat, ControlEvent::Activate),
         )
     }
 

@@ -28,13 +28,12 @@ fn mount_builtin_story(uri: &str, size: (f32, f32), input_roles: &[(&str, SeatId
         size,
         package_fixtures::standard_tags(),
         DataStore::new(),
-        MountOptions {
-            input_roles: input_roles
+        MountOptions::default().with(|options| {
+            options.input_roles = input_roles
                 .iter()
                 .map(|&(name, seat)| (name.into(), seat))
-                .collect(),
-            ..MountOptions::default()
-        },
+                .collect()
+        }),
     )
     .unwrap_or_else(|error| panic!("{uri}: {error}"));
     ui.pump_until_settled().unwrap();
@@ -301,10 +300,8 @@ export component Scene() {
         (960.0, 360.0),
         package_fixtures::standard_tags(),
         DataStore::new(),
-        MountOptions {
-            input_roles: vec![("player_two".into(), p2)],
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.input_roles = vec![("player_two".into(), p2)]),
     )
     .unwrap();
     ui.pump_until_settled().unwrap();
@@ -833,10 +830,8 @@ export component Scene() {
         (960.0, 320.0),
         package_fixtures::standard_tags(),
         store,
-        MountOptions {
-            input_roles: vec![("player_two".into(), p2)],
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.input_roles = vec![("player_two".into(), p2)]),
     )
     .unwrap();
     ui.pump_until_settled().unwrap();

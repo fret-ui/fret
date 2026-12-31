@@ -228,16 +228,14 @@ impl Session {
             let mut policy =
                 SandboxPolicy::for_mount(MountId(NAMESPACE.into())).with_parse_limits(PARSE_LIMITS);
             policy.allowed_tags = policy.allowed_tags | SandboxTags::VIEWPORT | SandboxTags::CUSTOM;
-            policy.gpu_surface = Some(GpuSurfaceBounds {
-                attachment_extent: [MAX_PHYSICAL_EDGE; 2],
-                max_scale: MAX_SCALE,
-                max_samples_per_pixel: NonZeroU32::MIN,
+            policy.gpu_surface = Some(
+                GpuSurfaceBounds::new([MAX_PHYSICAL_EDGE; 2], MAX_SCALE, NonZeroU32::MIN)
+                    .expect("valid GPU surface bounds"),
+            );
+            policy.limits.gpu = GpuAdmissionLimits::default().with(|options| {
+                options.max_backdrop_blurs = 4;
+                options.max_nesting_depth = 8;
             });
-            policy.limits.gpu = GpuAdmissionLimits {
-                max_backdrop_blurs: 4,
-                max_nesting_depth: 8,
-                ..GpuAdmissionLimits::default()
-            };
             policy
                 .allow_read(SHIELD_PATH)
                 .allow_read(PRIVATE_PATH)
@@ -422,18 +420,17 @@ impl Session {
             let row_height = row_height_for_scale(self.text_scale);
             self.trace_row_height = row_height;
             let virtual_adapters = initial_virtual_adapters(row_height, &mut self.trace_labels);
-            let options = MountOptions {
-                namespace: Some(MountId(NAMESPACE.into())),
-                track_changes: true,
-                input_roles: self
+            let options = MountOptions::default().with(|options| {
+                options.namespace = Some(MountId(NAMESPACE.into()));
+                options.track_changes = true;
+                options.input_roles = self
                     .input_roles
                     .iter()
                     .map(|(name, seat)| (name.as_str().into(), *seat))
-                    .collect(),
-                environment: EnvironmentScope::Initial(self.environment()),
-                virtual_adapters: Some(virtual_adapters),
-                ..Default::default()
-            };
+                    .collect();
+                options.environment = EnvironmentScope::Initial(self.environment());
+                options.virtual_adapters = Some(virtual_adapters);
+            });
             let mut mount = BlueprintDraft::new(blueprint)
                 .mount_with_tags(
                     &mut self.tree,

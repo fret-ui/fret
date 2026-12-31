@@ -376,10 +376,7 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let mut runtime = BaseRuntime::default();
@@ -453,10 +450,7 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..MountOptions::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let path = |handle| {

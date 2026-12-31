@@ -95,9 +95,9 @@ pub(in super::super) enum RowChange {
 
 impl Targets {
     pub(super) fn record_property(&self, edit: &super::PropertyEdit, out: &mut Vec<RowChange>) {
-        if edit.path == super::VISIBLE {
-            for change in &edit.changes {
-                let id = change.target.target.0 as usize;
+        if edit.path() == super::VISIBLE {
+            for change in edit.changes() {
+                let id = change.target().target.0 as usize;
                 out.push(RowChange::Flags(id, self.objects[id].locked));
             }
         }

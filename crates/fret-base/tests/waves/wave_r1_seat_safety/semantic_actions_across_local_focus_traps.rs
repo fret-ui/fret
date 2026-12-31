@@ -307,7 +307,7 @@ fn check_row(body: &str, action: A, effect: &Effect, row: Row) {
         }
         match effect {
             Effect::Value(value) => {
-                assert_eq!(result.edit_key.unwrap().seat, seat);
+                assert_eq!(result.edit_key.unwrap().seat(), seat);
                 assert_eq!(state.displayed_value(), value, "{detail}");
             }
             Effect::Hold => assert_eq!(ui.tree.state_attr(target, "data-state"), Some("holding")),

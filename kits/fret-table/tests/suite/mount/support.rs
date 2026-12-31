@@ -54,10 +54,7 @@ impl Fixture {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let id = tree.children(mounted.root())[0];
@@ -119,10 +116,7 @@ impl Fixture {
             self.mounted.root(),
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         );
         let table = self.tables.get_mut(self.id).unwrap();
         let divider = start.then_some((self.divider, "name"));

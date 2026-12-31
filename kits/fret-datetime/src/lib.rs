@@ -3,6 +3,7 @@
 //! Callers supply the current civil date and the Fret skin.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod calendar;
 pub mod date_field;

@@ -154,7 +154,7 @@ fn rejected_expansion_preserves_the_live_tree_and_allows_retry() {
     assert!(store.set(rows, oversized.into()));
     let error = mount.flush(&mut tree, &mut store).unwrap_err();
     assert!(
-        matches!(&error, BundleError::Sandbox(issue) if issue.kind == ValidationKind::Limit(SandboxLimit::Nodes)),
+        matches!(&error, BundleError::Sandbox(issue) if issue.kind() == &ValidationKind::Limit(SandboxLimit::Nodes)),
         "{error:?}"
     );
     assert_eq!(mount.structure_generation(), generation);

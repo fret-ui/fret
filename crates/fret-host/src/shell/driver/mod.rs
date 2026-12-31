@@ -562,9 +562,12 @@ fn publish_host_effects(
     ))]
     let has_settlements = batch
         .as_ref()
-        .is_some_and(|batch| !batch.settlements.is_empty());
+        .is_some_and(|batch| !batch.settlements().is_empty());
     let (actions, confirmations) = batch
-        .map(|batch| (batch.actions, batch.confirmations))
+        .map(|batch| {
+            let (_, actions, confirmations, _) = batch.into_parts();
+            (actions, confirmations)
+        })
         .unwrap_or_default();
     let revision = ui.store.value_revision();
     if error.is_none() {
@@ -2562,7 +2565,7 @@ mod workspace_tests {
         layout(&mut parent_ui.tree, parent_ui.root);
         let credential = |window, child: &HostedSurface, parent: &HostedSurface, node| {
             let mut edge = NativePopupHop::new(window, child, popup_opener(parent, node).unwrap());
-            edge.presentation.presented = true;
+            edge.presentation = edge.presentation.with_presented(true);
             edge
         };
         let sibling_edge = credential(sibling, &sibling_ui, &modal_ui, background);
@@ -2598,18 +2601,35 @@ mod workspace_tests {
         assert!(blocked(sibling, &modal_ui, p_edge, q_edge));
 
         let mut stale = p_edge;
-        stale.presentation.opening_generation = p.0 - 1;
+        let hop = stale.presentation;
+        stale.presentation = fret_core::behaviors::PopupHopCredential::new(
+            hop.presented(),
+            hop.tree(),
+            hop.surface_root(),
+            hop.logical_opener(),
+            p.0 - 1,
+        );
         assert!(blocked(q, &modal_ui, stale, q_edge));
         let mut unpresented = q_edge;
-        unpresented.presentation.presented = false;
+        unpresented.presentation = unpresented.presentation.with_presented(false);
         assert!(blocked(q, &modal_ui, p_edge, unpresented));
         let mut wrong_surface = q_edge;
-        wrong_surface.presentation.tree = parent_ui.tree.id();
+        let hop = wrong_surface.presentation;
+        wrong_surface.presentation = fret_core::behaviors::PopupHopCredential::new(
+            hop.presented(),
+            parent_ui.tree.id(),
+            hop.surface_root(),
+            hop.logical_opener(),
+            hop.opening_generation(),
+        );
         assert!(blocked(q, &modal_ui, p_edge, wrong_surface));
 
         modal_ui.tree.retire_occupant(opener).unwrap();
         let replacement = modal_ui.tree.occupant_id(opener).unwrap();
-        assert_ne!(replacement.epoch, p_edge.presentation.logical_opener.epoch);
+        assert_ne!(
+            replacement.epoch,
+            p_edge.presentation.logical_opener().epoch
+        );
         assert!(blocked(q, &modal_ui, p_edge, q_edge));
         let reissued = credential(p, &parent_ui, &modal_ui, opener);
         assert!(!blocked(q, &modal_ui, reissued, q_edge));
@@ -2651,7 +2671,7 @@ mod workspace_tests {
         let outer_modal = open(&mut parent_ui);
         let issue = |id, child: &HostedSurface, owner: &HostedSurface, anchor| {
             let mut edge = NativePopupHop::new(id, child, popup_opener(owner, anchor).unwrap());
-            edge.presentation.presented = true;
+            edge.presentation = edge.presentation.with_presented(true);
             edge
         };
         let popup_hop = issue(popup, &popup_ui, &parent_ui, outer_modal);

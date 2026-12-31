@@ -414,7 +414,7 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -480,15 +480,13 @@ fn source_free_facade_reloads_and_inspects_without_source_locations() {
         CompiledModule::from_verified_bundle_with_options(
             load(bytes),
             &[],
-            CompiledBundleOptions {
-                bindings: BundleHostBindings {
-                    externs: vec!["host.contact".into(), "host.enabled".into()],
-                    actions: vec!["host.choose".into(), "host.fault".into()],
-                    host_schema_hash: pin,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
+            CompiledBundleOptions::default().with(|config| {
+                config.bindings = BundleHostBindings::default().with(|options| {
+                    options.externs = vec!["host.contact".into(), "host.enabled".into()];
+                    options.actions = vec!["host.choose".into(), "host.fault".into()];
+                    options.host_schema_hash = pin;
+                })
+            }),
         )
         .unwrap()
     };
@@ -549,7 +547,7 @@ fn source_free_facade_reloads_and_inspects_without_source_locations() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     tree.flush_diagnostics(1, FrameStage::Publication);

@@ -391,16 +391,14 @@ export component Main() {
 fn entry_ports_confirmation_and_gpu_reservation_share_the_verified_mount() {
     let namespace = MountId("mod.verified".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [320, 240],
-        max_scale: 1.0,
-        max_samples_per_pixel: std::num::NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new([320, 240], 1.0, std::num::NonZeroU32::MIN)
+            .expect("valid GPU surface bounds"),
+    );
     policy.allow_action(
         "mod.verified.apply",
-        fret_data::ActionPermission {
-            confirmation: Some("Apply?".into()),
-        },
+        fret_data::ActionPermission::default()
+            .with(|options| options.confirmation = Some("Apply?".into())),
     );
     let source = parse_blueprint(
         r#"@fret(1)
@@ -451,9 +449,9 @@ export component Main(start: Int = 2) {
     let target = view.named_node("apply").unwrap();
     assert!(tree.trigger(target, &EventKind::Click, ChangeSource::Programmatic));
     let frame = store.publish_frame(&mut tree, [&mut view]).unwrap();
-    assert!(frame.actions.is_empty());
+    assert!(frame.actions().is_empty());
     assert_eq!(view.named_output("total"), Some(&2_i64.into()));
-    let [confirmation] = frame.confirmations.as_slice() else {
+    let [confirmation] = frame.confirmations() else {
         panic!("expected one confirmation")
     };
     assert_eq!(confirmation.actions(), &[(action, "Apply?".into())]);
@@ -462,7 +460,7 @@ export component Main(start: Int = 2) {
         store
             .publish_frame(&mut tree, [&mut view])
             .unwrap()
-            .actions
+            .actions()
             .len(),
         1
     );

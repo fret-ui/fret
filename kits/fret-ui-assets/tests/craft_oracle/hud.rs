@@ -1507,10 +1507,7 @@ export component Scene() {
             tree,
             store,
             mounted,
-            &fret_data::patch::MountDelta {
-                props_changed: vec![pin],
-                ..Default::default()
-            },
+            &fret_data::patch::MountDelta::default().with(|options| options.props_changed = vec![pin]),
         )
     })
     .unwrap()

@@ -22,6 +22,7 @@ use super::{HostSession, PaneWakeReason, PaneWakeStats};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PaneScheduling {
+    /// Update the pane before every frame of its window.
     #[default]
     AlwaysBeforeFrame,
     /// Reuse settled output until this pane has work.

@@ -632,7 +632,12 @@ impl BaseRuntime {
         if let Some((occ, tx)) = pending_receipt
             && let Some(receipt) = store.edit_settlement_for(occ, tx)
         {
-            self.settle_layer_snap_request(tree, receipt.occupant, receipt.tx, receipt.outcome);
+            self.settle_layer_snap_request(
+                tree,
+                receipt.occupant(),
+                receipt.tx(),
+                receipt.outcome(),
+            );
         }
         self.sync_spring_target(tree, id, spring_dwell_changed);
         exit_handlers_changed
@@ -668,7 +673,7 @@ impl BaseRuntime {
         layers.spring_target = target;
         if let Some((target, dwell)) = target.zip(dwell) {
             self.index.spring_loads.insert(target, id);
-            tree.set_spring_load(target, Some(fret_core::SpringLoad { dwell }));
+            tree.set_spring_load(target, Some(fret_core::SpringLoad::new(dwell)));
         }
     }
 
@@ -2126,7 +2131,7 @@ fn propose_layer_snap(
     let tx = TransactionId::allocate();
     let value = UiValue::F64(f64::from(target));
     let origin = tree.surface_origin(surface_occ.node);
-    let mut proposal = CoreEditProposal::absolute(
+    let proposal = CoreEditProposal::absolute(
         tx,
         EditPhase::Commit,
         value.clone(),
@@ -2134,8 +2139,8 @@ fn propose_layer_snap(
         seat,
         origin,
     )
-    .with_occupant(root_occ);
-    proposal.writer = Some(points.writer);
+    .with_occupant(root_occ)
+    .with_writer(points.writer);
     let request = AuthoredEventInput {
         source_kind: source,
         seat,
@@ -2158,8 +2163,7 @@ fn propose_layer_snap(
     };
     match route {
         WriteRoute::LocalPath(path) => {
-            let mut begin = proposal.clone();
-            begin.phase = EditPhase::Begin;
+            let begin = proposal.clone().with_phase(EditPhase::Begin);
             let queued = tree.queue_path_proposal(root_occ, path, None, source, begin, false)
                 && tree.queue_path_proposal(root_occ, path, None, source, proposal, true);
             if queued {

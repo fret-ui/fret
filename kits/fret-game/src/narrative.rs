@@ -10,7 +10,9 @@ use crate::{seconds, unit};
 /// A closed interval in seconds from the start of a timing track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingWindow {
+    /// Earliest accepted time in seconds before latency tolerance.
     pub start: f32,
+    /// Latest accepted time in seconds before latency tolerance.
     pub end: f32,
 }
 
@@ -24,11 +26,16 @@ impl TimingWindow {
     }
 }
 
+/// Terminal result of one timing attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingOutcome {
+    /// Input landed in the success window outside the sweet spot.
     Hit,
+    /// Input landed in the higher-priority sweet window.
     Sweet,
+    /// Input occurred outside the tolerated success window.
     Miss,
+    /// The deadline passed without an attempt.
     Expired,
 }
 
@@ -73,11 +80,13 @@ impl TimingTrack {
         })
     }
 
+    /// Returns elapsed time as a fraction capped at one during the grace period.
     pub fn progress(&self) -> f32 {
         let duration = f64::from(self.duration);
         unit((self.elapsed.min(duration) / duration) as f32)
     }
 
+    /// Returns the recorded result, or `None` while the attempt is open.
     pub fn outcome(&self) -> Option<TimingOutcome> {
         self.outcome
     }
@@ -116,15 +125,19 @@ impl TimingTrack {
         self.outcome
     }
 
+    /// Restarts the timing attempt with the configured windows.
     pub fn reset(&mut self) {
         self.elapsed = 0.0;
         self.outcome = None;
     }
 }
 
+/// Effect of advancing a line during or after text reveal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogAdvance {
+    /// Reveal the rest of the current line immediately.
     CompletedLine,
+    /// Ask the host to supply the next line.
     AdvanceRequested,
 }
 
@@ -149,6 +162,7 @@ pub struct DialogBox {
 }
 
 impl DialogBox {
+    /// Starts revealing a line at a positive finite rate in graphemes per second.
     pub fn new(line: impl Into<Arc<str>>, characters_per_second: f32) -> Option<Self> {
         if !characters_per_second.is_finite() || characters_per_second <= 0.0 {
             return None;
@@ -207,6 +221,7 @@ impl DialogBox {
         self.visible_chars()
     }
 
+    /// Borrows the revealed prefix ending at a grapheme boundary.
     pub fn visible_text(&self) -> &str {
         if self.is_complete() {
             &self.line
@@ -215,6 +230,7 @@ impl DialogBox {
         }
     }
 
+    /// Reports whether the whole line is visible, including reduced-motion reveal.
     pub fn is_complete(&self) -> bool {
         self.visible_bytes == self.line.len() || self.revealed_for_motion.load(Ordering::Relaxed)
     }

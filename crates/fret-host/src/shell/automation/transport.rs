@@ -209,6 +209,7 @@ impl Worker {
     }
 }
 
+/// Driver worker and bounded queue serviced by the host thread.
 pub struct ExternalDriverRuntime {
     report: ExternalDriverReport,
     executor: ExternalDriverExecutor,
@@ -229,6 +230,7 @@ impl fmt::Debug for ExternalDriverRuntime {
 }
 
 impl ExternalDriverRuntime {
+    /// Start a headless transport with the configured budgets.
     pub fn start(config: ExternalDriverConfig) -> Result<Self, ExternalDriverError> {
         Self::spawn(config, None)
     }
@@ -344,14 +346,17 @@ impl ExternalDriverRuntime {
         })
     }
 
+    /// Connection details for the active transport.
     pub fn report(&self) -> &ExternalDriverReport {
         &self.report
     }
 
+    /// Wait up to the supplied duration and process at most one request.
     pub fn pump_headless(&mut self, session: &mut HostSession, wait: Duration) -> bool {
         self.pump_headless_with_app(session, &mut (), wait)
     }
 
+    /// Process one queued request with application callbacks, returning false on timeout or disconnect.
     pub fn pump_headless_with_app(
         &mut self,
         session: &mut HostSession,
@@ -372,6 +377,7 @@ impl ExternalDriverRuntime {
         true
     }
 
+    /// Release the virtual clock for surfaces controlled by this runtime.
     pub fn release_clock(&mut self, session: &mut HostSession) {
         self.executor.release_clock(session);
     }
@@ -417,6 +423,7 @@ impl Drop for ExternalDriverRuntime {
 }
 
 impl ExternalDriverExecutor {
+    /// Serve headless requests from a buffered stream and write replies.
     pub fn serve_headless(
         &mut self,
         session: &mut HostSession,
@@ -426,6 +433,7 @@ impl ExternalDriverExecutor {
         self.serve_headless_with_app(session, &mut (), input, output)
     }
 
+    /// Serve requests with application callbacks and release virtual time on exit.
     pub fn serve_headless_with_app(
         &mut self,
         session: &mut HostSession,

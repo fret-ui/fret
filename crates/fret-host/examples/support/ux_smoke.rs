@@ -1,7 +1,7 @@
 use fret_core::{UiTree, observe::SnapshotMode, semantics::SemanticsRole};
 
 pub fn assert_no_origin_ghost_buttons(tree: &UiTree) {
-    for node in tree.snapshot(SnapshotMode::Public).nodes {
+    for node in tree.snapshot(SnapshotMode::Public).nodes() {
         if node.semantics.role == SemanticsRole::Button && tree.eligibility(node.id).is_painted() {
             let bounds = tree
                 .visual_bounds(node.id)

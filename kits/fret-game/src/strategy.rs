@@ -24,6 +24,7 @@ impl StepperRow {
         }
     }
 
+    /// Returns the zero-based choice or `None` for an empty row.
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
@@ -42,18 +43,28 @@ impl StepperRow {
     }
 }
 
+/// Result of a key rebinding attempt, including conflicts that leave capture active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeybindOutcome {
+    /// An available stroke was captured and the session ended.
     Captured {
+        /// Host action receiving the new shortcut.
         action: ActionId,
+        /// Accepted key stroke with lock modifiers removed.
         stroke: KeyStroke,
     },
+    /// Another action uses the requested stroke and capture remains open.
     Conflict {
+        /// Action still waiting for a free shortcut.
         action: ActionId,
+        /// Candidate stroke that collided with an existing shortcut.
         stroke: KeyStroke,
+        /// First competing action in the host's binding order.
         bound_to: ActionId,
     },
+    /// Capture ended without assigning a key.
     Cancelled {
+        /// Action whose pending reassignment was abandoned.
         action: ActionId,
     },
 }
@@ -65,10 +76,12 @@ pub struct KeybindCapture {
 }
 
 impl KeybindCapture {
+    /// Identifies the action awaiting input, if capture is active.
     pub fn action(&self) -> Option<ActionId> {
         self.action
     }
 
+    /// Starts listening for a shortcut only if no capture is already active.
     pub fn begin(&mut self, action: ActionId) -> bool {
         if self.action.is_some() {
             return false;
@@ -77,6 +90,7 @@ impl KeybindCapture {
         true
     }
 
+    /// Ends an active capture and identifies the abandoned action.
     pub fn cancel(&mut self) -> Option<KeybindOutcome> {
         self.action
             .take()
@@ -184,10 +198,12 @@ impl HdrCalibration {
         self.sdr_white_scale
     }
 
+    /// Returns peak luminance divided by calibrated SDR white luminance.
     pub fn hdr_headroom(&self) -> f32 {
         self.hdr_headroom
     }
 
+    /// Copies the calibrated peak-to-white ratio into the surface environment.
     pub fn apply_to_environment(&self, environment: &mut SurfaceEnvironment) {
         environment.hdr_headroom = self.hdr_headroom;
     }
@@ -213,6 +229,7 @@ pub struct PaperDollStage {
 }
 
 impl PaperDollStage {
+    /// Requires finite positive zoom bounds in order and positive finite rotation sensitivity.
     pub fn new(min_zoom: f32, max_zoom: f32, radians_per_pixel: f32) -> Option<Self> {
         if ![min_zoom, max_zoom, radians_per_pixel]
             .into_iter()
@@ -231,10 +248,12 @@ impl PaperDollStage {
         })
     }
 
+    /// Returns the model's current magnification within the configured bounds.
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
 
+    /// Returns the turntable angle in radians wrapped to one revolution.
     pub fn yaw_rad(&self) -> f64 {
         self.yaw_rad
     }
@@ -252,6 +271,7 @@ impl PaperDollStage {
         true
     }
 
+    /// Identifies the pointer currently rotating the model, if any.
     pub fn active_pointer(&self) -> Option<PointerId> {
         self.drag.map(|drag| drag.pointer)
     }
@@ -314,6 +334,7 @@ impl PaperDollStage {
         true
     }
 
+    /// Updates yaw from horizontal displacement for the owning default-device pointer.
     pub fn drag_to(&mut self, pointer: PointerId, x: f32) -> bool {
         self.drag_to_for_device(InputDeviceId::DEFAULT, pointer, x)
     }
@@ -328,6 +349,7 @@ impl PaperDollStage {
         true
     }
 
+    /// Ends rotation only for the owning default-device pointer.
     pub fn end_drag(&mut self, pointer: PointerId) -> bool {
         self.end_drag_for_device(InputDeviceId::DEFAULT, pointer)
     }
@@ -367,8 +389,11 @@ impl PaperDollStage {
 /// absent destination is a removal. Keys identify turn instances, including repeat actors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionPreviewDelta {
+    /// Unique turn instance, including when an actor acts more than once.
     pub key: RowKey,
+    /// Zero-based accepted position, absent for an insertion.
     pub from_index: Option<usize>,
+    /// Zero-based proposed position, absent for a removal.
     pub to_index: Option<usize>,
 }
 
@@ -392,6 +417,7 @@ impl TurnOrderTrack {
         track.set_order(order).then_some(track)
     }
 
+    /// Borrows the accepted turn sequence even during a preview.
     pub fn order(&self) -> &[RowKey] {
         &self.order
     }
@@ -438,6 +464,7 @@ impl TurnOrderTrack {
         true
     }
 
+    /// Borrows the proposed sequence when it differs from the accepted order.
     pub fn preview_order(&self) -> Option<&[RowKey]> {
         self.preview
             .as_ref()
@@ -451,6 +478,7 @@ impl TurnOrderTrack {
             .map_or(&[], |preview| preview.ghosts.as_slice())
     }
 
+    /// Adopts a pending order and clears its ghost positions, returning whether one existed.
     pub fn commit_preview(&mut self) -> bool {
         let Some(preview) = self.preview.take() else {
             return false;
@@ -459,6 +487,7 @@ impl TurnOrderTrack {
         true
     }
 
+    /// Discards a pending order and reports whether a preview was active.
     pub fn cancel_preview(&mut self) -> bool {
         self.preview.take().is_some()
     }

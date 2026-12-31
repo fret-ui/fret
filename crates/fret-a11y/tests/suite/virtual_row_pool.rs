@@ -94,10 +94,7 @@ fn scrolling_ten_thousand_rows_reuses_mounts_and_retires_the_recycled_identity()
         .unwrap();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let target = GraftTarget {
-        tree_id: AccessTreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(AccessTreeId::ROOT, 1.0);
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(ttf_noto_sans::REGULAR);
     let viewport = ViewportMetrics::new([250.0, 800.0]);
@@ -261,13 +258,7 @@ export component Row() {
         tree.layout(LayoutPass::new(ViewportMetrics::new([250.0, 80.0])).with_text(&mut text, 1.0));
         bridge.set_virtual_viewport(
             &tree,
-            VirtualViewport {
-                container: root,
-                total_count: data.len(),
-                visible,
-                fixed_nodes: &[],
-                a11y_focused_item: None,
-            },
+            VirtualViewport::new(root, data.len(), visible),
             |index| {
                 Some(VirtualItem::new(
                     index.to_string(),
@@ -280,14 +271,8 @@ export component Row() {
             &tree,
             root,
             &mut text,
-            GraftTarget {
-                tree_id: AccessTreeId::ROOT,
-                scale: 1.0,
-            },
-            A11yFrame {
-                dt: Duration::from_millis(ms),
-                ..Default::default()
-            },
+            GraftTarget::new(AccessTreeId::ROOT, 1.0),
+            A11yFrame::new(Duration::from_millis(ms), false),
         );
         updates
             .iter()
@@ -512,34 +497,21 @@ fn unrealized_virtual_stubs_project_and_update_estimated_bounds() {
 
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let target = GraftTarget {
-        tree_id: AccessTreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(AccessTreeId::ROOT, 1.0);
 
     // Initial pass: realized rows 0..2 at 28px each; unrealized stub index 2 at y = 56..84.
-    bridge.set_virtual_viewport(
-        &tree,
-        VirtualViewport {
-            container: root,
-            total_count: 10,
-            visible: 0..2,
-            fixed_nodes: &[],
-            a11y_focused_item: None,
-        },
-        |index| {
-            let node = match index {
-                0 => Some(row0),
-                1 => Some(row1),
-                _ => None,
-            };
-            Some(
-                VirtualItem::new(index.to_string(), node).with_estimated_bounds(
-                    fret_render::Rect::new(0.0, index as f32 * 28.0, 200.0, 28.0),
-                ),
-            )
-        },
-    );
+    bridge.set_virtual_viewport(&tree, VirtualViewport::new(root, 10, 0..2), |index| {
+        let node = match index {
+            0 => Some(row0),
+            1 => Some(row1),
+            _ => None,
+        };
+        Some(
+            VirtualItem::new(index.to_string(), node).with_estimated_bounds(
+                fret_render::Rect::new(0.0, index as f32 * 28.0, 200.0, 28.0),
+            ),
+        )
+    });
     let [initial]: [_; 1] = bridge
         .update(&tree, root, &mut text, target)
         .try_into()
@@ -563,32 +535,22 @@ fn unrealized_virtual_stubs_project_and_update_estimated_bounds() {
     );
 
     // After dynamic measurement grows rows 0..2 to 64px each, stub index 2 shifts to y = 128..156.
-    bridge.set_virtual_viewport(
-        &tree,
-        VirtualViewport {
-            container: root,
-            total_count: 10,
-            visible: 0..2,
-            fixed_nodes: &[],
-            a11y_focused_item: None,
-        },
-        |index| {
-            let node = match index {
-                0 => Some(row0),
-                1 => Some(row1),
-                _ => None,
-            };
-            let (y, h) = if index < 2 {
-                (index as f32 * 64.0, 64.0)
-            } else {
-                (128.0 + (index - 2) as f32 * 28.0, 28.0)
-            };
-            Some(
-                VirtualItem::new(index.to_string(), node)
-                    .with_estimated_bounds(fret_render::Rect::new(0.0, y, 200.0, h)),
-            )
-        },
-    );
+    bridge.set_virtual_viewport(&tree, VirtualViewport::new(root, 10, 0..2), |index| {
+        let node = match index {
+            0 => Some(row0),
+            1 => Some(row1),
+            _ => None,
+        };
+        let (y, h) = if index < 2 {
+            (index as f32 * 64.0, 64.0)
+        } else {
+            (128.0 + (index - 2) as f32 * 28.0, 28.0)
+        };
+        Some(
+            VirtualItem::new(index.to_string(), node)
+                .with_estimated_bounds(fret_render::Rect::new(0.0, y, 200.0, h)),
+        )
+    });
     let updates = bridge.update(&tree, root, &mut text, target);
     assert!(
         !updates.is_empty(),

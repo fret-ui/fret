@@ -59,7 +59,7 @@ impl MenuRuntime {
             pending
                 .members
                 .iter()
-                .any(|member| member.key.control == id)
+                .any(|member| member.key.control() == id)
         });
         group.members.retain(|member| *member != id);
         let replacement = if group.selected_key == Some(id) {
@@ -318,7 +318,7 @@ impl BaseRuntime {
             loser,
             origin,
             false,
-            Some(TransactionId(winner.tx)),
+            Some(TransactionId(winner.tx())),
         );
         let submitted = pending.and_then(|loser_key| {
             let submitted = self.submit_menu_radio_group(tree, store, winner, loser_key);
@@ -370,8 +370,10 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn has_pending_menu_radio_edit(&self, key: EditKey) -> bool {
-        let Some(Behavior::Menus(menu)) =
-            self.controls.get(key.control).map(|state| &state.behavior)
+        let Some(Behavior::Menus(menu)) = self
+            .controls
+            .get(key.control())
+            .map(|state| &state.behavior)
         else {
             return false;
         };
@@ -385,7 +387,7 @@ impl BaseRuntime {
         &mut self,
         key: EditKey,
     ) -> Option<RadioGroupEdit> {
-        self.menu_radio_group_mut(key.control)?
+        self.menu_radio_group_mut(key.control())?
             .pending
             .take_if(|group| group.members.iter().any(|member| member.key == key))
     }
@@ -398,11 +400,13 @@ impl BaseRuntime {
             return;
         };
         if group.members.iter().any(|member| {
-            self.controls.get(member.key.control).is_none_or(|control| {
-                !control.draft.as_ref().is_some_and(|draft| {
-                    draft.key == member.key && draft.matches_nodes(tree, control.root)
+            self.controls
+                .get(member.key.control())
+                .is_none_or(|control| {
+                    !control.draft.as_ref().is_some_and(|draft| {
+                        draft.key == member.key && draft.matches_nodes(tree, control.root)
+                    })
                 })
-            })
         }) && let Some(retired) = self.take_radio_group_edit(group.members[0].key)
         {
             self.cancel_radio_group_edit(tree, retired);
@@ -417,12 +421,17 @@ impl BaseRuntime {
         for member in group.members {
             if self
                 .controls
-                .get(member.key.control)
+                .get(member.key.control())
                 .and_then(ControlState::edit_key)
                 == Some(member.key)
             {
-                self.cancel_edit(tree, member.key.control, false, ChangeReason::TriggerToggle);
-                self.project(tree, member.key.control);
+                self.cancel_edit(
+                    tree,
+                    member.key.control(),
+                    false,
+                    ChangeReason::TriggerToggle,
+                );
+                self.project(tree, member.key.control());
             }
         }
     }

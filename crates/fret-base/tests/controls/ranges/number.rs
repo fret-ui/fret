@@ -101,7 +101,7 @@ fn number_modified_scrub_and_secondary_cancel_preserve_the_context_menu_contract
         UiAction::SetPath { phase: EditPhase::Begin, tx: begin, mode: EditMode::RelativeDelta(0.0), .. },
         UiAction::SetPath { phase: EditPhase::Live, tx: fine, .. },
         UiAction::SetPath { phase: EditPhase::Live, tx: snapped, mode: EditMode::RelativeDelta(5.0), .. },
-    ] if begin.0 == key.tx && [fine, snapped].into_iter().all(|tx| tx == begin)),
+    ] if begin.0 == key.tx() && [fine, snapped].into_iter().all(|tx| tx == begin)),
         "{actions:?}"
     );
     assert!(ui.pointer(PointerButton::Secondary, snapped, true));
@@ -109,7 +109,7 @@ fn number_modified_scrub_and_secondary_cancel_preserve_the_context_menu_contract
     let _ = ui.pointer(PointerButton::Primary, snapped, false);
     let actions = ui.actions();
     assert!(
-        matches!(actions.as_slice(), [UiAction::SetPath { phase: EditPhase::Cancel, tx, reason: fret_core::ChangeReason::Programmatic, .. }] if tx.0 == key.tx),
+        matches!(actions.as_slice(), [UiAction::SetPath { phase: EditPhase::Cancel, tx, reason: fret_core::ChangeReason::Programmatic, .. }] if tx.0 == key.tx()),
         "{actions:?}"
     );
     assert_eq!(ui.state("caliper").accepted_value(), &UiValue::F64(20.0));
@@ -150,7 +150,7 @@ fn number_release_cancels_when_the_domain_becomes_invalid() {
     assert!(ui.pointer(PointerButton::Primary, end, false));
     assert_eq!(ui.state("caliper").edit_key(), None);
     assert!(
-        matches!(ui.actions().as_slice(), [UiAction::SetPath { phase: EditPhase::Cancel, tx, .. }] if tx.0 == key.tx)
+        matches!(ui.actions().as_slice(), [UiAction::SetPath { phase: EditPhase::Cancel, tx, .. }] if tx.0 == key.tx())
     );
 }
 
@@ -527,7 +527,7 @@ fn number_navigation_steps_and_another_seats_blur_keeps_the_primary_draft() {
     )));
     assert!(ui.key(KeyCode::Enter, Modifiers::default()));
     assert!(
-        matches!(ui.actions().as_slice(), [UiAction::SetPath { phase: EditPhase::Commit, mode: EditMode::Absolute(UiValue::F64(49.0)), tx, .. }] if tx.0 == key.tx)
+        matches!(ui.actions().as_slice(), [UiAction::SetPath { phase: EditPhase::Commit, mode: EditMode::Absolute(UiValue::F64(49.0)), tx, .. }] if tx.0 == key.tx())
     );
 }
 
@@ -555,7 +555,7 @@ fn rejected_number_scrub_restarts_from_the_accepted_value() {
         assert!(ui.pointer(PointerButton::Primary, end, false));
         let key = ui.state("caliper").edit_key().unwrap();
         assert!(
-            matches!(ui.actions().last(), Some(UiAction::SetPath { phase: EditPhase::Commit, mode: EditMode::RelativeDelta(delta), tx, .. }) if *delta == f64::from(travel) && tx.0 == key.tx)
+            matches!(ui.actions().last(), Some(UiAction::SetPath { phase: EditPhase::Commit, mode: EditMode::RelativeDelta(delta), tx, .. }) if *delta == f64::from(travel) && tx.0 == key.tx())
         );
         if travel == 20.0 {
             assert!(ui.runtime.acknowledge_write(

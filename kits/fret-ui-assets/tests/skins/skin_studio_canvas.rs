@@ -586,10 +586,7 @@ export component Fixture() {
                 &ui.tree,
                 ui.root(),
                 &mut TextLayoutCache::new(),
-                GraftTarget {
-                    tree_id: accesskit::TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(accesskit::TreeId::ROOT, 1.0),
             )
             .pop()
             .unwrap();

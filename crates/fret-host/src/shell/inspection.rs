@@ -8,14 +8,32 @@ use super::HostedSurface;
 /// An active declaration from a verified bundle on a hosted surface.
 #[derive(Debug)]
 pub struct BundleStyleProperty<'a> {
+    name: &'a str,
+    value: Option<&'a UiValue>,
+    origin: &'static str,
+    dependencies: Vec<PathId>,
+}
+
+impl<'a> BundleStyleProperty<'a> {
     /// Canonical property name.
-    pub name: &'a str,
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+
     /// Published value, when available for public inspection.
-    pub value: Option<&'a UiValue>,
+    pub fn value(&self) -> Option<&'a UiValue> {
+        self.value
+    }
+
     /// The cascade layer that provided the declaration.
-    pub origin: &'static str,
+    pub fn origin(&self) -> &'static str {
+        self.origin
+    }
+
     /// Store paths read by the declaration.
-    pub dependencies: Vec<PathId>,
+    pub fn dependencies(&self) -> &[PathId] {
+        &self.dependencies
+    }
 }
 
 impl HostedSurface {

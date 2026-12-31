@@ -41,10 +41,7 @@ fn seats_edit_independent_documents_and_blink_on_one_surface() {
             root,
             event,
             Default::default(),
-            PointerDispatchOptions {
-                device,
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = device),
         )
         .consumed
     };
@@ -102,14 +99,13 @@ fn same_editor_keeps_its_first_seats_draft_until_blur_and_routes_ime_and_clipboa
                 id,
                 event,
                 Default::default(),
-                PointerDispatchOptions {
-                    device: match seat {
+                PointerDispatchOptions::default().with(|options| {
+                    options.device = match seat {
                         seat if seat == second => Some(InputDeviceId(2)),
                         seat if seat == third => Some(InputDeviceId(3)),
                         _ => None,
-                    },
-                    ..Default::default()
-                },
+                    }
+                }),
             )
         };
         let preedit = |text: &str| InputEvent::ImePreedit {

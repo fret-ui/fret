@@ -247,8 +247,19 @@ impl ExternalDropHandoff {
 /// Opens a drop target or hover target after a transfer dwells over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpringLoad {
+    dwell: Duration,
+}
+
+impl SpringLoad {
+    /// Sets the required dwell time over a live target.
+    pub fn new(dwell: Duration) -> Self {
+        Self { dwell }
+    }
+
     /// Time the live transfer must dwell over the same target before an event is emitted.
-    pub dwell: Duration,
+    pub fn dwell(&self) -> Duration {
+        self.dwell
+    }
 }
 
 /// A dwell that expired while the issuing transfer and target were still live.

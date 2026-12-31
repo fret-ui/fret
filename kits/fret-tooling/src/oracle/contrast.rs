@@ -20,15 +20,24 @@ use super::{
     visual::{contrast_ratio, over},
 };
 
+/// Paint, layout and source context for measuring one text node.
 #[derive(Debug)]
 pub struct TextContrastInput<'a> {
+    /// Presented tree containing the text.
     pub tree: &'a UiTree,
+    /// Text node whose contrast is being checked.
     pub node: NodeId,
+    /// Optional mount information for mapping findings to declarations.
     pub source: Option<LayoutSource<'a>>,
+    /// Source URIs indexed by compiler file ID.
     pub file_uris: &'a BTreeMap<u32, &'a str>,
+    /// Visible logical surface rectangle.
     pub viewport: Rect,
+    /// Paint evidence captured from the corresponding draw list.
     pub paint: &'a TextContrastPaint,
+    /// Root font size used to resolve relative text sizes.
     pub root_font_size: f32,
+    /// Whether to apply high-contrast requirements.
     pub high_contrast: bool,
 }
 
@@ -166,6 +175,7 @@ struct Clip {
 }
 
 impl TextContrastPaint {
+    /// Indexes text runs and backdrop paint in draw order for contrast sampling.
     pub fn capture(
         tree: &UiTree,
         root: NodeId,

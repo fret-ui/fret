@@ -793,10 +793,7 @@ fn mounted_controls_republish_accessible_names_on_locale_changes() {
                 &ui.tree,
                 root,
                 &mut text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.0),
             )
             .pop()
             .expect("an accessibility update");

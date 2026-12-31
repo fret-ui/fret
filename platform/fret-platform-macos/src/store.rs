@@ -3,48 +3,81 @@ use std::{collections::VecDeque, fmt, ops::Range, sync::Arc};
 
 /// Surface, occupant, session and publication revision.
 pub type Stamp = [u64; 4];
+/// A range within the preedit string paired with its visual treatment.
 pub type Clause = (Range<usize>, PreeditClauseStyle);
+
+/// Conversion state of a marked text segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreeditClauseStyle {
+    /// Unconverted input.
     Raw,
+    /// Converted text awaiting confirmation.
     Converted,
+    /// The active conversion candidate.
     TargetSelected,
+    /// Input flagged as invalid by the composition engine.
     Error,
 }
+
+/// Rectangle in logical points, relative to the top left of its coordinate space.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LogicalRect {
+    /// Left edge.
     pub x: f64,
+    /// Top edge.
     pub y: f64,
+    /// Horizontal extent.
     pub width: f64,
+    /// Vertical extent.
     pub height: f64,
 }
 
+/// How the input client chose the text to replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertKind {
+    /// Type at the current selection.
     DirectTyping,
+    /// Commit the active marked text.
     CompositionCommit,
+    /// Replace a range supplied by the input client.
     ExplicitReplacement,
 }
 
+/// An edit queued by the native text client for the host to reconcile.
 #[derive(PartialEq, Eq)]
 pub enum MacOsImeEvent {
+    /// Commit text or explicitly delete a range.
     InsertText {
+        /// How the replacement was requested.
         kind: InsertKind,
+        /// Whether the input client consumed the originating key event.
         consumed_key: bool,
+        /// Committed text, empty for deletion.
         text: String,
+        /// Explicit range in the shadow before the edit, if supplied.
         replacement_range: Option<Range<usize>>,
     },
+    /// Start or revise an uncommitted composition.
     SetMarkedText {
+        /// Whether the input client consumed the originating key event.
         consumed_key: bool,
+        /// New preedit string.
         text: String,
+        /// Selection relative to the new preedit string.
         selected_range: Range<usize>,
+        /// Explicit range in the shadow before the edit, if supplied.
         replacement_range: Option<Range<usize>>,
+        /// Styled segments relative to the new preedit string.
         clauses: Vec<Clause>,
     },
+    /// End composition and keep its text.
     UnmarkText {
+        /// Whether the input client consumed the originating key event.
         consumed_key: bool,
     },
+    /// Restore the text and selection preceding the composition.
     CancelComposition {
+        /// Whether the input client consumed the originating key event.
         consumed_key: bool,
     },
 }
@@ -83,6 +116,8 @@ struct Packet {
     mark_before: Option<Mark>,
 }
 
+/// Synchronous UTF-16 mirror that applies speculative edits before host delivery.
+/// Publish an authoritative snapshot after draining or rejecting queued changes.
 #[derive(Default)]
 pub struct MacOsShadowState {
     stamp: Option<Stamp>,
@@ -117,6 +152,7 @@ fn sorted([a, b]: [usize; 2]) -> Range<usize> {
 }
 
 impl MacOsShadowState {
+    /// Identify the active publication, including a protected one.
     pub fn stamp(&self) -> Option<Stamp> {
         self.stamp
     }
@@ -212,6 +248,7 @@ impl MacOsShadowState {
         self.selection = selection;
         true
     }
+    /// Start a protected session without exposing surrounding text or selection.
     pub fn protect(&mut self, stamp: Stamp) {
         *self = Self {
             stamp: Some(stamp),
@@ -225,6 +262,7 @@ impl MacOsShadowState {
         self.needs_discard = self.stamp.or(self.needs_discard);
         self.disable();
     }
+    /// Clear the publication and pending edits, preserving any native discard request.
     pub fn disable(&mut self) {
         let needs_discard = self.marked.as_ref().and(self.stamp).or(self.needs_discard);
         *self = Self {
@@ -238,15 +276,19 @@ impl MacOsShadowState {
             self.marked.is_none() && self.stamp.is_none_or(|now| old[..3] == now[..3])
         })
     }
+    /// Return the anchor and active end for a readable publication.
     pub fn selection(&self) -> Option<[usize; 2]> {
         (self.stamp.is_some() && !self.protected).then_some(self.selection)
     }
+    /// Return the current composition span in shadow coordinates.
     pub fn marked_range(&self) -> Option<Range<usize>> {
         self.marked.as_ref().map(|m| m.range.clone())
     }
+    /// Return styles relative to the active preedit, or an empty slice.
     pub fn clauses(&self) -> &[Clause] {
         self.marked.as_ref().map_or(&[], |m| m.clauses.as_slice())
     }
+    /// Read a range whose endpoints are valid UTF-16 character boundaries.
     pub fn substring(&self, range: Range<usize>) -> Option<String> {
         self.selection()?;
         if !valid(&self.text, &range) {
@@ -254,21 +296,25 @@ impl MacOsShadowState {
         }
         String::from_utf16(&self.text[range]).ok()
     }
+    /// Clip the proposed end to the publication and return the actual range and text.
     pub fn proposed_substring(&self, range: Range<usize>) -> Option<(Range<usize>, String)> {
         let actual = range.start..range.end.min(self.text.len());
         let value = self.substring(actual.clone())?;
         Some((actual, value))
     }
+    /// Invalidate cached geometry when the layout or presentation generation changes.
     pub fn set_geometry_stamp(&mut self, stamp: Option<[u64; 2]>) {
         if self.geometry != stamp {
             self.geometry = stamp;
             self.set_caret(None);
         }
     }
+    /// Replace the caret in view coordinates and clear all cached text segments.
     pub fn set_caret(&mut self, rect: Option<LogicalRect>) {
         self.caret = rect;
         self.rects.clear();
     }
+    /// Cache a view rectangle and the indices hit in its left and right halves.
     pub fn cache_segment(
         &mut self,
         range: Range<usize>,
@@ -279,6 +325,7 @@ impl MacOsShadowState {
             self.rects.push((range, rect, hits));
         }
     }
+    /// Return the caret or longest cached prefix of the requested range and its bounds.
     pub fn first_rect(&self, r: Range<usize>) -> Option<(Range<usize>, LogicalRect)> {
         self.selection()?;
         if !valid(&self.text, &r) {
@@ -295,6 +342,7 @@ impl MacOsShadowState {
             .max_by_key(|(k, _, _)| k.len())
             .map(|(k, r, _)| (k.clone(), *r))
     }
+    /// Hit-test a point in logical view coordinates against the caret and segments.
     pub fn index_at(&self, [x, y]: [f64; 2]) -> Option<usize> {
         let hit = |r: &LogicalRect| {
             x >= r.x && x <= r.x + r.width.max(1.) && y >= r.y && y <= r.y + r.height
@@ -307,12 +355,15 @@ impl MacOsShadowState {
             .find(|(_, r, _)| hit(r))
             .and_then(|(_, r, h)| h[usize::from(x >= r.x + r.width * 0.5)])
     }
+    /// Whether any speculative edits await delivery.
     pub fn has_events(&self) -> bool {
         !self.events.is_empty()
     }
+    /// Inspect the oldest undelivered edit without removing it.
     pub fn front_event(&self) -> Option<&MacOsImeEvent> {
         self.events.front().map(|p| &p.event)
     }
+    /// Take the oldest edit and its publication stamp, retaining rollback state.
     pub fn pop_event(&mut self) -> Option<(Stamp, MacOsImeEvent)> {
         let p = self.events.pop_front()?;
         self.last_popped_mark = Some(p.mark_before);
@@ -374,6 +425,7 @@ impl MacOsShadowState {
             .unwrap_or_else(|| sorted(self.selection));
         valid(&self.text, &range).then_some(range)
     }
+    /// Update the preedit and queue it if the ranges are valid and capacity permits.
     pub fn set_marked_text(
         &mut self,
         text: String,
@@ -437,6 +489,7 @@ impl MacOsShadowState {
             mark_before,
         )
     }
+    /// Queue a commit or replacement. An empty implicit commit cancels composition.
     pub fn insert_text(&mut self, text: String, replacement_range: Option<Range<usize>>) -> bool {
         let Some(range) = self.replacement(&replacement_range) else {
             return false;
@@ -470,6 +523,7 @@ impl MacOsShadowState {
             mark_before,
         )
     }
+    /// Finish the composition, cancelling an explicitly empty mark.
     pub fn unmark(&mut self) -> bool {
         // A nonempty grapheme may have no visible bytes in the bounded window.
         if self.marked.as_ref().is_some_and(|mark| mark.explicit_empty) {
@@ -489,6 +543,7 @@ impl MacOsShadowState {
             mark_before,
         )
     }
+    /// Undo the composition splice and queue a cancellation when admitted.
     pub fn cancel(&mut self) -> bool {
         let mark_before = self.marked.take();
         if let Some(mark) = &mark_before {

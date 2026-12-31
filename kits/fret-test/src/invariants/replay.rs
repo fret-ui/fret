@@ -131,7 +131,7 @@ impl ReplayAudit {
             let key = base.edit_key_for_action(action);
             let target = key.map(|_| {
                 base.proposal_for_action(tree, action)
-                    .and_then(|proposal| proposal.occupant)
+                    .and_then(|proposal| proposal.occupant())
                     .expect("published Base edit is missing its target lease")
             });
             assert_eq!(
@@ -191,7 +191,7 @@ impl ReplayAudit {
     pub(crate) fn assert_edit_leases(&self, tree: &UiTree, base: &BaseRuntime) {
         for edit in self.edits.values() {
             let state = edit.key.and_then(|key| {
-                base.state(key.control)
+                base.state(key.control())
                     .filter(|state| state.edit_key() == Some(key))
             });
             if edit.terminal.is_none() || state.is_some() {

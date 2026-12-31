@@ -11,23 +11,29 @@ pub struct PickerEditKey {
 /// A typed edit intent. Persist committed values through the host's model and Undo system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickerEdit<T> {
+    /// Transaction identifier shared by phases of the same edit.
     pub tx: TransactionId,
     /// Use this key to settle a host-controlled commit through `DateTimeMount`.
     pub key: Option<PickerEditKey>,
+    /// Stage of the edit to publish to the host.
     pub phase: EditPhase,
+    /// Value at the start of the transaction.
     pub baseline: T,
+    /// Value proposed for this phase.
     pub value: T,
 }
 
 /// An input can start an edit and publish one subsequent phase in the same call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickerUpdate<T> {
+    /// Whether the picker consumed the input, even without a value change.
     pub handled: bool,
     begin: Option<PickerEdit<T>>,
     change: Option<PickerEdit<T>>,
 }
 
 impl<T: Copy> PickerUpdate<T> {
+    /// Yields the begin notification before any subsequent phase from this input.
     pub fn edits(&self) -> impl Iterator<Item = PickerEdit<T>> {
         [self.begin, self.change].into_iter().flatten()
     }

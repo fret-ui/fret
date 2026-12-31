@@ -1466,7 +1466,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         key: EditKey,
     ) {
-        let id = key.control;
+        let id = key.control();
         let pending = match &mut self.controls[id].behavior {
             Behavior::Menus(menu) => menu.pending_open.take_matching(&key),
             _ => None,

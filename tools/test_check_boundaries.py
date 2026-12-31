@@ -1174,6 +1174,19 @@ class HostConcurrencyBoundaryTests(unittest.TestCase):
         check_boundaries.check_host_concurrency_hygiene({self.src / "worker.rs": source}, errors)
         return [error.removeprefix("crates/fret-host/src/worker.rs:") for error in errors]
 
+    def test_platform_adapters_reject_blocking_drop_and_discarded_poison(self):
+        for adapter in ("windows", "linux", "macos", "future"):
+            path = f"platform/fret-platform-{adapter}/src/clipboard/worker.rs"
+            errors = []
+            check_boundaries.check_host_concurrency_hygiene({check_boundaries.ROOT / path: (
+                "impl Drop for Worker { fn drop(&mut self) { self.thread.join(); } }\n"
+                "fn read() { state.lock().ok(); }\n"
+                "#[cfg(test)] fn fixture() { state.lock().ok(); }"
+            )}, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertIn(f"{path}:1: blocking join()", errors[0])
+            self.assertIn(f"{path}:2: .lock().ok()", errors[1])
+
     def test_direct_and_qualified_joins_inside_drop_are_rejected(self):
         errors = self.diagnostics('''\
 impl<T> ::core::ops::Drop for Worker<T> where T: Clone {
@@ -2140,6 +2153,21 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
                 check_boundaries.check_public_structs({}, errors)
                 self.assertIn("allowlist grew", errors[0])
 
+    def test_stale_public_struct_allowlist_entries_are_rejected(self):
+        path = check_boundaries.ROOT / "crates/fret-new/src/lib.rs"
+        with patch.dict(check_boundaries.EXISTING_LITERAL_SEAMS, {"crates/fret-new/src/lib.rs": {"Ghost": "x : u8"}}, clear=True), \
+             patch.dict(check_boundaries.FIXED_RECORDS, {}, clear=True):
+            errors = []
+            check_boundaries.check_public_structs(
+                {path: "#[non_exhaustive]\npub struct Ghost { pub x: u8 }"},
+                errors,
+                check_stale=True,
+            )
+            self.assertEqual(
+                errors,
+                ["crates/fret-new/src/lib.rs: stale public struct evolution debt allowlist entry Ghost"],
+            )
+
     def test_fret_node_header_skips_state_scope_and_bare_directives(self):
         source = (
             '@fret(1)\n'
@@ -2274,6 +2302,7 @@ class BoundaryReportTests(unittest.TestCase):
                 "kits/Cargo.toml": f"kits/{name}/Cargo.toml",
                 "fuzz/Cargo.toml": manifest,
                 "examples/settings-starter/Cargo.toml": manifest,
+                "editors/tree-sitter-fret/Cargo.toml": manifest,
             }
             if name in check_boundaries.PLATFORM_ADAPTER_CRATES and manifest == "Cargo.toml":
                 paths[manifest] = f"platform/{name}/Cargo.toml"
@@ -2305,7 +2334,10 @@ class BoundaryReportTests(unittest.TestCase):
                 manifest = "Cargo.toml"
             elif Path(manifest).is_absolute() and "backend-cpu" in command:
                 manifest = "examples/settings-starter/Cargo.toml"
-            members = self.workspaces.get(manifest, {"fret-settings-starter": set()})
+            members = self.workspaces.get(
+                manifest,
+                {"tree-sitter-fret": set()} if manifest == "editors/tree-sitter-fret/Cargo.toml" else {"fret-settings-starter": set()},
+            )
             packages = [package(name, manifest) for name in members]
             result = {"packages": packages, "workspace_members": list(members)}
             if "--no-deps" not in command:
@@ -2362,6 +2394,7 @@ class BoundaryReportTests(unittest.TestCase):
             check_boundaries.ROOT / path: "\n".join(f"#[non_exhaustive]\npub struct {name};" for name in names)
             for path, names in check_boundaries.HARDENED_SEAM_STRUCTS.items()
         }
+        orig_check_public_structs = check_boundaries.check_public_structs
         with (
             patch.dict(os.environ, {"CARGO_NET_OFFLINE": offline}),
             patch.object(check_boundaries.subprocess, "check_output", side_effect=check_output),
@@ -2378,6 +2411,10 @@ class BoundaryReportTests(unittest.TestCase):
             patch.object(check_boundaries, "walk_source_roots", return_value=()),
             patch.object(check_boundaries, "collect_legacy_sources",
                          return_value=seam_sources | (legacy_sources or {}) | (library_sources or {})),
+            patch.object(check_boundaries, "check_public_structs",
+                         side_effect=lambda sources, errors, **_kw: orig_check_public_structs(
+                             sources, errors, check_stale=False
+                         )),
             redirect_stdout(stdout), redirect_stderr(stderr),
         ):
             status = check_boundaries.main()
@@ -2831,17 +2868,31 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("third-party/fret-host/Cargo.toml: dockspace", stderr)
 
+    def test_host_bans_raw_os_packages_even_when_renamed_or_target_specific(self):
+        names = ("objc2", "objc2-app-kit", "objc2-foundation", "kqueue", "windows", "windows-core",
+                 "windows-sys", "windows-registry", "winsafe", "clipboard-win", "wl-clipboard-rs",
+                 "x11rb", "zbus")
+        for kind in (None, "build", "dev"):
+            with self.subTest(kind=kind):
+                status, _, stderr, _ = self.report(dependencies={"fret-host": [
+                    {"name": name, "rename": f"alias_{i}", "kind": kind, "target": "cfg(unix)"}
+                    for i, name in enumerate(names)
+                ]})
+                self.assertEqual(status, 1)
+                for name in names:
+                    self.assertIn(f"crates/fret-host/Cargo.toml: raw OS dependency {name} belongs", stderr)
+
     def test_host_and_adapter_accept_windows_target_dependencies(self):
         target = 'cfg(target_os = "windows")'
         status, _, stderr, _ = self.report(dependencies={
             "fret-host": [{"name": "fret-platform-windows", "rename": "platform", "target": target}],
             "fret-platform-windows": [
                 {"name": "windows", "target": target},
-                {"name": "windows-core", "rename": "win_core", "target": target},
+                {"name": "winsafe", "rename": "win_safe", "target": target},
             ],
         }, resolved={"Cargo.toml": {
             "fret-host": [self.edge("fret-platform-windows", alias="platform", target=target)],
-            "fret-platform-windows": [self.edge("windows", target=target), self.edge("windows-core", target=target)],
+            "fret-platform-windows": [self.edge("windows", target=target), self.edge("winsafe", target=target)],
             "windows": [self.edge("windows-core")],
             "windows-core": [self.edge("windows-implement")],
         }}, proc_macros=("windows-implement",))
@@ -2888,12 +2939,12 @@ class BoundaryReportTests(unittest.TestCase):
             {"name": "serde", "kind": "dev"},
             {"name": "windows-implement", "rename": "macros", "kind": "build"},
             {"name": "windows"},
-            {"name": "windows-core", "kind": "dev", "target": "cfg(unix)"},
+            {"name": "winsafe", "kind": "dev", "target": "cfg(unix)"},
         ]})
         self.assertEqual(status, 1)
         self.assertIn("fret-platform-windows: disallowed internal dependencies ['fret-core']", stderr)
         self.assertIn("fret-platform-windows: forbidden external dependencies ['serde', 'windows-implement']", stderr)
-        for name in ("windows", "windows-core"):
+        for name in ("windows", "winsafe"):
             self.assertIn(f'fret-platform-windows/Cargo.toml: {name} requires cfg(target_os = "windows")', stderr)
 
     def test_adapter_requires_its_own_unsafe_operation_lint(self):
@@ -3782,6 +3833,129 @@ class BoundaryReportTests(unittest.TestCase):
                 verify_tool.check_wasm_kits(before_target)
             with self.assertRaises(RuntimeError):
                 verify_tool.check_wasm_kits(after_target)
+
+
+class PublishableDocsAndPlatformApiTests(unittest.TestCase):
+    def test_all_44_publishable_libraries_enforce_missing_docs_with_zero_exemptions(self):
+        errors = []
+        checked = check_boundaries.check_publishable_missing_docs(
+            check_boundaries.CargoQueries(),
+            check_boundaries.SourceFiles(),
+            errors,
+        )
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(checked, 44)
+
+    def test_missing_docs_root_lint_and_production_suppression_detection(self):
+        self.assertTrue(check_boundaries.has_crate_missing_docs_lint("#![warn(missing_docs)]\npub struct A;"))
+        self.assertTrue(check_boundaries.has_crate_missing_docs_lint("//! Docs.\n#![deny(clippy::all, missing_docs)]\n"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![warn(rustfmt::missing_docs)]\npub struct A;"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![warn(clippy::missing_docs)]\npub struct A;"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![cfg_attr(feature = \"docs\", warn(missing_docs))]\n"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("pub struct Undocumented;"))
+
+        source = """\
+#![warn(missing_docs)]
+#![allow(missing_docs)]
+#[allow(clippy::too_many_arguments, missing_docs)]
+pub fn a() {}
+#[expect(rustdoc::missing_docs, reason = "nope")]
+pub fn b() {}
+#[cfg_attr(feature = "extra", allow(warnings))]
+pub fn c() {}
+pub struct S {
+    #[cfg(test)]
+    pub test_field: u32
+}
+#[allow(missing_docs)]
+pub fn after_unterminated_test_field() {}
+impl S {
+    #![allow(missing_docs)]
+    pub fn undocumented(&self) {}
+}
+#[cfg(test)]
+#[allow(missing_docs)]
+mod tests {
+    #![allow(missing_docs, warnings)]
+    pub fn helper() {}
+}
+#[cfg(test)]
+#[expect(warnings)]
+fn test_helper() {}
+"""
+        hits = check_boundaries.missing_docs_suppression_lines(source)
+        self.assertEqual(
+            hits,
+            [
+                (2, "#![allow(missing_docs)]"),
+                (3, "#[allow(missing_docs)]"),
+                (5, "#[expect(rustdoc::missing_docs)]"),
+                (7, "#[allow(warnings)]"),
+                (13, "#[allow(missing_docs)]"),
+                (16, "#![allow(missing_docs)]"),
+            ],
+        )
+
+    def test_platform_public_os_type_leak_ratchet_passes_repo_and_catches_leaks(self):
+        files = check_boundaries.SourceFiles()
+        errors = []
+        platform_sources = {}
+        for directory in sorted((check_boundaries.ROOT / "platform").glob("*/src")):
+            platform_sources.update(files.rust_sources(directory))
+        check_boundaries.check_platform_public_os_types(platform_sources, errors)
+        self.assertEqual(errors, [])
+
+        path = check_boundaries.ROOT / "platform/fret-platform-linux/src/x11.rs"
+        source = """\
+extern crate winsafe as win_alias;
+use x11rb::protocol::xproto::Window;
+use zbus::Connection;
+#[cfg(test)]
+use objc2::*;
+pub struct LocalSafe;
+pub fn safe_fn() -> LocalSafe { LocalSafe }
+pub struct PrivateWrapper(Window);
+pub fn leaked_window() -> Window { todo!() }
+pub use zbus::Error;
+pub struct BadStruct {
+    pub conn: Connection,
+    #[cfg(test)]
+    pub test_only_win: Window,
+}
+impl BadStruct {
+    pub fn inherent_leak(&self) -> Connection { todo!() }
+    pub fn alias_leak(&self) -> win_alias::HWND { todo!() }
+}
+impl From<win_alias::HWND> for BadStruct {
+    fn from(_: win_alias::HWND) -> Self { todo!() }
+}
+pub unsafe trait BadTrait {
+    fn leak(&self) -> Connection;
+}
+#[cfg(test)]
+const LESS: bool = 1 < 2;
+pub fn after_test_const() -> Connection { todo!() }
+#[cfg(test)]
+mod tests {
+    use x11rb::protocol::xproto::Window;
+    pub fn test_only() -> Window { todo!() }
+}
+"""
+        leak_errors = []
+        check_boundaries.check_platform_public_os_types({path: source}, leak_errors)
+        self.assertEqual(
+            leak_errors,
+            [
+                "platform/fret-platform-linux/src/x11.rs:9: keep raw OS dependency x11rb out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:10: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:12: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:17: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:18: keep raw OS dependency winsafe out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:20: keep raw OS dependency winsafe out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:23: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:28: keep raw OS dependency zbus out of public platform API declarations",
+            ],
+        )
 
 
 if __name__ == "__main__":

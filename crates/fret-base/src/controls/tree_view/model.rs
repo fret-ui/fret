@@ -485,7 +485,7 @@ impl TreeView {
 
     pub(in crate::runtime) fn selection_accepted(&mut self, key: EditKey) {
         if let Some((_, cursor)) = self.pending_cursor.take_if(|(pending, _)| *pending == key) {
-            self.selection.set_cursor(key.seat, cursor);
+            self.selection.set_cursor(key.seat(), cursor);
         }
     }
 
@@ -793,12 +793,7 @@ impl TreeView {
                     if !newly_measured_indices.contains(&cand)
                         && let Some(key) = self.model.key(cand)
                     {
-                        let anchor = ReadingAnchor {
-                            key: key.clone(),
-                            index: cand,
-                            within_row_offset: 0.0,
-                            at_tail: false,
-                        };
+                        let anchor = ReadingAnchor::new(key.clone(), cand, 0.0, false);
                         let leading = (offset - native).max(0.0) + (cand_start - offset);
                         return Some((anchor, leading));
                     }
@@ -834,10 +829,10 @@ impl TreeView {
         let viewport = rows.viewport(tree, self.row_height);
         let scroll = reading.map(|(reading, leading)| {
             let index = model
-                .get(&reading.key)
+                .get(reading.key())
                 .and_then(|entry| entry.visible)
                 .map(|visible| visible.index)
-                .or_else(|| model.nearest_index(order, reading.index, false));
+                .or_else(|| model.nearest_index(order, reading.index(), false));
             reading.restore(&axis, viewport.extent, index) - leading
         });
         if rows.skin.capacity.is_some() {
@@ -1122,7 +1117,7 @@ impl BaseRuntime {
                 let scroll = reading.as_ref().map(|(reading, leading)| {
                     let index = view
                         .model
-                        .get(&reading.key)
+                        .get(reading.key())
                         .and_then(|entry| entry.visible)
                         .map(|visible| visible.index);
                     reading.restore(axis, viewport.extent, index) - leading

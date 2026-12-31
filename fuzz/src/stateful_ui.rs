@@ -641,7 +641,7 @@ impl ChaosHarness {
                 .expect("surface wake snapshot available");
             assert!(
                 snap.leases.iter().all(|lease| !matches!(
-                    lease.lease.reason,
+                    lease.lease().reason(),
                     WakeReason::Animation
                         | WakeReason::Transition
                         | WakeReason::Controller
@@ -1122,8 +1122,8 @@ impl ChaosHarness {
 
                 let has_hold_lease = |ui: &FretTester| {
                     ui.tree.wake_leases(ui.root()).any(|lease| {
-                        lease.lease.reason == WakeReason::Controller
-                            && lease.lease.demand == WakeDemand::ContinuousFrame
+                        lease.lease().reason() == WakeReason::Controller
+                            && lease.lease().demand() == WakeDemand::ContinuousFrame
                     })
                 };
 

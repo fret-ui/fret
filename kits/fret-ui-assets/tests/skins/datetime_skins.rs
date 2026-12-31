@@ -186,10 +186,7 @@ impl LiveAccess {
             &ui.tree,
             ui.root(),
             &mut text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         );
         *ui.text_cache() = text;
         updates

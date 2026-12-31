@@ -23,7 +23,7 @@ pub(super) struct OptionItem {
 impl OptionItem {
     pub(super) fn set_match(&mut self, matched: Option<FuzzyMatch>) {
         self.matched = matched.unwrap_or_default();
-        self.match_graphemes = super::projection::match_ranges(&self.matched.grapheme_ranges);
+        self.match_graphemes = super::projection::match_ranges(self.matched.grapheme_ranges());
     }
 }
 
@@ -232,13 +232,13 @@ impl Collection {
                 let Some(item) = self.items.get(index) else {
                     continue;
                 };
-                let is_fallback = item.matched.byte_ranges.is_empty()
-                    && item.matched.score == 0
+                let is_fallback = item.matched.byte_ranges().is_empty()
+                    && item.matched.score() == 0
                     && self
                         .item_metadata
                         .get(&item.key)
                         .is_some_and(|meta| meta.always_visible);
-                let candidate = (!is_fallback, item.matched.score);
+                let candidate = (!is_fallback, item.matched.score());
                 if best.is_none_or(|(_, best_matched, best_score)| {
                     candidate > (best_matched, best_score)
                 }) {
@@ -746,12 +746,12 @@ pub(in crate::runtime) fn repair_selection_endpoints(
 ) {
     let current = SelectableEndpoints(current);
     if let Some((edit, cursor)) = pending {
-        let accepted = selection.cursor(edit.seat).cloned().unwrap_or_default();
-        selection.set_cursor(edit.seat, cursor.clone());
-        if let Some(repaired) = selection.reanchor_with_topology(edit.seat, previous, &current) {
+        let accepted = selection.cursor(edit.seat()).cloned().unwrap_or_default();
+        selection.set_cursor(edit.seat(), cursor.clone());
+        if let Some(repaired) = selection.reanchor_with_topology(edit.seat(), previous, &current) {
             *cursor = repaired;
         }
-        selection.set_cursor(edit.seat, accepted);
+        selection.set_cursor(edit.seat(), accepted);
     }
     selection.retain_with_topology(previous, &current, delta, |_, _| true);
 }

@@ -375,10 +375,7 @@ impl MountedSurface {
                 &mut tree,
                 store,
                 entry,
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         base.attach(&mut tree, store, &mount).unwrap();

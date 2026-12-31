@@ -7,13 +7,19 @@ use crate::{CpuPresentError, CpuPresenter};
 /// The presenter selected for a browser canvas. The application drives the frame loop.
 #[derive(Debug)]
 pub enum BrowserPresenter {
+    /// WebGPU resources for a canvas.
     #[cfg(feature = "backend-wgpu")]
     Wgpu {
+        /// Canvas presentation surface.
         surface: wgpu::Surface<'static>,
+        /// Graphics adapter selected for the surface.
         adapter: wgpu::Adapter,
+        /// Logical rendering device.
         device: wgpu::Device,
+        /// Submission queue belonging to the device.
         queue: wgpu::Queue,
     },
+    /// Canvas2D software presenter.
     #[cfg(feature = "backend-cpu")]
     Cpu(CpuPresenter),
 }
@@ -22,19 +28,25 @@ pub enum BrowserPresenter {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BrowserPresentError {
+    /// No compatible graphics adapter could be acquired.
     #[cfg(feature = "backend-wgpu")]
     #[error(transparent)]
     Adapter(#[from] wgpu::RequestAdapterError),
+    /// WebGPU device creation failed.
     #[cfg(feature = "backend-wgpu")]
     #[error(transparent)]
     Device(#[from] wgpu::RequestDeviceError),
+    /// The canvas could not provide a GPU surface.
     #[cfg(feature = "backend-wgpu")]
     #[error(transparent)]
     Surface(#[from] wgpu::CreateSurfaceError),
+    /// WebGPU support was omitted at build time.
     #[error("WebGPU presentation requires the backend-wgpu feature")]
     GpuBackendDisabled,
+    /// Software presentation was omitted at build time.
     #[error("Canvas2D presentation requires the backend-cpu feature")]
     CpuBackendDisabled,
+    /// Software presentation failed.
     #[cfg(feature = "backend-cpu")]
     #[error(transparent)]
     Cpu(#[from] CpuPresentError),

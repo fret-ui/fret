@@ -40,10 +40,7 @@ fn mount_base_with_store(
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let mut runtime = BaseRuntime::default();
@@ -112,9 +109,9 @@ fn typewriter_requires_a_confirmed_click_on_the_advance_button_or_body() {
             }
             let batch = store.publish_frame(&mut tree, [&mut mounted]).unwrap();
             assert!(
-                batch.actions.is_empty(),
+                batch.actions().is_empty(),
                 "{key} before {expected}: {:?}",
-                batch.actions
+                batch.actions()
             );
 
             for event in [press.clone(), release.clone()] {
@@ -170,7 +167,7 @@ fn typewriter_continue_retries_after_veto_and_parks_without_projecting() {
             let actions = store
                 .publish_frame(&mut tree, [&mut mount])
                 .unwrap()
-                .actions;
+                .into_published_actions();
             assert_eq!(actions.len(), usize::from(advance));
             for action in actions {
                 assert!(matches!(action.action, UiAction::Trigger { action, .. }
@@ -270,7 +267,7 @@ fn slot_transfer_uses_raw_numpad_enter_for_pickup_and_placement() {
         store
             .publish_frame(&mut tree, [&mut mounted])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(tree.set_focus_in(root, right));
@@ -329,7 +326,7 @@ fn keybind_capture_arms_on_raw_numpad_enter_without_recording_it() {
         store
             .publish_frame(&mut tree, [&mut mounted])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     send(
@@ -489,7 +486,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions
             .iter()
@@ -518,7 +515,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions
             .iter()
@@ -613,7 +610,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions
             .iter()
@@ -693,7 +690,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions
             .iter()
@@ -825,7 +822,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(actions.iter().any(|action| matches!(
         &action.action,
         UiAction::Trigger { payload: Some(UiValue::Str(s)), .. } if s.as_ref() == "south"
@@ -918,7 +915,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert_eq!(actions.len(), 1);
 
     send(
@@ -934,7 +931,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert_eq!(actions.len(), 1);
 }
 
@@ -1023,7 +1020,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(actions.iter().any(|action| matches!(
         &action.action,
         UiAction::Trigger { payload: Some(UiValue::Object(obj)), .. }
@@ -1072,7 +1069,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(actions.iter().any(|action| matches!(
         &action.action,
         UiAction::Trigger { payload: Some(UiValue::Object(obj)), .. }
@@ -1164,7 +1161,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(actions.iter().any(|action| matches!(
         &action.action,
         UiAction::SetPath {
@@ -1249,7 +1246,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(actions.iter().any(|action| matches!(
         &action.action,
         UiAction::SetPath {
@@ -1294,7 +1291,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         !actions
             .iter()
@@ -1366,10 +1363,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let mut runtime = BaseRuntime::default();
@@ -1488,10 +1482,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let mut runtime = BaseRuntime::default();
@@ -1745,7 +1736,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions.iter().any(|action| matches!(
             &action.action,
@@ -1782,7 +1773,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         !actions.iter().any(|action| matches!(
             &action.action,
@@ -1910,7 +1901,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions.is_empty(),
         "key repeat while armed must never leak into keymap shortcuts: {actions:?}"
@@ -2047,7 +2038,7 @@ export component Main() {
         let actions = store
             .publish_frame(&mut tree, [&mut mounted])
             .unwrap()
-            .actions;
+            .into_published_actions();
         assert!(matches!(
             actions.as_slice(),
             [published] if matches!(published.action, UiAction::Trigger { source, .. } if source == writer)
@@ -2058,7 +2049,7 @@ export component Main() {
             store
                 .publish_frame(&mut tree, [&mut mounted])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -2168,7 +2159,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert!(
         actions.is_empty(),
         "disabled typewriter must not emit complete or advance: {actions:?}"
@@ -2204,7 +2195,7 @@ export component Main() {
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
-        .actions;
+        .into_published_actions();
     assert_eq!(
         actions.len(),
         1,
@@ -2311,7 +2302,7 @@ export component Main() {
             store
                 .publish_frame(&mut tree, [&mut mount])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty(),
             "held trigger confirmed after {interruption}"
         );
@@ -2320,7 +2311,7 @@ export component Main() {
         let actions = store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions;
+            .into_published_actions();
         assert!(
             matches!(&actions[..], [action] if matches!(action.action, UiAction::Trigger { .. })),
             "expected one confirmation after re-arming ({interruption}), got {actions:?}"
@@ -2742,12 +2733,11 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    namespace: Some(ns.clone()),
-                    track_changes: true,
-                    environment: EnvironmentScope::Shared(surface),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.namespace = Some(ns.clone());
+                    options.track_changes = true;
+                    options.environment = EnvironmentScope::Shared(surface);
+                }),
                 &policy,
                 CONTROL_TAGS,
             )

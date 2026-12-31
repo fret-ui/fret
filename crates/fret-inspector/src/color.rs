@@ -32,19 +32,24 @@ pub struct WideColorView {
 }
 
 impl WideColorView {
+    /// Returns the exposure-normalized base with the picker's retained hue.
     pub fn oklch(self) -> Oklch {
         self.base
     }
+    /// Tests the base RGB coordinates against the requested gamut.
     pub fn in_gamut(self, gamut: Gamut) -> bool {
         let rgb = convert_linear_rgb(Gamut::Srgb, gamut, self.base_rgb);
         fret_render::color::in_gamut(rgb)
     }
+    /// Measures the foreground against the reference background when available.
     pub fn contrast(self) -> Option<ContrastReport> {
         measure_contrast(self.linear, self.background?, None)
     }
+    /// Finds a lightness meeting the requested WCAG and optional APCA thresholds.
     pub fn suggest_lightness(self, gamut: Gamut, wcag: f64, apca: Option<f64>) -> Option<Oklch> {
         suggest_contrast_lightness(self.linear, self.background?, None, gamut, wcag, apca)
     }
+    /// Clamps linear RGB to the SDR range while preserving alpha.
     pub fn display_swatch(self) -> Color {
         let [r, g, b] = rgb(self.linear).map(|v| v.clamp(0., 1.) as f32);
         Color::from_linear(r, g, b, self.linear.a)
@@ -53,14 +58,17 @@ impl WideColorView {
         let x = (c / PLANE_CHROMA).clamp(0., 1.);
         [if rtl { 1. - x } else { x }, 1. - l.clamp(0., 1.)]
     }
+    /// Returns normalized marker coordinates with chroma mirrored for RTL layouts.
     pub fn marker(self, rtl: bool) -> [f64; 2] {
         Self::position(self.base.l, self.base.c, rtl)
     }
+    /// Locates the gamut's peak chroma at the current hue in normalized plane coordinates.
     pub fn cusp(self, gamut: Gamut, rtl: bool) -> [f64; 2] {
         let (sin, cos) = self.base.hue_radians().sin_cos();
         let cusp = gamut_cusp(gamut, cos, sin);
         Self::position(cusp.l, cusp.c, rtl)
     }
+    /// Locates the maximum in-gamut chroma at this lightness on the normalized plane.
     pub fn boundary(self, gamut: Gamut, lightness: f64, rtl: bool) -> [f64; 2] {
         let (sin, cos) = self.base.hue_radians().sin_cos();
         Self::position(lightness, max_chroma(gamut, lightness, cos, sin), rtl)
@@ -69,34 +77,50 @@ impl WideColorView {
 
 /// Suggested limits for graphical exposure controls. Numeric entry can exceed them.
 pub const EV_SOFT_RANGE: [f64; 2] = [-8.0, 8.0];
+/// Suggested exposure increment in stops.
 pub const EV_STEP: f64 = 0.1;
 const RECENT_LIMIT: usize = 16;
 
+/// Coordinate system for the picker's saturation and tone controls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorPlane {
+    /// HSV saturation and value at a fixed hue.
     #[default]
     Sv,
+    /// OKHSL saturation and lightness at a fixed hue.
     Okhsl,
 }
 
+/// Presentation format for the picker's RGB channels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorReadout {
+    /// Linear sRGB channel values, including HDR intensities.
     #[default]
     Linear,
+    /// Channel values encoded with the sRGB transfer function.
     Srgb,
+    /// Hexadecimal SDR preview of the current color.
     Hex,
 }
 
 /// The active plane's third coordinate is HSV value or OKHSL lightness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorNumber {
+    /// Angular coordinate of the active plane in degrees.
     Hue,
+    /// Normalized saturation or absolute chroma in OKLCH mode.
     Saturation,
+    /// HSV value or perceptual lightness on the active plane.
     Tone,
+    /// Red channel in the current numeric readout.
     Red,
+    /// Green channel in the current numeric readout.
     Green,
+    /// Blue channel in the current numeric readout.
     Blue,
+    /// Opacity from zero to one.
     Alpha,
+    /// Binary exposure in stops relative to the base color.
     Exposure,
 }
 
@@ -108,14 +132,17 @@ pub struct Exposure {
 }
 
 impl Exposure {
+    /// Returns linear sRGB channels before applying exposure.
     pub fn base_rgb(self) -> [f64; 3] {
         self.base_rgb
     }
 
+    /// Returns exposure in stops, where zero leaves the base unchanged.
     pub fn ev(self) -> f64 {
         self.ev
     }
 
+    /// Returns the linear multiplier `2^EV` applied to all three channels.
     pub fn intensity(self) -> f64 {
         self.ev.exp2()
     }
@@ -199,6 +226,7 @@ pub struct ColorPicker {
 }
 
 impl ColorPicker {
+    /// Imports a linear color with nonnegative RGB channels and derives its initial exposure.
     pub fn new(linear: Color) -> Result<Self, ColorValueError> {
         Self::import(linear, false)
     }
@@ -233,18 +261,22 @@ impl ColorPicker {
         Ok(())
     }
 
+    /// Returns the full linear color with exposure and alpha applied.
     pub fn linear(&self) -> Color {
         self.working.linear
     }
 
+    /// Returns the current decomposition into base color and stops.
     pub fn exposure(&self) -> Exposure {
         self.working.exposure
     }
 
+    /// Returns the retained HSV or OKHSL plane even while OKLCH is active.
     pub fn plane(&self) -> ColorPlane {
         self.plane
     }
 
+    /// Selects a saturation plane and exits OKLCH mode.
     pub fn set_plane(&mut self, plane: ColorPlane) {
         self.oklch = false;
         self.plane = plane;
@@ -258,12 +290,15 @@ impl ColorPicker {
     fn chroma_max(&self) -> f64 {
         if self.oklch { PLANE_CHROMA } else { 1. }
     }
+    /// Reports whether the plane currently edits OKLCH chroma and lightness.
     pub fn is_oklch(&self) -> bool {
         self.oklch
     }
+    /// Sets the backdrop for contrast measurements, or clears it with `None`.
     pub fn set_reference_background(&mut self, background: Option<Color>) {
         self.background = background;
     }
+    /// Captures base gamut geometry and foreground contrast inputs for the skin.
     pub fn wide_view(&self) -> WideColorView {
         let base_rgb = self.exposure().base_rgb();
         let mut base = Oklch::from_linear_rgb(Gamut::Srgb, base_rgb);
@@ -289,10 +324,12 @@ impl ColorPicker {
         })
     }
 
+    /// Returns the current RGB display format.
     pub fn readout(&self) -> ColorReadout {
         self.readout
     }
 
+    /// Changes the display format without converting the stored color.
     pub fn set_readout(&mut self, readout: ColorReadout) {
         self.readout = readout;
     }
@@ -310,6 +347,7 @@ impl ColorPicker {
         self.working.coordinates(self.plane)
     }
 
+    /// Applies normalized plane coordinates at the current hue, preserving exposure and alpha.
     pub fn set_plane_point(&mut self, saturation: f64, tone: f64) -> Result<(), ColorValueError> {
         self.set_coordinates([self.coordinates()[0], saturation, tone])
     }
@@ -359,6 +397,7 @@ impl ColorPicker {
         }
     }
 
+    /// Reads one editor value in its display units, including absolute chroma for OKLCH.
     pub fn number(&self, field: ColorNumber) -> f64 {
         match field {
             ColorNumber::Hue => self.coordinates()[0],
@@ -379,6 +418,7 @@ impl ColorPicker {
         }
     }
 
+    /// Applies a finite numeric edit, decoding RGB input when the sRGB readout is active.
     pub fn set_number(&mut self, field: ColorNumber, value: f64) -> Result<(), ColorValueError> {
         if !value.is_finite() {
             return Err(ColorValueError::InvalidNumber);
@@ -432,10 +472,12 @@ impl ColorPicker {
         }
     }
 
+    /// Formats the current color for an SDR hex editor.
     pub fn hex_preview(&self) -> String {
         format_hex(self.linear())
     }
 
+    /// Reports whether any linear RGB channel exceeds the range representable by the preview.
     pub fn hex_is_sdr_preview(&self) -> bool {
         rgb(self.linear())
             .into_iter()
@@ -479,14 +521,17 @@ impl ColorPicker {
         Ok(())
     }
 
+    /// Borrows the user-maintained palette in saved order.
     pub fn saved_swatches(&self) -> &[Color] {
         &self.saved
     }
 
+    /// Borrows distinct committed colors, most recent first.
     pub fn recent_swatches(&self) -> &[Color] {
         &self.recent
     }
 
+    /// Adds the current linear color to the saved palette if absent.
     pub fn save_current(&mut self) {
         let color = self.linear();
         if !self.saved.contains(&color) {

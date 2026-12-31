@@ -313,29 +313,105 @@ pub enum WriterAuthority {
 #[derive(Debug, Clone, PartialEq)]
 /// Proposed change from a headless controller or editor, before host settlement.
 pub struct CoreEditProposal {
-    /// Serial used to correlate all phases and the eventual receipt.
-    pub tx: TransactionId,
-    /// Whether the proposal opens, updates, commits, or cancels the transaction.
-    pub phase: EditPhase,
-    /// Replacement value or cumulative change from the Begin baseline.
-    pub mode: EditMode,
-    /// Interaction cause preserved when delivering the resulting `SetPath`.
-    pub reason: ChangeReason,
-    /// Seat that owns the editing interaction.
-    pub seat: SeatId,
-    /// Presenting surface from which the proposal originated.
-    pub surface: SurfaceOrigin,
-    /// Captured writer occupancy for validating delayed delivery.
-    pub occupant: Option<OccupantId>,
-    /// Route selected to arbitrate or apply the proposal.
-    pub writer: Option<WriterAuthority>,
-    /// Version of the mounted local address captured when the controller began editing.
-    pub address_revision: Option<u64>,
-    /// Mounted property supplying the canonical readback for an authored request.
-    pub readback_prop: Option<&'static str>,
+    tx: TransactionId,
+    phase: EditPhase,
+    mode: EditMode,
+    reason: ChangeReason,
+    seat: SeatId,
+    surface: SurfaceOrigin,
+    occupant: Option<OccupantId>,
+    writer: Option<WriterAuthority>,
+    address_revision: Option<u64>,
+    readback_prop: Option<&'static str>,
 }
 
 impl CoreEditProposal {
+    /// Changes only the phase, preserving transaction identity, origin and writer credentials.
+    pub fn with_phase(mut self, phase: EditPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// Replaces the proposed value or cumulative change.
+    pub fn with_mode(mut self, mode: EditMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets the cause of the proposed change.
+    pub fn with_reason(mut self, reason: ChangeReason) -> Self {
+        self.reason = reason;
+        self
+    }
+
+    /// Sets the authority responsible for resolving the edit.
+    pub fn with_writer(mut self, writer: impl Into<Option<WriterAuthority>>) -> Self {
+        self.writer = writer.into();
+        self
+    }
+
+    /// Sets the local address revision captured at Begin.
+    pub fn with_address_revision(mut self, address_revision: impl Into<Option<u64>>) -> Self {
+        self.address_revision = address_revision.into();
+        self
+    }
+
+    /// Sets the mounted property used for canonical readback.
+    pub fn with_readback_prop(mut self, readback_prop: impl Into<Option<&'static str>>) -> Self {
+        self.readback_prop = readback_prop.into();
+        self
+    }
+
+    /// Serial used to correlate all phases and the eventual receipt.
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
+    /// Whether the proposal opens, updates, commits, or cancels the transaction.
+    pub fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
+    /// Replacement value or cumulative change from the Begin baseline.
+    pub fn mode(&self) -> &EditMode {
+        &self.mode
+    }
+
+    /// Interaction cause preserved when delivering the resulting `SetPath`.
+    pub fn reason(&self) -> ChangeReason {
+        self.reason
+    }
+
+    /// Seat that owns the editing interaction.
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Presenting surface from which the proposal originated.
+    pub fn surface(&self) -> SurfaceOrigin {
+        self.surface
+    }
+
+    /// Captured writer occupancy for validating delayed delivery.
+    pub fn occupant(&self) -> Option<OccupantId> {
+        self.occupant
+    }
+
+    /// Route selected to arbitrate or apply the proposal.
+    pub fn writer(&self) -> Option<WriterAuthority> {
+        self.writer
+    }
+
+    /// Version of the mounted local address captured when the controller began editing.
+    pub fn address_revision(&self) -> Option<u64> {
+        self.address_revision
+    }
+
+    /// Mounted property supplying the canonical readback for an authored request.
+    pub fn readback_prop(&self) -> Option<&'static str> {
+        self.readback_prop
+    }
+
     /// Creates an unstamped proposal with explicit transaction, edit cause, and input origin.
     pub fn new(
         tx: TransactionId,
@@ -422,32 +498,114 @@ impl CoreEditProposal {
 /// as the origin even after any number of Live proposals.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransactionEntry<Addr, Val> {
-    /// Canonical address to resolve within the host transaction.
-    pub address: Addr,
-    /// Value expected in the authoritative model before staging this operation.
-    pub expected_baseline: Val,
-    /// Replacement value or relative change to resolve against the baseline.
-    pub mode: EditMode,
-    /// Lifecycle phase the host should apply to this target.
-    pub phase: EditPhase,
+    address: Addr,
+    expected_baseline: Val,
+    mode: EditMode,
+    phase: EditPhase,
 }
+
+impl<Addr, Val> TransactionEntry<Addr, Val> {
+    /// Pairs a resolved target and its Begin baseline with the proposed edit.
+    pub fn new(address: Addr, expected_baseline: Val, mode: EditMode, phase: EditPhase) -> Self {
+        Self {
+            address,
+            expected_baseline,
+            mode,
+            phase,
+        }
+    }
+
+    /// Canonical address to resolve within the host transaction.
+    pub fn address(&self) -> &Addr {
+        &self.address
+    }
+
+    /// Value expected in the authoritative model before staging this operation.
+    pub fn expected_baseline(&self) -> &Val {
+        &self.expected_baseline
+    }
+
+    /// Replacement value or relative change to resolve against the baseline.
+    pub fn mode(&self) -> &EditMode {
+        &self.mode
+    }
+
+    /// Lifecycle phase the host should apply to this target.
+    pub fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
+    /// Returns the address, expected baseline, mode and phase without cloning.
+    pub fn into_parts(self) -> (Addr, Val, EditMode, EditPhase) {
+        let Self {
+            address,
+            expected_baseline,
+            mode,
+            phase,
+        } = self;
+        (address, expected_baseline, mode, phase)
+    }
+}
+
+/// Ordered batch entries with inline capacity for two targets.
+pub type TransactionEntries<Addr, Val> = SmallVec<[TransactionEntry<Addr, Val>; 2]>;
 
 #[derive(Debug, Clone, PartialEq)]
 /// Collection of resolved edit targets to prepare and publish atomically.
 pub struct TransactionBatch<Addr, Val> {
-    /// Proposal transaction shared by all target entries.
-    pub tx: TransactionId,
-    /// Seat that originated the edit.
-    pub seat: SeatId,
-    /// Presenting surface that originated the edit.
-    pub surface: SurfaceOrigin,
-    /// Interaction cause carried from the proposal.
-    pub reason: ChangeReason,
-    /// Targets in settlement order. Each canonical address may occur once.
-    pub entries: SmallVec<[TransactionEntry<Addr, Val>; 2]>,
+    tx: TransactionId,
+    seat: SeatId,
+    surface: SurfaceOrigin,
+    reason: ChangeReason,
+    entries: TransactionEntries<Addr, Val>,
 }
 
 impl<Addr, Val> TransactionBatch<Addr, Val> {
+    /// Proposal transaction shared by all target entries.
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
+    /// Seat that originated the edit.
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Presenting surface that originated the edit.
+    pub fn surface(&self) -> SurfaceOrigin {
+        self.surface
+    }
+
+    /// Interaction cause carried from the proposal.
+    pub fn reason(&self) -> ChangeReason {
+        self.reason
+    }
+
+    /// Targets in settlement order. Each canonical address may occur once.
+    pub fn entries(&self) -> &[TransactionEntry<Addr, Val>] {
+        &self.entries
+    }
+
+    /// Returns the transaction, seat, surface, reason and ordered entries without cloning.
+    pub fn into_parts(
+        self,
+    ) -> (
+        TransactionId,
+        SeatId,
+        SurfaceOrigin,
+        ChangeReason,
+        TransactionEntries<Addr, Val>,
+    ) {
+        let Self {
+            tx,
+            seat,
+            surface,
+            reason,
+            entries,
+        } = self;
+        (tx, seat, surface, reason, entries)
+    }
+
     /// Wraps resolved targets with the originating proposal's transaction metadata.
     pub fn new(
         proposal: &CoreEditProposal,
@@ -531,23 +689,99 @@ pub enum TransactionTargetStatus {
 #[derive(Debug, Clone, PartialEq)]
 /// Outcome and authoritative value associated with one resolved address.
 pub struct TransactionTargetReceipt<Addr, Val> {
+    address: Addr,
+    canonical: Option<Val>,
+    status: TransactionTargetStatus,
+}
+
+impl<Addr, Val> TransactionTargetReceipt<Addr, Val> {
+    /// Records the outcome and canonical value for one address.
+    pub fn new(address: Addr, canonical: Option<Val>, status: TransactionTargetStatus) -> Self {
+        Self {
+            address,
+            canonical,
+            status,
+        }
+    }
+
     /// Address this receipt refers to.
-    pub address: Addr,
+    pub fn address(&self) -> &Addr {
+        &self.address
+    }
+
     /// The authoritative value after settlement, if the address is still live.
-    pub canonical: Option<Val>,
+    pub fn canonical(&self) -> Option<&Val> {
+        self.canonical.as_ref()
+    }
+
     /// Settlement outcome for the target.
-    pub status: TransactionTargetStatus,
+    pub fn status(&self) -> TransactionTargetStatus {
+        self.status
+    }
+
+    /// Returns the address, canonical value and target status without cloning.
+    pub fn into_parts(self) -> (Addr, Option<Val>, TransactionTargetStatus) {
+        let Self {
+            address,
+            canonical,
+            status,
+        } = self;
+        (address, canonical, status)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 /// Canonical receipt for an atomic transaction attempt.
 pub struct TransactionReceipt<Addr, Val> {
+    tx: TransactionId,
+    targets: SmallVec<[TransactionTargetReceipt<Addr, Val>; 2]>,
+    undo_recorded: bool,
+}
+
+impl<Addr, Val> TransactionReceipt<Addr, Val> {
+    /// Records the ordered target outcomes and whether the host recorded undo.
+    pub fn new(
+        tx: TransactionId,
+        targets: SmallVec<[TransactionTargetReceipt<Addr, Val>; 2]>,
+        undo_recorded: bool,
+    ) -> Self {
+        Self {
+            tx,
+            targets,
+            undo_recorded,
+        }
+    }
+
     /// Transaction ID used to match the receipt to the originating proposal.
-    pub tx: TransactionId,
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
     /// Outcomes in the submitted entry order.
-    pub targets: SmallVec<[TransactionTargetReceipt<Addr, Val>; 2]>,
+    pub fn targets(&self) -> &[TransactionTargetReceipt<Addr, Val>] {
+        &self.targets
+    }
+
     /// Whether the host recorded an undo entry for the settled batch.
-    pub undo_recorded: bool,
+    pub fn undo_recorded(&self) -> bool {
+        self.undo_recorded
+    }
+
+    /// Returns the transaction, ordered outcomes and undo flag without cloning.
+    pub fn into_parts(
+        self,
+    ) -> (
+        TransactionId,
+        SmallVec<[TransactionTargetReceipt<Addr, Val>; 2]>,
+        bool,
+    ) {
+        let Self {
+            tx,
+            targets,
+            undo_recorded,
+        } = self;
+        (tx, targets, undo_recorded)
+    }
 }
 
 /// Settles a host-owned batch after the runtime releases its publication guard.

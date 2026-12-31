@@ -21,11 +21,10 @@ fn mount(tree: &mut UiTree, store: &mut DataStore, namespace: &str, source: &str
             tree,
             store,
             "Main",
-            MountOptions {
-                namespace: Some(MountId(namespace.into())),
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.namespace = Some(MountId(namespace.into()));
+                options.track_changes = true;
+            }),
         )
         .unwrap()
 }
@@ -80,7 +79,7 @@ export component Main() {
 
     ingress.submit(rows, UiValue::from(vec![1_i64.into(), 2_i64.into()]));
     let published = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    assert_eq!(published.actions.len(), 1);
+    assert_eq!(published.actions().len(), 1);
     assert_eq!(tree.children(list).len(), 2);
     assert_eq!(&tree.children(list)[..1], before);
     assert!(ingress.is_empty());
@@ -266,7 +265,7 @@ export component Main() {
         let [first, second] = published.as_slice() else {
             panic!("expected one batch per tree");
         };
-        assert_eq!(first.id, second.id);
+        assert_eq!(first.id(), second.id());
         assert_eq!(store.publication_stage(), None);
         assert!(ingress.is_empty());
         assert_eq!(store.get(shown), Some(&true.into()));
@@ -282,7 +281,7 @@ export component Main() {
             assert!(tree.is_available(detail));
             assert_eq!(tree.children(detail).len(), 2);
             let mut triggers = published[index]
-                .actions
+                .actions()
                 .iter()
                 .filter(|action| matches!(action.action, UiAction::Trigger { .. }));
             let action = triggers.next().expect("one trigger per tree");
@@ -564,7 +563,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut source, &mut binary])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -901,7 +900,7 @@ export component Main() {
     let published = store
         .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
-    assert_eq!(published.actions.len(), 1);
+    assert_eq!(published.actions().len(), 1);
     assert!(tree.layer_surface(outer).is_none());
     assert!(tree.is_exit_snapshot_root(inner));
     assert!(ingress.is_empty());
@@ -1415,7 +1414,7 @@ export component Main() {
     let published = store
         .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
-    assert_eq!(published.actions.len(), 1);
+    assert_eq!(published.actions().len(), 1);
     assert!(source.named_node("entered").is_some());
     assert_eq!(binary.named_node("card"), Some(card));
     assert!(ingress.is_empty());
@@ -1475,10 +1474,7 @@ export component Main() {
         &mut tree,
         &mut store,
         "Main",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
         adapters,
     )
     .unwrap();
@@ -1528,7 +1524,7 @@ export component Main() {
     let published = store
         .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
-    assert_eq!(published.actions.len(), 1);
+    assert_eq!(published.actions().len(), 1);
     assert_eq!(tree.children(list), [second, first]);
     assert!(binary.named_node("detail").is_some());
     assert!(ingress.is_empty());
@@ -1595,10 +1591,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
             adapters,
         )
         .unwrap();
@@ -1672,7 +1665,7 @@ export component Main() {
     let published = store
         .publish_frame(&mut tree, [&mut source, &mut binary])
         .unwrap();
-    assert_eq!(published.actions.len(), 1);
+    assert_eq!(published.actions().len(), 1);
     assert_eq!(tree.occupant_id(row), Some(occupant));
     assert!(tree.opening_id(popup).is_some());
     assert!(tree.opening_id(peer).is_none());
@@ -2021,13 +2014,9 @@ fn direct_bundle_batch_keeps_the_frame_mod_quota_diagnostic() {
         .mount("Main", &mut tree, &mut store, Default::default())
         .unwrap();
     let mod_id = tree.register_mod_runtime(ModFrameUsage::default());
-    let usage = ModFrameUsage {
-        resources: ModRuntimeUsage {
-            offscreen_layers: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let usage = ModFrameUsage::default().with(|config| {
+        config.resources = ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1)
+    });
     assert_eq!(
         tree.record_mod_runtime_usage(mod_id, usage),
         Some(ModRuntimeState::Quarantined)
@@ -2399,7 +2388,7 @@ export component Main() {
     let batches = store
         .publish_frames([(&mut left, [&mut a]), (&mut right, [&mut b])])
         .unwrap();
-    assert_eq!(batches[0].id, batches[1].id);
+    assert_eq!(batches[0].id(), batches[1].id());
     assert!(ingress.is_empty());
     assert_eq!(left.children(one).len(), 2);
     assert_eq!(right.children(two).len(), 2);

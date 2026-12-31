@@ -30,8 +30,12 @@ const MAX_FOCUS_STEPS: usize = 366;
 const MAX_PAGE_PROBES: usize = 24;
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// Weekday assigned to the first column of each calendar row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WeekStart(pub Weekday);
+pub struct WeekStart(
+    /// Leading weekday for this grid, defaulting to Monday.
+    pub Weekday,
+);
 
 impl Default for WeekStart {
     fn default() -> Self {
@@ -40,6 +44,7 @@ impl Default for WeekStart {
 }
 
 impl WeekStart {
+    /// Yields all seven headings in display order, starting with this weekday.
     pub fn weekdays(self) -> impl ExactSizeIterator<Item = Weekday> {
         (0..7).map(move |offset| self.0.wrapping_add(offset))
     }
@@ -57,6 +62,7 @@ pub struct DateRange {
 }
 
 impl DateRange {
+    /// Orders the two endpoints chronologically, allowing a one-day range.
     pub fn new(a: Date, b: Date) -> Self {
         Self {
             start: a.min(b),
@@ -64,10 +70,12 @@ impl DateRange {
         }
     }
 
+    /// First civil date included in the range.
     pub fn start(self) -> Date {
         self.start
     }
 
+    /// Last civil date included in the range.
     pub fn end(self) -> Date {
         self.end
     }
@@ -77,24 +85,33 @@ impl DateRange {
         (self.end.duration_since(self.start).as_secs() / SECONDS_PER_DAY as i64) as u32
     }
 
+    /// Tests membership including both endpoints.
     pub fn contains(self, date: Date) -> bool {
         (self.start..=self.end).contains(&date)
     }
 }
 
+/// Determines how many endpoints complete a selection.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarSelectionMode {
+    /// Choose one civil date per activation.
     #[default]
     Single,
+    /// Choose an anchor and then a second endpoint.
     Range,
 }
 
+/// Current choice, including a range still awaiting its second endpoint.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarSelection {
+    /// No date has been chosen.
     #[default]
     Empty,
+    /// One date chosen in single-selection mode.
     Single(Date),
+    /// First activation of a range, which may become either endpoint.
     RangePending(Date),
+    /// Completed interval with chronologically ordered endpoints.
     Range(DateRange),
 }
 
@@ -111,6 +128,7 @@ impl CalendarSelection {
 /// Disabled dates. Callbacks should be deterministic for the life of the filter.
 #[derive(Clone)]
 pub enum DateFilter {
+    /// Disable exactly the listed civil dates.
     Set(BTreeSet<Date>),
     /// Returns true when the date is disabled. Range checks may scan individual dates.
     Predicate(Arc<dyn Fn(Date) -> bool + Send + Sync>),
@@ -129,26 +147,37 @@ impl fmt::Debug for DateFilter {
     }
 }
 
+/// Reason a date or interval cannot be accepted.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum DateValidationError {
+    /// The draft could not be parsed with the configured format.
     #[error("{0}")]
     InvalidFormat(#[from] DateTimeParseError),
+    /// An endpoint lies outside the inclusive date bounds.
     #[error("The date is outside the allowed bounds.")]
     OutOfRange,
+    /// The filter excludes a date required for this selection.
     #[error("The selection includes an unavailable date.")]
     DisabledDate,
+    /// The number of nights falls outside the allowed span.
     #[error("The range length is outside the allowed span.")]
     InvalidRangeSpan,
+    /// The range still needs its second endpoint.
     #[error("Choose an end date.")]
     IncompleteRange,
+    /// The selection shape conflicts with the configured mode.
     #[error("The date selection does not match the picker mode.")]
     SelectionMode,
 }
 
+/// Inclusive civil bounds, exclusions and span limits for calendar selections.
 #[derive(Debug, Default, Clone)]
 pub struct DateConstraint {
+    /// Earliest selectable date, if bounded below.
     pub min_date: Option<Date>,
+    /// Latest selectable date, if bounded above.
     pub max_date: Option<Date>,
+    /// Additional exclusions within the date bounds.
     pub filter: Option<DateFilter>,
     /// Minimum number of nights between range endpoints.
     pub min_span: Option<u32>,
@@ -159,14 +188,17 @@ pub struct DateConstraint {
 }
 
 impl DateConstraint {
+    /// Checks one date against the bounds and filter without applying range span limits.
     pub fn validate_date(&self, date: Date) -> Result<(), DateValidationError> {
         self.validate_range(DateRange::new(date, date), false)
     }
 
+    /// Reports whether a single date passes the bounds and filter.
     pub fn allows(&self, date: Date) -> bool {
         self.validate_date(date).is_ok()
     }
 
+    /// Checks endpoints and span, including interior exclusions when `exclude_disabled` is set.
     pub fn validate_date_range(&self, range: DateRange) -> Result<(), DateValidationError> {
         self.validate_range(range, true)
     }
@@ -222,15 +254,20 @@ impl DateConstraint {
     }
 }
 
+/// Granularity of the active navigation grid.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarView {
+    /// Show dates in weekly rows.
     #[default]
     Day,
+    /// Show the months of the focused year.
     Month,
+    /// Show a decade with its neighboring years.
     Year,
 }
 
 impl CalendarView {
+    /// Returns the lowercase view identifier used by skins.
     pub fn key(self) -> &'static str {
         match self {
             Self::Day => "day",
@@ -239,6 +276,7 @@ impl CalendarView {
         }
     }
 
+    /// Returns the number of cells per row in this view.
     pub fn columns(self) -> usize {
         match self {
             Self::Day => COLUMNS,
@@ -250,7 +288,9 @@ impl CalendarView {
 /// A calendar heading dropdown that jumps directly to days in the chosen period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarJump {
+    /// Open the heading menu for choosing a month.
     Month,
+    /// Open the heading menu for choosing a year.
     Year,
 }
 
@@ -269,16 +309,22 @@ struct JumpSession {
     origin: Date,
 }
 
+/// Calendar layout, navigation and date selection policy.
 #[derive(Debug, Clone)]
 pub struct CalendarOptions {
+    /// Weekday shown in the first column.
     pub week_start: WeekStart,
     /// Visible consecutive months, clamped to `1..=MAX_VISIBLE_MONTHS`.
     pub number_of_months: usize,
     /// Move by a visible page instead of a single month on Previous/Next and PageUp/PageDown.
     pub paged_navigation: bool,
+    /// Reserve six rows even for months that fit in fewer weeks.
     pub fixed_weeks: bool,
+    /// Choose between single dates and two-endpoint ranges.
     pub selection_mode: CalendarSelectionMode,
+    /// Rules applied to candidate selections.
     pub constraint: DateConstraint,
+    /// Host-supplied civil date to highlight, if known.
     pub today: Option<Date>,
 }
 
@@ -309,24 +355,40 @@ impl Default for CalendarOptions {
 /// One month or year in a drilldown grid. Dates identify the first day of the period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalendarPeriod {
+    /// First day of the represented month or year.
     pub date: Date,
+    /// Zero-based row in the period grid.
     pub row: usize,
+    /// Zero-based column in the period grid.
     pub column: usize,
+    /// Whether this period contains the focus date.
     pub is_focused: bool,
+    /// Whether the period has no eligible focus target.
     pub is_disabled: bool,
 }
 
+/// Day and interaction flags projected into a particular month grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalendarCell {
+    /// Civil date represented by this cell.
     pub date: Date,
+    /// Whether the date belongs to the grid's own month.
     pub in_current_month: bool,
+    /// Whether the date matches the host's current date.
     pub is_today: bool,
+    /// Whether the grid marks this day unavailable for selection.
     pub is_disabled: bool,
+    /// Marks a single choice, pending anchor or any day in a completed range.
     pub is_selected: bool,
+    /// Marks the pending anchor or earlier endpoint of a completed range.
     pub is_range_start: bool,
+    /// Marks the later endpoint of a completed range.
     pub is_range_end: bool,
+    /// Includes both endpoints and all intervening days of a completed range.
     pub is_in_range: bool,
+    /// Includes the anchor and hovered endpoint of a valid preview.
     pub is_in_preview_range: bool,
+    /// Marks the grid cell that owns keyboard focus for this date.
     pub is_focused: bool,
 }
 
@@ -340,18 +402,22 @@ pub struct MonthGrid {
 }
 
 impl MonthGrid {
+    /// Returns the first day of the month represented by this grid.
     pub fn month(&self) -> Date {
         self.month
     }
 
+    /// Returns the weekday that begins each row.
     pub fn week_start(&self) -> WeekStart {
         self.week_start
     }
 
+    /// Returns visible cells in row order, with gaps at civil date limits.
     pub fn cells(&self) -> &[Option<CalendarCell>] {
         &self.cells[..self.row_count * COLUMNS]
     }
 
+    /// Iterates over visible weeks in groups of seven cells.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &[Option<CalendarCell>; COLUMNS]> {
         self.cells().as_chunks::<COLUMNS>().0.iter()
     }
@@ -366,15 +432,22 @@ impl MonthGrid {
     }
 }
 
+/// Outcome of navigating or activating the calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarKeyAction {
+    /// The input was outside the calendar's key bindings.
     Ignored,
+    /// The action was recognized but left the calendar unchanged.
     Unchanged,
+    /// The navigation cursor moved to this date.
     FocusMoved(Date),
+    /// Activation produced a new choice or pending range anchor.
     SelectionChanged(CalendarSelection),
+    /// Navigation switched to this grid granularity.
     ViewChanged(CalendarView),
 }
 
+/// Retains the visible months, focus, selection and provisional range for one calendar.
 #[derive(Debug)]
 pub struct CalendarState {
     options: CalendarOptions,
@@ -415,22 +488,27 @@ impl CalendarState {
         state
     }
 
+    /// Borrows the effective layout and selection policy.
     pub fn options(&self) -> &CalendarOptions {
         &self.options
     }
 
+    /// Returns the first day of the leading visible month.
     pub fn month(&self) -> Date {
         self.month
     }
 
+    /// Returns the civil date used for keyboard navigation.
     pub fn focused_date(&self) -> Date {
         self.focused
     }
 
+    /// Returns the current choice, including any pending range anchor.
     pub fn selection(&self) -> CalendarSelection {
         self.selection
     }
 
+    /// Updates or clears the host-supplied today marker.
     pub fn set_today(&mut self, today: Option<Date>) {
         if self.options.today != today {
             self.options.today = today;
@@ -438,6 +516,7 @@ impl CalendarState {
         }
     }
 
+    /// Applies a choice only if its mode and constraints match, returning whether it was accepted.
     pub fn set_selection(&mut self, selection: CalendarSelection) -> bool {
         use CalendarSelection::{Empty, Range, RangePending, Single};
         let constraint = &self.options.constraint;
@@ -484,6 +563,7 @@ impl CalendarState {
         self.snapshot.get_or_init(|| CalendarSnapshot::new(self))
     }
 
+    /// Projects consecutive visible months from the leading pane onward.
     pub fn month_grids(&self) -> impl ExactSizeIterator<Item = MonthGrid> + '_ {
         (0..self.options.number_of_months).map(|index| {
             let month =
@@ -636,6 +716,7 @@ impl CalendarState {
         month.min(last_start)
     }
 
+    /// Returns the first day of the trailing visible month.
     pub fn last_month(&self) -> Date {
         self.last_month_from(self.month)
     }
@@ -690,6 +771,7 @@ impl CalendarState {
         (0..(self.row_count(owner) * COLUMNS) as i64).contains(&index)
     }
 
+    /// Previews a valid second endpoint for a pending range, or clears the preview.
     pub fn hover_date(&mut self, date: Option<Date>) {
         let preview = match (self.selection, date) {
             (CalendarSelection::RangePending(start), Some(end)) if self.allows_endpoint(end) => {
@@ -706,6 +788,7 @@ impl CalendarState {
         }
     }
 
+    /// Activates an allowed day in day view, starting or completing a range as needed.
     pub fn click_date(&mut self, date: Date) -> CalendarKeyAction {
         if self.view != CalendarView::Day {
             return CalendarKeyAction::Unchanged;
@@ -731,6 +814,7 @@ impl CalendarState {
         CalendarKeyAction::SelectionChanged(selection)
     }
 
+    /// Reveals and focuses an eligible date without selecting it.
     pub fn focus_date(&mut self, date: Date) -> CalendarKeyAction {
         if !self.allows_endpoint(date) {
             return CalendarKeyAction::Unchanged;
@@ -801,10 +885,12 @@ impl CalendarState {
         (month != self.month).then_some(month)
     }
 
+    /// Returns the granularity currently used for navigation.
     pub fn view(&self) -> CalendarView {
         self.view
     }
 
+    /// Switches grids and clears transient jump and preview state on change.
     pub fn set_view(&mut self, view: CalendarView) -> CalendarKeyAction {
         if self.view == view {
             return CalendarKeyAction::Unchanged;
@@ -820,10 +906,12 @@ impl CalendarState {
         CalendarKeyAction::ViewChanged(view)
     }
 
+    /// Identifies the active heading dropdown, if any.
     pub fn jump(&self) -> Option<CalendarJump> {
         self.jump.map(|jump| jump.kind)
     }
 
+    /// Opens a heading dropdown or cancels it and restores the original focus.
     pub fn toggle_jump(&mut self, kind: CalendarJump) -> CalendarKeyAction {
         if self.jump() == Some(kind) {
             return self.cancel_jump();
@@ -858,10 +946,12 @@ impl CalendarState {
         }
     }
 
+    /// Returns the first year of the decade containing the focus date.
     pub fn decade(&self) -> i16 {
         self.focused.year().div_euclid(10) * 10
     }
 
+    /// Projects month or year cells in row order and yields nothing in day view.
     pub fn periods(&self) -> impl Iterator<Item = CalendarPeriod> + '_ {
         let view = self.view;
         let columns = view.columns();
@@ -921,6 +1011,7 @@ impl CalendarState {
             .find(|date| self.allows_endpoint(*date))
     }
 
+    /// Drills into an enabled period, returning directly to days for a heading jump.
     pub fn click_period(&mut self, date: Date) -> CalendarKeyAction {
         let next = match self.view {
             CalendarView::Month if date.year() == self.focused.year() => CalendarView::Day,
@@ -948,6 +1039,7 @@ impl CalendarState {
         self.apply_page(step)
     }
 
+    /// Tests whether the requested page step can reach an eligible focus target.
     pub fn can_navigate_page(&self, forward: bool, larger: bool) -> bool {
         let step = self.page_step(larger) * if forward { 1 } else { -1 };
         self.resolve_page(step).is_some()
@@ -1112,6 +1204,7 @@ impl CalendarState {
         self.move_periods(step * unit, step * unit, MAX_FOCUS_STEPS)
     }
 
+    /// Routes a key and its modifiers through the active grid's navigation and selection rules.
     pub fn handle_key(
         &mut self,
         key: &KeyCode,

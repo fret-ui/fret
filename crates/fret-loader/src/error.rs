@@ -70,12 +70,14 @@ impl std::error::Error for LoadError {}
 pub struct SafeBytes<'a>(pub &'a [u8]);
 
 impl<'a> SafeBytes<'a> {
+    /// Borrows `len` bytes, returning `None` on overflow or truncation.
     #[inline]
     pub fn slice(&self, offset: usize, len: usize) -> Option<&'a [u8]> {
         let end = offset.checked_add(len)?;
         self.0.get(offset..end)
     }
 
+    /// Tests an in-bounds half-open byte range for zero padding.
     #[inline]
     pub fn is_all_zero(&self, start: usize, end: usize) -> bool {
         match self.0.get(start..end) {
@@ -84,36 +86,43 @@ impl<'a> SafeBytes<'a> {
         }
     }
 
+    /// Reads a single byte if the offset is in bounds.
     #[inline]
     pub fn u8_at(&self, offset: usize) -> Option<u8> {
         self.0.get(offset).copied()
     }
 
+    /// Decodes two bytes at the offset as a little-endian integer.
     #[inline]
     pub fn u16_le(&self, offset: usize) -> Option<u16> {
         Some(u16::from_le_bytes(self.slice(offset, 2)?.try_into().ok()?))
     }
 
+    /// Decodes four bytes at the offset as a little-endian integer.
     #[inline]
     pub fn u32_le(&self, offset: usize) -> Option<u32> {
         Some(u32::from_le_bytes(self.slice(offset, 4)?.try_into().ok()?))
     }
 
+    /// Decodes eight bytes at the offset as a little-endian integer.
     #[inline]
     pub fn u64_le(&self, offset: usize) -> Option<u64> {
         Some(u64::from_le_bytes(self.slice(offset, 8)?.try_into().ok()?))
     }
 
+    /// Reinterprets a little-endian word as a float without checking finiteness.
     #[inline]
     pub fn f32_le(&self, offset: usize) -> Option<f32> {
         Some(f32::from_bits(self.u32_le(offset)?))
     }
 
+    /// Copies a 16-byte field if all bytes are present.
     #[inline]
     pub fn bytes16(&self, offset: usize) -> Option<[u8; 16]> {
         self.slice(offset, 16)?.try_into().ok()
     }
 
+    /// Copies a 64-byte field if all bytes are present.
     #[inline]
     pub fn bytes64(&self, offset: usize) -> Option<[u8; 64]> {
         self.slice(offset, 64)?.try_into().ok()

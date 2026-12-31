@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 
 use crate::{blake3::Blake3Hasher, container::*, schema::*, wire::*};
 
+/// Domain separator for the ABI compatibility digest.
 pub const DOMAIN_ABI_FINGERPRINT: &[u8; 16] = b"fretb-v1-abi-fp\0";
 /// Bump for changes to instruction semantics outside the tabulated ISA.
 pub const VM_ISA_VERSION: u32 = 1;

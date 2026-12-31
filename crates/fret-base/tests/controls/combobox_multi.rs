@@ -324,10 +324,13 @@ impl Fixture {
             .proposal_for_action(&self.tree, commit)
             .unwrap();
         assert_eq!(
-            proposal.mode,
-            EditMode::Absolute(UiValue::List(expected.into()))
+            proposal.mode(),
+            &EditMode::Absolute(UiValue::List(expected.into()))
         );
-        assert_eq!(proposal.occupant, self.tree.occupant_id(self.node(target)));
+        assert_eq!(
+            proposal.occupant(),
+            self.tree.occupant_id(self.node(target))
+        );
         self.runtime.edit_key_for_action(commit).unwrap()
     }
 
@@ -515,7 +518,7 @@ export component Main() { TagInput(items: items, value <=> selected) }
             .store
             .publish_frame(&mut fixture.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -647,7 +650,7 @@ fn chip_and_backspace_honor_write_authority_and_availability() {
                 .store
                 .publish_frame(&mut fixture.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         assert!(
@@ -866,7 +869,7 @@ fn enter_emits_the_verbatim_create_query_and_prefers_an_eligible_option() {
                 .store
                 .publish_frame(&mut fixture.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         fixture.key(KeyCode::NumpadEnter);
@@ -892,7 +895,7 @@ fn enter_emits_the_verbatim_create_query_and_prefers_an_eligible_option() {
                 .store
                 .publish_frame(&mut fixture.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         fixture.selected(&["existing".into(), UiValue::I64(42)]);
@@ -920,7 +923,7 @@ fn create_requires_committed_nonempty_text_and_uses_the_authored_intent() {
             .store
             .publish_frame(&mut fixture.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     fixture.event(InputEvent::TextCommit("Birch".into()));
@@ -940,7 +943,7 @@ fn create_requires_committed_nonempty_text_and_uses_the_authored_intent() {
             .store
             .publish_frame(&mut fixture.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }

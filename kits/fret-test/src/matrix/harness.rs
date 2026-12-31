@@ -43,6 +43,7 @@ pub struct MemoryFixtureAssets<'a> {
 }
 
 impl<'a> MemoryFixtureAssets<'a> {
+    /// Wraps fixture paths and source text as in-memory assets.
     pub const fn new(files: &'a [(&'a str, &'a str)]) -> Self {
         Self {
             files,
@@ -58,6 +59,7 @@ impl<'a> MemoryFixtureAssets<'a> {
         self
     }
 
+    /// Builds a blueprint from an entry in this fixture’s asset set.
     pub fn load(self, entry: &str) -> Result<UiBlueprint, StepError> {
         self.load_revision(entry, &[], &[])
     }
@@ -213,6 +215,7 @@ pub struct MatrixSession<'a> {
 }
 
 impl<'a> MatrixSession<'a> {
+    /// Mounts an isolated matrix cell and presents the initial frame.
     pub fn mount(
         fixture: SkinFixture<'a>,
         modality: Modality,
@@ -267,11 +270,10 @@ impl<'a> MatrixSession<'a> {
             fixture.template,
             fixture.size,
             store,
-            MountOptions {
-                environment: EnvironmentScope::Initial(environment),
-                presentation_seat: modality.seat(),
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Initial(environment);
+                options.presentation_seat = modality.seat();
+            }),
         )?;
         ui.set_viewport(environment.viewport);
         if let Some(reduced) = environment.reduced_motion {
@@ -301,22 +303,27 @@ impl<'a> MatrixSession<'a> {
         Ok(session)
     }
 
+    /// Borrows the headless tester for observations.
     pub fn tester(&self) -> &FretTester {
         &self.ui
     }
 
+    /// Returns the input route for this cell.
     pub fn modality(&self) -> Modality {
         self.modality
     }
 
+    /// Returns the variation active in this cell.
     pub fn perturbation(&self) -> Perturbation {
         self.perturbation
     }
 
+    /// Returns zero during mount and one-based indices for interactions.
     pub fn step_index(&self) -> usize {
         self.step_index
     }
 
+    /// Returns the current step label for diagnostics.
     pub fn step_name(&self) -> &str {
         &self.step_name
     }
@@ -331,10 +338,12 @@ impl<'a> MatrixSession<'a> {
         self.accesskit.as_ref()?.consumer()
     }
 
+    /// Looks up a UI node in the live accessibility projection.
     pub fn accesskit_node(&self, node: NodeId) -> Option<NodeRef<'_>> {
         self.accesskit.as_ref()?.node(node)
     }
 
+    /// Whether the fixture declares this logical endpoint.
     pub fn has_locator(&self, endpoint: &str) -> bool {
         self.fixture
             .locators
@@ -427,6 +436,7 @@ impl<'a> MatrixSession<'a> {
         self.find_unique(&finder)
     }
 
+    /// Resolves a required endpoint to a mounted node or reports a contract failure.
     pub fn node(&self, endpoint: &str) -> Result<NodeId, StepError> {
         self.find(endpoint)?.ok_or_else(|| {
             StepError::contract(format!("{endpoint:?} is absent from the current surface"))
@@ -493,6 +503,7 @@ impl<'a> MatrixSession<'a> {
         self.step(name, |session| interact(&mut session.ui))
     }
 
+    /// Sends an input event as a named audited step.
     pub fn dispatch(&mut self, name: &str, event: InputEvent) -> Result<InputResponse, StepError> {
         self.step_and_audit(name, |ui| Ok(ui.dispatch(event)))
     }

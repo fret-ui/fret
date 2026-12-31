@@ -13,6 +13,7 @@ use super::pointer::PlatformDevice;
 use super::pointer::PointerSequences;
 use crate::SurfaceId;
 
+/// Maximum gap for joining momentum or unphased samples to a preceding gesture.
 pub const MOMENTUM_HANDOFF_WINDOW: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,12 +65,18 @@ enum TrackpadState {
     Restart,
 }
 
+/// How the native adapter reports finger motion and inertial scrolling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollMotion {
+    /// Use the supplied gesture phases directly.
     Direct,
+    /// Group precision deltas into gestures using an inactivity deadline.
     UnphasedPrecision,
+    /// Infer a momentum continuation from timing, position, and direction.
     InferMomentum,
+    /// Finger phase that can hand its sequence to explicit native momentum.
     FingerWithMomentum,
+    /// Native inertial phase continuing an earlier finger sequence.
     Momentum,
 }
 
@@ -83,11 +90,13 @@ pub struct TrackpadOutcome {
     pub swallow: bool,
 }
 
+/// Tracks independent scroll sequences across devices, pointers, and surface changes.
 #[derive(Debug, Default)]
 pub struct TrackpadHandoff {
     streams: HashMap<(InputDeviceId, PointerId), TrackpadStream>,
 }
 
+/// Momentum and interruption state for one device and pointer pair.
 #[derive(Debug, Default)]
 pub struct TrackpadStream {
     state: TrackpadState,
@@ -98,6 +107,7 @@ pub struct TrackpadStream {
 }
 
 impl TrackpadHandoff {
+    /// Retires active sequences and returns newly retired sources for cancellation.
     pub fn retire(&mut self, now: Instant) -> Vec<ScrollSourceId> {
         let mut retired = Vec::new();
         self.streams.retain(|&(device, pointer), stream| {
@@ -117,6 +127,7 @@ impl TrackpadHandoff {
         retired
     }
 
+    /// Retires only the stream whose current sequence matches the supplied source.
     pub fn retire_source(&mut self, source: ScrollSourceId, now: Instant) {
         if let Some(stream) = self.streams.get_mut(&(source.device, source.pointer))
             && stream.sequence == Some(source.sequence)
@@ -125,6 +136,7 @@ impl TrackpadHandoff {
         }
     }
 
+    /// Suppresses a blocked gesture's tail, removing its stream on a terminal sample.
     pub fn block_sample(
         &mut self,
         input: &mut PointerSequences<impl Copy + Default>,
@@ -143,18 +155,21 @@ impl TrackpadHandoff {
         stream.state = TrackpadState::RetiredTail(now);
     }
 
+    /// Marks every stream as interrupted by another input action.
     pub fn interrupt(&mut self) {
         for stream in self.streams.values_mut() {
             stream.interrupt();
         }
     }
 
+    /// Interrupts the mouse scroll stream for one device.
     pub fn interrupt_device(&mut self, device: InputDeviceId) {
         if let Some(stream) = self.streams.get_mut(&(device, PointerId::Mouse)) {
             stream.interrupt();
         }
     }
 
+    /// Returns the sequence identity retained for a device and pointer, if present.
     pub fn source(&self, (device, pointer): (InputDeviceId, PointerId)) -> Option<ScrollSourceId> {
         let sequence = self.streams.get(&(device, pointer))?.sequence?;
         Some(ScrollSourceId {
@@ -164,6 +179,7 @@ impl TrackpadHandoff {
         })
     }
 
+    /// Maps a native cursor observation to the device's mouse stream for handoff checks.
     pub fn cursor_moved(
         &mut self,
         device: InputDeviceId,
@@ -175,12 +191,14 @@ impl TrackpadHandoff {
         }
     }
 
+    /// Records a surface transition for streams awaiting a possible momentum continuation.
     pub fn pane_switched(&mut self, previous: SurfaceId, target: SurfaceId) {
         for stream in self.streams.values_mut() {
             stream.pane_switched(previous, target);
         }
     }
 
+    /// Returns the earliest inactivity deadline among active unphased gestures.
     pub fn next_unphased_deadline(&self) -> Option<Instant> {
         self.streams
             .values()
@@ -193,6 +211,7 @@ impl TrackpadHandoff {
             .min()
     }
 
+    /// Removes idle unphased gestures and returns their source identities and last points.
     pub fn expire_unphased(&mut self, now: Instant) -> Vec<(ScrollSourceId, [f32; 2])> {
         let mut expired = Vec::new();
         self.streams.retain(|&(device, pointer), stream| {
@@ -218,6 +237,7 @@ impl TrackpadHandoff {
         expired
     }
 
+    /// Normalizes a native scroll event, omitting unrelated input and suppressed gesture tails.
     #[allow(clippy::too_many_arguments)]
     pub fn sample(
         &mut self,
@@ -350,15 +370,33 @@ impl TrackpadHandoff {
     }
 }
 
+/// Normalized wheel or trackpad input carrying its physical sequence through routing.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct NativeScroll {
+    /// Source identity, timestamp, position, displacement, and gesture phase.
     pub sample: ScrollSample,
+    /// Modifier keys held when the native sample arrived.
     pub modifiers: Modifiers,
     /// `None` denotes a discrete wheel tick.
     pub state: Option<ScrollSessionState>,
 }
 
 impl NativeScroll {
+    /// Associates a sample with its modifiers and optional trackpad session state.
+    pub fn new(
+        sample: ScrollSample,
+        modifiers: Modifiers,
+        state: Option<ScrollSessionState>,
+    ) -> Self {
+        Self {
+            sample,
+            modifiers,
+            state,
+        }
+    }
+
+    /// Builds a terminal cancellation for an existing sequence at the given nanosecond timestamp.
     pub fn cancel(source: ScrollSourceId, time_ns: u64) -> Self {
         Self {
             sample: ScrollSample {
@@ -373,6 +411,7 @@ impl NativeScroll {
         }
     }
 
+    /// Projects the sample into a wheel or phased trackpad event for tree dispatch.
     pub fn event(self) -> InputEvent {
         let ScrollSample {
             source,
@@ -388,6 +427,7 @@ impl NativeScroll {
         .at(source.pointer, point)
     }
 
+    /// Updates position, displacement, and applicable phase from the routed event.
     pub fn routed(mut self, event: &InputEvent) -> Self {
         match *event {
             InputEvent::Wheel { point, delta, .. } => {
@@ -437,6 +477,7 @@ impl TrackpadStream {
         }
     }
 
+    /// Clears handoff hints while preserving the need to restart an ended gesture.
     pub fn reset(&mut self) {
         self.state = match self.state {
             TrackpadState::Ended(_)
@@ -449,12 +490,14 @@ impl TrackpadStream {
         self.pane_handoff_target = None;
     }
 
+    /// Marks an intervening click or key for the next momentum decision.
     pub fn interrupt(&mut self) {
         // A click or key can retire the scroller between fingers and momentum.
         // At the next wheel sample, only a retired owner can carry this handoff.
         self.interrupted = true;
     }
 
+    /// Flags movement away from the last gesture endpoint after mapping to logical coordinates.
     pub fn cursor_moved(
         &mut self,
         position: impl Into<[f64; 2]>,
@@ -467,6 +510,7 @@ impl TrackpadStream {
         }
     }
 
+    /// Remembers the new pane when a gesture ended on the previous surface.
     pub fn pane_switched(&mut self, previous: crate::SurfaceId, target: crate::SurfaceId) {
         if let TrackpadState::Ended(ended) | TrackpadState::AwaitingDirection(ended) = self.state
             && ended.surface == Some(previous)
@@ -486,6 +530,7 @@ impl TrackpadStream {
         }
     }
 
+    /// Resolves a native phase and decides whether to suppress a retired gesture's tail.
     pub fn phase(
         &mut self,
         phase: ScrollPhase,
@@ -600,23 +645,45 @@ impl TrackpadStream {
     }
 }
 
+/// Identifies the specific overlay opening that received a wheel sample.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct WheelOverlay {
+    /// Retained surface containing the overlay.
     pub surface: crate::SurfaceId,
+    /// Layer root whose opening generation the host checks.
     pub root: fret_core::NodeId,
+    /// Generation distinguishing this presentation from a later reopening of the same layer.
     pub opening: u64,
 }
 
+impl WheelOverlay {
+    /// Identifies the overlay opening hit by a wheel sample.
+    pub fn new(surface: crate::SurfaceId, root: fret_core::NodeId, opening: u64) -> Self {
+        Self {
+            surface,
+            root,
+            opening,
+        }
+    }
+}
+
+/// Tracks fractional wheel input per device so a closing overlay's remaining
+/// scroll samples do not reach the content underneath it.
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Default)]
 pub struct FractionalWheelTail(HashMap<PlatformDevice, (EndedWheel, WheelOverlay)>);
 
 #[cfg(any(target_os = "windows", test))]
 impl FractionalWheelTail {
+    /// Forgets the last overlay and wheel sample for this device.
     pub fn clear(&mut self, device: PlatformDevice) {
         self.0.remove(&device);
     }
 
+    /// Suppresses a tail sample if the recorded overlay opening is no longer live.
+    /// A match requires the same dominant axis and sign, a point within two logical pixels,
+    /// and a gap shorter than [`MOMENTUM_HANDOFF_WINDOW`]. A mismatch clears the record.
     pub fn swallow(
         &mut self,
         device: PlatformDevice,
@@ -638,6 +705,8 @@ impl FractionalWheelTail {
             .is_some_and(|&(_, overlay)| !overlay_live(overlay))
     }
 
+    /// Remembers the overlay opening, logical point, time, and dominant wheel direction.
+    /// Clears the device's record if either the overlay or direction is absent.
     pub fn record(
         &mut self,
         device: PlatformDevice,

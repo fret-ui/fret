@@ -71,8 +71,8 @@ impl Collection {
         self.results.sort_unstable_by(|left, right| {
             right
                 .matched
-                .score
-                .cmp(&left.matched.score)
+                .score()
+                .cmp(&left.matched.score())
                 .then_with(|| left.action.0.cmp(&right.action.0))
         });
         self.command_indices.extend(

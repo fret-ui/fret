@@ -191,7 +191,7 @@ export component Second() { button { on click => set count = count + 2; text(lab
             store
                 .publish_frame(&mut tree, [&mut mounted])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         for (node, label) in [first, second].into_iter().zip(expected) {
@@ -561,10 +561,7 @@ fn parse_budget_applies_to_each_imported_physical_document() {
     );
     let mut sources = SourceStore::default();
     let error = AssetLoader::new(&mut provider, &mut sources)
-        .with_parse_limits(ParseLimits {
-            max_bytes: 32,
-            ..ParseLimits::default()
-        })
+        .with_parse_limits(ParseLimits::default().with(|options| options.max_bytes = 32))
         .load(&AssetUri::new("root.fret").unwrap())
         .unwrap_err();
     assert!(error.message.contains("source byte limit exceeded"));
@@ -688,10 +685,7 @@ mod reload_config {
     }
 
     fn source_limits(max_bytes: u32) -> ParseLimits {
-        ParseLimits {
-            max_bytes,
-            ..ParseLimits::default()
-        }
+        ParseLimits::default().with(|options| options.max_bytes = max_bytes)
     }
 
     #[test]

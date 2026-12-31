@@ -30,10 +30,14 @@ impl FromStr for ChaosSeed {
     }
 }
 
+/// Input prompt family simulated in a hostless preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChaosGlyphs {
+    /// Show keyboard and mouse prompts.
     Keyboard,
+    /// Simulate a gamepad with PlayStation glyphs.
     Ps5,
+    /// Simulate a gamepad with Xbox glyphs.
     Xbox,
 }
 
@@ -67,11 +71,17 @@ impl ChaosGlyphs {
 /// Repeatable faults for a hostless preview. The default accepts writes in the same frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChaosBench {
+    /// Inject zero-valued numeric fixtures into the preview.
     pub zero_numbers: bool,
+    /// Exercise Arabic localization and right-to-left presentation.
     pub arabic_rtl: bool,
+    /// Override the active input family for prompt rendering, if supplied.
     pub glyphs: Option<ChaosGlyphs>,
+    /// Raise the preview environment's HDR headroom to at least 4.0.
     pub elevated_hdr: bool,
+    /// Reject preview writes instead of accepting their proposed values.
     pub reject_writes: bool,
+    /// Number of preview frames to delay write settlement.
     pub latency_frames: u32,
 }
 
@@ -94,6 +104,7 @@ impl ChaosBench {
         )
     }
 
+    /// Restores the fault switches, glyph family, and frame delay encoded in a replay seed.
     pub fn from_seed(seed: ChaosSeed) -> Self {
         Self {
             zero_numbers: seed.0 & 1 != 0,

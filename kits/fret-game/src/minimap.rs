@@ -2,28 +2,39 @@
 
 use fret_render::ClipPolygon;
 
+/// Reference direction held fixed at the top of the map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinimapOrientation {
+    /// Keep north up as the camera turns.
     NorthLocked,
+    /// Rotate the map to follow the camera heading.
     CameraRotated,
 }
 
+/// Shape used to constrain icon positions around the map center.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MinimapBoundary {
     /// Radius in logical pixels around the viewport's center.
-    Circle { radius: f32 },
+    Circle {
+        /// Maximum distance from the center in logical pixels.
+        radius: f32,
+    },
     /// Renderer-validated boundary in the same logical coordinates as the center.
     ConvexPolygon(ClipPolygon),
 }
 
+/// Projected icon center and orientation after applying map rotation and clipping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MinimapIcon {
+    /// Final center in the viewport's logical pixel coordinates.
     pub position: [f32; 2],
     /// Local rotation to apply to an icon under the rotated map transform.
     pub counter_rotation_rad: f32,
+    /// Whether the icon was moved inward to the map boundary.
     pub clamped: bool,
 }
 
+/// Projects map offsets around a validated center and clips them along radial lines.
 #[derive(Debug)]
 pub struct MinimapViewport {
     center: [f32; 2],

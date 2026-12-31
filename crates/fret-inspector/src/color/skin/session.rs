@@ -17,6 +17,7 @@ pub struct ColorPickerPopover {
 }
 
 impl ColorPickerPopover {
+    /// Associates the trigger, panel, and controls with the popover's open-state path.
     pub fn new(trigger: NodeId, panel: NodeId, controls: NodeId, open: PathId) -> Self {
         Self {
             trigger,
@@ -36,10 +37,12 @@ impl ColorPickerPopover {
         Some(Self::new(trigger, panel, controls, open))
     }
 
+    /// Returns the node that invokes this popover.
     pub fn trigger(&self) -> NodeId {
         self.trigger
     }
 
+    /// Returns the node containing the popover content.
     pub fn panel(&self) -> NodeId {
         self.panel
     }
@@ -124,14 +127,17 @@ impl<T> ColorPickerSession<T> {
         Ok(())
     }
 
+    /// Borrows the popover associated with the active picker, if any.
     pub fn popover(&self) -> Option<&ColorPickerPopover> {
         self.active.as_ref().map(|active| &active.popover)
     }
 
+    /// Borrows the attached controller while a picker session is active.
     pub fn controller(&self) -> Option<&ColorPickerController> {
         self.active.as_ref().map(|active| &active.controller)
     }
 
+    /// Identifies the device and pointer held for host pixel sampling.
     pub fn sampling_contact(&self) -> Option<(InputDeviceId, PointerId)> {
         self.sampling.map(|(press, _)| press.contact())
     }
@@ -386,6 +392,7 @@ impl<T> ColorPickerSession<T> {
         })
     }
 
+    /// Routes an accessibility request to the active picker and reports consumption.
     pub fn dispatch_semantic(
         &mut self,
         tree: &mut UiTree,
@@ -401,12 +408,14 @@ impl<T> ColorPickerSession<T> {
         }
     }
 
+    /// Captures pending text submissions before the store is settled.
     pub fn capture_text_commits(&mut self, tree: &UiTree, store: &DataStore) {
         if let Some(active) = &mut self.active {
             active.controller.capture_text_commits(tree, store);
         }
     }
 
+    /// Applies captured text submissions through the active picker attachment.
     pub fn settle_text_commits(
         &mut self,
         tree: &mut UiTree,
@@ -478,6 +487,7 @@ impl<T> ColorPickerSession<T> {
 }
 
 impl ColorPickerSession<ColorEditTarget> {
+    /// Checks that both the picker and its reflected row still belong to the live session.
     pub fn is_current(
         &self,
         tree: &UiTree,
@@ -795,6 +805,7 @@ impl ColorPickerSession<PathId> {
         Ok(())
     }
 
+    /// Settles text and color edits into the bound value or retires a stale attachment.
     pub fn settle_value(
         &mut self,
         tree: &mut UiTree,
@@ -816,6 +827,7 @@ impl ColorPickerSession<PathId> {
         Ok(())
     }
 
+    /// Applies pending edits before saving and publishing the current swatch.
     pub fn save_value(
         &mut self,
         tree: &mut UiTree,

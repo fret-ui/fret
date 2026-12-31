@@ -158,7 +158,7 @@ impl<A: HostApp> Driver<A> {
             id,
             surface,
             siblings,
-            PresentedFrame::Cpu(stats),
+            PresentedStats::cpu(stats),
         );
         Ok(())
     }

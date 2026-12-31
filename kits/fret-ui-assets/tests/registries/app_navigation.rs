@@ -1008,10 +1008,8 @@ fn game_theme_text_scale_keeps_inventory_in_the_action_area() {
                     "Story",
                     size.into(),
                     store,
-                    MountOptions {
-                        environment: EnvironmentScope::Initial(env),
-                        ..MountOptions::default()
-                    },
+                    MountOptions::default()
+                        .with(|options| options.environment = EnvironmentScope::Initial(env)),
                 )
                 .unwrap();
                 pin_fonts(&mut ui, APP_FONTS);
@@ -1106,13 +1104,11 @@ fn game_theme_text_scale_separates_minimap_and_hotbar() {
                 "Story",
                 size.into(),
                 store,
-                MountOptions {
-                    input_roles: vec![("player_two".into(), fret_core::SeatId(1))],
-                    environment: EnvironmentScope::Initial(
-                        surface_environment(size).with_font_scale(scale),
-                    ),
-                    ..MountOptions::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.input_roles = vec![("player_two".into(), fret_core::SeatId(1))];
+                    options.environment =
+                        EnvironmentScope::Initial(surface_environment(size).with_font_scale(scale));
+                }),
             )
             .unwrap();
             pin_fonts(&mut ui, APP_FONTS);

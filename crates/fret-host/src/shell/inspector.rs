@@ -980,10 +980,7 @@ mod tests {
             &mut tree,
             &mut store,
             "Scrubber",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
         let root = mount.root();
@@ -1070,7 +1067,7 @@ mod tests {
             .find_by_key(ui.inspector.tools.root().unwrap(), "reset_state")
             .unwrap();
         assert_eq!(
-            ui.controls.state(control).unwrap().edit_key().unwrap().tx,
+            ui.controls.state(control).unwrap().edit_key().unwrap().tx(),
             tx.0
         );
         assert_eq!(ui.tree.pointer_capture(pointer), Some(capture));

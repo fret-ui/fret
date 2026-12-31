@@ -153,7 +153,7 @@ fn text_value_forwarded_through_wrappers_owns_its_subscription_write_target_and_
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(store.get(b).and_then(UiValue::as_str), Some("B updated"));
@@ -205,7 +205,7 @@ fn text_value_forwarded_through_wrappers_owns_its_subscription_write_target_and_
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     dispatch(&mut tree, enter());
@@ -213,7 +213,7 @@ fn text_value_forwarded_through_wrappers_owns_its_subscription_write_target_and_
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(
@@ -280,7 +280,7 @@ fn bound_value_parameter_writes_back_to_the_document_on_enter() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(store.get(name).and_then(UiValue::as_str), Some("Original"));
@@ -335,7 +335,7 @@ fn bound_value_parameter_writes_back_to_the_document_on_enter() {
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         dispatch(&mut tree, enter());
@@ -343,7 +343,7 @@ fn bound_value_parameter_writes_back_to_the_document_on_enter() {
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         assert_eq!(

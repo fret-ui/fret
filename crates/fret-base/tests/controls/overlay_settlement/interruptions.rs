@@ -344,7 +344,7 @@ fn t08_t20_reversing_floating_exits_are_isolated_by_opening() {
                         s.store
                             .publish_frame(&mut s.tree, [])
                             .unwrap()
-                            .actions
+                            .actions()
                             .is_empty()
                     );
                     clock.step(&mut s, 150);
@@ -401,7 +401,7 @@ export component Main() {
                     .push_toast(
                         &mut s.tree,
                         deck,
-                        Toast::new("Old", Some(Duration::from_millis(230))),
+                        Toast::new("Old").with_timeout(Duration::from_millis(230)),
                     )
                     .unwrap();
                 clock.step(&mut s, 0);
@@ -411,7 +411,7 @@ export component Main() {
                     .toast_presentations(deck)
                     .next()
                     .unwrap()
-                    .node
+                    .node()
                     .unwrap();
                 let owner = s.tree.occupant_id(card).unwrap();
                 let point = crate::common::center(&s.tree, card);
@@ -426,8 +426,7 @@ export component Main() {
                     sample
                 });
                 let message = format!("New {cycle}");
-                let mut alert = Toast::new(message.as_str(), None);
-                alert.urgent = true;
+                let alert = Toast::new(message.as_str()).with_urgent(true);
                 let new = s.base.push_toast(&mut s.tree, deck, alert).unwrap();
                 assert_ne!(old, new);
                 clock.step(&mut s, 0);
@@ -436,7 +435,7 @@ export component Main() {
                     .toast_presentations(deck)
                     .next()
                     .unwrap()
-                    .node
+                    .node()
                     .unwrap();
                 assert_ne!(s.tree.occupant_id(next), Some(owner));
                 if let Some(before) = exiting_opacity {
@@ -451,10 +450,10 @@ export component Main() {
                 clock.step(&mut s, 160);
                 let live = s.base.toast_presentations(deck).next().unwrap();
                 assert_eq!(
-                    (live.id, live.interactive, live.timer),
+                    (live.id(), live.interactive(), live.timer()),
                     (new, true, ToastTimer::Persistent)
                 );
-                assert_eq!(live.node, Some(next));
+                assert_eq!(live.node(), Some(next));
                 assert_eq!(
                     s.tree
                         .children(s.node("deck"))
@@ -546,26 +545,25 @@ export component Main() {
                 .push_toast(
                     &mut s.tree,
                     deck,
-                    Toast::new("Short", Some(Duration::from_millis(timeout))),
+                    Toast::new("Short").with_timeout(Duration::from_millis(timeout)),
                 )
                 .unwrap();
             clock.step(&mut s, 0);
             let owner = s.tree.occupant_id(slot).unwrap();
             assert_eq!(
-                s.base.toast_presentations(deck).next().unwrap().node,
+                s.base.toast_presentations(deck).next().unwrap().node(),
                 Some(slot)
             );
             clock.step(&mut s, 35);
             let message = format!("Urgent {timeout}");
-            let mut alert = Toast::new(message.as_str(), None);
-            alert.urgent = true;
+            let alert = Toast::new(message.as_str()).with_urgent(true);
             let next = s.base.push_toast(&mut s.tree, deck, alert).unwrap();
             clock.step(&mut s, timeout - 35);
             clock.step(&mut s, 110);
             assert!(!s.base.dismiss_toast(&mut s.tree, deck, old));
             let live = s.base.toast_presentations(deck).next().unwrap();
             assert_eq!(
-                (live.node, live.id, live.timer),
+                (live.node(), live.id(), live.timer()),
                 (Some(slot), next, ToastTimer::Persistent)
             );
             assert_ne!(s.tree.occupant_id(slot), Some(owner));

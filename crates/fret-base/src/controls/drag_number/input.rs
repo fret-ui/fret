@@ -258,7 +258,7 @@ impl BaseRuntime {
         let syntax = control
             .draft
             .as_ref()
-            .and_then(|draft| number.text_edit.filter(|edit| edit.tx == draft.key.tx))
+            .and_then(|draft| number.text_edit.filter(|edit| edit.tx == draft.key.tx()))
             .map(|edit| edit.syntax)
             .or_else(|| {
                 number
@@ -294,7 +294,7 @@ impl BaseRuntime {
         }
         if let Behavior::DragNumber(number) = &mut control.behavior {
             number.text_edit = Some(super::NumericEdit {
-                tx: draft.key.tx,
+                tx: draft.key.tx(),
                 syntax,
                 partial,
             });
@@ -702,10 +702,9 @@ impl BaseRuntime {
         }
         let retry = number.rejected_step(control);
         if retry
-            && control
-                .draft
-                .as_ref()
-                .is_some_and(|draft| draft.source != origin.source || draft.key.seat != origin.seat)
+            && control.draft.as_ref().is_some_and(|draft| {
+                draft.source != origin.source || draft.key.seat() != origin.seat
+            })
         {
             return None;
         }
@@ -774,7 +773,7 @@ impl BaseRuntime {
                         peer,
                         origin,
                         proposal.reason,
-                        Some(TransactionId(key.tx)),
+                        Some(TransactionId(key.tx())),
                     )
                     .is_none()
                 {
@@ -967,8 +966,8 @@ impl BaseRuntime {
         let Some(leader) = draft.scrub else {
             return false;
         };
-        let seat = draft.key.seat;
-        let tx = TransactionId(draft.key.tx);
+        let seat = draft.key.seat();
+        let tx = TransactionId(draft.key.tx());
         let modifiers = tree.input_modifiers_for_seat(surface, seat);
         let linked = leader.scale_speed.is_some();
         let mut crossed = SmallVec::<[_; 4]>::new();
@@ -1070,7 +1069,7 @@ impl BaseRuntime {
                 && control.writable()
                 && control.draft.as_ref().is_some_and(|draft| {
                     draft.matches_nodes(tree, control.root)
-                        && ControlAdmission::Routed(surface, draft.key.seat).allows(tree, draft.target, Interaction::Edit)
+                        && ControlAdmission::Routed(surface, draft.key.seat()).allows(tree, draft.target, Interaction::Edit)
                 })
         }))
     }
@@ -1579,7 +1578,7 @@ impl BaseRuntime {
 
     pub(in crate::runtime) fn number_text_pending(&self, id: ControlId, seat: SeatId) -> bool {
         self.controls[id].draft.as_ref().is_some_and(|draft| {
-            draft.key.seat == seat
+            draft.key.seat() == seat
                 && draft.scrub.is_none()
                 && draft.text.is_some()
                 && draft.phase == DraftPhase::Editing
@@ -1644,7 +1643,7 @@ impl BaseRuntime {
             return;
         };
         let surface = tree.interaction_root(editor.unwrap_or(control.root));
-        let seat = draft.key.seat;
+        let seat = draft.key.seat();
         let text_blurred = editor.is_some_and(|editor| {
             self.number_text_pending(id, seat)
                 && (tree.focused_for_seat(seat) != Some(editor) || !tree.window_has_focus(surface))

@@ -2,28 +2,40 @@
 
 use crate::unit;
 
+/// Tape boundary used to pin an offscreen bearing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompassEdge {
+    /// Bearing falls beyond the left half of the field of view.
     Left,
+    /// Bearing falls beyond the right half of the field of view.
     Right,
 }
 
+/// Vertical bearing relative to the camera's level tolerance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Elevation {
+    /// Above the upper edge of the level band.
     Above,
+    /// Within the symmetric tolerance around the sightline.
     Level,
+    /// Below the lower edge of the level band.
     Below,
 }
 
+/// Horizontal marker placement and vertical direction for a compass skin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompassProjection {
     /// A fraction of the tape width measured from its left edge.
     pub x: f32,
+    /// Shortest signed clockwise heading difference in degrees, with the antipode at −180.
     pub delta_deg: f32,
+    /// Boundary used for clipping, or `None` for a bearing within view.
     pub edge: Option<CompassEdge>,
+    /// Vertical indicator relative to the camera's sightline.
     pub elevation: Elevation,
 }
 
+/// Maps world bearings into a horizontal field of view and a vertical tolerance band.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompassTape {
     horizontal_fov_deg: f32,

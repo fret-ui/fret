@@ -32,10 +32,7 @@ impl Panel {
                 &mut tree,
                 &mut store,
                 entry,
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         base.attach(&mut tree, &mut store, &mount).unwrap();

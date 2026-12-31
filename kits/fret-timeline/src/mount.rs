@@ -27,6 +27,7 @@ pub struct TimelinePanes {
 }
 
 impl TimelinePanes {
+    /// Captures live occupants only for nodes bearing the corresponding timeline tag.
     pub fn bind(
         tree: &UiTree,
         mounted: &MountedBundle,
@@ -147,6 +148,7 @@ impl<Key: PartialEq, const N: usize> Publication<Key, N> {
 }
 
 impl TimelineMount {
+    /// Interns paths under the supplied namespace and chooses the ruler label format.
     pub fn new(store: &mut DataStore, namespace: &str, ruler_labels: RulerLabel) -> Self {
         let mut path = |name| store.path(&format!("{namespace}.{name}"));
         Self {

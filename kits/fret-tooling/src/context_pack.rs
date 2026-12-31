@@ -19,7 +19,9 @@ use crate::{
     project_docs::{SourceModules, component_slots, name, payload_signature, token_fields},
 };
 
+/// Wire revision for serialized authoring references.
 pub const CONTEXT_PACK_SCHEMA_VERSION: u32 = 1;
+/// Estimated token budget for a compact context pack.
 pub const CONTEXT_PACK_TOKEN_LIMIT: usize = 1_200;
 
 const GRAMMAR: &[&str] = &[
@@ -84,6 +86,7 @@ impl ContextPack {
         serde_json::to_string(self)
     }
 
+    /// Renders the selected grammar, contracts and symbol details as plain text.
     pub fn to_text(&self) -> String {
         let mut output = format!("Fret context pack v{}\n", self.schema_version);
         for (title, lines) in [("Grammar", self.grammar), ("Contracts", self.contracts)] {

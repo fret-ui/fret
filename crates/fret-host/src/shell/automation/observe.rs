@@ -183,10 +183,7 @@ pub(super) fn capture(
             &ui.tree,
             ui.root,
             text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: f64::from(scale),
-            },
+            GraftTarget::new(TreeId::ROOT, f64::from(scale)),
         )
         .try_into()
         .map_err(|_| Error::Projection)?;

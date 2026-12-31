@@ -340,8 +340,8 @@ export component Main() {
             .consumed
     );
     let frame = scene.store.publish_frame(&mut scene.tree, []).unwrap();
-    let [published] = frame.actions.as_slice() else {
-        panic!("expected one published action, got {:?}", frame.actions)
+    let [published] = frame.actions() else {
+        panic!("expected one published action, got {:?}", frame.actions())
     };
     assert!(
         matches!(&published.action, UiAction::Trigger { source, action, payload: Some(payload), .. }

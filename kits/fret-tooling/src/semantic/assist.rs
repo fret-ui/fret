@@ -22,29 +22,46 @@ use crate::{
     project_docs::payload_signature,
 };
 
+/// Category of a suggested source completion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CompletionKind {
+    /// Instantiable tag at a node site.
     Tag,
+    /// Property accepted at this location.
     Property,
+    /// Port exposed by a component contract.
     Port,
+    /// Part name available on the current owner.
     Part,
+    /// Event that can be handled here.
     Event,
+    /// Output readable from a component.
     Output,
+    /// Directive allowed at the attachment site.
     Directive,
+    /// Value suitable for the current expression.
     Value,
+    /// Declaration visible in the current scope.
     Symbol(SymbolKind),
 }
 
+/// Editor suggestion with display and classification metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
+    /// Spelling presented in the suggestion list.
     pub label: String,
+    /// Role of the proposed candidate.
     pub kind: CompletionKind,
+    /// Additional type or usage information.
     pub detail: String,
 }
 
+/// Contextual documentation for a source occurrence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hover {
+    /// Range to highlight while showing this hover.
     pub span: Span,
+    /// Documentation rendered for the selected source site.
     pub contents: String,
 }
 

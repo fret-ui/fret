@@ -134,11 +134,9 @@ fn declarative_emitter_shapes_sample_their_geometry() {
     ];
     for shape in shapes {
         let mut pool = UiParticlePool::with_capacity(48, 11);
-        let config = EmitterConfig {
-            shape,
-            radial_velocity: RangeF32::constant(3.0),
-            ..Default::default()
-        };
+        let mut config = EmitterConfig::default();
+        config.shape = shape;
+        config.radial_velocity = RangeF32::constant(3.0);
         assert_eq!(pool.emit_burst(48, &config), 48);
         for particle in pool.particles() {
             let [x, y] = particle.position;
@@ -472,10 +470,8 @@ fn invalid_frame_times_and_rates_do_not_feed_an_emitter() {
 #[test]
 fn reduced_count_scales_bursts_and_accumulates_fractional_streams() {
     let mut pool = UiParticlePool::with_capacity(16, 19);
-    let config = EmitterConfig {
-        lifetime: RangeF32::constant(0.25),
-        ..Default::default()
-    };
+    let mut config = EmitterConfig::default();
+    config.lifetime = RangeF32::constant(0.25);
     pool.set_reduced_motion_policy(ReducedMotionPolicy::ScaleCount(0.25));
     assert_eq!(pool.emit_burst(8, &config), 2);
     pool.add_emitter(ParticleEmitter::new(config, 4.0).with_duration(1.0));

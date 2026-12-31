@@ -199,7 +199,7 @@ export component MinimalPicker() {
                 );
                 let events: Vec<_> = picker.drain_events().collect();
                 assert!(matches!(events.as_slice(), [ColorPickerEvent::Edit(edit)]
-                    if edit.phase == EditPhase::Commit && edit.before == before && edit.after == picker.picker().linear()));
+                    if edit.phase() == EditPhase::Commit && edit.before() == before && edit.after() == picker.picker().linear()));
                 pump(&mut ui);
                 a11y.update(&ui);
                 let numeric = a11y.node(axis).data().numeric_value().unwrap();
@@ -248,7 +248,7 @@ export component MinimalPicker() {
         press(&mut ui, &mut picker, "saved_swatch");
         assert_eq!(picker.picker().linear(), hdr);
         assert!(picker.drain_events().any(|event| matches!(event,
-            ColorPickerEvent::Edit(edit) if edit.kind == ColorEditKind::OneShot && edit.after == hdr
+            ColorPickerEvent::Edit(edit) if edit.kind() == ColorEditKind::OneShot && edit.after() == hdr
         )));
         press(&mut ui, &mut picker, "eyedropper");
         let request = picker
@@ -547,14 +547,14 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
     let commits: Vec<_> = picker
         .drain_events()
         .filter_map(|event| match event {
-            ColorPickerEvent::Edit(edit) if edit.phase == EditPhase::Commit => Some(edit),
+            ColorPickerEvent::Edit(edit) if edit.phase() == EditPhase::Commit => Some(edit),
             _ => None,
         })
         .collect();
     let [edit] = commits.as_slice() else {
         panic!("expected one committed color edit, got {commits:?}");
     };
-    assert_eq!(edit.after, chosen);
+    assert_eq!(edit.after(), chosen);
     assert!(
         ui.with_mount(|tree, _, _, mount| {
             picker.dispatch_authored_edit(tree, mount, *edit, ChangeSource::Mouse, SeatId::PRIMARY)
@@ -577,7 +577,7 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
             path,
             None,
             payload["value"].clone(),
-            &mut ReflectedSink(&mut targets),
+            &mut ReflectedSink::new(&mut targets),
         )
         .unwrap();
     assert!(
@@ -610,7 +610,10 @@ fn property_inspector_emits_color_updates_and_reverts_model_overrides() {
     assert_eq!(name, "reset_override");
     assert_eq!(path.as_str(), Some("tint"));
     controller
-        .revert_override(path.as_str().unwrap(), &mut ReflectedSink(&mut targets))
+        .revert_override(
+            path.as_str().unwrap(),
+            &mut ReflectedSink::new(&mut targets),
+        )
         .unwrap();
     assert!(targets.0.iter().all(|tint| tint.override_color.is_none()));
     ui.with_mount(|tree, store, _, mount| {
@@ -705,7 +708,7 @@ fn open_workbench_color_picker_locks_all_editors_when_props_change() {
         assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
         assert_eq!(picker.picker().linear(), initial);
         assert!(!picker.drain_events().any(
-            |event| matches!(event, ColorPickerEvent::Edit(edit) if edit.phase == EditPhase::Commit)
+            |event| matches!(event, ColorPickerEvent::Edit(edit) if edit.phase() == EditPhase::Commit)
         ));
         for part in tracks.into_iter().chain(numbers).chain([hex]) {
             assert!(!ui.tree.can_interact_in(surface, part, Interaction::Edit));
@@ -820,14 +823,14 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
                     &ui.tree,
                     ui.mounted().unwrap(),
                     edit,
-                    &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+                    &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
                 )
                 .unwrap();
-            assert_eq!(result.is_some(), edit.phase == EditPhase::Commit);
-            if edit.phase == EditPhase::Commit {
+            assert_eq!(result.is_some(), edit.phase() == EditPhase::Commit);
+            if edit.phase() == EditPhase::Commit {
                 commits += 1;
                 for color in &mut expected {
-                    match edit.kind {
+                    match edit.kind() {
                         ColorEditKind::Exposure {
                             stops,
                             session: true,
@@ -841,7 +844,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
                             );
                         }
                         ColorEditKind::Alpha { session: true } if index == 1 => {
-                            color.a = edit.after.a
+                            color.a = edit.after().a
                         }
                         kind => panic!("unexpected edit on {part}: {kind:?}"),
                     }
@@ -927,7 +930,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
     assert!(!inspector.color_target_is_current(&target, &ui.tree, ui.mounted().unwrap()));
     for event in picker.drain_events() {
         if let ColorPickerEvent::Edit(edit) = event {
-            assert_ne!(edit.phase, EditPhase::Commit);
+            assert_ne!(edit.phase(), EditPhase::Commit);
             assert!(
                 inspector
                     .route_color_edit(
@@ -935,7 +938,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
                         &ui.tree,
                         ui.mounted().unwrap(),
                         edit,
-                        &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+                        &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
                     )
                     .unwrap()
                     .is_none()

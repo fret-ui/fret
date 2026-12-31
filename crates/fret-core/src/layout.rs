@@ -5522,13 +5522,7 @@ mod tests {
             .unwrap();
         tree.set_split_scope(
             root,
-            Some(SplitScopeConfig {
-                ratio: 0.5,
-                min_split: 0.0,
-                max_split: f32::INFINITY,
-                min_field: 0.0,
-                leaf_min: 0.0,
-            }),
+            Some(SplitScopeConfig::new(0.5, 0.0, f32::INFINITY, 0.0, 0.0)),
         )
         .unwrap();
         tree.set_split_lead(lead, true).unwrap();
@@ -5659,13 +5653,7 @@ mod tests {
             .unwrap();
         tree.set_split_scope(
             root,
-            Some(SplitScopeConfig {
-                ratio: 0.5,
-                min_split: 0.0,
-                max_split: f32::INFINITY,
-                min_field: 0.0,
-                leaf_min: 0.0,
-            }),
+            Some(SplitScopeConfig::new(0.5, 0.0, f32::INFINITY, 0.0, 0.0)),
         )
         .unwrap();
         tree.set_split_lead(lead, true).unwrap();

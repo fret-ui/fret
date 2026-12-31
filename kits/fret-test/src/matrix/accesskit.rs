@@ -51,10 +51,7 @@ impl LiveAccessKit {
 
     pub(super) fn publish(&mut self, ui: &mut FretTester, parity: bool) -> Result<(), StepError> {
         let root = ui.root();
-        let target = GraftTarget {
-            tree_id: WINDOW,
-            scale: f64::from(ui.scale_factor()),
-        };
+        let target = GraftTarget::new(WINDOW, f64::from(ui.scale_factor()));
         let focused = ui.tree.window_has_focus(root);
         if parity
             && self

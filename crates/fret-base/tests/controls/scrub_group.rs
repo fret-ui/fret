@@ -201,7 +201,7 @@ fn swept_siblings_share_the_baselines_and_terminal_transaction() {
             .unwrap()
             .edit_key()
             .unwrap();
-        assert_eq!(key.tx, tx.0);
+        assert_eq!(key.tx(), tx.0);
         assert!(ui.base.acknowledge_write(
             &mut ui.tree,
             &mut ui.store,
@@ -355,7 +355,7 @@ fn rejection_retires_the_whole_pending_scrub() {
         }
     ));
     assert_eq!(ui.accepted(), [10.0, 20.0, 30.0, 40.0]);
-    assert!(ui.base.state(b.control).unwrap().issue().is_some());
+    assert!(ui.base.state(b.control()).unwrap().issue().is_some());
     assert!(
         ui.controls
             .iter()
@@ -436,7 +436,7 @@ fn read_only_siblings_are_skipped_and_local_members_share_the_receipt_barrier() 
     ui.pointer(PointerPhase::Move([10.0, 65.0]), [22.0, 77.0]);
     let x = ui.base.state(ui.controls[0]).unwrap().edit_key().unwrap();
     let z = ui.base.state(ui.controls[2]).unwrap().edit_key().unwrap();
-    assert_eq!(x.tx, z.tx);
+    assert_eq!(x.tx(), z.tx());
     assert!(ui.base.state(ui.controls[1]).unwrap().edit_key().is_none());
     assert!(ui.edits().iter().all(|edit| edit.2 == VectorChannel::X));
     ui.pointer(PointerPhase::Up(PointerButton::Primary), [22.0, 77.0]);

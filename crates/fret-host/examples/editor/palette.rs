@@ -340,7 +340,7 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
             {
                 return None;
             }
-            Some((fuzzy_match(row.label(), query.trim())?.score, row))
+            Some((fuzzy_match(row.label(), query.trim())?.score(), row))
         })
         .collect();
     matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label().cmp(b.1.label())));

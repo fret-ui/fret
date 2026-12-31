@@ -52,10 +52,7 @@ fn mount(blueprint: UiBlueprint, story: &Story<'_>) -> FretTester {
         (width, height),
         standard_tags(),
         store,
-        MountOptions {
-            input_roles,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.input_roles = input_roles),
     )
     .unwrap_or_else(|error| panic!("{}: {error}", story.uri));
     ui.set_screen_overlay(true);
@@ -185,7 +182,7 @@ fn mount_story_batch(batch: usize, batches: usize) {
         fret_test::check_a11y_invariants(&snapshot).unwrap_or_else(|errors| {
             let mount = ui.mounted().unwrap();
             let sources: Vec<_> = snapshot
-                .nodes
+                .nodes()
                 .iter()
                 .filter(|node| {
                     let prefix = format!("{:?} ", node.id);
@@ -459,7 +456,7 @@ fn replay_toggle(ui: &mut FretTester, finder: Finder<'_>, path: &str, role: Sema
             panic!("expected one trigger for {finder:?}, got {nodes:?}");
         };
         let semantic = &snapshot
-            .nodes
+            .nodes()
             .iter()
             .find(|node| node.id == *id)
             .unwrap()
@@ -476,10 +473,7 @@ fn replay_toggle(ui: &mut FretTester, finder: Finder<'_>, path: &str, role: Sema
                     &ui.tree,
                     ui.root(),
                     &mut fret_core::text::TextLayoutCache::new(),
-                    fret_a11y::GraftTarget {
-                        tree_id: TreeId::ROOT,
-                        scale: 1.0,
-                    },
+                    fret_a11y::GraftTarget::new(TreeId::ROOT, 1.0),
                 )
                 .pop()
                 .unwrap();

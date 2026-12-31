@@ -63,11 +63,13 @@ impl InkPoolCounts {
         }
     }
 
+    /// Returns the upper bound for static RGBA indices.
     #[inline]
     pub const fn static_ink_count(self) -> u32 {
         self.static_ink_count
     }
 
+    /// Returns the upper bound for static gradient indices.
     #[inline]
     pub const fn static_grad_count(self) -> u32 {
         self.static_grad_count
@@ -101,6 +103,7 @@ impl ThemeContextId {
         self.0
     }
 
+    /// Whether this handle selects the unpatched theme.
     #[inline]
     pub const fn is_base(self) -> bool {
         self.0 == 0
@@ -133,6 +136,7 @@ pub enum ThemePatchValueKind {
 }
 
 impl ThemePatchValueKind {
+    /// Decodes a static value representation, rejecting unknown tags.
     #[inline]
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
@@ -148,12 +152,19 @@ impl ThemePatchValueKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ThemePatchContextDesc {
+    /// Hash of the canonical patch used for deduplication.
     pub canonical_hash: u64,
+    /// First row in the shared override entry table.
     pub entry_offset: u32,
+    /// Number of contiguous overrides in this context.
     pub entry_count: u16,
+    /// Token schema targeted by the patch.
     pub schema_id: u16,
+    /// Affected paint, text metric and layout domains.
     pub diff_mask: u8,
+    /// Context options including high contrast.
     pub flags: u8,
+    /// One-based handle for this patched context.
     pub context_id: ThemeContextId,
 }
 
@@ -161,9 +172,13 @@ pub struct ThemePatchContextDesc {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ThemePatchEntryDesc {
+    /// Slot to override in the context’s schema.
     pub target_slot: u16,
+    /// Expected ABI type of the target slot.
     pub slot_type_tag: u8,
+    /// Encoding used to interpret the payload.
     pub value_kind: ThemePatchValueKind,
+    /// Four value words interpreted according to the encoding.
     pub payload: [u32; 4],
 }
 
@@ -177,16 +192,19 @@ pub struct VerifiedThemePatchTable<'a> {
 }
 
 impl<'a> VerifiedThemePatchTable<'a> {
+    /// Returns the number of distinct patched contexts.
     #[inline]
     pub const fn context_count(&self) -> u32 {
         self.context_count
     }
 
+    /// Returns the override row count across all patches.
     #[inline]
     pub const fn total_entry_count(&self) -> u32 {
         self.total_entry_count
     }
 
+    /// Decodes a patched context by zero-based table index.
     pub fn context(&self, idx: usize) -> Option<ThemePatchContextDesc> {
         let off = idx.checked_mul(THEME_PATCH_CONTEXT_LEN)?;
         let raw = SafeBytes(self.context_bytes).slice(off, THEME_PATCH_CONTEXT_LEN)?;
@@ -202,10 +220,12 @@ impl<'a> VerifiedThemePatchTable<'a> {
         })
     }
 
+    /// Resolves a non-base handle to its patch descriptor.
     pub fn context_by_id(&self, id: ThemeContextId) -> Option<ThemePatchContextDesc> {
         self.context(id.patch_index()?)
     }
 
+    /// Decodes an override by absolute row index in the shared table.
     pub fn entry(&self, idx: usize) -> Option<ThemePatchEntryDesc> {
         let off = idx.checked_mul(THEME_PATCH_ENTRY_LEN)?;
         let raw = SafeBytes(self.entry_bytes).slice(off, THEME_PATCH_ENTRY_LEN)?;

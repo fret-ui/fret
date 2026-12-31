@@ -109,7 +109,7 @@ export component Main() {
                 .check_layout_anomalies()
                 .into_iter()
                 .map(|anomaly| {
-                    let node = snapshot.nodes.iter().find(|node| node.id == anomaly.node);
+                    let node = snapshot.nodes().iter().find(|node| node.id == anomaly.node);
                     let source = ui.mounted().and_then(|mount| {
                         Some((mount.tag(anomaly.node)?, mount.source_span(anomaly.node)?))
                     });

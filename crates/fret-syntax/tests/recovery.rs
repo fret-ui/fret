@@ -582,10 +582,7 @@ fn invalid_edit_diagnostics_anchor_to_valid_boundaries() {
 
 #[test]
 fn byte_budget_rejects_inputs_and_edits_without_a_new_snapshot() {
-    let limits = ParseLimits {
-        max_bytes: 32,
-        ..ParseLimits::default()
-    };
+    let limits = ParseLimits::default().with(|options| options.max_bytes = 32);
     let rejected = parse_with_limits(&"x".repeat(33), limits);
     assert_eq!(
         rejected.diagnostics()[0].code,
@@ -621,10 +618,7 @@ fn lexical_error_budget_preserves_healthy_prefix() {
     let source = format!("{prefix}{tail}");
     let parsed = parse_with_limits(
         &source,
-        ParseLimits {
-            max_errors: 2,
-            ..ParseLimits::default()
-        },
+        ParseLimits::default().with(|options| options.max_errors = 2),
     );
     assert_lossless(&parsed, &source);
     let children: Vec<_> = parsed.root().children().collect();
@@ -646,10 +640,7 @@ fn lexical_error_budget_preserves_healthy_prefix() {
         "@fret(1)\ncomponent Good() {}\ncomponent Broken() { hi ??? unread }\ncomponent Tail() {}";
     let parsed = parse_with_limits(
         source,
-        ParseLimits {
-            max_errors: 1,
-            ..ParseLimits::default()
-        },
+        ParseLimits::default().with(|options| options.max_errors = 1),
     );
     assert_lossless(&parsed, source);
     let root = parsed.root();
@@ -696,10 +687,7 @@ fn dense_sources_bound_lexer_storage_and_incremental_edits_match_cold() {
     assert_eq!(lexed.truncation, Some((2 * token_budget) as u32));
     assert_eq!(lexed.tokens.len(), token_budget + 2);
 
-    let limits = ParseLimits {
-        max_depth: 12,
-        ..limits
-    };
+    let limits = limits.with(|options| options.max_depth = 12);
     let source = format!("{prefix}{}", "(".repeat(4096));
     let lexed = lexer::lex(&source, limits);
     assert_eq!(
@@ -747,11 +735,10 @@ fn depth_and_error_budgets_leave_a_lossless_tree() {
         "@fret(1)\ncomponent C() { on x => { emit reset({??? 𐐷\0\r\u{202e}".into(),
     ];
     for (max_depth, max_errors) in [(0, 1), (8, 2), (32, 4), (128, 128), (usize::MAX, 8)] {
-        let limits = ParseLimits {
-            max_depth,
-            max_errors,
-            ..ParseLimits::default()
-        };
+        let limits = ParseLimits::default().with(|options| {
+            options.max_depth = max_depth;
+            options.max_errors = max_errors;
+        });
         for source in &cases {
             let p = parse_with_limits(source, limits);
             assert!(!p.is_ok());
@@ -775,11 +762,10 @@ fn malformed_syntax_mutations_are_bounded_and_lossless() {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
             source.push_str(symbols[(seed >> 32) as usize % symbols.len()]);
         }
-        let limits = ParseLimits {
-            max_depth: 24,
-            max_errors: 8,
-            ..ParseLimits::default()
-        };
+        let limits = ParseLimits::default().with(|options| {
+            options.max_depth = 24;
+            options.max_errors = 8;
+        });
         let parsed = parse_with_limits(&source, limits);
         assert_lossless(&parsed, &source);
         assert!(parsed.diagnostics().len() <= limits.max_errors);
@@ -813,11 +799,10 @@ fn truncated_sources_round_trip_at_every_character_boundary() {
 
 #[test]
 fn unmatched_token_tree_closers_progress_with_a_zero_depth_budget() {
-    let limits = ParseLimits {
-        max_depth: 0,
-        max_errors: usize::MAX,
-        ..ParseLimits::default()
-    };
+    let limits = ParseLimits::default().with(|options| {
+        options.max_depth = 0;
+        options.max_errors = usize::MAX;
+    });
     let source = ")]}";
     let parsed = index_token_tree_with_limits(source, limits);
     assert_lossless(&parsed, source);

@@ -60,11 +60,10 @@ impl LiveTurnHarness {
                 &mut tree,
                 &mut store,
                 "Scene",
-                MountOptions {
-                    track_changes: true,
-                    environment: fret_data::patch::EnvironmentScope::Initial(environment),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.track_changes = true;
+                    options.environment = fret_data::patch::EnvironmentScope::Initial(environment);
+                }),
             )
             .expect("mount scene");
         controls

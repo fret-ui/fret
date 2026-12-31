@@ -171,7 +171,7 @@ fn descriptions_compose_and_retire_independently_of_primary_semantics() {
         .unwrap();
     let snapshot = tree.snapshot(SnapshotMode::Public);
     let resolved = &snapshot
-        .nodes
+        .nodes()
         .iter()
         .find(|node| node.id == editor)
         .unwrap()
@@ -275,7 +275,7 @@ fn public_snapshots_clear_validation_links_to_private_targets() {
         .unwrap();
     let snapshot = |tree: &UiTree| {
         tree.snapshot(SnapshotMode::Public)
-            .nodes
+            .into_nodes()
             .into_iter()
             .find(|node| node.id == control)
             .unwrap()
@@ -803,7 +803,7 @@ fn inherited_hidden_headers_and_parents_leave_no_snapshot_relations() {
         tree.set_aria_hidden(wrapper, hidden);
         let snapshot = tree.snapshot(SnapshotMode::Public);
         let sem = &snapshot
-            .nodes
+            .nodes()
             .iter()
             .find(|n| n.id == cell)
             .unwrap()

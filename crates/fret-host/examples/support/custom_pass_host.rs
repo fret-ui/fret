@@ -549,10 +549,7 @@ impl<S: CustomPassScene> HostedOverlay<S> {
             tree,
             root,
             text,
-            GraftTarget {
-                tree_id: accesskit::TreeId::ROOT,
-                scale: self.window.scale_factor(),
-            },
+            GraftTarget::new(accesskit::TreeId::ROOT, self.window.scale_factor()),
             |update| self.adapter.update_if_active(update),
         );
         self.scene.after_draw();

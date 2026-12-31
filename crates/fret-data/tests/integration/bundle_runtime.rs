@@ -1782,13 +1782,10 @@ export component ModHost() { Items() { export part card = item } }
         let before_frame = mount.pool_watermark();
         assert_ne!(before_frame, watermark);
         assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.5);
-        let usage = ModFrameUsage {
-            resources: ModRuntimeUsage {
-                texture_atlas_bytes: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let usage = ModFrameUsage::default().with(|config| {
+            config.resources =
+                ModRuntimeUsage::default().with(|options| options.texture_atlas_bytes = 1)
+        });
         assert_eq!(
             tree.record_mod_runtime_usage(second, usage),
             Some(ModRuntimeState::Quarantined)

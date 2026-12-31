@@ -53,19 +53,14 @@ impl Rig {
     fn send(&mut self, event: InputEvent) -> Result<()> {
         let ui = &mut self.ui;
         let mut response = dispatch_input(
-            InputTarget {
-                tree: &mut ui.tree,
-                store: &mut ui.store,
-                controls: &mut ui.controls,
-                root: ui.root,
-                active_touches: &mut Vec::new(),
-            },
-            DriverInput {
-                event: &event,
-                origin: InputOrigin::Real,
-                scroll: None,
-                pointer: (None, None),
-            },
+            InputTarget::new(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.controls,
+                ui.root,
+                &mut Vec::new(),
+            ),
+            DriverInput::new(&event, InputOrigin::Real),
             |_| None,
         );
         let _ = ui.settle_input_with_app(

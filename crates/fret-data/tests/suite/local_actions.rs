@@ -320,7 +320,7 @@ export component Main() { button &save { on click => emit save(7) } }
         assert!(tree.trigger(save, &EventKind::Click, ChangeSource::Mouse));
         mount.flush(&mut tree, &mut store).unwrap();
         let batch = store.publish_frame(&mut tree, []).unwrap();
-        assert!(batch.confirmations.is_empty());
+        assert!(batch.confirmations().is_empty());
         let actions: Vec<_> = batch.into_actions().collect();
         if granted {
             assert!(
@@ -446,7 +446,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(mount.named_output("name"), Some(&"original".into()));
@@ -534,7 +534,7 @@ export component Main() {
     }
     let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let samples: Vec<_> = batch
-        .actions
+        .actions()
         .iter()
         .map(|event| {
             let UiAction::Trigger {
@@ -664,7 +664,7 @@ fn local_edit_groups_apply_together_or_retire_with_a_peer() {
         for (node, path, before) in [(old, old_path, true), (next, next_path, false)] {
             let occupant = tree.occupant_id(node).unwrap();
             for (phase, value) in [(EditPhase::Begin, before), (EditPhase::Commit, !before)] {
-                let mut proposal = CoreEditProposal::absolute(
+                let proposal = CoreEditProposal::absolute(
                     tx,
                     phase,
                     value.into(),
@@ -672,9 +672,9 @@ fn local_edit_groups_apply_together_or_retire_with_a_peer() {
                     SeatId::PRIMARY,
                     tree.surface_origin(root),
                 )
-                .with_occupant(occupant);
-                proposal.writer = Some(WriterAuthority::MountedLocalPath(path));
-                proposal.address_revision = store.revision(path);
+                .with_occupant(occupant)
+                .with_writer(WriterAuthority::MountedLocalPath(path))
+                .with_address_revision(store.revision(path));
                 assert!(tree.queue_path_proposal(
                     occupant,
                     path,
@@ -689,19 +689,19 @@ fn local_edit_groups_apply_together_or_retire_with_a_peer() {
             assert!(tree.retire_occupant(next).is_some());
         }
         let batch = store.publish_frame(&mut tree, []).unwrap();
-        assert!(batch.actions.is_empty());
+        assert!(batch.actions().is_empty());
         assert_eq!(store.get(old_path), Some(&UiValue::Bool(retire)));
         assert_eq!(store.get(next_path), Some(&UiValue::Bool(!retire)));
         if retire {
-            let [survivor] = batch.settlements.as_slice() else {
+            let [survivor] = batch.settlements() else {
                 panic!("expected one receipt, got {batch:?}")
             };
-            assert_eq!(survivor.occupant.node, old);
-            assert_eq!(survivor.outcome, SettlementOutcome::Retired);
+            assert_eq!(survivor.occupant().node, old);
+            assert_eq!(survivor.outcome(), SettlementOutcome::Retired);
         } else {
-            assert_eq!(batch.settlements.len(), 2);
-            assert!(batch.settlements.iter().all(|receipt| receipt.tx == tx
-                && matches!(receipt.outcome, SettlementOutcome::Applied { .. })));
+            assert_eq!(batch.settlements().len(), 2);
+            assert!(batch.settlements().iter().all(|receipt| receipt.tx() == tx
+                && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })));
         }
     }
 }
@@ -825,7 +825,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -954,10 +954,8 @@ fn event_provenance_uses_the_originating_seat_while_presentation_roles_remain_sc
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                input_roles: vec![("player".into(), seat)],
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.input_roles = vec![("player".into(), seat)]),
         )
         .unwrap();
     let root = mount.root();
@@ -1052,10 +1050,8 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                input_roles: vec![("player".into(), gamepad)],
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.input_roles = vec![("player".into(), gamepad)]),
         )
         .unwrap();
     let button = mount.named_node("probe").unwrap();
@@ -1139,10 +1135,8 @@ export component Main() {
         &mut tree,
         &mut store,
         "Main",
-        MountOptions {
-            input_roles: vec![("player".into(), SeatId(1))],
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.input_roles = vec![("player".into(), SeatId(1))]),
     )
     .unwrap();
     let root = mount.root();
@@ -1202,10 +1196,8 @@ fn queued_input_events_are_invalidated_by_role_rebind_and_seat_reuse() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                input_roles: vec![("player".into(), first)],
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.input_roles = vec![("player".into(), first)]),
         )
         .unwrap();
     let button = mount.named_node("player_save").unwrap();
@@ -1217,7 +1209,7 @@ fn queued_input_events_are_invalidated_by_role_rebind_and_seat_reuse() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(tree.trigger_for_seat(button, &EventKind::Click, ChangeSource::Gamepad, second));
@@ -1234,7 +1226,7 @@ fn queued_input_events_are_invalidated_by_role_rebind_and_seat_reuse() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(tree.trigger_for_seat(button, &EventKind::Click, ChangeSource::Gamepad, second));
@@ -1272,10 +1264,8 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                input_roles: vec![("player".into(), SeatId(1))],
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.input_roles = vec![("player".into(), SeatId(1))]),
         )
         .unwrap();
     let root = mount.root();
@@ -1284,7 +1274,7 @@ export component Main() {
     let surface = tree.surface_origin(root);
     let route = mount.event_route(&tree, node, &EventKind::Click).unwrap();
     let queue = |tree: &mut UiTree, tx, seat| {
-        let mut proposal = CoreEditProposal::absolute(
+        let proposal = CoreEditProposal::absolute(
             tx,
             EditPhase::Commit,
             0.5.into(),
@@ -1292,8 +1282,8 @@ export component Main() {
             seat,
             surface,
         )
-        .with_occupant(occupant);
-        proposal.readback_prop = Some("opacity");
+        .with_occupant(occupant)
+        .with_readback_prop("opacity");
         assert!(route.dispatch_proposal(
             tree,
             node,
@@ -1319,21 +1309,17 @@ export component Main() {
         .set_input_role(&tree, &mut store, "player", SeatId::PRIMARY)
         .unwrap();
     assert!(!tree.queued_authored_input().0[0].1.input_is_current(&tree));
-    let retired = EditSettlement {
-        tx,
-        occupant,
-        outcome: SettlementOutcome::Retired,
-    };
+    let retired = EditSettlement::new(tx, occupant, SettlementOutcome::Retired);
     let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    assert!(batch.actions.is_empty());
-    assert_eq!(batch.settlements, [retired]);
+    assert!(batch.actions().is_empty());
+    assert_eq!(batch.settlements(), [retired]);
     assert_eq!(tree.style(node).unwrap().opacity, 1.0);
     assert_eq!(store.take_edit_settlement_for(occupant, tx), Some(retired));
     assert!(
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .settlements
+            .settlements()
             .is_empty()
     );
 
@@ -1342,15 +1328,11 @@ export component Main() {
     let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert!(
         matches!(
-            batch.settlements.as_slice(),
-            [EditSettlement {
-                tx,
-                occupant: occ,
-                outcome: SettlementOutcome::Applied { .. },
-            }] if *tx == fresh && *occ == occupant
+            batch.settlements(),
+            [receipt] if receipt.tx() == fresh && receipt.occupant() == occupant && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
         ),
         "{:?}",
-        batch.settlements
+        batch.settlements()
     );
     assert_eq!(tree.style(node).unwrap().opacity, 0.25);
 }
@@ -1384,10 +1366,8 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                input_roles: vec![("player".into(), first)],
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.input_roles = vec![("player".into(), first)]),
         )
         .unwrap();
     let root = mount.root();
@@ -1427,7 +1407,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(tree.trigger_for_seat(
@@ -1442,7 +1422,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(find_button(&tree, &mount), button);

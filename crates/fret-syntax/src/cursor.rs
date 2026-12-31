@@ -15,7 +15,9 @@ pub struct GreenCursor<'a> {
 /// A borrowed child in the same source snapshot.
 #[derive(Clone, Copy, Debug)]
 pub enum GreenElementRef<'a> {
+    /// Cursor into a nested production.
     Node(GreenCursor<'a>),
+    /// Borrowed leaf, including trivia.
     Token(GreenTokenRef<'a>),
 }
 
@@ -39,18 +41,23 @@ impl Parse {
 }
 
 impl<'a> GreenCursor<'a> {
+    /// Returns the production at the cursor.
     pub fn kind(self) -> SyntaxKind {
         self.node.kind()
     }
+    /// Returns the subtree’s absolute UTF-8 byte span.
     pub fn range(self) -> TextRange {
         TextRange::new(self.offset, self.offset + self.node.text_len())
     }
+    /// Borrows the source covered by this subtree.
     pub fn text(self) -> &'a str {
         &self.source[self.offset as usize..self.range().end as usize]
     }
+    /// Borrows the underlying position-independent tree.
     pub fn green(self) -> &'a GreenNode {
         self.node
     }
+    /// Visits direct children in source order, including trivia and recovery tokens.
     pub fn children_with_tokens(self) -> impl ExactSizeIterator<Item = GreenElementRef<'a>> + 'a {
         let mut next = self.offset;
         let source = self.source;
@@ -71,6 +78,7 @@ impl<'a> GreenCursor<'a> {
             }
         })
     }
+    /// Visits direct subtrees in source order, skipping leaves.
     pub fn children(self) -> impl Iterator<Item = Self> + 'a {
         self.children_with_tokens().filter_map(|child| match child {
             GreenElementRef::Node(node) => Some(node),
@@ -79,29 +87,35 @@ impl<'a> GreenCursor<'a> {
     }
 }
 impl<'a> GreenTokenRef<'a> {
+    /// Returns the lexical or recovery category.
     pub fn kind(self) -> SyntaxKind {
         self.kind
     }
+    /// Returns the token’s absolute byte span.
     pub fn range(self) -> TextRange {
         self.range
     }
+    /// Borrows the original spelling, empty for a missing token.
     pub fn text(self) -> &'a str {
         self.text
     }
 }
 impl<'a> GreenElementRef<'a> {
+    /// Returns the child’s syntactic or lexical category.
     pub fn kind(self) -> SyntaxKind {
         match self {
             Self::Node(n) => n.kind(),
             Self::Token(t) => t.kind(),
         }
     }
+    /// Returns the child’s absolute byte span.
     pub fn range(self) -> TextRange {
         match self {
             Self::Node(n) => n.range(),
             Self::Token(t) => t.range(),
         }
     }
+    /// Borrows the child’s source slice without copying.
     pub fn text(self) -> &'a str {
         match self {
             Self::Node(n) => n.text(),

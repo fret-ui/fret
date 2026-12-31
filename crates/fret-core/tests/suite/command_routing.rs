@@ -131,10 +131,8 @@ fn pending_chords_are_independent_by_seat_and_domain() {
                 repeat: false,
             },
             Default::default(),
-            PointerDispatchOptions {
-                device: (seat == second).then_some(second_keyboard),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default()
+                .with(|options| options.device = (seat == second).then_some(second_keyboard)),
         );
         tree.last_routing_verdict_for(surface, seat)
     };

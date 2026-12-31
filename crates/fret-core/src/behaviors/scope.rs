@@ -90,16 +90,40 @@ pub enum ScopeExtent {
 /// A non-modal presentation admitted into an otherwise containing focus scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusScopeBranch {
+    scope: ScopeId,
+    branch: OccupantId,
+    opening_generation: u64,
+}
+
+impl FocusScopeBranch {
+    /// Binds a branch admission to one opening of its scope.
+    pub fn new(scope: ScopeId, branch: OccupantId, opening_generation: u64) -> Self {
+        Self {
+            scope,
+            branch,
+            opening_generation,
+        }
+    }
+
     /// Containing focus scope that admitted the branch.
-    pub scope: ScopeId,
+    pub fn scope(&self) -> ScopeId {
+        self.scope
+    }
+
     /// Occupant of the admitted presentation root.
-    pub branch: OccupantId,
+    pub fn branch(&self) -> OccupantId {
+        self.branch
+    }
+
     /// Opening generation for which the admission remains valid.
-    pub opening_generation: u64,
+    pub fn opening_generation(&self) -> u64 {
+        self.opening_generation
+    }
 }
 
 /// Independent routing rules of a registered scope boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ScopePolicy {
     /// Keeps sequential Tab traversal inside the scope.
     pub traps_tab: bool,
@@ -143,16 +167,61 @@ pub enum RoutingVerdict {
 /// the popup chain against its current presentation, opening, and live logical opener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PopupHopCredential {
+    presented: bool,
+    tree: TreeId,
+    surface_root: NodeId,
+    logical_opener: OccupantId,
+    opening_generation: u64,
+}
+
+impl PopupHopCredential {
+    /// Updates host presentation status for the same opener and generation.
+    pub fn with_presented(mut self, presented: bool) -> Self {
+        self.presented = presented;
+        self
+    }
+
+    /// Identifies a popup presentation and its logical opener.
+    pub fn new(
+        presented: bool,
+        tree: TreeId,
+        surface_root: NodeId,
+        logical_opener: OccupantId,
+        opening_generation: u64,
+    ) -> Self {
+        Self {
+            presented,
+            tree,
+            surface_root,
+            logical_opener,
+            opening_generation,
+        }
+    }
+
     /// The host currently presents this popup on its surface.
-    pub presented: bool,
+    pub fn presented(&self) -> bool {
+        self.presented
+    }
+
     /// Tree that owns the popup and its retained opener.
-    pub tree: TreeId,
+    pub fn tree(&self) -> TreeId {
+        self.tree
+    }
+
     /// Root through which the popup is presented.
-    pub surface_root: NodeId,
+    pub fn surface_root(&self) -> NodeId {
+        self.surface_root
+    }
+
     /// Occupancy of the node that opened this presentation.
-    pub logical_opener: OccupantId,
+    pub fn logical_opener(&self) -> OccupantId {
+        self.logical_opener
+    }
+
     /// Each presentation has its own generation, including when the same occupant reopens.
-    pub opening_generation: u64,
+    pub fn opening_generation(&self) -> u64 {
+        self.opening_generation
+    }
 }
 
 /// Per-tree index for registered scope boundaries. Ordinary nodes use retained ancestry.

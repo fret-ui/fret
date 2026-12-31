@@ -74,12 +74,12 @@ impl Scene {
                 &mut self.tree,
                 &mut self.store,
                 self.mount.root(),
-                ControlInput {
+                ControlInput::new(
                     target,
+                    ChangeSource::Programmatic,
                     seat,
-                    source: ChangeSource::Programmatic,
-                    event: ControlEvent::Activate,
-                },
+                    ControlEvent::Activate,
+                ),
             )
             .expect("option activation submits a selection")
     }

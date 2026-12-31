@@ -9,19 +9,27 @@ use fret_compiler::{CompileOptions, CompilerDiagnostic, PackageFs, compile_packa
 use fret_data::runtime::envelope as loader;
 pub use loader::{BundleRole, LoadError, MountProfile};
 
+/// Source of the verified bundle returned by a cache lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PsoCacheOutcome {
+    /// Accepted the package’s supplied compiled image.
     PrebuiltHit,
+    /// Reused a compatible image from host storage.
     DiskCacheHit,
+    /// Compiled a fresh image from package sources.
     Recompiled,
 }
 
+/// Failure obtaining a compatible compiled package image.
 #[derive(Debug, thiserror::Error)]
 pub enum PsoCacheError {
+    /// Bundle verification or admission failed.
     #[error(transparent)]
     Load(#[from] LoadError),
+    /// Source compilation produced diagnostics and no bundle.
     #[error("source compilation produced no bundle")]
     Compile(Vec<CompilerDiagnostic>),
+    /// The host cache store reported an I/O failure.
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -37,6 +45,7 @@ pub struct PsoCacheKey {
 }
 
 impl PsoCacheKey {
+    /// Builds a `.fretb` filename scoped to content, ABI, bindings and policy.
     pub fn file_name(&self) -> String {
         let Self {
             pak_content_hash,
@@ -68,6 +77,7 @@ pub trait PsoCacheStore {
     fn write_atomic(&self, key: &PsoCacheKey, bytes: &[u8]) -> io::Result<()>;
 }
 
+/// Process-local store for compiled package images.
 #[derive(Debug, Default)]
 pub struct MemoryPsoCacheStore {
     images: RefCell<HashMap<PsoCacheKey, Vec<u8>>>,
@@ -89,6 +99,7 @@ impl PsoCacheStore for MemoryPsoCacheStore {
     }
 }
 
+/// Host-backed cache scoped to one role, binding hash and mount policy.
 pub struct PsoCache<'s> {
     store: &'s dyn PsoCacheStore,
     role: BundleRole,
@@ -107,6 +118,7 @@ impl std::fmt::Debug for PsoCache<'_> {
 }
 
 impl<'s> PsoCache<'s> {
+    /// Binds a storage provider to the expected package compatibility constraints.
     pub fn new(
         store: &'s dyn PsoCacheStore,
         role: BundleRole,
@@ -121,6 +133,7 @@ impl<'s> PsoCache<'s> {
         }
     }
 
+    /// Combines the package digest with the current ABI and compilation profile.
     pub fn key(&self, pak_content_hash: [u8; 16]) -> PsoCacheKey {
         PsoCacheKey {
             pak_content_hash,

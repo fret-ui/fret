@@ -22,8 +22,10 @@
 
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
+/// Conventional filename for time-limited audit waivers.
 pub const AUDIT_BASELINE_FILE_NAME: &str = "fret-audit-baseline.toml";
 
+/// Calendar date used to compare waiver expiration against a supplied UTC day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AuditDate {
     year: u16,
@@ -65,6 +67,7 @@ impl fmt::Display for AuditDate {
     }
 }
 
+/// Invalid calendar date or date outside the supported year range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditDateError;
 
@@ -113,9 +116,12 @@ impl FromStr for AuditDate {
     }
 }
 
+/// Line-specific error in the audit waiver file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditBaselineError {
+    /// One-based line containing the invalid entry or field.
     pub line: usize,
+    /// Explanation of the baseline validation failure.
     pub message: String,
 }
 
@@ -136,28 +142,40 @@ impl fmt::Display for AuditBaselineError {
 
 impl std::error::Error for AuditBaselineError {}
 
+/// Time-limited waiver for an exact rule, file and optional story.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditBaselineEntry {
+    /// Audit rule eligible for the waiver.
     pub rule: String,
+    /// Exact source filename used for matching.
     pub file: String,
+    /// Story identity, absent only for findings without a story.
     pub story: Option<String>,
+    /// Reason this failure is temporarily accepted.
     pub rationale: String,
+    /// Party responsible for resolving the finding.
     pub owner: String,
+    /// First calendar date on which the waiver no longer applies.
     pub expires: AuditDate,
 }
 
+/// Expiration status of an exact waiver match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditBaselineMatch<'a> {
+    /// Matched waiver is still in force.
     Active(&'a AuditBaselineEntry),
+    /// Matched waiver reached or passed its expiration date.
     Expired(&'a AuditBaselineEntry),
 }
 
+/// Validated set of waivers with unique rule, file and story combinations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuditBaseline {
     entries: Vec<AuditBaselineEntry>,
 }
 
 impl AuditBaseline {
+    /// Parses waiver tables and rejects malformed or duplicate entries.
     pub fn parse(source: &str) -> Result<Self, AuditBaselineError> {
         let mut baseline = Self::default();
         let mut pending = None;
@@ -196,6 +214,7 @@ impl AuditBaseline {
         Ok(baseline)
     }
 
+    /// Borrows the validated waivers in declaration order.
     pub fn entries(&self) -> &[AuditBaselineEntry] {
         &self.entries
     }

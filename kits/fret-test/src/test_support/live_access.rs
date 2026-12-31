@@ -8,6 +8,7 @@ use fret_a11y::{
 };
 use fret_core::{NodeId, text::TextLayoutCache};
 
+/// Consumer tree tracking the tester’s incremental accessibility updates.
 pub struct LiveAccess {
     bridge: Accessibility,
     consumer: Tree,
@@ -15,11 +16,9 @@ pub struct LiveAccess {
 }
 
 impl LiveAccess {
-    const TARGET: GraftTarget = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
+    /// Publishes a full tree to initialize the test consumer.
     pub fn new(ui: &FretTester) -> Self {
         let mut bridge = Accessibility::default();
         bridge.set_active(true);
@@ -35,6 +34,7 @@ impl LiveAccess {
         }
     }
 
+    /// Applies pending deltas and asserts that the tree was not replaced.
     pub fn replay(&mut self, ui: &FretTester) {
         for update in self
             .bridge
@@ -46,12 +46,14 @@ impl LiveAccess {
         }
     }
 
+    /// Looks up an accessibility ID in the consumer’s root tree.
     pub fn by_id(&self, id: AccessId) -> Option<NodeRef<'_>> {
         self.consumer
             .state()
             .node_by_tree_local_id(id, TreeId::ROOT)
     }
 
+    /// Returns the focused accessibility ID if the node is still live.
     pub fn focus(&self) -> Option<AccessId> {
         let state = self.consumer.state();
         state
@@ -60,16 +62,19 @@ impl LiveAccess {
             .map(|node| node.locate().0)
     }
 
+    /// Resolves a published UI node to its accessibility identifier.
     #[track_caller]
     pub fn id(&self, node: NodeId) -> AccessId {
         self.bridge.published_id(node).expect("published node")
     }
 
+    /// Requires a published UI node to be present in the live consumer.
     #[track_caller]
     pub fn node(&self, node: NodeId) -> NodeRef<'_> {
         self.by_id(self.id(node)).expect("live consumer node")
     }
 
+    /// Dispatches an action without payload through the accessibility bridge.
     pub fn action(&self, ui: &mut FretTester, id: AccessId, action: Action) -> ActionResult {
         self.bridge.action(
             &mut ui.tree,

@@ -11,12 +11,16 @@ use crate::{
     TimePickerError, TimePickerOptions, TimePickerState, TimeSegment, edit::PickerSession,
 };
 
+/// Reason the combined civil date and time cannot be accepted.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum DateTimePickerError {
+    /// The date component failed validation.
     #[error(transparent)]
     Date(#[from] DateValidationError),
+    /// The time component failed validation.
     #[error(transparent)]
     Time(#[from] TimePickerError),
+    /// The clock value falls outside the allowed time slots.
     #[error("The time is outside the allowed bounds.")]
     TimeOutOfRange,
 }
@@ -29,6 +33,7 @@ impl PickerEdit<DateTime> {
     }
 }
 
+/// Coordinates date segments, calendar and clock as one civil edit transaction.
 #[derive(Debug)]
 pub struct DateTimePickerState {
     date: DateFieldState,
@@ -65,14 +70,17 @@ impl DateTimePickerState {
         Ok(state)
     }
 
+    /// Returns the accepted civil date and time.
     pub fn value(&self) -> DateTime {
         self.edit.accepted()
     }
 
+    /// Combines the visible drafts when the date segments form a civil date.
     pub fn displayed(&self) -> Option<DateTime> {
         Some(self.date.displayed()?.to_datetime(self.time.displayed()))
     }
 
+    /// Reports the current error while deferring date bounds feedback during digit entry.
     pub fn validation(&self) -> Option<DateTimePickerError> {
         self.validation.filter(|error| {
             *error != DateTimePickerError::Date(DateValidationError::OutOfRange)
@@ -80,31 +88,38 @@ impl DateTimePickerState {
         })
     }
 
+    /// Borrows the transaction covering both components.
     pub fn edit_session(&self) -> &EditSession<DateTime, DateTime> {
         self.edit.session()
     }
 
+    /// Borrows the segmented editor for the date component.
     pub fn date_field(&self) -> &DateFieldState {
         &self.date
     }
 
+    /// Borrows the calendar used to choose a date.
     pub fn calendar(&self) -> &CalendarState {
         &self.calendar
     }
 
+    /// Borrows the clock editor and its available time slots.
     pub fn time_picker(&self) -> &TimePickerState {
         &self.time
     }
 
+    /// Updates or clears the calendar's host-supplied today marker.
     pub fn set_today(&mut self, today: Option<Date>) {
         self.calendar.set_today(today);
     }
 
+    /// Routes subsequent date input to the chosen segment.
     pub fn set_active_date_segment(&mut self, segment: DateSegment) {
         self.time.reset_digits();
         self.date.set_active_segment(segment);
     }
 
+    /// Attempts to direct time input to an available clock segment.
     pub fn set_active_time_segment(&mut self, segment: TimeSegment) -> bool {
         if !self.time.set_active_segment(segment) {
             return false;
@@ -113,6 +128,7 @@ impl DateTimePickerState {
         true
     }
 
+    /// Routes a key through the date editor and updates the combined draft.
     pub fn handle_date_key(
         &mut self,
         key: &KeyCode,
@@ -126,6 +142,7 @@ impl DateTimePickerState {
         self.apply_date_segment(|date| date.handle_key(key, modifiers, rtl), false)
     }
 
+    /// Routes a key through the time editor and updates the combined draft.
     pub fn handle_time_key(
         &mut self,
         key: &KeyCode,
@@ -139,6 +156,7 @@ impl DateTimePickerState {
         self.apply_time_segment(|time| time.handle_key(key, modifiers, rtl), false)
     }
 
+    /// Handles calendar navigation and folds date changes into the composite edit.
     pub fn handle_calendar_key(
         &mut self,
         key: &KeyCode,
@@ -152,18 +170,22 @@ impl DateTimePickerState {
         self.apply_calendar(|calendar| calendar.handle_key(key, modifiers, rtl), false)
     }
 
+    /// Applies a calendar day choice while retaining the clock component.
     pub fn click_date(&mut self, date: Date) -> PickerUpdate<DateTime> {
         self.apply_calendar(|calendar| calendar.click_date(date), false)
     }
 
+    /// Changes calendar granularity without editing the clock.
     pub fn set_calendar_view(&mut self, view: CalendarView) -> CalendarKeyAction {
         self.calendar.set_view(view)
     }
 
+    /// Routes a slot choice through the clock's selection policy.
     pub fn select_time_slot(&mut self, time: Time) -> PickerUpdate<DateTime> {
         self.apply_time_segment(|picker| picker.select_slot(time), false)
     }
 
+    /// Attempts to accept the date and time together.
     pub fn commit(&mut self) -> PickerUpdate<DateTime> {
         let mut update = PickerUpdate::handled();
         self.finish(&mut update);
@@ -175,6 +197,7 @@ impl DateTimePickerState {
         self.commit()
     }
 
+    /// Cancels pending changes and restores both accepted components.
     pub fn revert(&mut self) -> PickerUpdate<DateTime> {
         let mut update = PickerUpdate::ignored();
         update.handled = self.edit.cancel(&mut update)
@@ -184,6 +207,7 @@ impl DateTimePickerState {
         update
     }
 
+    /// Validates a host value before replacing both components and their drafts.
     pub fn sync_external(
         &mut self,
         value: DateTime,

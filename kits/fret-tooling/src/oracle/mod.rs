@@ -55,52 +55,78 @@ use std::collections::BTreeSet;
 use self::baseline::{AuditBaseline, AuditBaselineMatch, AuditDate};
 use crate::{Applicability, RelatedSpan};
 
+/// Serialization revision of the audit report.
 pub const SCHEMA_VERSION: u32 = 1;
+/// Rule identifying distinct sibling labels that truncate to the same text.
 pub const SIBLING_TRUNCATION_COLLISION_RULE: &str = "layout.sibling_truncation_collision";
 
+/// Outcome of a single check or aggregate audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OracleVerdict {
+    /// The inspected requirements were satisfied.
     Pass,
+    /// A checked requirement was violated.
     Fail,
+    /// Evidence is insufficient or requires manual assessment.
     NeedsReview,
 }
 
+/// Reporting priority of an audit finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OracleSeverity {
+    /// Enforced failure requiring correction.
     Error,
+    /// Issue requiring attention or review.
     Warning,
+    /// Informational measurement or success.
     Info,
 }
 
+/// How a finding affects the aggregate verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OracleStatus {
+    /// Record the measurement and escalate failures to review.
     Measured,
+    /// Allow a failed check to fail the whole report.
     Enforced,
 }
 
+/// Reason a fixture cannot fully exercise a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverageLimit {
+    /// Fixed pixel font sizes prevent the requested scaling probe.
     NonScalablePxFonts,
+    /// Motion was still active at the observation boundary.
     UnsettledMotion,
+    /// Backdrop paint could not be resolved for contrast measurement.
     UnknownPaintBackdrop,
+    /// The requested surface was unavailable for sampling.
     SurfaceUnavailable,
+    /// Host data or capabilities required by the scenario are missing.
     HostFixtureIncomplete,
 }
 
+/// Environment and input sequence needed to reproduce a finding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleRepro {
+    /// Viewport width and height used for the run.
     pub viewport: [u32; 2],
+    /// Selected theme identifier.
     pub theme: String,
+    /// Multiplier applied to the root text size.
     #[serde(default = "one")]
     pub text_scale: f32,
+    /// Frames presented before measurements began.
     #[serde(default)]
     pub warmup_frames: u32,
+    /// Number of frames used to collect evidence.
     #[serde(default)]
     pub sampled_frames: u32,
+    /// Ordered reproduction instructions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
 }
@@ -109,78 +135,134 @@ fn one() -> f32 {
     1.0
 }
 
+/// Rule-specific observations retained in an audit finding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Measurements {
+    /// Measured node geometry relative to clipping bounds.
     Geometry {
+        /// Observed node rectangle when available.
         bounds: Option<Rect>,
+        /// Effective clipping rectangle when known.
         clip: Option<Rect>,
     },
+    /// Shaped text compared with its available space.
     Text {
+        /// Width and height available for text in logical units.
         available: [f32; 2],
+        /// Width and height required by the shaped text.
         measured: [f32; 2],
+        /// Actual line count followed by the configured maximum.
         lines: Option<[usize; 2]>,
+        /// Evidence of distinct labels becoming indistinguishable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         truncation_collision: Option<SiblingTruncationCollision>,
     },
+    /// Corner fit of a nested box inside a rounded parent.
     ConcentricRadius {
+        /// Outer corner radius in logical units.
         outer: f32,
+        /// Inner corner radius in logical units.
         inner: f32,
+        /// Distance between the nested edges in logical units.
         inset: f32,
+        /// Zero-based corner index clockwise from the top left.
         corner: usize,
     },
+    /// Visible evidence of keyboard focus.
     Focus {
+        /// Node painting the indicator, if resolved.
         indicator_node_id: Option<NodeId>,
+        /// Visible portion of the focus indicator.
         visible_bounds: Option<Rect>,
+        /// Contrast ratio of the indicator when measurable.
         contrast: Option<f32>,
     },
+    /// Measured contrast against the configured bounds.
     Contrast {
+        /// Observed luminance ratio when the backdrop is known.
         ratio: Option<f32>,
+        /// Minimum accepted ratio.
         min: f32,
+        /// Optional upper limit for this contrast rule.
         max: Option<f32>,
     },
+    /// Paint and scheduling evidence across interaction phases.
     Wake {
+        /// Optional sample taken during active interaction.
         #[serde(skip_serializing_if = "Option::is_none")]
         active: Option<WakeObservation>,
+        /// Sample taken at the idle checkpoint.
         idle: WakeObservation,
     },
+    /// Coverage of relative and fixed font sizing.
     TextScale {
+        /// Requested multiplier of the root font size.
         factor: f32,
+        /// Number of scalable text samples.
         scalable: usize,
+        /// Number of fixed-size text samples.
         fixed: usize,
     },
+    /// Paired evidence from normal and doubled text fixtures.
     TextScalePair {
+        /// Matched baseline and enlarged sizes in physical pixels per em.
         physical_ppem: Vec<[f32; 2]>,
+        /// Number of scalable baseline sizes expected to match.
         expected_sizes: usize,
+        /// Intersection introduced by enlarged text, if detected.
         new_overlap: Option<Rect>,
+        /// Layout failures observed in the scale comparison.
         layout_failures: usize,
     },
+    /// Glyph visibility compared with clipping geometry.
     GlyphCoverage {
+        /// Number of glyphs checked for visible ink.
         sampled_glyphs: usize,
+        /// Number of sampled glyphs whose ink was clipped.
         clipped_glyphs: usize,
+        /// Clipped glyph count at the original scale when compared.
         baseline_clipped_glyphs: Option<usize>,
     },
+    /// Raster evidence of ink cut off below the text baseline.
     QuadFastPath {
+        /// Measured ink rectangle for the glyph.
         eligible_quads: usize,
+        /// Painted clip of the text node itself.
         total_quads: usize,
+        /// Vertical position of the glyph baseline.
         ratio: f64,
+        /// Eligibility of resting quads for the simple fragment shader.
         min: f64,
     },
+    /// Quads eligible for the simple shader.
     GlyphDescender {
+        /// All resting quads in the sample.
         ink: Rect,
+        /// Eligible fraction of the sampled quads.
         own_clip: Rect,
+        /// Target minimum eligible fraction.
         baseline: f32,
     },
+    /// Transfers observed on a repeated warmed frame.
     RendererUpload {
+        /// Bytes uploaded for instances and clips.
         instance_bytes: u64,
+        /// Bytes uploaded to texture atlases.
         atlas_bytes: u64,
     },
+    /// Visible paint compared with nonempty layout.
     PaintCoverage {
+        /// Nodes occupying nonempty layout space.
         laid_out_nodes: usize,
+        /// Visible primitives emitted for the surface.
         emitted_primitives: usize,
+        /// Nodes suppressed by paint visibility.
         paint_hidden_nodes: usize,
     },
+    /// Evidence from a group of logical checks.
     Constraints {
+        /// Names of the conditions relevant to this check.
         guards: Vec<String>,
     },
 }
@@ -200,39 +282,58 @@ fn constraint_finding(rule: &str, guards: Vec<String>, pass: &str, fail: &str) -
     )
 }
 
+/// One audit outcome with measurements and optional reproduction context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleFinding {
+    /// Stable identifier of the check that ran.
     pub rule_id: String,
+    /// Outcome before aggregation with other findings.
     pub verdict: OracleVerdict,
+    /// Priority for diagnostic presentation.
     pub severity: OracleSeverity,
+    /// Whether failure is enforced or reported for review.
     pub status: OracleStatus,
+    /// Human-readable description of the observation.
     pub message: String,
+    /// Publicly visible key of the affected node.
     pub node_key: Option<String>,
+    /// Retained node identifier for this observation.
     pub node_id: Option<NodeId>,
+    /// Logical bounds for visual annotation when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_bounds: Option<Rect>,
     /// Logical pixels beyond the left, top, right, and bottom clip edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow_px: Option<[f32; 4]>,
+    /// Source locations associated with the observation.
     pub related_spans: Vec<RelatedSpan>,
+    /// Assessment of the applicability of suggested remediation.
     pub applicability: Applicability,
+    /// Evidence specific to the rule that produced this finding.
     pub measurements: Measurements,
+    /// Optional scenario settings and steps for reproduction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repro: Option<OracleRepro>,
+    /// Reason a conclusive measurement was unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage_limit: Option<CoverageLimit>,
+    /// Matching waiver details retained alongside the original result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<BaselineEvidence>,
 }
 
+/// Sibling labels that share a displayed spelling after truncation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SiblingTruncationCollision {
+    /// Indistinguishable text displayed to the user.
     pub visible: String,
+    /// Distinct labels before truncation.
     pub originals: Vec<String>,
 }
 
 impl SiblingTruncationCollision {
+    /// Pairs the shared visible spelling with its original labels.
     pub fn new(visible: impl Into<String>, originals: Vec<String>) -> Self {
         Self {
             visible: visible.into(),
@@ -241,11 +342,16 @@ impl SiblingTruncationCollision {
     }
 }
 
+/// Audit waiver metadata preserved for reporting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineEvidence {
+    /// Party responsible for the waiver.
     pub owner: String,
+    /// Reason the waiver was granted.
     pub rationale: String,
+    /// Expiration date in calendar notation.
     pub expires: String,
+    /// Whether the waiver was already expired on the audit date.
     pub expired: bool,
 }
 
@@ -318,6 +424,7 @@ impl OracleFinding {
         self
     }
 
+    /// Builds an enforced accessibility failure optionally attributed to a node.
     pub fn accessibility_failure(
         rule: &str,
         message: &str,
@@ -355,6 +462,7 @@ fn valid_bounds(rect: Rect) -> bool {
         && rect.height >= 0.0
 }
 
+/// Returns the node key only when its text is eligible for public inspection.
 pub fn public_key(tree: &UiTree, node: NodeId) -> Option<&str> {
     presents_public_text(tree, node)
         .then(|| tree.key(node))
@@ -368,11 +476,16 @@ pub fn presents_public_text(tree: &UiTree, node: NodeId) -> bool {
     )
 }
 
+/// Aggregate audit result retaining the evidence for every check.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OracleReport {
+    /// Format revision of the serialized report.
     pub schema_version: u32,
+    /// Combined outcome accounting for enforcement and review status.
     pub verdict: OracleVerdict,
+    /// Whether required conditions could only be met separately.
     pub cannot_satisfy_constraints: bool,
+    /// Findings in reporting order.
     pub findings: Vec<OracleFinding>,
 }
 
@@ -388,6 +501,7 @@ impl Default for OracleReport {
 }
 
 impl OracleReport {
+    /// Adds a finding and updates the verdict according to its enforcement status.
     pub fn push(&mut self, finding: OracleFinding) {
         self.verdict = combined_verdict(self.verdict, &finding);
         self.findings.push(finding);
@@ -405,6 +519,7 @@ impl OracleReport {
         ));
     }
 
+    /// Records an inconclusive measurement with the reason coverage was limited.
     pub fn limit(&mut self, limit: CoverageLimit, message: impl Into<String>) {
         self.push(
             OracleFinding::new(
@@ -418,6 +533,7 @@ impl OracleReport {
         );
     }
 
+    /// Whether the aggregate verdict is a failure.
     pub fn failed(&self) -> bool {
         self.verdict == OracleVerdict::Fail
     }

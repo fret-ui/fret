@@ -3,39 +3,67 @@ use crate::container::BundleRole;
 use crate::error::{LoadError, SafeBytes};
 
 crate::fingerprint::abi_constants! { TYPE_CONSTANTS;
-    /// Frozen built-in primitive `TypeId(0..=21)` table and nominal `TypeTable` verification.
+    /// High bit marking a nullable type ID. The remaining bits identify its base type.
     pub const NULLABLE_TYPE_BIT: u16 = 0x8000;
+    /// Built-in wire type ID for booleans.
     pub const TY_BOOL_ID: u16 = 0;
+    /// Built-in wire type ID for signed integers.
     pub const TY_INT_ID: u16 = 1;
+    /// Built-in wire type ID for unsigned 64-bit integers.
     pub const TY_U64_ID: u16 = 2;
+    /// Built-in wire type ID for numbers.
     pub const TY_NUMBER_ID: u16 = 3;
+    /// Built-in wire type ID for ratios.
     pub const TY_RATIO_ID: u16 = 4;
+    /// Built-in wire type ID for ratio scales.
     pub const TY_RATIO_SCALE_ID: u16 = 5;
+    /// Built-in wire type ID for lengths.
     pub const TY_LENGTH_ID: u16 = 6;
+    /// Built-in wire type ID for angles.
     pub const TY_ANGLE_ID: u16 = 7;
+    /// Built-in wire type ID for durations.
     pub const TY_DURATION_ID: u16 = 8;
+    /// Built-in wire type ID for colors.
     pub const TY_COLOR_ID: u16 = 9;
+    /// Built-in wire type ID for gradients.
     pub const TY_GRADIENT_ID: u16 = 10;
+    /// Built-in wire type ID for strings.
     pub const TY_STRING_ID: u16 = 11;
+    /// Built-in wire type ID for rich text spans.
     pub const TY_RICH_SPAN_ID: u16 = 12;
+    /// Built-in wire type ID for rich text.
     pub const TY_RICH_TEXT_ID: u16 = 13;
+    /// Built-in wire type ID for icon assets.
     pub const TY_ASSET_ICON_ID: u16 = 14;
+    /// Reserved base for the null literal.
     pub const TY_NULL_BASE_ID: u16 = 15;
+    /// Built-in wire type ID for image assets.
     pub const TY_ASSET_IMAGE_ID: u16 = 16;
+    /// Built-in wire type ID for cue assets.
     pub const TY_ASSET_CUE_ID: u16 = 17;
+    /// Built-in wire type ID for font assets.
     pub const TY_ASSET_FONT_ID: u16 = 18;
+    /// Built-in wire type ID for cursor assets.
     pub const TY_ASSET_CURSOR_ID: u16 = 19;
+    /// Built-in wire type ID for sizing values.
     pub const TY_SIZE_SPEC_ID: u16 = 20;
+    /// Built-in wire type ID for grid tracks.
     pub const TY_TRACK_SIZE_ID: u16 = 21;
+    /// Exclusive upper bound for built-in base IDs.
     pub const BUILTIN_TYPE_LIMIT: u16 = 22;
+    /// Nullable encoding reserved for a literal null.
     pub const TY_NULL_LITERAL: u16 = NULLABLE_TYPE_BIT | TY_NULL_BASE_ID;
+    /// Lowest assignable nominal type ID.
     pub const FIRST_NOMINAL_TYPE_ID: u16 = 32;
 
     pub(crate) const TYPE_TABLE_HEADER_LEN: usize = 16;
     pub(crate) const NOMINAL_TYPE_HEADER_LEN: usize = 12;
     pub(crate) const TYPE_CHILD_LEN: usize = 2;
+    /// Token slot tag for a unit enum.
     pub const SLOT_TYPE_TAG_DISCRETE_ENUM: u8 = 11;
+    /// Slot tag for keyed table data.
     pub const SLOT_TYPE_TAG_KEYED_TABLE: u8 = 13;
+    /// Byte stride of sparse token import descriptors.
     pub const IMPORTED_TOKEN_SLOT_DESC_LEN: usize = 24;
 }
 
@@ -74,11 +102,13 @@ pub fn discrete_enum_abi_hash<'a>(
     Some(u64::from_le_bytes([a, b, c, d, e, f, g, h]))
 }
 
+/// Tests a base ID against the built-in range, excluding the null literal base.
 #[inline]
 pub const fn is_valid_builtin_base(base_ty: u16) -> bool {
     base_ty < BUILTIN_TYPE_LIMIT && base_ty != TY_NULL_BASE_ID
 }
 
+/// Maps a built-in base ID to its coarse expression category.
 #[inline]
 pub const fn builtin_coarse_ty(base_ty: u16) -> Option<u8> {
     match base_ty {
@@ -105,14 +135,20 @@ pub const fn builtin_coarse_ty(base_ty: u16) -> Option<u8> {
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NominalTypeKind {
+    /// Record with named fields.
     Struct = 0,
+    /// Ordered positional product.
     Tuple = 1,
+    /// Tagged alternatives with optional payloads.
     Enum = 2,
+    /// Boxed sequence whose element may reference a later type.
     List = 3,
+    /// Collection indexed by a declared key.
     KeyedTable = 5,
 }
 
 impl NominalTypeKind {
+    /// Decodes a nominal kind, leaving tag 4 unassigned.
     #[inline]
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
@@ -126,10 +162,14 @@ impl NominalTypeKind {
     }
 }
 
+/// Shape and child range of one nominal type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NominalTypeHeader {
+    /// Determines the interpretation of the child slots.
     pub kind: NominalTypeKind,
+    /// First index in the shared child type array.
     pub child_offset: u32,
+    /// Length of the contiguous child range.
     pub child_count: u16,
 }
 
@@ -276,12 +316,19 @@ pub fn relocate_type_id(
 /// `0x04 ImportedSchemas` sparse imported slot (`24 B` aligned).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportedTokenSlotDesc {
+    /// Hash of the imported token’s qualified path.
     pub slot_path_hash: u64,
+    /// Expected ABI hash for the slot’s type.
     pub type_abi_hash: u64,
+    /// Bundle-local token slot to bind.
     pub local_slot: u16,
+    /// Host slot category required by this import.
     pub expected_type_tag: u8,
+    /// Reserved import flags, required to be zero.
     pub flags: u8,
+    /// Type ID in the importing bundle.
     pub local_type_id: u16,
+    /// Padding word required to be zero.
     pub reserved: u16,
 }
 

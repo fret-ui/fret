@@ -76,12 +76,7 @@ impl Scene {
                 &mut self.tree,
                 &mut self.store,
                 surface,
-                ControlInput {
-                    target,
-                    seat,
-                    source: ChangeSource::Gamepad,
-                    event: ControlEvent::Activate,
-                },
+                ControlInput::new(target, ChangeSource::Gamepad, seat, ControlEvent::Activate),
             )
             .unwrap()
     }

@@ -601,19 +601,12 @@ fn mixed_dpi_anchors_select_the_display_in_global_desktop_points() {
 
 #[test]
 fn a_lower_half_x11_anchor_stays_on_the_portrait_secondary_monitor() {
-    use crate::session::docking::native_dock::crtc_reply_bounds;
     use dockspace::{MonitorWorkArea, PhysicalRect, ScaleFactor};
 
     let rect = |x, y, w, h| PhysicalRect::new(x, y, w, h).unwrap();
     let primary = rect(0.0, 0.0, 1920.0, 1080.0);
     let mode = rect(-1080.0, 0.0, 1920.0, 1080.0);
-    let mut reply = [0; 32];
-    reply[0] = 1;
-    reply[12..14].copy_from_slice(&(-1080_i16).to_ne_bytes());
-    reply[16..18].copy_from_slice(&1080_u16.to_ne_bytes());
-    reply[18..20].copy_from_slice(&1920_u16.to_ne_bytes());
-    let portrait = crtc_reply_bounds(&reply).unwrap();
-    assert_eq!(portrait, rect(-1080.0, 0.0, 1080.0, 1920.0));
+    let portrait = rect(-1080.0, 0.0, 1080.0, 1920.0);
     let client = rect(-900.0, 1400.0, 600.0, 400.0);
     let anchor = Rect::new(-700.0, 1640.0, 48.0, 20.0);
     let monitors = |secondary| {

@@ -45,6 +45,7 @@ WASM_CHECKS = (
     (*CHECK, *KITS, *WASM, "-p", "fret-editor-ai", "--features", "editor-view"),
     (*CHECK, *KITS, *WASM, "-p", "fret-editor-lsp", "--features", "editor-view"),
     (*CHECK, *KITS, *WASM, "-p", "fret-game", "--features", "graph"),
+    (*CHECK, *WASM, "-p", "fret-host"),
     (*CHECK, "--manifest-path", "site/wasm-demos/Cargo.toml", *WASM, "--all-targets"),
 )
 

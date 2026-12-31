@@ -550,7 +550,7 @@ impl BaseRuntime {
         store: &DataStore,
         key: EditKey,
     ) {
-        let Some(control) = self.controls.get_mut(key.control) else {
+        let Some(control) = self.controls.get_mut(key.control()) else {
             return;
         };
         let collection = match &mut control.behavior {
@@ -594,7 +594,7 @@ impl BaseRuntime {
             }
         }
         if let Some((_, cursor)) = cursor {
-            collection.selection.set_cursor(key.seat, cursor);
+            collection.selection.set_cursor(key.seat(), cursor);
         }
         if let Some((_, free_text)) = collection
             .pending_text
@@ -623,17 +623,17 @@ impl BaseRuntime {
             self.close_collection(
                 tree,
                 store,
-                key.control,
-                tree.active_input_device_for_seat(key.seat).source(),
+                key.control(),
+                tree.active_input_device_for_seat(key.seat()).source(),
             );
             if self
-                .collection(key.control)
+                .collection(key.control())
                 .is_some_and(|collection| collection.open.presented)
             {
-                self.project(tree, key.control);
+                self.project(tree, key.control());
             }
         } else {
-            self.project(tree, key.control);
+            self.project(tree, key.control());
         }
     }
 
@@ -833,7 +833,7 @@ impl BaseRuntime {
                     .map(Arc::new)
             })
             .flatten();
-        let mut proposal = CoreEditProposal::absolute(
+        let proposal = CoreEditProposal::absolute(
             tx,
             EditPhase::Commit,
             value.clone(),
@@ -841,8 +841,8 @@ impl BaseRuntime {
             seat,
             origin,
         )
-        .with_occupant(trigger);
-        proposal.writer = Some(collection.open_writer);
+        .with_occupant(trigger)
+        .with_writer(collection.open_writer);
         let request = fret_core::input::AuthoredEventInput {
             source_kind: source,
             seat,
@@ -854,8 +854,7 @@ impl BaseRuntime {
         };
         let queued = match route {
             WriteRoute::LocalPath(path) => {
-                let mut begin = proposal.clone();
-                begin.phase = EditPhase::Begin;
+                let begin = proposal.clone().with_phase(EditPhase::Begin);
                 tree.queue_path_proposal(root, path, None, source, begin, false)
                     && tree.queue_path_proposal(root, path, None, source, proposal, true)
             }

@@ -6,16 +6,23 @@ use fret_render::Color;
 ))]
 use wasm_bindgen::JsCast;
 
+/// Availability of the browser's screen color picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserEyeDropperAvailability {
+    /// A native picker can be opened.
     Supported,
+    /// The API is missing or inaccessible.
     Unsupported,
 }
 
+/// Completion of a browser color request.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BrowserEyeDropperOutcome {
+    /// Selected screen color.
     Sampled(Color),
+    /// The user dismissed the picker.
     Cancelled,
+    /// Sampling could not be started or completed.
     Unavailable,
 }
 
@@ -40,6 +47,7 @@ pub struct BrowserEyeDropperState {
 }
 
 impl BrowserEyeDropperState {
+    /// Begin a request and return its identity when supported.
     pub fn begin(&mut self, availability: BrowserEyeDropperAvailability) -> Option<u64> {
         #[cfg(all(
             target_arch = "wasm32",
@@ -57,6 +65,7 @@ impl BrowserEyeDropperState {
         self.pending
     }
 
+    /// Settle the matching request and ignore obsolete completions.
     pub fn complete(
         &mut self,
         generation: u64,
@@ -131,6 +140,7 @@ mod dom {
     use js_sys::{Array, Function, Object, Promise, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
 
+    /// Check for the EyeDropper API on this window.
     pub fn is_supported(window: &web_sys::Window) -> bool {
         Reflect::has(window.as_ref(), &"EyeDropper".into()).unwrap_or(false)
             && Reflect::get(window.as_ref(), &"EyeDropper".into())

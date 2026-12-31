@@ -64,14 +64,24 @@ records! {
     #[derive(Debug, Error)]
     #[non_exhaustive]
     pub enum FsAssetError {
+        /// The package root could not be opened.
         #[error("asset directory `{path}`: {source}")]
-        Root { path: PathBuf, source: io::Error },
+        Root {
+            /// Requested root directory.
+            path: PathBuf,
+            /// Underlying filesystem error.
+            source: io::Error,
+        },
+        /// The package path failed validation.
         #[error(transparent)]
         Package(#[from] PackageRootError),
+        /// The retry timer could not be started.
         #[error("asset retry timer: {0}")]
         RetryTimer(io::Error),
+        /// The filesystem worker could not be started.
         #[error("asset worker: {0}")]
         Worker(io::Error),
+        /// File watch registration or delivery failed.
         #[error(transparent)]
         Watch(#[from] WatchError),
         /// The declared patch exceeds its staging budget.
@@ -91,9 +101,11 @@ records! {
     #[derive(Debug, Default)]
     #[non_exhaustive]
     pub struct AssetChanges {
+        /// Asset identifiers changed since the last poll.
         pub changed: Vec<AssetUri>,
         /// Queries whose direct child names or availability changed.
         pub directories: Vec<AssetDirectory>,
+        /// Watch failures observed during this poll.
         pub errors: Vec<WatchError>,
     }
 }
@@ -390,7 +402,14 @@ impl OpenedAsset {
         self.pinned.pinned_ancestor_count()
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: fret_platform_linux::fs::open_asset(path)?,
+        })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn open(path: &Path) -> io::Result<Self> {
         let mut options = File::options();
         options.read(true);
@@ -401,7 +420,7 @@ impl OpenedAsset {
             const O_NONBLOCK: i32 = 0x4;
             options.custom_flags(O_NOFOLLOW_ANY | O_NONBLOCK);
         }
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(target_os = "android")]
         {
             use std::os::unix::fs::OpenOptionsExt;
             const O_NONBLOCK: i32 = if cfg!(any(target_arch = "mips", target_arch = "mips64")) {
@@ -480,7 +499,11 @@ fn verify_opened_path(
     _file: &File,
     metadata: &fs::Metadata,
 ) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
+    if !fret_platform_linux::fs::matches_open_path(_file, path)? {
+        return Err(changed_during_read());
+    }
+    #[cfg(target_os = "android")]
     {
         use std::os::fd::AsRawFd;
         let descriptor = Path::new("/proc/self/fd").join(_file.as_raw_fd().to_string());
@@ -512,11 +535,8 @@ fn same_file_version(expected: &fs::Metadata, actual: &fs::Metadata) -> bool {
         }
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if expected.creation_time() != actual.creation_time() {
-            return false;
-        }
+    if !fret_platform_windows::fs::same_creation_time(expected, actual) {
+        return false;
     }
     actual.is_file()
         && expected.len() == actual.len()
@@ -778,6 +798,7 @@ fn watch_root<W: AssetWatcher + 'static>(
 }
 
 impl FsAssetProvider {
+    /// Open a filesystem asset source rooted at the supplied directory.
     pub fn new(root: impl AsRef<Path>) -> Result<Self, FsAssetError> {
         Self::with_wakeup(root, || {})
     }

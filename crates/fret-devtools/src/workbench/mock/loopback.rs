@@ -44,7 +44,7 @@ impl SettledWrites {
                 canonical,
                 revision,
             } = &mut outcome
-                && let Some(state) = controls.state(key.control)
+                && let Some(state) = controls.state(key.control())
                 && state.port().mode() == PortMode::Controlled
             {
                 // An authored handler can write a different path or transform the proposal.
@@ -130,7 +130,7 @@ impl Loopback {
                 && entry.key.is_none_or(|key| {
                     controls.edit_key_for_action(&entry.action.action) == Some(key)
                         && controls
-                            .state(key.control)
+                            .state(key.control())
                             .and_then(|state| state.draft_phase())
                             != Some(DraftPhase::Editing)
                 })

@@ -21,30 +21,51 @@ use crate::{Source, TextEdit};
 mod authoring;
 mod quotes;
 
+/// Source-level classification before conversion to a tooling diagnostic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceDiagnosticCode {
+    /// Problem identified by the syntax front end.
     Syntax(DiagnosticCode),
+    /// Malformed slot fill syntax.
     FillSyntax(FillSyntaxError),
+    /// More than one visible descriptor matches a tag.
     AmbiguousTag,
+    /// Controller cannot be resolved in the active catalog.
     UnknownController,
+    /// Component is unavailable in the current authoring scope.
     UnknownComponent,
+    /// Property is absent from the target descriptor.
     UnknownProperty,
+    /// Part is absent from the controller contract.
     UnknownPart,
+    /// Required identifying key is missing from a part.
     MissingPartKey,
+    /// Requested part is absent from the exported surface.
     UnknownPublicPart,
+    /// Event is unavailable on this target.
     UnknownEvent,
+    /// Output port cannot be resolved.
     UnknownOutput,
+    /// Binding mode conflicts with the target contract.
     InvalidBinding,
+    /// Directive cannot attach to this descriptor.
     InvalidDirectiveOwner,
+    /// Writable parameter lacks required forwarding.
     MissingInoutForwarding,
+    /// Variant is absent from the inferred enum.
     UnknownEnumCase,
+    /// Acronym spelling differs from the naming convention.
     NonStandardAcronym,
+    /// Declared binding has no uses.
     UnusedBinding,
+    /// Module filename violates snake case conventions.
     NonSnakeModuleFilename,
+    /// Name conflicts with a reserved Rust keyword.
     RustKeywordCollision,
 }
 
 impl SourceDiagnosticCode {
+    /// Returns the identifier used by editor and command-line diagnostics.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Syntax(code) => match code {
@@ -100,29 +121,44 @@ impl SourceDiagnosticCode {
     }
 }
 
+/// One proposed repair tied to an exact document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickFix {
+    /// Action label displayed to the author.
     pub title: String,
+    /// Source version required for applying these edits.
     pub revision: String,
+    /// Replacements to apply together against the original text.
     pub edits: Vec<TextEdit>,
 }
 
+/// Finding in an indexed source revision with navigable locations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceDiagnostic {
+    /// Machine-readable category of the finding.
     pub code: SourceDiagnosticCode,
+    /// Reporting level for the source problem.
     pub severity: Severity,
+    /// Document containing the primary span.
     pub uri: String,
+    /// Indexed revision to which the locations refer.
     pub revision: String,
+    /// Main source location in byte and editor coordinates.
     pub primary: Span,
+    /// Additional locations explaining the problem.
     pub related: Vec<Location>,
+    /// Explanation intended for the author.
     pub message: String,
+    /// Whether parser recovery inferred the reported condition.
     pub inferred: bool,
     /// Guidance to display when there is no automatic edit.
     pub help: Option<String>,
+    /// Alternative repairs for this source problem.
     pub fixes: Vec<QuickFix>,
 }
 
 impl SourceDiagnostic {
+    /// Projects the finding with the first revision-matched repair or fallback help.
     pub fn into_diagnostic(self) -> Diagnostic {
         let mut result = Diagnostic::unresolved(&self.uri, self.message);
         result.code = self.code.as_str();

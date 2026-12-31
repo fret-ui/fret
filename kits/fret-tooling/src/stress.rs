@@ -30,16 +30,23 @@ use values::Synthesizer;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StressVariant {
+    /// Exercise controls with empty content.
     Empty,
+    /// Populate collections and content densely.
     Dense,
+    /// Supply oversized content to probe available space.
     Overflow,
+    /// Use right-to-left presentation.
     Rtl,
+    /// Double the normal text scale.
     #[serde(rename = "text-scale-2x")]
     TextScale2x,
+    /// Request high-contrast presentation.
     HighContrast,
 }
 
 impl StressVariant {
+    /// All stress configurations in reporting order.
     pub const ALL: [Self; 6] = [
         Self::Empty,
         Self::Dense,
@@ -49,6 +56,7 @@ impl StressVariant {
         Self::HighContrast,
     ];
 
+    /// Returns the stable command-line spelling of this variation.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Empty => "empty",
@@ -60,10 +68,12 @@ impl StressVariant {
         }
     }
 
+    /// Whether to enable right-to-left layout.
     pub const fn rtl(self) -> bool {
         matches!(self, Self::Rtl)
     }
 
+    /// Returns the multiplier for the normal text size.
     pub const fn text_scale(self) -> f32 {
         if matches!(self, Self::TextScale2x) {
             2.0
@@ -72,6 +82,7 @@ impl StressVariant {
         }
     }
 
+    /// Whether to request high-contrast colors.
     pub const fn high_contrast(self) -> bool {
         matches!(self, Self::HighContrast)
     }
@@ -80,14 +91,18 @@ impl StressVariant {
 /// A declaration or host capability that the synthesizer cannot fully exercise.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct StressLimit {
+    /// Affected declaration or unavailable host input.
     pub name: String,
+    /// Reason synthesis could not cover this case.
     pub reason: &'static str,
 }
 
 /// Linked values are kept as `UiValue` so nested scalars retain their storage kinds.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StressFixture {
+    /// Generated external values keyed by host path.
     pub host_data: BTreeMap<String, UiValue>,
+    /// Coverage gaps encountered while synthesizing the fixture.
     pub limits: Vec<StressLimit>,
     states: Vec<StateFixture>,
 }

@@ -5,6 +5,7 @@
 //! Enable `graph` for skill graph navigation and canvas edge projection.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod chat;
 pub mod combat;

@@ -1825,12 +1825,7 @@ fn emit_press(
         return None;
     }
 
-    Some(EditKey {
-        control: id,
-        generation: control.generation,
-        seat,
-        tx: tx.0,
-    })
+    Some(EditKey::new(id, control.generation, seat, tx.0))
 }
 
 impl BaseRuntime {
@@ -2056,7 +2051,7 @@ impl BaseRuntime {
         settled: EditKey,
         outcome: SettlementOutcome,
     ) {
-        let Some(control) = self.controls.get_mut(settled.control) else {
+        let Some(control) = self.controls.get_mut(settled.control()) else {
             return;
         };
         let Behavior::Choices(choices) = &mut control.behavior else {
@@ -2087,9 +2082,15 @@ impl BaseRuntime {
             if control.draft_phase() == Some(DraftPhase::Editing)
                 && outcome == SettlementOutcome::Rejected
             {
-                self.cancel_edit(tree, settled.control, false, ChangeReason::StepKey);
+                self.cancel_edit(tree, settled.control(), false, ChangeReason::StepKey);
             }
-            self.commit_choice(tree, store, settled.control, origin, ChangeReason::StepKey);
+            self.commit_choice(
+                tree,
+                store,
+                settled.control(),
+                origin,
+                ChangeReason::StepKey,
+            );
         }
     }
 
@@ -3148,12 +3149,7 @@ impl BaseRuntime {
             tree,
             input.store,
             surface,
-            ControlInput {
-                target,
-                source,
-                seat,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(target, source, seat, ControlEvent::Activate),
             ChangeReason::TriggerToggle,
         );
         true
@@ -3395,12 +3391,12 @@ impl BaseRuntime {
                 tree,
                 input.store,
                 input.surface,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: sequence.key.pointer.source(),
-                    seat: sequence.seat,
-                    event: ControlEvent::Commit(UiValue::Bool(checked)),
-                },
+                    sequence.key.pointer.source(),
+                    sequence.seat,
+                    ControlEvent::Commit(UiValue::Bool(checked)),
+                ),
                 ChangeReason::Drag,
             );
         }

@@ -23,6 +23,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+/// Process-unique identifier for an action routed back to the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MacOsMenuToken(u64);
 
@@ -37,62 +38,85 @@ impl MacOsMenuToken {
     }
 }
 
+/// One entry in a menu bar or popup snapshot.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MacOsMenuItemDesc {
+    /// An actionable menu item.
     Action {
+        /// Token returned on activation.
         token: MacOsMenuToken,
+        /// Visible item label.
         title: String,
+        /// Whether the item accepts interaction.
         enabled: bool,
+        /// Checkmark state for a toggle, or `None` for a plain action.
         checked: Option<bool>,
     },
+    /// A divider between groups of items.
     Separator,
+    /// A nested menu.
     Submenu {
+        /// Visible item label.
         title: String,
+        /// Whether the item accepts interaction.
         enabled: bool,
+        /// Child entries in display order.
         items: Vec<Self>,
     },
 }
 
+/// Application menu bar snapshot with a host-routed Quit command.
 #[derive(Debug)]
 pub struct MacOsMenuBarDesc {
     quit: MacOsMenuToken,
     items: Vec<MacOsMenuItemDesc>,
 }
 impl MacOsMenuBarDesc {
+    /// Pair a Quit token with the items following the application menu.
     pub fn new(quit: MacOsMenuToken, items: Vec<MacOsMenuItemDesc>) -> Self {
         Self { quit, items }
     }
+    /// Return the token used by the application menu’s Quit command.
     pub fn quit(&self) -> MacOsMenuToken {
         self.quit
     }
+    /// Borrow the top-level entries in display order.
     pub fn items(&self) -> &[MacOsMenuItemDesc] {
         &self.items
     }
 }
 
+/// Popup snapshot identified by a host revision.
 #[derive(Debug)]
 pub struct MacOsMenuDesc {
     revision: u64,
     items: Vec<MacOsMenuItemDesc>,
 }
 impl MacOsMenuDesc {
+    /// Associate a popup revision with its entries.
     pub fn new(revision: u64, items: Vec<MacOsMenuItemDesc>) -> Self {
         Self { revision, items }
     }
+    /// Return the revision reported on dismissal.
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Borrow the top-level entries in display order.
     pub fn items(&self) -> &[MacOsMenuItemDesc] {
         &self.items
     }
 }
 
+/// An action or dismissal awaiting delivery to the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MacOsMenuEvent {
+    /// The user selected an action with this token.
     Activated(MacOsMenuToken),
+    /// The popup with this revision closed without an action.
     Dismissed(u64),
 }
 
+/// Ordered delivery of AppKit menu events outside native callbacks.
 #[derive(Default)]
 pub struct MacOsMenuQueue {
     events: RefCell<Vec<MacOsMenuEvent>>,
@@ -111,6 +135,7 @@ impl MacOsMenuQueue {
             ..Self::default()
         }
     }
+    /// Take all pending events in callback order.
     pub fn drain(&self) -> Vec<MacOsMenuEvent> {
         self.events.take()
     }
@@ -366,6 +391,7 @@ impl MacOsMenuBar {
             tree: None,
         })
     }
+    /// Install or replace the application menu bar and its event destination.
     pub fn install(&mut self, desc: MacOsMenuBarDesc, queue: Rc<MacOsMenuQueue>) {
         let mut tree = MenuTree::new(self.app.mtm(), Callbacks::new(queue, None));
         let parent = tree.application_menu(desc.quit);
@@ -550,6 +576,8 @@ impl MacOsPopup {
         Scope(IN_HANDLER.replace(true), std::marker::PhantomData)
     }
 
+    /// Build a popup anchored in logical points from the top left of a live view.
+    /// Call [`Self::schedule`] to post it to the main run loop.
     pub fn prepare(
         handle: WindowHandle<'_>,
         anchor: [f32; 2],

@@ -185,7 +185,7 @@ impl DataStore {
         mounts: impl IntoIterator<Item = &'mount mut MountedBundle>,
     ) -> Result<crate::patch::PublishBatchId> {
         self.publish_mount_group(tree, mounts, None, false)
-            .map(|batch| batch.id)
+            .map(|batch| batch.id())
     }
 
     /// Publishes queued edits and all affected mounts before releasing host actions.
@@ -224,7 +224,7 @@ impl DataStore {
             stage(store);
             Ok(())
         })
-        .map(|batch| batch.id)
+        .map(|batch| batch.id())
     }
 
     /// Stages fallible writes in the mount journal. Drains queued actions when not flushing.
@@ -377,7 +377,7 @@ impl DataStore {
             },
             controllers,
         )
-        .map(|batch| batch.id)
+        .map(|batch| batch.id())
     }
 
     #[doc(hidden)]
@@ -661,12 +661,7 @@ impl DataStore {
             .iter_mut()
             .map(|group| {
                 if batch.layout_feedback {
-                    return PublishedBatch {
-                        id,
-                        actions: Vec::new(),
-                        confirmations: Vec::new(),
-                        settlements: Vec::new(),
-                    };
+                    return PublishedBatch::new(id, Vec::new(), Vec::new(), Vec::new());
                 }
                 let actions = std::mem::take(&mut group.actions);
                 group.tree.defer_observer_invalidations(|tree| {
@@ -755,12 +750,7 @@ impl DataStore {
             }
             (Vec::new(), Vec::new(), settlements)
         };
-        PublishedBatch {
-            id,
-            actions,
-            confirmations,
-            settlements,
-        }
+        PublishedBatch::new(id, actions, confirmations, settlements)
     }
 
     fn prepare_mount_batches(

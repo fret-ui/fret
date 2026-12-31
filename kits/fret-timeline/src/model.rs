@@ -12,13 +12,19 @@ use crate::{
     LoopRegion, MarkerId, TimeRange, TimelineKeyValue, TimelineMarker, transport::MarkerIndex,
 };
 
+/// Stable identity of a track independent of row order or visibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TrackId(pub u64);
+pub struct TrackId(
+    /// Host key that must be unique across all tracks in one snapshot.
+    pub u64,
+);
 
 /// A numeric key keeps its original Canvas identity. Event identities are supplied by the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyId {
+    /// Identifies a numeric key in its owning curve.
     Curve(CurveKeyId),
+    /// Identifies a discrete event within its track.
     Event(u64),
 }
 
@@ -28,13 +34,17 @@ impl From<CurveKeyId> for KeyId {
     }
 }
 
+/// Selectable track or track-qualified key shared by both timeline panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimelineSelectId {
+    /// Select the whole row by its stable identity.
     Track(TrackId),
+    /// Select one key within its owning track.
     Key(TrackId, KeyId),
 }
 
 impl TimelineSelectId {
+    /// Returns the row owning this selection, even for individual keys.
     pub fn track(self) -> TrackId {
         match self {
             Self::Track(id) | Self::Key(id, _) => id,
@@ -42,55 +52,88 @@ impl TimelineSelectId {
     }
 }
 
+/// Labeled point in time on a discrete event track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventKey {
+    /// Identifier unique within the event track.
     pub id: u64,
+    /// Finite occurrence time in timeline seconds.
     pub time_secs: f64,
+    /// Text displayed beside the event.
     pub label: SmolStr,
 }
 
+/// Time and identity shared by numeric keys and discrete events.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Keyframe {
+    /// Track-local identifier used for selection and editing.
     pub id: KeyId,
+    /// Position in seconds on the shared time axis.
     pub time_secs: f64,
 }
 
+/// Reason a timeline snapshot or proposed edit violates model constraints.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TimelineError {
+    /// Two tracks claim the same identity.
     #[error("duplicate track {0:?}")]
     DuplicateTrack(TrackId),
+    /// A child references a missing, later or non-group parent.
     #[error("parent {parent:?} must be a group preceding track {track:?}")]
-    InvalidParent { track: TrackId, parent: TrackId },
+    InvalidParent {
+        /// Child whose hierarchy could not be resolved.
+        track: TrackId,
+        /// Expected group that must precede the child.
+        parent: TrackId,
+    },
+    /// The row height is nonpositive or nonfinite.
     #[error("track {0:?} needs a positive, finite row height")]
     InvalidHeight(TrackId),
+    /// The combined row sizes exceed the virtual layout axis.
     #[error("track sizes exceed the virtual axis range")]
     AxisOverflow,
+    /// An event has a duplicate ID or nonfinite time.
     #[error("event key {0} has a non-finite time or a duplicate identity")]
     InvalidEvent(u64),
+    /// Another gesture already owns the active edit.
     #[error("a timeline edit is already active")]
     Busy,
+    /// The target is missing, hidden or locked.
     #[error("the requested edit target is missing, hidden, or locked")]
     Uneditable,
+    /// The requested position or extent cannot be represented.
     #[error("the requested position or edit extent is invalid")]
     InvalidPosition,
+    /// Track data no longer matches the transaction baseline.
     #[error("track {0:?} differs from the transaction baseline")]
     Conflict(TrackId),
+    /// A marker has a duplicate ID or nonfinite time.
     #[error("marker {0:?} has a non-finite time or a duplicate identity")]
     InvalidMarker(MarkerId),
+    /// The marker changed since the transaction baseline.
     #[error("marker {0:?} differs from the transaction baseline")]
     MarkerConflict(MarkerId),
+    /// The loop region changed since the transaction baseline.
     #[error("the loop region differs from the transaction baseline")]
     LoopConflict,
 }
 
+/// One group, numeric curve or event row in the timeline hierarchy.
 #[derive(Debug)]
 pub struct TimelineTrack {
+    /// Stable identity unique across the snapshot.
     pub id: TrackId,
+    /// Display name for the track header.
     pub label: SmolStr,
+    /// Positive finite row height in pixels.
     pub height: f32,
+    /// Whether descendants of this group are hidden.
     pub collapsed: bool,
+    /// Host playback mute flag for this track.
     pub muted: bool,
+    /// Whether editing this track is blocked.
     pub locked: bool,
+    /// Earlier group containing this row, or `None` for a root row.
     pub parent: Option<TrackId>,
     pub(crate) content: TrackContent,
 }
@@ -157,10 +200,12 @@ pub(crate) enum TrackState {
 }
 
 impl TimelineTrack {
+    /// Creates a group row that can own child tracks.
     pub fn group(id: TrackId, label: impl Into<SmolStr>) -> Self {
         Self::new(id, label, TrackContent::Group)
     }
 
+    /// Adopts the displayed curve and finalizes any pending canvas gesture.
     pub fn numeric(id: TrackId, label: impl Into<SmolStr>, mut curve: BezierCurve) -> Self {
         // Adoption starts from the displayed values and retires any Canvas-local gesture.
         curve.finalize_gesture();
@@ -171,6 +216,7 @@ impl TimelineTrack {
         Self::new(id, label, TrackContent::Curve(Box::new(numeric)))
     }
 
+    /// Sorts events by time, rejecting duplicate IDs and nonfinite times.
     pub fn events(
         id: TrackId,
         label: impl Into<SmolStr>,
@@ -203,14 +249,17 @@ impl TimelineTrack {
         }
     }
 
+    /// Reports whether this row can serve as a parent.
     pub fn is_group(&self) -> bool {
         matches!(self.content, TrackContent::Group)
     }
 
+    /// Borrows the numeric curve, if this row carries one.
     pub fn curve(&self) -> Option<&BezierCurve> {
         self.numeric_track().map(|track| &track.curve)
     }
 
+    /// Borrows time-ordered keys for a discrete event row.
     pub fn event_keys(&self) -> Option<&[EventKey]> {
         match &self.content {
             TrackContent::Events(track) => Some(&track.keys),
@@ -218,6 +267,7 @@ impl TimelineTrack {
         }
     }
 
+    /// Returns time in seconds and numeric value, using zero as the event ordinate.
     pub fn key_position(&self, id: KeyId) -> Option<[f64; 2]> {
         self.key_index(id).map(|index| self.position_at(index))
     }
@@ -523,6 +573,7 @@ pub struct TimelineSnapshot {
 }
 
 impl TimelineSnapshot {
+    /// Validates identities, parent order and heights before indexing expanded rows.
     pub fn new(tracks: Vec<TimelineTrack>) -> Result<Self, TimelineError> {
         let mut by_id: FxHashMap<_, usize> = FxHashMap::default();
         for (index, track) in tracks.iter().enumerate() {
@@ -554,12 +605,14 @@ impl TimelineSnapshot {
         })
     }
 
+    /// Installs a finite loop interval of positive duration.
     pub fn with_loop_region(mut self, region: LoopRegion) -> Result<Self, TimelineError> {
         region.range().ok_or(TimelineError::InvalidPosition)?;
         self.loop_region = Some(region);
         Ok(self)
     }
 
+    /// Adds markers with finite times and previously unused identities.
     pub fn with_markers(
         mut self,
         markers: impl IntoIterator<Item = TimelineMarker>,
@@ -573,30 +626,37 @@ impl TimelineSnapshot {
         Ok(self)
     }
 
+    /// Returns the configured loop interval, including a disabled loop.
     pub fn loop_region(&self) -> Option<LoopRegion> {
         self.loop_region
     }
 
+    /// Looks up a marker by stable identity regardless of its time.
     pub fn marker(&self, id: MarkerId) -> Option<&TimelineMarker> {
         self.markers.get(id)
     }
 
+    /// Iterates in time order over markers including both range endpoints.
     pub fn markers_in(&self, time: TimeRange) -> impl Iterator<Item = &TimelineMarker> {
         self.markers.in_range(time)
     }
 
+    /// Looks up a track even if an ancestor hides it.
     pub fn track(&self, id: TrackId) -> Option<&TimelineTrack> {
         self.index(id).map(|index| &self.tracks[index])
     }
 
+    /// Borrows every track in snapshot order, including collapsed descendants.
     pub fn tracks(&self) -> &[TimelineTrack] {
         &self.tracks
     }
 
+    /// Counts expanded rows before clipping to the viewport.
     pub fn visible_track_count(&self) -> usize {
         self.rows.len()
     }
 
+    /// Returns the total height in pixels of all expanded rows.
     pub fn content_height(&self) -> f64 {
         self.axis.total_size()
     }

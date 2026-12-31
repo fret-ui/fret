@@ -631,12 +631,12 @@ impl BaseRuntime {
             tree,
             id,
             direction.axis(),
-            AxisDragOptions {
-                negative: true,
-                positive: true,
-                claim_on_release: true,
-                scroll_handoff,
-            },
+            AxisDragOptions::default().with(|options| {
+                options.negative = true;
+                options.positive = true;
+                options.claim_on_release = true;
+                options.scroll_handoff = scroll_handoff;
+            }),
         )?;
         swipe.drawer = Some(DrawerCandidate {
             id: candidate,

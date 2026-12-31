@@ -23,6 +23,7 @@ pub struct CpuPresenter {
 }
 
 impl CpuPresenter {
+    /// Create a software presentation surface for the supplied display and window.
     pub fn new(
         display: OwnedDisplayHandle,
         window: Arc<dyn Window>,

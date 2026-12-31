@@ -1164,7 +1164,7 @@ impl UiTree {
             .axes
             .get(usize::from(axis))?;
         let lease = motion.lease?;
-        (motion.active() && self.occupant_epoch(node) == Some(lease.owner.occupant))
+        (motion.active() && self.occupant_epoch(node) == Some(lease.owner().occupant))
             .then_some(lease)
     }
 
@@ -1187,15 +1187,15 @@ impl UiTree {
         axis: usize,
         generation: u32,
     ) -> Option<ScrollWriteLease> {
-        Some(ScrollWriteLease {
+        Some(ScrollWriteLease::new(
             node,
-            axis: axis as u8,
-            owner: OwnerStamp {
+            axis as u8,
+            OwnerStamp {
                 node,
                 occupant: self.occupant_epoch(node)?,
                 registration_gen: generation,
             },
-        })
+        ))
     }
 
     pub(crate) fn scroll_chain_boundary(&self, root: NodeId, node: NodeId) -> bool {
@@ -1606,19 +1606,20 @@ impl UiTree {
 
     /// Writes a leased axis without rounding a large logical offset to device precision.
     pub fn write_leased_scroll_f64(&mut self, lease: ScrollWriteLease, value: f64) -> bool {
-        if self.scroll_write_lease(lease.node, lease.axis) != Some(lease) || !value.is_finite() {
+        if self.scroll_write_lease(lease.node(), lease.axis()) != Some(lease) || !value.is_finite()
+        {
             return false;
         }
-        let mut offset = self.scroll_offset_f64(lease.node);
-        offset[usize::from(lease.axis)] = value;
-        self.write_scroll(lease.node, offset, self.scroll_limit(lease.node));
+        let mut offset = self.scroll_offset_f64(lease.node());
+        offset[usize::from(lease.axis())] = value;
+        self.write_scroll(lease.node(), offset, self.scroll_limit(lease.node()));
         true
     }
 
     /// Releases this writer if it still owns the axis.
     pub fn release_scroll_write_lease(&mut self, lease: ScrollWriteLease) {
-        if self.scroll_write_lease(lease.node, lease.axis) == Some(lease) {
-            self.stop_scroll_axes(lease.node, [lease.axis == 0, lease.axis == 1]);
+        if self.scroll_write_lease(lease.node(), lease.axis()) == Some(lease) {
+            self.stop_scroll_axes(lease.node(), [lease.axis() == 0, lease.axis() == 1]);
         }
     }
 
@@ -1896,7 +1897,7 @@ impl UiTree {
     fn wheel_glide_target(&self, id: NodeId, axis: usize) -> Option<f64> {
         let motion = self.scroll_motion.tracks.get(&id)?.axes[axis];
         let target = motion.mode.wheel_target()?;
-        (self.occupant_epoch(id)? == motion.lease?.owner.occupant).then_some(target)
+        (self.occupant_epoch(id)? == motion.lease?.owner().occupant).then_some(target)
     }
 
     fn wheel_glide(&mut self, id: NodeId, delta: [f32; 2]) -> (bool, [f32; 2], [bool; 2]) {
@@ -3099,7 +3100,7 @@ impl UiTree {
                         && motion.mode.held()
                         && motion
                             .lease
-                            .is_some_and(|lease| epoch == Some(lease.owner.occupant))
+                            .is_some_and(|lease| epoch == Some(lease.owner().occupant))
                     {
                         motion.release(fling_velocity(std::mem::take(delta)), bounce_config);
                         let released = motion.mode;
@@ -3139,7 +3140,7 @@ impl UiTree {
                 .map_or([None; 2], |track| {
                     track.axes.map(|axis| {
                         axis.lease
-                            .filter(|lease| lease.owner.occupant == occupant.epoch)
+                            .filter(|lease| lease.owner().occupant == occupant.epoch)
                             .and(axis.owner)
                     })
                 });
@@ -3190,7 +3191,7 @@ impl UiTree {
                     })
                     || axis
                         .lease
-                        .is_none_or(|lease| self.occupant_epoch(id) != Some(lease.owner.occupant))
+                        .is_none_or(|lease| self.occupant_epoch(id) != Some(lease.owner().occupant))
                 {
                     *axis = AxisMotion::default();
                     continue;
@@ -3231,7 +3232,7 @@ impl UiTree {
         self.scroll_motion.tracks = retained;
         self.scroll_motion.resting = tracks;
         impacts.sort_unstable_by_key(|(_, lease, _)| {
-            (lease.owner.registration_gen, lease.node, lease.axis)
+            (lease.owner().registration_gen, lease.node(), lease.axis())
         });
         let mut sticky_dirty = changed;
         for (owner, lease, impact) in impacts {
@@ -3296,9 +3297,9 @@ impl UiTree {
         let mut impacts = smallvec::SmallVec::<[_; 8]>::new();
         impacts.push((lease, impact));
         while let Some((lease, impact)) = impacts.pop() {
-            let node = lease.node;
-            let axis = usize::from(lease.axis);
-            if self.occupant_epoch(node) != Some(lease.owner.occupant)
+            let node = lease.node();
+            let axis = usize::from(lease.axis());
+            if self.occupant_epoch(node) != Some(lease.owner().occupant)
                 || !self.scroll_target_eligible(owner.root, seat.seat, node)
             {
                 continue;

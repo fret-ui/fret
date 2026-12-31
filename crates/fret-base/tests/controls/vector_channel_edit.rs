@@ -58,12 +58,7 @@ export component Main() {
                     tree,
                     store,
                     root,
-                    ControlInput {
-                        target,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Keyboard,
-                        event,
-                    },
+                    ControlInput::new(target, ChangeSource::Keyboard, SeatId::PRIMARY, event),
                 )
                 .unwrap()
         };
@@ -80,7 +75,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     for (target, value) in [(second, 55.0), (third, 24.0), (first, 16.0)] {
@@ -94,28 +89,34 @@ export component Main() {
     }
     assert_eq!(store.get(point), Some(&UiValue::Vec2([1.0, 2.0])));
     let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    assert!(batch.actions.is_empty());
-    let [rejected, y, x] = batch.settlements.as_slice() else {
+    assert!(batch.actions().is_empty());
+    let [rejected, y, x] = batch.settlements() else {
         panic!("{batch:?}")
     };
     assert_eq!(
-        [rejected.tx.0, y.tx.0, x.tx.0],
-        [alias.tx, independent.tx, owner.tx]
+        [rejected.tx().0, y.tx().0, x.tx().0],
+        [alias.tx(), independent.tx(), owner.tx()]
     );
-    assert_eq!(rejected.outcome, SettlementOutcome::Superseded);
-    assert!(matches!(y.outcome, SettlementOutcome::Applied { .. }));
-    assert!(matches!(x.outcome, SettlementOutcome::Applied { .. }));
+    assert_eq!(rejected.outcome(), SettlementOutcome::Superseded);
+    assert!(matches!(y.outcome(), SettlementOutcome::Applied { .. }));
+    assert!(matches!(x.outcome(), SettlementOutcome::Applied { .. }));
     assert_eq!(store.get(point), Some(&UiValue::Vec2([16.0, 24.0])));
     controls.flush(&mut tree, &mut store, &mut mount).unwrap();
-    assert!(controls.state(owner.control).unwrap().edit_key().is_none());
     assert!(
         controls
-            .state(independent.control)
+            .state(owner.control())
             .unwrap()
             .edit_key()
             .is_none()
     );
-    assert!(controls.state(alias.control).unwrap().issue().is_some());
+    assert!(
+        controls
+            .state(independent.control())
+            .unwrap()
+            .edit_key()
+            .is_none()
+    );
+    assert!(controls.state(alias.control()).unwrap().issue().is_some());
 }
 
 #[test]
@@ -145,10 +146,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mount.root();
@@ -258,7 +256,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -287,7 +285,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(store.get(position), Some(&restored));
@@ -326,10 +324,7 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..MountOptions::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let root = mount.root();
@@ -437,7 +432,7 @@ export component Main() {
             store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         assert_eq!(store.revision(projected), None);

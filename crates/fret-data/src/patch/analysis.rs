@@ -3,6 +3,7 @@ use crate::BlueprintError;
 
 /// Diagnostics from project checks that do not need to run while mounting or reconciling UI.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct StaticAnalysis {
     /// Whether source analysis was available for this module.
     pub analysis_available: bool,

@@ -460,10 +460,7 @@ pub fn compiled(blueprint: UiBlueprint) -> Result<Arc<fret_data::patch::Compiled
 }
 
 pub fn options() -> MountOptions {
-    MountOptions {
-        track_changes: true,
-        ..Default::default()
-    }
+    MountOptions::default().with(|options| options.track_changes = true)
 }
 
 pub struct Compare {

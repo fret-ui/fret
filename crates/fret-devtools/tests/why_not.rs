@@ -1133,9 +1133,9 @@ fn wake_diagnostics_report_live_leases_and_drop_retired_occupants() {
         }
     );
     assert_eq!(scheduled.leases.len(), 1);
-    assert_eq!(scheduled.leases[0].id, lease);
-    assert_eq!(scheduled.leases[0].lease.reason, WakeReason::Toast);
-    assert_eq!(scheduled.leases[0].lease.owner, Some(occupant));
+    assert_eq!(scheduled.leases[0].id(), lease);
+    assert_eq!(scheduled.leases[0].lease().reason(), WakeReason::Toast);
+    assert_eq!(scheduled.leases[0].lease().owner(), Some(occupant));
 
     let events = scene.model("events").as_object().unwrap();
     let wake_model = events["wake"].as_object().unwrap();

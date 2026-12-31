@@ -548,10 +548,25 @@ pub struct ScrollFrame {
 /// Item and viewport position of the sticky header selected by a plan.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StickyHeader {
+    index: usize,
+    offset: f64,
+}
+
+impl StickyHeader {
+    /// Places the header at a viewport-relative offset.
+    pub fn new(index: usize, offset: f64) -> Self {
+        Self { index, offset }
+    }
+
     /// Zero-based item index of the header.
-    pub index: usize,
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
     /// Offset from the viewport start. The next header can make this negative.
-    pub offset: f64,
+    pub fn offset(&self) -> f64 {
+        self.offset
+    }
 }
 
 /// A viewport's realized item window, extra pins, and corrected scroll position.
@@ -619,17 +634,43 @@ impl VirtualPlan {
 /// The reading position of a logical key before the bands are reordered or replaced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReadingAnchor<K> {
-    /// Logical key to find after the model changes.
-    pub key: K,
-    /// Original band index, used as a fallback if the key cannot be resolved.
-    pub index: usize,
-    /// Main-axis distance from the start of the original band.
-    pub within_row_offset: f64,
-    /// Whether end anchoring should follow the new scroll limit.
-    pub at_tail: bool,
+    key: K,
+    index: usize,
+    within_row_offset: f64,
+    at_tail: bool,
 }
 
 impl<K> ReadingAnchor<K> {
+    /// Records a reading position and its fallback index.
+    pub fn new(key: K, index: usize, within_row_offset: f64, at_tail: bool) -> Self {
+        Self {
+            key,
+            index,
+            within_row_offset,
+            at_tail,
+        }
+    }
+
+    /// Logical key to find after the model changes.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+
+    /// Original band index, used as a fallback if the key cannot be resolved.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Main-axis distance from the start of the original band.
+    pub fn within_row_offset(&self) -> f64 {
+        self.within_row_offset
+    }
+
+    /// Whether end anchoring should follow the new scroll limit.
+    pub fn at_tail(&self) -> bool {
+        self.at_tail
+    }
+
     /// Records a logical key and its band at the viewport's current reading position.
     /// Supply the band index and key corresponding to the original model.
     pub fn capture(

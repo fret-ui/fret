@@ -323,12 +323,12 @@ impl Harness {
                 &mut self.tree,
                 &mut self.store,
                 self.mount.root(),
-                ControlInput {
+                ControlInput::new(
                     target,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Keyboard,
-                    event: ControlEvent::Activate,
-                },
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .is_some()
     }
@@ -538,7 +538,7 @@ fn bound_menu_radios_project_one_selection_per_group() {
     };
     let winner = receipt(next);
     let loser = receipt(initially_checked);
-    assert_eq!(winner.tx, loser.tx);
+    assert_eq!(winner.tx(), loser.tx());
     ui.acknowledge(winner, true, 2);
     assert!(checked(&ui, initially_checked));
     ui.acknowledge(loser, false, 2);
@@ -1100,7 +1100,7 @@ fn radial_capture_cannot_outlive_a_reloaded_control() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -1241,7 +1241,7 @@ fn middle_button_closes_only_the_tab_where_that_pointer_pressed() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -1260,7 +1260,7 @@ fn middle_button_closes_only_the_tab_where_that_pointer_pressed() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 
@@ -1375,7 +1375,7 @@ fn controlled_menu_group_uses_the_latest_hover_at_the_close_receipt() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         ui.acknowledge(closing, false, 2);

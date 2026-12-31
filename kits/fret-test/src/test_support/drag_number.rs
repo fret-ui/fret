@@ -17,6 +17,7 @@ use fret_data::{
     runtime::MountedBundle,
 };
 
+/// Returns the center of a mounted node’s visual bounds.
 pub fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
     let bounds = tree.visual_bounds(node).unwrap();
     [
@@ -25,6 +26,7 @@ pub fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
     ]
 }
 
+/// Builds an unmodified, non-repeating key press.
 pub fn key(key: KeyCode) -> InputEvent {
     InputEvent::KeyDown {
         stroke: KeyStroke {
@@ -36,6 +38,7 @@ pub fn key(key: KeyCode) -> InputEvent {
     }
 }
 
+/// Checks the source of every numeric write and collects its phase and value.
 pub fn number_edits(
     actions: &[UiAction],
     field: NodeId,
@@ -63,6 +66,7 @@ pub fn number_edits(
 }
 
 // Take over the implicit press only when core routed it to our exact node.
+/// Enables Escape cancellation and optional pointer lock for the captured press.
 pub fn claim_press(
     tree: &mut UiTree,
     node: NodeId,
@@ -88,13 +92,24 @@ pub fn claim_press(
         .then_some(capture)
 }
 
+/// Outcome of routing an event against an active scrub capture.
 pub enum CapturedInput {
-    Move { point: [f32; 2], delta: [f32; 2] },
+    /// Pointer moved while the control retained capture.
+    Move {
+        /// Current position in logical coordinates.
+        point: [f32; 2],
+        /// Displacement since the previous sample.
+        delta: [f32; 2],
+    },
+    /// Matching button released at the supplied logical position.
     Release([f32; 2]),
+    /// Gesture interrupted or capture lost.
     Cancel,
+    /// Unrelated event while capture remains active.
     Other,
 }
 
+/// Classifies a routed event against the recorded pointer capture.
 pub fn captured_input(
     tree: &UiTree,
     capture: PointerCapture,
@@ -127,6 +142,7 @@ pub fn captured_input(
     }
 }
 
+/// Custom tag and required caption for the external numeric editor fixture.
 pub const DRAG_NUMBER_TAG: CustomTagSpec = CustomTagSpec::new(
     "external_drag_number",
     &[CustomPropSpec {
@@ -163,6 +179,7 @@ enum Edit {
     Text,
 }
 
+/// Test control supporting scrubbing and direct numeric editing.
 pub struct DragNumber {
     nodes: Option<Nodes>,
     path: PathId,
@@ -172,6 +189,7 @@ pub struct DragNumber {
 }
 
 impl DragNumber {
+    /// Binds a numeric editor to a data path and initial value.
     pub fn new(path: PathId, value: f64) -> Self {
         Self {
             nodes: None,
@@ -182,10 +200,12 @@ impl DragNumber {
         }
     }
 
+    /// Returns the field node after mounting.
     pub fn field(&self) -> NodeId {
         self.nodes.expect("mounted DragNumber").field
     }
 
+    /// Reconciles the fixture’s child field and edit session with mount changes.
     pub fn sync_mount(
         &mut self,
         tree: &mut UiTree,
@@ -246,6 +266,7 @@ impl DragNumber {
         }
     }
 
+    /// Routes input to the current scrub or text editing session.
     pub fn input(
         &mut self,
         tree: &mut UiTree,
@@ -412,6 +433,7 @@ impl DragNumber {
         true
     }
 
+    /// Handles an accessibility request for the numeric field.
     pub fn semantic_action(
         &mut self,
         tree: &mut UiTree,

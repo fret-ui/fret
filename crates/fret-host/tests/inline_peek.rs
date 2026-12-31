@@ -284,7 +284,7 @@ impl Scene {
         }
         let ui = &mut self.ui;
         let tree_id = ui.accessibility_tree_id();
-        let graft = GraftTarget { tree_id, scale: 1. };
+        let graft = GraftTarget::new(tree_id, 1.);
         self.access
             .begin_custom_text_publish(&ui.tree, ui.root, tree_id);
         let mut app = DualApp {
@@ -916,7 +916,7 @@ fn host_publication_retires_old_accesskit_actions_before_node_reuse() {
         &s.ui.tree,
         s.ui.root,
         &mut s.cache,
-        GraftTarget { tree_id, scale: 1. },
+        GraftTarget::new(tree_id, 1.),
     );
     s.child.bridge.mount(&mut s.ui.tree);
     s.child.view.mount_overlay(node);

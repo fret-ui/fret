@@ -195,13 +195,8 @@ mod tests {
             assert_eq!(
                 ui.tree.record_mod_runtime_usage(
                     id,
-                    ModFrameUsage {
-                        resources: ModRuntimeUsage {
-                            offscreen_layers: 1,
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    }
+                    ModFrameUsage::default().with(|config| config.resources =
+                        ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1))
                 ),
                 Some(ModRuntimeState::Quarantined)
             );

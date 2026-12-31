@@ -345,12 +345,12 @@ impl BaseRuntime {
     }
 
     fn tree_event_key(&self, id: ControlId, seat: SeatId) -> Option<EditKey> {
-        Some(EditKey {
-            control: id,
-            generation: self.state(id)?.generation,
+        Some(EditKey::new(
+            id,
+            self.state(id)?.generation,
             seat,
-            tx: TransactionId::allocate().0,
-        })
+            TransactionId::allocate().0,
+        ))
     }
 
     pub(in crate::runtime) fn semantic_tree_view(

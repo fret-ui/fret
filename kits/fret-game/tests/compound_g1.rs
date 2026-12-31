@@ -218,10 +218,7 @@ export component Scene() {
         let mut bridge = Accessibility::default();
         bridge.set_active(true);
         let mut text = TextLayoutCache::new();
-        let graft = GraftTarget {
-            tree_id: accesskit::TreeId::ROOT,
-            scale: 1.0,
-        };
+        let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
         let _ = bridge.update(&ui.tree, ui.root(), &mut text, graft);
         let id = bridge.published_id(node).unwrap();
         let mut sample = ResourceBarProjection::default();

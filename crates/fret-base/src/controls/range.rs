@@ -2744,12 +2744,12 @@ impl BaseRuntime {
                     input.tree,
                     input.store,
                     input.surface,
-                    ControlInput {
-                        target: drag.target(),
-                        source: drag.lease.pointer().source(),
-                        seat: drag.lease.seat(),
-                        event: ControlEvent::Begin,
-                    },
+                    ControlInput::new(
+                        drag.target(),
+                        drag.lease.pointer().source(),
+                        drag.lease.seat(),
+                        ControlEvent::Begin,
+                    ),
                     ChangeReason::Drag,
                 )
                 .is_some()
@@ -2939,9 +2939,9 @@ impl BaseRuntime {
             && drag.viewport.is_none_or(|(node, _)| {
                 tree.kind(node).is_some() && tree.scroll_limit(node)[axis_index(drag.axis)] != 0.0
             })
-            && drag
-                .scroll_lease
-                .is_none_or(|lease| tree.scroll_write_lease(lease.node, lease.axis) == Some(lease))
+            && drag.scroll_lease.is_none_or(|lease| {
+                tree.scroll_write_lease(lease.node(), lease.axis()) == Some(lease)
+            })
     }
 
     fn move_range_drag(
@@ -3185,12 +3185,7 @@ impl BaseRuntime {
             )?;
             let applied = tree.write_leased_scroll_f64(lease, value);
             tree.release_scroll_write_lease(lease);
-            let key = EditKey {
-                control: id,
-                generation: control.generation,
-                seat,
-                tx: TransactionId::allocate().0,
-            };
+            let key = EditKey::new(id, control.generation, seat, TransactionId::allocate().0);
             self.project(tree, id);
             return applied.then_some(key);
         }
@@ -3269,16 +3264,16 @@ impl BaseRuntime {
         proposal: UiValue,
     ) {
         if original != proposed
-            && tree.focused_for_seat(key.seat) == Some(original)
+            && tree.focused_for_seat(key.seat()) == Some(original)
             && let Some(original) = tree.occupant_id(original)
-            && let Behavior::Range(range) = &mut self.controls[key.control].behavior
+            && let Behavior::Range(range) = &mut self.controls[key.control()].behavior
             && let Model::Slider(slider) = &mut range.model
         {
             slider.pending_focus = Some(SwapFocus {
                 key,
                 surface,
                 original,
-                focus_revision: tree.focus_revision_for_seat(key.seat),
+                focus_revision: tree.focus_revision_for_seat(key.seat()),
                 proposed,
                 proposal,
             });
@@ -3291,25 +3286,25 @@ impl BaseRuntime {
         key: EditKey,
         outcome: SettlementOutcome,
     ) {
-        let Some(control) = self.controls.get_mut(key.control) else {
+        let Some(control) = self.controls.get_mut(key.control()) else {
             return;
         };
         if let Behavior::Range(range) = &mut control.behavior
             && let Model::Slider(slider) = &mut range.model
             && let Some(focus) = slider.pending_focus.take_if(|focus| focus.key == key)
             && matches!(outcome, SettlementOutcome::Applied { .. })
-            && control.value_state.generation == key.generation
+            && control.value_state.generation == key.generation()
             && focus.original.is_live_in(tree)
-            && tree.focus_revision_for_seat(key.seat) == focus.focus_revision
-            && tree.focused_for_seat(key.seat) == Some(focus.original.node)
+            && tree.focus_revision_for_seat(key.seat()) == focus.focus_revision
+            && tree.focused_for_seat(key.seat()) == Some(focus.original.node)
             && let Some(next) = slider.canonical_thumb(&focus, &control.value_state.accepted)
-            && ControlAdmission::Routed(focus.surface, key.seat).allows(
+            && ControlAdmission::Routed(focus.surface, key.seat()).allows(
                 tree,
                 next,
                 Interaction::Edit,
             )
         {
-            let _ = tree.set_focus_for_seat(focus.surface, key.seat, next);
+            let _ = tree.set_focus_for_seat(focus.surface, key.seat(), next);
         }
     }
 

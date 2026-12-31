@@ -67,10 +67,7 @@ struct Consumer {
 }
 
 impl Consumer {
-    const TARGET: GraftTarget = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
     fn new(ui: &FretTester) -> Self {
         let mut bridge = Accessibility::default();

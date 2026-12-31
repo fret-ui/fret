@@ -933,7 +933,7 @@ impl Collection {
             )
             .then_some(row.node)
         }) {
-            apply_match_highlight(tree, node, &result.label, &result.matched.byte_ranges);
+            apply_match_highlight(tree, node, &result.label, result.matched.byte_ranges());
         }
         if let Some(node) = row.shortcut {
             set_text(tree, node, result.shortcut.as_deref().unwrap_or_default());
@@ -949,10 +949,10 @@ impl Collection {
         if let Some(node) = row.reason {
             set_text(tree, node, reason.map_or("", SmolStr::as_str));
         }
-        if !result.matched.grapheme_ranges.is_empty() {
+        if !result.matched.grapheme_ranges().is_empty() {
             projection.attr(
                 "data-match-graphemes",
-                match_ranges(&result.matched.grapheme_ranges),
+                match_ranges(result.matched.grapheme_ranges()),
             );
         }
     }
@@ -962,7 +962,7 @@ impl Collection {
         let current = tree.text_content(node);
         // Virtual adapters supply the display label for recycled plain-text slots.
         if let Some(TextContent::Plain(text)) = current
-            && (item.matched.byte_ranges.is_empty() || !self.external && text != label)
+            && (item.matched.byte_ranges().is_empty() || !self.external && text != label)
         {
             return;
         }
@@ -979,7 +979,7 @@ impl Collection {
                     .is_some_and(|style| style.as_ptr() == Arc::as_ptr(rich)) => {}
             _ => return,
         }
-        apply_match_highlight(tree, node, label, &item.matched.byte_ranges);
+        apply_match_highlight(tree, node, label, item.matched.byte_ranges());
         if let Some(NodeKind::RichText(current)) = tree.kind(node) {
             styles.insert(node, Arc::downgrade(current));
         } else {

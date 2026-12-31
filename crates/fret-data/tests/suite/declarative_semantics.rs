@@ -42,7 +42,7 @@ fn semantics(tree: &mut UiTree, node: NodeId, semantics: SemanticsNode) {
 
 fn observed(tree: &UiTree, node: NodeId) -> SemanticsNode {
     tree.snapshot(SnapshotMode::Public)
-        .nodes
+        .into_nodes()
         .into_iter()
         .find(|entry| entry.id == node)
         .unwrap()
@@ -169,7 +169,7 @@ fn retained_a11y_visibility_clears_focus_until_both_sources_reveal_the_node() {
     let [group, entry] = ["group", "entry"].map(|name| mounted.named_node(name).unwrap());
     let exposed = |tree: &UiTree| {
         tree.snapshot(SnapshotMode::Public)
-            .nodes
+            .nodes()
             .iter()
             .any(|node| node.id == entry)
     };

@@ -323,7 +323,7 @@ impl DopesheetWeb {
         let batch = ui
             .runtime()
             .publish([&mut app.panes[0].mount], |_, _, _, _| {})?;
-        for item in batch.actions {
+        for item in batch.into_published_actions() {
             if item.is_deliverable_in(&ui.tree)
                 && let UiAction::Trigger {
                     action,

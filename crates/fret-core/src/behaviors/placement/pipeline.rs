@@ -55,6 +55,7 @@ pub enum CollisionPolicy {
 
 /// Placement overrides for a floating reference. Unspecified fields inherit the layer policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct PlacementPolicy {
     /// Logical attachment. Omit it to inherit the layer's preferred side and alignment.
     pub placement: Option<AnchorPlacement>,
@@ -63,6 +64,12 @@ pub struct PlacementPolicy {
 }
 
 impl PlacementPolicy {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Overrides flip and shift together while preserving inherited sizing, offsets and margin.
     pub fn with_collision(mut self, collision: CollisionPolicy) -> Self {
         let flip = matches!(

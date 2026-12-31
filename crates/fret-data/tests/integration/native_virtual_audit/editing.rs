@@ -142,10 +142,7 @@ export component Main() {
             root,
             event,
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         )
         .consumed
     };

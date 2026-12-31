@@ -1,17 +1,24 @@
 use crate::{Source, SyntaxKind, TextRange};
 use std::sync::Arc;
 
+/// Position-independent token stored without its source text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GreenToken {
+    /// Lexical or recovery role of the token.
     pub kind: SyntaxKind,
+    /// UTF-8 byte width, zero for inserted syntax.
     pub width: u32,
 }
+/// Child in a shareable, position-independent syntax tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GreenElement {
+    /// Shared subtree with relative widths.
     Node(Arc<GreenNode>),
+    /// Leaf carrying its kind and width.
     Token(GreenToken),
 }
 impl GreenElement {
+    /// Returns the number of source bytes covered by this child.
     pub fn text_len(&self) -> u32 {
         match self {
             Self::Node(n) => n.text_len,
@@ -19,6 +26,7 @@ impl GreenElement {
         }
     }
 }
+/// Immutable subtree shared between source revisions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GreenNode {
     kind: SyntaxKind,
@@ -43,15 +51,18 @@ impl GreenNode {
             children: children.into(),
         })
     }
+    /// Returns the grammar production represented by this subtree.
     pub fn kind(&self) -> SyntaxKind {
         self.kind
     }
+    /// Returns the combined byte width of the children.
     pub fn text_len(&self) -> u32 {
         self.text_len
     }
     pub(crate) fn height(&self) -> u16 {
         self.height
     }
+    /// Borrows immediate children in source order, including trivia.
     pub fn children(&self) -> &[GreenElement] {
         &self.children
     }
@@ -71,6 +82,7 @@ impl GreenNode {
         }
     }
 }
+/// Positioned subtree with a source snapshot and parent chain.
 #[derive(Clone, Debug)]
 pub struct SyntaxNode {
     source: Source,
@@ -79,6 +91,7 @@ pub struct SyntaxNode {
     parent: Option<Arc<SyntaxNode>>,
     index_in_parent: usize,
 }
+/// Positioned leaf with access to its original spelling.
 #[derive(Clone, Debug)]
 pub struct SyntaxToken {
     source: Source,
@@ -86,9 +99,12 @@ pub struct SyntaxToken {
     offset: u32,
     parent: Arc<SyntaxNode>,
 }
+/// Node or token positioned in a source snapshot.
 #[derive(Clone, Debug)]
 pub enum SyntaxElement {
+    /// Nested grammar production.
     Node(SyntaxNode),
+    /// Leaf including trivia or recovery syntax.
     Token(SyntaxToken),
 }
 impl SyntaxNode {
@@ -101,19 +117,24 @@ impl SyntaxNode {
             index_in_parent: 0,
         }
     }
+    /// Returns the grammar production of this node.
     pub fn kind(&self) -> SyntaxKind {
         self.green.kind
     }
+    /// Borrows the shared position-independent subtree.
     pub fn green(&self) -> &Arc<GreenNode> {
         &self.green
     }
+    /// Returns the absolute half-open byte span.
     pub fn range(&self) -> TextRange {
         TextRange::new(self.offset, self.offset + self.green.text_len)
     }
+    /// Borrows the original source slice covered by the node.
     pub fn text(&self) -> &str {
         let r = self.range();
         &self.source[r.start as usize..r.end as usize]
     }
+    /// Returns the enclosing node, or `None` at the root.
     pub fn parent(&self) -> Option<&SyntaxNode> {
         self.parent.as_deref()
     }
@@ -122,6 +143,7 @@ impl SyntaxNode {
     pub fn ancestors(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
         std::iter::successors(Some(self), |node| node.parent()).cloned()
     }
+    /// Walks direct nodes and tokens in source order.
     pub fn children_with_tokens(&self) -> impl Iterator<Item = SyntaxElement> + '_ {
         self.clone().into_children_with_tokens()
     }
@@ -156,12 +178,14 @@ impl SyntaxNode {
                 SyntaxElement::Token(_) => None,
             })
     }
+    /// Walks direct child nodes, skipping tokens.
     pub fn children(&self) -> impl Iterator<Item = SyntaxNode> + '_ {
         self.children_with_tokens().filter_map(|e| match e {
             SyntaxElement::Node(n) => Some(n),
             _ => None,
         })
     }
+    /// Walks this node and its descendants in depth-first preorder.
     pub fn descendants(&self) -> impl Iterator<Item = SyntaxNode> {
         let mut stack = vec![self.clone()];
         std::iter::from_fn(move || {
@@ -248,6 +272,7 @@ impl SyntaxNode {
         comments
     }
 
+    /// Concatenates token spellings, skipping inserted placeholders.
     pub fn lossless_print(&self) -> String {
         let mut output = String::with_capacity(self.green.text_len as usize);
         let mut offset = self.offset as usize;
@@ -314,33 +339,40 @@ fn horizontal_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t')
 }
 impl SyntaxToken {
+    /// Returns the lexical or recovery category.
     pub fn kind(&self) -> SyntaxKind {
         self.green.kind
     }
+    /// Returns the absolute byte span of this token.
     pub fn range(&self) -> TextRange {
         TextRange::new(self.offset, self.offset + self.green.width)
     }
+    /// Borrows the token spelling, empty for inserted syntax.
     pub fn text(&self) -> &str {
         let r = self.range();
         &self.source[r.start as usize..r.end as usize]
     }
+    /// Returns the node directly containing this token.
     pub fn parent(&self) -> &SyntaxNode {
         &self.parent
     }
 }
 impl SyntaxElement {
+    /// Returns the grammar or lexical category of the child.
     pub fn kind(&self) -> SyntaxKind {
         match self {
             Self::Node(n) => n.kind(),
             Self::Token(t) => t.kind(),
         }
     }
+    /// Returns the child’s absolute byte span.
     pub fn range(&self) -> TextRange {
         match self {
             Self::Node(n) => n.range(),
             Self::Token(t) => t.range(),
         }
     }
+    /// Borrows the child’s original source slice.
     pub fn text(&self) -> &str {
         match self {
             Self::Node(n) => n.text(),

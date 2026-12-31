@@ -590,7 +590,7 @@ impl<'a> UiSurfaceRuntime<'a> {
         self.metrics = None;
         self.environment = None;
         if let PublicationMode::Host { capture, .. } = self.mode {
-            let effects = empty_batch(batch.id);
+            let effects = empty_batch(batch.id());
             if capture {
                 self.published = Some(batch);
             }
@@ -855,12 +855,7 @@ fn sync_resident_rows(
 }
 
 fn empty_batch(id: PublishBatchId) -> PublishedBatch {
-    PublishedBatch {
-        id,
-        actions: Vec::new(),
-        confirmations: Vec::new(),
-        settlements: Vec::new(),
-    }
+    PublishedBatch::empty(id)
 }
 
 fn elapsed(input: SurfaceFrameInput) -> Duration {

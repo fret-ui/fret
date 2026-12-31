@@ -8,14 +8,17 @@ use crate::matrix::{MatrixSession, Modality, StepError};
 /// Drives a menu trigger and its roving entries.
 #[derive(Clone, Copy, Debug)]
 pub struct MenuDriver<'a> {
+    /// Endpoint that opens the menu.
     pub trigger: &'a str,
 }
 
 impl MenuDriver<'_> {
+    /// Activates the menu trigger through the current input route.
     pub fn open(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.trigger)
     }
 
+    /// Chooses the named menu entry using the active modality.
     pub fn choose(self, session: &mut MatrixSession<'_>, entry: &str) -> Result<(), StepError> {
         choose_item(session, entry)
     }

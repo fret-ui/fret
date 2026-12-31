@@ -114,9 +114,9 @@ impl BaseRuntime {
         {
             self.settle_collection_open_request(
                 tree,
-                receipt.occupant,
-                receipt.tx,
-                receipt.outcome,
+                receipt.occupant(),
+                receipt.tx(),
+                receipt.outcome(),
             );
         }
         let open_port = self

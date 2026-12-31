@@ -319,10 +319,7 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .expect("mount procedural HUD");
     let root = mount.root();

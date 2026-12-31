@@ -392,13 +392,13 @@ fn frame_ticked_gamepad_stick_routes_initial_and_repeated_navigation_to_base() {
             })
         };
         let seat = SeatId(1);
-        assert!(scene.tree.set_gamepad_repeat_settings(
-            seat,
-            GamepadRepeatSettings {
-                initial_delay: Duration::from_millis(100),
-                ..Default::default()
-            }
-        ));
+        assert!(
+            scene.tree.set_gamepad_repeat_settings(
+                seat,
+                GamepadRepeatSettings::default()
+                    .with(|options| options.initial_delay = Duration::from_millis(100))
+            )
+        );
         let (root, dot) = (scene.root(), scene.node("first-dot"));
         assert!(scene.tree.set_focus_for_seat(root, seat, dot));
         let stick = |value| InputEvent::GamepadAxis {
@@ -439,10 +439,7 @@ fn zero_delay_stick_navigation_advances_once_per_shared_frame() {
     let seat = SeatId::PRIMARY;
     assert!(scene.tree.set_gamepad_repeat_settings(
         seat,
-        GamepadRepeatSettings {
-            initial_delay: Duration::ZERO,
-            ..Default::default()
-        }
+        GamepadRepeatSettings::default().with(|options| options.initial_delay = Duration::ZERO)
     ));
     scene.focus("first");
     scene.dispatch(InputEvent::GamepadAxis {

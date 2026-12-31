@@ -305,10 +305,8 @@ fn pen_dynamics_and_coalesced_samples_follow_the_retained_pointer_route() {
         root,
         ordinary,
         Default::default(),
-        fret_core::PointerDispatchOptions {
-            device: Some(key.device),
-            ..Default::default()
-        },
+        fret_core::PointerDispatchOptions::default()
+            .with(|options| options.device = Some(key.device)),
     );
     let events = tree.take_authored_events();
     assert_eq!(events.len(), 1);

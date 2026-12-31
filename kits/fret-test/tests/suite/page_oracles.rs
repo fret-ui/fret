@@ -31,10 +31,8 @@ fn mount(
         (1100.0, 720.0),
         &fret_tooling::standard_tags(),
         store,
-        MountOptions {
-            namespace: Some(MountId("page-oracles".into())),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.namespace = Some(MountId("page-oracles".into()))),
     )?;
     register_text_fallbacks(&mut ui);
     Ok(ui)
