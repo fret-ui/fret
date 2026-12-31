@@ -1410,7 +1410,6 @@ struct MountedImage {
     branches: Vec<build::Branch>,
     scopes: Vec<build::StructureScope>,
     sparse_scopes: bool,
-    non_isolated_candidate: bool,
     dormant_children: FxHashSet<u64>,
     loop_reads: BTreeSet<WriteTarget>,
     loop_revisions: BTreeMap<PathId, Option<u64>>,
@@ -1551,6 +1550,14 @@ impl std::fmt::Debug for MountedBundle {
             .field("mod_count", &self.host.mods.len())
             .finish_non_exhaustive()
     }
+}
+
+pub(super) enum ScopedCandidate {
+    Ready(Box<MountedBundle>),
+    NonIsolated {
+        #[cfg(all(test, feature = "source"))]
+        staged_nodes: usize,
+    },
 }
 
 impl FretBundle {
@@ -1709,6 +1716,17 @@ impl FretBundle {
         self.mount_candidate_with_state(entry, (tree, store), options, previous, None, None)
     }
 
+    fn mount_scoped_candidate(
+        &self,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+        previous: (&MountedBundle, BundleReconcile<'_>),
+    ) -> Result<ScopedCandidate, BundleError> {
+        self.mount_candidate_outcome(entry, (tree, store), options, Some(previous), None, None)
+    }
+
     fn mount_candidate_with_state(
         &self,
         entry: &str,
@@ -1718,6 +1736,28 @@ impl FretBundle {
         row_seed: Option<&mut row_pool::RowSeed<'_>>,
         initial: Option<InitialSurface>,
     ) -> Result<Box<MountedBundle>, BundleError> {
+        match self.mount_candidate_outcome(
+            entry,
+            (tree, store),
+            options,
+            prior,
+            row_seed,
+            initial,
+        )? {
+            ScopedCandidate::Ready(mounted) => Ok(mounted),
+            ScopedCandidate::NonIsolated { .. } => Err(rom::INVALID.into()),
+        }
+    }
+
+    fn mount_candidate_outcome(
+        &self,
+        entry: &str,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        options: BundleMountOptions<'_>,
+        prior: Option<(&MountedBundle, BundleReconcile<'_>)>,
+        row_seed: Option<&mut row_pool::RowSeed<'_>>,
+        initial: Option<InitialSurface>,
+    ) -> Result<ScopedCandidate, BundleError> {
         self.check_app_header(options)?;
         let previous = prior.map(|(mount, _)| mount);
         let sandbox = Sandbox::for_bundle(
@@ -1848,7 +1888,7 @@ impl FretBundle {
                     |staging| staging.root_direction(),
                 );
             }
-            mounted.instantiate(
+            let outcome = mounted.instantiate(
                 (staging.as_deref_mut().unwrap_or(tree), store),
                 id,
                 options.parameters,
@@ -1856,6 +1896,9 @@ impl FretBundle {
                 prior,
                 row_seed,
             )?;
+            if matches!(outcome, build::InstantiationOutcome::NonIsolated { .. }) {
+                return Ok(outcome);
+            }
             if previous.is_none() {
                 mounted.check_sandbox_expansion()?;
                 mounted.bundle.sandbox_gpu = mounted.preflight_sandbox_gpu()?;
@@ -1898,7 +1941,7 @@ impl FretBundle {
             }
             if prior.is_some_and(|(_, r)| r.scopes.is_some_and(|s| s.entering.is_some())) {
                 // The delta is projected once, after its slots have joined the live mount.
-                return Ok(());
+                return Ok(build::InstantiationOutcome::Complete);
             }
             mounted.install_shortcuts(tree, store)?;
             mounted.refresh(tree, store)?;
@@ -1912,17 +1955,36 @@ impl FretBundle {
                     .and_then(|mount| mount.scratch.scoped_tree.clone())
                     .or_else(|| Some(reload::ScopeScratch::default()));
             }
-            Ok::<_, BundleError>(())
+            Ok::<_, BundleError>(build::InstantiationOutcome::Complete)
         })();
-        if let Err(error) = result {
-            if let Some(root) = live_root {
-                let _ = tree.remove_subtree(root);
+        match result {
+            Ok(build::InstantiationOutcome::Complete) => Ok(ScopedCandidate::Ready(mounted)),
+            Ok(build::InstantiationOutcome::NonIsolated {
+                #[cfg(all(test, feature = "source"))]
+                staged_nodes,
+            }) => {
+                // Partial scoped staging aborted on the first non-isolated construct;
+                // tear down staged nodes and roll back interned actions so no half-built
+                // bundle can ever escape or undergo anatomy validation.
+                if let Some(root) = live_root {
+                    let _ = tree.remove_subtree(root);
+                }
+                mounted.remove_sandbox_gpu_lease(store);
+                store.action_interner_mut().rollback(checkpoint);
+                Ok(ScopedCandidate::NonIsolated {
+                    #[cfg(all(test, feature = "source"))]
+                    staged_nodes,
+                })
             }
-            mounted.remove_sandbox_gpu_lease(store);
-            store.action_interner_mut().rollback(checkpoint);
-            return Err(error);
+            Err(error) => {
+                if let Some(root) = live_root {
+                    let _ = tree.remove_subtree(root);
+                }
+                mounted.remove_sandbox_gpu_lease(store);
+                store.action_interner_mut().rollback(checkpoint);
+                Err(error)
+            }
         }
-        Ok(mounted)
     }
 
     // Keep the large value constructed by Box::new in a frame that has returned
@@ -2104,7 +2166,6 @@ impl FretBundle {
                 branches: Vec::new(),
                 scopes: Vec::new(),
                 sparse_scopes: false,
-                non_isolated_candidate: false,
                 dormant_children,
                 loop_reads: BTreeSet::new(),
                 loop_revisions: BTreeMap::new(),

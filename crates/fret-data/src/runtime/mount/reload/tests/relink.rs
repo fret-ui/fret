@@ -278,45 +278,36 @@ export component Main() {
         super::super::scoped::Staging::borrow(mount.scratch.scoped_tree.as_ref().unwrap());
     let staged = staging.tree_mut().unwrap();
     super::super::MountCommitPipeline::stage_for_root(&tree, &store, mount.bundle.root, staged);
-    let candidate = mount
+    let outcome = mount
         .bundle
         .program
-        .mount_candidate(
+        .mount_scoped_candidate(
             &mount.host.inputs.entry.name,
             staged,
             &mut store,
             options,
-            Some((
+            (
                 &mount,
                 BundleReconcile {
                     prior_tree: Some(&tree),
                     scopes: Some(selection),
                     ..Default::default()
                 },
-            )),
+            ),
         )
         .unwrap();
+    let super::super::super::ScopedCandidate::NonIsolated { staged_nodes } = outcome else {
+        panic!("expected non-isolated scoped candidate to abort early");
+    };
     assert!(
-        candidate.bundle.non_isolated_candidate,
-        "non_isolated={}, isolated={}, nodes={}, wires={}, scopes={}",
-        candidate.bundle.non_isolated_candidate,
-        candidate.isolated_candidate(),
-        candidate.bundle.nodes.len(),
-        candidate
-            .bundle
-            .nodes
-            .iter()
-            .filter(|n| n.wire.is_present())
-            .count(),
-        mount.bundle.scopes.len(),
+        staged_nodes < 10,
+        "scoped staging should abort at WiredBtn instead of expanding 500 rows (staged {staged_nodes} nodes)",
     );
-    assert!(!candidate.isolated_candidate());
-    assert!(
-        candidate.bundle.nodes.len() < 10,
-        "scoped staging should abort at WiredBtn instead of expanding 500 rows (staged {} nodes)",
-        candidate.bundle.nodes.len()
+    assert_eq!(
+        staging.tree_mut().unwrap().len(),
+        0,
+        "aborted scoped staging must leave no dangling nodes in staging tree",
     );
-    drop(candidate);
     drop(staging);
 
     // Full reconciliation fallback must still mount all 500 rows cleanly.
@@ -340,25 +331,120 @@ export component Main() {
         super::super::scoped::Staging::borrow(mount.scratch.scoped_tree.as_ref().unwrap());
     let staged = staging.tree_mut().unwrap();
     super::super::MountCommitPipeline::stage_for_root(&tree, &store, mount.bundle.root, staged);
-    let candidate = mount
+    let super::super::super::ScopedCandidate::Ready(candidate) = mount
         .bundle
         .program
-        .mount_candidate(
+        .mount_scoped_candidate(
             &mount.host.inputs.entry.name,
             staged,
             &mut store,
             options,
-            Some((
+            (
                 &mount,
                 BundleReconcile {
                     prior_tree: Some(&tree),
                     scopes: Some(selection),
                     ..Default::default()
                 },
-            )),
+            ),
         )
-        .unwrap();
-    assert!(!candidate.bundle.non_isolated_candidate);
+        .unwrap()
+    else {
+        panic!("clean branch with show_btn=false must stay isolated");
+    };
     assert!(candidate.isolated_candidate());
     assert!(candidate.bundle.nodes.len() > 500);
+}
+
+#[test]
+fn conditional_controller_with_required_parts_falls_back_without_partial_anatomy_error() {
+    use crate::patch::TagSpec;
+    use crate::schema::PartSpec;
+    const CONTROLS: [TagSpec; 2] = [
+        TagSpec::new("split_pane", &[])
+            .with_wire_id(16)
+            .with_parts(&[
+                PartSpec::required("first"),
+                PartSpec::required("second"),
+                PartSpec::required("handle"),
+            ]),
+        TagSpec::new("field", &[])
+            .with_wire_id(10)
+            .with_parts(&[PartSpec::required("input")]),
+    ];
+    let cases = [
+        (
+            "split_pane",
+            r#"@fret(1)
+extern readonly show: Bool
+export component Main() {
+    col &host {
+        if show {
+            split_pane &divider {
+                frame @wire(headless::SplitPane::First) { text("a") }
+                frame @wire(headless::SplitPane::Handle) {}
+                frame @wire(headless::SplitPane::Second) { text("b") }
+            }
+        }
+    }
+}"#,
+            "divider",
+        ),
+        (
+            "field",
+            r#"@fret(1)
+extern readonly show: Bool
+component MyField() wraps headless::Field {
+    col &wrap {
+        col @wire(headless::Field::Input) { text("value") }
+    }
+}
+export component Main() {
+    col &host {
+        if show { MyField() }
+    }
+}"#,
+            "wrap",
+        ),
+    ];
+    for (label, source, named) in cases {
+        let bundle = FretBundle::compile_single_module(source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let show = store.path("show");
+        assert!(store.set(show, false.into()));
+        let extern_paths = [show];
+        let options = BundleMountOptions::default()
+            .with_tags(&CONTROLS)
+            .with_extern_paths(&extern_paths);
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, options)
+            .unwrap();
+        let has_live_handle = |mount: &super::super::super::MountedBundle| {
+            mount.bundle.instances.iter().any(|instance| {
+                instance
+                    .named_handle(named)
+                    .is_some_and(|id| mount.is_live_node(id))
+            })
+        };
+        let host = mount.named_node("host").unwrap();
+        assert_eq!(tree.children(host).len(), 0, "{label}");
+        assert!(!has_live_handle(&mount), "{label}");
+        for visible in [true, false, true] {
+            assert!(store.set(show, visible.into()), "{label}");
+            mount
+                .flush(&mut tree, &mut store)
+                .unwrap_or_else(|err| panic!("{label} visible={visible} failed: {err:?}"));
+            let host = mount.named_node("host").unwrap();
+            assert_eq!(
+                tree.children(host).len(),
+                usize::from(visible),
+                "{label} visible={visible}",
+            );
+            assert_eq!(
+                has_live_handle(&mount),
+                visible,
+                "{label} visible={visible}"
+            );
+        }
+    }
 }

@@ -347,8 +347,7 @@ impl MountedBundle {
     // ROM declarations are shared even by candidates that instantiate none of them.
     pub(super) fn isolated_candidate(&self) -> bool {
         let lifecycle = &self.bundle.lifecycle;
-        !self.bundle.non_isolated_candidate
-            && self.scoped_linkage()
+        self.scoped_linkage()
             && self.bundle.port_schedule.is_empty()
             && lifecycle.structure.portal_sites.is_empty()
             && lifecycle.structure.decorator_sites.is_empty()
@@ -475,19 +474,23 @@ impl MountedBundle {
         };
         let staged = staging.tree_mut()?;
         MountCommitPipeline::stage_for_root(tree, store, self.bundle.root, staged);
-        let mut candidate = self.bundle.program.mount_candidate(
-            &self.host.inputs.entry.name,
-            staged,
-            store,
-            options,
-            Some((
-                self,
-                BundleReconcile {
-                    prior_tree: Some(tree),
-                    ..reconcile
-                },
-            )),
-        )?;
+        let super::super::ScopedCandidate::Ready(mut candidate) =
+            self.bundle.program.mount_scoped_candidate(
+                &self.host.inputs.entry.name,
+                staged,
+                store,
+                options,
+                (
+                    self,
+                    BundleReconcile {
+                        prior_tree: Some(tree),
+                        ..reconcile
+                    },
+                ),
+            )?
+        else {
+            return Ok(None);
+        };
         staging.root = candidate.bundle.root;
         if !candidate.isolated_candidate() {
             return Ok(None);

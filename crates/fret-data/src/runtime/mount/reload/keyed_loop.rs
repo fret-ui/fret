@@ -524,23 +524,27 @@ impl MountedBundle {
                 return Ok(None);
             };
             MountCommitPipeline::stage_for_root(tree, store, self.bundle.root, staging.tree_mut()?);
-            let candidate = self.bundle.program.mount_candidate(
-                &self.host.inputs.entry.name,
-                staging.tree_mut()?,
-                store,
-                options,
-                Some((
-                    self,
-                    BundleReconcile {
-                        prior_tree: Some(tree),
-                        scopes: Some(ScopeSelection {
-                            entering: Some(&scratch.entering),
-                            ..selection
-                        }),
-                        ..reconcile
-                    },
-                )),
-            )?;
+            let super::super::ScopedCandidate::Ready(candidate) =
+                self.bundle.program.mount_scoped_candidate(
+                    &self.host.inputs.entry.name,
+                    staging.tree_mut()?,
+                    store,
+                    options,
+                    (
+                        self,
+                        BundleReconcile {
+                            prior_tree: Some(tree),
+                            scopes: Some(ScopeSelection {
+                                entering: Some(&scratch.entering),
+                                ..selection
+                            }),
+                            ..reconcile
+                        },
+                    ),
+                )?
+            else {
+                return Ok(None);
+            };
             staging.root = candidate.bundle.root;
             if candidate.bundle.scopes.len() != 1
                 || !candidate.bundle.scopes[0]

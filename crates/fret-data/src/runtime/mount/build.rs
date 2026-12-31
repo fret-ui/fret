@@ -645,6 +645,14 @@ fn children_rev(owner: &Owner, index: usize) -> SmallVec<[usize; 16]> {
     items
 }
 
+pub(super) enum InstantiationOutcome {
+    Complete,
+    NonIsolated {
+        #[cfg(all(test, feature = "source"))]
+        staged_nodes: usize,
+    },
+}
+
 impl MountedBundle {
     pub(super) fn instantiate(
         &mut self,
@@ -654,7 +662,7 @@ impl MountedBundle {
         input_roles: &[(SmolStr, fret_core::SeatId)],
         previous: Option<(&MountedBundle, super::BundleReconcile<'_>)>,
         mut row_seed: Option<&mut super::row_pool::RowSeed<'_>>,
-    ) -> Result<(), BundleError> {
+    ) -> Result<InstantiationOutcome, BundleError> {
         if let Some((current, reconcile)) = previous
             && let Some(scopes) = reconcile.scopes
         {
@@ -732,7 +740,8 @@ impl MountedBundle {
             }
             build.clear_cold_projection()?;
         }
-        build.finish()
+        build.finish()?;
+        Ok(InstantiationOutcome::Complete)
     }
 
     #[inline(never)]
@@ -742,7 +751,7 @@ impl MountedBundle {
         current: &Self,
         reconcile: super::BundleReconcile<'_>,
         scopes: ScopeSelection<'_>,
-    ) -> Result<(), BundleError> {
+    ) -> Result<InstantiationOutcome, BundleError> {
         self.bundle.globals.clone_from(&current.bundle.globals);
         self.scratch
             .computed_faults
@@ -859,12 +868,17 @@ impl MountedBundle {
         }
         build.tree.set_root_language(staging_direction, locale);
         if build.non_isolated {
-            build.mount.bundle.non_isolated_candidate = true;
-            return Ok(());
+            #[cfg(all(test, feature = "source"))]
+            let staged_nodes = build.mount.bundle.nodes.len();
+            return Ok(InstantiationOutcome::NonIsolated {
+                #[cfg(all(test, feature = "source"))]
+                staged_nodes,
+            });
         }
         build.mount.bundle.port_schedule =
             super::ports::Schedule::build(build.mount, std::mem::take(&mut build.ports))?;
-        build.finish()
+        build.finish()?;
+        Ok(InstantiationOutcome::Complete)
     }
 
     pub(super) fn scope_context_frames(&self, scopes: &[usize]) -> Vec<usize> {
