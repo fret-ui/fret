@@ -47,7 +47,7 @@ export component SettingsRow(
                         description,
                         w: 100%,
                         font_size: $AppTokens.font.size_sm,
-                        line_height: 1.5x,
+                        line_height: $AppTokens.font.leading_relaxed,
                         color: $AppTokens.text.secondary,
                         overflow_wrap: .anywhere,
                         selectable: true,

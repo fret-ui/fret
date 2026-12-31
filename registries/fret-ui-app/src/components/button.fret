@@ -86,9 +86,9 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     ...InstantPressMotionSkin
     corner_smoothing: radii::radius_smoothing()
     cursor: variant == .Link ? .pointer : .default
-    bg: #00000000
+    bg: .transparent
     color: button_ink(variant)
-    border: { width: 1px, color: #00000000 }
+    border: { width: 1px, color: .transparent }
     match variant {
         .Solid => {
             bg: brand::solid_primary()
@@ -96,7 +96,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         },
         .Secondary => {
             bg: $AppTokens.surface.elevated
-            border_color: $AppTokens.contrast.high ? $AppTokens.border.subtle : #00000000
+            border_color: $AppTokens.contrast.high ? $AppTokens.border.subtle : .transparent
             when .high_contrast && !.invalid && !.focus_visible && !.selected && !.disabled {
                 border_color: $AppTokens.border.subtle
             }
@@ -109,7 +109,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         .Ghost | .Link => {},
         .Destructive => {
             bg: $AppTokens.status.danger_tint
-            border_color: $AppTokens.contrast.high ? $AppTokens.status.danger : #00000000
+            border_color: $AppTokens.contrast.high ? $AppTokens.status.danger : .transparent
             when .high_contrast && !.invalid && !.focus_visible && !.selected && !.disabled {
                 border_color: $AppTokens.status.danger
             }
@@ -250,7 +250,7 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     when .disabled {
         // Precompose the fade per paint. A group opacity layer both costs a pass
         // and washes light-theme captions below 3:1 in linear light.
-        cursor: .auto
+        cursor: .default
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
         @transition(prop: .border_color, duration: motion_instant, curve: .linear)
         match variant {
@@ -260,11 +260,11 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
                     $AppTokens.surface.raised,
                     brand::solid_disabled_mix(),
                 )
-                border_color: #00000000
+                border_color: .transparent
             },
             .Secondary => {
                 bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.raised, 0.5)
-                border_color: #00000000
+                border_color: .transparent
                 color: mix_color($AppTokens.text.secondary, $AppTokens.text.disabled, 0.72)
             },
             .Outline => {
@@ -281,12 +281,12 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             },
             .Destructive => {
                 bg: mix_color($AppTokens.status.danger_tint, $AppTokens.surface.raised, 0.5)
-                border_color: #00000000
+                border_color: .transparent
                 color: mix_color($AppTokens.status.danger_ink, $AppTokens.surface.raised, 0.10)
             },
             .DestructiveSolid => {
                 bg: mix_color($AppTokens.status.danger_solid, $AppTokens.surface.raised, 0.18)
-                border_color: #00000000
+                border_color: .transparent
             },
         }
         when .high_contrast {

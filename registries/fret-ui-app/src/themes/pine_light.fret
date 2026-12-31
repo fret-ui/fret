@@ -40,7 +40,7 @@ export theme pine_light for AppTokens {
     border {
         subtle = #162D2129
         default = #162D213D
-        ring = #162D2129
+        ring = #1119141F
         input = #727F74
         strong = #55695F
         focus = #075947

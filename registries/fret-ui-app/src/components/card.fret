@@ -107,7 +107,8 @@ export component CardTitle(title: String = "", ...root: Props<Layout, Paint, Typ
             .Sm => $AppTokens.font.size_md,
         },
         font_weight: 500,
-        line_height: 1.3x,
+        line_height: $AppTokens.font.leading_snug,
+        letter_spacing: $AppTokens.font.tracking_tight,
         text_align: .start,
         ...root,
     ) as export part card_title: Skin<Paint, Typography> {
@@ -127,7 +128,7 @@ export component CardDescription(
         w: 100%,
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_md,
-        line_height: 1.4x,
+        line_height: $AppTokens.font.leading_relaxed,
         text_align: .start,
         ...root,
     ) as export part card_description: Skin<Paint, Typography> {

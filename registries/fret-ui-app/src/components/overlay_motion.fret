@@ -84,12 +84,14 @@ export skin OverlayTitleSkin {
 export(package) skin DialogTitleSkin {
     ...OverlayTitleSkin
     font_size: $AppTokens.font.size_lg
-    line_height: 1.2x
+    line_height: $AppTokens.font.leading_snug
+    letter_spacing: $AppTokens.font.tracking_tight
 }
 
 export skin OverlayDescriptionSkin {
     color: $AppTokens.text.secondary
     font_size: $AppTokens.font.size_sm
+    line_height: $AppTokens.font.leading_relaxed
     overflow_wrap: .anywhere
 }
 
@@ -109,37 +111,41 @@ export(package) keyframes modal_exit {
 
 // Anchored layers apply directional micro-slide along their collision-resolved data-side in core.
 export skin PopupMotionSkin(menu: Bool = false, combo: Bool = false, tooltip: Bool = false) {
-    @animation(
-        frames: popup_enter,
-        duration: tooltip ? $AppTokens.motion.tooltip_enter : combo ? $AppTokens.motion.combobox_enter : menu ? $AppTokens.motion.menu_enter : $AppTokens.motion.popup_enter,
-        track: "popup.enter",
-        curve: .cubic_bezier(0.22, 1.0, 0.36, 1.0),
-        phase: .enter,
-    )
-    @animation(
-        frames: popup_exit,
-        duration: tooltip ? $AppTokens.motion.tooltip_exit : $AppTokens.motion.popup_exit,
-        track: "popup.exit",
-        curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
-        phase: .exit,
-    )
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: popup_enter,
+            duration: tooltip ? $AppTokens.motion.tooltip_enter : combo ? $AppTokens.motion.combobox_enter : menu ? $AppTokens.motion.menu_enter : $AppTokens.motion.popup_enter,
+            track: "popup.enter",
+            curve: .cubic_bezier(0.22, 1.0, 0.36, 1.0),
+            phase: .enter,
+        )
+        @animation(
+            frames: popup_exit,
+            duration: tooltip ? $AppTokens.motion.tooltip_exit : $AppTokens.motion.popup_exit,
+            track: "popup.exit",
+            curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
+            phase: .exit,
+        )
+    }
 }
 
 export skin ModalMotionSkin {
-    @animation(
-        frames: modal_enter,
-        duration: $AppTokens.motion.modal_enter,
-        track: "modal.enter",
-        curve: .cubic_bezier(0.25, 0.1, 0.25, 1.0),
-        phase: .enter,
-    )
-    @animation(
-        frames: modal_exit,
-        duration: $AppTokens.motion.modal_exit,
-        track: "modal.exit",
-        curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
-        phase: .exit,
-    )
+    when !.high_contrast && !.reduced_motion {
+        @animation(
+            frames: modal_enter,
+            duration: $AppTokens.motion.modal_enter,
+            track: "modal.enter",
+            curve: .cubic_bezier(0.25, 0.1, 0.25, 1.0),
+            phase: .enter,
+        )
+        @animation(
+            frames: modal_exit,
+            duration: $AppTokens.motion.modal_exit,
+            track: "modal.exit",
+            curve: .cubic_bezier(0.4, 0.0, 1.0, 1.0),
+            phase: .exit,
+        )
+    }
 }
 
 export skin SpringTransformMotionSkin(tier: MotionTier = .Smooth) {
@@ -161,8 +167,10 @@ export skin SpringTransformMotionSkin(tier: MotionTier = .Smooth) {
 }
 
 /// Tactile press detent: instant engagement on pointer-down (0ms), crisp spring rebound on release.
-export skin TactilePressMotionSkin(subtle: Bool = true) {
-    when !.high_contrast && !.reduced_motion {
+/// Matches shadcn Nova `active:not-aria-[haspopup]:translate-y-px` on subtle buttons while keeping
+/// full press scale for hold/expressive controls.
+export skin TactilePressMotionSkin(subtle: Bool = true, has_popup: Bool = false) {
+    when !has_popup && !.high_contrast && !.reduced_motion {
         @transition(
             prop: .scale_x,
             duration: $AppTokens.motion.normal,
@@ -188,10 +196,7 @@ export skin TactilePressMotionSkin(subtle: Bool = true) {
             ),
         )
         when .pressed {
-            transform: {
-                y: subtle ? 1px : 1.5px,
-                scale: subtle ? $AppTokens.motion.press_scale : 0.96,
-            }
+            transform: subtle ? { y: 1px } : { y: 1.5px, scale: 0.96 }
             @transition(prop: .scale_x, duration: motion_instant, curve: .linear)
             @transition(prop: .scale_y, duration: motion_instant, curve: .linear)
             @transition(prop: .y, duration: motion_instant, curve: .linear)

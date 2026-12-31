@@ -128,6 +128,7 @@ export component AlertTitle(title: String = "", ...root: Props<Layout, Paint, Ty
         align_y: .center,
         gap: $AppTokens.space.xs,
         font_weight: 500,
+        line_height: $AppTokens.font.leading_snug,
         text_align: .start,
         ...root,
     ) as export part title: Skin<Paint, Typography> {
@@ -148,6 +149,7 @@ export component AlertDescription(
         w: 100%,
         gap: $AppTokens.space.xs,
         color: alert_description_ink(tone),
+        line_height: $AppTokens.font.leading_relaxed,
         text_align: .start,
         ...root,
     ) as export part description: Skin<Paint, Typography> {

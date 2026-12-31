@@ -93,7 +93,7 @@ export tokens AppTokens as app {
     border {
         subtle: Color = #E5E5E5
         default: Color = #E5E5E5
-        ring: Color = #E5E5E5
+        ring: Color = #0A0A0A1A
         tab_active: Color = $app.border.default
         outline: Color = $app.border.default
         input: Color = #E5E5E5
@@ -210,6 +210,12 @@ export tokens AppTokens as app {
         size_2xl: Length = 1.25rem
         size_3xl: Length = 1.5rem
         line_height: RatioScale = 1.4x
+        leading_none: RatioScale = 1.0x
+        leading_snug: RatioScale = 1.25x
+        leading_relaxed: RatioScale = 1.55x
+        tracking_tight: NonPercentLength = -0.015rem
+        tracking_normal: NonPercentLength = 0dp
+        tracking_widest: NonPercentLength = 0.08rem
         body: TextStyle = {
             font_family: $app.font.ui,
             font_size: $app.font.size_md,

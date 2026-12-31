@@ -39,7 +39,8 @@ export component PageHeader(
                     role: .heading,
                     font_size: $AppTokens.font.size_3xl,
                     font_weight: 600,
-                    line_height: 1.25x,
+                    line_height: $AppTokens.font.leading_snug,
+                    letter_spacing: $AppTokens.font.tracking_tight,
                     overflow_wrap: .anywhere,
                 ) as export part title: Skin<Paint, Typography>
                 if has_slot(status) {
@@ -51,6 +52,7 @@ export component PageHeader(
                     description,
                     w: 100%,
                     color: $AppTokens.text.secondary,
+                    line_height: $AppTokens.font.leading_relaxed,
                     overflow_wrap: .anywhere,
                     selectable: true,
                 ) as export part description: Skin<Paint, Typography>

@@ -863,7 +863,7 @@ component CompoundMenuShortcut(
         w: .fit,
         h: .fit,
         font_weight: 400,
-        letter_spacing: 0.075rem,
+        letter_spacing: $AppTokens.font.tracking_widest,
         margin_start: menu_gap,
         color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
         a11y: .decorative,

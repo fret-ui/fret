@@ -600,7 +600,7 @@ export component CommandShortcut(
                 platform: platform,
             )
         } else if label != "" {
-            text(label, letter_spacing: 0.05rem, aria_keyshortcuts: label)
+            text(label, letter_spacing: $AppTokens.font.tracking_widest, aria_keyshortcuts: label)
         } else {
             slot
         }
@@ -767,7 +767,7 @@ export component CommandOption(
             if hint != "" {
                 text(
                     hint,
-                    letter_spacing: 0.05rem,
+                    letter_spacing: $AppTokens.font.tracking_widest,
                     color: $AppTokens.text.muted,
                     direction: .ltr,
                     font_size: $AppTokens.font.size_xs,
