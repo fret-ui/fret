@@ -1,5 +1,11 @@
 use fret_core::text::TextDirection;
 use fret_editor::{StepBudget, WindowedProjectionConfig};
+
+// Shared logical dimensions for authoring layout, painting and pointer dispatch.
+pub(super) const CHROME_PAD: f32 = 3.;
+pub(super) const CHROME_RADIUS: f32 = 8.;
+pub(super) const CHROME_ROW: f32 = 30.;
+
 /// Layout and resource limits for a rich surface. Dimensions are logical pixels.
 #[derive(Clone, Debug)]
 #[non_exhaustive]

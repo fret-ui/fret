@@ -4,9 +4,11 @@ use fret_core::{
     paint::EditorPaintContext,
     text::{FontWeight, ParagraphShapeRequest, ShapedParagraph, TextLayoutCache, TextStyle},
 };
-use fret_render::{Color, Rect};
+use fret_render::Rect;
 use fret_rich_doc::RichBlockId;
-use fret_rich_editor::{RichEditorLayer, RichEditorView, RichLayerStage, RichLayoutQuery};
+use fret_rich_editor::{
+    RichEditorLayer, RichEditorTheme, RichEditorView, RichLayerStage, RichLayoutQuery,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -16,6 +18,7 @@ use std::{
 pub struct Cards(Rc<CardState>);
 #[derive(Default)]
 struct CardState {
+    theme: RefCell<RichEditorTheme>,
     expanded: Cell<Option<RichBlockId>>,
     scale: Cell<f32>,
     labels: RefCell<[ShapedParagraph; 4]>,
@@ -34,6 +37,10 @@ impl Cards {
         view.add_layer(cards.clone());
         cards
     }
+    /// Update the widget inks without invalidating its measurements or labels.
+    pub fn set_theme(&self, theme: &RichEditorTheme) {
+        self.0.theme.borrow_mut().clone_from(theme);
+    }
     pub fn set_scale_factor(&self, cache: &mut TextLayoutCache, scale: f32) {
         if self.0.scale.replace(scale) == scale {
             return;
@@ -42,7 +49,7 @@ impl Cards {
             ("Survey coverage", 15.),
             ("90%    ·    72 of 80 samples verified", 14.),
             ("8 samples await a second reading at low tide.", 14.),
-            ("Details", 13.),
+            ("Details", 14.),
         ]
         .map(|(text, size)| {
             let mut p = ShapedParagraph::default();
@@ -51,7 +58,7 @@ impl Cards {
                     text,
                     TextStyle::default().with(|s| {
                         s.font_size = Length::Px(size);
-                        if size != 14. {
+                        if size == 15. {
                             s.font_weight = FontWeight::BOLD;
                         }
                     }),
@@ -106,34 +113,53 @@ impl RichEditorLayer for Cards {
         RichLayerStage::Overlay
     }
     fn paint(&self, query: &RichLayoutQuery<'_>, ctx: &mut EditorPaintContext<'_>) {
-        let white = Color::from_srgb8(250, 255, 254, 255);
-        let mint = Color::from_srgb8(126, 236, 209, 255);
+        let t = self.0.theme.borrow();
         let labels = self.0.labels.borrow();
         for (_, r) in query.host_blocks() {
-            ctx.rounded_rect(r, 6., Color::from_srgb8(15, 66, 69, 255));
-            let label = |i: usize, x, y, ink, ctx: &mut EditorPaintContext<'_>| {
-                let _ = labels[i].paint_glyphs([r.x + x, r.y + y], ink, &[], ctx);
-            };
-            label(0, 18., 14., white, ctx);
-            label(1, 18., 42., mint, ctx);
-            if r.height == 112. {
-                label(2, 18., 76., white, ctx);
-            }
-            if r.width > 430. {
-                let width = r.width - 430.;
-                for (fraction, color) in [(1., Color::from_srgb8(57, 105, 106, 255)), (0.9, mint)] {
-                    ctx.rounded_rect(
-                        Rect::new(r.x + 298., r.y + 36., width * fraction, 8.),
-                        4.,
-                        color,
+            ctx.rounded_rect(r, 6., t.code_card);
+            ctx.stroke_rounded_rect(r, 6., 1., t.grid);
+            let expanded = r.height == 112.;
+            ctx.with_clip(r, 6., |ctx| {
+                let label = |i: usize, x, y, ink, ctx: &mut EditorPaintContext<'_>| {
+                    let _ = labels[i].paint_glyphs([r.x + x, r.y + y], ink, &[], ctx);
+                };
+                // Reserve trailing room for the expand/collapse glyph on narrow widths.
+                let text_clip = Rect::new(r.x, r.y, (r.width - 46.).max(0.), r.height);
+                ctx.with_clip(text_clip, 0., |ctx| {
+                    label(0, 18., 14., t.heading, ctx);
+                    label(1, 18., 42., t.muted, ctx);
+                    if expanded {
+                        label(2, 18., 76., t.muted, ctx);
+                    }
+                });
+                let wide = r.width > 430.;
+                if wide {
+                    let width = r.width - 430.;
+                    for (fraction, color) in [(1., t.grid), (0.9, t.accent)] {
+                        ctx.rounded_rect(
+                            Rect::new(r.x + 298., r.y + 36., width * fraction, 8.),
+                            4.,
+                            color,
+                        );
+                    }
+                }
+                let center = if wide { 40. } else { 24. };
+                if r.width > labels[0].width() + 130. {
+                    label(
+                        3,
+                        r.width - 94.,
+                        center - labels[3].height() * 0.5,
+                        t.muted,
+                        ctx,
                     );
                 }
-                label(3, r.width - 94., 30., white, ctx);
-                ctx.fill_rect(Rect::new(r.x + r.width - 35., r.y + 39., 12., 2.), white);
-                if r.height != 112. {
-                    ctx.fill_rect(Rect::new(r.x + r.width - 30., r.y + 34., 2., 12.), white);
+                let y = r.y + center;
+                let x = r.x + r.width - 29.;
+                ctx.fill_rect(Rect::new(x - 6., y - 1., 12., 2.), t.muted);
+                if !expanded {
+                    ctx.fill_rect(Rect::new(x - 1., y - 6., 2., 12.), t.muted);
                 }
-            }
+            });
         }
     }
 }

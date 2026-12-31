@@ -122,6 +122,9 @@ impl RichEditorLayer for Layer {
         ctx.fill_rect(Rect::new(x, 0., 300., 30.), color)
     }
 }
+fn pixel_color(pixel: &[u8]) -> Color {
+    Color::from_srgb8(pixel[0], pixel[1], pixel[2], 255)
+}
 #[test]
 fn layer_order() {
     let mut v = view(
@@ -143,7 +146,7 @@ fn layer_order() {
     let (p, _) = render(&list, &cache);
     let sample = |x: usize| &p[(10 * W as usize + x) * 4..][..3];
     assert_eq!(sample(3), [255, 0, 0]);
-    assert_eq!(sample(140), [233, 243, 255]);
+    assert_eq!(pixel_color(sample(140)), RichEditorTheme::light().callout);
     assert_eq!(sample(240), [0, 0, 255]);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,7 +169,7 @@ impl Variant {
         }
     }
 }
-fn scene(variant: Variant) -> (DrawList, TextLayoutCache) {
+fn scene(variant: Variant) -> (DrawList, TextLayoutCache, Rect) {
     use BlockKind::*;
     let text = "Release candidate   \u{fffc}    Open changelog    Review draft";
     let review = text.find("Review").unwrap();
@@ -346,7 +349,53 @@ fn scene(variant: Variant) -> (DrawList, TextLayoutCache) {
     assert_eq!(count, 1);
     let mut list = DrawList::new();
     v.paint(&mut list);
-    (list, cache)
+    let callout = v.state().editable_at(3).unwrap().id();
+    (list, cache, v.query().block_rect(callout).unwrap())
+}
+#[test]
+fn code_fill_follows_the_theme_without_reshaping_or_overriding_highlights() {
+    let mut v = view(
+        vec![Block::new(BlockKind::Paragraph, "abc def")],
+        RichEditorTheme::light(),
+    );
+    let id = v.state().editable_at(0).unwrap().id();
+    for span in [
+        MarkSpan::new(0..7, MarkKind::Code),
+        MarkSpan::new(4..7, MarkKind::Highlight(0xfbf3dbff)),
+    ] {
+        v.apply(Step::AddMark(id, span)).unwrap();
+    }
+    v.set_focused(false);
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    v.prepare_frame(B, &mut cache);
+    let shaped = cache.shape_count();
+    for t in [
+        RichEditorTheme::light(),
+        RichEditorTheme::dark(),
+        RichEditorTheme::high_contrast(),
+    ] {
+        assert_eq!(t.editor.background, t.code_card);
+        assert_eq!(t.editor.gutter_background, t.code_card);
+        assert_eq!(t.editor.active_line_bg, Color::TRANSPARENT);
+        assert_eq!(t.editor.gutter_divider, Color::TRANSPARENT);
+        v.set_theme(t.clone());
+        assert_eq!(v.prepare_frame(B, &mut cache).shape_count, 0);
+        assert_eq!(cache.shape_count(), shaped);
+        let mut list = DrawList::new();
+        v.paint(&mut list);
+        let (pixels, _) = render(&list, &cache);
+        for color in [t.inline_code_bg, Color::from_srgb8(251, 243, 219, 255)] {
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| pixel_color(*p) == color)
+                    .count()
+                    > 100
+            );
+        }
+    }
 }
 #[test]
 fn rich_palettes() {
@@ -357,7 +406,7 @@ fn rich_palettes() {
         ("rtl", Variant::Rtl),
         ("hidpi_2x", Variant::Hidpi),
     ] {
-        let (list, cache) = scene(variant);
+        let (list, cache, callout) = scene(variant);
         let [width, height] = variant.size();
         let (p, _) = render_at(&list, &cache, variant.size(), variant.scale());
         assert_eq!(p.len(), (width * height * 4) as usize);
@@ -369,16 +418,22 @@ fn rich_palettes() {
                 .count()
                 > (width * height / 30) as usize
         );
-        // The light callout rail is four logical pixels at either density.
+        // Sample the straight middle of the actual callout, clear of its rounded caps.
         if matches!(variant, Variant::Light | Variant::Hidpi) {
+            let theme = RichEditorTheme::light();
             let scale = variant.scale() as usize;
-            let start = (150 * scale * width as usize + 12 * scale) * 4;
-            let pixels = p[start..].as_chunks::<4>().0;
-            let rail = pixels
-                .iter()
-                .take_while(|pixel| pixel[..3] == [40, 106, 196])
-                .count();
-            assert_eq!(rail, 4 * scale);
+            let x = (callout.x * variant.scale()).round() as usize;
+            let y = ((callout.y + callout.height * 0.5) * variant.scale()).round() as usize;
+            let row = &p.as_chunks::<4>().0[y * width as usize + x..][..12 * scale];
+            let run = |start: usize, color| {
+                row[start..]
+                    .iter()
+                    .take_while(|pixel| pixel_color(*pixel) == color)
+                    .count()
+            };
+            assert_eq!(run(0, theme.grid), scale);
+            assert_eq!(run(scale, theme.callout), scale);
+            assert_eq!(run(2 * scale, theme.accent), 3 * scale);
         }
         dump_pixels(name, [width, height], &p);
     }
@@ -504,7 +559,7 @@ fn gpu_rich_editor_parity() {
         ("rich-editor.png", Variant::Dark),
         ("rich-editor-2x.png", Variant::Hidpi),
     ] {
-        let (list, cache) = scene(variant);
+        let (list, cache, _) = scene(variant);
         let [w, h] = variant.size();
         let (pixels, stats) = render_at(&list, &cache, variant.size(), variant.scale());
         let cpu = CpuCapture {
@@ -875,7 +930,7 @@ fn rtl_chrome_repaints_selection_without_layout_and_caps_the_right_edge() {
     };
     v.slash_menu_key(RichKey::Down).unwrap();
     let next = paint(&v);
-    let sample = |pixels: &[u8], row: f32| pixel(pixels, menu.x + 20., menu.y + 18. + row * 28.);
+    let sample = |pixels: &[u8], row: f32| pixel(pixels, menu.x + 20., menu.y + 18. + row * 30.);
     assert_ne!(sample(&first, 0.), sample(&next, 0.));
     assert_eq!(sample(&first, 0.), sample(&next, 1.));
     let ink = |start: f32| {
@@ -905,4 +960,187 @@ fn rtl_chrome_repaints_selection_without_layout_and_caps_the_right_edge() {
     );
     dump_pixels("rtl_menu", [W, H], &next);
     dump_pixels("rtl_drag", [W, H], &drag);
+}
+
+#[test]
+fn theme_palettes_meet_wcag_contrast_floors() {
+    // `Color` stores linear sRGB channels, so relative luminance is a direct dot product.
+    let luminance = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let ratio = |a: Color, b: Color| {
+        let (hi, lo) = match (luminance(a), luminance(b)) {
+            (x, y) if x >= y => (x, y),
+            (x, y) => (y, x),
+        };
+        (hi + 0.05) / (lo + 0.05)
+    };
+    for (name, t, text_floor, ui_floor) in [
+        ("light", RichEditorTheme::light(), 4.5, 3.0),
+        ("dark", RichEditorTheme::dark(), 4.5, 3.0),
+        ("high_contrast", RichEditorTheme::high_contrast(), 7.0, 7.0),
+    ] {
+        for (pair, fg, bg) in [
+            ("body/surface", t.body, t.surface),
+            ("heading/surface", t.heading, t.surface),
+            ("muted/surface", t.muted, t.surface),
+            ("muted/code_card", t.muted, t.code_card),
+            ("muted/callout", t.muted, t.callout),
+            ("badge/code_card", t.badge, t.code_card),
+            ("badge/chrome_surface", t.badge, t.chrome_surface),
+            ("link/surface", t.link, t.surface),
+            ("link/callout", t.link, t.callout),
+            ("quote/surface", t.quote, t.surface),
+            ("body/callout", t.body, t.callout),
+            ("body/warning", t.body, t.warning),
+            ("body/chrome", t.body, t.chrome_surface),
+            ("body/chrome_highlight", t.body, t.chrome_highlight),
+            ("accent/chrome_highlight", t.accent, t.chrome_highlight),
+            ("inline_code/pill", t.inline_code, t.inline_code_bg),
+            (
+                "code_comment/code_card",
+                t.editor.syntax_comment,
+                t.code_card,
+            ),
+            ("ime/surface", t.ime, t.surface),
+            ("ime_active/surface", t.ime_active, t.surface),
+        ] {
+            let r = ratio(fg, bg);
+            assert!(
+                r >= text_floor,
+                "{name} {pair} contrast {r:.2}:1 < {text_floor}:1"
+            );
+        }
+        for (pair, fg, bg) in [
+            ("checkbox_border/surface", t.checkbox_border, t.surface),
+            ("accent/callout", t.accent, t.callout),
+            ("accent/chrome_surface", t.accent, t.chrome_surface),
+            ("warning_accent/warning", t.warning_accent, t.warning),
+            ("drop_indicator/surface", t.drop_indicator, t.surface),
+        ] {
+            let r = ratio(fg, bg);
+            assert!(
+                r >= ui_floor,
+                "{name} {pair} UI contrast {r:.2}:1 < {ui_floor}:1"
+            );
+        }
+    }
+}
+
+#[test]
+fn chrome_hit_bounds_active_indicator_and_highlight_legibility() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let chrome_view = |blocks: Vec<Block>, theme: RichEditorTheme| {
+        RichEditorView::new(
+            RichDocument::new(
+                DocumentId(1.try_into().unwrap()),
+                Default::default(),
+                blocks,
+            )
+            .unwrap(),
+            RichEditorConfig::default().with(|c| c.show_authoring_chrome = true),
+            theme,
+        )
+    };
+    // 1. Slash menu half-open shared boundary, 3px padding containment, and 3-theme active bar.
+    for theme in [
+        RichEditorTheme::light(),
+        RichEditorTheme::dark(),
+        RichEditorTheme::high_contrast(),
+    ] {
+        let mut v = chrome_view(vec![Block::default()], theme.clone());
+        v.type_text("/").unwrap();
+        v.prepare_frame(B, &mut cache);
+        let menu = v.slash_menu().unwrap();
+        let r = menu.anchor_rect;
+        assert!(menu.contains([r.x + 1., r.y + 1.]));
+        assert_eq!(menu.item_at([r.x + 1., r.y + 1.]), None);
+        assert_eq!(menu.item_at([r.x + 12., r.y + 3.]), Some(0));
+        assert_eq!(menu.item_at([r.x + 12., r.y + 33.]), Some(1));
+        assert!(!menu.contains([r.x + r.width, r.y + 10.]));
+        let mut list = DrawList::new();
+        v.paint(&mut list);
+        let (pixels, _) = render(&list, &cache);
+        let bar_x = (r.x + 4.).round() as usize;
+        let bar_y = (r.y + 18.).round() as usize;
+        let sample = &pixels[(bar_y * W as usize + bar_x) * 4..][..4];
+        assert_eq!(pixel_color(sample), theme.accent);
+    }
+    // 2. Floating toolbar 1px group dividers sit outside button hits without drifting.
+    let mut v = chrome_view(
+        vec![Block::new(BlockKind::Paragraph, "Format selection")],
+        RichEditorTheme::light(),
+    );
+    let id = v.state().editable_at(0).unwrap().id();
+    v.set_selection(DocPoint::new(id, 0), DocPoint::new(id, 6))
+        .unwrap();
+    v.prepare_frame(B, &mut cache);
+    let bar = v.selection_toolbar().unwrap();
+    let r = bar.anchor_rect;
+    let mid_y = r.y + r.height * 0.5;
+    assert!(bar.contains([r.x + 1., mid_y]));
+    assert_eq!(bar.button_at([r.x + 1., mid_y]), None);
+    let mut gaps = Vec::new();
+    for dx in 3..(r.width as i32 - 3) {
+        let x = r.x + dx as f32 + 0.5;
+        if bar.button_at([x, mid_y]).is_none() {
+            gaps.push(x);
+        }
+    }
+    assert_eq!(gaps.len(), 2);
+    assert_eq!(bar.button_at([gaps[0] - 1., mid_y]), Some(3));
+    assert_eq!(bar.button_at([gaps[0] + 1., mid_y]), Some(4));
+    assert_eq!(bar.button_at([gaps[1] - 1., mid_y]), Some(4));
+    assert_eq!(bar.button_at([gaps[1] + 1., mid_y]), Some(5));
+    // 3. Explicit highlights composite over the real block surface before choosing ink:
+    //    - transparent / translucent highlights keep readable theme ink (never white-on-white);
+    //    - opaque bright highlights over dark/HC adapt inline code to >= 4.5:1;
+    //    - mid-gray `#777777` picks pure black (4.69:1) over white (4.48:1).
+    let first_glyph_color = |v: &RichEditorView| {
+        let mut list = DrawList::new();
+        v.paint(&mut list);
+        list.commands()
+            .iter()
+            .find_map(|cmd| match cmd {
+                fret_render::DrawCmd::GlyphRun { color, .. } => Some(*color),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let ratio = |fg, bg, surface| {
+        fret_render::color::measure_contrast(fg, bg, Some(surface))
+            .unwrap()
+            .wcag_ratio
+    };
+    for (theme, mark_code, rgba, min_ratio) in [
+        (RichEditorTheme::light(), false, 0x00000000, 4.5),
+        (RichEditorTheme::light(), false, 0x00000020, 4.5),
+        (RichEditorTheme::dark(), false, 0xffffff00, 4.5),
+        (RichEditorTheme::light(), false, 0x777777ff, 4.5),
+        (RichEditorTheme::dark(), true, 0xfbf3dbff, 4.5),
+        (RichEditorTheme::high_contrast(), true, 0xfbf3dbff, 7.0),
+    ] {
+        let mut v = view(
+            vec![Block::new(BlockKind::Paragraph, "code")],
+            theme.clone(),
+        );
+        let id = v.state().editable_at(0).unwrap().id();
+        if mark_code {
+            v.apply(Step::AddMark(id, MarkSpan::new(0..4, MarkKind::Code)))
+                .unwrap();
+        }
+        v.apply(Step::AddMark(
+            id,
+            MarkSpan::new(0..4, MarkKind::Highlight(rgba)),
+        ))
+        .unwrap();
+        v.set_focused(false);
+        v.prepare_frame(B, &mut cache);
+        let fg = first_glyph_color(&v);
+        let [r, g, b, a] = rgba.to_be_bytes();
+        let bg = Color::from_srgb8(r, g, b, a);
+        let contrast = ratio(fg, bg, theme.surface);
+        assert!(
+            contrast >= min_ratio,
+            "highlight {rgba:#010x} produced fg {fg:?} with contrast {contrast:.2}:1 < {min_ratio}:1"
+        );
+    }
 }

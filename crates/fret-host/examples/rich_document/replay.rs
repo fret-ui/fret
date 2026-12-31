@@ -51,9 +51,12 @@ fn step(
 }
 fn pixels() -> Result<Vec<u8>> {
     let (app, ui, text) = mount()?;
+    assert!(app.view.mounted_code_slots() > 0 && !app.semantics.is_empty());
+    render(&ui, &text)
+}
+fn render(ui: &HostedSurface, text: &TextLayoutCache) -> Result<Vec<u8>> {
     let list = ui.draw_list();
     assert!(list.is_balanced() && !list.glyphs().is_empty());
-    assert!(app.view.mounted_code_slots() > 0 && !app.semantics.is_empty());
     let [width, height] = SIZE;
     let stride = width as usize * 4;
     let mut pixels = vec![0; stride * height as usize];
@@ -68,12 +71,14 @@ fn pixels() -> Result<Vec<u8>> {
             scale_factor: 1.,
         },
         DamageRegion::FULL,
-        &text,
+        text,
     )?;
     Ok(pixels)
 }
 pub fn capture(path: &Path) -> Result<()> {
-    let data = pixels()?;
+    save_png(path, &pixels()?)
+}
+fn save_png(path: &Path, data: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -85,7 +90,7 @@ pub fn capture(path: &Path) -> Result<()> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&data)?;
+    writer.write_image_data(data)?;
     writer.finish()?;
     Ok(())
 }
@@ -363,12 +368,16 @@ mod tests {
     fn toolbar_overrides_partial_links_and_unlinks_mixed_destinations() -> Result<()> {
         use fret_rich_editor::MarkPresence;
         let (mut app, mut ui, mut text) = mount()?;
+        let now = Instant::now();
+        let mut epoch = 4;
         focus_editor(&mut app, &mut ui, &mut text);
         let id = app.view.state().editable_at(0).unwrap().id();
         let mut click = |app: &mut Workbench, start, end, url: &str| -> Result<()> {
             app.view
                 .set_selection(DocPoint::new(id, start), DocPoint::new(id, end))?;
-            app.prepare(app.bounds, &mut text, true);
+            app.refresh(&mut ui);
+            step(app, &mut ui, &mut text, now, epoch)?;
+            epoch += 1;
             let r = app.view.selection_toolbar().unwrap().anchor_rect;
             let mut clipboard = ClipboardService::with_local_offers();
             clipboard.write_offer(&fret_host::ClipboardOffer::new().with_text(url))?;
@@ -407,6 +416,42 @@ mod tests {
                 expected
             );
             assert!(app.view.undo()?);
+        }
+        Ok(())
+    }
+    #[test]
+    fn shell_and_metric_card_follow_the_same_palette() -> Result<()> {
+        let (mut app, mut ui, mut text) = mount()?;
+        let now = Instant::now();
+        let mut clipboard = ClipboardService::with_local_offers();
+        for (i, theme) in [
+            RichEditorTheme::dark(),
+            RichEditorTheme::high_contrast(),
+            RichEditorTheme::light(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.action("document.theme", &mut clipboard)?;
+            app.refresh(&mut ui);
+            step(&mut app, &mut ui, &mut text, now, i as u64 + 4)?;
+            let data = render(&ui, &text)?;
+            let sample = |x: usize, y: usize| {
+                let at = (y * SIZE[0] as usize + x) * 4;
+                fret_render::Color::from_srgb8(data[at], data[at + 1], data[at + 2], data[at + 3])
+            };
+            let (_, r) = app.view.query().host_blocks().next().unwrap();
+            assert_eq!(app.bounds.width, 760. - 48.);
+            assert_eq!(sample(5, 5), theme.surface);
+            assert_eq!(sample(5, r.y as usize), theme.surface);
+            assert_eq!(sample(r.x as usize + 8, r.y as usize + 8), theme.code_card);
+            assert_eq!(sample(r.x as usize + 310, r.y as usize + 40), theme.accent);
+            if let Some(dir) = std::env::var_os("FRET_RICH_EDITOR_DUMP_PNG_DIR") {
+                save_png(
+                    &Path::new(&dir).join(format!("notebook-{}.png", app.palette)),
+                    &data,
+                )?;
+            }
         }
         Ok(())
     }
@@ -1023,6 +1068,96 @@ mod tests {
         );
         assert!(app.view.slash_menu().is_none() && app.view.is_focused());
         assert!(ui.tree.kind(menu).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn slash_menu_padding_consumes_clicks_and_canvas_paints_focus_ring() -> Result<()> {
+        let (mut app, mut ui, mut text) = mount()?;
+        let now = Instant::now();
+        let mut clipboard = ClipboardService::default();
+        focus_editor(&mut app, &mut ui, &mut text);
+        // Open the slash menu on the callout directly above the Survey coverage card.
+        let (card, card_rect) = app.view.query().host_blocks().next().unwrap();
+        let target = app.view.state().child(ParentId::Root, 3).unwrap();
+        let end = app.view.state().block_by_id(target)?.end();
+        let point = DocPoint::new(target, end);
+        app.view.set_selection(point, point)?;
+        app.view.type_text(" /")?;
+        app.refresh(&mut ui);
+        step(&mut app, &mut ui, &mut text, now, 4)?;
+        let menu = app.view.slash_menu().unwrap();
+        let r = menu.anchor_rect;
+        let overlap = r.intersection(card_rect).unwrap();
+        // Click inside the 3px side padding where the menu overlaps the Survey coverage card:
+        // the point is inside both the card and the menu padding, so it must consume without toggling.
+        let pad = [r.x + 1., overlap.y + overlap.height * 0.5];
+        assert!(card_rect.contains(pad[0], pad[1]));
+        assert!(menu.contains(pad) && menu.item_at(pad).is_none());
+        app.press(pad, 1, false, &mut clipboard)?;
+        app.refresh(&mut ui);
+        step(&mut app, &mut ui, &mut text, now, 5)?;
+        assert_eq!(app.view.query().block_rect(card).unwrap().height, 80.);
+        assert!(app.view.is_slash_menu_open());
+        // Shared boundary between row 0 and row 1 must select row 1 (Heading 1).
+        app.press([r.x + 20., r.y + 33.], 1, false, &mut clipboard)?;
+        assert!(!app.view.is_slash_menu_open());
+        assert_eq!(
+            app.view.state().block_by_id(target)?.kind(),
+            &BlockKind::Heading { level: 1 }
+        );
+        // Pressing ArrowUp scrolls the slash menu before the next paint; even after a
+        // pre-input layout refresh (`prepare`), clicking the painted Bulleted list row
+        // must follow `painted_chrome` and never convert to the scrolled-in CodeBlock.
+        let end = app.view.state().block_by_id(target)?.end();
+        app.view
+            .set_selection(DocPoint::new(target, end), DocPoint::new(target, end))?;
+        app.view.type_text(" /")?;
+        app.refresh(&mut ui);
+        step(&mut app, &mut ui, &mut text, now, 6)?;
+        let bullet = app
+            .painted_chrome
+            .iter()
+            .find(|i| {
+                i.node.role == fret_core::semantics::SemanticsRole::MenuItem
+                    && i.node.label.as_deref() == Some("Bulleted list")
+            })
+            .unwrap()
+            .bounds;
+        app.view.slash_menu_key(RichKey::Up)?;
+        // Simulate native `prepare_input_layout` updating `self.semantics` before `PointerDown`.
+        app.prepare(app.bounds, &mut text, false);
+        app.press([bullet.x + 16., bullet.y + 10.], 1, false, &mut clipboard)?;
+        assert_eq!(
+            app.view.state().block_by_id(target)?.kind(),
+            &BlockKind::Heading { level: 1 }
+        );
+        // Keyboard focus ring stays visible on the document canvas even when the caret is offscreen.
+        let stream_btn = app.chrome.named_node("stream_btn").unwrap();
+        ui.tree.set_focus(Some(stream_btn));
+        dispatch(
+            &mut app,
+            &mut ui,
+            &mut text,
+            &mut clipboard,
+            key(KeyCode::Tab, Default::default()),
+        );
+        assert_eq!(
+            ui.tree.focused_for_seat(fret_core::SeatId::PRIMARY),
+            Some(app.bridge.node())
+        );
+        assert!(ui.tree.focus_visible());
+        app.view.set_scroll(app.view.scroll_limit());
+        app.refresh(&mut ui);
+        step(&mut app, &mut ui, &mut text, now, 10)?;
+        let data = render(&ui, &text)?;
+        let focus_px = fret_render::Color::from_srgb8(0x19, 0x68, 0xb8, 0xff);
+        let b = app.bounds;
+        let sample = |x: f32, y: f32| {
+            let at = (y as usize * SIZE[0] as usize + x as usize) * 4;
+            fret_render::Color::from_srgb8(data[at], data[at + 1], data[at + 2], data[at + 3])
+        };
+        assert_eq!(sample(b.x + b.width * 0.5, b.y + 1.), focus_px);
         Ok(())
     }
 }

@@ -747,7 +747,7 @@ impl RichEditorView {
                 let p = self.config.cell_padding;
                 (p, p, p)
             }
-            Kind::CodeBlock { .. } => (CODE_PADDING, CODE_HEADER, CODE_PADDING),
+            Kind::CodeBlock { .. } => (14., CODE_HEADER, CODE_PADDING),
             Kind::Callout { .. } => (14., 10., 10.),
             Kind::Quote => (12., 2., 2.),
             Kind::Toggle { .. }

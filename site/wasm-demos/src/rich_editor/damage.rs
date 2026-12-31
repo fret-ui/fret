@@ -3,7 +3,7 @@
 use crate::frame::Size;
 use fret_core::paint::PaintBoundsCache;
 use fret_core::text::TextLayoutCache;
-use fret_render::{DamageRegion, DrawCmd, DrawList, Rect};
+use fret_render::{DamageRegion, DrawCmd, DrawList, Homography2d, Rect};
 use std::hash::{DefaultHasher, Hasher};
 
 #[derive(Default)]
@@ -11,7 +11,7 @@ pub(super) struct Ink {
     bounds: PaintBoundsCache,
     previous: Vec<(u64, Option<Rect>)>,
     current: Vec<(u64, Option<Rect>)>,
-    clips: Vec<u64>,
+    scopes: Vec<(u64, Homography2d)>,
 }
 
 impl Ink {
@@ -22,20 +22,37 @@ impl Ink {
         size: Size,
     ) -> DamageRegion {
         self.current.clear();
-        self.clips.clear();
+        self.scopes.clear();
         for cmd in list.commands() {
             let mut hash = DefaultHasher::new();
-            hash.write_u64(self.clips.last().copied().unwrap_or_default());
+            let (parent, world) = self
+                .scopes
+                .last()
+                .copied()
+                .unwrap_or((0, Homography2d::IDENTITY));
+            hash.write_u64(parent);
             list.hash_command(cmd, &mut hash);
             match cmd {
-                DrawCmd::PushClip(_) => self.clips.push(hash.finish()),
-                DrawCmd::PopClip => {
-                    self.clips.pop();
+                DrawCmd::PushClip(_) => self.scopes.push((hash.finish(), world)),
+                DrawCmd::PushTransform(id) => {
+                    // A checkmark uses two local quads in one rotated coordinate space.
+                    let Some(&matrix) = list.transform(*id) else {
+                        self.previous.clear();
+                        return DamageRegion::FULL;
+                    };
+                    let local = Homography2d::from_mat4_z0(matrix);
+                    self.scopes.push((hash.finish(), world.compose(local)));
+                }
+                DrawCmd::PopClip | DrawCmd::PopTransform => {
+                    self.scopes.pop();
                 }
                 DrawCmd::GlyphRun { .. } | DrawCmd::SdfQuad { .. } => {
                     // Variable font runs can lack conservative ink bounds. Only
                     // changes to those runs require a full replay.
-                    let rect = self.bounds.local_bounds(list, cmd, text, size.scale);
+                    let mut rect = self.bounds.local_bounds(list, cmd, text, size.scale);
+                    if world != Homography2d::IDENTITY {
+                        rect = rect.and_then(|r| world.bounds(r));
+                    }
                     self.current.push((hash.finish(), rect));
                 }
                 _ => {

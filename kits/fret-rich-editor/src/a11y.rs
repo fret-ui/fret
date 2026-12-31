@@ -423,6 +423,7 @@ impl RichEditorView {
         }
         let bounds = self.flow.bounds;
         if let Some(menu) = &self.authoring.slash
+            && !menu.visible().is_empty()
             && self
                 .flow
                 .caret

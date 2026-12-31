@@ -7,8 +7,11 @@ fn summary() -> Block {
     let spans = [
         ("Field team", Bold),
         ("draft", Strike),
-        ("verified", TextColor(0x10967bff)),
-        ("24 hours", Highlight(0xf4c34770)),
+        // Pair explicit ink with matching soft fills so marks stay >= 4.5:1 across all themes.
+        ("verified", TextColor(0x0c6b5eff)),
+        ("verified", Highlight(0xe6f4f1ff)),
+        ("24 hours", TextColor(0x37352fff)),
+        ("24 hours", Highlight(0xfbf3dbff)),
         ("live", Italic),
         ("transect", Underline),
         ("baseline.csv", Code),

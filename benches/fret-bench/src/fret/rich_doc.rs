@@ -12,7 +12,9 @@ use fret_core::text::TextInputTarget;
 use fret_editor::SyntaxProvider;
 use fret_editor_treesitter::{TreeSitterGrammar, TreeSitterLanguageConfig};
 use fret_rich_doc::{DocPoint, MarkKind, ParentId, RichBlockId};
-use fret_rich_editor::{BuiltinCodeSyntaxFactory, CodeSyntaxFactory, RichEditorView};
+use fret_rich_editor::{
+    BuiltinCodeSyntaxFactory, CodeSyntaxFactory, RichEditorTheme, RichEditorView,
+};
 
 struct Languages(TreeSitterGrammar);
 impl CodeSyntaxFactory for Languages {
@@ -95,7 +97,8 @@ impl Scene {
         assert_eq!(sources.len(), 50);
         assert_eq!(doc.state().total_blocks(), 10_000);
         let stream_start = doc.state().child_count(ParentId::Root).unwrap();
-        let mut view = RichEditorView::new(doc, Default::default(), Default::default());
+        let theme = RichEditorTheme::light();
+        let mut view = RichEditorView::new(doc, Default::default(), theme.clone());
         let rust = TreeSitterLanguageConfig::new(
             "rust",
             "Rust",
@@ -105,6 +108,7 @@ impl Scene {
         .unwrap();
         view.set_syntax_factory(Languages(TreeSitterGrammar::new(rust)));
         let cards = cards::Cards::install(&mut view, &mut output.text);
+        cards.set_theme(&theme);
         Self {
             view,
             sources,

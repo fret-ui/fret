@@ -25,6 +25,10 @@ use wasm_bindgen::prelude::*;
 
 const MARKS: [&str; 6] = ["Bold", "Italic", "Underline", "Strike", "Code", "Link"];
 
+fn hit(r: Rect, [x, y]: [f32; 2]) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
 fn scale_factor(dpr: f32) -> f32 {
     if dpr.is_finite() {
         dpr.clamp(1., 2.)
@@ -192,6 +196,9 @@ impl RichDocumentWeb {
             "high_contrast" => RichEditorTheme::high_contrast(),
             _ => RichEditorTheme::light(),
         };
+        if let Some(cards) = &self.cards {
+            cards.set_theme(&self.theme);
+        }
         self.view.set_theme(self.theme.clone());
     }
 
@@ -281,29 +288,38 @@ impl RichDocumentWeb {
         let point = [x, y];
         let v = &mut self.view;
         self.selecting = false;
-        if let Some(item) = self.semantics.iter().find(|i| {
-            matches!(
-                i.node.role,
-                SemanticsRole::MenuItem | SemanticsRole::Toolbar
-            ) && i.bounds.contains(x, y)
-        }) {
-            if item.node.role == SemanticsRole::MenuItem {
+        if self
+            .semantics
+            .iter()
+            .any(|i| i.node.role == SemanticsRole::Menu && hit(i.bounds, point))
+        {
+            if let Some(item) = self
+                .semantics
+                .iter()
+                .find(|i| i.node.role == SemanticsRole::MenuItem && hit(i.bounds, point))
+            {
                 v.apply_companion_sub_action(
                     item.block_id,
                     item.sub_id,
                     SemanticsActions::ACTIVATE,
                 )
                 .map_err(issue)?;
-            } else {
-                let r = item.bounds;
-                let index = ((x - r.x - 4.) * 6. / (r.width - 8.)) as usize;
-                return Ok(MARKS.get(index).map(|s| s.to_string()));
             }
+        } else if let Some(painted) = self
+            .semantics
+            .iter()
+            .find(|i| i.node.role == SemanticsRole::Toolbar && hit(i.bounds, point))
+        {
+            return Ok(v
+                .selection_toolbar()
+                .filter(|bar| bar.anchor_rect == painted.bounds)
+                .and_then(|bar| bar.button_at(point))
+                .map(|index| MARKS[index].to_owned()));
         } else if let Some(grip) = v.hover_block_at(point)
-            && grip.handle_rect.contains(x, y)
+            && grip.contains(point)
         {
             v.begin_block_drag(grip.block_id, point);
-        } else if let Some((id, _)) = v.query().host_blocks().find(|(_, r)| r.contains(x, y))
+        } else if let Some((id, _)) = v.query().host_blocks().find(|(_, r)| hit(*r, point))
             && let Some(cards) = &self.cards
         {
             cards.toggle(id);
@@ -531,7 +547,10 @@ impl RichDocumentWeb {
 
     fn prepare_viewport(&mut self, bounds: Rect, step_syntax: bool) {
         let cards = self.cards.get_or_insert_with(|| {
-            cards::Cards::install_at_scale(&mut self.view, &mut self.text, self.size.scale)
+            let cards =
+                cards::Cards::install_at_scale(&mut self.view, &mut self.text, self.size.scale);
+            cards.set_theme(&self.theme);
+            cards
         });
         self.stats = if step_syntax {
             self.view.prepare_frame(bounds, &mut self.text)
@@ -601,7 +620,7 @@ impl RichDocumentWeb {
             is_composing: v.is_composing(),
             has_pending_syntax: v.has_pending_syntax_work(),
             has_pending_backfill: self.pending_backfill,
-            slash_menu_open: v.slash_menu().is_some(),
+            slash_menu_open: v.is_slash_menu_open(),
             selection_toolbar_visible: toolbar.is_some(),
             active_marks: toolbar.map_or([false; 6], |t| {
                 [t.bold, t.italic, t.underline, t.strike, t.code, t.link]
@@ -671,6 +690,29 @@ mod tests {
         app.view
             .set_selection(DocPoint::new(id, start), DocPoint::new(id, end))
             .unwrap();
+    }
+
+    #[test]
+    fn floating_buttons_use_painted_cells_even_in_a_clamped_viewport() {
+        let mut app = notebook();
+        app.view.set_focused(true);
+        select(&mut app, 0, 0, 7);
+        for width in [1024., 190.] {
+            app.paint(width, 680.);
+            let r = app.view.selection_toolbar().unwrap().anchor_rect;
+            assert_eq!((r.width, r.height), (width.min(232.), 36.));
+            let y = r.y + r.height * 0.5;
+            for (i, command) in MARKS.iter().enumerate() {
+                let x = r.x + 3. + (i as f32 + 0.5) * (r.width - 6.) / 6.;
+                assert_eq!(
+                    app.pointer_down(x, y, false, false).unwrap().as_deref(),
+                    Some(*command)
+                );
+            }
+            for x in [r.x + 2., r.x + r.width - 2.] {
+                assert_eq!(app.pointer_down(x, y, false, false).unwrap(), None);
+            }
+        }
     }
 
     #[test]
@@ -1141,7 +1183,21 @@ mod tests {
         let mut app = notebook();
         app.type_text("/").unwrap();
         paint(&mut app);
-        let (_, card) = app.view.query().host_blocks().next().unwrap();
+        let (card_id, card) = app.view.query().host_blocks().next().unwrap();
+        let menu = app.view.slash_menu().unwrap();
+        let card_overlap = menu.anchor_rect.intersection(card).unwrap();
+        // Clicking the 3px side padding where the menu overlaps the card must consume the click.
+        let pad = [
+            menu.anchor_rect.x + menu.anchor_rect.width - 1.,
+            card_overlap.y + card_overlap.height * 0.5,
+        ];
+        assert!(card.contains(pad[0], pad[1]));
+        assert!(menu.contains(pad) && menu.item_at(pad).is_none());
+        app.pointer_down(pad[0], pad[1], false, false).unwrap();
+        paint(&mut app);
+        assert!(app.snapshot().slash_menu_open);
+        assert_eq!(app.view.query().block_rect(card_id).unwrap().height, 80.);
+        // Clicking the exact shared boundary between row 0 and row 1 matches native (row 1).
         let row = app
             .semantics
             .iter()
@@ -1166,6 +1222,95 @@ mod tests {
             app.view.state().editable_at(0).unwrap().kind(),
             &BlockKind::Heading { level: 1 }
         );
+        // Shared row boundary `menu.y + 33` must convert a paragraph into Heading 1 on Web too.
+        let mut boundary_app = notebook();
+        let para = boundary_app.view.state().editable_at(1).unwrap().id();
+        let end = boundary_app.view.state().block_by_id(para).unwrap().end();
+        boundary_app
+            .view
+            .set_selection(
+                fret_rich_doc::DocPoint::new(para, end),
+                fret_rich_doc::DocPoint::new(para, end),
+            )
+            .unwrap();
+        boundary_app.type_text(" /").unwrap();
+        paint(&mut boundary_app);
+        let r = boundary_app.view.slash_menu().unwrap().anchor_rect;
+        boundary_app
+            .pointer_down(r.x + 20., r.y + 33., false, false)
+            .unwrap();
+        assert!(!boundary_app.snapshot().slash_menu_open);
+        assert_eq!(
+            boundary_app.view.state().block_by_id(para).unwrap().kind(),
+            &BlockKind::Heading { level: 1 }
+        );
+        assert!(
+            !boundary_app
+                .view
+                .state()
+                .block_by_id(para)
+                .unwrap()
+                .text()
+                .ends_with('/')
+        );
+    }
+
+    #[test]
+    fn pre_repaint_hits_follow_painted_toolbar_and_menu_identity() {
+        // 1. After blur hides the floating toolbar, refocusing right before pointer_down
+        //    must not let the unrepainted toolbar intercept a click on document text.
+        let mut app = notebook();
+        let heading = app.view.state().editable_at(0).unwrap().id();
+        app.view
+            .set_selection(
+                fret_rich_doc::DocPoint::new(heading, 0),
+                fret_rich_doc::DocPoint::new(heading, 7),
+            )
+            .unwrap();
+        paint(&mut app);
+        let bar = app.view.selection_toolbar().unwrap().anchor_rect;
+        let bold_pt = [bar.x + 16., bar.y + bar.height * 0.5];
+        app.view.set_focused(false);
+        paint(&mut app);
+        assert!(!app.snapshot().selection_toolbar_visible);
+        // Simulate browser focus restoration just before pointer_down without repainting.
+        app.view.set_focused(true);
+        let action = app
+            .pointer_down(bold_pt[0], bold_pt[1], false, false)
+            .unwrap();
+        assert_eq!(action, None);
+
+        // 2. Pressing ArrowUp scrolls the slash menu before the next repaint; clicking the
+        //    previously painted Bulleted list row must never execute scrolled-in CodeBlock.
+        let mut menu_app = notebook();
+        let para = menu_app.view.state().editable_at(1).unwrap().id();
+        let end = menu_app.view.state().block_by_id(para).unwrap().end();
+        menu_app
+            .view
+            .set_selection(
+                fret_rich_doc::DocPoint::new(para, end),
+                fret_rich_doc::DocPoint::new(para, end),
+            )
+            .unwrap();
+        menu_app.type_text(" /").unwrap();
+        paint(&mut menu_app);
+        let bullet = menu_app
+            .semantics
+            .iter()
+            .find(|i| {
+                i.node.role == SemanticsRole::MenuItem
+                    && i.node.label.as_deref() == Some("Bulleted list")
+            })
+            .unwrap()
+            .bounds;
+        menu_app.key("ArrowUp", false).unwrap();
+        menu_app
+            .pointer_down(bullet.x + 16., bullet.y + 10., false, false)
+            .unwrap();
+        assert!(!matches!(
+            menu_app.view.state().block_by_id(para).unwrap().kind(),
+            BlockKind::CodeBlock { .. }
+        ));
     }
 
     #[test]

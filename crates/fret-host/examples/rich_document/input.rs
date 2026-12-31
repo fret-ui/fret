@@ -69,11 +69,13 @@ impl Workbench {
         match action {
             "document.theme" => {
                 self.palette = (self.palette + 1) % 3;
-                v.set_theme(match self.palette {
+                let theme = match self.palette {
                     0 => RichEditorTheme::light(),
                     1 => RichEditorTheme::dark(),
                     _ => RichEditorTheme::high_contrast(),
-                });
+                };
+                self.cards.set_theme(&theme);
+                v.set_theme(theme);
             }
             "document.home" => v.jump_to_row(0),
             "document.end" => v.set_scroll(v.scroll_limit()),
@@ -129,26 +131,39 @@ impl Workbench {
     ) -> Result<()> {
         let v = &mut self.view;
         self.selecting = false;
-        if let Some(h) = v.drag_handle()
-            && hit(h.handle_rect, point)
-            && v.begin_block_drag(h.block_id, point)
-        {
-            return Ok(());
-        }
         use fret_core::semantics::{SemanticsActions, SemanticsRole};
-        if let Some(item) = self
-            .semantics
+        if self
+            .painted_chrome
             .iter()
-            .find(|item| item.node.role == SemanticsRole::MenuItem && hit(item.bounds, point))
+            .any(|item| item.node.role == SemanticsRole::Menu && hit(item.bounds, point))
         {
-            v.apply_companion_sub_action(item.block_id, item.sub_id, SemanticsActions::ACTIVATE)?;
+            if let Some(item) = self
+                .painted_chrome
+                .iter()
+                .find(|item| item.node.role == SemanticsRole::MenuItem && hit(item.bounds, point))
+            {
+                v.apply_companion_sub_action(
+                    item.block_id,
+                    item.sub_id,
+                    SemanticsActions::ACTIVATE,
+                )?;
+            }
             return Ok(());
         }
-        if let Some(bar) = v.selection_toolbar()
-            && hit(bar.anchor_rect, point)
+        if let Some(painted) = self
+            .painted_chrome
+            .iter()
+            .find(|item| item.node.role == SemanticsRole::Toolbar && hit(item.bounds, point))
         {
-            let index =
-                ((point[0] - bar.anchor_rect.x - 4.) * 6. / (bar.anchor_rect.width - 8.)) as usize;
+            let Some(bar) = v
+                .selection_toolbar()
+                .filter(|bar| bar.anchor_rect == painted.bounds)
+            else {
+                return Ok(());
+            };
+            let Some(index) = bar.button_at(point) else {
+                return Ok(());
+            };
             let mark = match index {
                 0 => MarkKind::Bold,
                 1 => MarkKind::Italic,
@@ -171,6 +186,12 @@ impl Workbench {
                 _ => return Ok(()),
             };
             v.toggle_mark(mark)?;
+            return Ok(());
+        }
+        if let Some(h) = v.drag_handle()
+            && h.contains(point)
+            && v.begin_block_drag(h.block_id, point)
+        {
             return Ok(());
         }
         if let Some((id, _)) = v.query().host_blocks().find(|(_, r)| hit(*r, point)) {

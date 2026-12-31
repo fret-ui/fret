@@ -78,6 +78,7 @@ struct Workbench {
     cards: cards::Cards,
     pending_backfill: bool,
     semantics: Vec<CompanionSemanticItem>,
+    painted_chrome: Vec<CompanionSemanticItem>,
     semantic_root: NodeId,
     semantic_nodes: HashMap<(RichBlockId, u32), NodeId>,
     semantic_order: Vec<NodeId>,
@@ -141,9 +142,11 @@ impl Workbench {
             c.heading_sizes[0] = 36.;
             c.projection.max_runs = SEMANTIC_LIMIT;
         });
-        let mut view = RichEditorView::new(doc, config, RichEditorTheme::light());
+        let theme = RichEditorTheme::light();
+        let mut view = RichEditorView::new(doc, config, theme.clone());
         view.set_focused(false);
         let cards = cards::Cards::install(&mut view, &mut text);
+        cards.set_theme(&theme);
         Ok((
             Self {
                 chrome,
@@ -153,6 +156,7 @@ impl Workbench {
                 cards,
                 pending_backfill: false,
                 semantics: Vec::new(),
+                painted_chrome: Vec::new(),
                 semantic_root,
                 semantic_nodes: HashMap::new(),
                 semantic_order: Vec::new(),
@@ -358,6 +362,20 @@ impl PaintOverlay for Workbench {
     fn paint(&mut self, _: &UiTree, ctx: PaintOverlayContext, out: &mut DrawList) {
         if ctx.node == self.bridge.node() {
             self.view.paint(out);
+            self.painted_chrome.clear();
+            self.painted_chrome.extend(
+                self.semantics
+                    .iter()
+                    .filter(|item| {
+                        matches!(
+                            item.node.role,
+                            fret_core::semantics::SemanticsRole::Menu
+                                | fret_core::semantics::SemanticsRole::MenuItem
+                                | fret_core::semantics::SemanticsRole::Toolbar
+                        )
+                    })
+                    .cloned(),
+            );
         }
     }
 }
