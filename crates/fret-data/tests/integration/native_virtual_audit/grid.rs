@@ -56,6 +56,81 @@ fn positioned_grid_window(revision: u64, visible: Range<usize>) -> VirtualWindow
 }
 
 #[test]
+fn measured_offscreen_column_overflow_is_rejected_before_rebinding_the_grid() {
+    use fret_core::layout::Length;
+
+    let source = POSITIONED_GRID
+        .replace(
+            "export component",
+            "extern readonly width: Length\nexport component",
+        )
+        .replace("col &grid(", "scroll_view &grid(axis: .both, ")
+        .replace("col_extent: 40px", "col_extent: width");
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let width = store.path("width");
+    assert!(store.set(width, Length::Px(1.0e38).into()));
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", positioned_grid_window(1, 0..1))
+        .unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_virtual_adapters(&adapters)
+                .with_extern_paths(&[width]),
+        )
+        .unwrap();
+    let grid = mount.named_node("grid").unwrap();
+    let before = rows(&tree, grid);
+    let occupant = tree.occupant_id(before[0].1).unwrap();
+    let revision = VirtualRevision {
+        generation: 2,
+        revision: 2,
+    };
+    let axis = |count, sizes| VirtualAxisWindow {
+        count,
+        visible: 0..1,
+        sticky: vec![],
+        pinned: vec![],
+        sizes,
+    };
+    // Provider-only geometry fits. Replacing the unmeasured column's
+    // estimate with the authored width makes the combined extent overflow.
+    let next = VirtualWindowSnapshot::new(
+        revision,
+        Arc::new(GridKeys(revision)),
+        axis(1, VirtualAxisSize::Fixed(20.0)),
+        Some(axis(
+            2,
+            VirtualAxisSize::Estimated {
+                estimate: 40.0,
+                measured: [(1, 3.0e38)].into_iter().collect(),
+            },
+        )),
+        [VirtualWindowItem {
+            row: 0,
+            column: Some(0),
+            value: 200_i64.into(),
+            fields: vec![],
+        }],
+    )
+    .unwrap();
+    assert!(matches!(
+        mount.set_virtual_adapter(&mut tree, &mut store, "rows", next),
+        Err(BundleError::VirtualAdapter(
+            VirtualAdapterError::InvalidGeometry
+        ))
+    ));
+    assert_eq!(rows(&tree, grid), before);
+    assert!(occupant.is_live_in(&tree));
+    assert_eq!(mount.virtual_viewport_snapshot(grid).unwrap().revision(), 1);
+}
+
+#[test]
 fn invalid_grid_geometry_leaves_the_binary_window_and_revision_live() {
     let initial = positioned_grid_window(1, 0..2)
         .with_grid_geometry([100.0, 30.0], [(0, 0.0)], [(0, 5.0), (1, 45.0)])

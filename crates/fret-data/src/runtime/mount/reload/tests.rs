@@ -2462,13 +2462,7 @@ export component Main() {
         let eligible = tree.eligibility(spare);
         assert_eq!(eligible.is_painted(), count == 39);
         assert_eq!(tree.is_painted(tree.children(spare)[0]), count == 39);
-        assert_eq!(
-            mount
-                .bundle
-                .virtual_row_roots
-                .contains_key(&mount.node_index(spare).unwrap()),
-            count == 39
-        );
+        assert_eq!(mount.virtual_row(&tree, spare).is_some(), count == 39);
         assert_eq!(eligible.is_a11y_projected(), count == 39);
         if count == 38 {
             assert_eq!(tree.effective_layout_display(spare), Some(Display::None));

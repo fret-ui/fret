@@ -572,3 +572,82 @@ fn syntax_bridge_maps_valid_and_invalid_modules() {
     );
     assert!(bad_dir.iter().any(|d| d.code == "E108"));
 }
+
+#[test]
+fn programmatic_workspace_dependencies_compile_and_enforce_versions() {
+    use fret_compiler::{DependencySpec, WorkspaceManifest, compile_package};
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("client/fret.toml", "[package]\nname='client'\nversion='1.0'\nrole='app'\nentry='main.fret'\n[dependencies]\nwidgets={workspace=true}");
+    fs.insert_text(
+        "client/main.fret",
+        "@fret(1)\nimport { Widget } from \"widgets\"\nexport component Main() { Widget() }",
+    );
+    fs.insert_text(
+        "shared/fret.toml",
+        "[package]\nname='widgets'\nversion='1.2.0'\nrole='library'\n[exports]\n'.'='widget.fret'",
+    );
+    fs.insert_text(
+        "shared/widget.fret",
+        "@fret(1)\nexport component Widget() { row }",
+    );
+    let mut workspace = WorkspaceManifest::default();
+    workspace.members.push("client".into());
+    let spec = DependencySpec::from_path("shared")
+        .unwrap()
+        .with_version(">=1.1, <2")
+        .unwrap();
+    assert_eq!(spec.version(), Some(">=1.1, <2"));
+    assert_eq!(spec.path(), Some("shared"));
+    workspace
+        .dependencies
+        .insert("widgets".into(), spec.clone());
+    let compile =
+        |ws: &WorkspaceManifest| compile_package(&fs, "client", Some(ws), &Default::default());
+    let output = compile(&workspace);
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    workspace
+        .dependencies
+        .insert("widgets".into(), spec.with_version("2.*").unwrap());
+    assert!(
+        compile(&workspace)
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E609")
+    );
+}
+
+#[test]
+fn dependency_constructors_share_manifest_validation() {
+    use fret_compiler::DependencySpec;
+    assert!(DependencySpec::from_workspace().workspace());
+    assert!(DependencySpec::from_workspace().with_version("1").is_none());
+    assert!(DependencySpec::from_path("../sibling").is_some());
+    for version in ["*", "1.x", "=1.2.*", "^1.2", "~1", "1.2.0", ">=1, <2"] {
+        assert_eq!(
+            DependencySpec::from_version(version).unwrap().version(),
+            Some(version)
+        );
+    }
+    for (kind, bad, code) in [
+        ("version", "1.*.*", "E609"),
+        ("version", "1,", "E609"),
+        ("version", "^^1", "E609"),
+        ("path", "/root", "E604"),
+        ("path", "", "E604"),
+        ("path", "a\\b", "E604"),
+    ] {
+        let spec = if kind == "path" {
+            DependencySpec::from_path(bad)
+        } else {
+            DependencySpec::from_version(bad)
+        };
+        assert!(spec.is_none());
+        let text = format!("[workspace.dependencies]\nwidgets={{ {kind}='{bad}' }}");
+        let (_, ws, diagnostics) = parse_manifest(&MemoryPackageFs::new(), "", &text, None);
+        assert!(
+            diagnostics.iter().any(|d| d.code == code),
+            "{diagnostics:?}"
+        );
+        assert!(ws.unwrap().dependencies.is_empty());
+    }
+}

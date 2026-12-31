@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -2152,6 +2153,19 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
                 errors = []
                 check_boundaries.check_public_structs({}, errors)
                 self.assertIn("allowlist grew", errors[0])
+
+    def test_roadmap_tracks_remaining_public_struct_exceptions(self):
+        remaining = sum(map(len, check_boundaries.EXISTING_LITERAL_SEAMS.values()))
+        roadmap = (check_boundaries.ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+        self.assertRegex(roadmap, rf"`EXISTING_LITERAL_SEAMS`[^.]*\b{remaining}\b")
+
+    def test_api_stability_requires_the_facade_features_used_by_its_examples(self):
+        facade = check_boundaries.ROOT / "crates/fret"
+        manifest = tomllib.loads((facade / "Cargo.toml").read_text(encoding="utf-8"))
+        target = next(test for test in manifest["test"] if test["name"] == "api_stability")
+        examples = (facade / "src/semver_doctests.rs").read_text(encoding="utf-8")
+        modules = set(re.findall(r"\bfret::(\w+)::", examples))
+        self.assertEqual(set(target["required-features"]), modules & manifest["features"].keys())
 
     def test_stale_public_struct_allowlist_entries_are_rejected(self):
         path = check_boundaries.ROOT / "crates/fret-new/src/lib.rs"

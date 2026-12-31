@@ -271,6 +271,24 @@ fn valid_token_address(address: u32) -> bool {
     (2..=255).contains(&(address >> 16))
 }
 
+#[test]
+fn reserved_ink_watermarks_fail_before_reading_the_table() {
+    for count in [0x3fff_ff00_u32, 0x3fff_ffff, u32::MAX] {
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(
+            verify_ink(
+                Some((&header, count)),
+                None,
+                AssetPool::default(),
+                BundleRole::App,
+                &MountProfile::default()
+            ),
+            Err(CAPACITY)
+        );
+    }
+}
+
 pub(super) fn verify_ink(
     section: Option<(&[u8], u32)>,
     raw_assets: Option<&[u8]>,
@@ -293,7 +311,7 @@ pub(super) fn verify_ink(
     {
         return Err(INVALID);
     }
-    if inks > 1 << 30 || gradients > 1 << 29 {
+    if inks >= fret_loader::INK_SENTINEL_PREFIX || gradients > 1 << 29 {
         return Err(CAPACITY);
     }
     let rgba_table = take(&mut remaining, inks as usize, 16).ok_or(INVALID)?;

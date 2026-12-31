@@ -974,7 +974,7 @@ impl<'a> Build<'a> {
             settled_branches: BTreeMap::new(),
             edit_pins,
             mode,
-            defer_children: defer_children.filter(|_| mode.replaces_image()),
+            defer_children,
             prior_state: prior.filter(|_| !reset),
             prior_layout: prior.zip(prior_tree),
             entering: scopes.and_then(|s| s.entering),
@@ -1059,6 +1059,7 @@ impl<'a> Build<'a> {
             }
         }
         self.mount.clear_staging();
+        self.mount.scratch.deferred_parts.clear();
         self.attachments = Default::default();
         self.mount.bundle.nodes.clear();
         self.mount.bundle.instances.clear();
@@ -2637,8 +2638,13 @@ impl<'a> Build<'a> {
         if let Some(defer) = self.defer_children
             && wire.is_present()
             && let Some(role) = self.mount.bundle.nodes[parent].part_name.as_deref()
+            && (self.mode.replaces_image()
+                || self
+                    .prior_state
+                    .is_none_or(|prior| prior.node(&self.mount.bundle.nodes[parent]).is_none()))
             && defer(identity.reload, wire.controller_id(), role)
         {
+            self.mount.scratch.deferred_parts.push(parent);
             return Ok(None);
         }
         Ok(Some((
@@ -3498,6 +3504,8 @@ impl<'a> Build<'a> {
         let row_site = Site {
             instance: id,
             keyed_row: true,
+            // Only branches inside this slot can vary between its occupants.
+            structural_branch: !frame.virtualized && frame.site.structural_branch,
             ..frame.site.clone()
         };
         Ok(Some((frame.body, row_site)))

@@ -993,6 +993,13 @@ impl MountedBundle {
                     continue;
                 }
             }
+            pending.extend(
+                self.bundle
+                    .rom
+                    .split_lets(&self.bundle.program, id)
+                    .iter()
+                    .map(|chunk| (instance, chunk.dag)),
+            );
             let Some(dag) = self.bundle.program.dag(id) else {
                 origins.known = false;
                 continue;
@@ -1010,16 +1017,27 @@ impl MountedBundle {
         origins
     }
 
+    pub(super) fn walk_structural_reads(&self, reads: &PropertyReads) -> Origins {
+        let mut origins = self.walk_property_reads(&mut reads.clone());
+        if !origins.known {
+            // An unresolved dependency cannot prove that any of the input
+            // frames is independent of its occupant, even for an empty arm.
+            origins
+                .virtual_rows
+                .extend(reads.iter().filter_map(|&(frame, _)| frame));
+        }
+        origins
+    }
+
     pub(super) fn collect_structure_reads(
         &mut self,
         dags: impl IntoIterator<Item = (usize, u32)>,
     ) -> BTreeSet<WriteTarget> {
-        let origins = self.walk_property_reads(
-            &mut dags
-                .into_iter()
-                .map(|(instance, dag)| (Some(instance), dag))
-                .collect(),
-        );
+        let reads: PropertyReads = dags
+            .into_iter()
+            .map(|(instance, dag)| (Some(instance), dag))
+            .collect();
+        let origins = self.walk_structural_reads(&reads);
         self.bundle
             .port_schedule
             .watch_native(origins.native_outputs);
@@ -1052,14 +1070,13 @@ impl MountedBundle {
                 origins.targets.push(WriteTarget::Extern(path));
                 return true;
             }
-            OP_LOAD_TOKEN
-            | OP_LOAD_PSEUDO_STATE
-            | OP_LOAD_CONTAINER
-            | OP_LOAD_SCROLL_PROGRESS
-            | OP_LOAD_SCROLL_CAN_SCROLL
-            | OP_LOAD_I18N
-            | OP_IS_PROVIDED
-            | OP_HAS_SLOT => return true,
+            OP_LOAD_CONTAINER | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL => {
+                origins.virtual_rows.extend(instance);
+                return true;
+            }
+            OP_LOAD_TOKEN | OP_LOAD_PSEUDO_STATE | OP_LOAD_I18N | OP_IS_PROVIDED | OP_HAS_SLOT => {
+                return true;
+            }
             OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT => {}
             _ => return false,
         }

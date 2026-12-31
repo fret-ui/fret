@@ -61,6 +61,19 @@ impl RasterImage {
         placement: RasterPlacement,
         data: Vec<u8>,
     ) -> Option<Self> {
+        Self::validate_pixels(content, placement, &data)?;
+        Some(Self {
+            content,
+            placement,
+            data,
+        })
+    }
+
+    fn validate_pixels(
+        content: RasterContent,
+        placement: RasterPlacement,
+        pixels: &[u8],
+    ) -> Option<()> {
         let channels = match content {
             RasterContent::Mask => 1,
             RasterContent::Color => 4,
@@ -68,28 +81,31 @@ impl RasterImage {
         let size = (placement.width as usize)
             .checked_mul(placement.height as usize)?
             .checked_mul(channels)?;
-        (data.len() == size).then_some(Self {
-            content,
-            placement,
-            data,
-        })
+        (pixels.len() == size).then_some(())
     }
 
     /// Stages a baked tile for upload, reusing the pixel allocation. Distance
     /// tiles retain their channel count and the caller supplies the atlas encoding.
-    pub fn copy_baked_pixels(&mut self, glyph: &super::BakedGlyph<'_>) {
-        use super::BakedPixelEncoding::*;
-        self.content = match glyph.encoding {
-            CoverageR8 | SdfR8 => RasterContent::Mask,
-            ColorRgba8 | MtsdfRgba8 => RasterContent::Color,
+    /// Returns `None` without changing the image on inconsistent encoding or length.
+    pub fn copy_baked_pixels(&mut self, glyph: &super::BakedGlyph<'_>) -> Option<()> {
+        use super::{BakedGlyphRepresentation::*, BakedPixelEncoding::*};
+        let content = match (glyph.actual_representation, glyph.encoding) {
+            (Coverage, CoverageR8) | (Sdf, SdfR8) => RasterContent::Mask,
+            // Single-distance fallback can still occupy an MTSDF tile.
+            (Coverage, ColorRgba8) | (Sdf | Mtsdf, MtsdfRgba8) => RasterContent::Color,
+            _ => return None,
         };
-        self.placement = RasterPlacement {
+        let placement = RasterPlacement {
             width: glyph.width,
             height: glyph.height,
             ..RasterPlacement::default()
         };
+        Self::validate_pixels(content, placement, glyph.pixels)?;
+        self.content = content;
+        self.placement = placement;
         self.data.clear();
         self.data.extend_from_slice(glyph.pixels);
+        Some(())
     }
 
     /// Encoding of the pixel data.
