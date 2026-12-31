@@ -16,13 +16,16 @@ export theme slate_dark for StudioTokens {
         hover = #38383D
         pressed = #29292E
         overlay = #303035
-        selected_secondary = #1D3741
+        selected_secondary = #323E50
     }
     text {
         primary = #ECECF0
         secondary = #B2B4BE
         muted = #9A9CA8
         disabled = #60626E
+    }
+    accent {
+        subtle = #2A4566
     }
     border {
         hairline = #2C2C31

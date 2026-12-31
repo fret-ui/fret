@@ -34,13 +34,14 @@ export skin StudioReferenceFieldSkin(
     }
     border: {
         width: $StudioTokens.border.control_width,
-        color: mix_color($StudioTokens.border.strong, $StudioTokens.text.muted, 0.5),
+        color: empty ? $StudioTokens.border.strong : $StudioTokens.border.control,
     }
     when compact {
         pad: 0px
         gap: 0px
         bg: $StudioTokens.surface.control
     }
+    when .hover && !invalid && !accepting { border_color: $StudioTokens.border.strong }
     when invalid {
         bg: $StudioTokens.status.danger_tint
         border_color: $StudioTokens.status.danger
@@ -254,7 +255,7 @@ export component AssetReferenceField(
                         pad_x: $StudioTokens.space.sm,
                         border: {
                             width: $StudioTokens.border.control_width,
-                            color: $StudioTokens.status.danger,
+                            color: $env.prefers_high_contrast || $StudioTokens.high_contrast ? $StudioTokens.status.danger : .transparent,
                         },
                     ) as export part locate = action: Skin<Paint> {
                         on activate => emit self::locate()

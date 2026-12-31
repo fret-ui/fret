@@ -31,6 +31,7 @@ component Parameter(label: String, initial: Number, reason: String = "", read_on
     studio::PropertyRowRoot(
         label: label,
         overridden: edited,
+        modified: amount != initial,
         reason: reason,
         read_only: read_only,
     ) {

@@ -38,6 +38,8 @@ export component PreviewInspector(
     inout open: Bool = state(false),
     inout query: String = state(""),
     feedback: String = "",
+    mesh_label: String = t("fret-ui-studio-mesh"),
+    source_label: String = t("fret-ui-studio-source"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     let has_inline = inventory.inline_items != null
@@ -54,7 +56,11 @@ export component PreviewInspector(
     PropertyGroup(label: t("fret-ui-studio-preview"), ...root)
         as export part inspector = group: Skin<Paint> {
         fill {
-            PropertyRow(label: t("fret-ui-studio-preview-mesh"), reason: reason) {
+            PropertyRow(
+                label: mesh_label,
+                a11y_label: t("fret-ui-studio-preview-mesh"),
+                reason: reason,
+            ) {
                 fill control {
                     AssetPickerPopover(
                         open <=>? open,
@@ -62,6 +68,7 @@ export component PreviewInspector(
                         query <=>? query,
                         label: t("fret-ui-studio-preview-mesh"),
                         reference: inventory.label,
+                        placeholder: t("fret-ui-studio-choose"),
                         can_clear: inventory.can_clear,
                         empty: is_empty,
                         items: windowed ? null : inventory.inline_items,
@@ -73,7 +80,11 @@ export component PreviewInspector(
                     }
                 }
             }
-            PropertyRow(label: t("fret-ui-studio-source-mesh"), read_only: true) {
+            PropertyRow(
+                label: source_label,
+                a11y_label: t("fret-ui-studio-source-mesh"),
+                read_only: true,
+            ) {
                 fill control {
                     text(
                         inventory.reference == "" ? t("fret-ui-studio-built-in") : inventory.reference,

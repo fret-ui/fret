@@ -16,7 +16,7 @@ export theme studio_light for StudioTokens {
         hover = #E4E4E7
         pressed = #D4D4D8
         overlay = #FFFFFF
-        selected_secondary = #E4EDFB
+        selected_secondary = #D6E1F0
     }
     text {
         primary = #18181B
@@ -30,7 +30,7 @@ export theme studio_light for StudioTokens {
         hover = #1D4ED8
         active = #1E40AF
         text = #1D4ED8
-        subtle = #DBEAFE
+        subtle = #C3D9FA
     }
     scrub {
         range = #235B9F

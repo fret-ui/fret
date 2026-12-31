@@ -207,6 +207,7 @@ export component CanvasEditors(
     selected_stop_position: Number? = null,
     selected_stop_color: Color? = null,
     zoom: Number = 1.0,
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event tangent_mode_change(mode: CanvasTangentMode)
@@ -227,10 +228,18 @@ export component CanvasEditors(
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
-        border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator },
+        border: {
+            width: framed ? $StudioTokens.border.control_width : 0px,
+            color: $StudioTokens.border.separator,
+        },
         ...root,
     ) as export part editors: Skin<Paint> {
-        when .high_contrast { border_color: $StudioTokens.border.strong }
+        when .high_contrast {
+            border: {
+                width: $StudioTokens.border.control_width,
+                color: $StudioTokens.border.strong,
+            }
+        }
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
             row(
                 w: 100%,
@@ -531,7 +540,7 @@ export struct GradientRampView {
     active: RampStop? = null
 }
 
-skin EditorSurface {
+skin EditorSurface(framed: Bool = true) {
     w: 1fr
     pad: $StudioTokens.space.md
     gap: $StudioTokens.space.sm
@@ -539,9 +548,13 @@ skin EditorSurface {
     bg_clip: .padding_box
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
-    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.separator }
+    border: {
+        width: framed ? $StudioTokens.border.control_width : 0px,
+        color: $StudioTokens.border.separator,
+    }
     when .high_contrast {
         bg_clip: .border_box
+        border_width: $StudioTokens.border.control_width
         border_color: $StudioTokens.border.strong
     }
 }
@@ -625,13 +638,15 @@ export component BezierCurve(
     view: BezierCurveView = {},
     label: String = t("fret-ui-studio-bezier-curve"),
     disabled: Bool = false,
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(id: u64)
     event move_handle(id: u64, side: String, fraction: Number)
     event position(id: u64, x: Number, y: Number)
     event lock(id: u64, linked: Bool)
-    col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
+    col(skin: EditorSurface(framed: framed), ...root, a11y_label: label)
+        as export part editor: Skin<Paint> {
         flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
             text(label, font_weight: 600)
             if let active = view.active {
@@ -753,6 +768,7 @@ export component GradientRamp(
     view: GradientRampView = {},
     label: String = t("fret-ui-studio-gradient-ramp"),
     disabled: Bool = false,
+    framed: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(id: u64)
@@ -760,7 +776,8 @@ export component GradientRamp(
     event edit_color(id: u64)
     event add_stop()
     event delete_stop(id: u64)
-    col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
+    col(skin: EditorSurface(framed: framed), ...root, a11y_label: label)
+        as export part editor: Skin<Paint> {
         flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
             text(label, font_weight: 600)
             IconButton(label: t("fret-ui-studio-add-stop"), icon: $Icons.plus, disabled: disabled) {

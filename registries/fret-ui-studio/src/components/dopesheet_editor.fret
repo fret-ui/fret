@@ -9,6 +9,8 @@ import { StudioCanvas } from "./canvas_editors.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
+import { StudioTrackStateSkin } from "./timeline_editor_tracks.fret"
+
 export enum DopesheetViewMode { DopeSheet, Curves, Split }
 
 export skin StudioDopesheetToolbarSkin(bottom: Bool = false) {
@@ -43,17 +45,7 @@ export skin StudioDopesheetModeSkin {
 }
 
 export skin StudioDopesheetTrackHeaderSkin(selected: Bool = false, group: Bool = false) {
-    bg: selected ? $StudioTokens.accent.subtle : group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
-    border_bottom_width: $StudioTokens.border.divider_width
-    border_bottom_color: $StudioTokens.border.hairline
-    border_start: { width: 2px, color: selected ? $StudioTokens.accent.text : .transparent }
-    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !selected { bg: $StudioTokens.surface.hover }
-    when .high_contrast {
-        border_bottom_color: $StudioTokens.border.subtle
-        when selected { border_start_color: $StudioTokens.accent.primary }
-    }
-    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+    ...StudioTrackStateSkin(selected: selected, group: group)
 }
 
 export type DopesheetTrackRow = TrackProjection

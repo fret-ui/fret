@@ -180,6 +180,7 @@ export component ColorPickerPopoverRoot(
             h: clamp(0px, .fit, 624dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioColorPopoverSkin,
             key: "color-picker-panel",
             a11y_label: label,

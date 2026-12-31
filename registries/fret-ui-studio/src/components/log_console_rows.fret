@@ -58,12 +58,16 @@ export skin StudioLogTimeSkin {
 }
 
 export skin StudioLogSeveritySkin(level: LogSeverity = .Info) {
-    color: level_ink(level)
+    color: match level {
+        .Info => $StudioTokens.text.muted,
+        .Success => mix_color($StudioTokens.status.success, $StudioTokens.text.secondary, 0.35),
+        _ => level_ink(level),
+    }
     bg: match level {
-        .Info => $StudioTokens.status.info_tint,
+        .Info => .transparent,
         .Warning => $StudioTokens.status.warning_tint,
         .Error => $StudioTokens.status.danger_tint,
-        .Success => $StudioTokens.status.success_tint,
+        .Success => .transparent,
     }
     bg_clip: .padding_box
     pad_y: 2px
@@ -76,6 +80,7 @@ export skin StudioLogSeveritySkin(level: LogSeverity = .Info) {
     font_weight: 600
     when .high_contrast {
         bg_clip: .border_box
+        color: level_ink(level)
         border_color: level_ink(level)
     }
 }
@@ -91,7 +96,7 @@ export skin StudioLogRepeatSkin {
 export skin StudioLogSelectionSkin(selected: Bool = false) {
     bg: selected ? $StudioTokens.accent.subtle : .transparent
     bg_clip: .padding_box
-    border_start: { width: 2px, color: selected ? $StudioTokens.accent.text : .transparent }
+    border_start: { width: 2px, color: .transparent }
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .pressed {
         bg: $StudioTokens.surface.pressed

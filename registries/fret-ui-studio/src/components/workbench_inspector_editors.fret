@@ -222,6 +222,7 @@ component InspectorChoiceField(
             h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 220dp),
             axis: .y,
             overscroll: .contain,
+            typography_boundary: .reset,
             skin: StudioInspectorSelectPopupSkin,
         )
             @wire(headless::Select::Content)

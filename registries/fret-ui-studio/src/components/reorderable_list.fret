@@ -46,11 +46,11 @@ export skin StudioReorderRowSkin {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
-    when .active {
-        outline: {
-            width: $StudioTokens.focus.width,
-            offset: -$StudioTokens.focus.width,
-            color: $StudioTokens.focus.color,
+    when .active && !.focus_visible {
+        box_shadow: {
+            inset: true,
+            spread: $StudioTokens.border.hairline_width,
+            color: $StudioTokens.border.strong,
         }
     }
     when .pressed {
