@@ -330,13 +330,19 @@ fn paint_envelope(
     rect: Rect,
     scale: f32,
     fonts: FontScope,
-) -> Option<[f32; 2]> {
+) -> Option<[f64; 2]> {
     if tree.dynamic_band_node(id) || tree.emits_paint_scope(id) {
         return None;
     }
-    let border = tree.styles.painted_border(id, tree.layout.direction(id));
-    let ink = rect.outset(border.sanitized(), tree.band_decoration_outset(id));
-    let (mut top, mut bottom) = (ink.y, ink.y + ink.height);
+    let border = tree
+        .styles
+        .painted_border(id, tree.layout.direction(id))
+        .sanitized();
+    let outset = f64::from(tree.band_decoration_outset(id));
+    let y = f64::from(rect.y);
+    let mut top = y - (f64::from(border.0[2].max(0.0)) + outset);
+    let mut bottom = y + f64::from(rect.height) + (f64::from(border.0[3].max(0.0)) + outset);
+    let local_rect = Rect::new(rect.x, 0.0, rect.width, rect.height);
     if let NodeKind::Icon(icon) = &tree.kinds[id]
         && icon.stroke_outset() > 0.
     {
@@ -345,15 +351,15 @@ fn paint_envelope(
         if tree.screen_snap(id).is_some() {
             return None;
         }
-        let content = tree.content_bounds_in(id, rect)?;
+        let content = tree.content_bounds_in(id, local_rect)?;
         let paint = icon.paint_bounds(content, None);
-        top = top.min(paint.y);
-        bottom = bottom.max(paint.y + paint.height);
+        top = top.min(y + f64::from(paint.y));
+        bottom = bottom.max(y + f64::from(paint.y) + f64::from(paint.height));
     }
     if tree.text_content(id).is_some() {
-        let [start, end] = tree.text_ink_interval(root, id, rect, scale, fonts, None)?;
-        top = top.min(start);
-        bottom = bottom.max(end);
+        let [start, end] = tree.text_ink_interval(root, id, local_rect, scale, fonts, None)?;
+        top = top.min(y + f64::from(start));
+        bottom = bottom.max(y + f64::from(end));
     }
     Some([top, bottom])
 }
@@ -438,6 +444,7 @@ impl UiTree {
             || self.layer_blend_mode(id) != BlendMode::SrcOver
             || self.layer_effect(id).is_some()
             || self.styles.backdrop_blur(id).is_some()
+            || (self.styles.clip_axes(id) == [true, false] && !self.children(id).is_empty())
             || self
                 .styles
                 .decoration(id)

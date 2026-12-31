@@ -1680,7 +1680,11 @@ impl UiTree {
         });
         self.dirty_visuals = true;
         self.layout.dirty_all_surfaces();
-        self.invalidate_paint_content();
+        if !self.theme_scopes.lexical_parents.is_empty() {
+            self.invalidate_global_paint();
+        } else {
+            self.invalidate_paint_content();
+        }
     }
 
     pub(super) fn refresh_theme_subtree_if_used(&mut self, root: NodeId) {
@@ -1769,7 +1773,11 @@ impl UiTree {
         }
         self.dirty_visuals = true;
         self.layout.dirty_all_surfaces();
-        self.invalidate_paint_content();
+        if !self.theme_scopes.lexical_parents.is_empty() {
+            self.invalidate_global_paint();
+        } else {
+            self.invalidate_paint_content();
+        }
     }
 
     pub(super) fn refresh_typography_node(&mut self, id: NodeId, geometry: bool) {

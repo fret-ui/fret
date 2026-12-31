@@ -1635,12 +1635,134 @@ fn swapping_equal_length_viewports_keeps_both_indices() {
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let first = port(&mut tree, root, 100);
     let second = port(&mut tree, root, 100);
+    // Give the two viewports distinct row heights and shadows so swapping
+    // their ClipGroups would immediately fail CheckedFrame verification.
+    for row in tree.children(second).to_vec() {
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|s| {
+                s.height = Length::Px(36.);
+                s.decoration = Some(outer_shadow(8., 4., 0.));
+            })
+            .unwrap();
+    }
     let mut frame = CheckedFrame::default();
     layout(&mut tree);
     assert!(tree.set_scroll_offset(first, [0., 125.]));
+    assert!(tree.set_scroll_offset(second, [0., 210.]));
     frame.draw(&tree, root);
     tree.reorder_children(root, &[second, first]).unwrap();
     layout(&mut tree);
     frame.draw(&tree, root);
     assert_eq!(frame.cache.last_stats().indexed_nodes(), 3);
+}
+
+#[test]
+fn typography_reset_invalidates_lexically_projected_text_underline_envelope() {
+    use crate::text::{TextDecorationLine, TextDecorationOverride};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let decorated_host = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.set_node_text_decoration(
+        decorated_host,
+        Some(TextDecorationOverride {
+            line: Some(TextDecorationLine::UNDERLINE),
+            offset: Some(100.0),
+            ..Default::default()
+        }),
+    );
+    let reset_anchor = tree
+        .spawn_child(decorated_host, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    assert!(tree.set_node_typography_reset(reset_anchor, true));
+    let owner = port(&mut tree, root, 40);
+    let projected = tree.children(owner)[0];
+    let text = tree
+        .spawn_child(
+            projected,
+            NodeKind::Text("Projected".into()),
+            NodeStyle::default(),
+        )
+        .unwrap();
+    assert!(tree.set_node_theme_parent(text, Some(reset_anchor)));
+    layout(&mut tree);
+    assert!(tree.set_scroll_offset(owner, [0., 100.]));
+    let mut frame = CheckedFrame::default();
+    frame.draw(&tree, root);
+    assert!(tree.set_node_typography_reset(reset_anchor, false));
+    frame.draw(&tree, root);
+    assert!(tree.set_node_typography_reset(reset_anchor, true));
+    frame.draw(&tree, root);
+}
+
+#[test]
+fn horizontal_clip_branch_with_shadow_preserves_command_stream_parity() {
+    let (mut tree, root, owner) = clipped_rows();
+    let offscreen = tree.children(owner)[40];
+    tree.node_mut(offscreen)
+        .unwrap()
+        .edit_style(|s| {
+            s.overflow_x = Overflow::Clip;
+            s.overflow_y = Overflow::Visible;
+            s.decoration = Some(outer_shadow(2., 4., 0.));
+        })
+        .unwrap();
+    tree.spawn_child(
+        offscreen,
+        NodeKind::Box,
+        NodeStyle::default().with(|s| {
+            s.width = Length::Px(20.);
+            s.height = Length::Px(10.);
+            s.background = Color::WHITE;
+        }),
+    )
+    .unwrap();
+    layout(&mut tree);
+    let mut frame = CheckedFrame::default();
+    frame.draw(&tree, root);
+}
+
+#[test]
+fn large_coordinate_cancellation_does_not_cull_visible_shadow() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let owner = port(&mut tree, root, 36);
+    let last = *tree.children(owner).last().unwrap();
+    let child = tree
+        .spawn_child(
+            last,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.background = Color::WHITE;
+                s.decoration = Some(outer_shadow(-4., 0., 0.));
+            }),
+        )
+        .unwrap();
+    layout(&mut tree);
+    tree.set_bounds(root, Rect::new(0., 0., 200., 61.));
+    tree.set_bounds(owner, Rect::new(0., 0., 200., 61.));
+    let rows = tree.children(owner).to_vec();
+    for (i, &row) in rows.iter().enumerate() {
+        let y = if row == last {
+            134_217_728.0
+        } else {
+            (i as f32) * 20.0
+        };
+        tree.set_bounds(row, Rect::new(0., y, 100., 20.));
+    }
+    tree.set_bounds(child, Rect::new(0., 64.0, 40., 20.));
+    assert_eq!(tree.local_bounds(child).unwrap().y, -134_217_664.0);
+    let mut frame = CheckedFrame::default();
+    // Verify both cold index build and warm LocalBands cache hit on `last`,
+    // and confirm the shadow actually enters the [0, 61] viewport.
+    let with_shadow = frame.draw(&tree, root);
+    tree.set_bounds(rows[0], Rect::new(0., 1., 100., 20.));
+    assert_eq!(frame.draw(&tree, root), with_shadow);
+    tree.node_mut(child)
+        .unwrap()
+        .edit_style(|s| s.decoration = None)
+        .unwrap();
+    assert!(frame.draw(&tree, root) < with_shadow);
 }

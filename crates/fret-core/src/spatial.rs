@@ -926,12 +926,12 @@ pub(crate) fn shrink_sparse<T>(items: &mut Vec<T>) {
     }
 }
 
-/// Coordinates are relative to the parent. A single unbounded descendant
-/// makes this branch exceptional, without widening the adjacent siblings.
+/// Coordinates are relative to the parent. Accumulate in f64 so large opposing
+/// offsets cancel without inward f32 rounding before outward quantization.
 #[derive(Debug, Clone, Copy)]
 struct Envelope {
-    y: f32,
-    edges: Option<[f32; 2]>,
+    y: f64,
+    edges: Option<[f64; 2]>,
 }
 
 impl Envelope {
@@ -941,6 +941,31 @@ impl Envelope {
             .zip(child.edges)
             .map(|([a, b], [c, d])| [a.min(self.y + c), b.max(self.y + d)]);
     }
+}
+
+#[inline]
+fn floor_f32(value: f64) -> f32 {
+    let rounded = value as f32;
+    if rounded.is_finite() && f64::from(rounded) > value {
+        rounded.next_down()
+    } else {
+        rounded
+    }
+}
+
+#[inline]
+fn ceil_f32(value: f64) -> f32 {
+    let rounded = value as f32;
+    if rounded.is_finite() && f64::from(rounded) < value {
+        rounded.next_up()
+    } else {
+        rounded
+    }
+}
+
+#[inline]
+fn widen_f32([top, bottom]: [f64; 2]) -> [f32; 2] {
+    [floor_f32(top), ceil_f32(bottom)]
 }
 
 /// Only direct children of an indexed group pay for these two slots. Edges
@@ -984,7 +1009,7 @@ impl<K: Default + PartialEq> BandFrame<K> {
         indexed: bool,
         key: Option<K>,
         mut rect: Rect,
-        evaluate: impl FnOnce(Rect) -> Option<[f32; 2]>,
+        evaluate: impl FnOnce(Rect) -> Option<[f64; 2]>,
     ) -> (Self, bool) {
         let local = key.map(|key| (key, std::mem::take(&mut rect.y)));
         // A hit is already complete. Translate it once and avoid looking up
@@ -992,13 +1017,14 @@ impl<K: Default + PartialEq> BandFrame<K> {
         if let Some((key, y)) = &local
             && let Some(edges) = cache.get(&id).and_then(|bands| bands.get(key))
         {
+            let shift = f64::from(*y);
             return (
                 Self {
                     local: None,
                     nested: indexed,
                     envelope: Envelope {
-                        y: *y,
-                        edges: Some(edges.map(|edge| edge + y)),
+                        y: shift,
+                        edges: Some([f64::from(edges[0]) + shift, f64::from(edges[1]) + shift]),
                     },
                 },
                 true,
@@ -1009,7 +1035,10 @@ impl<K: Default + PartialEq> BandFrame<K> {
             Self {
                 local,
                 nested: indexed,
-                envelope: Envelope { y: rect.y, edges },
+                envelope: Envelope {
+                    y: f64::from(rect.y),
+                    edges,
+                },
             },
             false,
         )
@@ -1022,19 +1051,22 @@ impl<K: Default + PartialEq> BandFrame<K> {
         parent: Option<&mut Self>,
     ) -> Option<[f32; 2]> {
         if let Some((key, y)) = self.local {
-            if !self.nested && self.envelope.edges.is_some() {
+            if !self.nested
+                && let Some(edges) = self.envelope.edges
+            {
                 cache
                     .entry(id)
                     .or_default()
-                    .remember(key, self.envelope.edges);
+                    .remember(key, Some(widen_f32(edges)));
             }
-            self.envelope.edges = self.envelope.edges.map(|e| e.map(|v| v + y));
+            let shift = f64::from(y);
+            self.envelope.edges = self.envelope.edges.map(|[a, b]| [a + shift, b + shift]);
         }
         if let Some(parent) = parent {
             parent.nested |= self.nested;
             parent.envelope.include(self.envelope);
         }
-        self.envelope.edges
+        self.envelope.edges.map(widen_f32)
     }
 }
 
@@ -1102,8 +1134,10 @@ impl HitBands {
             {
                 self.evaluations += 1;
             }
-            (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id))
-                .then_some([rect.y, rect.y + rect.height])
+            (!tree.dynamic_band_node(id) && !tree.styles.hit_slops.contains_key(id)).then_some([
+                f64::from(rect.y),
+                f64::from(rect.y) + f64::from(rect.height),
+            ])
         });
         self.stack.push(HitFrame {
             band,
