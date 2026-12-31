@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "parser", "lexer", "syntax-tree"]
+categories = ["parser-implementations", "compilers"]
 description = "Lossless native Fret syntax frontend"
 exclude = ["/tests/"]
 

@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "binary", "verifier", "assets"]
+categories = ["parser-implementations", "game-development"]
 description = "Zero-unsafe, zero-panic hostless verifier for Fret .fretb and .fretpak binary ABI v1 containers"
 exclude = ["/tests/"]
 

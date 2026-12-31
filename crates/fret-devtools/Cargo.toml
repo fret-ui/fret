@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "diagnostics", "debugging"]
+categories = ["gui", "development-tools::debugging"]
 description = "Skin-agnostic, on-demand runtime diagnostics for Fret."
 exclude = ["/tests/"]
 

@@ -1,12 +1,19 @@
 //! Gregorian calendar labels projected from Unicode CLDR 48.0.0.
 
+/// Localized Gregorian calendar labels and the locale's week start.
 #[derive(Debug)]
 pub struct CalendarData {
+    /// Language and region identifying this calendar data.
     pub locale: &'static str,
+    /// Abbreviated weekday names from Monday through Sunday.
     pub weekdays_short: [&'static str; 7],
+    /// Full weekday names from Monday through Sunday.
     pub weekdays_full: [&'static str; 7],
+    /// Month names from January through December.
     pub months: [&'static str; 12],
+    /// Day period label for times before noon.
     pub am: &'static str,
+    /// Day period label for noon and later times.
     pub pm: &'static str,
     /// Gregorian era abbreviations in BCE, CE order.
     pub eras: [&'static str; 2],

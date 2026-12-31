@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "bindings", "codegen", "build-script"]
+categories = ["development-tools::build-utils", "gui"]
 description = "Generate Rust bindings and native POD declarations from a .fret manifest."
 exclude = ["/tests/"]
 

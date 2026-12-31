@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+keywords = ["fret", "ui", "table", "tree-table", "data-grid"]
+categories = ["gui"]
 description = "Headless data tables and tree tables for Fret."
 exclude = ["/tests/"]
 

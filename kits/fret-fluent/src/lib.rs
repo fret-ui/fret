@@ -1,6 +1,7 @@
 //! Host-provided Fluent catalogs for Fret's declarative localization bindings.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod cldr;
 
@@ -91,43 +92,69 @@ struct Message<'a> {
 /// A failure while loading a catalog. Resource indices are zero-based.
 #[derive(Debug, Error)]
 pub enum CatalogError {
+    /// The supplied locale could not be parsed as a language identifier.
     #[error("invalid Fluent locale `{locale}`")]
     Locale {
+        /// Original locale string supplied by the host.
         locale: String,
+        /// Language identifier parser error.
         #[source]
         source: LanguageIdentifierError,
     },
+    /// A resource contains invalid Fluent syntax.
     #[error("invalid FTL in resource {index} for `{locale}` ({errors:?})")]
     Parse {
+        /// Locale of the catalog being loaded.
         locale: String,
+        /// Position of the malformed resource in the input sequence.
         index: usize,
+        /// Syntax errors reported by the Fluent parser.
         errors: Vec<ParserError>,
     },
+    /// The bundle rejected a parsed resource, for example due to duplicate entries.
     #[error("could not register resource {index} for `{locale}` ({errors:?})")]
     Resource {
+        /// Locale of the receiving bundle.
         locale: String,
+        /// Position of the rejected resource in the input sequence.
         index: usize,
+        /// Registration errors reported by the bundle.
         errors: Vec<FluentError>,
     },
+    /// No usable plural rules could be loaded for the catalog.
     #[error("could not load plural rules for `{locale}` ({reason})")]
     PluralRules {
+        /// Locale used to look up the plural rules.
         locale: String,
+        /// Reason the rules could not be initialized.
         reason: &'static str,
     },
+    /// A message needs [`FluentCatalog::with_full_resolver`] to evaluate its pattern.
     #[error(
         "Fluent message `{key}` in resource {index} uses a pattern that requires the full resolver"
     )]
-    UnsupportedPattern { key: String, index: usize },
+    UnsupportedPattern {
+        /// Identifier of the message that requires full resolution.
+        key: String,
+        /// Position of the resource containing the message.
+        index: usize,
+    },
+    /// A `NUMBER` fraction digit option is outside the supported integer range of 0 to 20.
     #[error(
         "Fluent entry `{key}` in resource {index}: NUMBER option `{option}` must be an integer from 0 to {MAX_FRACTION_DIGITS}"
     )]
     InvalidFractionDigits {
+        /// Identifier of the message or term containing the call.
         key: String,
+        /// Position of the resource containing the call.
         index: usize,
+        /// Name of the invalid `NUMBER` option.
         option: &'static str,
     },
+    /// The host tried to register a function without enabling the full resolver.
     #[error("host functions require a catalog constructed with `with_full_resolver`")]
     ResolverDisabled,
+    /// Fluent rejected a function or other bundle registration.
     #[error(transparent)]
     Fluent(#[from] FluentError),
 }
@@ -135,17 +162,24 @@ pub enum CatalogError {
 /// An unsuccessful formatting request after all catalogs have been tried.
 #[derive(Debug, Error)]
 pub enum FormatError<'a> {
+    /// No catalog supplied a value for the requested message or attribute.
     #[error("Fluent message or attribute not found")]
     MissingPattern,
+    /// The pattern references a variable absent from the supplied arguments.
     #[error("missing Fluent argument `${0}`")]
     MissingArgument(&'a str),
+    /// The pattern calls `NUMBER` while number formatting is disabled.
     #[error("Fluent function `NUMBER` is not available")]
     MissingNumberFunction,
+    /// The full resolver reported errors while evaluating a pattern.
     #[error("Fluent resolution failed in `{locale}` ({errors:?})")]
     Resolve {
+        /// Locale of the catalog that reported the failure.
         locale: &'a str,
+        /// Errors collected during Fluent resolution.
         errors: Vec<FluentError>,
     },
+    /// The output writer rejected formatted text.
     #[error(transparent)]
     Write(#[from] fmt::Error),
 }

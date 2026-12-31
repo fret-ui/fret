@@ -1,5 +1,7 @@
 [package]
 name = "fret-rich-doc"
+keywords = ["fret", "rich-text", "document", "undo", "history"]
+categories = ["text-editors", "data-structures"]
 description = "Persistent block documents, rich text transactions and history for Fret"
 version.workspace = true
 edition.workspace = true

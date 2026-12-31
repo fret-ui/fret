@@ -102,6 +102,7 @@
 //! [`UiSurfaceRuntime`]: https://docs.rs/fret-base/latest/fret_base/struct.UiSurfaceRuntime.html
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 #[doc(hidden)]
