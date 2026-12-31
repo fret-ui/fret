@@ -735,13 +735,13 @@ impl<'a> ValueRef<'a> {
         }
     }
 
-    pub(in crate::runtime) fn density(self) -> f32 {
+    pub(in crate::runtime) fn density(self) -> super::UnitScale {
         self.read.scope.inputs.density()
     }
 
     pub(in crate::runtime) fn calc_pixels(
         self,
-        density: f32,
+        density: super::UnitScale,
         viewport: fret_core::layout::ViewportMetrics,
         basis: f32,
     ) -> Option<f32> {
@@ -753,7 +753,7 @@ impl<'a> ValueRef<'a> {
     pub(in crate::runtime) fn with_calc_program<T>(
         self,
         length: LengthValue,
-        density: f32,
+        density: super::UnitScale,
         use_ops: impl FnOnce(&[fret_core::layout::CalcOp]) -> T,
     ) -> Option<T> {
         self.read.with_program(length, density, use_ops)

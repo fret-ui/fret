@@ -84,6 +84,13 @@ impl Typography {
                     else {
                         continue;
                     };
+                    let token = match token {
+                        super::pools::TokenValue::Packed(token) => token,
+                        super::pools::TokenValue::Text(text) => {
+                            self.name(index, Some(text), tree);
+                            continue;
+                        }
+                    };
                     if provenance == 3 {
                         if token.tag == 12
                             && let Some(style) = pools.text_styles.get(token.words[0] as usize)
@@ -241,6 +248,7 @@ impl Typography {
     ) -> Option<()> {
         let schema = u16::try_from(address >> 16).ok()?;
         let (token, image, pools) = input.token(schema, address as u16)?;
+        let token = token.packed()?;
         (token.tag == 12).then_some(())?;
         let style = *pools.text_styles.get(token.words[0] as usize)?;
         let mut present = style.present_mask;

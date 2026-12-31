@@ -75,6 +75,7 @@ pub use patch::{
     VirtualRowPoolError, WriterAuthority,
 };
 pub use reflect::{FieldKind, FieldMeta, FieldRejection, UiReflect, UiSchema};
+pub use runtime::HostThemePatch;
 pub use runtime::mount::resources::IconRegistrationError;
 pub use sandbox::{
     ActionPermission, BlueprintDraft, GpuAdmissionLimits, GpuAdmissionResource, GpuSurfaceBounds,

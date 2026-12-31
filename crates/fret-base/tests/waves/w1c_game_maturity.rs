@@ -1435,6 +1435,24 @@ export component Main() {
         .unwrap();
     runtime.advance(&mut tree, &mut store, 4, Duration::from_millis(100));
     assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(1));
+
+    let slot = fret_core::text::RichToken::JOINED_SLOT;
+    let _ = store.set(line_path, format!("{slot}中{slot}{slot}").into());
+    runtime
+        .flush_with_mount_deltas(&mut tree, &mut store, &mut mounted, |_, _, _, _| {})
+        .unwrap();
+    tree.set_reveal_limit(tw_text, RevealLimit::Ratio(0.75))
+        .unwrap();
+    for step in 1..=4 {
+        runtime.advance(&mut tree, &mut store, 4 + step, Duration::from_millis(100));
+        assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(step as usize));
+        let expected = if step == 4 {
+            RevealLimit::All
+        } else {
+            RevealLimit::Chars(step as u32)
+        };
+        assert_eq!(tree.text_style(tw_text).unwrap().reveal, expected);
+    }
 }
 
 #[test]

@@ -123,6 +123,7 @@ pub(crate) fn property_effects(
         name if name.starts_with("aria-") => (&[A11y], &[G::A11y]),
         "direction" | "locale" => (&[A11y, Layout, Paint], &[]),
         "value" if super::is_text_tag(tag) => (&[A11y, Layout, Paint], &[]),
+        "hud-scale" => (&[Layout], &[G::Layout]),
         "display" => (&[Hit, Layout, Paint], &[G::Layout]),
         "visibility" => (&[Hit, Layout, Paint], &[]),
         "clip-children" | "clip-path" => (&[Hit, Paint], &[G::Layout]),

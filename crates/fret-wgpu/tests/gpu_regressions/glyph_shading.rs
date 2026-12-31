@@ -84,6 +84,15 @@ impl Scene {
         target: PassTargetKey,
         projection: Option<[f32; 2]>,
     ) -> Vec<T> {
+        self.draw_resolved(list, config.with_fonts(&TestFont), target, projection)
+    }
+    fn draw_resolved<T: bytemuck::Pod>(
+        &mut self,
+        list: &DrawList,
+        config: PrepareConfig<'_>,
+        target: PassTargetKey,
+        projection: Option<[f32; 2]>,
+    ) -> Vec<T> {
         let (_, device, queue) = &self.gpu;
         let surface = if projection.is_some() {
             UiSurface::WorldSpace3D {
@@ -96,16 +105,8 @@ impl Scene {
         } else {
             SCREEN
         };
-        let fonts = TestFont;
         self.renderer
-            .prepare_with(
-                &mut self.state,
-                queue,
-                list,
-                target,
-                surface,
-                config.with_fonts(&fonts),
-            )
+            .prepare_with(&mut self.state, queue, list, target, surface, config)
             .unwrap();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("fret.test.glyph_shading"),
@@ -1412,4 +1413,234 @@ fn exhausted_vector_budget_defers_visible_overhang_for_the_next_frame() {
     cache.end_frame();
     let pixels = scene.screen(&list, config());
     assert!(pixels.iter().any(|p| p[3] > 5));
+}
+
+#[test]
+fn command_modes_override_defaults_and_yield_to_explicit_run_paint() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::GlyphRunFlags;
+    let grid = TextRenderMode::PixelCrisp {
+        base_ppem: 16,
+        world_aa: false,
+    };
+    let coverage = TextRenderMode::Coverage;
+    let mut scene = Scene::new(headless_gpu());
+    let build = |first, second| {
+        let mut list = DrawList::new();
+        let glyphs = glyphs();
+        for (slice, mode) in [(&glyphs[..2], first), (&glyphs[2..], second)] {
+            let source = list.append_glyphs_at(slice, [0.; 2]);
+            list.push_glyph_pass_with_flags(
+                source,
+                Color::WHITE,
+                [0.; 2],
+                0.,
+                GlyphRunFlags::new(mode, false),
+            );
+        }
+        list
+    };
+    let auto = TextRenderMode::Auto;
+    let mixed = build(grid, auto);
+    let default = || PrepareConfig::new().with_text_render_mode(coverage);
+    let reference = scene.screen(&build(auto, auto), default());
+    let pixels = scene.screen(&mixed, default());
+    assert_ne!(pixels, reference);
+    assert_eq!(
+        pixels,
+        scene.screen(
+            &build(grid, coverage),
+            PrepareConfig::new().with_text_render_mode(grid)
+        )
+    );
+    let mut paint = GlyphRunPaint::default();
+    paint.mode = Some(coverage);
+    assert_eq!(
+        reference,
+        scene.screen(&mixed, default().with_glyph_runs([paint]))
+    );
+    let mut cpu = CpuUiRenderer::new();
+    cpu.glyph_cache_mut().set_text_render_mode(coverage);
+    let mut render = |list: &DrawList| {
+        let mut bytes = vec![0; 448 * 160 * 4];
+        cpu.render(
+            list,
+            CpuTarget {
+                pixels: &mut bytes,
+                width: 448,
+                height: 160,
+                stride: 448 * 4,
+                format: CpuPixelFormat::Rgba8Srgb,
+                scale_factor: 1.,
+            },
+            DamageRegion::FULL,
+            &TestFont,
+        )
+        .unwrap();
+        bytes
+    };
+    let actual = render(&mixed);
+    assert_eq!(actual, render(&build(grid, coverage)));
+    assert_ne!(actual, render(&build(auto, auto)));
+    assert_ne!(actual, render(&build(grid, grid)));
+    save("command_modes.png", &[&pixels, &reference]);
+}
+
+#[test]
+fn modulated_alpha_saturates_before_half_float_blending() {
+    let mut scene = Scene::new(headless_gpu());
+    let mut list = DrawList::new();
+    let source = list.append_modulated_glyphs_at(&glyphs(), [0.; 2], |_| {
+        (
+            [0.; 2],
+            fret_render::GlyphModulation {
+                color_scale: [1., 1., 1., 2.],
+            },
+        )
+    });
+    list.push_glyph_pass(source, Color::WHITE, [0.; 2], 0.);
+    let mut render = |list: &DrawList| -> Vec<[u16; 4]> {
+        scene.draw(
+            list,
+            PrepareConfig::new().with_gamma(GammaParams::NEUTRAL),
+            PassTargetKey::new(Rgba16Float),
+            None,
+        )
+    };
+    let reference = render(&text(Color::WHITE));
+    let pixels = render(&list);
+    // Binary16 positive finite channels at or below 1.0, including covered edges.
+    assert!(pixels.iter().all(|pixel| pixel[3] <= 0x3c00));
+    assert!(pixels.iter().any(|pixel| pixel[3] == 0x3c00));
+    assert!(pixels == reference);
+}
+
+#[test]
+fn mixed_text_modes_and_wave_modifiers_share_one_draw_list() {
+    use fret_core::{
+        NodeKind, NodeStyle, UiTree,
+        layout::Length,
+        paint::{PaintCache, extract_draw_list},
+        text::{
+            GlyphModifierContext, GlyphModifierOutput, ParagraphShapeRequest, ShapedParagraph,
+            TextGlyphModifier, TextLayoutCache, TextStyle,
+        },
+    };
+    let mut scene = Scene::new(headless_gpu());
+    let mut cache = TextLayoutCache::new();
+    assert!(cache.register_font_bytes(FONT) > 0);
+    let pixel = TextRenderMode::PixelCrisp {
+        base_ppem: 12,
+        world_aa: false,
+    };
+    let style = |size, mode| {
+        TextStyle::default().with(|s| {
+            s.font_size = Length::Px(size);
+            s.render_mode = mode;
+        })
+    };
+    let wave = TextGlyphModifier::new(|ctx: &GlyphModifierContext| {
+        let phase = ctx.glyph_ordinal as f32 * 0.85 + ctx.time_seconds as f32;
+        let mut sample = GlyphModifierOutput::default();
+        sample.offset[1] = 7. * phase.sin();
+        sample.color_scale = [0.52 + 0.46 * phase.cos(), 0.63 + 0.34 * phase.sin(), 1., 1.];
+        sample
+    })
+    .with_max_displacement(7.);
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.node_mut(root)
+        .unwrap()
+        .set_bounds(Rect::new(0., 0., 448., 160.))
+        .unwrap();
+    let mut add = |label: &str, y, size, modifier| {
+        let id = tree.spawn(
+            NodeKind::Text(label.into()),
+            NodeStyle::default().with(|s| s.text_color = Color::WHITE),
+        );
+        tree.append_child(root, id).unwrap();
+        let mut node = tree.node_mut(id).unwrap();
+        node.set_bounds(Rect::new(16., y, 205., 50.)).unwrap();
+        node.set_text_style(Some(style(size, pixel))).unwrap();
+        tree.set_text_glyph_modifier(id, modifier).unwrap();
+    };
+    add("Glyphs", 24., 44., None);
+    add("Waveform", 98., 36., Some(wave.clone()));
+    let mut list = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.,
+        &mut list,
+    );
+    let mut paragraph = ShapedParagraph::default();
+    let mut shape = |label: &str, size, mode, paragraph: &mut ShapedParagraph| {
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(label, style(size, mode)),
+            paragraph,
+        );
+    };
+    let distance = TextRenderMode::Mtsdf;
+    shape("Glyphs", 44., distance, &mut paragraph);
+    paragraph
+        .emit_draw_list([240., 24.], Color::WHITE, &mut list)
+        .unwrap();
+    shape("Waveform", 36., distance, &mut paragraph);
+    paragraph
+        .emit_draw_list_with_modifier(
+            [240., 98.],
+            Color::WHITE,
+            &[],
+            0.,
+            |ctx| wave.evaluate(ctx),
+            &mut list,
+        )
+        .unwrap();
+    let modes: Vec<_> = list
+        .commands()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::GlyphRun { flags, .. } => Some(flags.render_mode()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modes, [pixel, pixel, distance, distance]);
+    let caption = Color::from_linear(0.33, 0.72, 0.92, 1.);
+    for (label, origin) in [
+        ("PixelCrisp", [16., 5.]),
+        ("Mtsdf", [240., 5.]),
+        ("UiTree", [16., 79.]),
+        ("ShapedParagraph", [240., 79.]),
+    ] {
+        shape(label, 14., TextRenderMode::Coverage, &mut paragraph);
+        paragraph
+            .emit_draw_list(origin, caption, &mut list)
+            .unwrap();
+    }
+    let pixels: Vec<Pixel> =
+        scene.draw_resolved(&list, PrepareConfig::new().with_fonts(&cache), TARGET, None);
+    for x in [0, 224] {
+        let region = |top, bottom| {
+            pixels
+                .as_chunks::<448>()
+                .0
+                .iter()
+                .take(bottom)
+                .skip(top)
+                .flat_map(|row| &row[x..x + 224])
+        };
+        assert!(region(27, 78).filter(|p| p[3] > 160).count() > 500);
+        assert!(
+            region(100, 159)
+                .filter(|p| p[2].saturating_sub(p[0]) > 30)
+                .count()
+                > 250
+        );
+    }
+    if std::env::var_os("FRET_GLYPH_DUMP_DIR").is_some() {
+        println!("Glyph rendering adapter {}", scene.gpu.0.get_info().name);
+    }
+    save("mixed_text_modes_and_modifiers.png", &[&pixels]);
 }

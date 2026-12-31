@@ -1334,6 +1334,42 @@ impl PreparedViewportSnapshot {
     pub fn minimap(&self) -> MinimapMetrics {
         self.minimap
     }
+    /// Visit resident geometry for UTF-8 bytes relative to the active preedit.
+    /// An empty range emits the caret. No native text window is materialized.
+    pub fn preedit_rects(&self, range: Range<usize>, mut emit: impl FnMut(Rect)) {
+        let Some(pre) = &self.preedit else { return };
+        if self.protected || pre.text.get(range.clone()).is_none() {
+            return;
+        }
+        if range.is_empty()
+            && let Some((byte, affinity)) = pre.adjacent_stop_at(&self.rope, range.start)
+        {
+            if let Some(r) = self.byte_rect(byte, affinity) {
+                emit(r);
+            }
+            return;
+        }
+        let raw = pre.display_range(&self.rope);
+        for s in self.map.rows() {
+            let Some(run) = s.map.runs.iter().find(|r| r.kind == TransformKind::Preedit) else {
+                continue;
+            };
+            let display = |at: usize| {
+                s.map
+                    .preedit_display(run, at.clamp(raw.start, raw.end) - raw.start)
+            };
+            let start = display(range.start);
+            if range.is_empty() {
+                if let Some(r) = s.display_caret(start, VisualAffinity::Downstream) {
+                    emit(r);
+                }
+            } else {
+                let ink = s.map.preedit_ink(start..display(range.end));
+                s.paragraph
+                    .selection_rects(ink, |r| emit(r.translated(s.origin)));
+            }
+        }
+    }
     /// Visible selection fragments, preserving disjoint bidi rectangles.
     pub fn selection_rects(&self, range: Range<usize>, mut emit: impl FnMut(Rect)) {
         for s in self.map.rows() {

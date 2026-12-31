@@ -590,6 +590,8 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         ("text_align", "justify"),
         ("font_style", "italic"),
         ("font_numeric", "tabular"),
+        ("text_decoration", "underline"),
+        ("text_decoration_style", "wavy"),
         ("overflow_wrap", "anywhere"),
         ("typography_boundary", "reset"),
         ("visible_chars_mode", "before_shaping"),
@@ -654,7 +656,13 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
                 ("icon", "path: \"M0 0 L8 0 L8 8 Z\", ")
             }
             "safe_area" => ("hud_layer", ""),
-            "visible_chars_mode" | "truncate" | "text_align" | "font_style" | "font_numeric"
+            "visible_chars_mode"
+            | "truncate"
+            | "text_align"
+            | "font_style"
+            | "font_numeric"
+            | "text_decoration"
+            | "text_decoration_style"
             | "overflow_wrap" => ("text", "\"A sample\", "),
             "ime_purpose" | "input_mode" | "enter_key_hint" => ("text_input", ""),
             _ => ("row", ""),
@@ -781,9 +789,15 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         Some(Orientation::Vertical)
     );
 
-    let [slanted, tabular, justified] =
-        ["case_font_style", "case_font_numeric", "case_text_align"].map(|name| scene.node(name));
-    let mut measured = [false; 3];
+    let [slanted, tabular, justified, underlined, wavy] = [
+        "case_font_style",
+        "case_font_numeric",
+        "case_text_align",
+        "case_text_decoration",
+        "case_text_decoration_style",
+    ]
+    .map(|name| scene.node(name));
+    let mut measured = [false; 5];
     let mut measure = |node, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
         if node == slanted {
             assert_eq!(style.font_style, FontStyle::Italic);
@@ -794,6 +808,18 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
         } else if node == justified {
             assert_eq!(style.alignment, Alignment::Justify);
             measured[2] = true;
+        } else if node == underlined {
+            assert_eq!(
+                style.decoration.line,
+                fret_core::text::TextDecorationLine::UNDERLINE
+            );
+            measured[3] = true;
+        } else if node == wavy {
+            assert_eq!(
+                style.decoration.style,
+                fret_core::text::TextDecorationStyle::Wavy
+            );
+            measured[4] = true;
         }
         Size {
             width: 48.0,
@@ -803,7 +829,7 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
     scene
         .tree
         .layout(LayoutPass::new(ViewportMetrics::new([240.0, 240.0])).with_measure(&mut measure));
-    assert_eq!(measured, [true; 3]);
+    assert_eq!(measured, [true; 5]);
 }
 
 #[test]
@@ -1809,12 +1835,23 @@ fn mod_property_value(prop: BuiltinProp) -> String {
     match prop {
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Fill | Color | CaretColor
-        | SelectionColor | PlaceholderColor => "#369",
+        | SelectionColor | PlaceholderColor | TextDecorationColor => "#369",
         BgImage => r#"{ src: asset("assets/photo.png") }"#,
         Outline | TextOutline => "{ width: 1px, color: #369 }",
         PixelSnap | Visible | MirrorRtl => "true",
-        Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart | RadiusBottomEnd
-        | StrokeWidth | BackdropBlur | FilterBlur | LetterSpacing | X | Y => "2px",
+        Radius
+        | RadiusTopStart
+        | RadiusTopEnd
+        | RadiusBottomStart
+        | RadiusBottomEnd
+        | StrokeWidth
+        | BackdropBlur
+        | FilterBlur
+        | LetterSpacing
+        | TextDecorationThickness
+        | TextUnderlineOffset
+        | X
+        | Y => "2px",
         Opacity | CornerSmoothing | BackdropSaturation | VisibleRatio | Scale | ScaleX | ScaleY
         | OriginX | OriginY => "0.75",
         TextGradient | BorderGradient => "linear_gradient(90deg, [(#369, 0%), (#fff, 100%)])",

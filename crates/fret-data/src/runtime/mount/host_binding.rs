@@ -179,27 +179,26 @@ impl HostBindableMount for MountedBundle {
             Some(self.live_node_index(scope_node)?)
         };
         let image = self.style_image();
-        let address = (handle.schema, handle.slot);
+        let mut address = (handle.schema, handle.slot);
         if !image.pools.matches_token_key(address, handle.key) {
             return None;
         }
-        let scope = tree.node_theme_scope(scope_node);
-        let index = if scope.is_some() { index } else { None };
-        let (token, _, _) = self.cascaded_token(image, index, handle.schema, handle.slot)?;
+
+        let (token, bundle, _) = self.cascaded_token(image, index, &mut address)?;
+        let token = match token {
+            pools::TokenValue::Packed(value) => value,
+            pools::TokenValue::Text(text) => return Some(UiValue::Str(text.clone())),
+        };
         match token.tag {
             0 => Some(UiValue::Color(vm::straight_color(
                 token.words.map(f32::from_bits),
             ))),
-            1 => pools::length(
-                token.bits(),
-                self.host
-                    .environment
-                    .map_or(1.0, |env| env.effective_hud_scale()),
-            )
-            .map(UiValue::Length),
+            1 => pools::length(token.bits(), self.hud_density(index, self.host.environment))
+                .map(UiValue::Length),
             2 | 4..=7 => Some(UiValue::F64(f64::from_bits(token.bits()))),
             3 => Some(UiValue::I64(token.bits() as i64)),
             8 => Some(UiValue::Bool(token.bits() != 0)),
+            9 => bundle.string(token.words[0]).map(UiValue::from),
             _ => None,
         }
     }
@@ -314,7 +313,7 @@ impl MountedBundle {
     pub fn token_handle<T: TokenValue>(&self, key: &'static str) -> Option<TokenHandle<T>> {
         self.mounted_entry_name()?;
         let pools = &self.style_image().pools;
-        let &(schema, slot) = pools.token_names.get(key.trim_start_matches('$'))?;
+        let (schema, slot) = pools.address(key.trim_start_matches('$'))?;
         Some(TokenHandle::new(schema, slot, key))
     }
 }

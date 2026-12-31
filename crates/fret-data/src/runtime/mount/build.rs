@@ -870,9 +870,6 @@ impl<'a> Build<'a> {
         } else if self.entering.is_some() {
             mount.rebuild_selector_schemas();
         }
-        for node in mount.bundle.nodes.iter_mut() {
-            node.features = super::dirty::Features::read(&node.props);
-        }
         mount.reindex_nodes();
         mount.classify_secret_targets(self.store, self.prior_state);
         Ok(())
@@ -1654,6 +1651,7 @@ impl<'a> Build<'a> {
                             directive: None,
                         },
                     );
+                    node.features = super::dirty::Features::read(&node.props);
                 }
                 self.mount.bind_attachments()?;
                 if let Some(handle) = &handle
@@ -1876,18 +1874,12 @@ impl<'a> Build<'a> {
             } else {
                 return Ok(true);
             };
-            let is_content =
-                |tag| matches!(tag, rom::NODE | rom::IF | rom::MATCH | rom::FOR | rom::SLOT);
-            let has_fallback = owner.children(slot_index).any(|(i, r)| {
-                if r.tag == rom::SLOT_ARGS {
-                    false
-                } else if r.tag == rom::BODY {
-                    owner.children(i).any(|(_, child)| is_content(child.tag))
-                } else {
-                    is_content(r.tag)
-                }
-            });
-            if has_fallback {
+            // Explicit empty fallback bodies suppress the inner default too.
+            // has_slot separately checks for renderable content.
+            if owner
+                .children(slot_index)
+                .any(|(_, r)| r.tag != rom::SLOT_ARGS)
+            {
                 return Ok(true);
             }
             let Some((upstream_caller, upstream_call)) = site.caller else {
@@ -2446,8 +2438,10 @@ impl<'a> Build<'a> {
             instance: site.instance,
             parent: site.parent,
             theme_parent: site.theme_parent,
+            local_hud_scale: 1.0,
+            effective_hud_scale: 1.0,
+            features: super::dirty::Features::read(&props),
             props,
-            features: Default::default(),
             visual_sources,
             gates: site.gates.clone(),
             theme_scope,
@@ -2496,6 +2490,7 @@ impl<'a> Build<'a> {
             self.mount.bind_attachments()?;
             self.mount.refresh_theme(parent, self.store, self.tree)?;
         }
+        self.mount.refresh_hud_scale(parent, self.store, self.tree);
         if let Some(handle) = handle {
             self.mount.bundle.instances[site.instance].bind_handle(handle, node);
         }
@@ -2572,6 +2567,7 @@ impl<'a> Build<'a> {
                         &SmallVec::new(),
                         &mut node.props,
                     );
+                    node.features = super::dirty::Features::read(&node.props);
                 }
                 continue;
             }
@@ -3485,7 +3481,11 @@ impl<'a> Build<'a> {
             }) = rom::literal(&bundle, binding.dag)
             {
                 let length = vm::LengthValue::from_bits(bits).ok_or(rom::INVALID)?;
-                validate_virtual_extent_length(length, self.mount.host.environment)?;
+                validate_virtual_extent_length(
+                    length,
+                    self.mount.host.environment,
+                    self.mount.hud_factor(site.theme_parent),
+                )?;
                 return Ok(Some(VirtualExtent::Static(length)));
             }
             self.loop_dags.push(LoopRead::new(site, binding.dag));
@@ -3501,7 +3501,11 @@ impl<'a> Build<'a> {
                 value.value().as_length()?.linear()
             }) {
                 Ok(Some(length)) => {
-                    validate_virtual_extent_length(length, self.mount.host.environment)?;
+                    validate_virtual_extent_length(
+                        length,
+                        self.mount.host.environment,
+                        self.mount.hud_factor(site.theme_parent),
+                    )?;
                     Ok(Some(VirtualExtent::Dynamic {
                         dag: binding.dag,
                         instance: site.instance,
@@ -3604,6 +3608,7 @@ impl<'a> Build<'a> {
 fn validate_virtual_extent_length(
     length: vm::LengthValue,
     environment: Option<crate::SurfaceEnvironment>,
+    factor: f32,
 ) -> Result<(), BundleError> {
     if length.has_percent()
         || matches!(length, vm::LengthValue::Unit(_, amount) if !amount.is_finite() || amount <= 0.0)
@@ -3620,7 +3625,7 @@ fn validate_virtual_extent_length(
             || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
             |env| env.viewport.root_font_size,
         ));
-        let density = environment.map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale);
+        let density = vm::UnitScale::new(environment, factor);
         let pixels = length
             .pixels_with(viewport, root_font_size, density)
             .map_err(|_| {

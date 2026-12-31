@@ -1,9 +1,134 @@
-use std::{f64::consts::TAU, time::Duration};
+use std::{f64::consts::TAU, ops::Range, sync::Arc, time::Duration};
 
 use fret_render::Color;
 
 use super::{ResolvedTextStyle, TextPresentation};
 use crate::{DirtyFlags, NodeId, UiTree};
+
+/// Visual glyph position and source coordinates for a paint callback.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GlyphModifierContext {
+    /// Zero-based visual ordinal across the whole shaped text.
+    pub glyph_ordinal: usize,
+    /// Total number of shaped glyphs before paint-only reveal.
+    pub glyph_count: usize,
+    /// Visual cluster ordinal, shared by all glyphs in the cluster.
+    /// UiTree counts glyph-bearing clusters only. ShapedParagraph counts every
+    /// shaped cluster, including those with no glyphs.
+    pub cluster_index: usize,
+    /// Total clusters in the same visual sequence used for the cluster index.
+    pub cluster_count: usize,
+    /// Zero-based visual line.
+    pub line_index: usize,
+    /// Original UTF-8 byte range of the cluster.
+    pub byte_range: Range<usize>,
+    /// Caller-supplied animation time in seconds.
+    pub time_seconds: f64,
+}
+
+/// Paint adjustments applied to a glyph without changing layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct GlyphModifierOutput {
+    /// Additional translation in logical pixels.
+    pub offset: [f32; 2],
+    /// Multipliers for linear red, green, blue and alpha.
+    pub color_scale: [f32; 4],
+}
+
+impl GlyphModifierOutput {
+    /// Leaves the shaped position and paint unchanged.
+    pub const IDENTITY: Self = Self {
+        offset: [0.; 2],
+        color_scale: [1.; 4],
+    };
+
+    pub(super) fn sanitized(self) -> Self {
+        Self {
+            offset: self.offset.map(|v| if v.is_finite() { v } else { 0. }),
+            color_scale: self
+                .color_scale
+                .map(|v| if v.is_finite() { v.max(0.) } else { 1. }),
+        }
+    }
+}
+
+impl Default for GlyphModifierOutput {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// A shared paint callback. Clones retain callback identity.
+#[derive(Clone)]
+pub struct TextGlyphModifier {
+    callback: Arc<dyn Fn(&GlyphModifierContext) -> GlyphModifierOutput + Send + Sync>,
+    animated: bool,
+    max_displacement: f32,
+}
+
+impl TextGlyphModifier {
+    /// Creates a progress-driven modifier with no declared displacement.
+    pub fn new(
+        callback: impl Fn(&GlyphModifierContext) -> GlyphModifierOutput + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            callback: Arc::new(callback),
+            animated: false,
+            max_displacement: 0.,
+        }
+    }
+
+    /// Requests animation ticks while visible. Reduced motion skips animated callbacks.
+    pub fn with_animated(mut self, animated: bool) -> Self {
+        self.animated = animated;
+        self
+    }
+
+    /// Declares a conservative bound on each translation axis for ink culling.
+    /// Finite values are limited to 16,384 logical pixels to keep bounds finite.
+    pub fn with_max_displacement(mut self, pixels: f32) -> Self {
+        self.max_displacement = if pixels.is_finite() {
+            pixels.clamp(0., 16_384.)
+        } else {
+            0.
+        };
+        self
+    }
+
+    /// Samples the callback and normalizes invalid components independently.
+    pub fn evaluate(&self, ctx: &GlyphModifierContext) -> GlyphModifierOutput {
+        (self.callback)(ctx).sanitized()
+    }
+
+    /// Whether this callback depends on the animation clock.
+    pub fn is_animated(&self) -> bool {
+        self.animated
+    }
+
+    /// Maximum declared displacement per axis in logical pixels.
+    pub fn max_displacement(&self) -> f32 {
+        self.max_displacement
+    }
+}
+
+impl std::fmt::Debug for TextGlyphModifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextGlyphModifier")
+            .field("animated", &self.animated)
+            .field("max_displacement", &self.max_displacement)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for TextGlyphModifier {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.callback, &other.callback)
+            && self.animated == other.animated
+            && self.max_displacement == other.max_displacement
+    }
+}
 
 /// Units used to locate a modifier in logical reading order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -298,6 +423,33 @@ fn jitter_hash(index: u64, step: u64) -> u64 {
 }
 
 impl UiTree {
+    /// Installs or removes a paint callback without invalidating shaping.
+    /// Returns an error for a stale node ID.
+    pub fn set_text_glyph_modifier(
+        &mut self,
+        id: NodeId,
+        modifier: Option<TextGlyphModifier>,
+    ) -> Result<bool, crate::TreeError> {
+        self.kind(id).ok_or(crate::TreeError::MissingNode)?;
+        if !crate::tree::update_sparse(&mut self.text_glyph_modifiers, id, modifier) {
+            return Ok(false);
+        }
+        self.track_text_effect(
+            id,
+            self.text_style(id)
+                .is_some_and(|style| style.text_effect.is_some()),
+        );
+        self.layout.invalidate_text_envelope(id);
+        self.ink_extent_changed(id);
+        self.mark_dirty(id, DirtyFlags::PAINT);
+        Ok(true)
+    }
+
+    pub(crate) fn glyph_modifier_displacement(&self, id: NodeId) -> f32 {
+        self.text_glyph_modifier(id)
+            .map_or(0., TextGlyphModifier::max_displacement)
+    }
+
     /// Updates a paint-only range without touching text geometry or animation scheduling.
     pub fn set_text_modifier_range(
         &mut self,
@@ -342,10 +494,16 @@ impl UiTree {
     }
 
     pub(crate) fn text_effect_visible(&self, id: NodeId, animated_only: bool) -> bool {
-        let Some(effect) = self.text_style(id).and_then(|style| style.text_effect) else {
-            return false;
-        };
-        if (animated_only && !effect.animated()) || !self.has_painted_text_branch(id) {
+        let presentation = self.display_presentation(id);
+        let active_effect = self
+            .text_style(id)
+            .and_then(|style| style.text_effect)
+            .is_some_and(|effect| !animated_only || effect.animated());
+        let active_modifier = self
+            .text_glyph_modifier(id)
+            .is_some_and(TextGlyphModifier::is_animated)
+            && !presentation.is_private();
+        if !(active_effect || active_modifier) || !self.has_painted_text_branch(id) {
             return false;
         }
         let Some(content) = self.shaping_text_content(id) else {
@@ -363,7 +521,7 @@ impl UiTree {
         }
         let style = self.text_layout_inputs(id).1;
         let foreground = self.node_foreground(id);
-        let presentation = self.text_presentation(id);
+        let bounds = bounds.outset(Default::default(), self.glyph_modifier_displacement(id));
         let limit = presentation
             .reveal_allowed()
             .then(|| style.reveal_limit(text))

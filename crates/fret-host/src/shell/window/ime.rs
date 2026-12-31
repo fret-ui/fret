@@ -409,9 +409,15 @@ impl ImeSessionStamp {
                 .apply_input(request)
                 .ok()?,
             ImeKind::Custom => {
+                let cancelled = matches!(request, TextInputRequest::CancelComposition { .. });
                 let outcome = app
                     .custom_text_input(self.surface, ui, node, request)
                     .ok()?;
+                if cancelled {
+                    ui.input_batch = Some(crate::text_surface::InputBatch::Pending(
+                        self.doc_revision.target,
+                    ));
+                }
                 app.sync_custom_ime(self.surface, ui, text);
                 outcome
             }
@@ -675,7 +681,6 @@ impl ImeTarget {
         };
         Some((target, EditIdentity::new(owner.kind, stamp)))
     }
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn with_epoch(mut self, epoch: u64) -> Self {
         self.owner.epoch = epoch;
         self
@@ -1151,6 +1156,34 @@ impl ImeCache {
         }
     }
 
+    // Publishing between native requests is necessary for admission, but only
+    // the terminal sync may drain work deferred by a cancelled composition.
+    fn finish_custom_batch(
+        &mut self,
+        surface: SurfaceId,
+        ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut TextLayoutCache,
+    ) -> bool {
+        use crate::text_surface::InputBatch;
+        let Some(InputBatch::Pending(owner)) = ui.input_batch.take() else {
+            return false;
+        };
+        let before = ui.custom_ime().map(ImePublication::input_stamp);
+        ui.input_batch = Some(InputBatch::Finishing(owner));
+        app.sync_custom_ime(surface, ui, text);
+        ui.input_batch = None;
+        if before == ui.custom_ime().map(ImePublication::input_stamp) {
+            return false;
+        }
+        // `finish_input_batch` ran inside `sync_ime` after the app prepared
+        // layout for the pre-flush revision. Re-sync once with no pending batch
+        // so layout, caret, A11y runs, and macOS geometry settle immediately.
+        app.sync_custom_ime(surface, ui, text);
+        self.refresh_ime_owner(surface, ui);
+        true
+    }
+
     fn finish_event_batch(&mut self) -> bool {
         // Winit events carry no IME serial. Drain the disabled input context
         // before enabling a replacement target on a subsequent redraw.
@@ -1199,7 +1232,6 @@ impl ImeCache {
 
 impl ImeCache {
     /// Cancellation can advance the editor's IME epoch without a focus handoff.
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn refresh_ime_owner(&mut self, surface: SurfaceId, ui: &HostedSurface) {
         if let (Some(previous), Some(current)) = (self.target, ImeTarget::current(surface, ui))
             && current.with_epoch(previous.owner.epoch) == previous
@@ -1207,6 +1239,52 @@ impl ImeCache {
             self.target = Some(current);
             self.handoff.refresh_owner(self.target);
         }
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    fn advance_surrounding(&mut self, stamp: ImeSessionStamp, next: ImeSessionStamp) {
+        if let Some(snapshot) = self.surrounding.as_mut().filter(|p| p.stamp == stamp) {
+            snapshot.stamp = next;
+        }
+    }
+
+    // Wayland deletes apply to committed text. Retire the provisional display
+    // first, then prove that the original excerpt still belongs to this editor.
+    #[cfg(any(test, target_os = "linux"))]
+    fn prepare_linux_delete(
+        &mut self,
+        stamp: ImeSessionStamp,
+        ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut TextLayoutCache,
+        composing: bool,
+    ) -> Result<(ImeSessionStamp, Option<NativeInputResult>), Option<TextInputOutcome>> {
+        if !composing {
+            return Ok((stamp, None));
+        }
+        let (_, expected) = stamp.resolve(ui).ok_or(None)?;
+        let outcome = stamp
+            .apply_request(
+                ui,
+                app,
+                text,
+                TextInputRequest::CancelComposition { expected },
+            )
+            .ok_or(None)?;
+        let cancelled = Some(outcome);
+        if outcome == TextInputOutcome::Pending {
+            return Err(cancelled);
+        }
+        self.refresh_ime_owner(stamp.surface, ui);
+        let next = self.stamp(stamp.surface, ui).ok_or(cancelled)?;
+        // Cancellation may advance composition generations. The committed
+        // document must be unchanged, and the caller rechecks the excerpt.
+        if !self.matches_owner(stamp, ui)
+            || stamp.doc_revision.content.doc_rev != next.doc_revision.content.doc_rev
+        {
+            return Err(cancelled);
+        }
+        Ok((next, cancelled.map(NativeInputResult::invalidate)))
     }
 
     fn delete_published_surrounding(
@@ -1227,13 +1305,26 @@ impl ImeCache {
             return None;
         }
         #[cfg(target_os = "linux")]
-        let (stamp, cancelled) =
-            match self.prepare_linux_delete(stamp, ui, app, text, before, after) {
-                Ok(admitted) => admitted,
-                Err(result) => return result,
-            };
+        let composing = self.admit_linux_delete(stamp, before, after)?;
+        #[cfg(target_os = "linux")]
+        let (stamp, cancelled) = match self.prepare_linux_delete(stamp, ui, app, text, composing) {
+            Ok(admitted) => admitted,
+            Err(result) => return result.map(NativeInputResult::invalidate),
+        };
         #[cfg(not(target_os = "linux"))]
         let cancelled = None;
+        self.delete_verified_surrounding(ui, app, text, (stamp, cancelled), [before, after])
+    }
+
+    fn delete_verified_surrounding(
+        &mut self,
+        ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut TextLayoutCache,
+        (stamp, cancelled): (ImeSessionStamp, Option<NativeInputResult>),
+        [before, after]: [usize; 2],
+    ) -> Option<NativeInputResult> {
+        let surface = stamp.surface;
         let snapshot = self.surrounding.as_ref()?;
         let Some((survivors, at_end, unverifiable)) =
             snapshot.surviving_excerpt(stamp, ui, before, after)
@@ -1501,17 +1592,24 @@ impl NativeWindow {
 
     pub(in crate::session) fn finish_ime_event_batch(
         &mut self,
-        _ui: Option<&mut HostedSurface>,
-        _app: &mut impl crate::session::HostApp,
-        _text: &mut TextLayoutCache,
+        ui: Option<&mut HostedSurface>,
+        app: &mut impl crate::session::HostApp,
+        text: &mut TextLayoutCache,
     ) {
         #[cfg(target_os = "linux")]
-        if self.ime.finish_linux_batch(_ui, _app, _text) {
+        let mut ui = ui;
+        #[cfg(target_os = "linux")]
+        if self.ime.finish_linux_batch(ui.as_deref_mut(), app, text) {
             self.request_redraw();
         }
         #[cfg(target_os = "windows")]
         if self.ime.handoff.replacement_blocked() {
             while self.pop_windows_ime().is_some() {}
+        }
+        if let Some((id, ui)) = self.active.zip(ui)
+            && self.ime.finish_custom_batch(id, ui, app, text)
+        {
+            self.request_redraw();
         }
         if self.ime.finish_event_batch() && self.active.is_some() {
             self.request_redraw();
@@ -1693,7 +1791,6 @@ mod ime_session_tests {
     mod linked {
         use super::*;
         use crate::TextSurfaceHostBridge;
-        use crate::session::HostApp;
         use fret_editor::{
             CompletionItem, CompletionSession, EditorView, SelectionRange, SelectionSet,
         };
@@ -2031,7 +2128,6 @@ mod ime_session_tests {
 
     #[test]
     fn relayout_recaptures_the_written_mark_for_discard() {
-        use crate::session::HostApp;
         let (mut ui, mut text, mut app, _) = linked_editor(0);
         app.0.add_gutter_column(Gutter);
         app.0
@@ -2286,7 +2382,6 @@ mod ime_session_tests {
             usize,
         ) -> bool,
     ) {
-        use crate::session::HostApp;
         use fret_core::text::TextInputTarget;
         use fret_editor::{EditorView, SelectionRange, SelectionSet};
         for (prefix, value, selection, before, expected, post) in [
@@ -2333,6 +2428,332 @@ mod ime_session_tests {
             assert_eq!(p.projection.selection_utf16(), post);
         }
     }
+    use crate::TextSurfaceHostBridge;
+
+    use crate::session::HostApp;
+    use fret_rich_doc::{Block, BlockKind, DocPoint, DocumentId, RichDocument};
+    use fret_rich_editor::RichEditorView;
+    pub(super) struct RichApp(pub RichEditorView, TextSurfaceHostBridge);
+    impl HostApp for RichApp {
+        fn custom_text_input(
+            &mut self,
+            _: SurfaceId,
+            _: &mut HostedSurface,
+            node: NodeId,
+            request: TextInputRequest,
+        ) -> Result<TextInputOutcome, fret_core::text::TextInputError> {
+            assert_eq!(node, self.1.node());
+            self.1.apply_input(&mut self.0, request)
+        }
+        fn sync_custom_ime(
+            &mut self,
+            _: SurfaceId,
+            ui: &mut HostedSurface,
+            cache: &mut TextLayoutCache,
+        ) {
+            self.0
+                .prepare_frame(fret_render::Rect::new(0., 0., 240., 80.), cache);
+            self.1.sync_ime(ui, &mut self.0, (0., 0.));
+        }
+    }
+    pub(super) fn rich_editor() -> (HostedSurface, TextLayoutCache, RichApp) {
+        let (mut ui, mut text, _) = editors_with_text("");
+        let node = ui
+            .tree
+            .spawn_child(
+                ui.root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        ui.tree.set_focus(Some(node));
+        let doc = RichDocument::new(
+            DocumentId(std::num::NonZeroU64::MIN),
+            Default::default(),
+            vec![Block::new(BlockKind::Paragraph, "abtail")],
+        )
+        .unwrap();
+        let block = doc.state().editable_at(0).unwrap().id();
+        let mut app = RichApp(
+            RichEditorView::new(doc, Default::default(), Default::default()),
+            TextSurfaceHostBridge::new(node),
+        );
+        app.1.mount(&mut ui.tree);
+        ui.layout(
+            SurfaceCoordinates::new([240, 80], 1.0, 1.0).surface(),
+            &mut text,
+        )
+        .unwrap();
+        app.0.attach_input(TextTargetStamp::new(
+            9,
+            1,
+            ui.tree.seat_stamp(SeatId::PRIMARY),
+        ));
+        app.1.sync_focus(&mut ui.tree, ui.root, &mut app.0);
+        let p = DocPoint::new(block, 2);
+        app.0.set_selection(p, p).unwrap();
+        let id = SurfaceId::ROOT;
+        app.sync_custom_ime(id, &mut ui, &mut text);
+        (ui, text, app)
+    }
+    #[test]
+    fn standalone_native_cancel_drains_only_at_batch_end() {
+        let (mut ui, mut text, mut app) = rich_editor();
+        let mut cache = ImeCache::default();
+        cache.settle_target(
+            Some((SURFACE, &ui)),
+            ime_query_for(&ui, &mut text),
+            SurfaceCoordinates::new([240, 80], 1., 1.).mapping(),
+            &FakeWindow::default(),
+        );
+        let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+        stamp
+            .apply_ime_input(
+                &mut ui,
+                &mut app,
+                &mut text,
+                &InputEvent::ImePreedit {
+                    text: "x".into(),
+                    selection_utf16: None,
+                },
+                &[],
+            )
+            .unwrap();
+        let block = app.0.selection().unwrap()[0].block();
+        app.0
+            .queue_or_apply_stream_steps(vec![fret_rich_doc::Step::text(block, 6..6, "!")])
+            .unwrap();
+        let stamp = cache.stamp(SURFACE, &ui).unwrap();
+        let expected = app.0.input_status().stamp();
+        stamp
+            .apply_request(
+                &mut ui,
+                &mut app,
+                &mut text,
+                TextInputRequest::CancelComposition { expected },
+            )
+            .unwrap();
+        assert_eq!(app.0.state().revision(), expected.content.doc_rev);
+        assert!(cache.finish_custom_batch(SURFACE, &mut ui, &mut app, &mut text));
+        assert_eq!(ui.custom_ime().unwrap().surrounding_text(), "abtail!");
+        assert!(app.0.bounds_for_range(Utf16Range::new(0, 2)).is_ok());
+        #[cfg(target_os = "macos")]
+        assert!(!ui.custom_ime().unwrap().geometry.is_empty());
+        assert!(!cache.finish_custom_batch(SURFACE, &mut ui, &mut app, &mut text));
+    }
+
+    #[test]
+    fn host_discard_and_revoke_flush_queued_stream_steps() {
+        let (mut ui, mut text, mut app) = rich_editor();
+        let mut cache = ImeCache::default();
+        cache.settle_target(
+            Some((SURFACE, &ui)),
+            ime_query_for(&ui, &mut text),
+            SurfaceCoordinates::new([240, 80], 1., 1.).mapping(),
+            &FakeWindow::default(),
+        );
+        let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+        stamp
+            .apply_ime_input(
+                &mut ui,
+                &mut app,
+                &mut text,
+                &InputEvent::ImePreedit {
+                    text: "x".into(),
+                    selection_utf16: None,
+                },
+                &[],
+            )
+            .unwrap();
+        let block = app.0.selection().unwrap()[0].block();
+        app.0
+            .queue_or_apply_stream_steps(vec![fret_rich_doc::Step::text(block, 6..6, "!")])
+            .unwrap();
+        // Host-initiated discard (e.g. Escape) must cancel composition and flush buffered stream.
+        let node = ui.custom_ime().unwrap().node();
+        ui.request_custom_ime_discard(node);
+        app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+        app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+        assert!(!app.0.is_composing());
+        assert_eq!(ui.custom_ime().unwrap().surrounding_text(), "abtail!");
+        assert!(app.0.bounds_for_range(Utf16Range::new(0, 2)).is_ok());
+        #[cfg(target_os = "macos")]
+        assert!(!ui.custom_ime().unwrap().geometry.is_empty());
+
+        // AwaitingCommit discard without queued stream steps must still recapture macOS geometry.
+        {
+            let (mut ui, mut text, mut app) = rich_editor();
+            let mut cache = ImeCache::default();
+            cache.settle_target(
+                Some((SURFACE, &ui)),
+                ime_query_for(&ui, &mut text),
+                SurfaceCoordinates::new([240, 80], 1., 1.).mapping(),
+                &FakeWindow::default(),
+            );
+            let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+            stamp
+                .apply_ime_input(
+                    &mut ui,
+                    &mut app,
+                    &mut text,
+                    &InputEvent::ImePreedit {
+                        text: "y".into(),
+                        selection_utf16: None,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let expected = app.0.input_status().stamp();
+            cache
+                .stamp(SURFACE, &ui)
+                .unwrap()
+                .apply_request(
+                    &mut ui,
+                    &mut app,
+                    &mut text,
+                    TextInputRequest::ClearMarkedText { expected },
+                )
+                .unwrap();
+            let node = ui.custom_ime().unwrap().node();
+            ui.request_custom_ime_discard(node);
+            app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+            app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+            assert!(!app.0.is_composing());
+            #[cfg(target_os = "macos")]
+            assert!(!ui.custom_ime().unwrap().geometry.is_empty());
+        }
+
+        // Focus loss via bridge.sync_focus must cancel composition and flush queued stream steps.
+        {
+            let (mut ui, mut text, mut app) = rich_editor();
+            let mut cache = ImeCache::default();
+            cache.settle_target(
+                Some((SURFACE, &ui)),
+                ime_query_for(&ui, &mut text),
+                SurfaceCoordinates::new([240, 80], 1., 1.).mapping(),
+                &FakeWindow::default(),
+            );
+            let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+            stamp
+                .apply_ime_input(
+                    &mut ui,
+                    &mut app,
+                    &mut text,
+                    &InputEvent::ImePreedit {
+                        text: "z".into(),
+                        selection_utf16: None,
+                    },
+                    &[],
+                )
+                .unwrap();
+            let block = app.0.selection().unwrap()[0].block();
+            let len = app.0.state().block_by_id(block).unwrap().end();
+            app.0
+                .queue_or_apply_stream_steps(vec![fret_rich_doc::Step::text(block, len..len, "?")])
+                .unwrap();
+            ui.tree.set_focus(None);
+            app.1.sync_focus(&mut ui.tree, ui.root, &mut app.0);
+            assert!(!app.0.is_composing());
+            assert_eq!(app.0.state().block_by_id(block).unwrap().text(), "abtail?");
+        }
+    }
+    #[test]
+    fn wayland_rich_editor_delete_and_dependent_commit_precede_stream_flush() {
+        use fret_rich_doc::Step;
+        let (mut ui, mut text, mut app) = rich_editor();
+        let block = app.0.selection().unwrap()[0].block();
+        let id = SurfaceId::ROOT;
+        let mut cache = ImeCache::default();
+        cache.settle_target(
+            Some((id, &ui)),
+            ime_query_for(&ui, &mut text),
+            SurfaceCoordinates::new([240, 80], 1., 1.).mapping(),
+            &FakeWindow::default(),
+        );
+        let initial = cache.admit_event(id, &ui, &Ime::Enabled).unwrap();
+        #[cfg(target_os = "linux")]
+        cache.linux_input(initial, Ime::Enabled);
+        assert_eq!(cache.surrounding.as_ref().unwrap().selection, [2; 2]);
+        assert_eq!(initial.committed_window(&ui).unwrap().0, "abtail");
+        let dispatch = |cache: &mut ImeCache,
+                        ui: &mut HostedSurface,
+                        app: &mut RichApp,
+                        text: &mut TextLayoutCache,
+                        event| {
+            let stamp = cache.stamp(id, ui).unwrap();
+            #[cfg(target_os = "linux")]
+            let packet = cache.linux_input(stamp, event).unwrap();
+            #[cfg(not(target_os = "linux"))]
+            let packet = ime_input(event).unwrap();
+            let (outcome, ()) = stamp
+                .with_text_input_target(ui, app, text, |p| {
+                    Some((crate::text_surface::ime_request(p, &packet)?, ()))
+                })
+                .unwrap();
+            assert_eq!(outcome, TextInputOutcome::Applied);
+            #[cfg(target_os = "linux")]
+            assert!(cache.accept_linux_revision(stamp, ui));
+            #[cfg(not(target_os = "linux"))]
+            if app.0.is_composing() {
+                cache.advance_surrounding(stamp, cache.stamp(id, ui).unwrap());
+            }
+        };
+        dispatch(
+            &mut cache,
+            &mut ui,
+            &mut app,
+            &mut text,
+            Ime::Preedit("x".into(), None),
+        );
+        assert!(app.0.is_composing());
+        app.0
+            .queue_or_apply_stream_steps(vec![
+                Step::text(block, 6..6, "!"),
+                Step::text(block, 7..7, "?"),
+            ])
+            .unwrap();
+        let rev = app.0.state().revision();
+        #[cfg(not(target_os = "linux"))]
+        let result = {
+            let stamp = cache.surrounding.as_ref().unwrap().stamp;
+            assert_eq!(Some(stamp), cache.stamp(id, &ui));
+            let admitted = cache
+                .prepare_linux_delete(stamp, &mut ui, &mut app, &mut text, true)
+                .ok()
+                .unwrap();
+            cache
+                .delete_verified_surrounding(&mut ui, &mut app, &mut text, admitted, [1, 0])
+                .unwrap()
+        };
+        #[cfg(target_os = "linux")]
+        let result = cache
+            .delete_published_surrounding(id, &mut ui, &mut app, &mut text, 1, 0)
+            .unwrap();
+        assert!(result.shadow_valid);
+        assert!(!app.0.is_composing());
+        assert_eq!(app.0.state().revision(), rev + 1);
+        assert_eq!(app.0.state().block_by_id(block).unwrap().text(), "atail");
+        #[cfg(target_os = "linux")]
+        assert!(cache.accept_linux_revision(cache.linux.stamp().unwrap(), &ui));
+        dispatch(
+            &mut cache,
+            &mut ui,
+            &mut app,
+            &mut text,
+            Ime::Commit("OK".into()),
+        );
+        assert_eq!(app.0.state().block_by_id(block).unwrap().text(), "aOKtail");
+        #[cfg(target_os = "linux")]
+        assert!(!cache.finish_linux_batch(Some(&mut ui), &mut app, &mut text));
+        assert!(cache.finish_custom_batch(id, &mut ui, &mut app, &mut text));
+        assert_eq!(app.0.take_stream_error(), None);
+        assert_eq!(app.0.state().revision(), rev + 3);
+        assert_eq!(
+            app.0.state().block_by_id(block).unwrap().text(),
+            "aOKtail!?"
+        );
+    }
+
     #[test]
     fn wayland_delete_uses_pre_edit_boundaries_origin_direction_and_geometry() {
         exercise_public_deletes(|mut cache, ui, app, text, before| {
@@ -2344,7 +2765,6 @@ mod ime_session_tests {
 
     #[test]
     fn surrounding_delete_preserves_delivery_but_fences_a_rewritten_caret() {
-        use crate::session::HostApp;
         use fret_editor::{EditorView, SelectionSet};
 
         struct MoveCaret(linked::LinkedApp);
@@ -2413,7 +2833,6 @@ mod ime_session_tests {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     #[test]
     fn native_mark_matches_only_the_preedit_inside_a_joined_crlf() {
-        use crate::session::HostApp;
         use fret_editor::{EditorView, SelectionRange, SelectionSet};
         for (source, caret, value, visible) in
             [("a\rb", 2, "\n🌏", "\r\n🌏"), ("a\nb", 1, "🌏\r", "🌏\r\n")]
@@ -2447,7 +2866,6 @@ mod ime_session_tests {
 
     #[test]
     fn surrounding_delete_requires_proof_at_the_right_window_edge() {
-        use crate::session::HostApp;
         use fret_editor::{
             ChangeSet, EditorStore, EditorView, SelectionRange, SelectionSet, SettlementMode,
             TextEdit, TransactionRejection, TransactionRewrite, TransactionRewriter,
@@ -2538,7 +2956,6 @@ mod ime_session_tests {
 
     #[test]
     fn rewritten_delete_with_matching_endpoints_fences_the_dependent_commit() {
-        use crate::session::HostApp;
         use fret_editor::{
             ChangeSet, EditorStore, EditorView, SelectionRange, SelectionSet, SettlementMode,
             TextEdit, TransactionRejection, TransactionRewrite, TransactionRewriter,

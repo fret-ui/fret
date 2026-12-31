@@ -158,9 +158,27 @@ impl MountedBundle {
         self.host.lower_faults.count = 0;
     }
 
+    // Stored factors are relative to the surface. This keeps the display density
+    // live even for nodes with no direct environment dependencies.
+    pub(super) fn hud_factor(&self, index: Option<usize>) -> f32 {
+        hud_factor_in(&self.bundle.nodes, self.bundle.root_style.scale, index)
+    }
+
+    pub(super) fn hud_density(
+        &self,
+        index: Option<usize>,
+        env: Option<crate::SurfaceEnvironment>,
+    ) -> vm::UnitScale {
+        vm::UnitScale::new(env, self.hud_factor(index))
+    }
+
+    pub(super) fn scale_provider(&self, start: Option<usize>) -> Option<usize> {
+        scale_provider_in(&self.bundle.nodes, start)
+    }
+
     pub(super) fn nearest_theme_index(&self, start: Option<usize>) -> Option<usize> {
         std::iter::successors(start, |&index| self.bundle.nodes[index].theme_parent)
-            .find(|&index| self.bundle.nodes[index].theme_scope.is_some())
+            .find(|&index| self.bundle.nodes[index].has_lexical_style())
     }
 }
 
@@ -178,6 +196,7 @@ pub(super) struct Inputs<'a> {
     store: &'a DataStore,
     instance: Option<usize>,
     node: Option<usize>,
+    hud_factor: f32,
     pub(super) layer: Option<&'a ModLayer>,
     pseudo: PseudoBits,
     rtl: bool,
@@ -251,6 +270,7 @@ impl<'a> Inputs<'a> {
             store,
             instance,
             node,
+            hud_factor: mount.hud_factor(node),
             layer: None,
             pseudo,
             rtl,
@@ -372,7 +392,7 @@ impl<'a> Inputs<'a> {
         self.mount.scoped_handle(self.instance?, value.as_u64()?)
     }
 
-    pub(super) fn motion_units(&self) -> (f32, f32) {
+    pub(super) fn motion_units(&self) -> (vm::UnitScale, f32) {
         let positive = |value: f32, default| {
             if value.is_finite() && value > 0.0 {
                 value
@@ -380,23 +400,22 @@ impl<'a> Inputs<'a> {
                 default
             }
         };
-        self.mount.host.environment.map_or((1.0, 16.0), |env| {
-            (
-                env.effective_hud_scale(),
-                positive(env.viewport.root_font_size, 16.0),
-            )
-        })
+        (
+            vm::UnitScale::new(self.environment, self.hud_factor),
+            self.environment
+                .map_or(16., |env| positive(env.viewport.root_font_size, 16.)),
+        )
     }
 
     pub(super) fn token(
         &self,
         schema: u16,
         slot: u16,
-    ) -> Option<(pools::Token, &'a FretBundle, &'a pools::Pools)> {
+    ) -> Option<(pools::ResolvedToken<'a>, &'a FretBundle, &'a pools::Pools)> {
         let (schema, slot) = if let Some(layer) = self.layer {
             if schema != 2 {
                 return Some((
-                    layer.pools.value(schema, slot, None)?,
+                    pools::TokenValue::Packed(layer.pools.value(schema, slot, None)?),
                     &layer.bundle,
                     &layer.pools,
                 ));
@@ -406,7 +425,7 @@ impl<'a> Inputs<'a> {
             (schema, slot)
         };
         self.mount
-            .cascaded_token(self.image, self.node, schema, slot)
+            .cascaded_token(self.image, self.node, &mut (schema, slot))
     }
 }
 
@@ -415,48 +434,36 @@ impl MountedBundle {
         &'a self,
         image: Image<'a>,
         mut index: Option<usize>,
-        mut schema: u16,
-        mut slot: u16,
-    ) -> Option<(pools::Token, &'a FretBundle, &'a pools::Pools)> {
+        address: &mut pools::Address,
+    ) -> Option<(pools::ResolvedToken<'a>, &'a FretBundle, &'a pools::Pools)> {
         while let Some(node) = index.and_then(|index| self.bundle.nodes.get(index)) {
             for &name in node.themes.iter().rev() {
                 for layer in self.host.mods.iter().rev().filter(|layer| layer.active) {
                     if let Some(theme) = layer.pools.themes.get(&name)
                         && let Some(value) = theme.values.iter().find_map(|(local, token)| {
-                            (theme.schema == 2 && layer.imports.get(local) == Some(&(schema, slot)))
+                            (theme.schema == 2 && layer.imports.get(local) == Some(address))
                                 .then_some(*token)
                         })
                     {
-                        return Some((value, &layer.bundle, &layer.pools));
+                        return Some((
+                            pools::TokenValue::Packed(value),
+                            &layer.bundle,
+                            &layer.pools,
+                        ));
                     }
                 }
-                if let Some(value) = image
-                    .pools
-                    .themes
-                    .get(&name)
-                    .filter(|theme| theme.schema == schema)
-                    .and_then(|theme| theme.values.get(&slot))
-                {
-                    if let Some(address) = value.reference() {
-                        (schema, slot) = address;
-                        continue;
-                    }
-                    return Some((*value, image.bundle, image.pools));
+                if let Some(value) = image.pools.theme_layer(name, address) {
+                    return Some((pools::TokenValue::Packed(value), image.bundle, image.pools));
                 }
             }
             index = node.theme_parent;
         }
-        if let Some(value) = image
-            .pools
-            .theme_override(&self.bundle.inherited_row_themes, (schema, slot))
-        {
-            return Some((value, image.bundle, image.pools));
-        }
-        Some((
-            image.pools.value(schema, slot, None)?,
-            image.bundle,
-            image.pools,
-        ))
+        let token = image.pools.resolve_root_token(
+            &self.bundle.inherited_row_themes,
+            self.root_style(),
+            address,
+        )?;
+        Some((token, image.bundle, image.pools))
     }
 }
 
@@ -794,6 +801,7 @@ impl vm::VmInputs for Inputs<'_> {
                     {
                         let (token, bundle, pools) =
                             self.token(u16::try_from(address >> 16).ok()?, address as u16)?;
+                        let token = token.packed()?;
                         (token.tag == 12).then_some(())?;
                         vm::Input::TextStyle(
                             pools.text_styles.get(token.words[0] as usize)?,
@@ -836,6 +844,7 @@ impl vm::VmInputs for Inputs<'_> {
             }
             OP_LOAD_TOKEN if a < 2 => crate::runtime::builtin_token_input(
                 self.environment,
+                self.density(),
                 a,
                 b,
                 self.rtl,
@@ -863,6 +872,15 @@ impl vm::VmInputs for Inputs<'_> {
             }
             OP_LOAD_TOKEN => {
                 let (token, bundle, pools) = self.token(a, b)?;
+                let token = match token {
+                    pools::TokenValue::Packed(value) => value,
+                    pools::TokenValue::Text(text) => {
+                        return Some(vm::InputValue {
+                            ty,
+                            value: vm::Input::Text(text),
+                        });
+                    }
+                };
                 match token.tag {
                     pools::INK_SENTINEL => {
                         match fret_loader::InkSlotId(token.words[0]).as_sentinel()? {
@@ -948,9 +966,8 @@ impl vm::VmInputs for Inputs<'_> {
         )
     }
 
-    fn density(&self) -> f32 {
-        self.environment
-            .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale)
+    fn density(&self) -> vm::UnitScale {
+        vm::UnitScale::new(self.environment, self.hud_factor)
     }
 
     fn sandbox_limits(&self) -> Option<&crate::SandboxLimits> {
@@ -1457,6 +1474,24 @@ pub(super) fn container_condition(bundle: &FretBundle, dag: u32) -> bool {
             .iter()
             .any(|instruction| instruction[0] == OP_LOAD_CONTAINER)
     })
+}
+
+pub(super) fn scale_provider_in(
+    nodes: &super::Slots<super::Retained>,
+    start: Option<usize>,
+) -> Option<usize> {
+    std::iter::successors(start, |&i| nodes[i].theme_parent).find(|&i| nodes[i].has_hud_scale())
+}
+
+pub(in crate::runtime::mount) fn hud_factor_in(
+    nodes: &super::Slots<super::Retained>,
+    root_scale: Option<f32>,
+    index: Option<usize>,
+) -> f32 {
+    scale_provider_in(nodes, index)
+        .map(|i| nodes[i].effective_hud_scale)
+        .or(root_scale)
+        .unwrap_or(1.0)
 }
 
 pub(super) fn gates_pass(

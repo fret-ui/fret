@@ -3291,3 +3291,71 @@ fn shared_query_firewall_recovers_after_secondary_owner_errors() {
         );
     }
 }
+
+#[test]
+fn hud_scale_has_numeric_layout_domain_on_containers_and_leaves() {
+    for (expr, valid) in [
+        ("1.5", true),
+        ("$view.hud_scale", true),
+        ("true", false),
+        ("10dp", false),
+    ] {
+        let source = format!(
+            "export component Main() {{ col(hud_scale: {expr}) {{ frame(hud_scale: {expr}) }} }}"
+        );
+        let output = compile_package(&app(&source), "host", None, &Default::default());
+        assert_eq!(
+            output.fretb.is_some(),
+            valid,
+            "{expr}: {:?}",
+            output.diagnostics
+        );
+        if !valid {
+            assert!(
+                output.diagnostics.iter().any(|d| d.code == "E205"),
+                "{:?}",
+                output.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
+fn hud_scale_requires_a_node_and_data_only_guards() {
+    for body in [
+        "skin Zoom { hud_scale: 2.0 } export component App() { col(skin: Zoom) }",
+        "component Child() { col as export part face: Skin<Layout> } export component App() { Child() { override part face { hud_scale: 2.0 } } }",
+        "export component App() { col { when .hover { hud_scale: 2.0 } } }",
+        "export component App() { col { when .hover { opacity: 0.5 } else { hud_scale: 2.0 } } }",
+        "export component App() { col(w: 100px) @container(axis: .inline) { col { when container.w > 20px { hud_scale: 2.0 } } } }",
+    ] {
+        let result = compile_package(&app(body), "host", None, &CompileOptions::default());
+        assert!(
+            result.fretb.is_none()
+                && result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "E205" && d.message.contains("hud_scale")),
+            "{body}: {:?}",
+            result.diagnostics
+        );
+    }
+    let mut fs = app("export component App() { col as export part face: Skin<Layout> }");
+    fs.insert_text("patch/fret.toml", "[package]\nname='patch'\nversion='1.0.0'\nrole='mod'\nentry='src/main.fret'\n[mod]\ntarget='host'\ntarget_version='>=1.0, <2.0'\n");
+    for body in [
+        "skin Zoom { hud_scale: 2.0 }",
+        "@mod override App { part face { hud_scale: 2.0 } }",
+    ] {
+        fs.insert_text("patch/src/main.fret", format!("@fret(1)\n{body}"));
+        let result = compile_package(&fs, "patch", None, &CompileOptions::default());
+        assert!(
+            result.fretb.is_none()
+                && result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains("hud_scale")),
+            "{body}: {:?}",
+            result.diagnostics
+        );
+    }
+}

@@ -154,6 +154,8 @@ fn glide_uses_both_resident_coverage_glyphs_with_one_cold_raster_available() {
 
 #[test]
 fn shared_atlas_isolates_font_namespaces_and_revisions() {
+    use fret_render::FontResolver;
+
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut a = renderer.create_pass_state();
@@ -241,22 +243,42 @@ fn shared_atlas_isolates_font_namespaces_and_revisions() {
     assert_eq!(at(&ahem_pixels, 20, 40), [255; 4]);
     assert_eq!(at(&noto_pixels, 20, 40), [0; 4]);
     assert!(noto_pixels.iter().any(|pixel| pixel[3] > 200));
+    // Equal local IDs with different font bytes must occupy distinct tiles.
+    let noto_key = text_b.resolve_font_key(local_key.font_id).unwrap();
+    assert_ne!(
+        text_a.resolve_font_key(local_key.font_id).unwrap(),
+        noto_key
+    );
+    assert_ne!(ahem_pixels, noto_pixels);
     assert!(second.atlas_upload_bytes > 0);
 
+    // The Noto instance is already resident under its content key in the shared atlas.
     let revision = text_a.font_db_rev();
     register(&mut text_a, noto.clone());
     assert!(text_a.font_db_rev() > revision);
     extract(&mut tree_a, label_a, &mut text_a, &mut list_a);
     let replacement = list_a.glyphs()[0];
     assert_eq!(replacement.key.glyph_id, local_key.glyph_id);
-    assert!(prepare(&mut renderer, &mut a, &list_a, &text_a).atlas_upload_bytes > 0);
+    assert_eq!(
+        text_a.resolve_font_key(replacement.key.font_id),
+        Some(noto_key)
+    );
+    assert_eq!(
+        prepare(&mut renderer, &mut a, &list_a, &text_a).atlas_upload_bytes,
+        0
+    );
     assert_eq!(render(&renderer, &a), noto_pixels);
 
-    // Re-registering the same blob keeps its local ID and requires a new atlas entry.
+    // Re-registering the same blob changes the scope but preserves its ID and tile.
+    let revision = text_a.font_db_rev();
     register(&mut text_a, noto);
+    assert!(text_a.font_db_rev() > revision);
     extract(&mut tree_a, label_a, &mut text_a, &mut list_a);
     assert_eq!(list_a.glyphs(), [replacement]);
-    assert!(prepare(&mut renderer, &mut a, &list_a, &text_a).atlas_upload_bytes > 0);
+    assert_eq!(
+        prepare(&mut renderer, &mut a, &list_a, &text_a).atlas_upload_bytes,
+        0
+    );
     assert_eq!(render(&renderer, &a), noto_pixels);
     let unchanged = renderer
         .prepare(&mut b, &queue, &list_b, TARGET, SURFACE)

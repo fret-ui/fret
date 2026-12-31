@@ -161,6 +161,8 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-derive": set(),
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-dopesheet": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
+    "fret-rich-editor": {"fret-rich-doc", "fret-editor", "fret-core", "fret-render"},
+    "fret-rich-doc": {"fret-editor-core"},
     "fret-editor-core": set(),
     "fret-editor-ai": {"fret-editor-core", "fret-editor-diff", "fret-editor", "fret-core", "fret-render"},
     "fret-editor-diff": {"fret-editor-core", "fret-editor", "fret-core", "fret-render"},
@@ -203,7 +205,7 @@ HOSTLESS_RUNTIME = {
     "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-dopesheet", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
-    "fret-editor-core", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
+    "fret-rich-doc", "fret-rich-editor", "fret-editor-core", "fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
 }
 HOSTLESS = HOSTLESS_RUNTIME | {"fret-tooling", "fret-ui-assets", "fret-lsp"}
 RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
@@ -238,6 +240,8 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dockspace": {"dockspace", "dockspace_chrome", "dockspace_host", "serde", "thiserror"},
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
+    "fret-rich-editor": set(),
+    "fret-rich-doc": {"pulldown-cmark", "unicode-segmentation", "smallvec", "smol_str", "thiserror", "serde", "serde_json"},
     "fret-editor-core": {"unicode-segmentation"},
     "fret-editor-ai": set(),
     "fret-editor-diff": {"unicode-segmentation"},
@@ -262,7 +266,7 @@ BANNED_PACKAGES = {"chrono", "fret-dock"}
 MINIMAL_ROOTS = {
     "fret",
     "fret-syntax", "fret-loader", "fret-core", "fret-data", "fret-base", "fret-render", "fret-cpu",
-    "fret-dockspace", "fret-dopesheet", "fret-datetime", "fret-editor", "fret-game", "fret-graph", "fret-timeline",
+    "fret-dockspace", "fret-dopesheet", "fret-datetime", "fret-rich-editor", "fret-editor", "fret-game", "fret-graph", "fret-timeline",
 }
 CI_TARGETS = (
     "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "wasm32-unknown-unknown",
@@ -270,7 +274,7 @@ CI_TARGETS = (
 COMPILER_FREE_ROOTS = {
     "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector"},
     "kits/Cargo.toml": {
-        "fret-fluent", "fret-dockspace", "fret-dopesheet", "fret-editor", "fret-grid", "fret-table", "fret-datetime", "fret-game",
+        "fret-fluent", "fret-dockspace", "fret-dopesheet", "fret-editor", "fret-rich-editor", "fret-grid", "fret-table", "fret-datetime", "fret-game",
         "fret-graph", "fret-timeline", "fret-ui-assets",
     },
     "ffi/fret-ffi/Cargo.toml": {"fret-ffi"},
@@ -932,12 +936,12 @@ def scratch_tree_uses(tokens: list[tuple[str, int]]) -> Iterator[int]:
 def check_runtime_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
     # Mounted leaves and PaintOverlay borrow host trees. The editor must never own one.
     for path, source in sources.items():
-        if not any(path.is_relative_to(ROOT / f"kits/{kit}/src") for kit in ("fret-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp")):
+        if not any(path.is_relative_to(ROOT / f"kits/{kit}/src") for kit in ("fret-editor", "fret-rich-editor", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp")):
             continue
         tokens = list(rust_tokens(source))
         for pos in scratch_tree_uses(tokens):
             line = source.count("\n", 0, pos) + 1
-            errors.append(f"{path.relative_to(ROOT)}:{line}: scratch UiTree forbidden in fret-editor; borrow host geometry or shape a paragraph")
+            errors.append(f"{path.relative_to(ROOT)}:{line}: scratch UiTree forbidden in {path.relative_to(ROOT).parts[1]}; borrow host geometry or shape a paragraph")
     if not any(RUNTIME_API.search(source) for source in sources.values()):
         return
     for path, line, api in production_rust_violations(sources, ambient_runtime_api):
@@ -4294,6 +4298,7 @@ class SourceFiles:
 # Native docking is the existing runtime bridge. Gallery examples and host
 # integration tests exercise these kits through dev dependencies only.
 HOST_EXAMPLE_KITS = {
+    "fret-rich-doc", "fret-rich-editor",
     "fret-datetime", "fret-dopesheet", "fret-editor", "fret-game", "fret-graph",
     "fret-grid", "fret-table", "fret-tooling",
 }
@@ -4529,9 +4534,33 @@ def first_dependency_chain(
     return None
 
 
+def check_markdown_dependency(workspace: dict, member: dict, errors: list[str]) -> None:
+    # Cargo disallows `optional` in workspace.dependencies. The inheriting
+    # member owns optionality and must not opt defaults back in.
+    shared = workspace.get("workspace", {}).get("dependencies", {}).get("pulldown-cmark")
+    local = member.get("dependencies", {}).get("pulldown-cmark")
+    if not isinstance(shared, dict) or shared.get("default-features") is not False:
+        errors.append("kits/Cargo.toml: pulldown-cmark must disable default-features")
+    if (not isinstance(local, dict) or local.get("workspace") is not True
+            or local.get("optional") is not True or local.get("default-features", False) is not False):
+        errors.append("fret-rich-doc: pulldown-cmark must remain optional and inherit disabled defaults")
+    for path, dep in (("kits/Cargo.toml", shared), ("kits/fret-rich-doc/Cargo.toml", local)):
+        if isinstance(dep, dict):
+            enabled = {"default", "html", "getopts"}.intersection(dep.get("features", ()))
+            if enabled:
+                errors.append(f"{path}: forbidden pulldown-cmark features: {', '.join(sorted(enabled))}")
+
+
 def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[str], errors: list[str]) -> None:
-    for kit in sorted(packages & {"fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"}):
-        for flags in ((), ("--no-default-features",)):
+    for kit in sorted(packages & {"fret-editor-ai", "fret-editor-diff", "fret-editor-lsp", "fret-rich-doc", "fret-rich-editor"}):
+        modes = ((), ("--no-default-features",))
+        if kit in {"fret-rich-doc", "fret-rich-editor"}:
+            modes += (("--all-features",),)
+        if kit == "fret-rich-doc":
+            check_markdown_dependency(read_manifest(ROOT / manifest),
+                                      read_manifest(ROOT / "kits/fret-rich-doc/Cargo.toml"), errors)
+            modes += tuple(("--features", name) for name in ("serde", "html", "markdown", "stream"))
+        for flags in modes:
             tree = cargo.output(
                 "tree", "--locked", *flags, "--manifest-path", manifest,
                 "--package", kit, "--edges", "normal,build", "--target", "all",
@@ -4539,7 +4568,21 @@ def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[
             )
             for line in tree.splitlines():
                 depth, name, _ = line.split(maxsplit=2)
-                if kit == "fret-editor-ai":
+                if kit == "fret-rich-doc":
+                    forbidden = (name.startswith("fret-") and name != "fret-editor-core"
+                                 or name.startswith("tree-sitter")
+                                 or name in {"getopts", "pulldown-cmark-escape"}
+                                 or in_families(name, MINIMAL_FORBIDDEN_FAMILIES)
+                                 or name in MINIMAL_FORBIDDEN | HOST_DEPS | {"parley", "taffy", "egui", "iced", "tokio", "tower-lsp-server"}
+                                 or "--all-features" not in flags and (
+                                     name.startswith("serde") and "serde" not in flags
+                                     or name in {"pulldown-cmark", "unicase"} and not {"markdown", "stream"}.intersection(flags)))
+                elif kit == "fret-rich-editor":
+                    forbidden = (name.startswith(("fret-platform-", "tree-sitter")) or name in HOST_DEPS | {
+                        "fret-base", "fret-data", "fret-loader", "fret-compiler", "fret-host",
+                        "fret-wgpu", "fret-cpu", "fret-editor-treesitter",
+                    })
+                elif kit == "fret-editor-ai":
                     forbidden = name not in {"fret-editor-core", "fret-editor-diff", "unicode-segmentation"}
                 elif kit == "fret-editor-diff":
                     forbidden = name not in {"fret-editor-core", "unicode-segmentation"}
@@ -4638,6 +4681,8 @@ def check_editor_isolation(cargo: CargoQueries, errors: list[str]) -> None:
     for manifest, root in (
         ("Cargo.toml", "fret-host"),
         ("kits/Cargo.toml", "fret-editor"),
+        ("kits/Cargo.toml", "fret-rich-doc"),
+        ("kits/Cargo.toml", "fret-rich-editor"),
         ("kits/Cargo.toml", "fret-editor-core"),
         ("site/wasm-demos/Cargo.toml", "fret-web-player"),
     ):
@@ -6180,13 +6225,13 @@ def check_host_ime_sources(sources: Mapping[Path, str], errors: list[str]) -> No
         relative = path.relative_to(ROOT).as_posix()
         # Retain parent modules so the walker can identify test-only children.
         if relative.startswith(("crates/fret-host/src/", "crates/fret-core/src/",
-                                "kits/fret-editor/src/", "platform/fret-platform-")):
+                                "kits/fret-editor/src/", "kits/fret-rich-editor/src/", "platform/fret-platform-")):
             files[path] = source
             if relative in {
                 "crates/fret-host/src/shell/mod.rs", "crates/fret-host/src/text_surface.rs",
                 "kits/fret-editor/src/target.rs",
             } or relative.startswith((
-                "crates/fret-core/src/text/", "crates/fret-host/src/shell/driver/",
+                "kits/fret-rich-editor/src/", "crates/fret-core/src/text/", "crates/fret-host/src/shell/driver/",
                 "crates/fret-host/src/shell/window/ime",
                 "platform/fret-platform-macos/src/", "platform/fret-platform-linux/src/",
             )) or (relative.startswith("platform/fret-platform-windows/src/")
@@ -6627,6 +6672,7 @@ def main() -> int:
                     "fret-cpu",
                     "fret-data",
                     "fret-editor",
+                    "fret-rich-doc",
                     "fret-editor-core",
                     "fret-loader",
                     "fret-render",

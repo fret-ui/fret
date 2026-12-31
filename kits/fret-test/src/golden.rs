@@ -586,6 +586,22 @@ fn pixel_at_logical(image: &RgbaImage, logical_size: [f32; 2], point: [f32; 2]) 
     image.pixel(coordinate(0)?, coordinate(1)?)
 }
 
+#[cfg(any(feature = "golden", test))]
+fn draw_list_surface(
+    [width, height]: [u32; 2],
+    scale: f32,
+) -> Result<fret_render::UiSurface, GoldenError> {
+    let logical = [width as f32 / scale, height as f32 / scale];
+    if !scale.is_finite() || scale <= 0. || !logical.into_iter().all(f32::is_finite) {
+        return Err(GoldenError::ViewportSize { logical, scale });
+    }
+    Ok(fret_render::UiSurface::ScreenOverlay {
+        width: logical[0],
+        height: logical[1],
+        scale_factor: scale,
+    })
+}
+
 /// Reuses a device, renderer, and prepared pass state across fixture captures.
 #[cfg(feature = "golden")]
 #[derive(Debug)]
@@ -776,6 +792,9 @@ impl GoldenRenderer {
         fonts: &impl fret_render::FontResolver,
     ) -> Result<Capture, GoldenError> {
         let [width, height] = size;
+        let surface = draw_list_surface(size, scale)?;
+        let (logical_width, logical_height) = surface.logical_size();
+        let logical_size = [logical_width, logical_height];
         let readback = Rgba8Readback::new(size, &self.device.limits())?;
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Fret draw-list golden target"),
@@ -788,11 +807,6 @@ impl GoldenRenderer {
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        let surface = fret_render::UiSurface::ScreenOverlay {
-            width: width as f32,
-            height: height as f32,
-            scale_factor: scale,
-        };
         let stats = self.renderer.prepare_with_resolver(
             &mut self.state,
             &self.queue,
@@ -830,7 +844,7 @@ impl GoldenRenderer {
         Ok(Capture {
             image: RgbaImage::from_premultiplied_srgb(size, bytes),
             stats,
-            logical_size: [width as f32 / scale, height as f32 / scale],
+            logical_size,
             adapter: self.adapter.clone(),
         })
     }
@@ -1229,6 +1243,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn raw_draw_list_surface_uses_logical_units() {
+        let surface = draw_list_surface([1280, 960], 2.).unwrap();
+        assert_eq!(surface.logical_size(), (640., 480.));
+        assert_eq!(surface.scale_factor(), 2.);
+        for scale in [0., -1., f32::INFINITY, f32::NAN] {
+            assert!(draw_list_surface([1280, 960], scale).is_err());
+        }
+    }
     #[cfg(feature = "golden")]
     #[test]
     fn gpu_readback_unpremultiplies_in_linear_light_and_preserves_alpha_endpoints() {

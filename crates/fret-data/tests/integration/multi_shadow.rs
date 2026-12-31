@@ -142,6 +142,7 @@ fn mod_reserves_each_positive_blur_and_the_peak_radius() {
         "host/src/main.fret",
         r#"@fret(1)
 export component Main() { frame &panel(size: 20px) as export part panel: Skin<Paint, Composite> }
+export component Zoomed() { col(hud_scale: 1000.0) { Main() } }
 export component Repeated() { col { Main(); Main() } }"#,
     );
     fs.insert_text("overlay/fret.toml", "[package]\nname = 'overlay'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n[mod]\ntarget = 'host'\ntarget_version = '>=1.0, <2.0'\n");
@@ -188,6 +189,28 @@ export component Repeated() { col { Main(); Main() } }"#,
     assert_eq!(
         layers.iter().map(|s| s.blur).collect::<Vec<_>>(),
         [2.0, 0.0, 7.0]
+    );
+
+    // The Mod reservation is in surface dp even under an amplified host subtree.
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = host
+        .mount("Zoomed", &mut tree, &mut store, options())
+        .unwrap();
+    let id = mount
+        .mount_mod(&archive, &mut tree, &mut store)
+        .unwrap()
+        .id
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.mod_runtime_state(id), Some(ModRuntimeState::Active));
+    let layers = mount
+        .live_nodes()
+        .find_map(|node| tree.style(node)?.decoration.map(|d| d.shadows))
+        .unwrap();
+    assert_eq!(
+        layers.iter().map(|s| s.blur).collect::<Vec<_>>(),
+        [7.0, 0.0, 7.0]
     );
 
     // One override bound twice exceeds the declared two-layer reservation.

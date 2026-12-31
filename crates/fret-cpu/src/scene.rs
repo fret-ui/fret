@@ -7,7 +7,7 @@ use fret_render::{
 use rustc_hash::FxHashMap;
 
 use crate::geometry::{PixelRect, Space, affine};
-use crate::glyph::{CpuGlyphCache, GlyphReplay, PlacedMask};
+use crate::glyph::{CpuGlyphCache, GlyphPass, GlyphReplay, PlacedMask};
 use crate::pixel::unit;
 use crate::quad::{Quad, clip_coverage};
 use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuTexture};
@@ -468,7 +468,7 @@ impl Scene {
                 color,
                 offset,
                 stroke_width,
-                tint_color_glyphs,
+                flags,
                 gradient,
             } => {
                 if draw.bounds.is_empty() || unit(color.a) == 0.0 {
@@ -526,6 +526,12 @@ impl Scene {
                                         && (clip_fully_replayed || needed(inside_clip))
                                 }
                         };
+                        let pass = GlyphPass {
+                            offset,
+                            stroke_width,
+                            has_gradient: gradient.is_some(),
+                            mode: flags.render_mode_or(glyphs.text_render_mode()),
+                        };
                         let cache = if matches!(source, GlyphRunSource::PrivateText { .. }) {
                             private_glyphs
                                 .get_or_insert_with(|| Box::new(CpuGlyphCache::new(256 * 1024)))
@@ -535,7 +541,8 @@ impl Scene {
                         let modulation = setup.list.glyph_modulations(source).unwrap_or_default();
                         for (index, &glyph) in glyph_run.iter().enumerate() {
                             let color = modulation.get(index).map_or(color, |sample| {
-                                sample.apply(color, stroke_width == 0.0 && !tint_color_glyphs)
+                                sample
+                                    .apply(color, stroke_width == 0.0 && !flags.tint_color_glyphs())
                             });
                             if unit(color.a) == 0.0 {
                                 continue;
@@ -543,7 +550,7 @@ impl Scene {
                             match cache.glyph_for_replay(
                                 setup.list.font_scope(),
                                 glyph,
-                                (offset, stroke_width, gradient.is_some()),
+                                pass,
                                 (
                                     draw.space.world,
                                     setup.scale,

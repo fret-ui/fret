@@ -527,6 +527,7 @@ fn public_key(key: &ValueKey) -> Result<u64, BundleError> {
 struct Constraints {
     cross: f32,
     scale: [f32; 4],
+    hud_factor: f32,
     estimate: [Option<f32>; 2],
     locale: Option<u64>,
     catalog: super::dirty::LocaleKey,
@@ -676,6 +677,7 @@ fn resolve_extent(
     store: &DataStore,
     tree: &mut UiTree,
     extent: Option<super::build::VirtualExtent>,
+    parent: usize,
     environment: Option<crate::SurfaceEnvironment>,
     size: [f32; 2],
 ) -> Result<Option<f32>, BundleError> {
@@ -683,7 +685,7 @@ fn resolve_extent(
         return Ok(None);
     };
     let has_known_viewport = environment.is_some() || size != [0.0; 2];
-    let density = environment.map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale);
+    let density = mount.hud_density(Some(parent), environment);
     let known_viewport = environment
         .map(|env| env.viewport)
         .or_else(|| (size != [0.0; 2]).then(|| fret_core::layout::ViewportMetrics::new(size)));
@@ -741,11 +743,12 @@ fn resolve_extents(
     store: &DataStore,
     tree: &mut UiTree,
     extents: [Option<super::build::VirtualExtent>; 2],
+    parent: usize,
     environment: Option<crate::SurfaceEnvironment>,
     size: [f32; 2],
 ) -> Result<[Option<f32>; 2], BundleError> {
-    let row = resolve_extent(mount, store, tree, extents[0], environment, size)?;
-    let column = resolve_extent(mount, store, tree, extents[1], environment, size)?;
+    let row = resolve_extent(mount, store, tree, extents[0], parent, environment, size)?;
+    let column = resolve_extent(mount, store, tree, extents[1], parent, environment, size)?;
     Ok([row, column])
 }
 
@@ -1559,6 +1562,7 @@ impl MountedBundle {
                         store,
                         staging,
                         window.extents,
+                        parent,
                         self.host.environment,
                         size,
                     )?)
@@ -1688,6 +1692,7 @@ impl MountedBundle {
                     store,
                     tree,
                     window.extents,
+                    parent_index,
                     self.host.environment,
                     size,
                 )?)
@@ -1755,6 +1760,13 @@ impl MountedBundle {
                 };
                 let constraints = Constraints {
                     cross,
+                    // A fixed pixel estimate can survive a density change, but
+                    // measured rows can contain scaled dp and rem descendants.
+                    hud_factor: style::hud_factor_in(
+                        &self.bundle.nodes,
+                        self.bundle.root_style.scale,
+                        Some(parent_index),
+                    ),
                     scale: environment.map_or([1.0, 1.0, 1.0, 16.0], |env| {
                         [
                             env.scale, // Text shaping quantizes row heights in physical pixels.

@@ -177,7 +177,7 @@ impl DrawCursor {
                     offset,
                     stroke_width,
                     color,
-                    tint_color_glyphs,
+                    flags,
                     ..
                 } if color.a > 0.0 && offset == run.offset && stroke_width == run.stroke_width => {
                     let (start, count) = match source {
@@ -195,7 +195,7 @@ impl DrawCursor {
                         if !matches!(source, GlyphRunSource::Text { .. }) {
                             return None;
                         }
-                        return Some(if tint_color_glyphs {
+                        return Some(if flags.tint_color_glyphs() {
                             GlyphPassKind::Shadow
                         } else {
                             GlyphPassKind::Primary

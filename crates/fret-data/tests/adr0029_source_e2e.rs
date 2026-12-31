@@ -450,7 +450,7 @@ export component Main(inout? relay: String?) {
 fn partitioned_props() {
     let bundle = image(
         r#"@fret(1)
-component Panel(pad:Length,...root:Props<Layout,Paint,Typography,A11y>){
+component Panel(pad:Length,...root:Props<Layout - pad,Paint,Typography,A11y>){
     col(key:"box",...root<Layout - pad,Paint>){row(key:"label",pad:pad,...root<Typography,A11y>)}
 }
 export component Main(){Panel(pad:8px,w:150px,bg:#ff0000,color:#0000ff,a11y_label:"Label")}"#,

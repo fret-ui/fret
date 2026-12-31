@@ -64,11 +64,17 @@ impl GlyphAtlas {
         let mask_kind = GlyphMaskKind::LinearIcon;
         let kind = PageKind::Coverage;
         let extent = self.page_extent(device, kind);
+        // Keep looking up resident icons when new allocations are disabled.
+        let raster_extent = if extent == 0 {
+            self.max_page_extent_for(device, kind)
+        } else {
+            extent
+        };
         let Some(size) = IconRasterSize::new(
             icon,
             raster_bounds,
             density,
-            extent.saturating_sub(2 * PADDING),
+            raster_extent.saturating_sub(2 * PADDING),
         ) else {
             return Ok(None);
         };
@@ -93,6 +99,11 @@ impl GlyphAtlas {
                         path.data.is_empty() || matches!(path.style, IconStyle::Stroke { width } if !width.is_finite() || width <= 0.0)
                     })
                 {
+                    return Ok(None);
+                }
+                if extent == 0 {
+                    cursor.first_unresolved.get_or_insert(ordinal);
+                    self.defer(GlyphAtlasPressure::BudgetExhausted);
                     return Ok(None);
                 }
                 if ordinal < cursor.start {
@@ -120,7 +131,14 @@ impl GlyphAtlas {
                     return Ok(None);
                 }
                 let Some(tile) = self
-                    .store_image(device, extent, kind, mask_kind, Rect::default())
+                    .store_image(
+                        device,
+                        extent,
+                        kind,
+                        mask_kind,
+                        Rect::default(),
+                        GlyphAtlasPressure::BudgetExhausted,
+                    )
                     .inspect_err(|_| {
                         cursor.first_unresolved.get_or_insert(ordinal);
                     })?
@@ -192,21 +210,35 @@ mod tests {
         atlas.begin_frame();
         assert!(
             atlas
-                .allocate(&device, 32, full, PageKind::Coverage)
-                .unwrap()
+                .allocate(
+                    &device,
+                    32,
+                    full,
+                    PageKind::Coverage,
+                    GlyphAtlasPressure::BudgetExhausted
+                )
                 .is_none()
         );
-        assert_eq!(atlas.pressure, GlyphAtlasPressure::AwaitingSubmit);
+        assert_eq!(atlas.retry_pressure, GlyphAtlasPressure::AwaitingSubmit);
         pins.clear();
         for limit in [0, 1] {
             atlas.begin_frame();
             atlas.max_evictions = limit;
-            let allocation = atlas.allocate(&device, 32, full, PageKind::Coverage);
+            let allocation = atlas.allocate(
+                &device,
+                32,
+                full,
+                PageKind::Coverage,
+                GlyphAtlasPressure::BudgetExhausted,
+            );
             if limit == 0 {
-                assert!(matches!(allocation, Err(RenderError::GlyphAtlasFull)));
+                assert!(allocation.is_none());
+                assert!(atlas.budget_exhausted);
+                assert_eq!(atlas.retry_pressure, GlyphAtlasPressure::None);
+                assert_eq!(atlas.budget_dropped, 1);
                 assert_eq!(atlas.icons.len(), 1);
             } else {
-                assert!(allocation.unwrap().is_some());
+                assert!(allocation.is_some());
                 assert!(atlas.icons.is_empty());
             }
             assert_eq!(atlas.evictions, limit);

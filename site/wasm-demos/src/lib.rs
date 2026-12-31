@@ -6,6 +6,10 @@ mod editor;
 mod frame;
 #[cfg(any(target_arch = "wasm32", test))]
 mod input_roles;
+#[cfg(any(target_arch = "wasm32", test))]
+mod session;
+#[cfg(any(target_arch = "wasm32", test))]
+mod source;
 
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
@@ -14,10 +18,6 @@ mod allocations;
 mod input;
 #[cfg(target_arch = "wasm32")]
 mod present;
-#[cfg(target_arch = "wasm32")]
-mod session;
-#[cfg(target_arch = "wasm32")]
-mod source;
 
 #[cfg(target_arch = "wasm32")]
 use std::{

@@ -477,9 +477,10 @@ impl Queries {
         next.scope.rules.clear();
         next.subscriptions.clear();
         next.projections.clear();
-        let (view, density) = query_units(mount.host.environment);
+        let (view, _) = query_units(mount.host.environment);
         for subscription in &scope.subscribers {
             let index = subscription.node;
+            let density = mount.hud_density(Some(index), mount.host.environment);
             let _capture = dirty
                 .as_deref_mut()
                 .and_then(|d| d.query_capture(mount, index));
@@ -564,7 +565,7 @@ impl Subscriber {
         tree: &mut UiTree,
         store: &DataStore,
         index: usize,
-        density: f32,
+        density: vm::UnitScale,
     ) -> SmallVec<[ContainerQueryLayout; 4]> {
         let node = &mount.bundle.nodes[index];
         let name = |declaration: &Declaration| {
@@ -1336,11 +1337,11 @@ impl Test {
         self,
         input: &style::Inputs<'_>,
         view: ViewportMetrics,
-        density: f32,
+        density: vm::UnitScale,
     ) -> Option<ContainerPredicate> {
         let bits = match self.threshold {
             Threshold::Literal(bits) => bits,
-            Threshold::Token { schema, slot } => input.token(schema, slot)?.0.bits(),
+            Threshold::Token { schema, slot } => input.token(schema, slot)?.0.packed()?.bits(),
         };
         let [w, h] = view.size;
         let threshold = match pools::length(bits, density)? {

@@ -839,6 +839,25 @@ impl<'a> EditorPaintContext<'a> {
         color: Color,
         is_private: bool,
     ) -> Result<(), crate::text::ParagraphPaintError> {
+        self.push_glyph_run_checked_with_flags(
+            scope,
+            glyphs,
+            origin,
+            color,
+            is_private,
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn push_glyph_run_checked_with_flags(
+        &mut self,
+        scope: fret_render::FontScope,
+        glyphs: &[fret_render::PositionedGlyph],
+        origin: [f32; 2],
+        color: Color,
+        is_private: bool,
+        flags: fret_render::GlyphRunFlags,
+    ) -> Result<(), crate::text::ParagraphPaintError> {
         use fret_render::GlyphRunSource;
         self.check_scope(scope)?;
         let clip = self.state.clip;
@@ -852,11 +871,12 @@ impl<'a> EditorPaintContext<'a> {
             }
             other => other,
         };
-        self.out.push_glyph_pass(
+        self.out.push_glyph_pass_with_flags(
             source,
             color.modulate_alpha(self.state.opacity),
             [0.0; 2],
             0.0,
+            flags,
         );
         self.footprint = Some(
             self.footprint
@@ -1260,8 +1280,9 @@ impl UiTree {
         let origin = self
             .text_alignment(id, None, self.authored_semantics(id))
             .origin(content, [0.; 2], snap, env.block, false);
-        let top = origin[1] - env.margin;
-        let bottom = origin[1] + env.block.height + env.block.top_trim + env.margin;
+        let margin = env.margin + self.glyph_modifier_displacement(id);
+        let top = origin[1] - margin;
+        let bottom = origin[1] + env.block.height + env.block.top_trim + margin;
         (top.is_finite() && bottom.is_finite()).then_some([top, bottom])
     }
 }

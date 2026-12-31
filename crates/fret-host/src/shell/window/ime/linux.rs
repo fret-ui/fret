@@ -160,10 +160,8 @@ impl ImeCache {
         {
             return false;
         }
-        if self.linux.composing()
-            && let Some(snapshot) = self.surrounding.as_mut().filter(|p| p.stamp == stamp)
-        {
-            snapshot.stamp = next;
+        if self.linux.composing() {
+            self.advance_surrounding(stamp, next);
         }
         true
     }
@@ -228,58 +226,27 @@ impl ImeCache {
         self.surrounding = None;
         true
     }
-    pub(super) fn prepare_linux_delete(
+    pub(super) fn admit_linux_delete(
         &mut self,
         stamp: ImeSessionStamp,
-        ui: &mut HostedSurface,
-        app: &mut impl crate::session::HostApp,
-        text: &mut TextLayoutCache,
         before_bytes: usize,
         after_bytes: usize,
-    ) -> Result<(ImeSessionStamp, Option<NativeInputResult>), Option<NativeInputResult>> {
+    ) -> Option<bool> {
         if self.linux_cancel_retry.is_some() {
-            return Err(None);
+            return None;
         }
         let composing = self.linux.composing();
-        let C::DeleteSurrounding { .. } = self
-            .linux
-            .handle(
-                stamp,
-                E::DeleteSurrounding {
-                    before_bytes,
-                    after_bytes,
-                },
-            )
-            .ok_or(None)?
+        let C::DeleteSurrounding { .. } = self.linux.handle(
+            stamp,
+            E::DeleteSurrounding {
+                before_bytes,
+                after_bytes,
+            },
+        )?
         else {
-            return Err(None);
+            return None;
         };
-        if !composing {
-            return Ok((stamp, None));
-        }
-        let (_, expected) = stamp.resolve(ui).ok_or(None)?;
-        let outcome = stamp
-            .apply_request(
-                ui,
-                app,
-                text,
-                TextInputRequest::CancelComposition { expected },
-            )
-            .ok_or(None)?;
-        let cancelled = Some(NativeInputResult::invalidate(outcome));
-        if outcome == TextInputOutcome::Pending {
-            return Err(cancelled);
-        }
-        self.refresh_ime_owner(stamp.surface, ui);
-        let next = self.stamp(stamp.surface, ui).ok_or(cancelled)?;
-        // Cancellation may advance composition generations. The committed
-        // document must be unchanged, and the caller rechecks the excerpt.
-        if !self.matches_owner(stamp, ui)
-            || stamp.doc_revision.content.doc_rev != next.doc_revision.content.doc_rev
-        {
-            return Err(cancelled);
-        }
-        Ok((next, cancelled))
+        Some(composing)
     }
 }
 

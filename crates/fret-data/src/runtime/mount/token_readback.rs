@@ -3,11 +3,14 @@
 use fret_core::{ModRuntimeId, NodeId};
 use rustc_hash::FxHashMap;
 
-use super::{DataStore, FretBundle, MountedBundle, PathId, UiValue, pools::Token, style::Inputs};
+use super::{
+    DataStore, FretBundle, MountedBundle, PathId, UiValue,
+    pools::{OwnedToken, TokenValue},
+};
 use crate::store::MountToken;
 
 type Address = (u16, u16);
-type Samples = FxHashMap<(Address, Token), PathId>;
+type Samples = FxHashMap<(Address, OwnedToken), PathId>;
 
 #[derive(Default)]
 pub(super) struct Readbacks {
@@ -29,19 +32,23 @@ impl MountedBundle {
         !self.bundle.pools.token_names.is_empty()
     }
 
-    pub(crate) fn token_path(&self, store: &DataStore, node: NodeId, name: &str) -> Option<PathId> {
+    pub(crate) fn token_path(
+        &self,
+        _store: &DataStore,
+        node: NodeId,
+        name: &str,
+    ) -> Option<PathId> {
         let index = if node == self.bundle.root {
             None
         } else {
             Some(self.live_node_index(node)?)
         };
-        let address = *self
+        let mut address = *self
             .bundle
             .pools
             .token_names
             .get(name.trim_start_matches('$'))?;
-        let inputs = Inputs::app(self, store, None, index, None);
-        let (value, _, pools) = inputs.token(address.0, address.1)?;
+        let (value, _, pools) = self.cascaded_token(self.style_image(), index, &mut address)?;
         let samples = if std::ptr::eq(pools, self.bundle.pools.as_ref()) {
             &self.scratch.token_readbacks.app
         } else {
@@ -52,6 +59,10 @@ impl MountedBundle {
                 .find(|layer| std::ptr::eq(pools, &layer.pools))?
                 .id;
             self.scratch.token_readbacks.mods.get(&id)?
+        };
+        let value = match value {
+            TokenValue::Packed(v) => OwnedToken::Packed(v),
+            TokenValue::Text(text) => OwnedToken::Text(text.clone()),
         };
         samples.get(&(address, value)).copied()
     }
@@ -66,13 +77,18 @@ impl MountedBundle {
             .pools
             .tokens
             .iter()
-            .map(|(&address, &value)| (address, value))
+            .map(|(&address, &value)| (address, OwnedToken::Packed(value)))
+            .chain(self.bundle.root_style.patch.iter().flat_map(|entries| {
+                entries
+                    .iter()
+                    .map(|(&address, (_, token))| (address, token.clone()))
+            }))
             .chain(self.bundle.pools.themes.values().flat_map(|theme| {
                 let schema = theme.schema;
                 theme
                     .values
                     .iter()
-                    .map(move |(&slot, &value)| ((schema, slot), value))
+                    .map(move |(&slot, &value)| ((schema, slot), OwnedToken::Packed(value)))
             }));
         refresh_samples(
             &mut self.scratch.token_readbacks.app,
@@ -88,7 +104,9 @@ impl MountedBundle {
                 .values()
                 .filter(|theme| theme.schema == 2)
                 .flat_map(|theme| &theme.values)
-                .filter_map(|(slot, &value)| Some((*layer.imports.get(slot)?, value)));
+                .filter_map(|(slot, &value)| {
+                    Some((*layer.imports.get(slot)?, OwnedToken::Packed(value)))
+                });
             refresh_samples(
                 self.scratch
                     .token_readbacks
@@ -123,12 +141,12 @@ fn refresh_samples(
     store: &mut DataStore,
     owner: MountToken,
     bundle: &FretBundle,
-    values: impl Iterator<Item = (Address, Token)>,
+    values: impl Iterator<Item = (Address, OwnedToken)>,
 ) {
     let mut next = Samples::default();
     for key in values {
-        if let std::collections::hash_map::Entry::Vacant(entry) = next.entry(key) {
-            let value = token_value(bundle, key.1);
+        if let std::collections::hash_map::Entry::Vacant(entry) = next.entry(key.clone()) {
+            let value = token_value(bundle, &key.1);
             let path = if let Some(path) = old.remove(&key) {
                 if store.get(path) != Some(&value) {
                     store.set_bundle_sample_slot(path, Some(value));
@@ -148,7 +166,11 @@ fn refresh_samples(
     *old = next;
 }
 
-fn token_value(bundle: &FretBundle, token: Token) -> UiValue {
+fn token_value(bundle: &FretBundle, token: &OwnedToken) -> UiValue {
+    let token = match token {
+        OwnedToken::Packed(value) => *value,
+        OwnedToken::Text(text) => return UiValue::Str(text.clone()),
+    };
     let bits = token.bits();
     match token.tag {
         0 => UiValue::Color(super::vm::straight_color(token.words.map(f32::from_bits))),

@@ -45,11 +45,11 @@ const UNITS: [LengthUnit; 8] = [
 ];
 
 impl LengthUnit {
-    fn core(self, n: f32, density: f32) -> Length {
+    fn core(self, n: f32, density: super::UnitScale) -> Length {
         match self {
             Self::Px => Length::Px(n),
-            Self::Dp => Length::Px(n * density),
-            Self::Rem => Length::Rem(n),
+            Self::Dp => Length::Px(n * density.dp),
+            Self::Rem => Length::Rem(n * density.rem),
             Self::Percent => Length::Percent(n),
             Self::Vw => Length::Vw(n),
             Self::Vh => Length::Vh(n),
@@ -142,7 +142,7 @@ impl LengthValue<'_> {
             .filter(move |(unit, value)| *value != 0.0 || single == Some(*unit))
     }
 
-    pub(in crate::runtime) fn to_core(self, density: f32) -> Option<Length> {
+    pub(in crate::runtime) fn to_core(self, density: super::UnitScale) -> Option<Length> {
         if self.is_calc() {
             return None;
         }
@@ -163,16 +163,19 @@ impl LengthValue<'_> {
         let length = unit.core(value, density);
         match length {
             Length::Px(px) if !px.is_finite() => None,
-            _ if unit == LengthUnit::Dp && density <= 0.0 => None,
+            _ if unit == LengthUnit::Dp && density.dp <= 0.0 => None,
             _ => value.is_finite().then_some(length),
         }
     }
 
-    pub(in crate::runtime) fn core_terms(self, density: f32) -> impl Iterator<Item = Length> {
+    pub(in crate::runtime) fn core_terms(
+        self,
+        density: super::UnitScale,
+    ) -> impl Iterator<Item = Length> {
         self.terms().map(move |(unit, n)| unit.core(n, density))
     }
 
-    pub(super) fn from_core(length: Length) -> VmResult<Self> {
+    pub(in crate::runtime) fn from_core(length: Length) -> VmResult<Self> {
         let (unit, value) = match length {
             Length::Px(v) => (LengthUnit::Px, v),
             Length::Rem(v) => (LengthUnit::Rem, v),
@@ -294,7 +297,7 @@ impl LengthValue<'_> {
     pub(in crate::runtime) fn pixels(
         self,
         viewport: Option<ViewportMetrics>,
-        density: f32,
+        density: super::UnitScale,
     ) -> VmResult<f64> {
         self.pixels_with(viewport, viewport.map(|v| v.root_font_size), density)
     }
@@ -303,7 +306,7 @@ impl LengthValue<'_> {
         self,
         viewport: Option<ViewportMetrics>,
         root_font_size: Option<f32>,
-        density: f32,
+        density: super::UnitScale,
     ) -> VmResult<f64> {
         if self.is_calc() {
             return Err(VmFault::Type);
@@ -312,12 +315,12 @@ impl LengthValue<'_> {
         for (unit, coefficient) in self.terms() {
             let factor = match unit {
                 LengthUnit::Px => 1.0,
-                LengthUnit::Dp => density_scale(density)?,
+                LengthUnit::Dp => density_scale(density.dp)?,
                 LengthUnit::Rem => {
                     let root_font_size = root_font_size
                         .or_else(|| viewport.map(|v| v.root_font_size))
                         .ok_or(VmFault::MissingInput)?;
-                    density_scale(root_font_size)?
+                    density_scale(root_font_size)? * density_scale(density.rem)?
                 }
                 LengthUnit::Percent => return Err(VmFault::Type),
                 unit => {
@@ -353,7 +356,7 @@ impl LengthValue<'_> {
         other: Self,
         viewport: Option<ViewportMetrics>,
         root_font_size: Option<f32>,
-        density: f32,
+        density: super::UnitScale,
     ) -> VmResult<(f64, f64)> {
         if self.has_percent() || other.has_percent() {
             return Err(VmFault::Type);
@@ -1127,7 +1130,7 @@ impl Read<'_, '_> {
     pub(super) fn with_program<T>(
         self,
         length: LengthValue,
-        density: f32,
+        density: super::UnitScale,
         use_ops: impl FnOnce(&[CalcOp]) -> T,
     ) -> Option<T> {
         let mut scratch = PROGRAM_SCRATCH.take();
@@ -1144,7 +1147,12 @@ impl Read<'_, '_> {
 impl ProgramScratch {
     // Bound both work and traversal depth even when a DAG reuses a
     // subexpression exponentially many times.
-    fn expand(&mut self, read: Read<'_, '_>, length: LengthValue, density: f32) -> Option<()> {
+    fn expand(
+        &mut self,
+        read: Read<'_, '_>,
+        length: LengthValue,
+        density: super::UnitScale,
+    ) -> Option<()> {
         let ops = &mut self.ops;
         if let LengthValue::Stored(value) = length {
             ops.extend(CalcLengths::decode_program(value)?);

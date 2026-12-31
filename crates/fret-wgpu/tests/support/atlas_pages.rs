@@ -1,11 +1,13 @@
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 
 use fret_render::{
-    Color, DrawCmd, DrawList, FontScope, GlyphKey, GlyphRunSource, Icon, IconPath, IconStyle,
-    PositionedGlyph, Rect, UiSurface, font_resolver, next_font_namespace,
+    ClipShape, Color, DrawCmd, DrawList, FontScope, GlyphKey, GlyphRunSource, Icon, IconPath,
+    IconStyle, PositionedGlyph, Rect, UiSurface, font_resolver, next_font_namespace,
 };
 use fret_wgpu::{
-    FrameRingUpload, RenderError, StagingRing, UiPassState, WgpuUiRenderer, atlas::GlyphAtlasBudget,
+    FrameRingUpload, GlyphAtlasPressure, PrepareFallbackReason, PrepareReuseOutcome, RenderError,
+    StagingRing, UiPassState, WgpuUiRenderer, atlas::GlyphAtlasBudget,
 };
 use skrifa::{FontRef, MetadataProvider};
 
@@ -31,11 +33,619 @@ const SURFACE: UiSurface = UiSurface::Offscreen {
     scale_factor: SCALE,
 };
 
+fn assert_budget_exhausted(state: &UiPassState) {
+    assert_eq!(
+        state.glyph_atlas_pressure(),
+        GlyphAtlasPressure::BudgetExhausted
+    );
+    assert!(!state.has_deferred_glyphs());
+    assert!(state.has_budget_dropped_glyphs());
+}
+
 fn filled_icon(side: f32, color: Color) -> DrawList {
     let icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
     let mut list = DrawList::new();
     list.push_icon(&icon, Rect::new(0.0, 0.0, side, side), color);
     list
+}
+
+fn text_with_chrome(private: bool) -> DrawList {
+    let mut list = DrawList::new();
+    list.push(super::quad(Rect::new(0., 0., 128., 128.), super::BLUE));
+    let glyphs = [positioned_glyph(font_test_data::AHEM, 'A', 24, 8., 48.)];
+    if private {
+        list.append_glyphs_at(&glyphs, [0.; 2]);
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText { start: 0, count: 1 },
+            Color::WHITE,
+            [0.; 2],
+            0.,
+        );
+    } else {
+        list.push_glyph_run(&glyphs, Color::WHITE);
+    }
+    list
+}
+
+#[test]
+fn exhausted_atlas_keeps_chrome_and_recovers_the_same_draw_list() {
+    let (adapter, device, queue) = headless_gpu();
+    let fonts = font_resolver(|_| Some(regular_font(font_test_data::AHEM)));
+    let list = text_with_chrome(false);
+    for budget in [
+        GlyphAtlasBudget::new(0, 0),
+        GlyphAtlasBudget::new(0, 1 << 20),
+        GlyphAtlasBudget::new(1, 0),
+        GlyphAtlasBudget::new(1, 128),
+    ] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        renderer.set_glyph_atlas_budget(budget);
+        let warm = renderer
+            .prewarm_glyphs(
+                &queue,
+                fret_wgpu::GlyphPrewarmRequest::new(
+                    list.font_scope(),
+                    (super::SURFACE, IDENTITY),
+                    list.glyphs(),
+                    GlyphRunSource::Text { start: 0, count: 1 },
+                ),
+                &fonts,
+            )
+            .unwrap();
+        assert_eq!(warm.pressure, GlyphAtlasPressure::BudgetExhausted);
+        assert_eq!((warm.deferred, warm.newly_rasterized), (1, 0));
+        for recovered in [false, true] {
+            if recovered {
+                renderer.set_glyph_atlas_budget(Default::default());
+            }
+            let stats = renderer
+                .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+                .unwrap();
+            assert_eq!(stats.quad_instances, 1);
+            assert_eq!(stats.glyph_instances, u32::from(recovered));
+            assert_eq!(stats.budget_dropped_glyphs, u32::from(!recovered));
+            assert_eq!(stats.deferred_glyph_rasters, 0);
+            let pixels = render_pixels(
+                &device,
+                &queue,
+                &renderer,
+                &state,
+                [projection()],
+                (TARGET, None),
+            );
+            let blue = [0, 0, 255, 255];
+            assert_eq!(at(&pixels, 100, 100), blue);
+            let name = if recovered {
+                assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+                assert!(!state.has_budget_dropped_glyphs());
+                assert_eq!(at(&pixels, 16, 40), [255; 4]);
+                "atlas-recovered.png"
+            } else {
+                assert_budget_exhausted(&state);
+                assert_eq!(stats.atlas_bytes, 0);
+                assert!(pixels.iter().all(|pixel| *pixel == blue));
+                "atlas-exhausted.png"
+            };
+            if budget.max_bytes == 128 {
+                super::gpu_harness::capture_artifact(name, [SIDE; 2], &pixels);
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_budget_keeps_resident_glyphs_and_icons_but_blocks_new_tiles() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let fonts = font_resolver(|_| Some(regular_font(font_test_data::AHEM)));
+    let mut state = renderer.create_pass_state();
+    let mut list = text_with_chrome(false);
+    let prepare = |renderer: &mut WgpuUiRenderer, state: &mut UiPassState, list: &DrawList| {
+        renderer
+            .prepare_with_resolver(state, &queue, list, TARGET, super::SURFACE, &fonts)
+            .unwrap()
+    };
+    assert_eq!(prepare(&mut renderer, &mut state, &list).glyph_instances, 1);
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(0, 0));
+    list.push_glyph_run(
+        &[positioned_glyph(font_test_data::AHEM, 'B', 24, 56., 48.)],
+        Color::WHITE,
+    );
+    let stats = prepare(&mut renderer, &mut state, &list);
+    assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (1, 1));
+    assert_budget_exhausted(&state);
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (TARGET, None),
+    );
+    assert_eq!(at(&pixels, 16, 40), [255; 4]);
+    assert_eq!(at(&pixels, 64, 40), [0, 0, 255, 255]);
+
+    renderer.set_glyph_atlas_budget(Default::default());
+    let mut icons = filled_icon(24., super::RED);
+    renderer
+        .prepare(&mut state, &queue, &icons, TARGET, super::SURFACE)
+        .unwrap();
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 128));
+    let new_icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
+    icons.push_icon(&new_icon, Rect::new(32., 0., 24., 24.), Color::WHITE);
+    let stats = renderer
+        .prepare(&mut state, &queue, &icons, TARGET, super::SURFACE)
+        .unwrap();
+    assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (1, 1));
+    assert_budget_exhausted(&state);
+    renderer.set_glyph_atlas_budget(Default::default());
+    let stats = renderer
+        .prepare(&mut state, &queue, &icons, TARGET, super::SURFACE)
+        .unwrap();
+    assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (2, 0));
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+}
+
+#[test]
+fn private_budget_drops_do_not_mask_public_work_quota() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.set_private_glyph_atlas_budget(GlyphAtlasBudget::new(0, 0));
+    renderer.set_max_new_glyphs_per_frame(NonZeroU32::new(1).unwrap());
+    let font = font_test_data::AHEM;
+    let fonts = font_resolver(|_| Some(regular_font(font)));
+    let mut list = text_with_chrome(true);
+    list.push_glyph_run(
+        &[
+            positioned_glyph(font, 'A', 24, 40., 48.),
+            positioned_glyph(font, 'B', 24, 72., 48.),
+        ],
+        Color::WHITE,
+    );
+    let mut state = renderer.create_pass_state();
+    for (visible, deferred) in [(1, true), (2, false), (2, false)] {
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_eq!(stats.glyph_instances, visible);
+        assert_eq!(stats.budget_dropped_glyphs, 0);
+        assert_eq!(stats.deferred_glyph_rasters, u32::from(deferred));
+        assert!(state.has_budget_dropped_glyphs());
+        if deferred {
+            assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::WorkQuota);
+            assert!(state.has_deferred_glyphs());
+        } else {
+            assert_budget_exhausted(&state);
+        }
+    }
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Hit)
+    );
+}
+
+#[test]
+fn public_budget_drops_do_not_mask_work_quota_in_prepare_or_warmup() {
+    let (adapter, device, queue) = headless_gpu();
+    let font = font_test_data::AHEM;
+    let fonts = font_resolver(|id| {
+        [font, EMOJI]
+            .get(id as usize)
+            .map(|&font| regular_font(font))
+    });
+    let mut emoji = positioned_glyph(EMOJI, '😀', 24, 40., 48.);
+    emoji.key.font_id = 1;
+    let mut list = DrawList::new();
+    list.push_glyph_run(
+        &[
+            positioned_glyph(font, 'A', 24, 8., 48.),
+            emoji,
+            positioned_glyph(font, 'B', 24, 72., 48.),
+        ],
+        Color::WHITE,
+    );
+    let renderer = || {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 1 << 20));
+        renderer.set_max_new_glyphs_per_frame(NonZeroU32::new(2).unwrap());
+        renderer
+    };
+    let mut draw = renderer();
+    let mut warm = renderer();
+    let mut state = draw.create_pass_state();
+    for (visible, pressure) in [
+        (1, GlyphAtlasPressure::WorkQuota),
+        (2, GlyphAtlasPressure::BudgetExhausted),
+    ] {
+        let stats = draw
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_eq!(
+            (stats.glyph_instances, stats.budget_dropped_glyphs),
+            (visible, 1)
+        );
+        assert_eq!(state.glyph_atlas_pressure(), pressure);
+        assert!(state.has_budget_dropped_glyphs());
+        assert_eq!(state.has_deferred_glyphs(), visible == 1);
+
+        let progress = warm
+            .prewarm_glyphs(
+                &queue,
+                fret_wgpu::GlyphPrewarmRequest::new(
+                    list.font_scope(),
+                    (super::SURFACE, IDENTITY),
+                    list.glyphs(),
+                    GlyphRunSource::Text { start: 0, count: 3 },
+                ),
+                &fonts,
+            )
+            .unwrap();
+        assert_eq!(progress.pressure, pressure);
+        assert_eq!(progress.already_resident, visible - 1);
+        assert_eq!(progress.newly_rasterized, 1);
+        assert_eq!(progress.deferred, 3 - visible);
+    }
+}
+
+#[test]
+fn private_limits_apply_before_and_after_lazy_initialization_including_sandbox() {
+    let (adapter, device, queue) = headless_gpu();
+    let fonts = font_resolver(|_| Some(regular_font(font_test_data::AHEM)));
+    for restricted in [false, true] {
+        let mut list = text_with_chrome(true);
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        assert_eq!(
+            renderer.private_glyph_atlas_budget(),
+            fret_wgpu::RenderBudgetPreset::recommended_for(&adapter).private_glyph_atlas_budget()
+        );
+        let mut state = if restricted {
+            renderer.create_sandbox_pass_state(Default::default())
+        } else {
+            renderer.create_pass_state()
+        };
+        let enabled = if restricted {
+            GlyphAtlasBudget::new(8, 16 << 20)
+        } else {
+            GlyphAtlasBudget::new(1, 256 << 10)
+        };
+        for visible in [false, true, true] {
+            let budget = if visible {
+                enabled
+            } else {
+                GlyphAtlasBudget::new(0, 0)
+            };
+            renderer.set_private_glyph_atlas_budget(budget);
+            assert_eq!(renderer.private_glyph_atlas_budget(), budget);
+            let stats = renderer
+                .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+                .unwrap();
+            assert_eq!(
+                (
+                    stats.atlas_pages,
+                    stats.atlas_bytes,
+                    renderer.glyph_atlas_page_count()
+                ),
+                (0, 0, 0)
+            );
+            assert_eq!(
+                (
+                    stats.glyph_instances,
+                    stats.budget_dropped_glyphs,
+                    stats.deferred_glyph_rasters,
+                    stats.atlas_rasterizations,
+                    stats.atlas_upload_bytes
+                ),
+                (0, 0, 0, 0, 0)
+            );
+            assert!(stats.private_atlas_pages <= 1 && stats.private_atlas_bytes <= 256 * 1024);
+            assert!(stats.peak_vram_estimate_bytes >= stats.private_atlas_bytes);
+            let pixels =
+                super::read_layers::<[u8; 4]>(&device, &queue, &renderer, &mut state, TARGET);
+            assert_eq!(at(&pixels, 100, 100), [0, 0, 255, 255]);
+            if visible {
+                assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+                assert_eq!(stats.private_atlas_pages, 1);
+                assert!(stats.private_atlas_bytes > 0);
+                assert_eq!(at(&pixels, 16, 40), [255; 4]);
+            } else {
+                assert_budget_exhausted(&state);
+                assert_eq!(at(&pixels, 16, 40), [0, 0, 255, 255]);
+            }
+        }
+        list.append_glyphs_at(
+            &[positioned_glyph(font_test_data::AHEM, 'B', 24, 56., 48.)],
+            [0.; 2],
+        );
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText { start: 1, count: 1 },
+            Color::WHITE,
+            [0.; 2],
+            0.,
+        );
+        renderer.set_private_glyph_atlas_budget(GlyphAtlasBudget::new(0, 0));
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_budget_exhausted(&state);
+        assert_eq!((stats.budget_dropped_glyphs, stats.glyph_instances), (0, 0));
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (TARGET, None),
+        );
+        assert_eq!(at(&pixels, 16, 40), [255; 4]);
+        assert_eq!(at(&pixels, 64, 40), [0, 0, 255, 255]);
+        renderer.set_private_glyph_atlas_budget(enabled);
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+        assert_eq!((stats.budget_dropped_glyphs, stats.glyph_instances), (0, 0));
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (TARGET, None),
+        );
+        assert_eq!(at(&pixels, 64, 40), [255; 4]);
+    }
+}
+
+#[test]
+fn private_budget_getter_reports_enforced_geometry() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let list = text_with_chrome(true);
+    let mut state = renderer.create_pass_state();
+    let fonts = font_resolver(|_| Some(regular_font(font_test_data::AHEM)));
+    let mut budget = GlyphAtlasBudget::new(0, 0);
+    for (extent, layers) in [(4096, 8), (8192, 16)] {
+        budget.max_page_extent = extent;
+        budget.distance_array_layers = layers;
+        renderer.set_private_glyph_atlas_budget(budget);
+        let effective = renderer.private_glyph_atlas_budget();
+        assert_eq!(
+            (effective.max_page_extent, effective.distance_array_layers),
+            (2048, 4)
+        );
+        renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_budget_exhausted(&state);
+    }
+    assert_eq!(
+        state.prepare_reuse_outcome(),
+        Some(PrepareReuseOutcome::Hit)
+    );
+}
+
+#[test]
+fn mixed_frame_recovers_after_private_growth_or_trim() {
+    let (adapter, device, queue) = headless_gpu();
+    let font = font_test_data::AHEM;
+    let fonts = font_resolver(|_| Some(regular_font(font)));
+    let mut list = DrawList::new();
+    list.push_glyph_run(&[positioned_glyph(font, 'A', 24, 8., 48.)], Color::WHITE);
+    list.append_glyphs_at(&[positioned_glyph(font, 'B', 24, 56., 48.)], [0.; 2]);
+    list.push_glyph_pass(
+        GlyphRunSource::PrivateText { start: 1, count: 1 },
+        Color::WHITE,
+        [0.; 2],
+        0.,
+    );
+    let budget = GlyphAtlasBudget::new(1, 26 * 26);
+    let prepare = |renderer: &mut WgpuUiRenderer, state: &mut UiPassState, list: &DrawList| {
+        renderer
+            .prepare_with_resolver(state, &queue, list, TARGET, super::SURFACE, &fonts)
+            .unwrap()
+    };
+    for trim in [false, true] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut limits = fret_wgpu::GpuAdmissionLimits::default();
+        limits.max_glyph_evictions_per_frame = 0;
+        renderer.set_gpu_admission_limits(limits);
+        let mut state = renderer.create_pass_state();
+        if trim {
+            renderer.set_private_glyph_atlas_budget(budget);
+            assert_eq!(
+                prepare(&mut renderer, &mut state, &text_with_chrome(true)).private_atlas_pages,
+                1
+            );
+        } else {
+            renderer.set_private_glyph_atlas_budget(GlyphAtlasBudget::new(0, 0));
+        }
+        for _ in 0..2 {
+            assert_eq!(prepare(&mut renderer, &mut state, &list).glyph_instances, 1);
+            assert_budget_exhausted(&state);
+        }
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Hit)
+        );
+        let pixels = |renderer: &WgpuUiRenderer, state: &UiPassState| {
+            render_pixels(
+                &device,
+                &queue,
+                renderer,
+                state,
+                [projection()],
+                (TARGET, None),
+            )
+        };
+        assert_eq!(at(&pixels(&renderer, &state), 64, 40), [0; 4]);
+
+        if trim {
+            assert_eq!(renderer.trim_idle_private_glyph_pages(0, 0), 1);
+        } else {
+            renderer.set_private_glyph_atlas_budget(budget);
+        }
+        let recovered = prepare(&mut renderer, &mut state, &list);
+        assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Miss(
+                PrepareFallbackReason::AtlasChanged
+            ))
+        );
+        assert_eq!(
+            (recovered.glyph_instances, recovered.private_atlas_pages),
+            (1, 1)
+        );
+        let pixels = pixels(&renderer, &state);
+        assert_eq!(at(&pixels, 16, 40), [255; 4]);
+        assert_eq!(at(&pixels, 64, 40), [255; 4]);
+    }
+}
+
+#[test]
+fn clipped_sandbox_private_glyphs_have_run_level_batch_telemetry() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let font = font_test_data::AHEM;
+    let fonts = font_resolver(|_| Some(regular_font(font)));
+    let sample = |renderer: &mut WgpuUiRenderer, count| {
+        let mut state = renderer.create_sandbox_pass_state(Default::default());
+        let mut list = DrawList::new();
+        list.push(DrawCmd::PushLayer {
+            bounds: Rect::new(0., 0., 128., 128.),
+            opacity: 1.,
+            blend_mode: fret_render::BlendMode::SrcOver,
+            effect: None,
+        });
+        list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+            10., 40., 90., 4.,
+        ))));
+        let mut transform = IDENTITY;
+        transform[3][0] = 4.;
+        list.push_transform(transform);
+        let glyphs: Vec<_> = (0..count)
+            .map(|index| positioned_glyph(font, 'A', 12, 4. + 12. * index as f32, 46.))
+            .collect();
+        list.append_glyphs_at(&glyphs, [0.; 2]);
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText { start: 0, count },
+            Color::WHITE,
+            [0.; 2],
+            0.,
+        );
+        list.push(DrawCmd::PopTransform);
+        list.push(DrawCmd::PopClip);
+        list.push(DrawCmd::PopLayer);
+        let prepared = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+        assert_eq!(prepared.glyph_instances, 0);
+        let pixels = super::read_layers::<[u8; 4]>(&device, &queue, renderer, &mut state, TARGET);
+        assert_eq!(at(&pixels, 12, 41), [255; 4]);
+        assert_eq!(
+            at(&pixels, 96, 41),
+            if count == 8 { [255; 4] } else { [0; 4] }
+        );
+        assert_eq!(at(&pixels, 9, 41), [0; 4]);
+        assert_eq!(at(&pixels, 12, 39), [0; 4]);
+        super::gpu_harness::capture_artifact(
+            &format!("private-sandbox-clipped-{count}.png"),
+            [SIDE; 2],
+            &pixels,
+        );
+        let completed = state.last_stats();
+        (
+            prepared.draw_calls,
+            prepared.batch_breaks,
+            completed.draw_calls,
+            completed.batch_breaks,
+        )
+    };
+    assert_eq!(sample(&mut renderer, 1), sample(&mut renderer, 8));
+}
+
+#[test]
+fn private_run_length_is_absent_from_frame_counters_and_batch_traces() {
+    let (adapter, device, queue) = headless_gpu();
+    let fonts = font_resolver(|_| Some(regular_font(font_test_data::AHEM)));
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let sample = |renderer: &mut WgpuUiRenderer, count| {
+        let mut state = renderer.create_pass_state();
+        let mut list = DrawList::new();
+        let glyphs =
+            [8., 36., 64., 92.].map(|x| positioned_glyph(font_test_data::AHEM, 'A', 24, x, 48.));
+        list.append_glyphs_at(&glyphs[..count], [0.; 2]);
+        list.push_glyph_pass(
+            GlyphRunSource::PrivateText {
+                start: 0,
+                count: count as u32,
+            },
+            Color::WHITE,
+            [0.; 2],
+            0.,
+        );
+        list.push(super::quad(Rect::new(0., 0., 128., 12.), super::BLUE));
+        let prepared = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_eq!(prepared.glyph_instances, 0);
+        assert_eq!(state.batch_trace().count(), 0);
+        let pixels = super::read_layers::<[u8; 4]>(&device, &queue, renderer, &mut state, TARGET);
+        assert_eq!(
+            at(&pixels, 100, 40),
+            if count == 4 { [255; 4] } else { [0; 4] }
+        );
+        let completed = state.last_stats();
+        assert_eq!(
+            completed.peak_vram_estimate_bytes,
+            completed.private_atlas_bytes + completed.instance_upload_bytes
+        );
+        (prepared, completed)
+    };
+    assert_eq!(sample(&mut renderer, 1), sample(&mut renderer, 4));
+}
+
+#[test]
+fn private_residency_tracks_retired_leases_idle_age_and_explicit_reclamation() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    assert_eq!(renderer.trim_idle_private_glyph_pages(0, 0), 0);
+    let fonts = font_resolver(|_| Some(regular_font(font_test_data::AHEM)));
+    let mut state = renderer.create_pass_state();
+    let mut observer = renderer.create_pass_state();
+    let list = text_with_chrome(true);
+    let empty = DrawList::new();
+    let prepare = |renderer: &mut WgpuUiRenderer, state: &mut UiPassState, list: &DrawList| {
+        renderer
+            .prepare_with_resolver(state, &queue, list, TARGET, super::SURFACE, &fonts)
+            .unwrap()
+    };
+    let bytes = prepare(&mut renderer, &mut state, &list).private_atlas_bytes;
+    assert!(bytes > 0);
+    assert_eq!(renderer.trim_idle_private_glyph_pages(0, 0), 0);
+    assert_eq!(renderer.reclaim_unused_glyph_pages(), 0);
+    renderer.clear_glyph_atlas();
+    let retired = prepare(&mut renderer, &mut observer, &empty);
+    assert_eq!(
+        (retired.private_atlas_pages, retired.private_atlas_bytes),
+        (1, bytes)
+    );
+    state.release_prepared_atlas_pins();
+    assert_eq!(
+        prepare(&mut renderer, &mut observer, &empty).private_atlas_bytes,
+        0
+    );
+    prepare(&mut renderer, &mut state, &list);
+    prepare(&mut renderer, &mut state, &empty);
+    assert_eq!(renderer.trim_idle_private_glyph_pages(2, 0), 0);
+    assert_eq!(renderer.trim_idle_private_glyph_pages(1, bytes), 0);
+    assert_eq!(renderer.trim_idle_private_glyph_pages(1, 0), 1);
+    prepare(&mut renderer, &mut state, &list);
+    state.release_prepared_atlas_pins();
+    assert_eq!(renderer.reclaim_unused_glyph_pages(), 1);
+    assert_eq!(renderer.reclaim_unused_glyph_pages(), 0);
 }
 
 #[test]
@@ -81,18 +691,21 @@ fn one_page_cannot_fit_coverage_and_color_in_the_same_frame() {
     list.push_glyph_run(&[mask, emoji], Color::WHITE);
     let mut state = renderer.create_pass_state();
     for _ in 0..2 {
-        assert!(matches!(
-            renderer.prepare_with_resolver(
-                &mut state,
-                &queue,
-                &list,
-                TARGET,
-                super::SURFACE,
-                &fonts
-            ),
-            Err(RenderError::GlyphAtlasFull)
-        ));
-        assert!(!state.has_deferred_glyphs());
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_budget_exhausted(&state);
+        assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (1, 1));
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (TARGET, None),
+        );
+        assert_eq!(at(&pixels, 16, 40), [255; 4]);
+        assert_eq!(at(&pixels, 64, 40), [0; 4]);
     }
 
     list.clear();
@@ -123,43 +736,53 @@ fn one_page_cannot_fit_coverage_and_color_in_the_same_frame() {
 }
 
 #[test]
-fn zero_eviction_reports_capacity_for_a_cold_page_and_retries_after_explicit_clear() {
+fn zero_eviction_recovers_same_draw_list_after_capacity_is_freed() {
     let (adapter, device, queue) = headless_gpu();
-    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut limits = fret_wgpu::GpuAdmissionLimits::default();
     limits.max_glyph_evictions_per_frame = 0;
-    renderer.set_gpu_admission_limits(limits);
-    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 26 * 26));
     let font = font_test_data::AHEM;
     let fonts = font_resolver(|_| Some(regular_font(font)));
-    let mut list = DrawList::new();
-    let mut state = renderer.create_pass_state();
+    let [cold, waiting] = ['A', 'B'].map(|ch| {
+        let mut list = DrawList::new();
+        list.push_glyph_run(&[positioned_glyph(font, ch, 24, 8., 48.)], Color::WHITE);
+        list
+    });
     let prepare = |list: &DrawList, state: &mut UiPassState, renderer: &mut WgpuUiRenderer| {
-        renderer.prepare_with_resolver(state, &queue, list, TARGET, super::SURFACE, &fonts)
+        renderer
+            .prepare_with_resolver(state, &queue, list, TARGET, super::SURFACE, &fonts)
+            .unwrap()
     };
-    list.push_glyph_run(&[positioned_glyph(font, 'A', 24, 8.0, 48.0)], Color::WHITE);
-    assert_eq!(
-        prepare(&list, &mut state, &mut renderer)
-            .unwrap()
-            .glyph_instances,
-        1
-    );
-    list.clear();
-    list.push_glyph_run(&[positioned_glyph(font, 'B', 24, 8.0, 48.0)], Color::WHITE);
-    for _ in 0..3 {
-        assert!(matches!(
-            prepare(&list, &mut state, &mut renderer),
-            Err(RenderError::GlyphAtlasFull)
-        ));
-        assert!(!state.has_deferred_glyphs());
+    let free_capacity: [fn(&mut WgpuUiRenderer); 3] = [
+        WgpuUiRenderer::clear_glyph_atlas,
+        |renderer| assert_eq!(renderer.reclaim_unused_glyph_pages(), 1),
+        |renderer| assert_eq!(renderer.trim_idle_glyph_pages(0, 0), 1),
+    ];
+    for free in free_capacity {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        renderer.set_gpu_admission_limits(limits);
+        renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 26 * 26));
+        let mut state = renderer.create_pass_state();
+        assert_eq!(prepare(&cold, &mut state, &mut renderer).glyph_instances, 1);
+        for _ in 0..2 {
+            let stats = prepare(&waiting, &mut state, &mut renderer);
+            assert_budget_exhausted(&state);
+            assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (0, 1));
+        }
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Hit)
+        );
+        free(&mut renderer);
+        let stats = prepare(&waiting, &mut state, &mut renderer);
+        assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (1, 0));
+        assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Miss(
+                PrepareFallbackReason::AtlasChanged
+            ))
+        );
     }
-    renderer.clear_glyph_atlas();
-    assert_eq!(
-        prepare(&list, &mut state, &mut renderer)
-            .unwrap()
-            .glyph_instances,
-        1
-    );
 }
 
 #[test]
@@ -191,21 +814,16 @@ fn restricted_private_atlas_cannot_defer_a_permanently_blocked_type_switch() {
     let stats = renderer
         .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
         .unwrap();
-    assert_eq!(stats.glyph_instances, 1);
+    assert_eq!(stats.glyph_instances, 0);
+    assert_eq!(stats.private_atlas_pages, 1);
+    assert_eq!(state.glyph_atlas_pressure(), GlyphAtlasPressure::None);
     make_list(&mut list, color);
     for _ in 0..2 {
-        assert!(matches!(
-            renderer.prepare_with_resolver(
-                &mut state,
-                &queue,
-                &list,
-                TARGET,
-                super::SURFACE,
-                &fonts
-            ),
-            Err(RenderError::GlyphAtlasFull)
-        ));
-        assert!(!state.has_deferred_glyphs());
+        let stats = renderer
+            .prepare_with_resolver(&mut state, &queue, &list, TARGET, super::SURFACE, &fonts)
+            .unwrap();
+        assert_budget_exhausted(&state);
+        assert_eq!((stats.glyph_instances, stats.budget_dropped_glyphs), (0, 0));
     }
 }
 
@@ -394,7 +1012,7 @@ fn private_evictions_do_not_change_public_eviction_deferral_or_pixels() {
                 super::RED,
             );
             let stats = prepare(&mut renderer, &mut state, &list);
-            assert_eq!(stats.glyph_instances, 2);
+            assert_eq!(stats.glyph_instances, 1);
             assert_eq!(stats.glyph_evictions, u32::from(second && public_changes));
             assert_eq!(stats.deferred_glyph_rasters, 0);
         }
@@ -467,8 +1085,6 @@ fn page_budget_counts_cleared_pages_until_recorded_draws_finish() {
 
 #[test]
 fn stationary_prepared_peer_defers_retries_until_its_page_releases() {
-    use fret_wgpu::GlyphAtlasPressure;
-
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 64 * 64));

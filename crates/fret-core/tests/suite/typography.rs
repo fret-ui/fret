@@ -318,7 +318,7 @@ fn decorations_share_the_trimmed_origin_and_effect_passes_reuse_glyphs() {
                 color,
                 offset,
                 stroke_width,
-                tint_color_glyphs,
+                flags: fret_render::GlyphRunFlags::new(Default::default(), tint_color_glyphs),
                 gradient: None,
             }
         );

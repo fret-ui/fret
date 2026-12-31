@@ -539,7 +539,7 @@ impl MountedBundle {
         Ok(())
     }
 
-    pub(crate) fn row_theme_names(&self, container: NodeId) -> SmallVec<[SmolStr; 4]> {
+    pub(crate) fn row_theme_names(&self, container: NodeId) -> crate::patch::ThemeStack {
         let nearest = self.node_index(container);
         // Layout wrappers add ancestry, but only theme providers affect pooled rows.
         let mut scopes: SmallVec<[_; 4]> =
@@ -547,33 +547,42 @@ impl MountedBundle {
                 .filter(|&index| !self.bundle.nodes[index].themes.is_empty())
                 .collect();
         scopes.reverse();
-        self.bundle
-            .inherited_row_themes
-            .iter()
-            .copied()
-            .chain(
-                scopes
-                    .into_iter()
-                    .flat_map(|index| self.bundle.nodes[index].themes.iter().copied()),
+        let mut style = self.bundle.root_style.clone();
+        style.scale = nearest.map(|_| self.hud_factor(nearest)).or(style.scale);
+        let name_of = |name: &u64| {
+            let theme = self.bundle.pools.themes.get(name)?;
+            theme.patch_id.map_or_else(
+                || self.bundle.program.string(theme.name).map(SmolStr::new),
+                |patch| {
+                    let context = self
+                        .bundle
+                        .program
+                        .theme_patches()
+                        .get(fret_loader::ThemeContextId::new(patch).patch_index()?)?;
+                    Some(SmolStr::new(format!(
+                        "@fret-hash:{}",
+                        context.canonical_hash
+                    )))
+                },
             )
-            .filter_map(|name| self.bundle.pools.themes.get(&name))
-            .filter_map(|theme| {
-                theme.patch_id.map_or_else(
-                    || self.bundle.program.string(theme.name).map(SmolStr::new),
-                    |patch| {
-                        let context = self
-                            .bundle
-                            .program
-                            .theme_patches()
-                            .get(usize::from(patch))?;
-                        Some(SmolStr::new(format!(
-                            "@fret-hash:{}",
-                            context.canonical_hash
-                        )))
-                    },
+        };
+        let inherited = &self.bundle.inherited_row_themes;
+        let (base, lexical) =
+            inherited.split_at(inherited.len().saturating_sub(style.lexical_count));
+        let mut names: SmallVec<[_; 4]> = base.iter().filter_map(name_of).collect();
+        let base_count = names.len();
+        names.extend(
+            lexical
+                .iter()
+                .chain(
+                    scopes
+                        .into_iter()
+                        .flat_map(|index| self.bundle.nodes[index].themes.iter()),
                 )
-            })
-            .collect()
+                .filter_map(name_of),
+        );
+        style.lexical_count = names.len() - base_count;
+        crate::patch::ThemeStack { names, style }
     }
 
     fn row_states(&self, owner: u16) -> impl Iterator<Item = (&str, u16, u16)> + '_ {

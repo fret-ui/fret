@@ -1299,6 +1299,43 @@ impl MountedBundle {
         Ok(presence)
     }
 
+    /// Replaces the sparse host overrides atomically. Lexical theme applications
+    /// and patches take precedence, followed by this patch, the themes selected
+    /// with [Self::set_themes], and finally schema defaults. On reload, entries
+    /// whose qualified names disappeared or changed type are discarded.
+    pub fn set_theme_patch(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        patch: crate::HostThemePatch,
+    ) -> Result<()> {
+        self.check_owner(tree, store)
+            .map_err(publication::bundle_issue)?;
+        self.ensure_mounted(store)?;
+        let style = self
+            .resolve_patch(patch)
+            .map_err(|message| invalid(Span::default(), message))?;
+        if &style != self.root_style() {
+            let names = SmallVec::<[u64; 4]>::from_slice(self.inherited_themes());
+            apply_bundle(
+                self,
+                tree,
+                store,
+                BundleReconcile {
+                    inherited_themes: Some((&names, &style)),
+                    ..Default::default()
+                },
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Removes all host overrides without changing the inherited theme selection.
+    pub fn clear_theme_patch(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<()> {
+        self.set_theme_patch(tree, store, crate::HostThemePatch::default())
+    }
+
     /// Applies entry-visible theme names in order, preserving subtree overrides.
     pub fn set_themes(
         &mut self,
@@ -1322,7 +1359,7 @@ impl MountedBundle {
                 tree,
                 store,
                 BundleReconcile {
-                    inherited_themes: Some(&hashes),
+                    inherited_themes: Some((&hashes, &self.root_style().clone())),
                     ..Default::default()
                 },
                 None,

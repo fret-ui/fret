@@ -309,6 +309,7 @@ struct LocalEnv {
     text_content_node: Option<&'static str>,
     attached: Payloads,
     component_events: BTreeMap<String, Vec<(Option<String>, TypeId)>>,
+    restrict_hud_scale: bool,
     in_pseudo: bool,
     container_query: bool,
     property_target: Option<PropertyTarget>,
@@ -866,14 +867,14 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             }
             HirStmt::Rule(rid) => self.check_rule(rid, env).await,
             HirStmt::Attr(aid) => self.check_attr(aid, env, in_style),
-            HirStmt::Control(
-                Control::Override
-                | Control::Part
-                | Control::Scope
-                | Control::Handler
-                | Control::ExportGroup(_),
-                b,
-            ) => self.check_nested_block(b, env, in_style).await,
+            HirStmt::Control(Control::Override | Control::Part, block) => {
+                let mut nested = env.clone();
+                nested.restrict_hud_scale = true;
+                self.check_block_stmts(block, &mut nested, in_style).await;
+            }
+            HirStmt::Control(Control::Scope | Control::Handler | Control::ExportGroup(_), b) => {
+                self.check_nested_block(b, env, in_style).await
+            }
             HirStmt::Motion(crate::hir::Motion::Frame, b) => {
                 let mut props = UniqueDeclTable::default();
                 let owner = self.owner;
@@ -1016,6 +1017,25 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     if !self.resolver.types.is_indeterminate(ty) && ty != boolean {
                         self.expr_error(e, "E205", "when guard must be Bool");
                     }
+                    // Later arms also depend on the negation of this guard.
+                    let restricted = guard.container_query
+                        || provenance::any(self.body, e, &guard, |id, expr| match expr {
+                            HirExpr::DotMember { name, .. } => {
+                                self.body.text(name).is_some_and(|name| {
+                                    super::lut::pseudo::<u32>(name).is_some()
+                                        || matches!(
+                                            name,
+                                            "rtl" | "high_contrast" | "reduced_motion"
+                                        )
+                                })
+                            }
+                            HirExpr::Field { .. } => {
+                                super::component::state_receiver(self.body, id).is_some()
+                            }
+                            _ => false,
+                        });
+                    local.restrict_hud_scale |= restricted;
+                    branch_env.restrict_hud_scale |= restricted;
                     self.assume(e, true, &mut local);
                     self.assume(e, false, &mut branch_env);
                     local.scroll_guard |= self.reads_scroll(e, env);

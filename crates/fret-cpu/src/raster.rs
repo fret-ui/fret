@@ -502,9 +502,7 @@ impl Frame<'_> {
                 });
             }
             DrawCmd::GlyphRun {
-                tint_color_glyphs,
-                gradient,
-                ..
+                flags, gradient, ..
             } => {
                 let (gamma, transfer) = self.glyph_presentation;
                 let gradient = gradient
@@ -525,7 +523,7 @@ impl Frame<'_> {
                     };
                     let gradient = gradient
                         .as_ref()
-                        .filter(|_| !mask.has_native_color(tint_color_glyphs));
+                        .filter(|_| !mask.has_native_color(flags.tint_color_glyphs()));
                     let pixels = draw.space.bounds(mask.bounds, pixels, self.scale, 0.0);
                     paint_pixels(canvas, pixels, |x, y| {
                         let point = local(x, y);
@@ -544,7 +542,7 @@ impl Frame<'_> {
                                     coverage,
                                 )
                                 .unwrap_or_else(|| {
-                                    mask.sample(point, color, tint_color_glyphs, coverage)
+                                    mask.sample(point, color, flags.tint_color_glyphs(), coverage)
                                 }),
                                 clip(x, y),
                             )

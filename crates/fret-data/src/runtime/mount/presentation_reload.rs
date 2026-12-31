@@ -522,6 +522,7 @@ impl MountedBundle {
                 || tree.text_edit(node.node).is_some()
                 || node.part_name.is_some()
                 || node.self_part.is_some()
+                || node.has_hud_scale()
                 || node.host_container
                 || node.material
                 || self
@@ -648,6 +649,7 @@ impl MountedBundle {
             package,
             schema_names,
             inherited_row_themes,
+            row_context,
             host_schema_hash: _,
             environment,
             input_roles,
@@ -717,6 +719,7 @@ impl MountedBundle {
             && self.host.inputs.capture_properties == capture_properties
             && super::reload::PriorOwnershipSnapshot::new(self).matches_package(package)
             && self.host.inputs.entry.allow_incomplete_parameters == allow_incomplete_parameters
+            && row_context.is_none_or(|row| row.style == self.bundle.root_style)
             && self.bundle.inherited_row_themes.as_slice() == inherited_row_themes
             && self
                 .host

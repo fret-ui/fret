@@ -190,7 +190,19 @@ pub enum ContainerAxisProof {
     BothIndependent,
 }
 
-type ThemeStack = SmallVec<[SmolStr; 4]>;
+/// Inherited lexical context for independently mounted virtual rows.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemeStack {
+    pub(crate) names: SmallVec<[SmolStr; 4]>,
+    pub(crate) style: crate::runtime::mount::RootStyle,
+}
+impl ThemeStack {
+    /// Inherited theme names, from outermost to innermost.
+    pub fn as_slice(&self) -> &[SmolStr] {
+        &self.names
+    }
+}
 
 /// The host names and record layouts used when mounting a verified `.fretb` image.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -26,6 +26,26 @@ pub(super) use text::{LocaleRequest, Localized, ResolveText, Scratch, Text, Text
 pub(super) use value::straight as straight_color;
 pub(super) use value::{Input, InputValue, RichSpan, ValueRef};
 
+/// Surface density changes dp independently of the root font. The lexical HUD
+/// multiplier changes both, leaving px, percentages and viewport units untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::runtime) struct UnitScale {
+    /// Mod limits are denominated in surface dp, independent of lexical scale.
+    pub surface_dp: f32,
+    pub dp: f32,
+    pub rem: f32,
+}
+impl UnitScale {
+    pub(in crate::runtime) fn new(env: Option<crate::SurfaceEnvironment>, factor: f32) -> Self {
+        let surface_dp = env.map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale);
+        Self {
+            surface_dp,
+            dp: surface_dp * factor,
+            rem: factor,
+        }
+    }
+}
+
 const MAX_SCAN: usize = 256;
 // Every localized text run and inline placement retains one piece for this evaluation.
 const MAX_LOCALIZED_PIECES: usize = MAX_DAG_LEN;
@@ -142,8 +162,8 @@ pub(super) trait VmInputs {
         self.viewport().map(|viewport| viewport.root_font_size)
     }
 
-    fn density(&self) -> f32 {
-        1.0
+    fn density(&self) -> UnitScale {
+        UnitScale::new(None, 1.0)
     }
 
     fn sandbox_limits(&self) -> Option<&crate::SandboxLimits> {

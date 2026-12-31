@@ -163,12 +163,23 @@ pub fn cpu_raster(input: &[u8]) -> Option<CpuRasterReport> {
                 } else {
                     GlyphRunSource::Text { start, count }
                 };
+                use fret_render::TextRenderMode;
+                let mode = match (c >> 2) % 5 {
+                    0 => TextRenderMode::Auto,
+                    1 => TextRenderMode::Coverage,
+                    2 => TextRenderMode::Sdf,
+                    3 => TextRenderMode::Mtsdf,
+                    _ => TextRenderMode::PixelCrisp {
+                        base_ppem: (c >> 5).into(),
+                        world_aa: c & 0x10 != 0,
+                    },
+                };
                 list.push(DrawCmd::GlyphRun {
                     source,
                     color: sample_color(a, c),
                     offset: [extreme_f32(b, a), extreme_f32(c, b)],
                     stroke_width: extreme_f32(a, c),
-                    tint_color_glyphs: c & 2 != 0,
+                    flags: fret_render::GlyphRunFlags::new(mode, c & 2 != 0),
                     gradient: None,
                 });
             }

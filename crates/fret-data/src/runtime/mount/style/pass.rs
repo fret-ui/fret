@@ -71,7 +71,7 @@ impl vm::VmInputs for ContrastInputs<'_, '_> {
     fn root_font_size(&self) -> Option<f32> {
         self.inputs.root_font_size()
     }
-    fn density(&self) -> f32 {
+    fn density(&self) -> vm::UnitScale {
         self.inputs.density()
     }
     fn sandbox_limits(&self) -> Option<&crate::SandboxLimits> {
@@ -102,6 +102,15 @@ fn contrast_guard(
     vm::evaluate_in_with(input.image().0, dag, &inputs, tree, |result, _| {
         result.value().as_bool()
     })
+}
+
+impl Retained {
+    pub(in crate::runtime::mount) fn has_lexical_style(&self) -> bool {
+        self.theme_scope.is_some() || self.has_hud_scale()
+    }
+    pub(in crate::runtime::mount) fn has_hud_scale(&self) -> bool {
+        self.features.has(Features::HUD_SCALE)
+    }
 }
 
 fn style_gates_pass(
@@ -875,6 +884,7 @@ impl MountedBundle {
             self.scratch.last_flush_nodes += 1;
             let previous = &self.bundle.nodes[index];
             let (visible, context) = (previous.visible, previous.theme_context);
+            let previous_scale = previous.effective_hud_scale;
             let previous_direction = tree.authored_layout_direction(previous.node);
             let exiting =
                 previous.features.has(Features::PORTAL) && tree.is_exiting_snapshot(previous.node);
@@ -890,6 +900,9 @@ impl MountedBundle {
                 }
                 if node.exiting {
                     dirty.mark_node(index);
+                }
+                if node.effective_hud_scale != previous_scale {
+                    dirty.scale_changed(index);
                 }
                 if node.theme_context != context {
                     dirty.theme_changed(index);
@@ -1081,6 +1094,7 @@ impl MountedBundle {
         }
         self.record_control_node(node, index, true);
         self.refresh_theme(index, store, tree)?;
+        self.refresh_hud_scale(index, store, tree);
         let previous_presence = self.published_presence(index);
         let retained = &self.bundle.nodes[index];
         let mut controller_properties = retained.captures_control_properties().then(|| {
@@ -1339,6 +1353,55 @@ impl MountedBundle {
         }
     }
 
+    // Establish density before evaluating siblings in the property list, so
+    // declaration order cannot affect units. A scale reads its parent's density.
+    pub(in crate::runtime::mount) fn refresh_hud_scale(
+        &mut self,
+        index: usize,
+        store: &DataStore,
+        tree: &mut UiTree,
+    ) {
+        let node = &self.bundle.nodes[index];
+        let inherited = self.hud_factor(node.theme_parent);
+        let mut local = 1.0;
+        if node.has_hud_scale() {
+            for prop in &node.props {
+                if prop.binding.key != PropKey::Builtin(BuiltinProp::HudScale) {
+                    continue;
+                }
+                let mut input =
+                    Inputs::app(self, store, Some(prop.instance), Some(index), Some(tree));
+                input.hud_factor = inherited;
+                if !super::gates_pass_in(&prop.guards, input, &mut vm::Scratch::Live(tree)) {
+                    continue;
+                }
+                local = vm::evaluate_with(
+                    &self.bundle.program,
+                    prop.binding.dag,
+                    &input,
+                    tree,
+                    |value, _| super::props::number(value.value()),
+                )
+                .ok()
+                .flatten()
+                .filter(|x| x.is_finite() && *x > 0.0)
+                .unwrap_or(1.0);
+            }
+        }
+        let node = &mut self.bundle.nodes[index];
+        node.local_hud_scale = local;
+        let product = inherited * node.local_hud_scale;
+        let next = if product.is_finite() && product > 0.0 {
+            product
+        } else {
+            inherited
+        };
+        if node.effective_hud_scale != next {
+            node.effective_hud_scale = next;
+            self.refresh_event_theme(index);
+        }
+    }
+
     pub(in crate::runtime::mount) fn refresh_theme(
         &mut self,
         index: usize,
@@ -1351,10 +1414,15 @@ impl MountedBundle {
         }
         let mut themes = smallvec::SmallVec::new();
         for prop in &node.props {
-            if prop.binding.key != PropKey::Theme
-                || !gates_pass(self, &prop.guards, store, tree, index)
-            {
+            if prop.binding.key != PropKey::Theme {
                 continue;
+            }
+            if !prop.guards.is_empty() {
+                let mut guard_input = Inputs::app(self, store, None, Some(index), Some(tree));
+                guard_input.hud_factor = self.hud_factor(node.theme_parent);
+                if !super::gates_pass_in(&prop.guards, guard_input, &mut vm::Scratch::Live(tree)) {
+                    continue;
+                }
             }
             let input = Inputs::app(
                 self,
@@ -1587,6 +1655,7 @@ impl MountedBundle {
                     Some(tree.tree()),
                 );
                 input.image = image;
+                input.hud_factor = scope.hud_factor;
                 input.probe = projection.probe;
                 input.pseudo = scope.pseudo;
                 input.scroll = scope.scroll;
@@ -2068,7 +2137,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
     faults: LowerFaults,
     pub(in crate::runtime::mount) index: usize,
     style: NodeStyle,
-    density: f32,
+    density: vm::UnitScale,
     computed: Option<Box<ComputedLengths>>,
     typography: typography::Typography,
     pub(in crate::runtime::mount) text: Option<StagedEditorText>,
@@ -2189,10 +2258,7 @@ impl<'a> Projection<'a> {
             staged_text: None,
             typography_reset: tree.portal_host(node.node).is_some(),
             units: PixelUnits {
-                density: mount
-                    .host
-                    .environment
-                    .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
+                density: vm::UnitScale::new(mount.host.environment, node.effective_hud_scale),
                 view: mount.host.environment.map_or_else(
                     || {
                         let size = tree
@@ -2518,7 +2584,7 @@ impl<'a> Projection<'a> {
                         )
                     };
                 if let Some(radius) = length {
-                    let density = self.units.density.max(f32::MIN_POSITIVE);
+                    let density = self.units.density.surface_dp.max(f32::MIN_POSITIVE);
                     let radius_dp = (radius / density).clamp(0.0, layer.summary.max_blur_radius_dp);
                     *radius_px = radius_dp * density;
                     self.mod_usage.blur_radius_dp = self.mod_usage.blur_radius_dp.max(radius_dp);

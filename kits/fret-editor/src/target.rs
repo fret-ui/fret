@@ -365,6 +365,40 @@ impl EditorView {
         }
         f.stamp = stamp;
     }
+    /// Bounded display coordinates of the last prepared attachment.
+    pub fn prepared_ime_window(&self) -> WindowedImeSnapshot {
+        self.frame.ime()
+    }
+    fn semantic_range(&self) -> Option<Range<usize>> {
+        let f = &self.frame;
+        let clip = f.regions.code_rect;
+        let mut ranges = f.map.rows().filter_map(|slot| {
+            let top = clip.y - slot.origin[1];
+            let lines = slot.paragraph.visual_lines();
+            let first = lines.partition_point(|line| line.y_range.end <= top);
+            let end = lines.partition_point(|line| line.y_range.start < top + clip.height);
+            if first >= end {
+                return None;
+            }
+            let edge = |at, side| slot.map.transform_to_doc(DisplayByte(at), side).0;
+            Some(
+                edge(lines[first].bytes.start, Bias::Left)
+                    ..edge(lines[end - 1].bytes.end, Bias::Right),
+            )
+        });
+        let first = ranges.next()?;
+        Some(first.start..ranges.next_back().unwrap_or(first).end)
+    }
+    /// Identity of selection, composition and visible source driving semantic
+    /// run slicing. Pure screen translation leaves relative geometry reusable.
+    pub fn semantic_publication_key(&self) -> (u64, Range<usize>, usize) {
+        let f = &self.frame;
+        (
+            f.incarnation,
+            self.semantic_range().unwrap_or(0..0),
+            f.stamp.content.window_origin_byte,
+        )
+    }
     /// Bounded platform surrounding text with reversible document offsets.
     pub fn project_windowed_ime(&mut self, cache: &mut TextLayoutCache) -> WindowedImeSnapshot {
         self.ensure_frame(cache);
@@ -557,13 +591,13 @@ impl EditorView {
     }
 }
 // Keep native precedence order while walking the UTF-8 string only once.
-fn validate_clauses(
+pub(super) fn validate_clauses(
     value: &str,
-    clauses: Vec<PreeditClause>,
+    clauses: &[PreeditClause],
 ) -> Result<Vec<ValidatedClause>, Error> {
     let mut endpoints = Vec::with_capacity(2 * clauses.len());
     let mut validated = Vec::with_capacity(clauses.len());
-    for (i, clause) in clauses.into_iter().enumerate() {
+    for (i, &clause) in clauses.iter().enumerate() {
         let r = clause.range();
         if r.start > r.end {
             return Err(Error::InvalidBoundary);
@@ -1062,7 +1096,7 @@ impl TextInputTarget for EditorView {
                 }
                 let start = utf16_to_utf8(value, WindowUtf16(a.min(b)))?;
                 let end = utf16_to_utf8(value, WindowUtf16(a.max(b)))?;
-                let validated = validate_clauses(value, clauses)?;
+                let validated = validate_clauses(value, &clauses)?;
                 let r = if let Some(range) = replace_range_utf16 {
                     self.original(range)?
                 } else {
@@ -1478,7 +1512,14 @@ impl PreparedViewportSnapshot {
             selection.anchor = self.visible_endpoint(selection.anchor);
             selection.head = self.visible_endpoint(selection.head);
         }
-        let ime = self.ime_for_selection(selection);
+        self.publication_in(accesskit, self.ime_for_selection(selection), selection)
+    }
+    fn publication_in(
+        &self,
+        accesskit: bool,
+        ime: WindowedImeSnapshot,
+        selection: SelectionRange,
+    ) -> Publication {
         let mut runs = Vec::new();
         let mut base = 0;
         let mut scratch = Vec::new();
@@ -1592,6 +1633,111 @@ impl PreparedViewportSnapshot {
     }
 }
 impl EditorView {
+    /// Visit bounded viewport text in full display byte coordinates. The
+    /// semantic window can slide independently of the native caret window.
+    /// Set `split_transforms` to give tabs and preedit separate fragments.
+    /// A focused editor also retains addressable selection endpoints in the
+    /// remaining budget, even when their rows are outside the viewport.
+    pub fn visit_viewport_text_runs(
+        &self,
+        split_transforms: bool,
+        mut visit: impl FnMut(SemanticTextRun, &str),
+    ) {
+        let f = &self.frame;
+        if f.protected || self.input.pending.is_some() || !self.is_attached() {
+            return;
+        }
+        let Some(visible) = self.semantic_range() else {
+            return;
+        };
+        let primary = f.primary;
+        let contains = |p| visible.start <= p && p <= visible.end;
+        let range = f.preedit.as_ref().map(ActivePreedit::replace_range);
+        let mark_visible = range.as_ref().is_some_and(|r| contains(r.start));
+        let selection = if mark_visible || contains(primary.head) && contains(primary.anchor) {
+            primary
+        } else {
+            SelectionRange::caret(visible.start + visible.len() / 2)
+        };
+        let ime = WindowedImeSnapshot::project(
+            WindowedImeRequest::new(&f.rope, f.revision, selection)
+                .with_visible_bytes(visible.clone())
+                .with_preedit(f.preedit.as_ref().filter(|_| mark_visible), f.mark)
+                .with_config(f.projection),
+        );
+        let p = f.publication_in(split_transforms, ime, selection);
+        let mut runs = Vec::new();
+        let mut remaining = f.projection.max_window_bytes;
+        for piece in p.runs {
+            if piece.placeholder
+                || piece.doc.end < visible.start
+                || piece.doc.start > visible.end
+                || piece.run.bounds.y + piece.run.bounds.height <= f.regions.code_rect.y
+                || piece.run.bounds.y >= f.regions.code_rect.y + f.regions.code_rect.height
+            {
+                continue;
+            }
+            let mut run = piece.run;
+            let text = &p.ime.window_text()[run.bytes.clone()];
+            let Some(mut start) = p.ime.window_to_display_byte(run.bytes.start) else {
+                continue;
+            };
+            if !mark_visible
+                && let Some(pre) = &f.preedit
+                && start >= pre.replace_range().end
+            {
+                start = start - pre.replace_range().len() + pre.text.len();
+            }
+            run.bytes = start..start + text.len();
+            remaining -= text.len();
+            runs.push((run, text));
+        }
+        let pins;
+        if self.is_focused()
+            && runs.len() < f.projection.max_runs
+            && (!contains(primary.head) || !contains(primary.anchor))
+        {
+            pins = f.publication(split_transforms);
+            let endpoints = [
+                pins.ime.selection_focus_window_byte(),
+                pins.ime.selection_anchor_window_byte(),
+            ]
+            .map(|at| {
+                at.and_then(|offset| {
+                    Publication::endpoint_index(&pins.ime, &pins.runs, offset, primary.affinity)
+                })
+            });
+            for (index, pin) in pins.runs.into_iter().enumerate() {
+                if runs.len() == f.projection.max_runs {
+                    break;
+                }
+                if !endpoints.contains(&Some(index)) {
+                    continue;
+                }
+                if pin.placeholder || pin.run.bytes.len() > remaining {
+                    continue;
+                }
+                let Some(start) = pins.ime.window_to_display_byte(pin.run.bytes.start) else {
+                    continue;
+                };
+                let text = &pins.ime.window_text()[pin.run.bytes.clone()];
+                let end = start + text.len();
+                if runs.iter().any(|(r, _)| {
+                    r.bytes.start == start || r.bytes.start < end && start < r.bytes.end
+                }) {
+                    continue;
+                }
+                let mut run = pin.run;
+                run.bytes = start..end;
+                remaining -= text.len();
+                runs.push((run, text));
+            }
+            runs.sort_by_key(|(r, _)| r.bytes.start);
+        }
+        for (run, text) in runs {
+            visit(run, text);
+        }
+    }
     /// Window descriptors for hosts exposing byte-based selection APIs.
     pub fn project_windowed_a11y(&mut self, cache: &mut TextLayoutCache) -> WindowedA11yProjection {
         self.ensure_frame(cache);

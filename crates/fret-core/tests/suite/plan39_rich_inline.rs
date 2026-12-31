@@ -455,3 +455,144 @@ fn inline_alternatives_survive_style_replacement_until_overridden() {
         Some("Press A")
     );
 }
+
+#[test]
+fn keyed_alt_rewrites_repeated_slots_after_marker_removal_and_locale_reordering() {
+    use fret_core::text::RichInlineAlt;
+    let high = u64::MAX - 19;
+    let other = 72;
+    for slots in [
+        vec![(1, 1..3)],
+        vec![(1, 0..5)],
+        vec![(1, 0..3), (2, 0..4)],
+        vec![(2, 3..4), (1, 0..3)],
+        vec![(2, 3..3)],
+    ] {
+        assert!(RichInlineAlt::with_slots("前X", slots).is_none());
+    }
+    for marker in [RichToken::PLACEHOLDER, RichToken::JOINER] {
+        let text = format!("A{marker}B");
+        assert!(RichInlineAlt::with_slots(&*text, [(high, 1..4)]).is_none());
+        assert!(RichInlineAlt::with_slots(&*text, [(high, 0..5)]).is_none());
+    }
+    let (mut rich, _, _) = catalog().assemble([Inline("next"), Inline("map")]).unwrap();
+    rich.inline_boxes[0].id = other;
+    rich.inline_boxes[1].id = high;
+    let text = format!("{}A/BC/A", RichToken::JOINED_SLOT);
+    let slots = [(high, 9..10), (other, 11..13), (high, 14..15)];
+    let alt = RichInlineAlt::with_slots(text, slots.clone()).unwrap();
+    assert_eq!(alt.slots(), slots);
+    let (mut tree, id, _) = label(TextDirection::Ltr);
+    tree.set_rich_inline_text(id, rich, alt, vec![]).unwrap();
+    for (key, name, expected) in [
+        (high, "确认", "确认/BC/确认"),
+        (other, "X", "确认/X/确认"),
+        (high, "Y", "Y/X/Y"),
+    ] {
+        let binding = RichInlineBinding::new([16., 12.], name, icon()).unwrap();
+        assert!(tree.bind_rich_inline_slot(id, key, &binding).unwrap());
+        assert_eq!(
+            tree.semantic_node(id).unwrap().label.as_deref(),
+            Some(expected)
+        );
+        assert!(!tree.bind_rich_inline_slot(id, key, &binding).unwrap());
+    }
+}
+
+#[test]
+fn joined_boxes_appear_at_the_same_prefix_before_and_after_shaping() {
+    use fret_core::text::{RevealLimit, VisibleCharsMode};
+    for mode in [
+        VisibleCharsMode::BeforeShaping,
+        VisibleCharsMode::AfterShaping,
+    ] {
+        let (mut tree, id, mut cache) = label(TextDirection::Ltr);
+        let (mut rich, alt, paints) = catalog()
+            .assemble([Inline("map"), Text("é"), Inline("next"), Inline("enter")])
+            .unwrap();
+        assert_eq!(alt.slots(), &[(0, 0..3), (1, 6..10), (2, 10..15)]);
+        let ids = [u64::MAX, 1, u64::MAX];
+        for (slot, id) in rich.inline_boxes.iter_mut().zip(ids) {
+            slot.id = id;
+        }
+        tree.set_rich_inline_text(id, rich, alt, paints).unwrap();
+        let style = tree
+            .text_style(id)
+            .unwrap()
+            .clone()
+            .with(|s| s.visible_chars_mode = mode);
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_style(Some(style))
+            .unwrap();
+        for (step, count) in [0, 1, 1, 2, 3].into_iter().enumerate() {
+            for limit in [
+                RevealLimit::Chars(step as u32),
+                RevealLimit::Ratio(step as f32 / 4.),
+            ] {
+                tree.set_reveal_limit(id, limit).unwrap();
+                layout(&mut tree, &mut cache);
+                let visible: Vec<_> = cache.inline_boxes(&tree, id).map(|(id, _)| id).collect();
+                assert_eq!(visible, &ids[..count], "{mode:?} {limit:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn keycaps_and_inline_and_overlay_inlays_inherit_the_live_render_mode() {
+    use fret_core::text::{InlayDecoration, TextRenderMode};
+    let mut catalog = catalog();
+    let green = Color::from_linear(0., 1., 0., 1.);
+    let blue = Color::from_linear(0., 0., 1., 1.);
+    catalog.register(
+        "hint",
+        RichInlineBinding::new(
+            [32., 18.],
+            "Hint",
+            RichTokenVisual::Inlay {
+                label: "H".into(),
+                fill: Color::BLACK,
+                border: Color::BLACK,
+                ink: green,
+                radius: 2.,
+            },
+        )
+        .unwrap(),
+    );
+    let (mut tree, id, mut cache) = label(TextDirection::Ltr);
+    let (rich, alt, paints) = catalog
+        .assemble([Text("Go"), Inline("enter"), Inline("hint")])
+        .unwrap();
+    tree.set_rich_inline_text(id, rich, alt, paints).unwrap();
+    tree.update_text_decorations(id, |overlay| {
+        overlay.push_inlay(InlayDecoration::new(1, "!").with(|chip| chip.ink = blue));
+    });
+    layout(&mut tree, &mut cache);
+    let mode = TextRenderMode::PixelCrisp {
+        base_ppem: 16,
+        world_aa: false,
+    };
+    let style = tree
+        .text_style(id)
+        .unwrap()
+        .clone()
+        .with(|s| s.render_mode = mode);
+    tree.node_mut(id)
+        .unwrap()
+        .set_text_style(Some(style))
+        .unwrap();
+    let mut list = DrawList::new();
+    extract_draw_list(&tree, id, &mut cache, &mut PaintCache::new(), 1., &mut list);
+    let mut chips = Vec::new();
+    for cmd in list.commands() {
+        if let DrawCmd::GlyphRun { flags, color, .. } = cmd {
+            assert_eq!(flags.render_mode(), mode);
+            assert!(!flags.tint_color_glyphs());
+            chips.push(*color);
+        }
+    }
+    for color in [Color::WHITE, green, blue] {
+        assert!(chips.contains(&color), "missing {color:?} in {chips:?}");
+    }
+}

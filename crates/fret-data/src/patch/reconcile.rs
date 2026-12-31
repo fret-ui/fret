@@ -133,7 +133,7 @@ pub(crate) struct SourceMount {
     namespace: MountId,
     program: Arc<CompiledModule>,
     registration: crate::runtime::mount::MountRegistration,
-    row_themes: Box<[SmolStr]>,
+    row_themes: super::ThemeStack,
     bundle_projection_error: Option<BundleError>,
     allow_row_template: bool,
 }
@@ -491,7 +491,7 @@ accessors! {
             materials: Vec::new(),
             allow_incomplete_parameters: options.allow_incomplete_parameters,
         };
-        Ok((Box::new(SourceMount {surface, presentation_override: None, template: template.into(), namespace, program, registration: crate::runtime::mount::MountRegistration { token, dropped: dropped_mounts }, row_themes: Box::default(), bundle_projection_error: None, allow_row_template}), initial))
+        Ok((Box::new(SourceMount {surface, presentation_override: None, template: template.into(), namespace, program, registration: crate::runtime::mount::MountRegistration { token, dropped: dropped_mounts }, row_themes: Default::default(), bundle_projection_error: None, allow_row_template}), initial))
     };
 }
 impl UiBlueprint {

@@ -17,6 +17,8 @@ members = [
     "fret-graph",
     "fret-grid",
     "fret-lsp",
+    "fret-rich-doc",
+    "fret-rich-editor",
     "fret-table",
     "fret-test",
     "fret-timeline",
@@ -42,6 +44,8 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+fret-editor = { version = "0.1.0", path = "fret-editor" }
+fret-rich-doc = { version = "0.1.0", path = "fret-rich-doc" }
 fret-editor-diff = { version = "0.1.0", path = "fret-editor-diff", default-features = false }
 fret-editor-core = { version = "0.1.0", path = "fret-editor-core" }
 jellyflow = { version = "0.21.0", default-features = false }
@@ -79,6 +83,7 @@ jiff = { version = "1.1", default-features = false, features = ["alloc"] }
 png = "0.18"
 pollster = "1"
 proc-macro2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 quote = "1"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }

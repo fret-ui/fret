@@ -454,6 +454,58 @@ fn blur_completes_before_release(
 }
 
 #[test]
+fn imm32_rich_editor_replaces_the_directed_selection() {
+    let (mut ui, mut text, mut app) = super::super::ime_session_tests::rich_editor();
+    let block = app.0.state().editable_at(0).unwrap().id();
+    app.0
+        .set_selection(
+            fret_rich_doc::DocPoint::new(block, 2),
+            fret_rich_doc::DocPoint::new(block, 0),
+        )
+        .unwrap();
+    app.sync_custom_ime(SURFACE, &mut ui, &mut text);
+    let node = ui.custom_ime().unwrap().node();
+    let event = InputEvent::ImePreedit {
+        text: "ni".into(),
+        selection_utf16: None,
+    };
+    let req = crate::text_surface::ime_request(ui.custom_ime().unwrap(), &event).unwrap();
+    assert!(matches!(
+        req,
+        fret_core::text::TextInputRequest::SetMarkedText {
+            replace_range_utf16: None,
+            ..
+        }
+    ));
+
+    let mut cache = ImeCache {
+        target: ImeTarget::current(SURFACE, &ui),
+        occupant: ui.tree.occupant_id(node),
+        ..Default::default()
+    };
+    cache.handoff.enabled_for(cache.target);
+    let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+    cache.imm_document = Some(stamp);
+    cache.windows_stamp = Some(stamp.token());
+    let outcome = stamp
+        .apply_ime_input_with_target(&mut ui, &mut app, &mut text, &event, &[])
+        .unwrap();
+    assert!(
+        cache
+            .record_imm32_input(&ui, stamp, &event, outcome)
+            .shadow_valid
+    );
+    assert_eq!(ui.custom_ime().unwrap().surrounding_text(), "nitail");
+    let mut platform = FakeIme {
+        stamp: stamp.token(),
+        on_complete: Some("你".into()),
+        ..Default::default()
+    };
+    assert!(cache.drain_imm32_completion(&mut ui, &mut platform, &mut app, &mut text));
+    assert_eq!(app.0.state().editable_at(0).unwrap().text(), "你tail");
+}
+
+#[test]
 fn linked_imm32_completion_advances_the_same_document() {
     let id = SurfaceId::ROOT;
     for primary in [Some(0), Some(1), None] {

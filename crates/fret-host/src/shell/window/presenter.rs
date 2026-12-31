@@ -112,13 +112,13 @@ impl SurfaceSchedule {
             self.glyph_peer_retries = 0;
         }
         self.glyph_due = match pressure {
-            GlyphAtlasPressure::None | GlyphAtlasPressure::WorkQuota => None,
             GlyphAtlasPressure::AwaitingSubmit => Some(now + Duration::from_millis(16)),
             GlyphAtlasPressure::PinnedByPeer => {
                 let delay = Duration::from_millis(16 << self.glyph_peer_retries);
                 self.glyph_peer_retries = (self.glyph_peer_retries + 1).min(4);
                 Some(now + delay)
             }
+            _ => None,
         };
         pressure == GlyphAtlasPressure::WorkQuota
     }
@@ -546,6 +546,8 @@ fn peer_pinned_glyphs_schedule_bounded_retries() {
         schedule.wake(now, || panic!("early redraw")),
         Some(now + Duration::from_millis(16))
     );
+    assert!(!schedule.defer_glyphs(GlyphAtlasPressure::BudgetExhausted, now));
+    assert!(schedule.glyph_due.is_none());
     assert!(!schedule.defer_glyphs(GlyphAtlasPressure::None, now));
     assert_eq!(schedule.wake(now, || panic!("unexpected redraw")), None);
 }

@@ -745,6 +745,8 @@ tree_columns! {
         pub(crate) child_lists: SparseSecondaryMap<NodeId, SmallVec<[NodeId; 4]>>,
         pub(crate) text_styles: SparseSecondaryMap<NodeId, TextStyle>
             => "Borrows the node's explicit text style, when one is set." text_style -> Option<&TextStyle>,
+        pub(crate) text_glyph_modifiers: SparseSecondaryMap<NodeId, crate::text::TextGlyphModifier>
+            => "Borrows the node's paint-only glyph callback." text_glyph_modifier -> Option<&crate::text::TextGlyphModifier>,
         pub(crate) text_alignments: SparseSecondaryMap<NodeId, TextVerticalAlign>,
         pub(crate) material_parameters: SparseSecondaryMap<NodeId, MaterialParameters>,
         pub(crate) material_paint_leases: SparseSecondaryMap<NodeId, crate::MaterialPaintLease>,
@@ -2556,7 +2558,8 @@ impl UiTree {
             return false;
         }
         let flags = match prop {
-            "caret-color" | "selection-color" | "placeholder-color" | "text-effect" => Dirty::PAINT,
+            "caret-color" | "selection-color" | "placeholder-color" | "text-effect"
+            | "text-render-mode" => Dirty::PAINT,
             "visible-chars" | "visible-ratio" | "visible-chars-mode"
                 if !old_reveal_shapes && !shapes_reveal(style) =>
             {
@@ -2583,8 +2586,12 @@ impl UiTree {
         true
     }
 
-    fn track_text_effect(&mut self, id: NodeId, has_effect: bool) {
-        if has_effect {
+    pub(crate) fn track_text_effect(&mut self, id: NodeId, has_effect: bool) {
+        if has_effect
+            || self
+                .text_glyph_modifier(id)
+                .is_some_and(|m| m.is_animated())
+        {
             self.text_effect_nodes.insert(id);
         } else if !self.text_effect_nodes.is_empty() {
             self.text_effect_nodes.remove(&id);

@@ -38,6 +38,7 @@ mod target;
 use background::Background;
 use input::DragMode;
 use layout::LayoutWork;
+pub use layout::{PreeditUnderline, preedit_underlines};
 
 /// Opaque registration returned by the view for later removal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,7 +204,8 @@ impl EditorView {
             Box::new(FretGrammar),
         )
     }
-    fn attach(
+    /// Attach with the supplied configuration in effect before initial syntax work.
+    pub fn attach(
         store: SharedEditorStore,
         key: ViewKey,
         config: EditorViewConfig,
@@ -1199,4 +1201,100 @@ fn decimal_digits(mut n: usize) -> usize {
         digits += 1;
     }
     digits
+}
+
+impl EditorView {
+    /// Whether the primary caret occupies the first visual row in the prepared layout.
+    pub fn is_at_first_visual_line(&self) -> bool {
+        self.at_visual_edge(false)
+    }
+    /// Whether the primary caret occupies the last visual row in the prepared layout.
+    pub fn is_at_last_visual_line(&self) -> bool {
+        self.at_visual_edge(true)
+    }
+    fn at_visual_edge(&self, last: bool) -> bool {
+        let caret = self.selection.primary();
+        let folds = self.viewport.folds();
+        let visible = folds.doc_line_to_visible(self.rope.byte_to_line(caret.head));
+        let edge = if last {
+            folds
+                .visible_line_count(self.rope.line_count())
+                .saturating_sub(1)
+        } else {
+            0
+        };
+        if visible != edge || !self.is_attached() {
+            return false;
+        }
+        if !self.config.word_wrap {
+            return true;
+        }
+        let Some(range) = self
+            .rope
+            .line_content_range(folds.visible_line_to_doc(edge))
+        else {
+            return false;
+        };
+        let (byte, affinity) = if last {
+            (range.end, VisualAffinity::Upstream)
+        } else {
+            (range.start, VisualAffinity::Downstream)
+        };
+        self.frame
+            .byte_rect(caret.head, caret.affinity)
+            .zip(self.frame.byte_rect(byte, affinity))
+            .is_some_and(|(a, b)| (a.y - b.y).abs() < 0.01)
+    }
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use super::*;
+    #[test]
+    fn syntax_waits_for_the_owner() {
+        let mut v = EditorView::new(
+            "one\ntwo\nthree",
+            EditorViewConfig::default().with(|c| c.deferred_syntax = true),
+            EditorTheme::dark(),
+        );
+        assert_eq!(v.syntax_lines_scanned(), 0);
+        v.set_grammar(Box::new(FretGrammar));
+        for edit in [false, true] {
+            if edit {
+                v.insert_text("new", BeforeInputKind::InsertText, 1)
+                    .unwrap();
+            }
+            assert!(v.background_pending());
+            assert_eq!(v.syntax_lines_scanned(), 0);
+            while v.advance_background_work(StepBudget::new(1, 256, 256)) {}
+            assert!(v.syntax_pass().is_some());
+            assert!(v.syntax_lines_scanned() > 0);
+        }
+    }
+    #[test]
+    fn visual_edges_include_wraps_and_skip_folded_tail() {
+        let mut v = EditorView::new(
+            "one two three four five six seven eight nine ten\nsecond\nlast",
+            EditorViewConfig::default().with(|c| {
+                c.show_gutter = false;
+                c.show_minimap = false;
+                c.word_wrap = true
+            }),
+            EditorTheme::dark(),
+        );
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let bounds = Rect::new(0., 0., 110., 500.);
+        v.prepare_frame(bounds, &mut cache);
+        assert!(v.is_at_first_visual_line());
+        assert!(!v.is_at_last_visual_line());
+        v.set_selection(SelectionSet::caret(
+            v.rope().line_content_range(0).unwrap().end,
+        ));
+        v.prepare_frame(bounds, &mut cache);
+        assert!(!v.is_at_first_visual_line());
+        assert!(!v.is_at_last_visual_line());
+        v.toggle_fold_range(FoldRange::new(0, 2));
+        v.prepare_frame(bounds, &mut cache);
+        assert!(v.is_at_last_visual_line());
+    }
 }

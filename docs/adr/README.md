@@ -58,3 +58,4 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | [ADR-0030](./0030-live-code-editor-surface-and-viewport-projection.md) | Live Virtualized Code Editor Surface and Viewport Projection | Accepted |
 | [ADR-0031](./0031-appearance-transitions-and-local-portal-containment.md) | Appearance Transition Snapping and Local Portal Containment | Accepted |
 | [ADR-0032](./0032-intrinsic-schema-emit-firewall-and-pso-cache-abi.md) | Single-Source Intrinsic Schema, `hir_emit` Firewall, Heap Worklists, Keyed Table Masks, and PSO-Cache `.fretb` ABI | Accepted |
+| [ADR-0034](./0034-wysiwyg-block-document-engine.md) | WYSIWYG Block-Document Kernel and Virtualized Rich Editor | Accepted |

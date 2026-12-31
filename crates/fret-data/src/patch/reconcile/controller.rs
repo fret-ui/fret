@@ -188,7 +188,7 @@ impl ResidentMountCandidate<'_> {
             |bundle| {
                 bundle
                     .staged(id)
-                    .map_or_else(ThemeStack::new, |id| bundle.mount().row_theme_names(id))
+                    .map_or_else(ThemeStack::default, |id| bundle.mount().row_theme_names(id))
             },
         )
     }

@@ -117,7 +117,7 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) mode: ReconcileMode,
     pub(crate) reset: bool,
     pub(crate) force: bool,
-    pub(crate) inherited_themes: Option<&'a [u64]>,
+    pub(crate) inherited_themes: Option<(&'a [u64], &'a super::RootStyle)>,
     pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
     pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
     pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
@@ -240,6 +240,7 @@ pub(crate) enum PreparedBundleUpdate {
 }
 
 pub(crate) struct ThemeUpdate {
+    style: super::RootStyle,
     names: SmallVec<[u64; 4]>,
     changed: SmallVec<[super::pools::Address; 8]>,
 }
@@ -475,11 +476,14 @@ impl MountedBundle {
             .map(|plan| plan.map(PreparedBundleUpdate::Structure))
     }
 
-    fn prepare_theme_update(&self, names: &[u64]) -> Option<ThemeUpdate> {
-        let changed = self
-            .bundle
-            .pools
-            .theme_delta(&self.bundle.inherited_row_themes, names);
+    fn prepare_theme_update(
+        &self,
+        (names, style): (&[u64], &super::RootStyle),
+    ) -> Option<ThemeUpdate> {
+        let changed = self.bundle.pools.theme_delta(
+            (&self.bundle.inherited_row_themes, self.root_style()),
+            (names, style),
+        );
         if changed.iter().any(|&(schema, _)| {
             let schema = usize::from(schema);
             self.bundle.structural_theme_schemas[schema / 64] & (1 << (schema % 64)) != 0
@@ -493,6 +497,7 @@ impl MountedBundle {
             return None;
         }
         Some(ThemeUpdate {
+            style: style.clone(),
             names: SmallVec::from_slice(names),
             changed,
         })
@@ -504,6 +509,8 @@ impl MountedBundle {
         store: &mut DataStore,
         update: ThemeUpdate,
     ) -> Result<(), BundleError> {
+        self.scratch.token_readbacks.dirty |= self.root_style().patch != update.style.patch;
+        self.bundle.root_style = update.style;
         self.bundle.inherited_row_themes = update.names;
         self.refresh_event_inherited_themes();
         if !update.changed.is_empty() {
@@ -728,8 +735,10 @@ impl MountedBundle {
                 .cloned()
                 .collect::<Vec<_>>(),
             profile: self.host.inputs.profile,
+            row_context: None,
             inherited_row_themes: reconcile
                 .inherited_themes
+                .map(|(names, _)| names)
                 .unwrap_or(&self.bundle.inherited_row_themes),
             sandbox: self
                 .bundle

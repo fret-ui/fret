@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 use std::{
     num::NonZeroU32,
     sync::{Arc, LazyLock},
@@ -709,4 +711,50 @@ pub(crate) struct Editor {
     rect: [f32; 3],
     purpose: &'static str,
     marked: bool,
+}
+
+#[cfg(test)]
+#[test]
+fn playground_presets_mount_and_paint_untrusted() {
+    let ui: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/InterVariable.ttf").as_slice(),
+    );
+    let mono: Arc<[u8]> = Arc::from(
+        include_bytes!("../../../registries/fret-ui-app/fonts/JetBrainsMonoVariable.ttf")
+            .as_slice(),
+    );
+    macro_rules! preset {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!("../../demos/playground/presets/", $name, ".fret")),
+            )
+        };
+    }
+    for (name, source) in [
+        preset!("backdrop-blur"),
+        preset!("dual-skin"),
+        preset!("focus-draft"),
+        preset!("game-hud"),
+        preset!("nova-themes"),
+        preset!("virtual-list"),
+    ] {
+        let mut text = TextLayoutCache::new();
+        for font in [&ui, &mono] {
+            assert_ne!(text.register_font_bytes(font), 0, "{name}");
+        }
+        let mut session = Session::new(text, false, false);
+        let blueprint = crate::source::read(source, &session.policy, &ui, &mono)
+            .unwrap_or_else(|issues| panic!("{name} produced {} source diagnostics", issues.len()));
+        session
+            .reload(blueprint)
+            .unwrap_or_else(|_| panic!("{name} produced a mount diagnostic"));
+        assert!(session.root().is_some(), "{name}");
+        let frame = session.tick(16.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            frame.repainted && !session.list.commands().is_empty(),
+            "{name}"
+        );
+        assert!(session.list.is_balanced(), "{name}");
+    }
 }

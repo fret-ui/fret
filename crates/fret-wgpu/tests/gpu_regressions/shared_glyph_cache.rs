@@ -323,6 +323,48 @@ fn five_hundred_world_surfaces_share_a_watermarked_frame() {
 }
 
 #[test]
+fn optional_coverage_cannot_turn_an_mtsdf_quota_into_a_budget_drop() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    renderer.set_glyph_atlas_budget(GlyphAtlasBudget::new(1, 4 << 20));
+    let cache = renderer.glyph_cache();
+    let fonts = Fonts(cache.clone());
+    let mut state = renderer.create_pass_state();
+    let mut draw = DrawList::new();
+    let mut second = glyph(1, 'B');
+    second.x += 32.;
+    draw.push_glyph_run(&[glyph(1, 'A'), second], Color::WHITE);
+    let mut budget = FrameGlyphBudget::default();
+    budget.max_mtsdf = 1;
+    for complete in [false, true] {
+        cache.begin_frame(budget);
+        let config = PrepareConfig::new()
+            .with_fonts(&fonts)
+            .with_text_render_mode(TextRenderMode::Mtsdf)
+            .with_allow_provisional_coverage(true);
+        let stats = renderer
+            .prepare_with(&mut state, &queue, &draw, TARGET, SCREEN, config)
+            .unwrap();
+        assert_eq!(stats.glyph_instances, 1 + u32::from(complete));
+        assert_eq!(stats.atlas_pages, 1);
+        assert_eq!(stats.provisional_glyph_substitutions, 0);
+        assert_eq!(stats.budget_dropped_glyphs, 0);
+        assert_eq!(stats.deferred_glyph_rasters, u32::from(!complete));
+        assert!(!state.has_budget_dropped_glyphs());
+        assert_eq!(state.has_deferred_glyphs(), !complete);
+        assert_eq!(
+            state.glyph_atlas_pressure(),
+            if complete {
+                GlyphAtlasPressure::None
+            } else {
+                GlyphAtlasPressure::WorkQuota
+            }
+        );
+    }
+    cache.end_frame();
+}
+
+#[test]
 fn four_families_remain_resident_and_provisional_coverage_retries() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -594,14 +636,16 @@ fn restricted_runs_never_populate_public_or_loading_caches() {
             offset: [0.; 2],
             stroke_width: 0.,
             gradient: None,
-            tint_color_glyphs: false,
+            flags: Default::default(),
         };
         let stats = renderer
             .prepare_with_resolver(pass, &queue, &draw, TARGET, SCREEN, &fonts)
             .unwrap();
-        assert_eq!(stats.glyph_instances, 1);
         assert_eq!(renderer.glyph_atlas_page_count(), 0);
-        if matches!(source, GlyphRunSource::PrivateText { .. }) {
+        let is_private = matches!(source, GlyphRunSource::PrivateText { .. });
+        assert_eq!(stats.glyph_instances, u32::from(!is_private));
+        if is_private {
+            assert_eq!(stats.private_atlas_pages, 1);
             assert_eq!(
                 (
                     stats.atlas_rasterizations,

@@ -1464,6 +1464,8 @@ dependencies = [
  "fret-platform-macos",
  "fret-platform-windows",
  "fret-render",
+ "fret-rich-doc",
+ "fret-rich-editor",
  "fret-syntax",
  "fret-table",
  "fret-test",
@@ -1551,6 +1553,30 @@ dependencies = [
  "skrifa",
  "smallvec",
  "zeno",
+]
+
+[[package]]
+name = "fret-rich-doc"
+version = "0.1.0"
+dependencies = [
+ "fret-editor-core",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "smol_str",
+ "thiserror 2.0.24",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fret-rich-editor"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-editor",
+ "fret-render",
+ "fret-rich-doc",
 ]
 
 [[package]]
@@ -3507,6 +3533,17 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
+]
 
 [[package]]
 name = "pxfm"

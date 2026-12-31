@@ -8,6 +8,8 @@ mod document;
 mod edit;
 mod effect;
 mod filter;
+mod font_db;
+pub use font_db::*;
 mod geometry;
 mod gestures;
 mod history;
@@ -48,12 +50,16 @@ pub use decoration::{InlayDecoration, LineDecoration, MarkDecoration, TextDecora
 pub(crate) use document::ActiveDocument;
 pub use document::{DocumentSelection, DocumentTextPoint};
 pub use edit::{grapheme_ceil, grapheme_floor, next_grapheme_boundary, prev_grapheme_boundary};
-pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
+pub use effect::{
+    GlyphModifierContext, GlyphModifierOutput, TextEffect, TextGlyphModifier, TextModifierRange,
+    TextModifierUnit,
+};
 pub use filter::{
     BeforeInputDecision, BeforeInputEvent, BeforeInputHook, BeforeInputKind, BeforeInputPolicy,
     BeforeInputText, FilterMode, InputCharset, InputEdit, InputRejection, InputRewrite,
     InputRewriter, InputTextContext, InputTransformation, InputValidator,
 };
+pub use fret_render::TextRenderMode;
 pub use geometry::{Caret, PreparedTextGeometry};
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
 pub use reveal::{
@@ -320,6 +326,15 @@ text_styles! {
     text_box_trim: TextBoxTrim = TextBoxTrim::Auto; "text-box-trim" =>
         parse_enum!(value, TextBoxTrim, "auto" => Auto, "none" => None,
             "cap-alphabetic" => CapAlphabetic, "cap-baseline" => CapBaseline),
+    /// Raster policy for glyph passes. Automatic runs inherit the backend default.
+    render_mode: TextRenderMode = TextRenderMode::Auto; "text-render-mode" => match value.as_str()? {
+        "auto" => TextRenderMode::Auto,
+        "coverage" => TextRenderMode::Coverage,
+        "sdf" => TextRenderMode::Sdf,
+        "mtsdf" => TextRenderMode::Mtsdf,
+        "pixel-crisp" => TextRenderMode::PixelCrisp { base_ppem: 0, world_aa: false },
+        _ => return None,
+    },
     /// Optional offset shadow painted under glyphs.
     shadow: Option<TextShadow> = None,
     /// Optional stroke painted around glyph outlines.
@@ -450,6 +465,7 @@ impl ResolvedTextStyle<'_> {
         self.caret_color = None;
         self.selection_color = None;
         self.placeholder_color = None;
+        self.render_mode = TextRenderMode::Auto;
         self.text_effect = None;
         self.text_modifier_range = None;
         self.inline_token_paints = &[];

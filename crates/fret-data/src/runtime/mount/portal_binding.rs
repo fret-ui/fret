@@ -798,10 +798,7 @@ impl MountedBundle {
                 |env| env.viewport,
             );
             let units = PixelUnits {
-                density: self
-                    .host
-                    .environment
-                    .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
+                density: self.hud_density(Some(index), self.host.environment),
                 view,
                 basis: fret_core::layout::PercentBasis::MinEdge,
                 bounds: view.size,

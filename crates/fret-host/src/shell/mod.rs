@@ -515,6 +515,7 @@ records! {
         shared_store: Option<fret_data::SharedReadStore>,
         native_preedit: Option<window::NativePreedit>,
         custom_ime: Option<ImePublication>,
+        pub(crate) input_batch: Option<crate::text_surface::InputBatch>,
         custom_ime_discard: Option<PendingDiscard>,
     }
 }
@@ -694,6 +695,7 @@ impl HostedSurface {
                 shared_store: None,
                 native_preedit: None,
                 custom_ime: None,
+                input_batch: None,
                 custom_ime_discard: None,
             }
         };

@@ -2324,6 +2324,11 @@ class BoundaryReportTests(unittest.TestCase):
             relative = path.relative_to(check_boundaries.ROOT).as_posix()
             if relative in manifests:
                 return manifests[relative]
+            if relative == "kits/Cargo.toml":
+                return {"workspace": {"dependencies": {"pulldown-cmark": {"version": "0.13", "default-features": False}}}}
+            if relative == "kits/fret-rich-doc/Cargo.toml":
+                return {"lints": {"rust": {"unsafe_code": "forbid"}},
+                        "dependencies": {"pulldown-cmark": {"workspace": True, "optional": True}}}
             if path.name == "fret.toml" or relative == "editors/tree-sitter-fret/Cargo.toml":
                 return self.read_facade(path)
             if relative == "Cargo.toml":
@@ -2499,6 +2504,80 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("forbidden headless dependency: parley", stderr)
         self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
 
+    def test_rich_editor_isolation(self):
+        root = "fret-rich-editor"
+        self.assertEqual(check_boundaries.KIT_DEPS[root], {"fret-rich-doc", "fret-editor", "fret-core", "fret-render"})
+        for name in ("fret-editor", "fret-rich-doc", "fret-render", "fret-core", "fret-base", "fret-data",
+                     "fret-loader", "fret-compiler", "fret-host", "fret-wgpu", "fret-cpu", "fret-editor-treesitter",
+                     "fret-platform-linux", "winit"):
+            with self.subTest(name=name):
+                tree = f"0 {root} v1\n1 helper v1\n2 {name} v1\n"
+                status, _, stderr, _ = self.report(trees={(root, "all", "normal,build"): tree})
+                self.assertEqual(status, int(name not in check_boundaries.KIT_DEPS[root]), stderr)
+        path = check_boundaries.ROOT / "kits/fret-rich-editor/src/lib.rs"
+        for code, count in (("fn paint() {}", 0), ("fn paint() { UiTree::new(); }", 1), ("struct TsfEdit;", 1)):
+            errors = []
+            check_boundaries.check_runtime_sources({path: code}, errors)
+            check_boundaries.check_host_ime_sources({path: code}, errors)
+            self.assertEqual(len(errors), count, errors)
+
+    def test_rich_document_headless_features(self):
+        root = "fret-rich-doc"
+        self.assertEqual(check_boundaries.KIT_DEPS[root], {"fret-editor-core"})
+        self.assertIn(root, check_boundaries.RUNTIME_SOURCE_CRATES)
+        for dependency, violations in (("fret-editor-core", 0), ("smallvec", 0), ("serde", 5),
+                                       ("serde_json", 5), ("pulldown-cmark", 4), ("unicase", 4), ("fret-core", 7), ("tree-sitter", 7),
+                                       ("winit-core", 7), ("vello", 7), ("wayland-client", 7),
+                                       ("tokio", 7), ("tower-lsp-server", 7),
+                                       ("parley", 7), ("winit", 7), ("fret-host", 7)):
+            with self.subTest(dependency=dependency):
+                tree = f"0 {root} v1\n1 helper v1\n2 {dependency} v1\n"
+                status, _, stderr, commands = self.report(trees={(root, "all", "normal,build"): tree})
+                self.assertEqual(status, int(bool(violations)), stderr)
+                self.assertEqual(stderr.count(f"forbidden headless dependency: {dependency}"), violations)
+                self.assertTrue(any(root in c and "--all-features" in c and "normal,build" in c for c in commands))
+
+    def test_rich_document_feature_isolation(self):
+        for feature, forbidden in (("html", "pulldown-cmark"), ("html", "unicase"),
+                                   ("html", "serde"), ("markdown", "serde_json"),
+                                   ("--all-features", "getopts"), ("--all-features", "pulldown-cmark-escape")):
+            def tree(*args):
+                return f"1 {forbidden} v1" if feature in args else ""
+            with patch.object(check_boundaries.CargoQueries, "output", side_effect=tree):
+                errors = []
+                check_boundaries.check_dependency_closures(check_boundaries.CargoQueries(), "kits/Cargo.toml",
+                                                            {"fret-rich-doc"}, errors)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(feature, errors[0])
+                self.assertIn(forbidden, errors[0])
+
+    def test_markdown_dependency_must_inherit_optional_minimal_parser(self):
+        shared = {"default-features": False}
+        local = {"workspace": True, "optional": True}
+        for workspace, member in (({}, local), ({"default-features": True}, local),
+                                  (shared, {"workspace": True}), (shared, {"optional": True}),
+                                  (shared, dict(local, **{"default-features": True}))):
+            errors = []
+            check_boundaries.check_markdown_dependency(
+                {"workspace": {"dependencies": {"pulldown-cmark": workspace}}},
+                {"dependencies": {"pulldown-cmark": member}}, errors)
+            self.assertTrue(errors)
+
+    def test_markdown_dependency_rejects_explicit_parser_features(self):
+        for feature in ("default", "html", "getopts"):
+            for inherited in (True, False):
+                with self.subTest(feature=feature, inherited=inherited):
+                    shared = {"default-features": False}
+                    local = {"workspace": True, "optional": True}
+                    dep = shared if inherited else local
+                    dep["features"] = [feature]
+                    errors = []
+                    check_boundaries.check_markdown_dependency(
+                        {"workspace": {"dependencies": {"pulldown-cmark": shared}}},
+                        {"dependencies": {"pulldown-cmark": local}}, errors)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(feature, errors[0])
+
     def test_editor_kernel_only_admits_unicode_segmentation(self):
         root = "fret-editor-core"
         for dep in ("fret-core", "wgpu", "tree-sitter", "arbitrary-new-dep"):
@@ -2537,7 +2616,7 @@ class BoundaryReportTests(unittest.TestCase):
         status, _, stderr, _ = self.report(dependencies={name: [{"name": "fret-editor"}]})
         self.assertEqual(status, 1)
         self.assertIn("disallowed internal dependencies ['fret-editor']", stderr)
-        for root in ("fret-editor-core", "fret-editor", "fret-host", "fret-web-player"):
+        for root in ("fret-rich-doc", "fret-editor-core", "fret-editor", "fret-host", "fret-web-player"):
             for dep in ("tree-sitter", "tree-sitter-fret", name):
                 with self.subTest(root=root, dep=dep):
                     status, _, stderr, commands = self.report(trees={
@@ -2657,6 +2736,7 @@ class BoundaryReportTests(unittest.TestCase):
             with self.subTest(section=section):
                 status, _, stderr, _ = self.report(manifests={
                     "kits/Cargo.toml": {"workspace": {"dependencies": {
+                        "pulldown-cmark": {"version": "0.13", "default-features": False},
                         "codec": "1", "layout": {"package": "dockspace", "version": "0.9.0"},
                     }}},
                     "kits/fret-dockspace/Cargo.toml": {
@@ -2676,6 +2756,7 @@ class BoundaryReportTests(unittest.TestCase):
             with self.subTest(version=version):
                 status, _, stderr, _ = self.report(manifests={
                     "kits/Cargo.toml": {"workspace": {"dependencies": {
+                        "pulldown-cmark": {"version": "0.13", "default-features": False},
                         "layout": {"package": "taffy", "version": "0.16"}, "dockspace": "0.9.0",
                     }}},
                     "kits/fret-dockspace/Cargo.toml": {
@@ -3070,7 +3151,7 @@ class BoundaryReportTests(unittest.TestCase):
         }, {
             *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector')),
             *(('kits/Cargo.toml', root) for root in ('fret-fluent', 'fret-dockspace', 'fret-dopesheet', 'fret-grid', 'fret-table',
-                                                  'fret-datetime', 'fret-editor', 'fret-game', 'fret-graph', 'fret-timeline',
+                                                  'fret-datetime', 'fret-editor', 'fret-rich-editor', 'fret-game', 'fret-graph', 'fret-timeline',
                                                   'fret-ui-assets')),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
         })
@@ -3273,7 +3354,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(
                     {command[command.index("--package") + 1] for command in commands
                      if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
-                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"},
+                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-rich-doc", "fret-editor-core", "fret-editor-ai", "fret-editor-diff", "fret-editor-lsp"},
                 )
 
     def test_closures_do_not_join_mutually_exclusive_target_edges(self):
@@ -3583,9 +3664,33 @@ class BoundaryReportTests(unittest.TestCase):
             self.assertTrue(any(expected in err for err in bad), f"missing {expected!r} in:\n" + "\n".join(bad))
         self.assertEqual(len(bad), len(expected_substrings), "\n".join(bad))
 
+    def test_rich_editor_gpu_check_matches_ci(self):
+        import shlex
+        import verify
+        workflow = (check_boundaries.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        commands = [tuple(shlex.split(line.split("run:", 1)[1])) for line in workflow.splitlines()
+                    if "run: cargo test" in line and "gpu_rich_editor_parity" in line]
+        self.assertEqual(len(commands), 1)
+        self.assertEqual([cmd for cmd in verify.GPU_CHECKS if "fret-rich-editor" in cmd], commands)
+
+    def test_wasm_runner_honors_host_override_without_node(self):
+        import verify
+        with patch.object(verify.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Node.js"):
+                verify.wasm_runner({})
+            self.assertEqual(verify.wasm_runner({verify.WASM_RUNNER: "custom-runner"}), "custom-runner")
+        with patch.object(verify.shutil, "which", return_value="node"):
+            self.assertEqual(verify.wasm_runner({}), "node tests/wasm.cjs")
+
     def test_verify_wasm_kits_matches_ci_workflow(self):
         import verify as verify_tool
         verify_tool.check_wasm_kits()
+
+        for group, checks in (("local_checks", verify_tool.WASM_CHECKS), ("lint_checks", verify_tool.LINT_CHECKS)):
+            filtered = tuple(c for c in checks if not (c[1] in {"test", "clippy"} and "html" in c
+                                                       and verify_tool.WASM[1] in c))
+            with self.assertRaises(RuntimeError):
+                verify_tool.check_wasm_kits(**{group: filtered})
 
         # Dropping the default-features fret-editor-ai package from the kit matrix must fail.
         without_default_ai = tuple(

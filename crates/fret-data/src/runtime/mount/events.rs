@@ -39,6 +39,7 @@ type ThemeScopes = BTreeMap<usize, ThemeScope>;
 
 #[derive(Debug, Clone)]
 struct ThemeScope {
+    hud_factor: f32,
     parent: Option<usize>,
     themes: SmallVec<[u64; 4]>,
 }
@@ -167,6 +168,7 @@ struct EventInputs {
     frames: Vec<Frame>,
     theme_scopes: ThemeScopes,
     inherited_themes: SmallVec<[u64; 4]>,
+    root_style: super::RootStyle,
     environment: Option<SurfaceEnvironment>,
     input_roles: Vec<(SmolStr, SeatId)>,
     presentation_seat: SeatId,
@@ -1549,22 +1551,23 @@ impl MountedBundle {
                     self.bundle
                         .nodes
                         .indexed()
-                        .filter_map(|(index, node)| {
-                            node.theme_scope.map(|_| {
-                                (
-                                    index,
-                                    ThemeScope {
-                                        parent: self.nearest_theme_index(node.theme_parent),
-                                        themes: node.themes.clone(),
-                                    },
-                                )
-                            })
+                        .filter(|(_, node)| node.has_lexical_style())
+                        .map(|(index, node)| {
+                            (
+                                index,
+                                ThemeScope {
+                                    hud_factor: node.effective_hud_scale,
+                                    parent: self.nearest_theme_index(node.theme_parent),
+                                    themes: node.themes.clone(),
+                                },
+                            )
                         })
                         .collect()
                 } else {
                     ThemeScopes::new()
                 },
                 inherited_themes: self.bundle.inherited_row_themes.clone(),
+                root_style: self.root_style().clone(),
                 environment: self.host.environment,
                 input_roles: self.host.inputs.input_roles.clone(),
                 presentation_seat: self.host.inputs.presentation_seat,
@@ -2089,6 +2092,7 @@ impl MountedBundle {
         {
             scope.image.update_snapshot(|snapshot| {
                 if let Some(themes) = snapshot.theme_scopes.get_mut(&index) {
+                    themes.hud_factor = self.bundle.nodes[index].effective_hud_scale;
                     themes.themes.clone_from(&self.bundle.nodes[index].themes);
                 }
             });
@@ -2098,6 +2102,7 @@ impl MountedBundle {
     pub(super) fn refresh_event_inherited_themes(&self) {
         if let Some(scope) = &self.bundle.lifecycle.events.event_scope {
             scope.image.update_snapshot(|snapshot| {
+                snapshot.root_style.clone_from(self.root_style());
                 snapshot
                     .inherited_themes
                     .clone_from(&self.bundle.inherited_row_themes);
@@ -3026,25 +3031,23 @@ impl<'a> Inputs<'a> {
         .is_some_and(|path| self.store.privacy(path) == Some(PathPrivacy::Secret))
     }
 
-    fn token(&self, schema: u16, slot: u16) -> Option<pools::Token> {
+    fn token(&self, schema: u16, slot: u16) -> Option<pools::ResolvedToken<'_>> {
+        let mut address = (schema, slot);
         let scopes = std::iter::successors(
             self.theme_scope
                 .and_then(|scope| self.snapshot.theme_scopes.get(&scope)),
             |scope| self.snapshot.theme_scopes.get(&scope.parent?),
         );
         for scope in scopes {
-            if let Some(value) = self
-                .image
-                .pools
-                .theme_override(&scope.themes, (schema, slot))
-            {
-                return Some(value);
+            if let Some(value) = self.image.pools.theme_override(&scope.themes, &mut address) {
+                return Some(pools::TokenValue::Packed(value));
             }
         }
-        self.image
-            .pools
-            .theme_override(&self.snapshot.inherited_themes, (schema, slot))
-            .or_else(|| self.image.pools.value(schema, slot, None))
+        self.image.pools.root_token(
+            &self.snapshot.inherited_themes,
+            &self.snapshot.root_style,
+            address,
+        )
     }
 }
 
@@ -3142,13 +3145,22 @@ impl vm::VmInputs for Inputs<'_> {
                 }
                 OP_LOAD_TOKEN if a < 2 => crate::runtime::builtin_token_input(
                     self.environment,
+                    self.density(),
                     a,
                     b,
                     self.rtl,
                     self.tree.reduced_motion(),
                 )?,
                 OP_LOAD_TOKEN => {
-                    let token = self.token(a, b)?;
+                    let token = match self.token(a, b)? {
+                        pools::TokenValue::Packed(value) => value,
+                        pools::TokenValue::Text(text) => {
+                            return Some(vm::InputValue {
+                                ty,
+                                value: vm::Input::Text(text),
+                            });
+                        }
+                    };
                     match token.tag {
                         0 => vm::Input::PremultipliedColor(token.words.map(f32::from_bits)),
                         9 => vm::Input::Text(self.image.bundle.string(token.words[0])?),
@@ -3202,9 +3214,14 @@ impl vm::VmInputs for Inputs<'_> {
         )
     }
 
-    fn density(&self) -> f32 {
-        self.environment
-            .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale)
+    fn density(&self) -> vm::UnitScale {
+        let factor = self
+            .theme_scope
+            .and_then(|i| self.snapshot.theme_scopes.get(&i))
+            .map(|scope| scope.hud_factor)
+            .or(self.snapshot.root_style.scale)
+            .unwrap_or(1.0);
+        vm::UnitScale::new(self.environment, factor)
     }
 
     fn allow_mod_hdr_headroom(&self) -> bool {

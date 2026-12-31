@@ -229,6 +229,41 @@ pub struct ChangeDesc {
 }
 
 impl ChangeDesc {
+    /// Transport a replacement without absorbing concurrent changes. At a
+    /// shared insertion gap, `None` rejects the ambiguous order.
+    pub fn map_disjoint(
+        &self,
+        range: Range<usize>,
+        shared_gap: Option<MapAssoc>,
+    ) -> Result<Range<usize>, ChangeError> {
+        validate_range(self.length(), range.start, range.end)?;
+        let mut side = MapAssoc::After;
+        for r in self.iter_changed_ranges() {
+            if range.is_empty() && range.start == r.old_from {
+                side = if r.old_from == r.old_to {
+                    shared_gap.ok_or(ChangeError::OverlappingEdits {
+                        prev_to: r.old_to,
+                        next_from: range.start,
+                    })?
+                } else {
+                    MapAssoc::Before
+                };
+            }
+            if range.start < r.old_to && range.end > r.old_from {
+                return Err(ChangeError::OverlappingEdits {
+                    prev_to: r.old_to,
+                    next_from: range.start,
+                });
+            }
+        }
+        let start = self.map_pos(range.start, side);
+        Ok(start..if range.is_empty() {
+            start
+        } else {
+            self.map_pos(range.end, MapAssoc::Before)
+        })
+    }
+
     /// Constructs an identity change over a document of `doc_len` bytes.
     #[must_use]
     pub fn empty(doc_len: usize) -> Self {
@@ -1124,18 +1159,22 @@ fn sorted_edits<T>(
     let mut sorted: Vec<_> = edits.into_iter().collect();
     for edit in &sorted {
         let (from, to) = bounds(edit);
-        if from > to {
-            return Err(ChangeError::InvalidRange { from, to });
-        }
-        if to > doc_len {
-            return Err(ChangeError::OutOfBounds {
-                offset: to,
-                doc_len,
-            });
-        }
+        validate_range(doc_len, from, to)?;
     }
     sorted.sort_by_key(bounds);
     Ok(sorted)
+}
+fn validate_range(doc_len: usize, from: usize, to: usize) -> Result<(), ChangeError> {
+    if from > to {
+        return Err(ChangeError::InvalidRange { from, to });
+    }
+    if to > doc_len {
+        return Err(ChangeError::OutOfBounds {
+            offset: to,
+            doc_len,
+        });
+    }
+    Ok(())
 }
 fn check_overlap(prev_to: usize, next_from: usize) -> Result<(), ChangeError> {
     if next_from < prev_to {
@@ -1211,6 +1250,40 @@ impl ChangeSet {
         })
     }
 
+    /// Rebase disjoint edits, including validation points hidden by normalization.
+    /// `shared_gap` orders coincident insertions, or rejects them when absent.
+    pub fn remap_over(
+        &self,
+        other: &ChangeDesc,
+        shared_gap: Option<MapAssoc>,
+    ) -> Result<Self, ChangeError> {
+        if self.length() != other.length() {
+            return Err(ChangeError::LengthMismatch {
+                expected: self.length(),
+                actual: other.length(),
+            });
+        }
+        if other.is_empty() {
+            return Ok(self.clone());
+        }
+        let edits = self
+            .edits()
+            .map(|e| {
+                let r = other.map_disjoint(e.from..e.to, shared_gap)?;
+                Ok(TextEdit::replace(r.start, r.end, e.insert))
+            })
+            .collect::<Result<Vec<_>, ChangeError>>()?;
+        let mut mapped = Self::from_edits(other.new_length(), edits)?;
+        for &split in &self.split_boundaries {
+            mapped
+                .split_boundaries
+                .push(other.map_disjoint(split..split, shared_gap)?.start);
+        }
+        mapped.split_boundaries.sort_unstable();
+        mapped.split_boundaries.dedup();
+        Ok(mapped)
+    }
+
     /// Borrows the underlying length-only [`ChangeDesc`].
     #[inline]
     #[must_use]
@@ -1269,9 +1342,9 @@ impl ChangeSet {
 
     /// Estimates heap bytes retained by this change set (text, section table, and hidden splits).
     #[inline]
-    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> usize {
         self.inserted.capacity()
-            + self.desc.sections.capacity() * std::mem::size_of::<ChangeSection>()
+            + self.desc.retained_bytes()
             + self.split_boundaries.capacity() * std::mem::size_of::<usize>()
     }
 
@@ -1693,4 +1766,30 @@ fn sorted_nested_endpoints_visit_each_section_at_most_once_plus_one_per_endpoint
         visits <= changes.desc().sections().len() + 2 * n,
         "{visits}"
     );
+}
+
+#[test]
+fn remap_preserves_validation_points_inside_normalized_deletes() {
+    for (source, valid) in [("你", false), ("aé", true)] {
+        let edits = ChangeSet::from_edits(
+            3,
+            [TextEdit::replace(0, 1, ""), TextEdit::replace(1, 3, "")],
+        )
+        .unwrap();
+        for prefix in ["", "left"] {
+            let over =
+                ChangeDesc::from_edits(3, [ChangeSpec::replace(0, 0, prefix.len())]).unwrap();
+            let mapped = edits.remap_over(&over, Some(MapAssoc::After)).unwrap();
+            assert_eq!(mapped.split_boundaries(), &[1 + prefix.len()]);
+            let result = mapped.apply(&format!("{prefix}{source}"));
+            if valid {
+                assert_eq!(result.unwrap(), prefix);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(ChangeError::InvalidUtf8Boundary { .. })
+                ));
+            }
+        }
+    }
 }

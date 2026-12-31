@@ -574,6 +574,13 @@ fn secret_glyphs_and_utf16_geometry_use_the_same_grapheme_map() {
     assert!(tree.text_edit(field).unwrap().draft().is_empty());
     tree.set_text_authoritative_str(field, "Ae\u{301}💖Z")
         .unwrap();
+    tree.set_text_glyph_modifier(
+        field,
+        Some(fret_core::text::TextGlyphModifier::new(|_| {
+            panic!("private text reached glyph callback")
+        })),
+    )
+    .unwrap();
     assert!(tree.set_focus_in(field, field));
     solve(&mut tree, &mut text);
     extract_draw_list(
