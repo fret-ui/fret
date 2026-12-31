@@ -12,6 +12,7 @@ use fret_loader::{
     OP_LOAD_CONTEXT, OP_LOAD_EXTERN, OP_LOAD_PARAM, OP_LOAD_STATE, OP_PHI_MERGE, OP_SELECT,
     blake3_64,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -126,12 +127,15 @@ pub(super) fn virtual_sources(
 #[derive(Clone)]
 pub(super) struct DisplayTemplate {
     pub(super) item_group: bool,
+    pub(super) structural_branch: bool,
     pub(super) record: u32,
     pub(super) tag: SmolStr,
     pub(super) defaults: Arc<NodeDefaults>,
     pub(super) input_role: Option<SmolStr>,
     pub(super) props: Vec<super::Property>,
     pub(super) direct: style::DirectPlan,
+    pub(super) initial: Option<Arc<style::InitialPlan>>,
+    pub(super) features: super::dirty::Features,
 }
 
 impl DisplayTemplate {
@@ -147,7 +151,8 @@ impl DisplayTemplate {
             tag: self.tag,
             defaults: self.defaults,
             input_role: self.input_role,
-            features: super::dirty::Features::read(&self.props),
+            features: self.features,
+            initial: self.initial,
             props: self.props,
             direct: self.direct,
             node,
@@ -164,7 +169,7 @@ impl DisplayTemplate {
             registered_tag: None,
             positional: true,
             keyed_row: true,
-            structural_branch: false,
+            structural_branch: self.structural_branch,
             writebacks: Default::default(),
             local_hud_scale: 1.0,
             effective_hud_scale: 1.0,
@@ -258,7 +263,29 @@ pub(super) fn initial_theme_scope(
         .ok_or_else(|| QUOTA.into())
 }
 
+/// Only local value actuals have a frame-independent winner. Spreads,
+/// optional ports and writes must consult the actual caller each time.
+struct PrimitiveRecord {
+    props: Vec<super::Property>,
+    body: Option<usize>,
+    event_body: Option<usize>,
+    direct: style::DirectPlan,
+    initial: Option<Arc<style::InitialPlan>>,
+    features: super::dirty::Features,
+    key: Option<usize>,
+}
+
+struct Argument {
+    slot: u16,
+    name: SmolStr,
+    default: Option<Binding>,
+    mode: u16,
+    actuals: SmallVec<[Actual; 1]>,
+}
+
 struct Build<'a> {
+    primitives: FxHashMap<(u16, usize), Arc<PrimitiveRecord>>,
+    calls: FxHashMap<(u16, usize), Arc<[Argument]>>,
     attachments: super::attachments::Cursor,
     mount: &'a mut MountedBundle,
     tree: &'a mut UiTree,
@@ -982,6 +1009,8 @@ impl<'a> Build<'a> {
             input_roles,
             attachments: Default::default(),
             defaults: BTreeMap::new(),
+            primitives: Default::default(),
+            calls: Default::default(),
             branches: Vec::new(),
             loop_dags: Vec::new(),
             scopes: Vec::new(),
@@ -1288,14 +1317,34 @@ impl<'a> Build<'a> {
             identity = identity.scoped(projection_id);
         }
         let bundle = self.mount.bundle.program.clone();
-        let params = parameters(&bundle, definition)?;
-        let actuals = caller
-            .and_then(|(instance, record)| {
-                let caller = self.mount.bundle.instances.get(instance)?;
-                let owner = self.mount.bundle.rom.owners.get(&caller.owner)?;
-                Some(actual_properties(owner, record))
-            })
-            .unwrap_or_default();
+        let site = caller.map(|(frame, record)| (self.mount.bundle.instances[frame].owner, record));
+        let params = if let Some(linked) = site.and_then(|site| self.calls.get(&site)) {
+            Arc::clone(linked)
+        } else {
+            let actuals = site
+                .map(|(caller, record)| {
+                    actual_properties(&self.mount.bundle.rom.owners[&caller], record)
+                })
+                .unwrap_or_default();
+            let linked: Arc<[Argument]> = parameters(&bundle, definition)?
+                .into_iter()
+                .map(|(slot, name, default, mode)| Argument {
+                    slot,
+                    name: name.into(),
+                    default,
+                    mode,
+                    actuals: actuals
+                        .iter()
+                        .copied()
+                        .filter(|a| bundle.string(a.value.name) == Some(name))
+                        .collect(),
+                })
+                .collect();
+            if let Some(site) = site {
+                self.calls.insert(site, Arc::clone(&linked));
+            }
+            linked
+        };
         self.mount.bundle.instances.push(Instance {
             owner,
             identity,
@@ -1309,7 +1358,9 @@ impl<'a> Build<'a> {
                 .collect(),
             ..Instance::default()
         });
-        for (slot, name, default, mode) in params {
+        for param in params.iter() {
+            let (slot, name, default, mode) =
+                (param.slot, param.name.as_str(), param.default, param.mode);
             let value = if let Some((_, value)) = provided.iter().find(|(n, _)| *n == name) {
                 self.mount.bundle.instances[id].provided.push(slot);
                 if mode == 0 {
@@ -1334,10 +1385,10 @@ impl<'a> Build<'a> {
                     )
                 }
             } else if let Some((parent, _)) = caller
-                && let Some(actual) = actuals.iter().find(|actual| {
-                    bundle.string(actual.value.name) == Some(name)
-                        && self.has_actual(parent, **actual)
-                })
+                && let Some(actual) = param
+                    .actuals
+                    .iter()
+                    .find(|actual| self.has_actual(parent, **actual))
             {
                 let channel = self.write_channel(parent, *actual);
                 self.mount.bundle.instances[id].provided.push(slot);
@@ -2390,62 +2441,87 @@ impl<'a> Build<'a> {
                     })
             })
             .map(|(name, _)| SmolStr::new(name));
+        let site_key = (owner.id, index);
+        let local = controller.is_none() && site.root_directives.is_empty();
+        let linked = local
+            .then(|| self.primitives.get(&site_key).cloned())
+            .flatten();
         let mut writebacks = Vec::new();
-        let actuals = self.projected_actuals(owner, index, site.instance);
-        let mut props = Vec::with_capacity(actuals.len());
-        for (instance, actual) in actuals {
-            if !self.has_actual(instance, actual) {
-                continue;
-            }
-            if let Some(name) = bundle.string(actual.value.name) {
-                let property = style::property_key(tag, name);
-                writebacks.retain(|(key, _)| key != &property);
-                props.retain(|previous: &super::Property| {
-                    bundle
-                        .string(previous.binding.name)
-                        .is_none_or(|name| style::property_key(tag, name) != property)
-                });
-                if let Some(binding) = self.write_channel(instance, actual) {
-                    if secret && !binding.fields.is_empty() {
-                        return Err(super::mount_error(
-                            "E410",
-                            "secret text editor cannot bind a composite field projection; bind a dedicated string state or host path",
-                        ));
-                    }
-                    writebacks.push((property, binding));
-                }
-            }
-            props.push(super::Property::linked(actual.value, instance));
-        }
-        let owner = self.owner(site)?;
         let mut portal_host = false;
-        let mut body = None;
-        for (directive, _) in owner.node_directives(index) {
-            collect_directive(
-                owner,
-                directive,
-                site.instance,
-                &bundle,
-                &mut props,
-                &mut portal_host,
-                &SmallVec::new(),
-            );
-        }
-        for (child, _) in owner
-            .children(index)
-            .filter(|(_, record)| record.tag == rom::NODE_BODY)
-        {
-            collect_body(
-                owner,
-                child,
-                site.instance,
-                &mut props,
-                &bundle,
-                &mut portal_host,
-                SmallVec::new(),
-            );
-            body = Some(child);
-        }
+        let mut cacheable = false;
+        let (mut props, body) = if let Some(linked) = &linked {
+            let mut props = linked.props.clone();
+            for prop in &mut props {
+                prop.instance = site.instance;
+            }
+            (props, linked.body)
+        } else {
+            let actuals = self.projected_actuals(owner, index, site.instance);
+            cacheable = local
+                && actuals.iter().all(|(_, a)| a.flags & 3 < 2)
+                && !actual_records(owner, index).any(|(_, r)| r.tag == rom::ROOT_SPREAD);
+            // Walk backwards so the last supplied declaration wins, preserving
+            // declaration order for aliases and overlapping style shorthands.
+            let mut seen = FxHashSet::default();
+            let mut props = Vec::with_capacity(actuals.len());
+            for (instance, actual) in actuals.into_iter().rev() {
+                if !self.has_actual(instance, actual) {
+                    continue;
+                }
+                if let Some(name) = bundle.string(actual.value.name) {
+                    let property = style::property_key(tag, name);
+                    let winner = seen.insert(property.clone());
+                    // Validate every writer, including one shadowed by an override.
+                    if let Some(binding) = self.write_channel(instance, actual) {
+                        if secret && !binding.fields.is_empty() {
+                            return Err(super::mount_error(
+                                "E410",
+                                "secret text editor cannot bind a composite field projection; bind a dedicated string state or host path",
+                            ));
+                        }
+                        if winner {
+                            writebacks.push((property, binding));
+                        }
+                    }
+                    if !winner {
+                        continue;
+                    }
+                }
+                props.push(super::Property::linked(actual.value, instance));
+            }
+            props.reverse();
+            writebacks.reverse();
+            let owner = self.owner(site)?;
+            let mut body = None;
+            for (directive, _) in owner.node_directives(index) {
+                collect_directive(
+                    owner,
+                    directive,
+                    site.instance,
+                    &bundle,
+                    &mut props,
+                    &mut portal_host,
+                    &SmallVec::new(),
+                );
+            }
+            for (child, _) in owner
+                .children(index)
+                .filter(|(_, record)| record.tag == rom::NODE_BODY)
+            {
+                collect_body(
+                    owner,
+                    child,
+                    site.instance,
+                    &mut props,
+                    &bundle,
+                    &mut portal_host,
+                    SmallVec::new(),
+                );
+                body = Some(child);
+            }
+            (props, body)
+        };
+        let owner = self.owner(site)?;
         let mut metadata = self
             .mount
             .bundle
@@ -2474,8 +2550,10 @@ impl<'a> Build<'a> {
                 &SmallVec::new(),
             );
         }
-        let event_body =
-            body.filter(|&body| owner.children(body).any(|(_, item)| item.tag == rom::ON));
+        let event_body = linked.as_ref().map_or_else(
+            || body.filter(|&body| owner.children(body).any(|(_, item)| item.tag == rom::ON)),
+            |p| p.event_body,
+        );
         let tag = SmolStr::new(tag);
         let spec = crate::schema::registered_tag(&self.mount.bundle.tags, &tag);
         let registered_tag = spec.and_then(|spec| {
@@ -2487,8 +2565,10 @@ impl<'a> Build<'a> {
                 .position(|tag| std::ptr::eq(tag, spec))?;
             std::num::NonZeroU32::new(u32::try_from(index + 1).ok()?)
         });
-        for prop in &mut props {
-            prop.capture = style::Capture::link(spec, &tag, &bundle, prop.binding);
+        if linked.is_none() {
+            for prop in &mut props {
+                prop.capture = style::Capture::link(spec, &tag, &bundle, prop.binding);
+            }
         }
         let host_container = tag == "host_slot" || spec.is_some();
         let node_record = u32::try_from(index).map_err(|_| QUOTA)?;
@@ -2496,15 +2576,22 @@ impl<'a> Build<'a> {
             validate_host_properties(&bundle, spec, &props, (owner.id, node_record))?;
         }
         let mut initial = |name| {
-            props
-                .iter()
-                .rev()
-                .find(|prop| self.mount.bundle.program.string(prop.binding.name) == Some(name))
-                .and_then(|prop| {
-                    let input =
-                        style::Inputs::app(self.mount, self.store, Some(prop.instance), None, None);
-                    style::owned(&self.mount.bundle.program, prop.binding, &input, self.tree)
-                })
+            if let Some(record) = &linked {
+                (name == "key")
+                    .then_some(record.key)
+                    .flatten()
+                    .map(|i| &props[i])
+            } else {
+                props
+                    .iter()
+                    .rev()
+                    .find(|prop| bundle.string(prop.binding.name) == Some(name))
+            }
+            .and_then(|prop| {
+                let input =
+                    style::Inputs::app(self.mount, self.store, Some(prop.instance), None, None);
+                style::owned(&self.mount.bundle.program, prop.binding, &input, self.tree)
+            })
         };
         let node_key = initial("key");
         let host_slot = if tag == "host_slot" {
@@ -2539,10 +2626,15 @@ impl<'a> Build<'a> {
             ),
         };
         let has_theme = !metadata.patches.is_empty()
-            || props
-                .iter()
-                .any(|p| self.mount.bundle.program.string(p.binding.name) == Some("@theme:apply"));
-        let visual_sources = style::visual_sources(&self.mount.bundle.program, &props);
+            || linked.is_none()
+                && props.iter().any(|p| {
+                    self.mount.bundle.program.string(p.binding.name) == Some("@theme:apply")
+                });
+        let visual_sources = if linked.is_some() {
+            Vec::new()
+        } else {
+            style::visual_sources(&bundle, &props)
+        };
         let defaults = self.defaults.entry(defaults_key).or_insert_with(|| {
             let (mut kind, mut style) = style::primitive(symbol, defaults_key.1);
             let spec = spec.or_else(|| crate::schema::builtin_tag(&tag));
@@ -2597,9 +2689,10 @@ impl<'a> Build<'a> {
             .filter(|(_, record)| record.tag == rom::PART && record.flags == 1)
             .map(|(_, part)| part.symbol)
             .collect::<SmallVec<[u32; 1]>>();
-        if props
-            .iter()
-            .any(|prop| bundle.string(prop.binding.name) == Some("@portal:to"))
+        if linked.is_none()
+            && props
+                .iter()
+                .any(|prop| bundle.string(prop.binding.name) == Some("@portal:to"))
         {
             self.mount
                 .bundle
@@ -2608,12 +2701,14 @@ impl<'a> Build<'a> {
                 .portal_sites
                 .push(parent);
         }
-        if props.iter().any(|prop| {
-            matches!(
-                bundle.string(prop.binding.name),
-                Some("@attach_to:" | "@attach_to:target")
-            )
-        }) {
+        if linked.is_none()
+            && props.iter().any(|prop| {
+                matches!(
+                    bundle.string(prop.binding.name),
+                    Some("@attach_to:" | "@attach_to:target")
+                )
+            })
+        {
             self.mount
                 .bundle
                 .lifecycle
@@ -2644,13 +2739,50 @@ impl<'a> Build<'a> {
                 .sites
                 .insert(parent, metadata);
         }
+        let (direct, features, initial) = if let Some(record) = linked {
+            (record.direct, record.features, record.initial.clone())
+        } else {
+            let direct = style::DirectPlan::link(&bundle, &props);
+            let features = super::dirty::Features::read(&props);
+            let mut initial = None;
+            if cacheable
+                && !host_container
+                && !portal_host
+                && visual_sources.is_empty()
+                && props.iter().all(|p| {
+                    p.directive.is_none()
+                        && p.guards.is_empty()
+                        && p.binding.key.builtin().is_some()
+                })
+            {
+                initial = style::InitialPlan::link(self.mount, &tag, &props);
+                self.primitives.insert(
+                    site_key,
+                    Arc::new(PrimitiveRecord {
+                        props: props.clone(),
+                        body,
+                        event_body,
+                        direct,
+                        features,
+                        initial: initial.clone(),
+                        key: props
+                            .iter()
+                            .rposition(|prop| bundle.string(prop.binding.name) == Some("key")),
+                    }),
+                );
+            }
+            (direct, features, initial)
+        };
         let template = DisplayTemplate {
+            structural_branch: site.structural_branch,
             item_group,
             record: node_record,
             tag,
             defaults: Arc::clone(defaults),
             input_role,
-            direct: style::DirectPlan::link(&bundle, &props),
+            direct,
+            features,
+            initial,
             props,
         };
         self.mount.bundle.nodes.push(Retained {
@@ -2663,7 +2795,6 @@ impl<'a> Build<'a> {
             registered_tag,
             positional: handle.is_none(),
             keyed_row: site.keyed_row,
-            structural_branch: site.structural_branch,
             writebacks: writebacks.into_boxed_slice(),
             theme_parent: site.theme_parent,
             visual_sources,
@@ -4239,10 +4370,15 @@ pub(super) fn site_identity(
         let [a, b, c, d, e, f, g, h, ..] = hash.finalize();
         u64::from_le_bytes([a, b, c, d, e, f, g, h])
     };
-    Ok(SiteIdentity {
-        reload: identity(instance.reload, &site.site_ordinal.to_le_bytes()),
-        streaming: identity(instance.streaming, &site.streaming_site.to_le_bytes()),
-    })
+    let reload = identity(instance.reload, &site.site_ordinal.to_le_bytes());
+    // Handled sites omit the lexical suffix. Anonymous sites encode different
+    // widths (u32 and u64), even when their ordinals happen to compare equal.
+    let streaming = if handle.is_some() && instance.reload == instance.streaming {
+        reload
+    } else {
+        identity(instance.streaming, &site.streaming_site.to_le_bytes())
+    };
+    Ok(SiteIdentity { reload, streaming })
 }
 
 fn scoped_identity(identity: u64, scope: u64) -> u64 {

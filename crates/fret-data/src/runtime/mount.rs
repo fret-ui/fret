@@ -1143,6 +1143,7 @@ struct Retained {
     host_container: bool,
     registered_tag: Option<std::num::NonZeroU32>,
     direct: style::DirectPlan,
+    initial: Option<Arc<style::InitialPlan>>,
     positional: bool,
     keyed_row: bool,
     structural_branch: bool,
@@ -1947,7 +1948,22 @@ impl FretBundle {
                 return Ok(build::InstantiationOutcome::Complete);
             }
             mounted.install_shortcuts(tree, store)?;
-            mounted.refresh(tree, store)?;
+            let defer_display = prior.is_some_and(|(old, r)| {
+                !r.mode.replaces_image()
+                    && !r.window_only
+                    && old.host.mods.is_empty()
+                    && mounted.bundle.sandbox.is_none()
+                    && mounted.bundle.virtual_windows.is_empty()
+                    && mounted.bundle.lifecycle.structure.portal_sites.is_empty()
+                    && mounted
+                        .bundle
+                        .lifecycle
+                        .structure
+                        .decorator_sites
+                        .is_empty()
+                    && !mounted.bundle.program.reads_containers()
+            });
+            mounted.refresh_candidate(tree, store, defer_display)?;
             mounted.refresh_virtual_geometry(tree, store)?;
             mounted.link_choreography(tree, store)?;
             mounted.install_layout_scopes(tree, store, previous)?;

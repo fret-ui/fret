@@ -2,16 +2,12 @@
 //! Prepare owns one immutable template and future ordinals. Only commit spawns.
 use super::*;
 use crate::runtime::mount::{
-    Binding, ParameterBinding, Property,
+    ParameterBinding,
     build::{DisplayTemplate, LoopInputs},
     dirty,
     events::RowEvents,
-    typography,
 };
-use fret_loader::{
-    OP_BRANCH_FALSE, OP_CONST_COLOR, OP_CONST_SCALAR, OP_LOAD_PSEUDO_STATE, OP_PHI_MERGE,
-    OP_PURE_ARITH, OP_SELECT,
-};
+use fret_loader::OP_LOAD_PSEUDO_STATE;
 
 pub(super) struct FrameTemplate {
     pub(super) caller: usize,
@@ -155,167 +151,6 @@ impl MountedBundle {
             })
     }
 
-    // The metrics pool also stores literal font sizes and weights. Only
-    // token-backed metrics require a theme link outside the display template.
-    fn display_pool(&self, binding: Binding) -> bool {
-        match binding.pool {
-            0 | 3 => true,
-            5 => typography::metric_tokens(&self.bundle.program, binding)
-                .next()
-                .is_none(),
-            _ => false,
-        }
-    }
-
-    // Preserve the cascade for skins. Only static layout and paint values and
-    // local pseudo guards may bypass candidate resource and topology checks.
-    fn display_skin(&self, dag: u32) -> bool {
-        let Some(constant) = rom::literal(&self.bundle.program, dag) else {
-            return false;
-        };
-        let crate::runtime::bundle::ConstantValue::Bits(id) = constant.value else {
-            return false;
-        };
-        let Ok(id) = u32::try_from(id) else {
-            return false;
-        };
-        let Some(skin) = self.bundle.rom.skins.get(&id) else {
-            return false;
-        };
-        let owner = &self.bundle.rom.owners[&skin.owner];
-        skin.parameters.is_empty()
-            && owner.records.iter().all(|record| match record.tag {
-                rom::SKIN | rom::SKIN_BODY => true,
-                rom::WHEN => {
-                    let conditions = owner.payload(record);
-                    !conditions.is_empty()
-                        && conditions.iter().all(|&dag| {
-                            !self.bundle.pools.contrast_guards.contains(&dag)
-                                && self.bundle.program.dag(dag).is_some_and(|d| {
-                                    d.sources().len() == 0
-                                        && d.ops.as_chunks::<8>().0.iter().all(|op| match op[0] {
-                                            OP_LOAD_PSEUDO_STATE => {
-                                                let mask = u32::from_le_bytes([
-                                                    op[2], op[3], op[4], op[5],
-                                                ]);
-                                                mask != 0
-                                                    && op[6..8] == [0, 0]
-                                                    && fret_loader::PseudoStateMask::from_raw(mask)
-                                                        .is_ok()
-                                                    && (self.bundle.program.wide_pseudo()
-                                                        || mask & (1 << 6) == 0)
-                                            }
-                                            OP_CONST_SCALAR | OP_PURE_ARITH | OP_BRANCH_FALSE
-                                            | OP_PHI_MERGE | OP_SELECT => true,
-                                            _ => false,
-                                        })
-                                })
-                        })
-                }
-                rom::PROPERTY => owner.refs(record).all(|b| {
-                    b.key.builtin().is_some_and(|key| {
-                        key.is_presentation_only()
-                            && key.mod_caps() != 0
-                            && !matches!(
-                                key,
-                                BuiltinProp::BgImage | BuiltinProp::Icon | BuiltinProp::HudScale
-                            )
-                    }) && self.display_pool(b)
-                        && self
-                            .bundle
-                            .rom
-                            .attachments
-                            .radius(b.owner_id, b.binding_index)
-                            .is_none_or(|radius| {
-                                matches!(radius, fret_loader::RomCornerRadiusSpec::Explicit(_))
-                            })
-                        && self.bundle.pools.binding_units(b) == 0
-                        && self
-                            .bundle
-                            .rom
-                            .split_lets(&self.bundle.program, b.dag)
-                            .is_empty()
-                        && self.bundle.program.dag(b.dag).is_some_and(|d| {
-                            d.sources().len() == 0
-                                && d.ops.as_chunks::<8>().0.iter().zip(d.reg_types).all(
-                                    |(op, &ty)| {
-                                        dirty::unit_mask(
-                                            &self.bundle.program,
-                                            d.const_base,
-                                            op,
-                                            ty,
-                                            matches!(
-                                                b.key.builtin(),
-                                                Some(BuiltinProp::W | BuiltinProp::H)
-                                            ),
-                                        ) == 0
-                                            && matches!(
-                                                op[0],
-                                                OP_CONST_COLOR
-                                                    | OP_CONST_SCALAR
-                                                    | fret_loader::OP_CONSTRUCT_SIZE
-                                                    | fret_loader::OP_MAKE_COMPOSITE
-                                                    | OP_PURE_ARITH
-                                                    | fret_loader::OP_PURE_CLAMP
-                                                    | fret_loader::OP_PURE_COLOR_OP
-                                            )
-                                    },
-                                )
-                        })
-                }),
-                _ => false,
-            })
-    }
-
-    // Fresh nodes run the full cascade. Admission only needs to exclude
-    // properties that require extra staging, resources or external links.
-    fn display_prop_admissible(&self, prop: &Property) -> bool {
-        use BuiltinProp::*;
-        let b = prop.binding;
-        if prop.directive.is_some() || !prop.guards.is_empty() || !self.display_pool(b) {
-            return false;
-        }
-        match b.key.builtin() {
-            Some(Skin) => return self.display_skin(b.dag),
-            Some(
-                Text | Content | W | H | Size | Bg | Color | Opacity | Radius | AlignX | AlignY
-                | Wrap | MaxLines | Pad | PadX | PadY | Gap | Hit | A11y | Selectable | FontSize
-                | FontWeight | Border | BorderBottom | BoxShadow,
-            ) => {}
-            _ => return false,
-        }
-        // Plain unit constants (including dp, rem and viewport units) are
-        // subscribed by link_nodes. Pooled expressions and tokens stay staged.
-        self.bundle
-            .rom
-            .split_lets(&self.bundle.program, b.dag)
-            .is_empty()
-            && self.bundle.program.dag(b.dag).is_some_and(|d| {
-                d.ops.as_chunks::<8>().0.iter().all(|op| {
-                    matches!(
-                        op[0],
-                        OP_CONST_SCALAR
-                            | OP_CONST_COLOR
-                            | OP_PURE_ARITH
-                            | OP_BRANCH_FALSE
-                            | OP_PHI_MERGE
-                            | OP_SELECT
-                            | OP_LOAD_PARAM
-                            | fret_loader::OP_LOAD_EXTERN
-                            | fret_loader::OP_LOAD_STATE
-                            | fret_loader::OP_LOAD_CONTEXT
-                            | fret_loader::OP_CONSTRUCT_SIZE
-                            | fret_loader::OP_FIELD_OR_TUPLE_GET
-                            | fret_loader::OP_EQ_NE_CMP
-                            | fret_loader::OP_FORMAT
-                            | fret_loader::OP_PURE_COLOR_OP
-                            | fret_loader::OP_PURE_CLAMP
-                            | fret_loader::OP_MAKE_COMPOSITE
-                    )
-                })
-            })
-    }
-
     pub(super) fn display_template(&self, tree: &UiTree, scope: usize, row: &Row) -> Option<Shape> {
         let frame = &self.bundle.instances[row.frames[0]];
         let anchor = &self.bundle.scopes[scope];
@@ -411,7 +246,6 @@ impl MountedBundle {
             if source == 0 && !body.contains(&(node.record as usize))
                 || !node.plain_display()
                 || !node.positional
-                || node.structural_branch
                 || !node.keyed_row
                 || node.theme_parent != node.parent
                 || tree.text_edit(node.node).is_some()
@@ -451,6 +285,9 @@ impl MountedBundle {
                 parent,
                 source,
                 DisplayTemplate {
+                    // The ROM proof excludes branches inside the row. Preserve
+                    // any branch inherited from the enclosing page on replay.
+                    structural_branch: node.structural_branch,
                     item_group: tree.is_item_group(node.node),
                     record: node.record,
                     tag: node.tag.clone(),
@@ -458,6 +295,8 @@ impl MountedBundle {
                     input_role: node.input_role.clone(),
                     props: node.props.clone(),
                     direct: node.direct,
+                    initial: node.initial.clone(),
+                    features: dirty::Features::read(&node.props),
                 },
             ));
         }

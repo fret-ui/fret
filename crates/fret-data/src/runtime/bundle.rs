@@ -477,6 +477,16 @@ impl FretBundle {
         self.0.verified.symbols.string_constants()
     }
 
+    pub(super) fn constant_dag(&self, id: u32) -> bool {
+        self.0
+            .verified
+            .dags
+            .constant
+            .get(id as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub(super) fn dag_count(&self) -> usize {
         self.0.verified.dags.len()
     }
@@ -632,6 +642,10 @@ impl FretBundle {
 
     pub(in crate::runtime) fn owner_uses_has_slot(&self, owner: u16) -> bool {
         self.0.verified.dags.owner_uses_has_slot(owner)
+    }
+
+    pub(super) fn reads_containers(&self) -> bool {
+        self.0.verified.dags.reads_containers
     }
 
     pub(super) fn reads_scroll_queries(&self) -> bool {

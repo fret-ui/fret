@@ -152,6 +152,19 @@ impl RetainedKeyedLoop {
                 row.roots.push(i);
             }
             row.nodes.push(i);
+            // Linked local display declarations have no node keys, scroll
+            // reads or media. Instance-level attachment checks still apply.
+            if node.initial.is_some()
+                && node.plain_display()
+                && !mount
+                    .bundle
+                    .lifecycle
+                    .structure
+                    .caller_styles
+                    .contains_key(&i)
+            {
+                continue;
+            }
             self.node_keys |= node.props.iter().any(|prop| {
                 prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
                     || mount.bundle.program.string(prop.binding.name) == Some("key")
@@ -178,7 +191,8 @@ impl RetainedKeyedLoop {
                 && node.visual_sources.is_empty()
                 && node.parts.is_empty()
                 && node.writebacks.is_empty()
-                && !Features::read(&node.props)
+                && !node
+                    .features
                     .has(Features::PORTAL | Features::FOCUS_REQUEST | Features::FOCUS_POLICY)
                 && !resources::is_texture_primitive(&node.tag)
                 && !matches!(node.tag.as_str(), "spacer" | "icon")
