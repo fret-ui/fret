@@ -472,7 +472,7 @@ impl<'a> Read<'_, 'a> {
             };
             match collection {
                 Collection::TextStyle(style, image, _) => {
-                    if style.present_mask & (1 << ordinal) == 0 {
+                    if style.present_mask() & (1 << ordinal) == 0 {
                         return Err(VmFault::Bounds);
                     }
                     // Same sparse ordinals as the compiler's canonical TextStyle record.
@@ -480,14 +480,14 @@ impl<'a> Read<'_, 'a> {
                     let input = match ordinal {
                         0 => Input::Text(
                             image
-                                .font_family(style.font_family_id)
+                                .font_family(style.font_family_id())
                                 .ok_or(VmFault::Bounds)?,
                         ),
                         1 | 6 if expected.id == TY_LENGTH_ID => {
                             let parts = if ordinal == 1 {
-                                style.font_size_parts
+                                style.font_size_parts()
                             } else {
-                                style.letter_spacing_parts
+                                style.letter_spacing_parts()
                             };
                             let length =
                                 LengthValue::from_pool(image, parts).ok_or(VmFault::Bounds)?;
@@ -496,22 +496,22 @@ impl<'a> Read<'_, 'a> {
                                 Payload::Length(self.scope.length(length)?),
                             ));
                         }
-                        2 => Input::Bits(u64::from(style.font_weight)),
-                        3 => {
-                            Input::Bits(f64::from(f32::from_bits(style.line_height_bits)).to_bits())
-                        }
-                        4 => keyword(if style.font_style == 0 {
+                        2 => Input::Bits(u64::from(style.font_weight())),
+                        3 => Input::Bits(
+                            f64::from(f32::from_bits(style.line_height_bits())).to_bits(),
+                        ),
+                        4 => keyword(if style.font_style() == 0 {
                             "normal"
                         } else {
                             "italic"
                         }),
-                        5 => keyword(if style.font_numeric == 0 {
+                        5 => keyword(if style.font_numeric() == 0 {
                             "proportional"
                         } else {
                             "tabular"
                         }),
-                        7 => Input::Text(image.locale(style.locale_id).ok_or(VmFault::Bounds)?),
-                        8 => keyword(if style.overflow_wrap == 0 {
+                        7 => Input::Text(image.locale(style.locale_id()).ok_or(VmFault::Bounds)?),
+                        8 => keyword(if style.overflow_wrap() == 0 {
                             "normal"
                         } else {
                             "anywhere"

@@ -367,16 +367,69 @@ pub fn extract_ttc_face<'a>(data: &'a [u8], face_index: u32) -> Result<Cow<'a, [
 /// Borrowed face and instance data used to rasterize a draw list's glyphs.
 #[derive(Debug, Clone, Copy)]
 pub struct FontSource<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) index: u32,
+    pub(crate) normalized_coords: &'a [i16],
+    pub(crate) embolden: bool,
+    pub(crate) skew_degrees: Option<f32>,
+}
+
+impl<'a> FontSource<'a> {
+    /// Sets the synthetic bold flag.
+    #[must_use]
+    pub const fn with_embolden(mut self, embolden: bool) -> Self {
+        self.embolden = embolden;
+        self
+    }
+
+    /// Sets the synthetic skew in degrees.
+    #[must_use]
+    pub const fn with_skew_degrees(mut self, skew_degrees: Option<f32>) -> Self {
+        self.skew_degrees = skew_degrees;
+        self
+    }
+
+    /// Borrows a font face with its variation coordinates and synthetic styles.
+    pub const fn new(
+        data: &'a [u8],
+        index: u32,
+        normalized_coords: &'a [i16],
+        embolden: bool,
+        skew_degrees: Option<f32>,
+    ) -> Self {
+        Self {
+            data,
+            index,
+            normalized_coords,
+            embolden,
+            skew_degrees,
+        }
+    }
+
     /// Bytes of the font file or font collection.
-    pub data: &'a [u8],
+    pub const fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
     /// Zero-based face index within `data`.
-    pub index: u32,
+    pub const fn index(&self) -> u32 {
+        self.index
+    }
+
     /// Variation coordinates in font axis order, normalized as signed 2.14 fixed point.
-    pub normalized_coords: &'a [i16],
+    pub const fn normalized_coords(&self) -> &'a [i16] {
+        self.normalized_coords
+    }
+
     /// Whether to apply synthetic bold when rasterizing the face.
-    pub embolden: bool,
+    pub const fn embolden(&self) -> bool {
+        self.embolden
+    }
+
     /// Optional synthetic skew angle in degrees.
-    pub skew_degrees: Option<f32>,
+    pub const fn skew_degrees(&self) -> Option<f32> {
+        self.skew_degrees
+    }
 }
 
 impl FontSource<'_> {

@@ -10,15 +10,7 @@ use fret_render::{
 const FONT: &[u8] = include_bytes!("../../../kits/fret-test/tests/fixtures/FiraMono-subset.ttf");
 
 fn fonts() -> impl FontResolver {
-    font_resolver(|id| {
-        (id == 1).then_some(FontSource {
-            data: FONT,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    })
+    font_resolver(|id| (id == 1).then_some(FontSource::new(FONT, 0, &[], false, None)))
 }
 
 fn prepare(builder: &mut PacketBuilder, list: &DrawList) -> FretRenderPacket {

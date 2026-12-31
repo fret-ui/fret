@@ -304,10 +304,10 @@ export component Main() {
         &mut ui.tree,
         &mut ui.store,
         rejected,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Selection not accepted".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Selection not accepted".into()
+        )),
     ));
     ui.base
         .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
@@ -1175,10 +1175,10 @@ fn an_accepted_or_rejected_receipt_replays_only_the_latest_focused_tab() {
                 revision: 10,
             }
         } else {
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Selection not accepted".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "veto".into(),
+                "Selection not accepted".into(),
+            ))
         };
         assert!(
             ui.base
@@ -1286,10 +1286,10 @@ fn rejected_activation_hands_off_to_a_live_seat_after_the_latest_focus_round_tri
         &mut ui.tree,
         &mut ui.store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Selection not accepted".into()
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Selection not accepted".into()
+        )),
     ));
     let actions = ui.actions();
     assert!(
@@ -1406,10 +1406,10 @@ fn manual_tab_rejection_releases_the_removed_selection_fallback_once() {
         &mut ui.tree,
         &mut ui.store,
         key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Selection rejected".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Selection rejected".into()
+        ))
     ));
     let fallback = ui.actions();
     assert!(

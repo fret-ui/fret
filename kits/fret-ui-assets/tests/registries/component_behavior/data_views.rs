@@ -542,7 +542,7 @@ fn datatable_readonly_sort_preserves_the_indicator_without_activation() {
         let [icon] = ui.draw_list().icons() else {
             panic!("expected one sort arrow")
         };
-        assert_eq!(icon.paths()[0].data, arrow.paths()[0].data);
+        assert_eq!(icon.paths()[0].data(), arrow.paths()[0].data());
         for column in [name, header(&ui, "Size")] {
             let node = ui.tree.semantic_node(column).unwrap();
             assert!(!node.flags.contains(SemanticsFlags::FOCUSABLE));

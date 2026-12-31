@@ -22,6 +22,7 @@ struct TreeObservers {
 
 /// The latest structural work counts. Fingerprints are left with the host observer.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FrameCounters {
     /// Nodes still present at the frame sample.
     pub live_nodes: usize,
@@ -162,14 +163,32 @@ impl DevTools {
 /// Dirty notification attributed to a specific retained node lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidation {
+    pub(crate) node: NodeId,
+    pub(crate) occupant: OccupantId,
+    pub(crate) flags: DirtyFlags,
+    pub(crate) cause: InvalidationCause,
+}
+
+impl Invalidation {
     /// Tree node marked dirty.
-    pub node: NodeId,
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Occupant at the time of the notification, guarding against slot reuse.
-    pub occupant: OccupantId,
+    pub const fn occupant(&self) -> OccupantId {
+        self.occupant
+    }
+
     /// Categories of work invalidated by this change.
-    pub flags: DirtyFlags,
+    pub const fn flags(&self) -> DirtyFlags {
+        self.flags
+    }
+
     /// Operation that triggered the dirty notification.
-    pub cause: InvalidationCause,
+    pub const fn cause(&self) -> InvalidationCause {
+        self.cause
+    }
 }
 
 #[derive(Default)]

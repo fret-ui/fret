@@ -44,6 +44,7 @@ impl OwnedProjection {
 
 /// Controller state supplied to a root or part's [`ProjectionSpec`].
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Projection {
     /// Pseudo-state bits to set within those owned by the rule.
     pub pseudo: PseudoState,
@@ -314,7 +315,7 @@ impl ControlProjector {
         node: NodeId,
         rules: &[ProjectionSpec],
         part: Option<PartId>,
-        mut projection: Projection,
+        projection: Projection,
         extra_attrs: &[(&'static str, SmolStr)],
         single_control: Option<Option<NodeId>>,
     ) -> bool {
@@ -324,28 +325,35 @@ impl ControlProjector {
         if self.tree != tree.id() || tree.kind(node).is_none() {
             return false;
         }
-        projection.semantics.role = rule.role;
-        projection.semantics.owned = rule.pseudo_states;
-        projection.semantics.state = projection.pseudo;
-        let orientation = projection.semantics.orientation;
+        let Projection {
+            pseudo,
+            state: data_state,
+            active,
+            scrubbing,
+            mut semantics,
+            attrs,
+        } = projection;
+        semantics.role = rule.role;
+        semantics.owned = rule.pseudo_states;
+        semantics.state = pseudo;
+        let orientation = semantics.orientation;
         if let Some(target) = single_control {
-            tree.set_control_semantics_with_target(node, projection.semantics, target);
+            tree.set_control_semantics_with_target(node, semantics, target);
         } else {
-            tree.set_control_semantics(node, Some(projection.semantics));
+            tree.set_control_semantics(node, Some(semantics));
         }
         let state = tree.pseudo_state(node);
         tree.retain_state_attr_channel(node, self.channel, rule.state_attrs);
         for &key in rule.state_attrs {
-            let value = projection
-                .attrs
+            let value = attrs
                 .iter()
                 .chain(extra_attrs.iter())
                 .find(|(name, _)| *name == key)
                 .map(|(_, value)| value.as_str())
                 .or_else(|| match key {
-                    "data-state" => projection.state,
-                    "data-active" => projection.active.then_some("true"),
-                    "data-scrubbing" => projection.scrubbing.then_some("true"),
+                    "data-state" => data_state,
+                    "data-active" => active.then_some("true"),
+                    "data-scrubbing" => scrubbing.then_some("true"),
                     "data-disabled" => state.contains(PseudoState::DISABLED).then_some("true"),
                     "data-invalid" => state.contains(PseudoState::INVALID).then_some("true"),
                     "data-orientation" => orientation.map(|orientation| match orientation {

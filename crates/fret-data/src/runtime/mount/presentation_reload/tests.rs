@@ -38,26 +38,26 @@ fn swap_two_ink_slots(source: &str) -> FretBundle {
     let original = FretBundle::from_fretb(&bytes, &profile).unwrap();
     let inks = original.section_entry(SectionKind::InkAndGradient).unwrap();
     let ink_start = inks.byte_offset as usize;
-    assert_eq!(SafeBytes(&bytes[ink_start..]).u32_le(0), Some(2));
+    assert_eq!(SafeBytes::new(&bytes[ink_start..]).u32_le(0), Some(2));
     let (first, second) = bytes[ink_start + 16..ink_start + 48].split_at_mut(16);
     first.swap_with_slice(second);
 
     let rom = rom::Templates::read(&original).unwrap();
     let section = original.section_entry(SectionKind::TemplateRom).unwrap();
     let raw = &mut bytes[section.byte_offset as usize..][..section.byte_len as usize];
-    let header = SafeBytes(raw);
+    let header = SafeBytes::new(raw);
     let components = header.count(0).unwrap();
     let globals = header.count(12).unwrap();
     let tables = header.count(4).unwrap() + header.count(8).unwrap();
     let mut cursor = 16;
     for (count, trailing_tables) in [(components, tables), (globals, 0)] {
         for _ in 0..count {
-            let header = SafeBytes(&raw[cursor..cursor + 16]);
+            let header = SafeBytes::new(&raw[cursor..cursor + 16]);
             let owner = &rom.owners[&header.short(0).unwrap()];
             let start = cursor + 16 + owner.record_bytes;
             cursor = start + 20 * owner.bindings.len();
             for row in raw[start..cursor].as_chunks_mut::<20>().0 {
-                let handle = SafeBytes(row).word(16).unwrap();
+                let handle = SafeBytes::new(row).word(16).unwrap();
                 if row[13] == 3 && InkSlotId(handle).is_static() {
                     row[16..].copy_from_slice(&(handle ^ 1).to_le_bytes());
                 }
@@ -350,7 +350,7 @@ export component Main() {
     let inks = original.section_entry(SectionKind::InkAndGradient).unwrap();
     let ink_start = inks.byte_offset as usize;
     let ink_len = inks.byte_len as usize;
-    assert_eq!(SafeBytes(&bytes[ink_start..]).u32_le(0), Some(2));
+    assert_eq!(SafeBytes::new(&bytes[ink_start..]).u32_le(0), Some(2));
     // Rewrite one binding in TemplateRom from handle 1 -> 0, leaving the second binding dangling on slot 1.
     let rom = rom::Templates::read(&original).unwrap();
     let rom_entry = original.section_entry(SectionKind::TemplateRom).unwrap();
@@ -359,16 +359,16 @@ export component Main() {
     let mut patched_one = false;
     {
         let raw = &mut bytes[rom_start..rom_start + rom_len];
-        let header = SafeBytes(raw);
+        let header = SafeBytes::new(raw);
         let components = header.count(0).unwrap();
         let mut cursor = 16;
         for _ in 0..components {
-            let header = SafeBytes(&raw[cursor..cursor + 16]);
+            let header = SafeBytes::new(&raw[cursor..cursor + 16]);
             let owner = &rom.owners[&header.short(0).unwrap()];
             let start = cursor + 16 + owner.record_bytes;
             cursor = start + 20 * owner.bindings.len();
             for row in raw[start..cursor].as_chunks_mut::<20>().0 {
-                let handle = SafeBytes(row).word(16).unwrap();
+                let handle = SafeBytes::new(row).word(16).unwrap();
                 if row[13] == 3 && handle == 1 && !patched_one {
                     row[16..].copy_from_slice(&0u32.to_le_bytes());
                     patched_one = true;
@@ -382,14 +382,14 @@ export component Main() {
     shrunk.extend_from_slice(&bytes[..ink_start + ink_len - 16]);
     shrunk.extend_from_slice(&bytes[ink_start + ink_len..]);
     shrunk[ink_start..ink_start + 4].copy_from_slice(&1u32.to_le_bytes());
-    let total_len = SafeBytes(&shrunk).u32_le(12).unwrap() - 16;
+    let total_len = SafeBytes::new(&shrunk).u32_le(12).unwrap() - 16;
     shrunk[12..16].copy_from_slice(&total_len.to_le_bytes());
-    let section_count = SafeBytes(&shrunk).u16_le(10).unwrap() as usize;
+    let section_count = SafeBytes::new(&shrunk).u16_le(10).unwrap() as usize;
     for index in 0..section_count {
         let off = FRETB_HEADER_LEN + index * fret_loader::SECTION_ENTRY_LEN;
-        let kind = SafeBytes(&shrunk).u16_le(off).unwrap();
-        let byte_offset = SafeBytes(&shrunk).u32_le(off + 8).unwrap() as usize;
-        let byte_len = SafeBytes(&shrunk).u32_le(off + 12).unwrap();
+        let kind = SafeBytes::new(&shrunk).u16_le(off).unwrap();
+        let byte_offset = SafeBytes::new(&shrunk).u32_le(off + 8).unwrap() as usize;
+        let byte_len = SafeBytes::new(&shrunk).u32_le(off + 12).unwrap();
         if kind == SectionKind::InkAndGradient as u16 {
             shrunk[off + 4..off + 8].copy_from_slice(&1u32.to_le_bytes());
             shrunk[off + 12..off + 16].copy_from_slice(&(byte_len - 16).to_le_bytes());

@@ -384,19 +384,14 @@ fn gradient_interpolation_uses_each_authored_space_and_premultiplies_stops() {
 
 #[test]
 fn shadow_stacks_preserve_order_and_apply_opacity_after_compositing() {
-    let outer = BoxShadow {
-        offset: [3.0, 0.0],
-        ..Default::default()
-    };
-    let inset = BoxShadow {
-        offset: [2.0, 0.0],
-        inset: true,
-        ..Default::default()
-    };
+    let outer = BoxShadow::default().with_offset([3.0, 0.0]);
+    let inset = BoxShadow::default()
+        .with_offset([2.0, 0.0])
+        .with_inset(true);
     let colors = [RED.modulate_alpha(0.5), BLUE.modulate_alpha(0.5)];
     let shadows = colors
         .into_iter()
-        .flat_map(|color| [BoxShadow { color, ..outer }, BoxShadow { color, ..inset }]);
+        .flat_map(|color| [outer.with_color(color), inset.with_color(color)]);
     let mut list = DrawList::new();
     add_quad(
         &mut list,
@@ -427,13 +422,9 @@ fn coincident_sharp_inset_hole_leaves_partial_padding_pixels_untinted() {
         QuadPaint::default().with(|paint| paint.corners = Corners::all(6.0)),
         QuadDecoration::default().with(|decoration| {
             decoration.background_clip = BackgroundClip::PaddingBox;
-            decoration.shadows = [BoxShadow {
-                inset: true,
-                color: BLUE,
-                ..Default::default()
-            }]
-            .into_iter()
-            .collect();
+            decoration.shadows = [BoxShadow::default().with_inset(true).with_color(BLUE)]
+                .into_iter()
+                .collect();
         }),
         1.0,
     );
@@ -452,12 +443,10 @@ fn hard_inset_spread_covers_whole_pixels_at_fractional_dpi() {
             BorderWidths::default(),
             QuadPaint::default(),
             QuadDecoration::default().with(|decoration| {
-                decoration.shadows = [BoxShadow {
-                    spread,
-                    color: BLUE,
-                    inset: true,
-                    ..Default::default()
-                }]
+                decoration.shadows = [BoxShadow::default()
+                    .with_spread(spread)
+                    .with_color(BLUE)
+                    .with_inset(true)]
                 .into_iter()
                 .collect();
             }),
@@ -489,11 +478,9 @@ fn hard_inset_spread_covers_whole_pixels_at_fractional_dpi() {
 fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
     let mut list = DrawList::new();
     let bounds = Rect::new(0.0, 0.0, 40.0, 32.0);
-    let shadow = BoxShadow {
-        color: BLUE.modulate_alpha(0.5),
-        blur: 2.0,
-        ..Default::default()
-    };
+    let shadow = BoxShadow::default()
+        .with_color(BLUE.modulate_alpha(0.5))
+        .with_blur(2.0);
     add_quad(
         &mut list,
         bounds,
@@ -505,16 +492,9 @@ fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
         }),
         QuadDecoration::default().with(|decoration| {
             decoration.background_clip = BackgroundClip::PaddingBox;
-            decoration.shadows = [
-                shadow,
-                BoxShadow {
-                    inset: true,
-                    spread: 1.0,
-                    ..shadow
-                },
-            ]
-            .into_iter()
-            .collect();
+            decoration.shadows = [shadow, shadow.with_inset(true).with_spread(1.0)]
+                .into_iter()
+                .collect();
         }),
         1.0,
     );
@@ -539,12 +519,7 @@ fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
         BorderWidths::default(),
         QuadPaint::default(),
         QuadDecoration::default().with(|decoration| {
-            decoration.shadows = [BoxShadow {
-                spread: -16.0,
-                ..shadow
-            }]
-            .into_iter()
-            .collect();
+            decoration.shadows = [shadow.with_spread(-16.0)].into_iter().collect();
         }),
         1.0,
     );

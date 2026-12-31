@@ -134,10 +134,9 @@ fn reload_fixtures_match_compiler_output() {
         ("src/right.fret", "scopes::Row@2"),
     ] {
         assert!(
-            result
-                .row_templates
-                .iter()
-                .any(|row| row.path == file && row.reference == "Row" && row.rom_entry == entry)
+            result.row_templates.iter().any(|row| row.path() == file
+                && row.reference() == "Row"
+                && row.rom_entry() == entry)
         );
     }
 }

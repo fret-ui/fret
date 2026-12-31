@@ -9,8 +9,8 @@ use fret_core::paint::{PaintCache, extract_draw_list};
 use fret_core::text::{Blob, GenericFamily, TextLayoutCache, TextStyle};
 use fret_core::{NodeKind, NodeStyle, UiTree};
 use fret_render::{
-    ClipShape, Color, DrawCmd, DrawList, FontSource, GlyphKey, PositionedGlyph, Rect, UiSurface,
-    font_resolver, next_font_namespace,
+    ClipShape, Color, DrawCmd, DrawList, GlyphKey, PositionedGlyph, Rect, UiSurface, font_resolver,
+    next_font_namespace,
 };
 use fret_wgpu::{BatchBreakReason, RenderError, UiPassState, WgpuUiRenderer};
 use std::sync::Arc;
@@ -813,12 +813,7 @@ fn a_wide_skewed_glyph_overhangs_the_clip_after_raster_downscaling() {
             &list,
             TARGET,
             SURFACE,
-            &font_resolver(|_| {
-                Some(FontSource {
-                    skew_degrees: Some(-85.0),
-                    ..regular_font(font)
-                })
-            }),
+            &font_resolver(|_| Some(regular_font(font).with_skew_degrees(Some(-85.0)))),
         )
         .unwrap();
     assert_eq!(stats.glyph_instances, 1);
@@ -879,7 +874,10 @@ fn empty_glyph_variants_reuse_recent_misses_without_growing_the_atlas() {
         .unwrap();
     let mut batch = DrawList::new();
     // Both lists resolve local font ID zero to the same immutable database.
-    batch.set_font_scope(fret_render::FontScope::new(list.font_scope().namespace, 0));
+    batch.set_font_scope(fret_render::FontScope::new(
+        list.font_scope().namespace(),
+        0,
+    ));
     let spaces: Vec<_> = (512..1535)
         .map(|size_px_q4| {
             space.key.size_px_q4 = size_px_q4;

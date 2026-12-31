@@ -609,10 +609,10 @@ fn controlled_drawer_dismiss_veto_recovers_to_the_active_snap_point() {
         &mut scene.tree,
         &mut scene.store,
         close,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Keep the drawer open".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Keep the drawer open".into()
+        )),
     ));
     assert_eq!(scene.drawer_offset(), release);
     assert_eq!(

@@ -216,10 +216,10 @@ fn shared_renderer_preserves_surface_focus_input_and_clips() {
         &mut app.tree,
         &mut store,
         edit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "conflict".into(),
-            message: "The document changed on disk".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "conflict".into(),
+            "The document changed on disk".into()
+        )),
     ));
 
     assert!(store.set(tint, UiValue::Color(TINTS[1])));
@@ -300,7 +300,7 @@ fn draw_lists_double_buffer_between_simulation_and_rendering() {
     let mut back = DrawList::new();
     hud.frame(&mut store, &mut front, 1);
     let first = front.cache_key();
-    let second_id = back.cache_key().id;
+    let second_id = back.cache_key().id();
 
     let begin_frame = Barrier::new(2);
     thread::scope(|scope| {
@@ -335,12 +335,12 @@ fn draw_lists_double_buffer_between_simulation_and_rendering() {
             hud.frame(&mut store, &mut back, index as u64 + 1);
             front = std::mem::replace(&mut back, retired.recv().unwrap());
         }
-        assert_eq!(back.cache_key().id, second_id);
-        assert_ne!(first.id, second_id);
-        assert_eq!(front.cache_key().id, first.id);
-        assert_ne!(front.cache_key().revision, first.revision);
+        assert_eq!(back.cache_key().id(), second_id);
+        assert_ne!(first.id(), second_id);
+        assert_eq!(front.cache_key().id(), first.id());
+        assert_ne!(front.cache_key().revision(), first.revision());
         publish.send(front).unwrap();
-        assert_eq!(retired.recv().unwrap().cache_key().id, first.id);
+        assert_eq!(retired.recv().unwrap().cache_key().id(), first.id());
         render.join().unwrap();
     });
 }

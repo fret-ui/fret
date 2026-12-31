@@ -410,25 +410,57 @@ impl InspectorSession {
 /// Borrowed draw streams and diagnostics for one independent inspector presentation.
 #[derive(Debug)]
 pub struct InspectorPass<'a> {
+    pub(crate) frame: Option<u64>,
+    pub(crate) rollback: Option<RollbackBanner<'a>>,
+    pub(crate) geometry: &'a DrawList,
+    pub(crate) panel: &'a DrawList,
+    pub(crate) fonts: &'a TextLayoutCache,
+}
+
+impl<'a> InspectorPass<'a> {
     /// Ordinal of the subject snapshot used to render this pass, if available.
-    pub frame: Option<u64>,
+    pub const fn frame(&self) -> Option<u64> {
+        self.frame
+    }
+
     /// Reload failure to display over the retained subject frame, if present.
-    pub rollback: Option<RollbackBanner<'a>>,
+    pub const fn rollback(&self) -> Option<&RollbackBanner<'a>> {
+        self.rollback.as_ref()
+    }
+
     /// Diagnostic geometry drawn over the inspected surface before the panel.
-    pub geometry: &'a DrawList,
+    pub const fn geometry(&self) -> &'a DrawList {
+        self.geometry
+    }
+
     /// Inspector UI commands whose glyphs resolve through this pass's font cache.
-    pub panel: &'a DrawList,
+    pub const fn panel(&self) -> &'a DrawList {
+        self.panel
+    }
+
     /// Font resolver for the panel stream.
-    pub fonts: &'a TextLayoutCache,
+    pub const fn fonts(&self) -> &'a TextLayoutCache {
+        self.fonts
+    }
 }
 
 /// Host-visible reload failure with a placement on the inspected surface.
 #[derive(Debug)]
 pub struct RollbackBanner<'a> {
+    pub(crate) bounds: Rect,
+    pub(crate) message: &'a str,
+}
+
+impl<'a> RollbackBanner<'a> {
     /// Logical rectangle reserved for the error banner.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Public diagnostic retained from the rejected reload.
-    pub message: &'a str,
+    pub const fn message(&self) -> &'a str {
+        self.message
+    }
 }
 
 fn stroke(out: &mut DrawList, rect: Rect, color: Color) {

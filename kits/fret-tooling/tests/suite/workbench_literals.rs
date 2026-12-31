@@ -108,7 +108,7 @@ fn live_frames_preserve_source_and_commit_one_byte_range() {
         .commit(tx, document.text(), |event| effects.push(event))
         .unwrap()
         .unwrap();
-    assert_eq!(edit.range, site.range());
+    assert_eq!(edit.range(), site.range());
     assert!(table.get(site.range()).is_none());
     assert_eq!(
         document

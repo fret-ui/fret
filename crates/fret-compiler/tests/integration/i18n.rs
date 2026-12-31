@@ -117,8 +117,8 @@ export component Label() {
             .slice(&bytes)
             .unwrap()
     };
-    let pool = SafeBytes(section(SectionKind::StringAndSymPool));
-    let catalog = SafeBytes(section(SectionKind::I18nCatalog));
+    let pool = SafeBytes::new(section(SectionKind::StringAndSymPool));
+    let catalog = SafeBytes::new(section(SectionKind::I18nCatalog));
     assert_eq!(catalog.u32_le(0), Some(2));
     let mut groups = BTreeSet::new();
     for offset in [16, 20] {
@@ -257,8 +257,8 @@ canonical = "locales/en.ftl"
             .slice(&bytes)
             .unwrap()
     };
-    let pool = SafeBytes(section(SectionKind::StringAndSymPool));
-    let catalog = SafeBytes(section(SectionKind::I18nCatalog));
+    let pool = SafeBytes::new(section(SectionKind::StringAndSymPool));
+    let catalog = SafeBytes::new(section(SectionKind::I18nCatalog));
     assert_eq!(catalog.u32_le(0), Some(2));
     let domains = [16, 20].map(|offset| {
         let record = 24 + catalog.u32_le(offset).unwrap() as usize;

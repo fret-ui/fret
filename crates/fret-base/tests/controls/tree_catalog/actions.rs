@@ -9,11 +9,10 @@ fn raw_tree_shoulders_emit_one_drop_for_the_requesting_seat() {
     ] {
         for disabled in [true, false] {
             let mut scene = Scene::from_source(&with_drop_action(SCENE));
-            scene.set_rows(["a", "b", "c"].map(|key| {
-                let mut row = TreeRow::new(key, key);
-                row.disabled = disabled && key == target;
-                row
-            }));
+            scene.set_rows(
+                ["a", "b", "c"]
+                    .map(|key| TreeRow::new(key, key).with_disabled(disabled && key == target)),
+            );
             scene.install_skin(4, Some(DragKindId(7)));
             assert!(
                 scene
@@ -66,8 +65,7 @@ fn raw_tree_shoulders_emit_one_drop_for_the_requesting_seat() {
 fn drop_zones_reject_cycles_and_expand_after_a_caller_clocked_dwell() {
     let source = with_drop_action(SCENE);
     let mut scene = Scene::from_source(&source);
-    let mut moving = TreeRow::new("moving", "Moving");
-    moving.expanded = true;
+    let moving = TreeRow::new("moving", "Moving").with_expanded(true);
     scene.set_rows([
         moving,
         child("nested", "Nested", "moving"),
@@ -212,8 +210,7 @@ fn tree_drop_veto_precedes_core_authored_events_and_cues() {
                 "as export part item {\n        on drop => emit row_dropped()",
             );
         let mut scene = Scene::from_source(&source);
-        let mut branch = TreeRow::new("branch", "Branch");
-        branch.expanded = true;
+        let branch = TreeRow::new("branch", "Branch").with_expanded(true);
         scene.set_rows([
             branch,
             child("nested", "Nested", "branch"),

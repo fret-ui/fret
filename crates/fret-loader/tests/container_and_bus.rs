@@ -183,7 +183,7 @@ fn integrity_precedes_compatibility_and_compatibility_precedes_sections() {
             |_, _| signature_valid,
         )
     };
-    let total = SafeBytes(&stale).u32_le(12).unwrap() as usize;
+    let total = SafeBytes::new(&stale).u32_le(12).unwrap() as usize;
     let seal = |bytes: &mut [u8]| {
         let digest = blake3_128_domain(
             DOMAIN_CONTENT,
@@ -312,13 +312,16 @@ fn host_bus_bindings_five_tables_including_entry_ports() {
     sec[off + 26..off + 28].copy_from_slice(&7u16.to_le_bytes());
 
     let verified = verify_host_bus_bindings(&sec).expect("valid 5-table host bus");
-    assert_eq!(verified.extern_slot(0).unwrap().key_hash, 0x11);
-    assert_eq!(verified.action(0).unwrap().key_hash, 0x22);
-    assert_eq!(verified.control_wrap(0).unwrap().controller_tag_hash, 0x33);
+    assert_eq!(verified.extern_slot(0).unwrap().key_hash(), 0x11);
+    assert_eq!(verified.action(0).unwrap().key_hash(), 0x22);
+    assert_eq!(
+        verified.control_wrap(0).unwrap().controller_tag_hash(),
+        0x33
+    );
     assert_eq!(verified.material(0).unwrap().byte_size, 32);
     let port = verified.entry_port(0).unwrap();
-    assert_eq!(port.port_kind, EntryPortKind::CompParam);
-    assert_eq!(port.port_id, 7);
+    assert_eq!(port.port_kind(), EntryPortKind::CompParam);
+    assert_eq!(port.port_id(), 7);
 
     // Event port with INOUT flag -> rejected
     let mut bad_port = sec.clone();
@@ -374,13 +377,14 @@ fn host_bus_bindings_five_tables_including_entry_ports() {
 
 #[test]
 fn gradient_bg_image_and_text_style_verify_and_relocate() {
-    let reloc = PoolRelocationBase {
-        static_ink_base: 10,
-        static_grad_base: 20,
-        asset_base: 30,
-        font_base: 40,
-        calc_base: 50,
-        ..PoolRelocationBase::default()
+    let reloc = {
+        let mut bases = PoolRelocationBase::default();
+        bases.static_ink_base = 10;
+        bases.static_grad_base = 20;
+        bases.asset_base = 30;
+        bases.font_base = 40;
+        bases.calc_base = 50;
+        bases
     };
     let resolve_tok = |s: u8, slot: u16| Some((s + 5, slot + 100));
 
@@ -396,8 +400,8 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
 
     let decoded_g =
         GradientTemplateDesc::decode_verify_and_relocate(&g, 8, &reloc, resolve_tok).unwrap();
-    assert_eq!(decoded_g.stops_ink[0], InkSlotId::from_static_rgba(12));
-    assert_eq!(decoded_g.stops_ink[1], InkSlotId::from_token(7, 103));
+    assert_eq!(decoded_g.stops_ink()[0], InkSlotId::from_static_rgba(12));
+    assert_eq!(decoded_g.stops_ink()[1], InkSlotId::from_token(7, 103));
 
     // Nested gradient stop forbidden
     let mut bad_g = g;
@@ -417,8 +421,8 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
     bg[16..20].copy_from_slice(&4.0f32.to_bits().to_le_bytes());
     let decoded_bg =
         BgImageTemplateDesc::decode_verify_and_relocate(&bg, 5, 8, &reloc, resolve_tok).unwrap();
-    assert_eq!(decoded_bg.asset_id, 32);
-    assert_eq!(decoded_bg.tint, InkSlotId::from_static_rgba(11));
+    assert_eq!(decoded_bg.asset_id(), 32);
+    assert_eq!(decoded_bg.tint(), InkSlotId::from_static_rgba(11));
 
     // TextStyleTokenSlots anti-micro-font check (0.01px rejected for Mod, 14px ok)
     let mut slots = [[0u32; 4]; 4];
@@ -438,7 +442,7 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
         |_| Some((false, false)),
     )
     .unwrap();
-    assert_eq!(ts.font_family_id, 41);
+    assert_eq!(ts.font_family_id(), 41);
 
     slots[1][1] = 0.01f32.to_bits();
     assert_eq!(

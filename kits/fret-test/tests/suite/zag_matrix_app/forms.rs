@@ -268,10 +268,10 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         validation,
-        Err(WriteRejection {
-            code: "invalid".into(),
-            message: "Invalid amount".into(),
-        })
+        Err(WriteRejection::new(
+            "invalid".into(),
+            "Invalid amount".into()
+        ))
     ));
     let edited = sample(&ui, &[]);
     assert_eq!(edited.value, Some(7.0));

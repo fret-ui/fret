@@ -610,12 +610,26 @@ impl RawLintEntry {
 /// Validated dependency entry from `[dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DependencySpec {
+    pub(crate) version: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) workspace: bool,
+}
+
+impl DependencySpec {
     /// Optional SemVer requirement string.
-    pub version: Option<String>,
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
     /// Optional workspace/package-relative path.
-    pub path: Option<String>,
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
     /// Whether inherited from `[workspace.dependencies]`.
-    pub workspace: bool,
+    pub const fn workspace(&self) -> bool {
+        self.workspace
+    }
 }
 
 /// One validated font file entry in `[fonts.families]`, atomically pairing path and face index.
@@ -682,39 +696,76 @@ impl FontFamilySpec {
 /// Validated `[assets.cursors.<name>]` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CursorAssetSpec {
+    pub(crate) file: String,
+    pub(crate) hotspot: [u32; 2],
+}
+
+impl CursorAssetSpec {
     /// Contained cursor image path inside package root.
-    pub file: String,
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     /// `[x, y]` cursor hotspot in logical pixels.
-    pub hotspot: [u32; 2],
+    pub const fn hotspot(&self) -> [u32; 2] {
+        self.hotspot
+    }
 }
 
 /// Validated `[i18n]` contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct I18nSpec {
+    pub(crate) canonical: String,
+    pub(crate) locales: Vec<String>,
+}
+
+impl I18nSpec {
     /// Contained canonical `.ftl` file path.
-    pub canonical: String,
+    pub fn canonical(&self) -> &str {
+        &self.canonical
+    }
+
     /// Declared BCP-47 locale tags.
-    pub locales: Vec<String>,
+    pub fn locales(&self) -> &[String] {
+        &self.locales
+    }
 }
 
 /// Validated `[controls]` custom-control catalog contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlsSpec {
+    pub(crate) catalog: String,
+}
+
+impl ControlsSpec {
     /// Contained custom-control catalog path inside package root.
-    pub catalog: String,
+    pub fn catalog(&self) -> &str {
+        &self.catalog
+    }
 }
 
 /// Validated `[mod]` section (required iff `role == PackageRole::Mod`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModTargetSpec {
+    pub(crate) target: String,
+    pub(crate) target_version: SemVerRange,
+}
+
+impl ModTargetSpec {
     /// Target host application package ID (hashed into `TargetPkgIdHash`).
-    pub target: String,
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
     /// Parsed binary SemVer half-open range `[min, max_excl)`.
-    pub target_version: SemVerRange,
+    pub const fn target_version(&self) -> SemVerRange {
+        self.target_version
+    }
 }
 
 /// Validated `[workspace]` section (optional).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WorkspaceManifest {
     /// Member package directory paths.
     pub members: Vec<String>,
@@ -727,36 +778,98 @@ pub struct WorkspaceManifest {
 /// Validated `@fret(1)` `fret.toml` package manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageManifest {
+    pub(crate) name: String,
+    pub(crate) version: SemVer,
+    pub(crate) role: PackageRole,
+    pub(crate) fret_req: Option<String>,
+    pub(crate) entry: Option<String>,
+    pub(crate) mod_target: Option<ModTargetSpec>,
+    pub(crate) dependencies: BTreeMap<String, DependencySpec>,
+    pub(crate) exports: BTreeMap<String, String>,
+    pub(crate) font_families: BTreeMap<String, FontFamilySpec>,
+    pub(crate) font_lang_overrides: BTreeMap<String, Vec<String>>,
+    pub(crate) asset_includes: Vec<String>,
+    pub(crate) cursors: BTreeMap<String, CursorAssetSpec>,
+    pub(crate) i18n: Option<I18nSpec>,
+    pub(crate) controls: Option<ControlsSpec>,
+    pub(crate) lints: ResolvedLintConfig,
+}
+
+impl PackageManifest {
     /// Package name.
-    pub name: String,
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Parsed SemVer `[major, minor, patch]`.
-    pub version: SemVer,
+    pub const fn version(&self) -> SemVer {
+        self.version
+    }
+
     /// Package role (`library`, `app`, `mod`).
-    pub role: PackageRole,
+    pub const fn role(&self) -> PackageRole {
+        self.role
+    }
+
     /// Optional `fret` compiler version requirement.
-    pub fret_req: Option<String>,
+    pub fn fret_req(&self) -> Option<&str> {
+        self.fret_req.as_deref()
+    }
+
     /// Contained entry `.fret` path (required for `app` and `mod`).
-    pub entry: Option<String>,
+    pub fn entry(&self) -> Option<&str> {
+        self.entry.as_deref()
+    }
+
     /// Mod target specification (present iff `role == PackageRole::Mod`).
-    pub mod_target: Option<ModTargetSpec>,
+    pub const fn mod_target(&self) -> Option<&ModTargetSpec> {
+        self.mod_target.as_ref()
+    }
+
     /// Declared dependencies.
-    pub dependencies: BTreeMap<String, DependencySpec>,
+    pub const fn dependencies(&self) -> &BTreeMap<String, DependencySpec> {
+        &self.dependencies
+    }
+
     /// Explicit public subpath facade (`"."`, `"./types"`, ... -> contained module path).
-    pub exports: BTreeMap<String, String>,
+    pub const fn exports(&self) -> &BTreeMap<String, String> {
+        &self.exports
+    }
+
     /// Registered logical font families (`E605`).
-    pub font_families: BTreeMap<String, FontFamilySpec>,
+    pub const fn font_families(&self) -> &BTreeMap<String, FontFamilySpec> {
+        &self.font_families
+    }
+
     /// BCP-47 language font overrides.
-    pub font_lang_overrides: BTreeMap<String, Vec<String>>,
+    pub const fn font_lang_overrides(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.font_lang_overrides
+    }
+
     /// Asset include globs.
-    pub asset_includes: Vec<String>,
+    pub fn asset_includes(&self) -> &[String] {
+        &self.asset_includes
+    }
+
     /// Custom cursor definitions.
-    pub cursors: BTreeMap<String, CursorAssetSpec>,
+    pub const fn cursors(&self) -> &BTreeMap<String, CursorAssetSpec> {
+        &self.cursors
+    }
+
     /// Optional `[i18n]` specification.
-    pub i18n: Option<I18nSpec>,
+    pub const fn i18n(&self) -> Option<&I18nSpec> {
+        self.i18n.as_ref()
+    }
+
     /// Optional `[controls]` custom-control catalog specification.
-    pub controls: Option<ControlsSpec>,
+    pub const fn controls(&self) -> Option<&ControlsSpec> {
+        self.controls.as_ref()
+    }
+
     /// Resolved lint configuration (incorporating `[workspace.lints]` when `workspace = true`).
-    pub lints: ResolvedLintConfig,
+    pub const fn lints(&self) -> &ResolvedLintConfig {
+        &self.lints
+    }
 }
 
 fn convert_dep(dep: RawDependency) -> DependencySpec {
@@ -1209,6 +1322,7 @@ pub(crate) fn parse_manifest_tracked(
 
 /// Usage summary collected by the semantic linker to drive Cargo-grade manifest health lints.
 #[derive(Debug, Default, Clone)]
+#[non_exhaustive]
 pub struct ManifestUsageReport {
     /// Package dependency names actually imported in source modules.
     pub used_dependencies: BTreeSet<String>,

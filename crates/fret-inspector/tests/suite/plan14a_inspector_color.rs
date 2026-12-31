@@ -258,7 +258,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
             &mut ReflectedSink::new(&mut targets),
         )
         .unwrap_err();
-    assert_eq!(conflict.code, "edit.conflict");
+    assert_eq!(conflict.code(), "edit.conflict");
     assert!(inspector.draft("tint", None).is_none());
     assert_eq!(
         targets.0.each_ref().map(|material| material.0),

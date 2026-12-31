@@ -411,7 +411,7 @@ export component Main() { col { host_slot(key: "child") } }"#,
             .find(|port| port.name == Some(name))
             .unwrap()
             .descriptor
-            .port_id
+            .port_id()
     };
     base.flush_bundle(&mut tree, &mut store, &mut child)
         .unwrap();

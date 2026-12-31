@@ -1077,7 +1077,7 @@ impl Link<'_> {
         if binding.pool == 4
             && let Some((schema, slot)) = bundle
                 .bg_image_template(binding.handle)
-                .and_then(|image| image.tint.as_token())
+                .and_then(|image| image.tint().as_token())
         {
             self.token((u16::from(schema), slot), scope, target);
         }

@@ -129,27 +129,27 @@ impl FretTester {
                 let state = self.base.state(control).expect("live Base controller");
                 assert_eq!(state.node(), node);
                 for binding in state.parts() {
-                    live(tree, binding.node, "Base part");
-                    assert_eq!(binding.owner.control, control);
-                    assert_eq!(self.base.part_owner(binding.node), Some(binding.owner));
+                    live(tree, binding.node(), "Base part");
+                    assert_eq!(binding.owner().control(), control);
+                    assert_eq!(self.base.part_owner(binding.node()), Some(binding.owner()));
                 }
             }
             if let Some(owner) = self.base.part_owner(node) {
                 parts.insert(node);
                 let state = self
                     .base
-                    .state(owner.control)
+                    .state(owner.control())
                     .expect("live Base part owner");
                 live(tree, state.node(), "Base part owner");
                 assert!(
                     state
                         .parts()
                         .iter()
-                        .any(|part| part.node == node && part.owner == owner)
-                        || (state.node() == node && state.part(owner.part) == Some(node))
+                        .any(|part| part.node() == node && part.owner() == owner)
+                        || (state.node() == node && state.part(owner.part()) == Some(node))
                         || self
                             .base
-                            .tree_view(owner.control)
+                            .tree_view(owner.control())
                             .is_some_and(|view| view.row_key(node).is_some()),
                     "unregistered Base part {node:?}"
                 );

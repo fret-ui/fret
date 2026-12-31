@@ -237,7 +237,7 @@ fn encode(blueprint: &UiBlueprint, module: &CompiledModule) -> Option<String> {
     for (id, ty) in &blueprint.host_types()?.nominal {
         if module.binding_type(*id)?.fields().is_some() {
             write!(out, "fields\t{id}").ok()?;
-            for (name, _) in &ty.members {
+            for (name, _) in ty.members() {
                 if name.contains(['\t', '\r', '\n']) {
                     return None;
                 }

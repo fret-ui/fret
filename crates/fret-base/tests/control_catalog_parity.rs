@@ -868,23 +868,26 @@ fn controller_schema_matches_runtime() {
                     .map(|p| spec.roles[usize::from(p.0) - 1].name),
                 constraint.paired_key
             );
-            assert_eq!(constraint.required_when, part.required_when);
-            assert_eq!(constraint.placement, part.placement);
-            assert_eq!(constraint.role, part.role);
+            assert_eq!(constraint.required_when, part.required_when());
+            assert_eq!(constraint.placement, part.placement());
+            assert_eq!(constraint.role, part.role());
             assert_eq!(constraint.routes, role.routes);
             assert!(!constraint.live_bindings);
-            assert_eq!(role.name, part.name);
+            assert_eq!(role.name, part.name());
             assert_eq!(
                 format!("{:?}", role.placement),
-                format!("{:?}", part.placement)
+                format!("{:?}", part.placement())
             );
             assert_eq!(
                 format!("{:?}", role.cardinality),
-                format!("{:?}", part.cardinality)
+                format!("{:?}", part.cardinality())
             );
-            assert_eq!(format!("{:?}", role.ownership), format!("{:?}", part.role));
-            assert_eq!(role.routes, part.routes);
-            assert_eq!(part.required_when, None);
+            assert_eq!(
+                format!("{:?}", role.ownership),
+                format!("{:?}", part.role())
+            );
+            assert_eq!(role.routes, part.routes());
+            assert_eq!(part.required_when(), None);
             assert_eq!(
                 role.projected,
                 runtime

@@ -486,7 +486,7 @@ fn native_set_value_validates_the_logarithmic_number_domain() {
                 );
                 !matches!(
                     base.state(control).unwrap().issue(),
-                    Some(WriteIssue::Rejected(rejection)) if rejection.code == "invalid-number"
+                    Some(WriteIssue::Rejected(rejection)) if rejection.code() == "invalid-number"
                 )
             }
             ActionResult::Ignored => false,

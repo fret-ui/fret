@@ -1061,7 +1061,7 @@ impl Sandbox {
                     "invalid compiled extern descriptor",
                 ));
             };
-            let name = find(&externs, desc.key_hash)
+            let name = find(&externs, desc.key_hash())
                 .map(|idx| externs[idx])
                 .ok_or_else(|| {
                     issue(
@@ -1074,7 +1074,7 @@ impl Sandbox {
                 store,
                 name,
                 PathOrigin::Host,
-                desc.flags & fret_loader::EXTERN_FLAG_READONLY == 0,
+                desc.flags() & fret_loader::EXTERN_FLAG_READONLY == 0,
                 Span::default(),
             )?;
         }
@@ -1086,7 +1086,7 @@ impl Sandbox {
                     "invalid compiled action descriptor",
                 ));
             };
-            let name = find(&actions, desc.key_hash)
+            let name = find(&actions, desc.key_hash())
                 .map(|idx| actions[idx])
                 .ok_or_else(|| {
                     issue(

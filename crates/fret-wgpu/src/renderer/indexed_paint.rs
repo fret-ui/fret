@@ -339,9 +339,9 @@ impl WgpuUiRenderer {
                 continue;
             }
             let stamp = RowStamp {
-                id: key.id,
-                revision: key.revisions[index],
-                rows: key.lengths[index],
+                id: key.id(),
+                revision: key.revisions()[index],
+                rows: key.lengths()[index],
             };
             let bytes = tables[index];
             let size = bytes.len() as u64;

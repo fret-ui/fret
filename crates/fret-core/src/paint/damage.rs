@@ -946,11 +946,11 @@ fn font_ink_bounds(fonts: &TextLayoutCache, id: u32) -> Option<Rect> {
     let source = fonts.resolve_font(id)?;
     use skrifa::{FontRef, Tag, raw::TableProvider};
 
-    let face = FontRef::from_index(source.data, source.index).ok()?;
+    let face = FontRef::from_index(source.data(), source.index()).ok()?;
     let table = |tag| face.table_data(Tag::new(tag)).is_some();
     // The OpenType head box encloses unhinted default-location outlines. Bitmap
     // strikes, color transforms and nondefault variable outlines can escape it.
-    if source.normalized_coords.iter().any(|&coord| coord != 0)
+    if source.normalized_coords().iter().any(|&coord| coord != 0)
         || [b"COLR", b"SVG ", b"sbix", b"CBDT", b"EBDT"]
             .into_iter()
             .any(table)
@@ -969,7 +969,7 @@ fn font_ink_bounds(fonts: &TextLayoutCache, id: u32) -> Option<Rect> {
     }
     let bounds = Rect::new(left, -top, right - left, top - bottom)
         .outset(Default::default(), source.embolden_outset_em());
-    let skew = -source.skew_degrees.unwrap_or(0.0).to_radians().tan();
+    let skew = -source.skew_degrees().unwrap_or(0.0).to_radians().tan();
     Some(Affine2d::from_cols([1.0, 0.0], [skew, 1.0], [0.0; 2]).bounds(bounds))
 }
 

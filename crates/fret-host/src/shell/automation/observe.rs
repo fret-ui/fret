@@ -105,13 +105,13 @@ pub(super) struct Observation {
 
 fn part(ui: &HostedSurface, node: NodeId) -> Option<(String, String)> {
     let owner = ui.controls.part_owner(node)?;
-    let root = ui.controls.state(owner.control)?.node();
+    let root = ui.controls.state(owner.control())?.node();
     let semantics = ui.tree.semantic_node(root)?;
     if semantics.flags.intersects(HIDDEN | SemanticsFlags::SECRET) {
         return None;
     }
     let key = ui.tree.key(root).or(semantics.test_id.as_deref())?;
-    Some((key.to_owned(), owner.part.0.to_owned()))
+    Some((key.to_owned(), owner.part().0.to_owned()))
 }
 
 fn label(

@@ -24,23 +24,51 @@ const ROW_FIELDS: [&str; 5] = ["label", "depth", "branch", "expanded", "selected
 /// A logical hierarchy item. `node` is independent of the recycled row's identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementRow {
-    /// Subject node represented by this hierarchy row.
-    pub node: NodeId,
-    /// Identity used to detect reuse of the subject's node slot.
-    pub occupant: OccupantId,
-    /// Nesting level used to indent the row.
-    pub depth: usize,
-    /// Display text derived from the inspected element.
-    pub label: SmolStr,
-    /// Whether the row has children that can be expanded.
-    pub branch: bool,
-    /// Whether the hierarchy currently exposes the branch's children.
-    pub expanded: bool,
-    /// Whether the row represents the current inspection target.
-    pub selected: bool,
+    pub(crate) node: NodeId,
+    pub(crate) occupant: OccupantId,
+    pub(crate) depth: usize,
+    pub(crate) label: SmolStr,
+    pub(crate) branch: bool,
+    pub(crate) expanded: bool,
+    pub(crate) selected: bool,
 }
 
 impl ElementRow {
+    /// Subject node represented by this hierarchy row.
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Identity used to detect reuse of the subject's node slot.
+    pub const fn occupant(&self) -> OccupantId {
+        self.occupant
+    }
+
+    /// Nesting level used to indent the row.
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Display text derived from the inspected element.
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
+
+    /// Whether the row has children that can be expanded.
+    pub const fn branch(&self) -> bool {
+        self.branch
+    }
+
+    /// Whether the hierarchy currently exposes the branch's children.
+    pub const fn expanded(&self) -> bool {
+        self.expanded
+    }
+
+    /// Whether the row represents the current inspection target.
+    pub const fn selected(&self) -> bool {
+        self.selected
+    }
+
     /// Resolve the current source revision only while this row's occupant is live.
     pub fn source_origin(&self, tree: &UiTree) -> Option<SmolStr> {
         if !self.occupant.is_live_in(tree) {

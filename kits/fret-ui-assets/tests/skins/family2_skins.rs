@@ -308,7 +308,7 @@ fn replay(
     let control = ui
         .base
         .control(owner)
-        .or_else(|| ui.base.part_owner(owner).map(|part| part.control))
+        .or_else(|| ui.base.part_owner(owner).map(|part| part.control()))
         .unwrap();
     let palette = matches!(kind, Kind::Palette | Kind::StudioPalette);
     let cedar_action = ui.store.action_interner_mut().intern("Cedar");

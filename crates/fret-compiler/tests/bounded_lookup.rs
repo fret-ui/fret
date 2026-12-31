@@ -235,8 +235,8 @@ fn virtual_linear_lookup_names_and_handler_scope() {
         "perf/virtual-linear-lookup",
     ] {
         let rule = fret_compiler::find_lint_rule(name).unwrap();
-        assert_eq!(rule.name, "virtual_linear_lookup");
-        assert_eq!(rule.group, fret_compiler::LintGroup::Perf);
+        assert_eq!(rule.name(), "virtual_linear_lookup");
+        assert_eq!(rule.group(), fret_compiler::LintGroup::Perf);
     }
     let output = app(r#"
 extern readonly rows: VirtualAdapter<Int>

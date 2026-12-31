@@ -319,14 +319,14 @@ fn catalog_preserves_persisted_references_and_checks_typed_assignments() {
         catalog
             .resolve_assignment(&field, AssetAssignment::Set(GLASS))
             .unwrap_err()
-            .code,
+            .code(),
         "asset-type"
     );
     assert_eq!(
         catalog
             .resolve_assignment(&FieldKind::String, AssetAssignment::Clear)
             .unwrap_err()
-            .code,
+            .code(),
         "asset-field"
     );
     assert_eq!(
@@ -347,7 +347,7 @@ fn catalog_preserves_persisted_references_and_checks_typed_assignments() {
         catalog
             .validate_reference(&field, persisted)
             .unwrap_err()
-            .code,
+            .code(),
         "asset-missing"
     );
     let list = FieldKind::List(Box::new(FieldKind::Optional(Box::new(field.clone()))));
@@ -356,7 +356,7 @@ fn catalog_preserves_persisted_references_and_checks_typed_assignments() {
         catalog
             .validate_references(&list, &references)
             .unwrap_err()
-            .code,
+            .code(),
         "asset-missing"
     );
     catalog.insert(removed).unwrap();
@@ -429,7 +429,7 @@ fn independent_skin_quick_pick_preserves_missing_reference_and_rejected_draft() 
         .unwrap_err();
     assert!(pick.acknowledge(&mut ui.tree, &mut ui.store, &mut ui.runtime, Err(rejection)));
     assert!(
-        matches!(ui.runtime.state(ui.search()).unwrap().issue(), Some(WriteIssue::Rejected(issue)) if issue.code == "asset-missing")
+        matches!(ui.runtime.state(ui.search()).unwrap().issue(), Some(WriteIssue::Rejected(issue)) if issue.code() == "asset-missing")
     );
     assert!(ui.picker.request(&ui.tree, &ui.runtime, &action).is_none());
     assert!(ui.popup_open());

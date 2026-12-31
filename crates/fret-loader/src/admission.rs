@@ -172,6 +172,7 @@ pub fn check_skin_lut_budget(
 
 /// 12-pool watermark relocation bases (including `type_base: u16` to avoid `0x04 TypeTable` collisions across bundles).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PoolRelocationBase {
     /// Offset added to local static RGBA indices.
     pub static_ink_base: u32,
@@ -197,6 +198,73 @@ pub struct PoolRelocationBase {
     pub asset_base: u32,
     /// Relocation offset for nominal type IDs.
     pub type_base: u16,
+}
+
+impl PoolRelocationBase {
+    /// Advances every pool watermark, rejecting arithmetic overflow and any
+    /// index that would collide with a reserved ABI tag.
+    pub fn checked_advance(self, counts: Self) -> Result<Self, LoadError> {
+        macro_rules! add {
+            ($field:ident, $max:expr) => {
+                self.$field
+                    .checked_add(counts.$field)
+                    .filter(|&n| n <= $max)
+                    .ok_or(LoadError::QuotaExceededFailClosed)?
+            };
+        }
+        Ok(Self {
+            static_ink_base: add!(static_ink_base, 1 << 30),
+            static_grad_base: add!(static_grad_base, 1 << 29),
+            bg_image_base: add!(bg_image_base, u32::MAX),
+            text_metrics_base: add!(text_metrics_base, u32::MAX),
+            sizing_clamp_base: add!(sizing_clamp_base, crate::CALC_POOL_INDEX_MASK + 1),
+            calc_base: add!(calc_base, crate::CALC_POOL_INDEX_MASK + 1),
+            skin_lut_base: add!(skin_lut_base, u32::MAX),
+            keyframe_base: add!(keyframe_base, u32::MAX),
+            dag_base: add!(dag_base, u32::MAX),
+            font_base: add!(font_base, u32::MAX),
+            asset_base: add!(asset_base, u32::MAX),
+            type_base: add!(type_base, 0x8000 - crate::FIRST_NOMINAL_TYPE_ID),
+        })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn relocation_checks_each_pool_at_its_index_limit() {
+    macro_rules! check {
+        ($field:ident, $limit:expr) => {{
+            let last = PoolRelocationBase {
+                $field: $limit,
+                ..Default::default()
+            };
+            let one = PoolRelocationBase {
+                $field: 1,
+                ..Default::default()
+            };
+            let previous = PoolRelocationBase {
+                $field: $limit - 1,
+                ..Default::default()
+            };
+            assert_eq!(previous.checked_advance(one), Ok(last));
+            assert_eq!(
+                last.checked_advance(one),
+                Err(LoadError::QuotaExceededFailClosed)
+            );
+        }};
+    }
+    check!(static_ink_base, 1 << 30);
+    check!(static_grad_base, 1 << 29);
+    check!(bg_image_base, u32::MAX);
+    check!(text_metrics_base, u32::MAX);
+    check!(sizing_clamp_base, crate::CALC_POOL_INDEX_MASK + 1);
+    check!(calc_base, crate::CALC_POOL_INDEX_MASK + 1);
+    check!(skin_lut_base, u32::MAX);
+    check!(keyframe_base, u32::MAX);
+    check!(dag_base, u32::MAX);
+    check!(font_base, u32::MAX);
+    check!(asset_base, u32::MAX);
+    check!(type_base, 0x8000 - crate::FIRST_NOMINAL_TYPE_ID);
 }
 
 /// Host admission budgets and security policies for loading `App` and `Mod` bundles (`§4.1`).
@@ -415,6 +483,7 @@ impl Default for MountProfile {
 
 /// Decoded `0x01 StaticAdmission` 48 B resource/version header (`§3.7`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct StaticAdmissionSummary {
     /// Declared offscreen layer demand.
     pub offscreen_layers: u16,
@@ -443,6 +512,69 @@ pub struct StaticAdmissionSummary {
 }
 
 impl StaticAdmissionSummary {
+    /// Sets the offscreen layers.
+    #[must_use]
+    pub const fn with_offscreen_layers(mut self, offscreen_layers: u16) -> Self {
+        self.offscreen_layers = offscreen_layers;
+        self
+    }
+
+    /// Sets the dynamic ink slots.
+    #[must_use]
+    pub const fn with_dynamic_ink_slots(mut self, dynamic_ink_slots: u16) -> Self {
+        self.dynamic_ink_slots = dynamic_ink_slots;
+        self
+    }
+
+    /// Sets the dynamic gradient slots.
+    #[must_use]
+    pub const fn with_dynamic_gradient_slots(mut self, dynamic_gradient_slots: u16) -> Self {
+        self.dynamic_gradient_slots = dynamic_gradient_slots;
+        self
+    }
+
+    /// Sets the runtime sizing slot count.
+    #[must_use]
+    pub const fn with_dynamic_clamp_calc_slots(mut self, dynamic_clamp_calc_slots: u16) -> Self {
+        self.dynamic_clamp_calc_slots = dynamic_clamp_calc_slots;
+        self
+    }
+
+    /// Sets the concurrent anim tracks.
+    #[must_use]
+    pub const fn with_concurrent_anim_tracks(mut self, concurrent_anim_tracks: u16) -> Self {
+        self.concurrent_anim_tracks = concurrent_anim_tracks;
+        self
+    }
+
+    /// Sets the maximum blur radius in density-independent pixels.
+    #[must_use]
+    pub const fn with_max_blur_radius_dp(mut self, max_blur_radius_dp: f32) -> Self {
+        self.max_blur_radius_dp = max_blur_radius_dp;
+        self
+    }
+
+    /// Sets the font atlas bytes.
+    #[must_use]
+    pub const fn with_font_atlas_bytes(mut self, font_atlas_bytes: u32) -> Self {
+        self.font_atlas_bytes = font_atlas_bytes;
+        self
+    }
+
+    /// Sets the texture atlas bytes.
+    #[must_use]
+    pub const fn with_texture_atlas_bytes(mut self, texture_atlas_bytes: u32) -> Self {
+        self.texture_atlas_bytes = texture_atlas_bytes;
+        self
+    }
+
+    /// Sets the package version.
+    #[must_use]
+    pub const fn with_pkg_semver(mut self, pkg_semver: [u16; 3]) -> Self {
+        self.pkg_semver = pkg_semver;
+        self
+    }
+
     /// Decodes and validates the exact 48 B `0x01 StaticAdmission` section.
     pub fn decode_48b(sec: &[u8], role: BundleRole) -> Result<Self, LoadError> {
         if sec.len() != STATIC_ADMISSION_LEN {

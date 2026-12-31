@@ -1637,7 +1637,7 @@ mod tests {
                 .view()
                 .row(&RowKey::Uint(1).focus_key())
                 .unwrap()
-                .expanded
+                .expanded()
         );
         assert!(hierarchy.row(2).is_none());
         Ok(())
@@ -1752,7 +1752,7 @@ mod tests {
                 .view()
                 .row(&RowKey::Uint(0).focus_key())
                 .unwrap()
-                .label,
+                .label(),
             "Sector 0001"
         );
         Ok(())
@@ -1817,7 +1817,7 @@ mod tests {
                 .view()
                 .sticky_parent()
                 .expect("sticky parent");
-            assert_eq!(sticky.depth, 1);
+            assert_eq!(sticky.depth(), 1);
             let actual = scene
                 .tree
                 .visual_bounds(find(&scene, "sticky-label")?)
@@ -1850,10 +1850,10 @@ mod tests {
         assert_eq!(workspace.selected, [TargetId(id as u64)]);
         let view = workspace.hierarchy.view();
         let parent = RowKey::Uint(id as u64);
-        assert_eq!(view.row(&parent.focus_key()).unwrap().label, "New parent");
+        assert_eq!(view.row(&parent.focus_key()).unwrap().label(), "New parent");
         assert_eq!(
-            view.row(&RowKey::Uint(1).focus_key()).unwrap().parent,
-            Some(parent.focus_key())
+            view.row(&RowKey::Uint(1).focus_key()).unwrap().parent(),
+            Some(&parent.focus_key())
         );
         assert!(view.row(&RowKey::Uint(0).focus_key()).is_none());
         for _ in 0..3 {
@@ -1868,12 +1868,12 @@ mod tests {
         assert_eq!(
             view.row(&RowKey::Uint(id as u64).focus_key())
                 .unwrap()
-                .label,
+                .label(),
             "Root"
         );
         assert_eq!(
-            view.row(&RowKey::Uint(1).focus_key()).unwrap().parent,
-            Some(RowKey::Uint(0).focus_key())
+            view.row(&RowKey::Uint(1).focus_key()).unwrap().parent(),
+            Some(&RowKey::Uint(0).focus_key())
         );
         Ok(())
     }
@@ -4049,7 +4049,7 @@ mod tests {
                 .view()
                 .row(&RowKey::Uint(10).focus_key())
                 .unwrap()
-                .expanded
+                .expanded()
         };
         let fold = editor
             .app
@@ -5669,7 +5669,7 @@ mod tests {
                     .ok_or_else(|| format!("Missing owner {label} {:?}", tree.key(input)))?;
                 let handle = scene
                     .controls
-                    .state(owner.control)
+                    .state(owner.control())
                     .unwrap()
                     .part(fret_base::PartId("handle"))
                     .ok_or("Missing scrub handle")?;
@@ -5695,7 +5695,7 @@ mod tests {
             let owner = scene.controls.part_owner(input).unwrap();
             let handle = scene
                 .controls
-                .state(owner.control)
+                .state(owner.control())
                 .unwrap()
                 .part(fret_base::PartId("handle"))
                 .unwrap();

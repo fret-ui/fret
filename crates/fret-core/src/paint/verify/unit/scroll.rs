@@ -75,20 +75,20 @@ fn decorated_scroll_reuses_live_transform_and_damages_only_the_port() {
             }),
         )
         .unwrap();
-    let ink = PaintInkRef(7);
+    let ink = PaintInkRef::new(7);
     let tag = PaintTemplateId(4);
     tree.set_themed_paint_ink(None, ink, Color::WHITE);
     tree.set_gradient_template(
         tag,
-        GradientRomTemplate {
-            kind: 0,
-            stop_count: 2,
-            flags: 0,
-            angle_or_from_rad: 0.0,
-            center: [0.5; 2],
-            stops_ink: [ink; 8],
-            stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        },
+        GradientRomTemplate::new(
+            0,
+            2,
+            0,
+            0.0,
+            [0.5; 2],
+            [ink; 8],
+            [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ),
     );
     assert!(tree.set_node_themed_background(
         port,

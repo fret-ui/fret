@@ -1006,14 +1006,14 @@ impl<'a> Builder<'a> {
                         (ty, 0)
                     }
                 };
-                let desc = EntryPortDesc {
-                    comp_name_hash: 0,
-                    port_name_hash: 0,
-                    type_layout_hash: ty.map_or(0, |t| self.defaults.types().abi_hash(t)),
-                    port_kind: kind,
+                let desc = EntryPortDesc::new(
+                    0,
+                    0,
+                    ty.map_or(0, |t| self.defaults.types().abi_hash(t)),
+                    kind,
                     flags,
-                    port_id: 0,
-                };
+                    0,
+                );
                 for name in names {
                     model.entry_ports.insert((name.clone(), port.clone()), desc);
                 }

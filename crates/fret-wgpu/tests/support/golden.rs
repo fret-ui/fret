@@ -90,12 +90,14 @@ pub(super) fn render_offscreen<'a>(
             key,
             surface,
             &font_resolver(|id| {
-                font(id).map(|font| FontSource {
-                    data: font.face.data.data(),
-                    index: font.face.index,
-                    normalized_coords: &font.normalized_coords,
-                    embolden: font.synthesis.embolden(),
-                    skew_degrees: font.synthesis.skew(),
+                font(id).map(|font| {
+                    FontSource::new(
+                        font.face.data.data(),
+                        font.face.index,
+                        &font.normalized_coords,
+                        font.synthesis.embolden(),
+                        font.synthesis.skew(),
+                    )
                 })
             }),
         )

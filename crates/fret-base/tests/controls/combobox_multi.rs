@@ -688,10 +688,10 @@ fn removal_uses_accepted_keys_and_can_retry_after_host_rejection() {
         fixture.selected(&["42".into(), "existing".into()]);
         assert!(fixture.receipt(
             first,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "locked".into(),
-                message: "Selection is locked".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "locked".into(),
+                "Selection is locked".into()
+            ))
         ));
         assert!(matches!(
             fixture.runtime.state(fixture.control).unwrap().issue(),
@@ -735,10 +735,10 @@ fn close_on_select_waits_for_an_accepted_option_edit() {
     fixture.option_selected("birch", false);
     assert!(fixture.receipt(
         rejected,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "locked".into(),
-            message: "Selection is locked".into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "locked".into(),
+            "Selection is locked".into()
+        ))
     ));
     fixture.assert_open_query("Bir");
     fixture.selected(&["existing".into()]);

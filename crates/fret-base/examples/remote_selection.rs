@@ -358,8 +358,8 @@ impl RemoteHost {
             .expect("state")
             .parts()
             .iter()
-            .filter(|part| part.owner.part == PartId(name))
-            .map(|part| part.node)
+            .filter(|part| part.owner().part() == PartId(name))
+            .map(|part| part.node())
             .collect()
     }
 }

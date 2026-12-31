@@ -831,7 +831,7 @@ impl FretTester {
         let attempts = self.tree.take_matching_dismiss_attempts(|attempt| {
             self.base
                 .part_owner(attempt.root)
-                .is_some_and(|owner| self.base.collection(owner.control).is_some())
+                .is_some_and(|owner| self.base.collection(owner.control()).is_some())
         });
         for attempt in attempts {
             response.consumed |=

@@ -79,7 +79,7 @@ fn original_component_name_and_public_alias_enforce_the_same_arguments() {
             .entry_ports(entry)
             .unwrap()
             .into_iter()
-            .map(|port| (port.name, port.type_id, port.descriptor.flags))
+            .map(|port| (port.name, port.type_id, port.descriptor.flags()))
             .collect::<Vec<_>>()
     };
     assert_eq!(reflected_types("Panel"), reflected_types("Sidebar"));

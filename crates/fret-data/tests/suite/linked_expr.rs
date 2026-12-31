@@ -106,10 +106,10 @@ export component Main() {
         .entry_ports()
         .iter()
         .find(|port| {
-            port.port_kind == EntryPortKind::Out && port.port_name_hash == blake3_64(b"count")
+            port.port_kind() == EntryPortKind::Out && port.port_name_hash() == blake3_64(b"count")
         })
         .unwrap()
-        .port_id;
+        .port_id();
     assert_eq!(mount.output(port), Some(&7.into()));
     assert!(store.set(index, 1.into()));
     mount.flush(&mut tree, &mut store).unwrap();

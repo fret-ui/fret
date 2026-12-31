@@ -52,13 +52,7 @@ const STEPS: usize = 8;
 const MODES: [&str; 3] = ["bitmap", "sdf", "mtsdf"];
 
 fn font(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 fn world(raster_scale: u16) -> UiSurface {

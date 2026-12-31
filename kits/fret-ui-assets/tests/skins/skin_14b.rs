@@ -137,8 +137,8 @@ fn pin_entry_tracks_the_active_slot_and_completes_in_rtl() {
         .unwrap()
         .parts()
         .iter()
-        .filter(|binding| binding.owner.part == PartId("slot"))
-        .map(|binding| binding.node)
+        .filter(|binding| binding.owner().part() == PartId("slot"))
+        .map(|binding| binding.node())
         .collect();
     assert_eq!(slots.len(), 6);
     assert!(
@@ -226,8 +226,8 @@ fn pressing_a_pin_digit_places_the_highlight_on_that_digit() {
         .unwrap()
         .parts()
         .iter()
-        .filter(|part| part.owner.part == PartId("slot"))
-        .map(|part| part.node)
+        .filter(|part| part.owner().part() == PartId("slot"))
+        .map(|part| part.node())
         .collect();
     ui.pump_until_settled().unwrap();
     for index in [1, 0, 2] {
@@ -310,8 +310,8 @@ fn tag_input_shows_selected_marks_and_all_story_results_at_double_text_scale() {
         .unwrap()
         .parts()
         .iter()
-        .filter(|binding| binding.owner.part == PartId("option"))
-        .map(|binding| binding.node)
+        .filter(|binding| binding.owner().part() == PartId("option"))
+        .map(|binding| binding.node())
         .collect();
     assert_eq!(options.len(), 6);
     let mut marks = 0;

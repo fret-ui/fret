@@ -96,7 +96,10 @@ pub fn mount(theme: &str, direction: Direction, scale: f32) -> FretTester {
     assert!(ui.store.set(show_formats, true.into()));
     ui.pump(Duration::from_millis(120)).unwrap();
     let caption = ui.tree.children(create)[1];
-    assert_eq!(ui.base.part_owner(caption).unwrap().part.0, "create_label");
+    assert_eq!(
+        ui.base.part_owner(caption).unwrap().part().0,
+        "create_label"
+    );
     assert_eq!(
         ui.tree.text_content(caption).unwrap().as_str(),
         r#"Create "bir""#

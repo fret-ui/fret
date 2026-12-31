@@ -55,17 +55,17 @@ fn relabel_properties(source: &str, renames: &[(&str, &str)]) -> FretBundle {
     let original = FretBundle::from_fretb(&bytes, &profile).unwrap();
     let entry = original.section_entry(SectionKind::TemplateRom).unwrap();
     let rom = original.section(SectionKind::TemplateRom).unwrap();
-    assert_eq!(SafeBytes(rom).u32_le(0), Some(1));
-    let count = SafeBytes(rom).u32_le(24).unwrap() as usize;
+    assert_eq!(SafeBytes::new(rom).u32_le(0), Some(1));
+    let count = SafeBytes::new(rom).u32_le(24).unwrap() as usize;
     let mut start = 32;
-    for _ in 0..SafeBytes(rom).u32_le(28).unwrap() {
-        let record = SafeBytes(&rom[start..]);
+    for _ in 0..SafeBytes::new(rom).u32_le(28).unwrap() {
+        let record = SafeBytes::new(&rom[start..]);
         let refs = usize::from(record.u16_le(2).unwrap());
         let payload = usize::from(record.u16_le(18).unwrap());
         start += 20 + 4 * (refs + payload);
     }
     let bindings = rom[start..start + count * 20].as_chunks::<20>().0.iter();
-    let symbol = |binding: &[u8; 20]| SafeBytes(binding).u32_le(0).unwrap();
+    let symbol = |binding: &[u8; 20]| SafeBytes::new(binding).u32_le(0).unwrap();
     let string_count = original
         .section_entry(SectionKind::StringAndSymPool)
         .unwrap()
@@ -935,7 +935,7 @@ export component App() {
         .section(fret_loader::SectionKind::InkAndGradient)
         .unwrap();
     assert_eq!(
-        fret_loader::SafeBytes(pool).u32_le(8),
+        fret_loader::SafeBytes::new(pool).u32_le(8),
         Some(2),
         "test must exercise both pooled tint sources"
     );
@@ -987,7 +987,7 @@ export component App() {
         } = command
         {
             if let Some(bg) = list.texture_bg_image(*paint) {
-                tints.push(payloads.bg_image(bg.index).unwrap().tint_rgba);
+                tints.push(payloads.bg_image(bg.index()).unwrap().tint_rgba);
             } else {
                 fits.push(list.texture_fit(*paint).unwrap());
             }

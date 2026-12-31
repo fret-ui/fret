@@ -10,8 +10,7 @@ fn selected_tree_drag_carries_the_live_model_order_and_rejects_cycles_for_every_
         );
     let source = with_drop_action(&source);
     let mut scene = Scene::from_source(&source);
-    let mut branch = TreeRow::new("branch", "Branch");
-    branch.expanded = true;
+    let branch = TreeRow::new("branch", "Branch").with_expanded(true);
     scene.set_rows([
         branch,
         child("nested", "Nested", "branch"),
@@ -119,8 +118,7 @@ fn delete_never_falls_back_from_an_explicit_ineligible_selection() {
         id: PointerId::Mouse,
     });
     bind_selection(&mut scene, &["gone", "live"]);
-    let mut disabled = TreeRow::new("disabled", "Disabled");
-    disabled.disabled = true;
+    let disabled = TreeRow::new("disabled", "Disabled").with_disabled(true);
     scene.set_rows([
         TreeRow::new("live", "Live"),
         TreeRow::new("active", "Active"),
@@ -179,10 +177,8 @@ fn authored_outliner_indents_pooled_rows_and_reports_multiple_selection() {
             "Ledger &ledger {\n        on select(selection) => emit choose_rows(selection)",
         );
     let mut scene = Scene::from_source(&source);
-    let mut parent = TreeRow::new("forest", "Forest");
-    parent.expanded = true;
-    let mut child = TreeRow::new("spruce", "Spruce");
-    child.parent = Some("forest".into());
+    let parent = TreeRow::new("forest", "Forest").with_expanded(true);
+    let child = TreeRow::new("spruce", "Spruce").with_parent(Some("forest".into()));
     scene.set_rows([parent, child]);
     scene.install_skin(4, None);
     let forest = scene.view().row_node("forest").unwrap();

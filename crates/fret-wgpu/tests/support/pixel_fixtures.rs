@@ -125,12 +125,10 @@ pub(super) fn add_shadow(
     inset: bool,
 ) -> fret_render::QuadDecorationId {
     list.push_decoration(&QuadDecoration::default().with(|decoration| {
-        decoration.shadows = [BoxShadow {
-            blur,
-            inset,
-            color: Color::BLACK.modulate_alpha(0.5),
-            ..Default::default()
-        }]
+        decoration.shadows = [BoxShadow::default()
+            .with_blur(blur)
+            .with_inset(inset)
+            .with_color(Color::BLACK.modulate_alpha(0.5))]
         .into_iter()
         .collect();
     }))
@@ -309,13 +307,7 @@ pub(super) fn projection() -> Matrix {
 }
 
 pub(super) fn regular_font(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 pub(super) fn positioned_glyph(

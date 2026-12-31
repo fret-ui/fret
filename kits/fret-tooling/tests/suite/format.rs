@@ -17,10 +17,7 @@ fn specification_examples_match_the_compiler_formatter_byte_for_byte() {
         let source = format!("{source}\n");
         for text in [source.clone(), source.replace('\n', "\r\n")] {
             for line_width in [40, 100, 160] {
-                let options = FormatOptions {
-                    line_width,
-                    ..FormatOptions::default()
-                };
+                let options = FormatOptions::default().with_line_width(line_width);
                 let expected = fret_compiler::format_source_with_options(&text, options).unwrap();
                 assert_eq!(
                     format_source_with_options(&text, options).unwrap(),

@@ -69,13 +69,7 @@ fn camera(density: f32) -> Matrix {
 }
 
 fn font_source(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 fn glyph(font: &[u8], font_id: u32, ch: char, ppem: f32, [x, y]: [f32; 2]) -> PositionedGlyph {

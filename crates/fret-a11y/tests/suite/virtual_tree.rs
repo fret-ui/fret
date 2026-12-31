@@ -138,15 +138,9 @@ export component TreeEntry() wraps headless::TreeView::Item {{
 fn validated_expand_cannot_reach_a_different_row_in_the_same_slot() {
     let rows = [
         TreeRow::new("folder-a", "Folder A"),
-        TreeRow {
-            parent: Some("folder-a".into()),
-            ..TreeRow::new("child-a", "Child A")
-        },
+        TreeRow::new("child-a", "Child A").with_parent(Some("folder-a".into())),
         TreeRow::new("folder-b", "Folder B"),
-        TreeRow {
-            parent: Some("folder-b".into()),
-            ..TreeRow::new("child-b", "Child B")
-        },
+        TreeRow::new("child-b", "Child B").with_parent(Some("folder-b".into())),
     ];
     let mut ui = VirtualTree::new(rows, 1, "single");
     ui.layout();
@@ -207,17 +201,14 @@ fn ten_thousand_model_rows_keep_selection_and_accesskit_hierarchy_after_recyclin
     ]
     .into_iter()
     .map(|(key, parent)| {
-        let mut row = TreeRow::new(key, key);
-        row.parent = parent.map(Into::into);
-        row.expanded = true;
-        row
+        TreeRow::new(key, key)
+            .with_parent(parent.map(Into::into))
+            .with_expanded(true)
     })
     .collect();
     rows.extend((0..COUNT - 3).map(|index| {
         let name = format!("part-{index}");
-        let mut row = TreeRow::new(name.as_str(), name.as_str());
-        row.parent = Some("parent".into());
-        row
+        TreeRow::new(name.as_str(), name.as_str()).with_parent(Some("parent".into()))
     }));
 
     let mut ui = VirtualTree::new(rows, VIEWPORT_ROWS, "multiple");

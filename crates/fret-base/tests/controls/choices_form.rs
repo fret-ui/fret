@@ -541,10 +541,10 @@ fn automatic_radio_continues_to_the_latest_focused_item_after_receipt() {
             ui.focus("forest-pad");
         }
         let outcome = if reject {
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Selection vetoed".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "veto".into(),
+                "Selection vetoed".into(),
+            ))
         } else {
             WriteOutcome::Accepted {
                 canonical: "harbor".into(),
@@ -1559,10 +1559,10 @@ export component Editor() {
 fn violation(field: ControlId, code: &str) -> CrossFieldViolation {
     CrossFieldViolation::new(
         field,
-        WriteIssue::Rejected(WriteRejection {
-            code: code.into(),
-            message: "Check the related fields.".into(),
-        }),
+        WriteIssue::Rejected(WriteRejection::new(
+            code.into(),
+            "Check the related fields.".into(),
+        )),
     )
 }
 
@@ -1588,10 +1588,7 @@ fn validation_dependencies_retire_transitive_results_even_in_cycles() {
     assert!(ui.runtime.resolve_field_validation(
         &mut ui.tree,
         failed,
-        Err(WriteRejection {
-            code: "old".into(),
-            message: "Old value".into(),
-        })
+        Err(WriteRejection::new("old".into(), "Old value".into()))
     ));
     assert_eq!(ui.attr("extra", "data-error-code"), Some("old"));
     ui.focus("first");
@@ -1807,10 +1804,7 @@ fn cross_field_rules_preserve_local_errors_and_replace_only_their_own_feedback()
     assert!(ui.runtime.resolve_field_validation(
         &mut ui.tree,
         key,
-        Err(WriteRejection {
-            code: "async".into(),
-            message: "Unavailable".into(),
-        })
+        Err(WriteRejection::new("async".into(), "Unavailable".into()))
     ));
     assert!(ui.runtime.register_cross_field_rule(
         &mut ui.tree,
@@ -2151,10 +2145,7 @@ fn controlled_text_rejection_restores_the_submitted_draft_and_reason() {
         Some(DraftPhase::AwaitingReceipt)
     );
     assert_eq!(ui.tree.text_edit(input).unwrap().draft(), "Initial");
-    let rejection = WriteRejection {
-        code: "duplicate".into(),
-        message: "Title already used".into(),
-    };
+    let rejection = WriteRejection::new("duplicate".into(), "Title already used".into());
     assert!(ui.runtime.acknowledge_write(
         &mut ui.tree,
         &mut ui.store,
@@ -2221,10 +2212,7 @@ fn nested_write_rejection_displays_inline_without_retiring_draft_or_focus() {
     let key = ui
         .send("weight-editor", ControlEvent::Commit(draft.clone()))
         .unwrap();
-    let rejection = WriteRejection {
-        code: "read_only_record".into(),
-        message: "This record is locked".into(),
-    };
+    let rejection = WriteRejection::new("read_only_record".into(), "This record is locked".into());
     assert!(ui.runtime.acknowledge_write(
         &mut ui.tree,
         &mut ui.store,

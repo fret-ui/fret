@@ -325,8 +325,9 @@ impl WgpuUiRenderer {
         let screen_scale = (!world_space).then_some(scale);
         let scope_raster = |matrix| {
             let mut raster = glyph_raster(scale, matrix, world_space);
-            raster.offset =
-                std::array::from_fn(|axis| raster.offset[axis] + list.pixel_origin()[axis]);
+            raster = raster.with_offset(std::array::from_fn(|axis| {
+                raster.offset()[axis] + list.pixel_origin()[axis]
+            }));
             raster
         };
         let mut raster = scope_raster(IDENTITY);
@@ -983,7 +984,7 @@ impl WgpuUiRenderer {
                                     (placed, placed, [scale; 2])
                                 } else {
                                     let placed = shift_rect(fitted, t);
-                                    (placed, placed, [raster.scale * raster.zoom; 2])
+                                    (placed, placed, [raster.scale() * raster.zoom(); 2])
                                 }
                             } else {
                                 raster.icon_bounds(fitted, snap)
@@ -2082,13 +2083,7 @@ mod tests {
         };
         let font = ttf_noto_sans::REGULAR;
         let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
-        let source = FontSource {
-            data: font,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        };
+        let source = FontSource::new(font, 0, &[], false, None);
         let glyph_a = charmap.map('A').unwrap().to_u32() as u16;
         let mut list = DrawList::new();
         list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
@@ -2174,13 +2169,7 @@ mod tests {
         };
         let font = ttf_noto_sans::REGULAR;
         let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
-        let source = FontSource {
-            data: font,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        };
+        let source = FontSource::new(font, 0, &[], false, None);
         let glyph_id = charmap.map('9').unwrap().to_u32() as u16;
         let glyph = PositionedGlyph {
             key: GlyphKey {
@@ -2271,13 +2260,7 @@ mod tests {
         };
         let font = ttf_noto_sans::REGULAR;
         let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
-        let source = FontSource {
-            data: font,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        };
+        let source = FontSource::new(font, 0, &[], false, None);
         let glyph = PositionedGlyph {
             key: GlyphKey {
                 font_id: 0,

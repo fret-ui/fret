@@ -67,9 +67,19 @@ impl std::error::Error for LoadError {}
 
 /// Bounds-checked little-endian binary reader with zero panics and zero `unsafe`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SafeBytes<'a>(pub &'a [u8]);
+pub struct SafeBytes<'a>(pub(crate) &'a [u8]);
 
 impl<'a> SafeBytes<'a> {
+    /// Borrows the original buffer for checked reads.
+    pub const fn new(value: &'a [u8]) -> Self {
+        Self(value)
+    }
+
+    /// The complete byte slice, including any padding.
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+
     /// Borrows `len` bytes, returning `None` on overflow or truncation.
     #[inline]
     pub fn slice(&self, offset: usize, len: usize) -> Option<&'a [u8]> {

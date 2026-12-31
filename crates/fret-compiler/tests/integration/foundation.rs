@@ -164,26 +164,26 @@ truncate_with_inline_margin = "warn"
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     assert!(ws_opt.is_none());
     let app = app_opt.expect("parsed studio_workbench manifest");
-    assert_eq!(app.name, "studio_workbench");
-    assert_eq!(app.version, [1, 0, 0]);
-    assert_eq!(app.role, PackageRole::App);
-    assert_eq!(app.entry.as_deref(), Some("src/workbench.fret"));
-    assert_eq!(app.mod_target, None);
+    assert_eq!(app.name(), "studio_workbench");
+    assert_eq!(app.version(), [1, 0, 0]);
+    assert_eq!(app.role(), PackageRole::App);
+    assert_eq!(app.entry(), Some("src/workbench.fret"));
+    assert_eq!(app.mod_target(), None);
     assert_eq!(
-        app.exports.get(".").map(String::as_str),
+        app.exports().get(".").map(String::as_str),
         Some("src/workbench.fret")
     );
     assert_eq!(
-        app.exports.get("./types").map(String::as_str),
+        app.exports().get("./types").map(String::as_str),
         Some("src/studio_types.fret")
     );
-    assert_eq!(app.cursors["eyedropper"].hotspot, [2, 22]);
+    assert_eq!(app.cursors()["eyedropper"].hotspot(), [2, 22]);
     assert_eq!(
-        app.lints.effective_level("empty_stretch_in_fit"),
+        app.lints().effective_level("empty_stretch_in_fit"),
         Some(LintLevel::Deny)
     );
     assert_eq!(
-        app.lints.effective_level("truncate_with_inline_margin"),
+        app.lints().effective_level("truncate_with_inline_margin"),
         Some(LintLevel::Warn)
     );
 
@@ -192,7 +192,7 @@ truncate_with_inline_margin = "warn"
     usage.used_dependencies.insert("@fret_ui/controls".into());
     usage.used_font_families.insert("Inter".into());
     usage.used_font_families.insert("JetBrains Mono".into());
-    for g in &app.asset_includes {
+    for g in app.asset_includes() {
         usage.used_asset_globs.insert(g.clone());
     }
     let lint_diags = lint_manifest(&app, &usage, "fret.toml");
@@ -229,11 +229,11 @@ include = ["assets/frames/*.png"]
         "unexpected mod diagnostics: {mod_diags:?}"
     );
     let m = mod_opt.expect("parsed mod manifest");
-    assert_eq!(m.role, PackageRole::Mod);
-    let mt = m.mod_target.expect("mod_target");
-    assert_eq!(mt.target, "@phantom_rpg/hud");
-    assert_eq!(mt.target_version.min, [1, 0, 0]);
-    assert_eq!(mt.target_version.max_excl, [2, 0, 0]);
+    assert_eq!(m.role(), PackageRole::Mod);
+    let mt = m.mod_target().expect("mod_target");
+    assert_eq!(mt.target(), "@phantom_rpg/hud");
+    assert_eq!(mt.target_version().min, [1, 0, 0]);
+    assert_eq!(mt.target_version().max_excl, [2, 0, 0]);
 }
 
 #[test]
@@ -388,9 +388,9 @@ catalog = "controls/catalog.json"
     assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     assert_eq!(
         pkg.expect("manifest")
-            .controls
+            .controls()
             .as_ref()
-            .map(|c| c.catalog.as_str()),
+            .map(|c| c.catalog()),
         Some("controls/catalog.json")
     );
 
@@ -409,7 +409,7 @@ catalog = "controls/catalog.json"
             diags.iter().any(|d| d.code == "E604"),
             "expected E604 for `{bad}`, got {diags:?}"
         );
-        assert!(pkg.is_some_and(|m| m.controls.is_none()));
+        assert!(pkg.is_some_and(|m| m.controls().is_none()));
     }
 
     let bad_controls_field = r#"
@@ -476,20 +476,8 @@ redundant_coalesce_or_opt_chain = { level = "allow", priority = 100 }
 
     // Direct ResolvedLintConfig priority tie-breaking check.
     let mut cfg = ResolvedLintConfig::default();
-    cfg.set_group(
-        LintGroup::Layout,
-        LintSetting {
-            level: LintLevel::Deny,
-            priority: 5,
-        },
-    );
-    cfg.set_rule(
-        "empty_stretch_in_fit",
-        LintSetting {
-            level: LintLevel::Warn,
-            priority: 1,
-        },
-    );
+    cfg.set_group(LintGroup::Layout, LintSetting::new(LintLevel::Deny, 5));
+    cfg.set_rule("empty_stretch_in_fit", LintSetting::new(LintLevel::Warn, 1));
     assert_eq!(
         cfg.effective_level("empty_stretch_in_fit"),
         Some(LintLevel::Deny)

@@ -364,31 +364,38 @@ fn differential_parity_vs_production_across_all_official_registries() {
             for (sname, ps) in &prod_entry.slots {
                 let ws = &c.slots[sname];
                 assert_eq!(
-                    ps.required, ws.required,
+                    ps.required(),
+                    ws.required,
                     "{registry} {export_path}::{comp_name} slot `{sname}` required mismatch"
                 );
                 assert_eq!(
-                    ps.has_fallback, ws.has_fallback,
+                    ps.has_fallback(),
+                    ws.has_fallback,
                     "{registry} {export_path}::{comp_name} slot `{sname}` has_fallback mismatch"
                 );
                 assert_eq!(
-                    ps.cardinality, ws.cardinality,
+                    ps.cardinality(),
+                    ws.cardinality,
                     "{registry} {export_path}::{comp_name} slot `{sname}` cardinality mismatch"
                 );
                 assert_eq!(
-                    ps.anchored, ws.anchored,
+                    ps.anchored(),
+                    ws.anchored,
                     "{registry} {export_path}::{comp_name} slot `{sname}` anchored mismatch"
                 );
                 assert_eq!(
-                    ps.repeatable, ws.repeatable,
+                    ps.repeatable(),
+                    ws.repeatable,
                     "{registry} {export_path}::{comp_name} slot `{sname}` repeatable mismatch"
                 );
                 assert_eq!(
-                    ps.parts, ws.parts,
+                    ps.parts(),
+                    &ws.parts,
                     "{registry} {export_path}::{comp_name} slot `{sname}` parts mismatch"
                 );
                 assert_eq!(
-                    ps.capability_mask, ws.capability_mask,
+                    ps.capability_mask(),
+                    ws.capability_mask,
                     "{registry} {export_path}::{comp_name} slot `{sname}` capability_mask mismatch"
                 );
                 total_slots_checked += 1;

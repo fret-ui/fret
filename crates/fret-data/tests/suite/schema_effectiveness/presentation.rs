@@ -338,7 +338,12 @@ export component Main() {
         })
         .unwrap();
     assert_eq!(
-        (shadow.offset, shadow.blur, shadow.spread, shadow.inset),
+        (
+            shadow.offset(),
+            shadow.blur(),
+            shadow.spread(),
+            shadow.inset()
+        ),
         ([0.0, 2.0], 3.0, 0.0, false)
     );
     scene.set("enabled", false);

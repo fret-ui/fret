@@ -545,7 +545,7 @@ fn projection_dag(source: &str) -> Vec<[u8; 8]> {
     assert!(remainder.is_empty());
     // Registers and branch offsets are local to one DAG, including parameter defaults.
     let mut projections = (0..count).filter_map(|i| {
-        let desc = SafeBytes(&dags[DAG_HEADER_LEN + i * DAG_DESCRIPTOR_LEN..]);
+        let desc = SafeBytes::new(&dags[DAG_HEADER_LEN + i * DAG_DESCRIPTOR_LEN..]);
         let offset = desc.u32_le(0).unwrap() as usize;
         let len = usize::from(desc.u16_le(4).unwrap());
         let dag = &ops[offset..offset + len];
@@ -863,7 +863,7 @@ fn default_dag(source: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let dags = bundle.require_section(SectionKind::FlatExprDag);
     let (count, start) = verify_flat_expr_dag_directory(dags, BundleRole::App).unwrap();
     assert!(count > 0, "{source}");
-    let pool = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+    let pool = SafeBytes::new(bundle.require_section(SectionKind::StringAndSymPool));
     let word = |off| pool.u32_le(off).unwrap() as usize;
     let string_start = 32 + 8 * word(0);
     let strings = pool.slice(string_start, word(4)).unwrap();

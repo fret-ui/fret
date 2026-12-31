@@ -121,12 +121,12 @@ export component Main() {
             let vector = icon(&tree, node);
             assert_eq!(vector.view_box(), Rect::new(0., 0., 32., 32.));
             assert_eq!(vector.paths().len(), 2);
-            assert!(vector.paths().iter().all(|p| p.style == IconStyle::Fill));
+            assert!(vector.paths().iter().all(|p| p.style() == IconStyle::Fill));
         }
         let path = &icon(&tree, line).paths()[0];
-        assert_eq!(path.style, IconStyle::Stroke { width: 2. });
-        assert_eq!(path.line_cap, StrokeLineCap::Square);
-        assert_eq!(path.line_join, StrokeLineJoin::Bevel);
+        assert_eq!(path.style(), IconStyle::Stroke { width: 2. });
+        assert_eq!(path.line_cap(), StrokeLineCap::Square);
+        assert_eq!(path.line_join(), StrokeLineJoin::Bevel);
         let mut draw = DrawList::new();
         extract_draw_list(
             &tree,
@@ -221,10 +221,10 @@ export component Main() {
         assert!(icon(b, other).paths().is_empty());
         assert_eq!(icon(a, plain), store.icon("shared").unwrap());
         let paths = icon(a, edited).paths();
-        assert_eq!(paths[0].style, IconStyle::EvenOddFill);
-        assert_eq!(paths[1].style, IconStyle::Stroke { width: 4. });
-        assert_eq!(paths[1].line_cap, StrokeLineCap::Butt);
-        assert_eq!(paths[1].line_join, StrokeLineJoin::Round);
+        assert_eq!(paths[0].style(), IconStyle::EvenOddFill);
+        assert_eq!(paths[1].style(), IconStyle::Stroke { width: 4. });
+        assert_eq!(paths[1].line_cap(), StrokeLineCap::Butt);
+        assert_eq!(paths[1].line_join(), StrokeLineJoin::Round);
         assert_eq!(store.flush(b).bindings_patched, 2);
         assert_eq!(icon(b, other), icon(a, plain));
         assert!(a.remove_subtree(plain));
@@ -264,9 +264,9 @@ export component Main() { Icon(glyph: mixed, size: 24dp, key: "mixed") }"#,
             .mount("Main", &mut tree, &mut DataStore::new(), options)
             .unwrap();
         let paths = icon(&tree, tree.find_by_key(mount.root(), "mixed").unwrap()).paths();
-        assert_eq!(paths[0].style, IconStyle::Fill);
-        assert_eq!(paths[1].style, IconStyle::EvenOddFill);
-        assert_eq!(paths[2].style, IconStyle::Stroke { width: 1.5 });
+        assert_eq!(paths[0].style(), IconStyle::Fill);
+        assert_eq!(paths[1].style(), IconStyle::EvenOddFill);
+        assert_eq!(paths[2].style(), IconStyle::Stroke { width: 1.5 });
     }
 
     #[test]
@@ -370,7 +370,7 @@ export component Main() { icon &target(path: glyph) }"#,
             store.publish_icon_svg(stale, BRAND).unwrap();
             assert_eq!(store.flush(&mut tree).bindings_evaluated, 0);
             assert_eq!(
-                icon(&tree, node).paths().first().map(|p| p.data.as_ref()),
+                icon(&tree, node).paths().first().map(|p| p.data()),
                 expected
             );
             if stale == "b" {
@@ -405,9 +405,9 @@ export component Main() {
         assert_eq!(icon(&tree, node).paths().len(), 2);
         store.publish_icon_svg("logo", LINE).unwrap();
         assert_eq!(store.flush(&mut tree).bindings_patched, 1);
-        assert_eq!(icon(&tree, node).paths()[0].line_cap, StrokeLineCap::Butt);
+        assert_eq!(icon(&tree, node).paths()[0].line_cap(), StrokeLineCap::Butt);
         assert_eq!(
-            icon(&tree, node).paths()[0].style,
+            icon(&tree, node).paths()[0].style(),
             IconStyle::Stroke { width: 3. }
         );
         mount
@@ -422,7 +422,7 @@ export component Main() {
             vector
                 .paths()
                 .iter()
-                .all(|p| p.style == IconStyle::Stroke { width: 3. })
+                .all(|p| p.style() == IconStyle::Stroke { width: 3. })
         );
         assert!(store.set(paths[0], false.into()));
         mount.flush(&mut tree, &mut store).unwrap();

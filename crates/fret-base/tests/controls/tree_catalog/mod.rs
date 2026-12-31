@@ -275,9 +275,7 @@ fn row_key(index: usize) -> RowKey {
 }
 
 fn child(key: &str, label: &str, parent: &str) -> TreeRow {
-    let mut row = TreeRow::new(key, label);
-    row.parent = Some(parent.into());
-    row
+    TreeRow::new(key, label).with_parent(Some(parent.into()))
 }
 
 mod actions;

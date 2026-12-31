@@ -222,7 +222,7 @@ impl Document {
             }
             write
         })
-        .map_err(|issue| issue.message.to_string())?;
+        .map_err(|issue| issue.message().to_string())?;
         Ok(true)
     }
 
@@ -279,7 +279,7 @@ impl Document {
                     };
                     ReflectedSink::new(targets)
                         .apply(replay)
-                        .map_err(|issue| issue.message.to_string())?;
+                        .map_err(|issue| issue.message().to_string())?;
                     targets.record_property(edit, changes);
                     Ok(())
                 }

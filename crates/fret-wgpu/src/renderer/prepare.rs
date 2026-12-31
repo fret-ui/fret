@@ -1250,8 +1250,8 @@ impl WgpuUiRenderer {
             !frame.awaiting_staging_submission
                 && !frame.unresolved_font
                 && frame.queue.as_ref() == uploads.queue()
-                && frame.signature.draw_list.id == signature.draw_list.id
-                && frame.signature.draw_list.font_scope == signature.draw_list.font_scope
+                && frame.signature.draw_list.id() == signature.draw_list.id()
+                && frame.signature.draw_list.font_scope() == signature.draw_list.font_scope()
                 && frame.signature.logical_size == signature.logical_size
                 && frame.signature.scale == signature.scale
                 && frame.pixel_extent == pixel_extent
@@ -2691,15 +2691,7 @@ fn test_glyph_and_fonts() -> (fret_render::PositionedGlyph, impl FontResolver) {
     use fret_render::{FontSource, GlyphKey, PositionedGlyph, font_resolver};
     use skrifa::{FontRef, MetadataProvider};
     let data = font_test_data::AHEM;
-    let fonts = font_resolver(move |_| {
-        Some(FontSource {
-            data,
-            index: 0,
-            normalized_coords: &[],
-            embolden: false,
-            skew_degrees: None,
-        })
-    });
+    let fonts = font_resolver(move |_| Some(FontSource::new(data, 0, &[], false, None)));
     let glyph = PositionedGlyph {
         key: GlyphKey {
             font_id: 0,

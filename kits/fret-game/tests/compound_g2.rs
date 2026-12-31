@@ -117,7 +117,7 @@ fn replay_with(
         {
             bindings.record_fields.insert(
                 *id,
-                ty.members
+                ty.members()
                     .iter()
                     .map(|(name, _)| name.to_string())
                     .collect(),

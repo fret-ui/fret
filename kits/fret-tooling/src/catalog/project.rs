@@ -265,8 +265,9 @@ fn manifest_catalog_path(path: &Path, text: &str) -> Result<Option<PathBuf>, Pro
         ));
     }
     Ok(package
-        .and_then(|package| package.controls)
-        .map(|controls| path.with_file_name(controls.catalog)))
+        .as_ref()
+        .and_then(|package| package.controls())
+        .map(|controls| path.with_file_name(controls.catalog())))
 }
 
 fn identity(descriptor: &TagDescriptor) -> String {

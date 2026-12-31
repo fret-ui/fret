@@ -393,10 +393,10 @@ fn mixed_number_press_submits_one_relative_step_and_host_receipts_leave_no_lease
                 revision: 10,
             }
         } else {
-            WriteOutcome::Rejected(WriteRejection {
-                code: "locked".into(),
-                message: "Value is locked".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "locked".into(),
+                "Value is locked".into(),
+            ))
         };
         assert!(
             scene
@@ -485,10 +485,10 @@ fn host_bound_number_step_hold_stops_on_reject_release_and_blur() {
                 &mut scene.tree,
                 &mut scene.store,
                 key,
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "locked".into(),
-                    message: "Value is locked".into(),
-                }),
+                WriteOutcome::Rejected(WriteRejection::new(
+                    "locked".into(),
+                    "Value is locked".into()
+                )),
             )),
             "release" => {
                 up(&mut scene, "increase");
@@ -519,10 +519,7 @@ fn rejected_discrete_step_restarts_at_the_accepted_value() {
         &mut scene.tree,
         &mut scene.store,
         first,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "busy".into(),
-            message: "Retry".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Retry".into()))
     ));
     up(&mut scene, "increase");
     assert_parked(&scene, 0);

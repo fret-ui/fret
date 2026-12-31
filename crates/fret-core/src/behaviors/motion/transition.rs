@@ -154,7 +154,7 @@ impl MotionState {
         new.tint = finite_color(new.tint);
         if let Some(decoration) = &mut new.decoration {
             for shadow in &mut decoration.shadows {
-                shadow.color = finite_color(shadow.color);
+                *shadow.color_mut() = finite_color(shadow.color());
             }
         }
         let old_shadows = styles
@@ -190,7 +190,7 @@ impl MotionState {
                     && let Some(index) = decoration
                         .shadows
                         .iter()
-                        .position(|shadow| shadow.inset == inset)
+                        .position(|shadow| shadow.inset() == inset)
                 {
                     decoration.shadows.remove(index);
                 }

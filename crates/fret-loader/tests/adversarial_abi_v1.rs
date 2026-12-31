@@ -503,12 +503,7 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16) -> Result<(), LoadError> {
     }
     verify_single_flat_expr_dag(
         &raw,
-        DagVerification {
-            role: BundleRole::App,
-            owner_kind: DagOwnerKind::AppComponent,
-            allow_mod_hdr_headroom: false,
-            expected_result_ty_id: exp_ty,
-        },
+        DagVerification::new(BundleRole::App, DagOwnerKind::AppComponent, false, exp_ty),
         &FixtureTypes,
         fixture_source_ty,
         |_, _, _, _| None,
@@ -519,12 +514,7 @@ fn run_app_dag(ops: &[[u8; 8]], exp_ty: u16) -> Result<(), LoadError> {
 fn verify_mod_override(ops: &[[u8; 8]], result: u16) -> Result<(), LoadError> {
     verify_single_flat_expr_dag(
         ops.as_flattened(),
-        DagVerification {
-            role: BundleRole::Mod,
-            owner_kind: DagOwnerKind::ModOverride,
-            allow_mod_hdr_headroom: true,
-            expected_result_ty_id: result,
-        },
+        DagVerification::new(BundleRole::Mod, DagOwnerKind::ModOverride, true, result),
         &FixtureTypes,
         fixture_source_ty,
         |_, _, _, _| None,
@@ -547,12 +537,12 @@ fn mod_environment_loads_are_limited_to_accessibility_preferences_without_hdr_gr
         );
         verify_single_flat_expr_dag(
             &op,
-            DagVerification {
-                role: BundleRole::Mod,
-                owner_kind: DagOwnerKind::ModOverride,
-                allow_mod_hdr_headroom: false,
-                expected_result_ty_id: TY_BOOL_ID,
-            },
+            DagVerification::new(
+                BundleRole::Mod,
+                DagOwnerKind::ModOverride,
+                false,
+                TY_BOOL_ID,
+            ),
             &FixtureTypes,
             fixture_source_ty,
             |_, _, _, _| None,
@@ -663,12 +653,7 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
         assert_eq!(
             verify_single_flat_expr_dag(
                 ops.as_flattened(),
-                DagVerification {
-                    role,
-                    owner_kind,
-                    allow_mod_hdr_headroom: false,
-                    expected_result_ty_id: TY_BOOL_ID,
-                },
+                DagVerification::new(role, owner_kind, false, TY_BOOL_ID),
                 &FixtureTypes,
                 fixture_source_ty,
                 |_, _, _, _| None,
@@ -736,7 +721,7 @@ fn bounded_lookup_is_verified_for_its_register_mask_exact_types_and_owner() {
 #[test]
 fn env_shortcut_slot_is_bool_and_ends_the_host_table() {
     let field = AuthoringSchema::query_field(QueryRoot::Env, "shortcut_uses_command").unwrap();
-    assert_eq!((field.slot, field.type_id), (8, TY_BOOL_ID));
+    assert_eq!((field.slot(), field.type_id()), (8, TY_BOOL_ID));
     let load = |slot| enc_op(OP_LOAD_TOKEN, false, false, false, TY_BOOL_ID, 1, slot, 0);
     assert_eq!(run_app_dag(&[load(8)], TY_BOOL_ID), Ok(()));
     assert_eq!(
@@ -792,12 +777,7 @@ fn scroll_queries_accept_only_two_immediate_axes_in_an_app_component() {
         assert!(
             verify_single_flat_expr_dag(
                 &load(0),
-                DagVerification {
-                    role: BundleRole::Mod,
-                    owner_kind: DagOwnerKind::ModOverride,
-                    allow_mod_hdr_headroom: false,
-                    expected_result_ty_id: ty,
-                },
+                DagVerification::new(BundleRole::Mod, DagOwnerKind::ModOverride, false, ty),
                 &FixtureTypes,
                 fixture_source_ty,
                 |_, _, _, _| None,
@@ -1187,12 +1167,7 @@ fn retired_opcode_0x1f_and_secret_wrap_kind_are_rejected() {
         assert_eq!(
             verify_single_flat_expr_dag(
                 ops.as_flattened(),
-                DagVerification {
-                    role,
-                    owner_kind,
-                    allow_mod_hdr_headroom: false,
-                    expected_result_ty_id: TY_STRING_ID,
-                },
+                DagVerification::new(role, owner_kind, false, TY_STRING_ID),
                 &FixtureTypes,
                 fixture_source_ty,
                 |_, _, _, _| None,
@@ -1860,9 +1835,10 @@ fn abi_f3_f4_motion_reloc_imported_enum_and_app_zero_semver() {
         Ok(())
     );
 
-    let reloc = PoolRelocationBase {
-        type_base: 100,
-        ..PoolRelocationBase::default()
+    let reloc = {
+        let mut bases = PoolRelocationBase::default();
+        bases.type_base = 100;
+        bases
     };
     assert_eq!(
         relocate_type_id(32 | NULLABLE_TYPE_BIT, 5, &reloc),
@@ -1993,15 +1969,16 @@ fn security_and_budget_helpers_are_monotonic() {
         profile.max_mod_texture_atlas_bytes = 4 * 1024 * 1024;
     });
     let already = StaticAdmissionSummary::default();
-    let derived = StaticAdmissionSummary {
-        offscreen_layers: 1,
-        max_blur_radius_dp: 12.0,
-        dynamic_ink_slots: 8,
-        texture_atlas_bytes: 1024 * 1024,
-        has_target_range: true,
-        target_min_semver: [1, 0, 0],
-        target_max_excl_semver: [2, 0, 0],
-        ..StaticAdmissionSummary::default()
+    let derived = {
+        let mut summary = StaticAdmissionSummary::default();
+        summary.offscreen_layers = 1;
+        summary.max_blur_radius_dp = 12.0;
+        summary.dynamic_ink_slots = 8;
+        summary.texture_atlas_bytes = 1024 * 1024;
+        summary.has_target_range = true;
+        summary.target_min_semver = [1, 0, 0];
+        summary.target_max_excl_semver = [2, 0, 0];
+        summary
     };
     for layers in [1u16, 2, 3, 5] {
         for blur in [12.0f32, 16.0, 32.0, 65.0] {
@@ -2101,12 +2078,7 @@ fn keyed_lookup_is_pure_and_requires_exact_operands() {
                 ];
                 let actual = verify_single_flat_expr_dag(
                     ops.as_flattened(),
-                    DagVerification {
-                        role,
-                        owner_kind,
-                        allow_mod_hdr_headroom: false,
-                        expected_result_ty_id: out,
-                    },
+                    DagVerification::new(role, owner_kind, false, out),
                     &FixtureTypes,
                     fixture_source_ty,
                     |_, _, _, _| None,
@@ -2131,12 +2103,12 @@ fn op_has_slot_is_app_component_only_and_rejects_malformed_shapes() {
     )];
     let ok = verify_single_flat_expr_dag(
         valid_op.as_flattened(),
-        DagVerification {
-            role: BundleRole::App,
-            owner_kind: DagOwnerKind::AppComponent,
-            allow_mod_hdr_headroom: false,
-            expected_result_ty_id: TY_BOOL_ID,
-        },
+        DagVerification::new(
+            BundleRole::App,
+            DagOwnerKind::AppComponent,
+            false,
+            TY_BOOL_ID,
+        ),
         &FixtureTypes,
         |op, _, _| (op == OP_HAS_SLOT).then_some(TY_BOOL_ID),
         |_, _, _, _| None,
@@ -2165,12 +2137,7 @@ fn op_has_slot_is_app_component_only_and_rejects_malformed_shapes() {
     ] {
         let err = verify_single_flat_expr_dag(
             valid_op.as_flattened(),
-            DagVerification {
-                role,
-                owner_kind,
-                allow_mod_hdr_headroom: false,
-                expected_result_ty_id: TY_BOOL_ID,
-            },
+            DagVerification::new(role, owner_kind, false, TY_BOOL_ID),
             &FixtureTypes,
             |op, _, _| (op == OP_HAS_SLOT).then_some(TY_BOOL_ID),
             |_, _, _, _| None,
@@ -2226,12 +2193,12 @@ fn op_has_slot_is_app_component_only_and_rejects_malformed_shapes() {
     ] {
         let err = verify_single_flat_expr_dag(
             ops.as_flattened(),
-            DagVerification {
-                role: BundleRole::App,
-                owner_kind: DagOwnerKind::AppComponent,
-                allow_mod_hdr_headroom: false,
-                expected_result_ty_id: TY_BOOL_ID,
-            },
+            DagVerification::new(
+                BundleRole::App,
+                DagOwnerKind::AppComponent,
+                false,
+                TY_BOOL_ID,
+            ),
             &FixtureTypes,
             |op, _, _| (op == OP_HAS_SLOT).then_some(source_ty).flatten(),
             |_, _, _, _| None,

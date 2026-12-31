@@ -276,9 +276,9 @@ fn inter_vertical_auto_hinting_concentrates_horizontal_ink_without_changing_adva
     }
 
     let strongest_row = |image: &RasterImage| {
-        let width = image.placement.width as usize;
+        let width = image.placement().width as usize;
         image
-            .data
+            .data()
             .chunks_exact(width)
             .take(3)
             .map(|row| {
@@ -322,15 +322,15 @@ fn inter_vertical_auto_hinting_concentrates_horizontal_ink_without_changing_adva
                 .variant
         };
         let variant = place(1.0);
-        assert!(variant.hint_mode);
-        assert!(!place(2.0).hint_mode);
+        assert!(variant.hint_mode());
+        assert!(!place(2.0).hint_mode());
         let mut hinted = RasterImage::new();
         let bitmap = rasterizer
             .scale(cache.font_scope(), font, variant, MAX_MASK_EXTENT)
             .unwrap()
             .render_into(&mut hinted)
             .unwrap();
-        assert!(!bitmap.hint_independent);
+        assert!(!bitmap.hint_independent());
         let mut unhinted = RasterImage::new();
         rasterizer
             .scale(
@@ -646,7 +646,7 @@ fn reusing_a_registered_blob_keeps_issued_ids_and_drops_unissued_fonts() {
     register(&mut cache, font);
     assert!(unused.upgrade().is_none());
     assert_eq!(cache.shape_glyph_runs(key, "A", style, None, 1.0), [glyph]);
-    assert_eq!(cache.font_scope().namespace, scope.namespace);
-    assert!(cache.font_scope().revision > scope.revision);
+    assert_eq!(cache.font_scope().namespace(), scope.namespace());
+    assert!(cache.font_scope().revision() > scope.revision());
     assert!(cache.font(0).is_some() && cache.font(1).is_none());
 }

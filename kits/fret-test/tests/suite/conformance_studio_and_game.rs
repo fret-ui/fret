@@ -384,22 +384,10 @@ export component Row() wraps headless::TreeView::Item {
 
     ui.with_mount(|tree, store, base, _| {
         let rows = vec![
-            TreeRow {
-                expanded: false,
-                ..TreeRow::new("folder_a", "Folder A")
-            },
-            TreeRow {
-                parent: Some("folder_a".into()),
-                ..TreeRow::new("child_a", "Child A")
-            },
-            TreeRow {
-                expanded: false,
-                ..TreeRow::new("folder_b", "Folder B")
-            },
-            TreeRow {
-                parent: Some("folder_b".into()),
-                ..TreeRow::new("child_b", "Child B")
-            },
+            TreeRow::new("folder_a", "Folder A").with_expanded(false),
+            TreeRow::new("child_a", "Child A").with_parent(Some("folder_a".into())),
+            TreeRow::new("folder_b", "Folder B").with_expanded(false),
+            TreeRow::new("child_b", "Child B").with_parent(Some("folder_b".into())),
         ];
         base.set_tree_view_rows(tree, store, tv_id, rows).unwrap();
     })

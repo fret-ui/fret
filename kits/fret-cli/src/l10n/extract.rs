@@ -170,15 +170,15 @@ fn package(
     };
     let source = read(provider, &uri)?;
     let manifest = files.package_manifest(id.unwrap_or_default(), &source)?;
-    let defaults = if let Some(spec) = manifest.i18n {
-        let reference = AssetRef::new(&format!("./{}", spec.canonical))?;
+    let defaults = if let Some(spec) = manifest.i18n() {
+        let reference = AssetRef::new(&format!("./{}", spec.canonical()))?;
         let catalog = provider.package_roots().resolve_ref(&uri, &reference)?;
         reference_patterns(&read(provider, &catalog)?)
     } else {
         BTreeMap::new()
     };
     Ok(Package {
-        domain: Some(manifest.name),
+        domain: Some(manifest.name().to_owned()),
         defaults,
     })
 }

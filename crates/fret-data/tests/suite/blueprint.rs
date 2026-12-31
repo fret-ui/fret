@@ -177,11 +177,11 @@ export component Hud() {
     .enumerate()
     {
         let extern_ = bus.extern_slot(index).unwrap();
-        assert_eq!(extern_.key_hash, blake3_64(key.as_bytes()));
-        assert_eq!(extern_.flags, flags);
+        assert_eq!(extern_.key_hash(), blake3_64(key.as_bytes()));
+        assert_eq!(extern_.flags(), flags);
     }
     assert_eq!(bus.header.action_count, 1);
-    assert_eq!(bus.action(0).unwrap().key_hash, blake3_64(b"hud.rename"));
+    assert_eq!(bus.action(0).unwrap().key_hash(), blake3_64(b"hud.rename"));
 }
 
 #[test]
@@ -229,9 +229,9 @@ export component Main() {
     let port = mount
         .entry_ports()
         .iter()
-        .find(|port| port.port_kind == EntryPortKind::Out)
+        .find(|port| port.port_kind() == EntryPortKind::Out)
         .unwrap();
-    assert_eq!(mount.output(port.port_id), Some(&UiValue::F64(10_000.0)));
+    assert_eq!(mount.output(port.port_id()), Some(&UiValue::F64(10_000.0)));
 }
 
 #[test]
@@ -516,9 +516,9 @@ export component Main() {
         let [output] = mount.entry_ports() else {
             panic!("expected one output")
         };
-        assert_eq!(output.comp_name_hash, blake3_64(entry.as_bytes()));
-        assert_eq!(output.port_name_hash, blake3_64(b"selected"));
-        assert_eq!(mount.output(output.port_id), Some(&selected.into()));
+        assert_eq!(output.comp_name_hash(), blake3_64(entry.as_bytes()));
+        assert_eq!(output.port_name_hash(), blake3_64(b"selected"));
+        assert_eq!(mount.output(output.port_id()), Some(&selected.into()));
         for &(handle, path, value, hint) in fields {
             let [field, label] = tree.children(mount.named_node(handle).unwrap()) else {
                 panic!("expected field and hint")
@@ -590,7 +590,7 @@ export component Main() {
     let bus = bundle.host_bus().unwrap();
     assert_eq!(bus.header.action_count, 1);
     assert_eq!(
-        bus.action(0).unwrap().key_hash,
+        bus.action(0).unwrap().key_hash(),
         blake3_64(b"assets/accept.png")
     );
     assert_eq!(bundle.asset_count(), 1);

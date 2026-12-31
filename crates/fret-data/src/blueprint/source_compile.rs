@@ -428,10 +428,10 @@ pub(crate) fn finish_compilation<'a>(
         .row_templates
         .iter()
         .filter_map(|entry| {
-            let (file_id, _) = snapshot(&entry.path)?;
+            let (file_id, _) = snapshot(entry.path())?;
             Some((
-                (file_id, SmolStr::new(&entry.reference)),
-                SmolStr::new(&entry.rom_entry),
+                (file_id, SmolStr::new(entry.reference())),
+                SmolStr::new(entry.rom_entry()),
             ))
         })
         .collect();
@@ -454,32 +454,24 @@ pub(crate) fn finish_compilation<'a>(
         .material_shaders
         .iter()
         .cloned()
-        .map(|mut shader| {
-            shader.sites = shader
-                .sites
-                .into_iter()
-                .map(|mut site| {
-                    if let Some((_, source)) = snapshot(&site.path)
-                        && let Some(uri) = source.uri()
-                    {
-                        site.path = uri.as_str().to_owned();
-                    }
-                    site
-                })
-                .collect();
-            shader
+        .map(|shader| {
+            shader.map_site_paths(|path| {
+                snapshot(&path)
+                    .and_then(|(_, source)| source.uri().map(|uri| uri.as_str().to_owned()))
+                    .unwrap_or(path)
+            })
         })
         .collect();
     let projected_sources = output
         .projected_sources
         .iter()
         .map(|source| {
-            snapshot(&source.path)
-                .map(|(id, _)| (id, source.span))
+            snapshot(source.path())
+                .map(|(id, _)| (id, source.span()))
                 .ok_or_else(|| {
                     invalid(
                         SourceSpan::default(),
-                        format!("missing projection source snapshot for `{}`", source.path),
+                        format!("missing projection source snapshot for `{}`", source.path()),
                     )
                 })
         })
@@ -512,9 +504,9 @@ pub(crate) fn finish_compilation<'a>(
             .emit_sources
             .iter()
             .filter_map(|source| {
-                let (file_id, _) = snapshot(&source.path)?;
-                let (start, end) = source.span;
-                Some((source.dag, span(file_id, TextRange::new(start, end))))
+                let (file_id, _) = snapshot(source.path())?;
+                let (start, end) = source.span();
+                Some((source.dag(), span(file_id, TextRange::new(start, end))))
             })
             .collect(),
         global_sources: globals::from_compiler(&output.global_sources),

@@ -64,7 +64,7 @@ fn split_let_chain_reuses_scratch_across_changing_inputs() {
             BundleMountOptions::default().with_extern_paths(&[seed]),
         )
         .unwrap();
-    let port = mount.entry_ports()[0].port_id;
+    let port = mount.entry_ports()[0].port_id();
     assert!(
         (0..)
             .map_while(|id| bundle.dag(id).map(|_| id))
@@ -107,7 +107,7 @@ export component Main({parameter}) {{
         let mut mount = bundle
             .mount("Main", &mut tree, &mut store, options)
             .unwrap();
-        let port = mount.entry_ports()[0].port_id;
+        let port = mount.entry_ports()[0].port_id();
         let path = mount.entry_port_path(&tree, &store, port).unwrap();
         assert_eq!(store.get(path), Some(&UiValue::Bool(false)));
         assert!(mount.named_node("status").is_none());

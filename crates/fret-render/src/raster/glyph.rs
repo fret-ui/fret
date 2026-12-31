@@ -45,30 +45,112 @@ impl GlyphDistance {
 /// Raster density and pen snapping in the active transform.
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphRaster {
+    pub(crate) scale: f32,
+    pub(crate) zoom: f32,
+    pub(crate) offset: [f32; 2],
+    pub(crate) snap: bool,
+}
+
+impl GlyphRaster {
+    /// Sets the raster density multiplier.
+    #[must_use]
+    pub const fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = zoom;
+        self
+    }
+
+    /// Sets the physical pen displacement.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: [f32; 2]) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Sets the pixel snapping flag.
+    #[must_use]
+    pub const fn with_snap(mut self, snap: bool) -> Self {
+        self.snap = snap;
+        self
+    }
+
+    /// Specifies raster density, translation and pixel snapping.
+    pub const fn new(scale: f32, zoom: f32, offset: [f32; 2], snap: bool) -> Self {
+        Self {
+            scale,
+            zoom,
+            offset,
+            snap,
+        }
+    }
+
     /// Base physical pixels per logical pixel before the local transform.
-    pub scale: f32,
+    pub const fn scale(&self) -> f32 {
+        self.scale
+    }
+
     /// Additional raster density multiplier for the transformed glyph run.
-    pub zoom: f32,
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
     /// Physical translation applied when snapping the pen.
-    pub offset: [f32; 2],
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
     /// Whether to snap the baseline and quantize the horizontal pen position.
-    pub snap: bool,
+    pub const fn snap(&self) -> bool {
+        self.snap
+    }
 }
 
 /// Metrics that affect a glyph's raster image within its font scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlyphVariant {
-    /// Font, glyph, and raster size for this mask.
-    pub glyph: GlyphKey,
-    /// Full outline width in sixteenths of a physical pixel. Zero requests a fill.
-    pub stroke_q4: u16,
-    /// Horizontal pen offset in quarter-pixel steps.
-    pub subpixel_x: u8,
-    /// Whether vertical outline hinting is requested.
-    pub hint_mode: bool,
+    pub(crate) glyph: GlyphKey,
+    pub(crate) stroke_q4: u16,
+    pub(crate) subpixel_x: u8,
+    pub(crate) hint_mode: bool,
 }
 
 impl GlyphVariant {
+    /// Removes the local font ID when the cache already keys by font instance.
+    #[must_use]
+    pub const fn without_font_id(mut self) -> Self {
+        self.glyph.font_id = 0;
+        self
+    }
+
+    /// Selects the mask variant for a glyph raster request.
+    pub const fn new(glyph: GlyphKey, stroke_q4: u16, subpixel_x: u8, hint_mode: bool) -> Self {
+        Self {
+            glyph,
+            stroke_q4,
+            subpixel_x,
+            hint_mode,
+        }
+    }
+
+    /// Font, glyph, and raster size for this mask.
+    pub const fn glyph(&self) -> GlyphKey {
+        self.glyph
+    }
+
+    /// Full outline width in sixteenths of a physical pixel. Zero requests a fill.
+    pub const fn stroke_q4(&self) -> u16 {
+        self.stroke_q4
+    }
+
+    /// Horizontal pen offset in quarter-pixel steps.
+    pub const fn subpixel_x(&self) -> u8 {
+        self.subpixel_x
+    }
+
+    /// Whether vertical outline hinting is requested.
+    pub const fn hint_mode(&self) -> bool {
+        self.hint_mode
+    }
+
     /// The cache identity for a raster source unaffected by outline hinting.
     pub fn unhinted(self) -> Self {
         Self {

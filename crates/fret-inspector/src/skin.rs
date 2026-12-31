@@ -964,7 +964,12 @@ fn text(value: Option<&SmolStr>) -> UiValue {
 fn issue(issue: Option<&WriteRejection>) -> (UiValue, UiValue) {
     issue.map_or_else(
         || ("".into(), "".into()),
-        |issue| (issue.code.as_str().into(), issue.message.as_str().into()),
+        |issue| {
+            (
+                issue.code().as_str().into(),
+                issue.message().as_str().into(),
+            )
+        },
     )
 }
 

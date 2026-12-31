@@ -80,10 +80,10 @@ impl TransactionSink<DocumentEdit> for RejectBlendEdit {
 
     fn apply(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
         assert_eq!(edit.path(), "blend");
-        Err(WriteRejection {
-            code: "host-veto".into(),
-            message: "The material is in use".into(),
-        })
+        Err(WriteRejection::new(
+            "host-veto".into(),
+            "The material is in use".into(),
+        ))
     }
 }
 
@@ -153,17 +153,16 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
                 ui.tree.state_attr(option, "data-active"),
                 (option == active).then_some("true")
             );
-            let inset = ui
-                .tree
-                .style(option)
-                .unwrap()
-                .decoration
-                .is_some_and(|paint| {
-                    paint
-                        .shadows
-                        .iter()
-                        .any(|mark| mark.inset && mark.spread == 2.0 && mark.color.a > 0.0)
-                });
+            let inset =
+                ui.tree
+                    .style(option)
+                    .unwrap()
+                    .decoration
+                    .is_some_and(|paint| {
+                        paint.shadows.iter().any(|mark| {
+                            mark.inset() && mark.spread() == 2.0 && mark.color().a > 0.0
+                        })
+                    });
             assert_eq!(inset, option == selected);
         }
     };
@@ -225,7 +224,7 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
     let InspectorAction::Rejected(issue) = result else {
         panic!("expected a veto, got {result:?}")
     };
-    assert_eq!(issue.code.as_str(), "host-veto");
+    assert_eq!(issue.code().as_str(), "host-veto");
     assert!(ui.acknowledge_base_write(&vetoed.action, WriteOutcome::Rejected(issue)));
     ui.with_mount(|tree, store, _, mount| {
         parts.publish(&mut controller, &targets, tree, store, mount)

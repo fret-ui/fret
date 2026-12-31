@@ -25,6 +25,7 @@ pub enum AxisStretchMode {
 
 /// Repetition and center coverage for a nine-sliced sprite.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct NineSliceStyle {
     /// How slices spanning the middle column fit along X.
     pub horizontal_stretch: AxisStretchMode,
@@ -34,18 +35,89 @@ pub struct NineSliceStyle {
     pub omit_center: bool,
 }
 
+impl NineSliceStyle {
+    /// Selects both stretch modes and whether to skip the center.
+    pub const fn new(
+        horizontal_stretch: AxisStretchMode,
+        vertical_stretch: AxisStretchMode,
+        omit_center: bool,
+    ) -> Self {
+        Self {
+            horizontal_stretch,
+            vertical_stretch,
+            omit_center,
+        }
+    }
+
+    /// Sets the horizontal stretch.
+    #[must_use]
+    pub const fn with_horizontal_stretch(mut self, horizontal_stretch: AxisStretchMode) -> Self {
+        self.horizontal_stretch = horizontal_stretch;
+        self
+    }
+
+    /// Sets the vertical stretch.
+    #[must_use]
+    pub const fn with_vertical_stretch(mut self, vertical_stretch: AxisStretchMode) -> Self {
+        self.vertical_stretch = vertical_stretch;
+        self
+    }
+
+    /// Sets the center omission flag.
+    #[must_use]
+    pub const fn with_omit_center(mut self, omit_center: bool) -> Self {
+        self.omit_center = omit_center;
+        self
+    }
+}
+
 /// A sweep in the fitted sprite's normalized coordinate space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpriteRadialFill {
-    /// Visible fraction of a full turn, from zero (empty) to one (full).
-    pub amount: f32,
-    /// Radians clockwise from the top (negative Y).
-    pub start_angle: f32,
-    /// Whether the sweep advances clockwise from `start_angle`.
-    pub clockwise: bool,
+    pub(crate) amount: f32,
+    pub(crate) start_angle: f32,
+    pub(crate) clockwise: bool,
 }
 
 impl SpriteRadialFill {
+    /// Selects the sweep direction without changing its starting angle.
+    #[must_use]
+    pub const fn with_clockwise(mut self, clockwise: bool) -> Self {
+        self.clockwise = clockwise;
+        self
+    }
+
+    /// Rotates the sweep clockwise by the supplied angle in radians.
+    #[must_use]
+    pub fn rotated(mut self, radians: f32) -> Self {
+        self.start_angle += radians;
+        self.sanitized()
+    }
+
+    /// Specifies a sweep starting at a clockwise angle from the top.
+    pub const fn new(amount: f32, start_angle: f32, clockwise: bool) -> Self {
+        Self {
+            amount,
+            start_angle,
+            clockwise,
+        }
+    }
+
+    /// Visible fraction of a full turn, from zero (empty) to one (full).
+    pub const fn amount(&self) -> f32 {
+        self.amount
+    }
+
+    /// Radians clockwise from the top (negative Y).
+    pub const fn start_angle(&self) -> f32 {
+        self.start_angle
+    }
+
+    /// Whether the sweep advances clockwise from `start_angle`.
+    pub const fn clockwise(&self) -> bool {
+        self.clockwise
+    }
+
     /// Clamps the visible fraction and wraps the start angle into one turn.
     #[must_use]
     pub fn sanitized(self) -> Self {

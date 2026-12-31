@@ -68,8 +68,8 @@ export component Card() { frame @material("glow", params: {strength: 1.0, offset
     let [shader] = project.material_shaders() else {
         panic!("{:?}", project.material_shaders())
     };
-    assert_eq!(shader.name, "glow");
-    assert_eq!(shader.sites.len(), 2);
+    assert_eq!(shader.name(), "glow");
+    assert_eq!(shader.sites().len(), 2);
 
     let mut schema = ProjectSchema::new(&[]).unwrap();
     schema.add_project(&project, None).unwrap();
@@ -82,7 +82,7 @@ export component Card() { frame @material("glow", params: {strength: 1.0, offset
     };
     assert_eq!(shader["name"], "glow");
     let reflected = &project.material_shaders()[0];
-    assert_eq!(shader["param_schema_hash"], reflected.param_schema_hash);
+    assert_eq!(shader["param_schema_hash"], reflected.param_schema_hash());
     assert_eq!(shader["byte_size"], 32);
     assert_eq!(
         shader["params"],

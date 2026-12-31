@@ -217,11 +217,11 @@ pub(super) fn paint_inline_prompts(
                         hold.uv,
                         hold.tint.modulate_alpha(opacity),
                         TexturePaint::default().with(|paint| {
-                            paint.radial_fill = Some(SpriteRadialFill {
-                                amount: hold.progress.clamp(0.0, 1.0),
-                                start_angle: 0.0,
-                                clockwise: true,
-                            })
+                            paint.radial_fill = Some(SpriteRadialFill::new(
+                                hold.progress.clamp(0.0, 1.0),
+                                0.0,
+                                true,
+                            ))
                         }),
                     );
                 }

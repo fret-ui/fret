@@ -24,13 +24,7 @@ const SCREEN: UiSurface = UiSurface::Offscreen {
 };
 type Pixel = [u8; 4];
 fn face() -> FontSource<'static> {
-    FontSource {
-        data: FONT,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(FONT, 0, &[], false, None)
 }
 struct TestFont;
 impl fret_render::FontResolver for TestFont {

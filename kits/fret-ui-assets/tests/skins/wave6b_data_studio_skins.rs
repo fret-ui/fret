@@ -205,12 +205,12 @@ DataTable(viewport_height: 120, rows: [{{ id: 1u64, cells: [{{ id: 1u64, label: 
             let inset = selection
                 .decoration
                 .as_ref()
-                .and_then(|decoration| decoration.shadows.iter().find(|shadow| shadow.inset));
+                .and_then(|decoration| decoration.shadows.iter().find(|shadow| shadow.inset()));
             if theme == "high_contrast" {
                 let edge = inset.expect("high contrast selection edge");
-                assert!(edge.spread > 0.0);
-                assert!(color_contrast(edge.color, hovered) >= 3.0);
-                assert!(color_contrast(edge.color, selection.background) >= 3.0);
+                assert!(edge.spread() > 0.0);
+                assert!(color_contrast(edge.color(), hovered) >= 3.0);
+                assert!(color_contrast(edge.color(), selection.background) >= 3.0);
             } else {
                 assert!(
                     inset.is_none(),

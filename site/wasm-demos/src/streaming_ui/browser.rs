@@ -165,7 +165,7 @@ impl App {
             ui.tree.pointer_capture(id).is_some_and(|capture| {
                 ui.controls.part_owner(capture.target).is_some_and(|owner| {
                     ui.controls
-                        .state(owner.control)
+                        .state(owner.control())
                         .is_some_and(|state| state.edit_key().is_some())
                 })
             })

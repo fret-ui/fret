@@ -542,10 +542,10 @@ fn select_keeps_focus_and_popup_until_write_acceptance() {
             &mut ui.tree,
             &mut ui.store,
             first,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "locked".into(),
-                message: "Selection locked".into(),
-            })
+            WriteOutcome::Rejected(WriteRejection::new(
+                "locked".into(),
+                "Selection locked".into()
+            ))
         ));
         assert!(ui.collection(skin).open_state(&ui.tree).presented);
         assert_eq!(ui.tree.focused(), Some(opener));
@@ -815,12 +815,18 @@ fn palette_uses_opening_context_shortcuts_stable_matches_and_ime() {
         assert_eq!(ui.collection(skin).filter_query(), "🧑‍🚀");
         let results = ui.collection(skin).command_results();
         assert_eq!(
-            results.iter().map(|entry| entry.action).collect::<Vec<_>>(),
+            results
+                .iter()
+                .map(|entry| entry.action())
+                .collect::<Vec<_>>(),
             [LOCKED, RUN]
         );
-        assert_eq!(results[0].matched, results[1].matched);
-        assert_eq!(results[1].matched.grapheme_ranges().len(), 1);
-        assert_eq!(results[1].matched.grapheme_ranges().first(), Some(&(5..6)));
+        assert_eq!(results[0].matched(), results[1].matched());
+        assert_eq!(results[1].matched().grapheme_ranges().len(), 1);
+        assert_eq!(
+            results[1].matched().grapheme_ranges().first(),
+            Some(&(5..6))
+        );
         assert_eq!(
             ui.tree.state_attr(enabled, "data-match-graphemes"),
             Some("5:6")

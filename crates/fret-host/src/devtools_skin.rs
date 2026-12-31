@@ -226,9 +226,9 @@ impl PaintOverlay for DiagnosticOverlay<'_> {
         if context.node == self.root && !self.marks.is_empty() {
             out.push(DrawCmd::PushClip(ClipShape::rect(context.bounds)));
             for mark in self.marks {
-                if let Some(color) = mark.color {
+                if let Some(color) = mark.color() {
                     out.push_quad(
-                        mark.rect,
+                        mark.rect(),
                         Color::TRANSPARENT,
                         BorderWidths::all(1.0),
                         context.opacity,

@@ -194,10 +194,7 @@ export component Main() {
         &mut ui.tree,
         &mut ui.store,
         old_key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "denied".into(),
-            message: "nope".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("denied".into(), "nope".into())),
     ));
     let reopened_key = ui
         .runtime

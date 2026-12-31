@@ -566,10 +566,8 @@ fn animated_outer_shadow_reaches_clip_from_a_distant_row() {
         .unwrap()
         .edit_style(|s| {
             s.decoration = Some(QuadDecoration::default().with(|d| {
-                d.shadows.push(fret_render::BoxShadow {
-                    color: Color::BLACK,
-                    ..Default::default()
-                });
+                d.shadows
+                    .push(fret_render::BoxShadow::default().with_color(Color::BLACK));
             }))
         })
         .unwrap();

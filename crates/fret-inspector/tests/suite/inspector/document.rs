@@ -68,7 +68,7 @@ fn document_actions_settle_multi_target_drafts_axes_and_overrides() {
             .unwrap()
     };
     assert!(
-        matches!(deliver(&mut session, &mut tree, &mut store, &action, &mut entries, &mut history), InspectorAction::Rejected(issue) if issue.code == "name.reserved")
+        matches!(deliver(&mut session, &mut tree, &mut store, &action, &mut entries, &mut history), InspectorAction::Rejected(issue) if issue.code() == "name.reserved")
     );
     assert_eq!(history.undo_len(), 0);
     assert_eq!(

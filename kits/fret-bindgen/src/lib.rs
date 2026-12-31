@@ -700,7 +700,7 @@ fn actions(
                 variant.push_str("Action");
             }
             unique(&mut used, "action variant", &name.source, &variant)?;
-            if action.payload_type.is_none() != (action.descriptor.payload_layout_hash == 0) {
+            if action.payload_type.is_none() != (action.descriptor.payload_layout_hash() == 0) {
                 return Err(Error::InvalidHostMetadata("action payload"));
             }
             let payload = codecs.payload(action.payload_type, &variant)?;

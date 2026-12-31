@@ -344,7 +344,7 @@ fn carousel_user_pause_stays_parked_through_hover_focus_and_window_blur() {
     let mut ui = mount(CAROUSEL, &[("page", 1_i64.into())]);
     let next = part(&ui, "carousel", "next");
     let outside = node(&ui, "outside");
-    let carousel = ui.base.part_owner(next).unwrap().control;
+    let carousel = ui.base.part_owner(next).unwrap().control();
     assert!(matches!(
         timer_wake(&ui),
         WakeDemand::OneShotDeadline { .. }
@@ -746,7 +746,7 @@ extern picked: RowKey?
                 pill_style.decoration.as_ref().is_some_and(|d| d
                     .shadows
                     .iter()
-                    .any(|s| !s.inset && s.color.a > 0. && s.blur > 0.)),
+                    .any(|s| !s.inset() && s.color().a > 0. && s.blur() > 0.)),
                 "{theme} {component} selected pill should carry elevation shadow"
             );
             if tag == "tabs" {

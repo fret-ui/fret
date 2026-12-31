@@ -174,21 +174,59 @@ pub enum PartCardinality {
 /// The authored placement and interaction contract for one named control part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlPartSpec {
-    /// Name used in the authored part declaration and by [`Self::id`].
-    pub name: &'static str,
-    /// Bounds on how many nodes may fill this part.
-    pub cardinality: PartCardinality,
-    /// Allowed location relative to the root or another part.
-    pub placement: PartPlacement,
-    /// Property that enables the minimum cardinality requirement, if conditional.
-    pub required_when: Option<&'static str>,
-    /// How the part participates in interaction ownership.
-    pub role: PartRole,
-    /// Secondary interaction routes a part may claim.
-    pub routes: &'static [&'static str],
+    pub(crate) name: &'static str,
+    pub(crate) cardinality: PartCardinality,
+    pub(crate) placement: PartPlacement,
+    pub(crate) required_when: Option<&'static str>,
+    pub(crate) role: PartRole,
+    pub(crate) routes: &'static [&'static str],
 }
 
 impl ControlPartSpec {
+    /// Name used in the authored part declaration and by [`Self::id`].
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Bounds on how many nodes may fill this part.
+    pub const fn cardinality(&self) -> PartCardinality {
+        self.cardinality
+    }
+
+    /// Allowed location relative to the root or another part.
+    pub const fn placement(&self) -> PartPlacement {
+        self.placement
+    }
+
+    /// Sets where the part may be mounted.
+    #[must_use]
+    pub const fn with_placement(mut self, placement: PartPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Property that enables the minimum cardinality requirement, if conditional.
+    pub const fn required_when(&self) -> Option<&'static str> {
+        self.required_when
+    }
+
+    /// Sets the condition under which the part is required.
+    #[must_use]
+    pub const fn with_required_when(mut self, required_when: Option<&'static str>) -> Self {
+        self.required_when = required_when;
+        self
+    }
+
+    /// How the part participates in interaction ownership.
+    pub const fn role(&self) -> PartRole {
+        self.role
+    }
+
+    /// Secondary interaction routes a part may claim.
+    pub const fn routes(&self) -> &'static [&'static str] {
+        self.routes
+    }
+
     /// Declares a descendant part with a primary role and no secondary routes.
     pub const fn new(name: &'static str, cardinality: PartCardinality) -> Self {
         Self {

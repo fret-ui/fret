@@ -574,7 +574,7 @@ impl Session {
         let bus = bundle.host_bus().ok_or(FRET_ERR_ASSET)?;
         let declared_externs: BTreeSet<_> = (0..bus.header.extern_count as usize)
             .filter_map(|index| bus.extern_slot(index))
-            .map(|desc| desc.key_hash)
+            .map(|desc| desc.key_hash())
             .collect();
         let mut extern_paths: Vec<_> =
             externs
@@ -957,10 +957,10 @@ impl Session {
             )
         } else {
             (
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "ffi.host-rejected".into(),
-                    message: message.into(),
-                }),
+                WriteOutcome::Rejected(WriteRejection::new(
+                    "ffi.host-rejected".into(),
+                    message.into(),
+                )),
                 0,
             )
         };

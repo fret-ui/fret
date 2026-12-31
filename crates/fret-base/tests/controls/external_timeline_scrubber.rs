@@ -122,10 +122,11 @@ impl TimelineScrubber {
         );
         let mut pseudo = PseudoState::empty();
         pseudo.set(PseudoState::READ_ONLY, !view.writable());
-        let projection = Projection {
-            pseudo,
-            scrubbing: self.port.draft_phase() == Some(fret_base::DraftPhase::Editing),
-            semantics: ControlSemantics {
+        let projection = {
+            let mut projection = Projection::default();
+            projection.pseudo = pseudo;
+            projection.scrubbing = self.port.draft_phase() == Some(fret_base::DraftPhase::Editing);
+            projection.semantics = ControlSemantics {
                 numeric: Some(SemanticsNumeric {
                     value,
                     min: 0.0,
@@ -138,8 +139,8 @@ impl TimelineScrubber {
                     SemanticsActions::empty()
                 },
                 ..Default::default()
-            },
-            ..Default::default()
+            };
+            projection
         };
         assert!(self.projector.project_part(
             tree,
@@ -149,15 +150,16 @@ impl TimelineScrubber {
             Some(HANDLE),
             projection
         ));
-        let playhead = Projection {
-            state: Some(
+        let playhead = {
+            let mut projection = Projection::default();
+            projection.state = Some(
                 if self.port.draft_phase() == Some(fret_base::DraftPhase::Editing) {
                     "scrubbing"
                 } else {
                     "idle"
                 },
-            ),
-            ..Projection::default()
+            );
+            projection
         };
         assert!(self.projector.project_part(
             tree,
@@ -201,12 +203,12 @@ impl TimelineScrubber {
                 };
                 output.proposal = Some(scrub(point, EditPhase::Begin));
                 output.effects.push(EffectOp::Capture(capture));
-                Some(EditOrigin {
-                    target: handle,
+                Some(EditOrigin::new(
+                    handle,
                     surface,
-                    seat: SeatId::PRIMARY,
-                    source: id.source(),
-                })
+                    SeatId::PRIMARY,
+                    id.source(),
+                ))
             }
             InputEvent::PointerMove { id, point, .. }
                 if self.gesture.is_some_and(|(_, capture, _)| capture.id == id) =>
@@ -363,12 +365,12 @@ fn local_read_only_roundtrip(active_draft: bool) {
         scrubber.sync(&mut tree, &mut store, &mut mount);
         assert_eq!(scrubber.port.port().mode(), PortMode::Local);
         assert_eq!(scrubber.port.view().accepted(), &UiValue::F64(5.0));
-        let origin = EditOrigin {
-            target: scrubber.parts.part(HANDLE).unwrap(),
+        let origin = EditOrigin::new(
+            scrubber.parts.part(HANDLE).unwrap(),
             surface,
-            seat: SeatId::PRIMARY,
-            source: ChangeSource::Keyboard,
-        };
+            SeatId::PRIMARY,
+            ChangeSource::Keyboard,
+        );
         let commit =
             |scrubber: &mut TimelineScrubber, tree: &mut UiTree, store: &mut DataStore, value| {
                 scrubber.port.commit_once(
@@ -790,12 +792,12 @@ export component Timeline() {
     let root = find_by_key(&tree, &store, &mount, surface, "timeline").unwrap();
     let mut scrubber = TimelineScrubber::new(&mut tree, &store, &mount, root);
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 24.0])));
-    let origin = EditOrigin {
-        target: scrubber.parts.part(HANDLE).unwrap(),
+    let origin = EditOrigin::new(
+        scrubber.parts.part(HANDLE).unwrap(),
         surface,
-        seat: SeatId::PRIMARY,
-        source: ChangeSource::Mouse,
-    };
+        SeatId::PRIMARY,
+        ChangeSource::Mouse,
+    );
     let check_phase = |tree: &mut UiTree,
                        store: &mut DataStore,
                        mount: &mut MountedBundle,
@@ -964,12 +966,7 @@ fn external_edit_requires_owned_parts_and_a_current_part_session() {
         FocusMode::All,
         ControlKeys::HORIZONTAL
     ));
-    let origin = EditOrigin {
-        target: handle,
-        surface,
-        seat: SeatId::PRIMARY,
-        source: ChangeSource::Keyboard,
-    };
+    let origin = EditOrigin::new(handle, surface, SeatId::PRIMARY, ChangeSource::Keyboard);
     let proposal =
         EditProposal::absolute(UiValue::F64(20.0), EditPhase::Commit, ChangeReason::StepKey);
     assert!(
@@ -979,10 +976,7 @@ fn external_edit_requires_owned_parts_and_a_current_part_session() {
                 &mut tree,
                 &mut store,
                 &scrubber.parts,
-                EditOrigin {
-                    target: foreign,
-                    ..origin
-                },
+                origin.with_target(foreign),
                 proposal.clone()
             )
             .is_none()
@@ -1183,17 +1177,13 @@ fn nested_boundary_retires_previously_owned_descendant_parts() {
         handle,
         FocusOnPointer::KeepPrior,
     ));
-    assert!(projector.project_part(
-        &mut tree,
-        &outer,
-        RULES,
-        handle,
-        Some(HANDLE),
-        Projection {
-            scrubbing: true,
-            ..Default::default()
-        },
-    ));
+    assert!(
+        projector.project_part(&mut tree, &outer, RULES, handle, Some(HANDLE), {
+            let mut projection = Projection::default();
+            projection.scrubbing = true;
+            projection
+        },)
+    );
     assert!(inner.sync(&mut tree, &mount, &delta, &projector));
     assert!(!inner.owns(&tree, handle));
     assert_eq!(tree.focus_mode(handle), FocusMode::All);

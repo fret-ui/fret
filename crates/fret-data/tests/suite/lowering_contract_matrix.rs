@@ -589,7 +589,10 @@ fn ratio_percentages_reach_numeric_paint_and_transform_slots() {
         tree.text_style(node("caption")).unwrap().reveal,
         fret_core::text::RevealLimit::Ratio(0.5)
     );
-    assert_eq!(tree.sprite_radial_fill(node("meter")).unwrap().amount, 0.5);
+    assert_eq!(
+        tree.sprite_radial_fill(node("meter")).unwrap().amount(),
+        0.5
+    );
 }
 
 #[test]
@@ -1213,7 +1216,7 @@ fn percent_stroke_and_optional_clamp_use_live_values() {
             panic!("missing icon")
         };
         assert_eq!(
-            icon.paths()[0].style,
+            icon.paths()[0].style(),
             fret_render::IconStyle::Stroke { width }
         );
         assert_eq!(
@@ -1448,7 +1451,7 @@ fn non_square_offsets_update_without_layout() {
         assert_eq!(tree.transform(id).unwrap().translate[..2], offset);
         let style = tree.style(id).unwrap();
         assert_eq!(style.drop_shadow.unwrap().offset, offset);
-        assert_eq!(style.decoration.unwrap().shadows[0].offset, offset);
+        assert_eq!(style.decoration.unwrap().shadows[0].offset(), offset);
     }
 }
 #[test]

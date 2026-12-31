@@ -87,13 +87,14 @@ Inspired by Blender 4.x, Godot 4 Editor, Dear ImGui, and Rerun:
   - Enhanced `ColorPickerPopover`: saved swatches, HDR linear-vs-sRGB toggle, eyedropper hook, alpha checkerboard preview.
 - **`[DONE]` `crates/fret-canvas` (`Painter2D` over `CustomMaterial` / `Viewport`)**
   - Reusable 2D immediate-vector/canvas seam for pro-editor widgets without bloating core primitives: animation curve & easing editors, gradient ramp editors, node-graph wires/minimap, audio waveforms, and performance flamegraphs / timeline scrubbers.
-- **`[IN PROGRESS]` Input & Shortcut Polish**
+- **`[DONE]` Input & Shortcut Polish**
   - `[DONE]` One-axis discrete perpendicular wheel delta folding (preserving two-axis containers and native 2D trackpad scroll).
   - `[DONE]` Automated WCAG contrast guardrails for custom accent token pairings (`accent.text` across `surface.*`, `text.on_accent` across `accent.primary`/`accent.hover`/`accent.active`) in `fret tokens check`.
   - `[DONE]` `ShortcutCatalog` merges built-in editing and navigation shortcuts, host key bindings, and command hints. `MenuRegistry` projects placement, groups, and submenus from `CommandDescriptor`, with platform-native chord labels. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
-  - `[PLANNED]` Wire platform-native chord formatting into `Kbd`.
+  - `[DONE]` `Kbd` resolves platform keycaps from an explicit override, inherited context or `$env.shortcut_uses_command`. `KbdSequence` highlights a pending prefix during two-stroke chords. [Plan 58](plans/58-component-infra-adoption-declarative-flip-and-craft-oracles.md) · [Plan 67](plans/67-shadcn-component-parity-and-app-shell.md) · [Plan 83](plans/83-two-key-chords-and-trackpad-physics.md)
 - **`[IN PROGRESS]` Native OS Multi-Viewport Plumbing & Multi-Monitor HiDPI Polish (`fret-host` + `dockspace`)**
-  - `fret-host` already supports native pane tear-out (`HostCommand::TearOutPane`), pointer passthrough, and mixed-DPI popup testing alongside `dockspace` contained floating. Remaining verification covers full Wayland fractional-scale sync, cross-window occlusion, and IME candidate positioning after live window moves.
+  - `[DONE]` Native pane tear-out, pointer passthrough and mixed-DPI popup tests are in place. Win32 keeps redrawing during modal moves and resizes. Cross-monitor IME regressions exercise candidate positioning. [Plan 59](plans/59-live-window-move-inertia-showcase-and-best-practices.md) · [Plan 60](plans/60-typed-route-stack-and-native-desktop-services.md)
+  - `[PLANNED]` Verify Wayland fractional-scale synchronization, cross-window occlusion and candidate placement during live moves on real desktops.
 - **`[DONE]` Studio Window Chrome, Menu Popups & Compact Workbench Controls**
   - Window chrome uses a full-window overlay portal. `MenuPopupBridge` promotes MenuBar popups to native windows where supported and falls back to the portal. Dock chrome has independent active/inactive tab ink, splitter color, and an active-tab indicator. `AssetTile` supports optional caption ellipsis and `LogConsole` supports an optional single-row toolbar. [Plan 38](plans/38-window-overlay-popup-bridge-and-studio-polish.md)
 - **`[DONE]` Keyed Table Scroll Anchors**
@@ -118,6 +119,7 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
   - `[DONE]` Continuous dolly sweep measures corner and stem quality, cold atlas bytes, and zero warmed reuploads for bitmap, SDF, and MTSDF. [Tier selection](rendering-calibration.md#world-space-camera-dolly)
   - `[DONE]` Windows 100% DPI calibration gates 11–14 px CPU/GPU parity and legibility on light, dark, and translucent surfaces. [Small-text calibration](rendering-calibration.md#small-text-at-96-dpi)
   - `[DONE]` Native DirectWrite/ClearType and grayscale samples at 96 DPI establish the reference for retaining the current gamma and contrast. [Native calibration](rendering-calibration.md#native-windows-reference)
+  - `[DONE]` A shared glyph cache supports prewarming and per-frame budgets. The unified rasterizer supplies coverage, SDF, MTSDF and pixel-crisp text, with separate accounting for private text. [Plan 101](plans/101-unified-text-pipeline-and-shared-glyph-cache.md)
   - `[PLANNED]` Track upstream `parley` vertical-writing (`writing-mode: vertical-rl`) support for CJK diegetic banners and visual-novel layouts without forking text shaping.
 - **`[DONE]` Controller and Click-Through HUD Recipes**
   - Completed under archived Plan 14 (`14a`/`14b`): ship copyable wireframe recipes (`Hotbar`, `RadialWheel`, `DialogBox`, `QuestTracker`, `InventoryGrid`) plus an alpha-threshold click-through helper verifying transparent edges pass rays to the 3D scene.
@@ -150,6 +152,7 @@ Expanding visual expressiveness while preserving zero shader permutation explosi
 - **`[DONE]` GPU Debug Labeling & Frame Telemetry**
   - Static GPU labels, paired debug groups, and a boundary check cover resources and render passes. `FrameStats` reports pass traffic, overdraw estimates, peak offscreen attachment and estimated VRAM bytes, backdrop copy bytes, and filter pass counts. Renderer telemetry is available in DevTools. [Plan 39](plans/39-expressive-graphics-liveops-and-gpu-debug-hygiene.md)
 - **`[PLANNED]` Offscreen VRAM and Tile Bandwidth Benchmarks**
+  - [Plan 101](plans/101-unified-text-pipeline-and-shared-glyph-cache.md) added device-tier glyph budgets and limit tests. The [Metal workloads](benchmarks.md) measure editor, graph, dopesheet and table performance.
   - Compare inline draws, external textures, and backdrop glass on Apple Silicon and a mobile tile-based deferred renderer (TBDR). Use the comparison to set budgets and choose fallbacks without adding a separate telemetry crate or more built-in shaders.
 - **`[DONE]` Pointer-Drag Zero-Trail Springs & Injected-Clock `ScrollBounce` (`fret-core`)**
   - `DragSpring` and `DragSpring2D` track the pointer directly with `with_travel(false)` and hand off the sampled velocity on release. Per-container `ScrollBounceConfig` tunes render-only elastic overscroll, which preserves the logical scroll position and advances on the injected clock. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
@@ -169,7 +172,7 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
     direct source copy. [Editor support](../editors/README.md) · [Registry guide](../registries/README.md)
 - **`[DONE]` Local Authoring Loop**
   - Completed in archived Plan 11: `fret-lsp`, shared CLI/MCP diagnostics and preview, transactional source writeback, and open `fret add`.
-- **`[IN PROGRESS]` Offscreen Driver, Live-Window Automation & Test Ergonomics (`fret drive` / `FRET_DRIVER` / `fret-test`)**
+- **`[DONE]` Offscreen Driver, Live-Window Automation & Test Ergonomics (`fret-driver` / `FRET_DRIVER` / `fret-test`)**
   - `[DONE]` Archived Plan 16 (`16a`) delivered the shared hostless observation/action driver with semantic state, element and capture tokens, pixel snapshots, and startup-locked capability manifests.
   - `[DONE]` The default-off `external-driver` feature supports `FRET_DRIVER=stdin` and local `FRET_DRIVER=socket:...` endpoints with authenticated socket requests, bounded queues, semantic queries and actions, pointer and key dispatch, and deterministic advance and settlement reports. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
   - `[DONE]` `fret-test` supports `within(scope)` without wrapper nodes, modifier-preserving clicks, stable `(y, x)` `find_all`, and visible-label and path diagnostics.
@@ -177,18 +180,18 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
   - `[DONE]` Dispatch responses carry `blocked_by`, `moved_target`, and `clipped_target`. Frame responses report layout passes, text shapes, and public atlas upload operations. [Driver protocol](contracts.md#external-driver)
 - **`[DONE]` Interactive Catalog, Browser Playground, Theme DX & Transactional `fret upgrade`**
   - Completed under archived Plan 14 (`14a`/`14b`/`14d`): single-source standalone `.fret` stories powering native Gallery, WebGPU/Canvas2D Browser Playground, `fret theme init`, `fret tokens check`, `fret skin check --suite l1-l2`, and `fret diff`/`fret upgrade`.
-  - Expand the reproducible cross-framework benchmark matrix to include `egui` with and without
-    AccessKit and `bevy_ui`.
-- **`[IN PROGRESS]` Incremental Package Compilation & First-Principles Compiler Architecture Refactor (`fret-compiler`, `fret-lsp`, `fret-cli`)**
-  - *Tactical relief (`[DONE]`)*: Hostless, WASM-compatible `CompiledPackageCache` (`crates/fret-compiler`) with BLAKE3-keyed CST parse reuse (`parse_hits` / `parse_misses`), content-addressed verified dependency-library lint caching (folding manifest lints, transitive deps, catalogs/host tags, external `row_template` targets, and cross-package `theme` overrides), literal-guarded `design_tokens` pre-filtering, and embedded SVG icon + `row_template` `.fretb` disk caching (`CompiledModule::with_icons` / `row_template_options` / `fret-test`).
-  - *Plan 91 (`[PLANNED]` — Fearless First-Principles Rewrite after Plans 86–90)*: Replace repeated raw-CST traversals and ad-hoc heuristic fingerprint caches with a principled, hostless, WASM-safe, `#![forbid(unsafe_code)]` compiler pipeline anchored against four orthogonal open-source references (`arch-design-gate` + ADR before coding, verified bit-for-bit against the existing 6,500+ test suite and frozen `.fretb` ABI):
-    - **`naga` (wgpu)**: Flat `Arena<T>` + dense `Handle<T>` typed HIR lowered once from CST, eliminating repeated CST walks and string-keyed maps so even cold compiles drop to tens of milliseconds.
-    - **`oxc` (`oxc_semantic` + `oxc_linter`)**: Single-pass semantic symbol/scope table + fused lint visitor running all rules over pre-resolved IDs in one linear sweep.
-    - **`rust-analyzer` (`ItemTree` / `DefMap`) & `typst` (`comemo`)**: Structural demand-driven query engine with Early Cutoff (deleting manual `library_lint_fingerprints` cache invalidation entirely) shared across batch CLI, `fret-lsp`, live hot-reload, and browser Playground.
-    - **`rustc` (`.rmeta` crate metadata)**: Self-contained immutable `CompiledLibrary` IR artifacts so official libraries (`@fret_ui/app`, `studio`, `icons`, `game`) compile once and link by handle across all apps and stories, paired with an ergonomic `build.rs` `.fretb` precompilation helper (`cargo:rerun-if-changed`).
-- **`[PLANNED]` Optional Named Action Payload Schemas & Additive `@fret(1)` Ergonomics**
-  - Let applications declare static payload schemas for named `Action`s via `export enum` / `export struct` and `fret-bindgen` typed decoders while keeping dynamic host-boundary validation intact.
-  - Keep post-freeze `@fret(1)` language additions strictly corpus-driven and backward-compatible: bounded `choreography` `stagger` over named finite child sets, cascaded `@stop(track)` cancellation for infinite `@animation` tracks, static integer range `match` guards with overlap checking, and optional same-name field shorthand (`label` for `label: label`) once real `.fret` registries prove sustained boilerplate savings. Longer-term exploratory candidates such as parameterized scoped slots and container-size queries remain deferred until concrete authoring workloads demonstrate clear need without compromising single-node selector locality.
+- **`[DONE]` Benchmark matrix and interaction tests**
+  - The [benchmark harness](../benches/fret-bench/README.md) includes `bevy_ui` and `egui` with AccessKit off and on. Stage timings and 120 Hz workloads are documented in [benchmarks](benchmarks.md). [Plan 97](plans/97-end-to-end-profiling-and-120hz-performance-hardening.md)
+  - Mid-transition, focus, input and interactive story checks cover behavior that a settled screenshot misses. [Plan 94](plans/94-studio-dcc-polish-and-universal-ux-test-infra.md)
+- **`[DONE]` Incremental Package Compilation and Compiler Architecture**
+  - [Plan 91](plans/91-arena-ir-compiler-and-pre-v1-dsl-upgrade.md) delivered arena HIR, demand-driven `QueryDb`, immutable `CompiledLibrary` artifacts and fused post-LUT linting. Freeze B sealed the current `@fret(1)` and binary contracts. [Compiler architecture](adr/0028-arena-ir-compiler-and-query-engine.md)
+  - [Plan 96](plans/96-compiler-schema-worklist-and-pso-abi-hardening.md) added session reuse in tools and embedded packages, shared intrinsic schemas, heap-backed worklists and an ABI fingerprint for cached bundles. `fret_bindgen::compile_package_for_build` emits Cargo dependency tracking for manifests, lockfiles and linked sources.
+- **`[DONE]` Typed Named Action Payloads**
+  - Apps declare payloads with exported structs and enums. `fret-bindgen` generates typed actions and `decode_action` for the host boundary. Bus namespaces and generated bindings are covered by [Plan 70](plans/70-pre-v1-dsl-ergonomics-secret-narrowing-and-bindgen.md) and [Plan 91](plans/91-arena-ir-compiler-and-pre-v1-dsl-upgrade.md).
+- **`[DONE]` Slot payloads and responsive layouts**
+  - Callers can bind named fields in a `fill`. Layout rules can query `container.w` and `container.h` on bounded `@container` axes, with up to eight breakpoints per container. The [language specification](fret-language-spec.md) defines the slot contract and the restrictions on layout queries.
+- **`[PLANNED]` Assess additive `@fret(1)` features against real authoring needs**
+  - Candidates include bounded choreography `stagger`, cascading `@stop(track)` cancellation and static integer range patterns with overlap checks. Each requires corpus evidence and backward compatibility. The [frozen grammar](fret-language-spec.md) forbids same-name field shorthand.
 
 ---
 
@@ -207,10 +210,12 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
 
 High-leverage, hostless-compatible UI protocols benchmarked against mature open-source architectures (while preserving Fret's compiled static topology, single-node `O(1)` selector firewall, and zero-alloc steady-state budget):
 
-- **`[IN PROGRESS]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
+- **`[DONE]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
   - *Reference benchmarks*: Framer Motion (`layout` / `layoutId`), Flutter (`Hero`), CSS View Transitions.
   - `[DONE]` Core cross-node `SharedElementKey` Hero FLIP (`fret-core`) capturing mid-flight visual bounds and velocity on unmount, hide, collapse, or re-key with bounded same-surface departure snapshots, `FlipMode::Scale` / `FlipMode::Redraw`, frame-epoch TTL expiry, and `reduced_motion` instant snap. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
-  - `[PLANNED]` Lift the core FLIP primitive (`behaviors/motion/flip.rs`) to declarative `@fret(1)` layout-transition bindings with scale-compensated child/radius correction for tab indicators, segmented controls, dock tab reorders, and inventory item flights without frame flicker.
+  - `[DONE]` `@flip` supports same-node layout transitions and instance-scoped keyed handoffs. App tabs and segmented controls use redraw-mode springs for selection indicators. Pop-layout exits preserve the moving bounds during reflow. [Plan 58](plans/58-component-infra-adoption-declarative-flip-and-craft-oracles.md) · [Plan 66](plans/66-micro-interactions-toast-drawer-flip.md) · [Plan 80](plans/80-poplayout-exit-reflow-and-tactile-motion.md)
+- **`[EXPLORATORY]` Scale correction for FLIP transitions**
+  - Evaluate automatic child and radius correction in dock and inventory layouts.
 - **`[DONE]` Unified Command Descriptor Registry, Context Predicates, `EditHistory<T>` & Form State (`fret-core`, `fret-base`)**
   - `[DONE]` Hostless injected-clock `EditHistory<T>` (`crates/fret-core/src/behaviors/history.rs`) with explicit transactions, timed `group_interval` coalescing, `ignoring` reentrancy guard, `max_undos == 0` redo clearing, and savepoint isolation; `CommandDescriptor`/`CommandRegistry`/`ContextKey` projections; field-level `dirty`/`touched`/async form validation.
   - `[DONE]` `MenuRegistry` placement, grouping, and submenus over `CommandDescriptor`, a unified shortcut collision catalog, and cross-field form validation dependencies with atomic revalidation. [Plan 35](plans/35-command-menus-drag-springs-and-scalable-selection.md)
@@ -225,13 +230,19 @@ High-leverage, hostless-compatible UI protocols benchmarked against mature open-
   - `ActivatableStack` routes actions to the highest eligible layer for each seat, applies lower-HUD suppression and fallthrough policies, and resolves prompt actions using the same active layer and device glyph family. [Plan 36](plans/36-cross-platform-host-capabilities.md)
 - **`[DONE]` Native File Drop Negotiation, Cross-Platform Input & Platform Services (`fret-host`)**
   - Native file drags renegotiate acceptance across targets during hover. Desktop and browser backends provide gamepad input with seat routing and disconnect cleanup. The browser also exposes file drop, EyeDropper, and seat-aware ARIA and IME. Native menu projection, open/save dialogs, and system eyedropper providers use safe host service seams integrated with the editor. [Plan 36](plans/36-cross-platform-host-capabilities.md)
-- **`[PLANNED]` Typed OS Drag/Clipboard Negotiation & Native macOS Global MenuBar (`fret-host`)**
-  - *Reference benchmarks*: GPUI (Zed), Flutter (`SuperClipboard`), `muda`.
-  - Add MIME/custom-type lazy clipboard & cross-process drag payload negotiation unified with Fret `DropTarget` preview semantics, plus macOS global top MenuBar projection driven by the shared Command Descriptor registry.
-- **`[IN PROGRESS]` Typed Navigation Stack, Infinite-Canvas Viewport Primitives & Narrow Rich-Editor Geometry Seam (`fret-core`, `kits/`)**
-  - *Reference benchmarks*: TanStack Router / GoRouter (page/menu stack with dirty-state leave guards), tldraw / Excalidraw (pan/zoom camera, LOD grid, marquee, smart alignment guides shared across `fret-canvas`, `fret-graph`, and `fret-timeline`), GPUI Kit (`editor_host`: narrow `BlockNode` + `u64 leaf_key` in -> opaque `LeafGeometry` out geometry bridge enabling rich script/shader/dialogue editors without coupling `fret-core` to rope/tree-sitter/markdown crates).
-  - `[DONE]` Hostless typed `NavigationStack<R>` (`fret-core`) with `NavigationIntent<R>`, monotonic `NavigationEntryId` and `NavigationGuardToken`, monotonic `NavigationBudget::tighten()`, dirty-state `LeaveGuard` / `PendingNavigation<R>` confirm/cancel transactions, and per-entry focus and scroll `NavigationRestorableState`. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md)
-  - `[PLANNED]` Lift `NavigationStack<R>` into declarative `@fret(1)` route-stack bindings and unify remaining shared viewport helpers across `fret-canvas`, `fret-graph`, `fret-timeline`, and `fret-editor`.
+- **`[DONE]` Typed Clipboard and Drag Offers**
+  - `ClipboardService` probes formats and reads preferred representations on demand with size limits. `ExternalDragOffer` lets a target check MIME types and file count before the host requests data. [Plan 60](plans/60-typed-route-stack-and-native-desktop-services.md) · [Plan 105](plans/105-os-isolation-semver-hardening-and-docs.md)
+- **`[PLANNED]` Cross-process drag payloads**
+  - Verify end-to-end custom payload transfer between native processes beyond file drops and host-supplied offer metadata.
+- **`[DONE]` Native macOS Global Menu Bar**
+  - `MacOsMenuProvider` projects commands to an application-owned `NSMenu` and defers popup tracking outside event dispatch. Windows and Linux retain client-drawn Studio menus. [Plan 104](plans/104-wasm-opt-native-menus-release-ratchets-web-ide.md) · [Platform policy](adr/0026-platform-adapter-layer-and-windows-tsf-ime.md)
+- **`[DONE]` Typed Route Stacks**
+  - `NavigationStack<R>` supports guarded navigation and per-entry restoration. `RouteHost<R>` and `RouteBranches<K, R>` publish routes transactionally through existing keyed loops and `match`. Settings and game menus exercise Back, Cancel and draft recovery. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md) · [Plan 60](plans/60-typed-route-stack-and-native-desktop-services.md)
+- **`[DONE]` Code and Rich Document Editor Geometry**
+  - `TextShaper`, `ShapedParagraph` and the input and accessibility adapters let editors project visible text without bringing a rope or document model into `fret-core`. The editor kits cover diff, LSP, streaming edits and virtualized rich documents. [Plan 95](plans/95-editor-ecosystem-fearless-refactor.md) · [Plan 98](plans/98-editor-ide-ecosystem-and-ai-primitives.md) · [Plan 99](plans/99-wysiwyg-block-document-engine.md) · [Plan 101](plans/101-unified-text-pipeline-and-shared-glyph-cache.md)
+- **`[IN PROGRESS]` Shared Viewport Helpers**
+  - `[DONE]` Canvas, graph and dopesheet share GPU segment or dot-grid primitives. [Plan 103](plans/103-canvas-dopesheet-table-grid-refactor.md)
+  - `[PLANNED]` Identify remaining common pan, zoom, snapping and selection behavior across canvas, graph, timeline and editor views. Preserve timeline-specific time mapping and editor text geometry.
 
 ---
 
@@ -249,9 +260,11 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
   - **D12-I** propagated imported theme overrides through derived token slots, fixed conditional virtual extent evaluation, and enabled authoring lints for fixed rows, nested scrolling, RTL icon rotation, and literal key collisions.
 - **`[DONE]` Secure `PasswordInput` visual reveal**
   - Added a presentation-only `TextEditConfig::reveal_masked` mode (`display_presentation()` vs. protected `text_presentation()`) keeping `SemanticsFlags::SECRET`, zeroized `EditBuffer`, `ImePurpose::Password`, clipboard protection, Mod isolation, and `DataStore`/`AccessKit`/`observe` redaction intact (with revealed `parley::Layout` geometry released on re-mask/prune/unmount; Parley's internal `LayoutData::text` cannot yet be scrubbed in place), wired to an opt-in `allow_reveal` toggle (`headless::Toggle` with `reset_on_disable`) on `@fret_ui/app::PasswordInput`.
-- **`[DONE]` Thin `fret` Umbrella Facade Crate & Pre-1.0 Cross-Seam Public API Stability Gate**
-  - Ship a thin `fret` umbrella crate with clean feature flags (`core`, `data`, `base`, `render`, `wgpu`, `host`, `a11y`) re-exporting matching workspace crates under `fret::{core, data, base, render, wgpu, host}` so downstream engines depend on one version-aligned entry crate while keeping every underlying crate independently usable and hostless.
-  - Before tagging 1.0, complete a workspace-wide `#[non_exhaustive]` + private-field builder audit across cross-crate seam types (`QuadDecoration`, `BundleMountOptions`, `DispatchOptions`, `HostConfig`, etc.) paired with `trybuild` `compile_fail` boundary guards and a CI `cargo-semver-checks` gate so 1.x upgrades never break downstream engines.
+- **`[DONE]` Thin `fret` facade and downstream API checks**
+  - The [facade](../crates/fret/src/lib.rs) re-exports independently usable crates by feature. CI verifies positive examples and specific compiler errors for rejected downstream code in [api_stability](../crates/fret/tests/api_stability.rs). [Plan 27](plans/27-engine-foundations-and-core-slimming.md)
+- **`[IN PROGRESS]` Public struct compatibility before 1.0**
+  - [Plan 105](plans/105-os-isolation-semver-hardening-and-docs.md) hardened 92 structs and enabled missing-docs checks across all 44 publishable libraries. [Boundary checks](../tools/check_boundaries.py) reject new unprotected public literals and stale exemptions.
+  - Continue replacing existing literals with constructors and read-only accessors or extensible default configurations. Track the remaining exceptions in `EXISTING_LITERAL_SEAMS`.
 - **`[DONE]` Headless Control Composable Primitives (`fret-base` Slimming)**
   - *Reference benchmarks*: Zag.js composable state primitives, React Aria (`useControlledState` / `useFocusable` / `usePress`).
   - `ControlledChannel<T>` and `TypedProps` consolidate control state transitions and property reads. Disclosure controls activate on seat-scoped Space release, and receipt outcomes and write-back helpers are shared across disclosure controls, menus, and layers. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
@@ -260,6 +273,6 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
   - `MountCommitPipeline` shares ordered reconciliation publication across cold mount, full reload, and scoped reload. Reloads preserve surviving identities and eligible editor sessions. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
 - **`[IN PROGRESS]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
   - `[DONE]` Dock routing and surface dispatch use focused input stages and an explicit dispatch clock. `editor`, `gallery`, `table_showcase`, `water_tracker`, `enterprise_dashboard`, and `node_graph` run on `AppHost`, and `phantom_hud` + `three_kingdoms_menu` share [`support/custom_pass_host.rs`](../crates/fret-host/examples/support/custom_pass_host.rs) (retiring the legacy per-example `winit`/swapchain loops). [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md) · [Plan 63](plans/63-tiered-examples-flagship-showcases-and-apphost-migration.md)
-  - `[PLANNED]` Optionally migrate `live_hud` onto `AppHost` while preserving its isolated `< 16 ms` hot-reload latency harness.
+  - `[PLANNED]` Optionally migrate [`live_hud`](../crates/fret-host/examples/live_hud/window.rs) to `AppHost` while preserving its isolated [16 ms reload gate](../crates/fret-host/examples/live_hud/acceptance.rs).
 
 

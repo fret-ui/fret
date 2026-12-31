@@ -222,18 +222,18 @@ impl Diagnostic {
             }
             if let Some(spec) = fret_compiler::find_lint_rule(item.code) {
                 let doc = spec.explanation();
-                let default_level = match spec.default_level {
+                let default_level = match spec.default_level() {
                     fret_compiler::LintLevel::Allow => "none",
                     fret_compiler::LintLevel::Warn => "warning",
                     fret_compiler::LintLevel::Deny | fret_compiler::LintLevel::Forbid => "error",
                 };
                 let url = spec.doc_url();
                 let mut rule = serde_json::Map::new();
-                rule.insert("id".into(), serde_json::Value::String(spec.name.into()));
-                rule.insert("name".into(), serde_json::Value::String(spec.name.into()));
+                rule.insert("id".into(), serde_json::Value::String(spec.name().into()));
+                rule.insert("name".into(), serde_json::Value::String(spec.name().into()));
                 rule.insert(
                     "shortDescription".into(),
-                    serde_json::json!({ "text": spec.summary }),
+                    serde_json::json!({ "text": spec.summary() }),
                 );
                 if let Some(doc) = doc {
                     rule.insert(
@@ -243,7 +243,7 @@ impl Diagnostic {
                     rule.insert(
                         "help".into(),
                         serde_json::json!({
-                            "text": format!("{}\n\nRun: fret check --explain {}", doc.fix, spec.name),
+                            "text": format!("{}\n\nRun: fret check --explain {}", doc.fix, spec.name()),
                         }),
                     );
                 }
@@ -255,9 +255,9 @@ impl Diagnostic {
                 let mut props = serde_json::Map::new();
                 props.insert(
                     "group".into(),
-                    serde_json::Value::String(spec.group.as_str().into()),
+                    serde_json::Value::String(spec.group().as_str().into()),
                 );
-                props.insert("tags".into(), serde_json::json!([spec.group.as_str()]));
+                props.insert("tags".into(), serde_json::json!([spec.group().as_str()]));
                 if let Some(doc) = doc {
                     props.insert("fixHint".into(), serde_json::Value::String(doc.fix.into()));
                 }
@@ -515,9 +515,9 @@ impl Diagnostic {
         }
         self.code = compiler_code(code);
         self.lint = fret_compiler::find_lint_rule(code).map(|spec| LintMetadata {
-            rule: spec.name,
-            group: spec.group.as_str(),
-            help: format!("fret check --explain {}", spec.name),
+            rule: spec.name(),
+            group: spec.group().as_str(),
+            help: format!("fret check --explain {}", spec.name()),
             rule_url: spec.doc_url(),
             fix_hint: spec.explanation().map(|doc| doc.fix),
         });
@@ -640,7 +640,7 @@ pub(crate) fn compiler_code(code: &str) -> &'static str {
         .iter()
         .copied()
         .find(|&known| known == code)
-        .or_else(|| fret_compiler::find_lint_rule(code).map(|rule| rule.name))
+        .or_else(|| fret_compiler::find_lint_rule(code).map(|rule| rule.name()))
         .unwrap_or("E000_COMPILER")
 }
 

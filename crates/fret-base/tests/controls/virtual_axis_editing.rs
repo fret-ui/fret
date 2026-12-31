@@ -420,7 +420,7 @@ export component Row() {
     let items = ["first", "wrong", "requested"].map(|key| CollectionItem::new(key, key));
     let values = items
         .each_ref()
-        .map(|item| [UiValue::from(item.label.as_str())]);
+        .map(|item| [UiValue::from(item.label().as_str())]);
     let window = |runtime: &mut BaseRuntime,
                   tree: &mut UiTree,
                   store: &mut DataStore,
@@ -461,7 +461,7 @@ export component Row() {
     assert_eq!(active(&tree), Some(first));
 
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[1]).unwrap());
-    assert_eq!(pool.row_mount(&items[1].key).unwrap().root(), first);
+    assert_eq!(pool.row_mount(items[1].key()).unwrap().root(), first);
     assert_eq!(
         runtime.collection(id).unwrap().pending_focus_index(&tree),
         Some(2)
@@ -469,8 +469,8 @@ export component Row() {
     assert_eq!(tree.focused(), Some(owner));
     assert_eq!(active(&tree), None);
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[2]).unwrap());
-    let token = pool.slot_token(&items[2].key).unwrap();
-    let row = pool.row_mount(&items[2].key).unwrap().root();
+    let token = pool.slot_token(items[2].key()).unwrap();
+    let row = pool.row_mount(items[2].key()).unwrap().root();
     assert_eq!(
         runtime.collection(id).unwrap().pending_focus_index(&tree),
         None
@@ -481,7 +481,7 @@ export component Row() {
     let editor = find_by_key(
         &tree,
         &store,
-        pool.row_mount(&items[2].key).unwrap(),
+        pool.row_mount(items[2].key()).unwrap(),
         row,
         "editor",
     )
@@ -504,14 +504,14 @@ export component Row() {
         Err(VirtualRowPoolError::Capacity(2))
     ));
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[0]).unwrap());
-    assert_eq!(pool.slot_token(&items[2].key), Some(token));
+    assert_eq!(pool.slot_token(items[2].key()), Some(token));
     assert_eq!(active(&tree), Some(row));
     assert_eq!(tree.focused(), Some(editor));
     assert!(tree.marked_range_utf16(editor).is_some());
     assert_eq!(pool.resident_slots(), 2);
 
     let mut disabled = items.to_vec();
-    disabled[2].disabled = true;
+    disabled[2].set_disabled(true);
     assert!(runtime.set_collection_items(&mut tree, id, disabled));
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[0, 1]).unwrap());
     assert!(!pool.accepts_slot_token(token));
@@ -534,7 +534,7 @@ export component Row() {
             "delete" => assert!(runtime.set_collection_items(&mut tree, id, items[..2].to_vec())),
             "disable" => {
                 let mut disabled = items.to_vec();
-                disabled[2].disabled = true;
+                disabled[2].set_disabled(true);
                 assert!(runtime.set_collection_items(&mut tree, id, disabled));
             }
             "nested surface" => assert!(tree.set_focus_in(nested, owner)),
@@ -552,7 +552,7 @@ export component Row() {
         );
         assert!(runtime.set_collection_items(&mut tree, id, items.to_vec()));
         assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[0, 2]).unwrap());
-        let rebound = pool.row_mount(&items[2].key).unwrap().root();
+        let rebound = pool.row_mount(items[2].key()).unwrap().root();
         assert_eq!(tree.focused(), Some(owner), "{change}");
         assert_ne!(active(&tree), Some(rebound), "{change}");
         assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[0]).unwrap());
@@ -615,7 +615,7 @@ export component Row() {
         )
     };
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[0, 1]).unwrap());
-    let [edit, captured, _] = items.map(|item| item.key);
+    let [edit, captured, _] = items.map(|item| item.into_key());
     let edit_mount = pool.row_mount(&edit).unwrap();
     runtime.attach(&mut tree, &mut store, edit_mount).unwrap();
     let slider = find_by_key(&tree, &store, edit_mount, edit_mount.root(), "slider").unwrap();

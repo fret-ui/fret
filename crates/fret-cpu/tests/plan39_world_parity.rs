@@ -49,13 +49,7 @@ fn camera(density: f32) -> Matrix {
 }
 
 fn font(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 fn text_list(raster: f32, bitmap: bool) -> DrawList {

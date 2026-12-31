@@ -298,7 +298,7 @@ fn t04_single_leaf_is_one_projection_and_one_validation_with_live_draft() -> Res
             .view()
             .row(&RowKey::Uint(9).focus_key())
             .unwrap()
-            .label,
+            .label(),
         "Independent leaf"
     );
     assert_eq!(workspace.selected, selection);
@@ -326,8 +326,8 @@ fn t05_batch_links_flags_and_history_replay_preserve_tree_order() -> Result<()> 
     assert!(view.row(&RowKey::Uint(5).focus_key()).is_none());
     for child in [3, 6, 9] {
         assert_eq!(
-            view.row(&RowKey::Uint(child).focus_key()).unwrap().parent,
-            Some(RowKey::Uint(1).focus_key())
+            view.row(&RowKey::Uint(child).focus_key()).unwrap().parent(),
+            Some(&RowKey::Uint(1).focus_key())
         );
     }
     for _ in 0..6 {
@@ -1140,7 +1140,7 @@ fn outliner_round_trip_retires_rename_and_restores_view() -> Result<()> {
             .view()
             .row(&RowKey::Uint(10).focus_key())
             .unwrap()
-            .expanded
+            .expanded()
     );
     editor.app.workspace.activate(&mut scene, DocumentId(1))?;
     for _ in 0..3 {
@@ -1153,7 +1153,7 @@ fn outliner_round_trip_retires_rename_and_restores_view() -> Result<()> {
             .view()
             .row(&RowKey::Uint(10).focus_key())
             .unwrap()
-            .expanded
+            .expanded()
     );
     assert_eq!(scene.tree.scroll_offset(ws.hierarchy.panel), offset);
     Ok(())
@@ -1782,7 +1782,7 @@ fn temporary_leaf_keeps_expansion_through_switch_and_undo() -> Result<()> {
             .view()
             .row(&branch.focus_key())
             .unwrap()
-            .expanded
+            .expanded()
     );
     assert!(ws.document.delete(&[9])?);
     ws.sync_document(&mut scene)?;
@@ -1794,7 +1794,7 @@ fn temporary_leaf_keeps_expansion_through_switch_and_undo() -> Result<()> {
             .view()
             .row(&branch.focus_key())
             .unwrap()
-            .expanded
+            .expanded()
     );
     assert!(
         ws.hierarchy

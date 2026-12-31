@@ -428,6 +428,6 @@ mod tests {
         );
         let icon = union.fallback_mask(&points, stroke, false, None).unwrap();
         assert_eq!(icon.paths().len(), 1);
-        assert_eq!(icon.paths()[0].data.matches('M').count(), 1);
+        assert_eq!(icon.paths()[0].data().matches('M').count(), 1);
     }
 }

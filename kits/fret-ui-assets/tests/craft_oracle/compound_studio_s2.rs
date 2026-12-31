@@ -458,7 +458,7 @@ export component Scene() {
     );
     let handle = ui
         .with_mount(|_, _, base, _| {
-            base.state(base.part_owner(input).unwrap().control)
+            base.state(base.part_owner(input).unwrap().control())
                 .unwrap()
                 .part(fret_base::PartId("handle"))
                 .unwrap()

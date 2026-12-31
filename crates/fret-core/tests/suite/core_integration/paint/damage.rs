@@ -589,12 +589,12 @@ fn warmed_incremental_paint_reuses_damage_storage() {
         .unwrap()
         .edit_style(|style| {
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
-                decoration.shadows = smallvec::smallvec![BoxShadow {
-                    blur: 3.0,
-                    offset: [8.0, 3.0],
-                    color: Color::BLACK,
-                    ..Default::default()
-                }];
+                decoration.shadows = smallvec::smallvec![
+                    BoxShadow::default()
+                        .with_blur(3.0)
+                        .with_offset([8.0, 3.0])
+                        .with_color(Color::BLACK)
+                ];
             }));
         })
         .unwrap();

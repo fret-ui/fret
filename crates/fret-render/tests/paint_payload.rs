@@ -11,27 +11,19 @@ const LIGHT: PaintThemeContextId = PaintThemeContextId(1);
 const DARK: PaintThemeContextId = PaintThemeContextId(2);
 
 fn gradient_template() -> GradientRomTemplate {
-    GradientRomTemplate {
-        kind: 2,
-        stop_count: 2,
-        flags: 1,
-        angle_or_from_rad: -0.5,
-        center: [0.25, 0.75],
-        stops_ink: [PaintInkRef(7); 8],
-        stops_pos: [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    }
+    GradientRomTemplate::new(
+        2,
+        2,
+        1,
+        -0.5,
+        [0.25, 0.75],
+        [PaintInkRef::new(7); 8],
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
 }
 
 fn image_template() -> BgImageRomTemplate {
-    BgImageRomTemplate {
-        asset_id: 42,
-        tint: PaintInkRef(9),
-        fit: 3,
-        repeat: 2,
-        sampling: 1,
-        flags: 0,
-        slice_insets: [3.0, 5.0, 2.0, 4.0],
-    }
+    BgImageRomTemplate::new(42, PaintInkRef::new(9), 3, 2, 1, 0, [3.0, 5.0, 2.0, 4.0])
 }
 
 fn white(_: PaintThemeContextId, _: PaintInkRef) -> [f32; 4] {
@@ -95,8 +87,8 @@ fn same_template_has_independent_payloads_for_lexical_themes() {
     let mut buffer = PaintPayloadBuffer::new();
     let gradient = gradient_template();
     let image = image_template();
-    let resolve = |theme, ink| {
-        assert!(matches!(ink, PaintInkRef(7 | 9)));
+    let resolve = |theme, ink: PaintInkRef| {
+        assert!(matches!(ink.bits(), 7 | 9));
         match theme {
             LIGHT => [1.0, 0.5, 0.0, 0.5],
             DARK => [0.0, 0.25, 1.0, 0.25],
@@ -120,18 +112,21 @@ fn same_template_has_independent_payloads_for_lexical_themes() {
     let light_rgba = [0.5, 0.25, 0.0, 0.5];
     let dark_rgba = [0.0, 0.0625, 0.25, 0.25];
     assert_eq!(
-        gradients(&buffer)[light_gradient.0 as usize].stop_colors[0],
+        gradients(&buffer)[light_gradient.index() as usize].stop_colors[0],
         light_rgba
     );
     assert_eq!(
-        gradients(&buffer)[dark_gradient.0 as usize].stop_colors[0],
+        gradients(&buffer)[dark_gradient.index() as usize].stop_colors[0],
         dark_rgba
     );
     assert_eq!(
-        images(&buffer)[light_image.0 as usize].tint_rgba,
+        images(&buffer)[light_image.index() as usize].tint_rgba,
         light_rgba
     );
-    assert_eq!(images(&buffer)[dark_image.0 as usize].tint_rgba, dark_rgba);
+    assert_eq!(
+        images(&buffer)[dark_image.index() as usize].tint_rgba,
+        dark_rgba
+    );
     assert!(buffer.take_dirty());
 
     buffer.begin_frame();
@@ -161,19 +156,19 @@ fn same_template_has_independent_payloads_for_lexical_themes() {
     assert_eq!(gradients(&buffer).len(), 2);
     assert_eq!(images(&buffer).len(), 2);
     assert_eq!(
-        gradients(&buffer)[light_gradient.0 as usize].stop_colors[0],
+        gradients(&buffer)[light_gradient.index() as usize].stop_colors[0],
         light_rgba
     );
     assert_eq!(
-        images(&buffer)[light_image.0 as usize].tint_rgba,
+        images(&buffer)[light_image.index() as usize].tint_rgba,
         light_rgba
     );
     assert_eq!(
-        gradients(&buffer)[dark_gradient.0 as usize].stop_colors[0],
+        gradients(&buffer)[dark_gradient.index() as usize].stop_colors[0],
         [0.125, 1.0, 0.5, 0.5]
     );
     assert_eq!(
-        images(&buffer)[dark_image.0 as usize].tint_rgba,
+        images(&buffer)[dark_image.index() as usize].tint_rgba,
         [0.125, 1.0, 0.5, 0.5]
     );
     assert!(buffer.take_dirty());
@@ -203,7 +198,7 @@ fn hot_reload_updates_only_the_selected_template_and_payload_kind() {
     assert!(buffer.take_dirty());
 
     buffer.invalidate_template_gradient(TEMPLATE);
-    gradient.angle_or_from_rad = 0.5;
+    gradient = gradient.with_angle_or_from_rad(0.5);
     assert_eq!(
         buffer.resolve_gradient(TEMPLATE, LIGHT, &gradient, white),
         Some(light)
@@ -220,14 +215,23 @@ fn hot_reload_updates_only_the_selected_template_and_payload_kind() {
         buffer.resolve_bg_image(TEMPLATE, LIGHT, &image, cached_ink),
         Some(background)
     );
-    assert_eq!(gradients(&buffer)[light.0 as usize].angle_or_from_rad, 0.5);
-    assert_eq!(gradients(&buffer)[dark.0 as usize].angle_or_from_rad, 0.5);
-    assert_eq!(gradients(&buffer)[other.0 as usize].angle_or_from_rad, -0.5);
+    assert_eq!(
+        gradients(&buffer)[light.index() as usize].angle_or_from_rad,
+        0.5
+    );
+    assert_eq!(
+        gradients(&buffer)[dark.index() as usize].angle_or_from_rad,
+        0.5
+    );
+    assert_eq!(
+        gradients(&buffer)[other.index() as usize].angle_or_from_rad,
+        -0.5
+    );
     assert_eq!(gradients(&buffer).len(), 3);
     assert!(buffer.take_dirty());
 
     buffer.invalidate_template_bg_image(TEMPLATE);
-    image.asset_id = 99;
+    image = image.with_asset_id(99);
     assert_eq!(
         buffer.resolve_bg_image(TEMPLATE, LIGHT, &image, white),
         Some(background)
@@ -240,8 +244,11 @@ fn hot_reload_updates_only_the_selected_template_and_payload_kind() {
         buffer.resolve_gradient(TEMPLATE, LIGHT, &gradient, cached_ink),
         Some(light)
     );
-    assert_eq!(images(&buffer)[background.0 as usize].asset_id, 99);
-    assert_eq!(images(&buffer)[other_background.0 as usize].asset_id, 42);
+    assert_eq!(images(&buffer)[background.index() as usize].asset_id, 99);
+    assert_eq!(
+        images(&buffer)[other_background.index() as usize].asset_id,
+        42
+    );
     assert_eq!(images(&buffer).len(), 2);
     assert!(buffer.take_dirty());
 }
@@ -255,7 +262,7 @@ fn warmed_frames_reuse_dynamic_slots_and_skip_unchanged_uploads() {
         .unwrap();
     let dynamic = GpuGradientPayload {
         angle_or_from_rad: 1.0,
-        ..gradients(&buffer)[static_index.0 as usize]
+        ..gradients(&buffer)[static_index.index() as usize]
     };
     let dynamic_index = buffer.push_dynamic_gradient(dynamic).unwrap();
     assert_ne!(dynamic_index, static_index);
@@ -280,7 +287,7 @@ fn warmed_frames_reuse_dynamic_slots_and_skip_unchanged_uploads() {
         ..dynamic
     };
     assert_eq!(buffer.push_dynamic_gradient(changed), Some(dynamic_index));
-    assert_eq!(gradients(&buffer)[dynamic_index.0 as usize], changed);
+    assert_eq!(gradients(&buffer)[dynamic_index.index() as usize], changed);
     assert!(buffer.take_dirty());
     buffer.begin_frame();
     assert_eq!(gradients(&buffer).len(), 1);
@@ -301,9 +308,9 @@ fn a_static_miss_after_dynamic_emission_keeps_both_indices_valid() {
         .resolve_gradient(TEMPLATE, LIGHT, &gradient, white)
         .unwrap();
     assert_ne!(static_index, dynamic_index);
-    assert_eq!(gradients(&buffer)[dynamic_index.0 as usize], dynamic);
+    assert_eq!(gradients(&buffer)[dynamic_index.index() as usize], dynamic);
     assert_eq!(
-        gradients(&buffer)[static_index.0 as usize].angle_or_from_rad,
+        gradients(&buffer)[static_index.index() as usize].angle_or_from_rad,
         -0.5
     );
     assert!(buffer.take_dirty());
@@ -328,11 +335,11 @@ fn a_static_miss_after_dynamic_emission_keeps_both_indices_valid() {
 #[test]
 fn packing_sanitizes_gradient_stops_and_image_tint() {
     let mut buffer = PaintPayloadBuffer::new();
-    let gradient = GradientRomTemplate {
-        stop_count: 7,
-        angle_or_from_rad: f32::NAN,
-        center: [f32::INFINITY, -0.25],
-        stops_pos: [
+    let gradient = gradient_template()
+        .with_stop_count(7)
+        .with_angle_or_from_rad(f32::NAN)
+        .with_center([f32::INFINITY, -0.25])
+        .with_stops_pos([
             f32::NAN,
             -1.0,
             0.75,
@@ -341,9 +348,7 @@ fn packing_sanitizes_gradient_stops_and_image_tint() {
             f32::NEG_INFINITY,
             2.0,
             1.0,
-        ],
-        ..gradient_template()
-    };
+        ]);
     let mut calls = 0;
     buffer
         .resolve_gradient(TEMPLATE, LIGHT, &gradient, |_, _| {
@@ -365,14 +370,13 @@ fn packing_sanitizes_gradient_stops_and_image_tint() {
     assert_eq!(row.stop_colors[..7], [[0.0, 0.0, 0.5, 0.25]; 7]);
     assert_eq!(row.stop_colors[7], [0.0; 4]);
 
-    let image = BgImageRomTemplate {
-        flags: 0x80,
-        slice_insets: [f32::INFINITY, -1.0, f32::NAN, 4.0],
-        ..image_template()
-    };
+    let image =
+        image_template()
+            .with_flags(0x80)
+            .with_slice_insets([f32::INFINITY, -1.0, f32::NAN, 4.0]);
     buffer
-        .resolve_bg_image(TEMPLATE, DARK, &image, |theme, ink| {
-            assert_eq!((theme, ink), (DARK, image.tint));
+        .resolve_bg_image(TEMPLATE, DARK, &image, |theme, ink: PaintInkRef| {
+            assert_eq!((theme, ink), (DARK, image.tint()));
             [f32::NEG_INFINITY, -1.0, 2.0, 3.0]
         })
         .unwrap();
@@ -389,7 +393,7 @@ fn invalid_stop_counts_leave_the_slot_available_for_a_valid_template() {
     let mut buffer = PaintPayloadBuffer::new();
     let mut gradient = gradient_template();
     for count in [0, 1, 9, u8::MAX] {
-        gradient.stop_count = count;
+        gradient = gradient.with_stop_count(count);
         assert_eq!(
             buffer.resolve_gradient(TEMPLATE, LIGHT, &gradient, cached_ink),
             None
@@ -478,7 +482,7 @@ fn cloned_and_recycled_draw_lists_keep_their_payloads_and_track_ink_changes() {
     let fingerprint = list.fingerprint();
     let clone = list.clone();
     assert_eq!(clone.fingerprint(), fingerprint);
-    assert_ne!(clone.paint_payloads().unwrap().cache_key().id, key.id);
+    assert_ne!(clone.paint_payloads().unwrap().cache_key().id(), key.id());
     let [
         DrawCmd::SdfQuad {
             paint: Some(quad), ..
@@ -500,7 +504,7 @@ fn cloned_and_recycled_draw_lists_keep_their_payloads_and_track_ink_changes() {
 
     list.clear();
     let changed = emit(&mut list, 2, [0.5, 0.0, 1.0, 1.0]);
-    assert_ne!(changed.revisions[0], key.revisions[0]);
-    assert_eq!(changed.revisions[1], key.revisions[1]);
+    assert_ne!(changed.revisions()[0], key.revisions()[0]);
+    assert_eq!(changed.revisions()[1], key.revisions()[1]);
     assert_ne!(list.fingerprint(), fingerprint);
 }

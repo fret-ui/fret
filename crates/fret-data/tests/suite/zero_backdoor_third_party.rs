@@ -70,7 +70,7 @@ fn third_party_registration_projects_its_defaults_parts_and_write_channel() {
     let bus = bundle.host_bus().unwrap();
     assert_eq!(bus.header.control_wrap_count, 1);
     let wrap = bus.control_wrap(0).unwrap();
-    assert_eq!(wrap.controller_tag_hash, blake3_64(b"acme::Scrubber"));
+    assert_eq!(wrap.controller_tag_hash(), blake3_64(b"acme::Scrubber"));
 
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
@@ -153,12 +153,15 @@ fn wrapper_protocol_tracks_port_types_and_modes_across_bundles() {
     assert_eq!(original, restyled);
 
     let retyped = SOURCE.replace(": Number", ": Int");
-    assert_ne!(protocol(&retyped).protocol_hash, original.protocol_hash);
+    assert_ne!(protocol(&retyped).protocol_hash(), original.protocol_hash());
     let read_only = SOURCE
         .replace("inout amount", "amount")
         .replace("value <=> amount using .enter", "value: amount")
         .replace("amount <=> value", "amount: value");
-    assert_ne!(protocol(&read_only).protocol_hash, original.protocol_hash);
+    assert_ne!(
+        protocol(&read_only).protocol_hash(),
+        original.protocol_hash()
+    );
 }
 
 #[test]

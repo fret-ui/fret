@@ -22,7 +22,7 @@ fn externs(bundle: &FretBundle) -> Vec<ExternSlotDesc> {
 fn assert_externs(bundle: &FretBundle, expected: &[(&str, u16)]) {
     let actual: Vec<_> = externs(bundle)
         .iter()
-        .map(|desc| (desc.key_hash, desc.flags))
+        .map(|desc| (desc.key_hash(), desc.flags()))
         .collect();
     let expected: Vec<_> = expected
         .iter()
@@ -36,11 +36,11 @@ fn output<'a>(mount: &'a MountedBundle, name: &str) -> &'a UiValue {
         .entry_ports()
         .iter()
         .find(|port| {
-            port.port_kind == EntryPortKind::Out
-                && port.port_name_hash == blake3_64(name.as_bytes())
+            port.port_kind() == EntryPortKind::Out
+                && port.port_name_hash() == blake3_64(name.as_bytes())
         })
         .unwrap();
-    mount.output(port.port_id).unwrap()
+    mount.output(port.port_id()).unwrap()
 }
 
 fn edit(value: UiValue, trigger: CommitPolicy) -> ValueEdit {
@@ -363,7 +363,7 @@ export component Main() {
         &bundle,
         &[("model.name", 0), ("visible", EXTERN_FLAG_READONLY)],
     );
-    let name_slot = externs(&bundle)[0].slot_id.try_into().unwrap();
+    let name_slot = externs(&bundle)[0].slot_id().try_into().unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let name = store.path("model.name");
@@ -527,7 +527,7 @@ export component Main() {
 "#,
     );
     assert_externs(&bundle, &[("model.title", EXTERN_FLAG_READONLY)]);
-    let slot = externs(&bundle)[0].slot_id.try_into().unwrap();
+    let slot = externs(&bundle)[0].slot_id().try_into().unwrap();
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let title = store.path("model.title");

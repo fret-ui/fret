@@ -2777,10 +2777,7 @@ export component Main() {
         &mut tree,
         &mut store,
         edit_key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "denied".into(),
-            message: "denied".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("denied".into(), "denied".into())),
     );
     assert!(
         tree.pseudo_state(b_b).contains(PseudoState::INVALID),
@@ -2813,10 +2810,7 @@ export component Main() {
         &mut tree,
         &mut store,
         edit_key,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "denied".into(),
-            message: "denied".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new("denied".into(), "denied".into())),
     );
     assert!(tree.pseudo_state(b_b).contains(PseudoState::INVALID));
 

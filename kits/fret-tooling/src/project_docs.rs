@@ -341,7 +341,7 @@ impl SourceModules {
                             syntax,
                             package_root: project
                                 .module_link(path)
-                                .map(|module| module.package_root.clone()),
+                                .map(|module| module.package_root().to_owned()),
                         },
                     ))
                 })
@@ -351,7 +351,7 @@ impl SourceModules {
         };
         modules.bind_all(|_, file, node| {
             let origin = project.module_link(paths.get(&file)?)?;
-            let target = origin.imports.get(&import_path(node)?)?;
+            let target = origin.imports().get(&import_path(node)?)?;
             file_ids.get(target.as_str()).copied()
         });
         modules

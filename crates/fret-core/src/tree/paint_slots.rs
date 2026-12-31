@@ -67,7 +67,7 @@ impl UiTree {
         loop {
             let ink = InkSlotId::from_dynamic_slot(index);
             if !paint.projected_foregrounds.contains_key(&ink)
-                && !paint.inks.contains_key(&(None, PaintInkRef(ink.0)))
+                && !paint.inks.contains_key(&(None, PaintInkRef::new(ink.0)))
             {
                 paint.projected_foregrounds.insert(ink, node);
                 return Some(ink);
@@ -180,16 +180,16 @@ impl UiTree {
                     .is_some_and(|entry| {
                         entry
                             .template
-                            .stops_ink
+                            .stops_ink()
                             .iter()
                             .copied()
-                            .take(usize::from(entry.template.stop_count))
+                            .take(usize::from(entry.template.stop_count()))
                             .any(|ink| context(ink) == Some(theme))
                     })
                     || background
                         .image
                         .and_then(|id| paint.images.get(&id))
-                        .is_some_and(|entry| context(entry.template.tint) == Some(theme))
+                        .is_some_and(|entry| context(entry.template.tint()) == Some(theme))
             })
         });
         self.dirty_visuals = true;
@@ -216,7 +216,7 @@ impl UiTree {
     ) -> impl Fn(PaintInkRef) -> Option<ThemeContextId> + Copy + '_ {
         let nearest = self.node_theme_context(id).unwrap_or(ThemeContextId(0));
         move |ink| {
-            match InkSlotId(ink.0).as_token() {
+            match InkSlotId(ink.bits()).as_token() {
                 Some((schema, _)) => self.node_theme_context_for_schema(id, schema),
                 // Untagged background inks also support explicit per-context colors.
                 None => Some(nearest),
@@ -266,7 +266,7 @@ impl UiTree {
             }
             self.theme_scopes.context_for_schema(scope, schema)
         });
-        self.ink_color(theme, PaintInkRef(ink.0))
+        self.ink_color(theme, PaintInkRef::new(ink.0))
     }
 
     pub(crate) fn resolve_themed_background(
@@ -293,8 +293,8 @@ impl UiTree {
             let mut contexts = [None; MAX_GRADIENT_STOPS];
             for (resolved, ink) in contexts
                 .iter_mut()
-                .zip(entry.template.stops_ink)
-                .take(usize::from(entry.template.stop_count))
+                .zip(entry.template.stops_ink())
+                .take(usize::from(entry.template.stop_count()))
             {
                 *resolved = context(ink);
             }
@@ -308,7 +308,7 @@ impl UiTree {
         });
         let image = background.image.and_then(|id| {
             let entry = paint.images.get(&id)?;
-            let context = context(entry.template.tint);
+            let context = context(entry.template.tint());
             out.paint_payloads_mut().resolve_bg_image_with_context(
                 id,
                 paint_context(context),
@@ -332,14 +332,13 @@ impl UiTree {
                     self.paint_ink(resolve(ink), ink)
                 })
             });
-            let image = background.image.and_then(|template| {
-                let entry = self.paint_slots.images.get(&template)?;
-                Some(
-                    entry
-                        .template
-                        .resolve(self.paint_ink(resolve(entry.template.tint), entry.template.tint)),
-                )
-            });
+            let image =
+                background.image.and_then(|template| {
+                    let entry = self.paint_slots.images.get(&template)?;
+                    Some(entry.template.resolve(
+                        self.paint_ink(resolve(entry.template.tint()), entry.template.tint()),
+                    ))
+                });
             self.frozen_backgrounds
                 .insert(id, FrozenBackground { gradient, image });
         }

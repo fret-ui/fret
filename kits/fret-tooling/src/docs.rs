@@ -412,29 +412,29 @@ pub fn builtin_symbol_docs(symbol: &str) -> Option<String> {
     let (prefix, name) = symbol.split_once('.')?;
     let field = AuthoringSchema::QUERY_FIELDS
         .iter()
-        .find(|field| field.root.prefix() == prefix && field.name == name)?;
+        .find(|field| field.root().prefix() == prefix && field.name() == name)?;
     Some(query_field_docs(field))
 }
 
 pub(crate) fn directive_signature(directive: &DirectiveSchema) -> String {
     let args = directive
-        .arguments
+        .arguments()
         .iter()
         .map(|argument| {
-            let optional = if argument.required { "" } else { "?" };
-            format!("{}{optional}: {}", argument.name, argument.kind)
+            let optional = if argument.is_required() { "" } else { "?" };
+            format!("{}{optional}: {}", argument.name(), argument.kind())
         })
         .collect::<Vec<_>>()
         .join(", ");
-    format!("@{}({args})", directive.name)
+    format!("@{}({args})", directive.name())
 }
 
 // The v1 schema types Curve without enumerating the runtime's named presets.
 pub(crate) fn directive_keywords(argument: &DirectiveArgument) -> &'static [&'static str] {
-    if argument.kind == "Curve" && argument.keywords.is_empty() {
+    if argument.kind() == "Curve" && argument.keywords().is_empty() {
         &["linear", "ease", "ease_in", "ease_out", "ease_in_out"]
     } else {
-        argument.keywords
+        argument.keywords()
     }
 }
 
@@ -442,17 +442,17 @@ pub(crate) fn directive_docs(directive: &DirectiveSchema) -> String {
     let mut output = format!(
         "`{}`\n\n{}\n\nAttachment target: {}.\n",
         directive_signature(directive),
-        directive.description,
-        directive.target.description(),
+        directive.description(),
+        directive.target().description(),
     );
-    if directive.name == "flip" {
+    if directive.name() == "flip" {
         output.push_str("\nAttach to the node head or its property list.\n");
     }
     section(
         &mut output,
         "Arguments",
         directive
-            .arguments
+            .arguments()
             .iter()
             .map(|arg| directive_argument_docs(directive, arg)),
     );
@@ -463,21 +463,22 @@ pub(crate) fn directive_argument_docs(
     directive: &DirectiveSchema,
     argument: &DirectiveArgument,
 ) -> String {
-    let required = if argument.required {
+    let required = if argument.is_required() {
         "required"
     } else {
         "optional"
     };
-    let position = if argument.positional {
+    let position = if argument.is_positional() {
         " positional"
     } else {
         ""
     };
     let mut output = format!(
         "`{}: {}` ({required}{position})",
-        argument.name, argument.kind,
+        argument.name(),
+        argument.kind(),
     );
-    match (directive.name, argument.name) {
+    match (directive.name(), argument.name()) {
         ("flip", "curve") => output.push_str(" - default curve .ease_out"),
         ("flip", "mode") => output.push_str(" - default mode .redraw"),
         _ => {}
@@ -485,13 +486,13 @@ pub(crate) fn directive_argument_docs(
     if !directive_keywords(argument).is_empty() {
         let values = directive_keywords(argument)
             .iter()
-            .chain(argument.aliases)
+            .chain(argument.aliases())
             .map(|value| format!("`.{value}`"))
             .collect::<Vec<_>>()
             .join(", ");
         let _ = write!(output, " - {values}");
     }
-    if let Some(example) = argument.example {
+    if let Some(example) = argument.example() {
         let _ = write!(output, " - for example `{example}`");
     }
     output
@@ -500,10 +501,10 @@ pub(crate) fn directive_argument_docs(
 pub(crate) fn query_field_docs(field: &QueryField) -> String {
     format!(
         "`{}.{}: {}`\n\n{}",
-        field.root.prefix(),
-        field.name,
+        field.root().prefix(),
+        field.name(),
         field.type_name(),
-        field.description,
+        field.description(),
     )
 }
 

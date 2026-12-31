@@ -296,7 +296,7 @@ fn studio_asset_picker_empty_message_follows_the_host_results() {
                 !active_style
                     .decoration
                     .as_ref()
-                    .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread > 0.0)),
+                    .is_some_and(|d| d.shadows.iter().any(|s| s.inset() && s.spread() > 0.0)),
                 "normal Dark/Light active option must not paint a duplicate focus-ring shadow"
             );
             cpu_preview::write(&ui, "studio-asset-picker-keyboard");
@@ -802,10 +802,10 @@ ToggleButton(key: "toggle_button", label: "Snap orbit", icon: $Icons.pin, checke
             panic!("{name} must render one path");
         };
         let source = package_fixtures::source(&format!("@fret_ui/icons/{path}"));
-        assert!(source.contains(&format!("<path d=\"{}\"", registered.data)));
-        assert_eq!(registered.style, IconStyle::Stroke { width }, "{name}");
-        assert_eq!(registered.line_cap, StrokeLineCap::Round, "{name}");
-        assert_eq!(registered.line_join, StrokeLineJoin::Round, "{name}");
+        assert!(source.contains(&format!("<path d=\"{}\"", registered.data())));
+        assert_eq!(registered.style(), IconStyle::Stroke { width }, "{name}");
+        assert_eq!(registered.line_cap(), StrokeLineCap::Round, "{name}");
+        assert_eq!(registered.line_join(), StrokeLineJoin::Round, "{name}");
     };
     icon_path(
         &tester,

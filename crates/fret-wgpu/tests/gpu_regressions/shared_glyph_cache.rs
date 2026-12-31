@@ -25,13 +25,7 @@ const SCREEN: UiSurface = UiSurface::Offscreen {
 const SIZE: [u32; 2] = [96; 2];
 const FONT: &[u8] = font_test_data::AHEM;
 fn face(data: &[u8]) -> FontSource<'_> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 fn glyph(id: u32, ch: char) -> PositionedGlyph {
     let data = if ch == '😀' {

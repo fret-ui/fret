@@ -24,54 +24,262 @@ pub struct PaintThemeContextId(pub u16);
 /// Index into the gradient storage buffer.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GradientPayloadIndex(pub u32);
+pub struct GradientPayloadIndex(pub(crate) u32);
+
+impl GradientPayloadIndex {
+    /// Selects a row in the gradient buffer.
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// Zero-based gradient buffer index.
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
 
 /// Index into the background image storage buffer.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BgImagePayloadIndex(pub u32);
+pub struct BgImagePayloadIndex(pub(crate) u32);
+
+impl BgImagePayloadIndex {
+    /// Selects a row in the background image buffer.
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// Zero-based background image buffer index.
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
 
 /// Four-state ink slot bits interpreted by the caller's color resolver.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PaintInkRef(pub u32);
+pub struct PaintInkRef(pub(crate) u32);
+
+impl PaintInkRef {
+    /// Wraps the encoded bits of an ink slot.
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// Raw bits for the paint resolver.
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+}
 
 /// Decoded gradient template from the ROM paint pool.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientRomTemplate {
+    pub(crate) kind: u8,
+    pub(crate) stop_count: u8,
+    pub(crate) flags: u16,
+    pub(crate) angle_or_from_rad: f32,
+    pub(crate) center: [f32; 2],
+    pub(crate) stops_ink: [PaintInkRef; MAX_GRADIENT_STOPS],
+    pub(crate) stops_pos: [f32; MAX_GRADIENT_STOPS],
+}
+
+impl GradientRomTemplate {
+    /// Sets the stop count.
+    #[must_use]
+    pub const fn with_stop_count(mut self, stop_count: u8) -> Self {
+        self.stop_count = stop_count;
+        self
+    }
+
+    /// Sets the linear angle or conic start angle in radians.
+    #[must_use]
+    pub const fn with_angle_or_from_rad(mut self, angle_or_from_rad: f32) -> Self {
+        self.angle_or_from_rad = angle_or_from_rad;
+        self
+    }
+
+    /// Sets the center.
+    #[must_use]
+    pub const fn with_center(mut self, center: [f32; 2]) -> Self {
+        self.center = center;
+        self
+    }
+
+    /// Sets the positions of the gradient stops.
+    #[must_use]
+    pub const fn with_stops_pos(mut self, stops_pos: [f32; MAX_GRADIENT_STOPS]) -> Self {
+        self.stops_pos = stops_pos;
+        self
+    }
+
+    /// Describes a gradient using the active prefix of the stop arrays.
+    pub const fn new(
+        kind: u8,
+        stop_count: u8,
+        flags: u16,
+        angle_or_from_rad: f32,
+        center: [f32; 2],
+        stops_ink: [PaintInkRef; MAX_GRADIENT_STOPS],
+        stops_pos: [f32; MAX_GRADIENT_STOPS],
+    ) -> Self {
+        Self {
+            kind,
+            stop_count,
+            flags,
+            angle_or_from_rad,
+            center,
+            stops_ink,
+            stops_pos,
+        }
+    }
+
     /// Gradient kind (`0` linear, `1` radial, `2` conic).
-    pub kind: u8,
+    pub const fn kind(&self) -> u8 {
+        self.kind
+    }
+
     /// Number of used stops, from 2 to 8.
-    pub stop_count: u8,
+    pub const fn stop_count(&self) -> u8 {
+        self.stop_count
+    }
+
     /// Interpolation flags. Bit 0 selects Oklab interpolation.
-    pub flags: u16,
+    pub const fn flags(&self) -> u16 {
+        self.flags
+    }
+
     /// Linear angle or conic start angle in radians.
-    pub angle_or_from_rad: f32,
+    pub const fn angle_or_from_rad(&self) -> f32 {
+        self.angle_or_from_rad
+    }
+
     /// Gradient center as normalized `[x, y]` coordinates.
-    pub center: [f32; 2],
+    pub const fn center(&self) -> [f32; 2] {
+        self.center
+    }
+
     /// Ink reference for each stop.
-    pub stops_ink: [PaintInkRef; MAX_GRADIENT_STOPS],
+    pub const fn stops_ink(&self) -> [PaintInkRef; MAX_GRADIENT_STOPS] {
+        self.stops_ink
+    }
+
     /// Position of each stop along the gradient.
-    pub stops_pos: [f32; MAX_GRADIENT_STOPS],
+    pub const fn stops_pos(&self) -> [f32; MAX_GRADIENT_STOPS] {
+        self.stops_pos
+    }
 }
 
 /// Decoded background image template from the ROM paint pool.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BgImageRomTemplate {
+    pub(crate) asset_id: u32,
+    pub(crate) tint: PaintInkRef,
+    pub(crate) fit: u8,
+    pub(crate) repeat: u8,
+    pub(crate) sampling: u8,
+    pub(crate) flags: u8,
+    pub(crate) slice_insets: [f32; 4],
+}
+
+impl BgImageRomTemplate {
+    /// Sets the relocated image ID.
+    #[must_use]
+    pub const fn with_asset_id(mut self, asset_id: u32) -> Self {
+        self.asset_id = asset_id;
+        self
+    }
+
+    /// Sets the fit.
+    #[must_use]
+    pub const fn with_fit(mut self, fit: u8) -> Self {
+        self.fit = fit;
+        self
+    }
+
+    /// Sets the repeat.
+    #[must_use]
+    pub const fn with_repeat(mut self, repeat: u8) -> Self {
+        self.repeat = repeat;
+        self
+    }
+
+    /// Sets the sampling.
+    #[must_use]
+    pub const fn with_sampling(mut self, sampling: u8) -> Self {
+        self.sampling = sampling;
+        self
+    }
+
+    /// Sets the flags.
+    #[must_use]
+    pub const fn with_flags(mut self, flags: u8) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// Sets the slice insets.
+    #[must_use]
+    pub const fn with_slice_insets(mut self, slice_insets: [f32; 4]) -> Self {
+        self.slice_insets = slice_insets;
+        self
+    }
+
+    /// Describes a relocated background image with logical slice insets.
+    pub const fn new(
+        asset_id: u32,
+        tint: PaintInkRef,
+        fit: u8,
+        repeat: u8,
+        sampling: u8,
+        flags: u8,
+        slice_insets: [f32; 4],
+    ) -> Self {
+        Self {
+            asset_id,
+            tint,
+            fit,
+            repeat,
+            sampling,
+            flags,
+            slice_insets,
+        }
+    }
+
     /// Relocated image asset ID.
-    pub asset_id: u32,
+    pub const fn asset_id(&self) -> u32 {
+        self.asset_id
+    }
+
     /// Ink reference for the image tint.
-    pub tint: PaintInkRef,
+    pub const fn tint(&self) -> PaintInkRef {
+        self.tint
+    }
+
     /// Image fit mode (`0..=3`).
-    pub fit: u8,
+    pub const fn fit(&self) -> u8 {
+        self.fit
+    }
+
     /// Image repeat mode (`0..=3`).
-    pub repeat: u8,
+    pub const fn repeat(&self) -> u8 {
+        self.repeat
+    }
+
     /// Image sampling mode (`0..=1`).
-    pub sampling: u8,
+    pub const fn sampling(&self) -> u8 {
+        self.sampling
+    }
+
     /// Background image flags.
-    pub flags: u8,
+    pub const fn flags(&self) -> u8 {
+        self.flags
+    }
+
     /// Nine-slice insets in `[top, bottom, start, end]` order.
-    pub slice_insets: [f32; 4],
+    pub const fn slice_insets(&self) -> [f32; 4] {
+        self.slice_insets
+    }
 }
 
 /// Interpolation mode in the high 16 bits of a runtime [`GpuGradientPayload`] header.
@@ -262,12 +470,26 @@ static PAYLOAD_IDS: AtomicU64 = AtomicU64::new(0);
 /// Non-consuming content identity for renderer upload caches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PaintPayloadCacheKey {
+    pub(crate) id: u64,
+    pub(crate) revisions: [u64; 2],
+    pub(crate) lengths: [usize; 2],
+}
+
+impl PaintPayloadCacheKey {
     /// Identity of the owning buffer.
-    pub id: u64,
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Content revisions of the gradient and background image storage, respectively.
-    pub revisions: [u64; 2],
+    pub const fn revisions(&self) -> [u64; 2] {
+        self.revisions
+    }
+
     /// Visible row counts in the same order as `revisions`.
-    pub lengths: [usize; 2],
+    pub const fn lengths(&self) -> [usize; 2] {
+        self.lengths
+    }
 }
 
 /// Storage buffer backing store with stable slots for themed ROM paint.

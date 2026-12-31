@@ -861,10 +861,10 @@ fn controlled_popup_switch_waits_for_close_and_revalidates_the_invocation() {
                         revision,
                     }
                 } else {
-                    fret_base::WriteOutcome::Rejected(fret_base::WriteRejection {
-                        code: "veto".into(),
-                        message: "Rejected".into(),
-                    })
+                    fret_base::WriteOutcome::Rejected(fret_base::WriteRejection::new(
+                        "veto".into(),
+                        "Rejected".into(),
+                    ))
                 };
                 assert!(
                     ui.base

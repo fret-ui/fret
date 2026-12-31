@@ -158,7 +158,10 @@ fn replacing_a_part_before_the_first_pump_detaches_its_previous_owner() {
     assert_eq!(ui.base.part_owner(previous), None);
     assert_eq!(ui.base.part_owner(handle), Some(owner));
     assert_eq!(
-        ui.base.state(owner.control).unwrap().part(PartId("handle")),
+        ui.base
+            .state(owner.control())
+            .unwrap()
+            .part(PartId("handle")),
         Some(handle)
     );
 }

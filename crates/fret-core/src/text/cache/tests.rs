@@ -823,7 +823,7 @@ fn byte_budget_evicts_the_oldest_layout_and_preserves_draw_list_fonts() {
     assert_eq!(right_list.glyphs()[0].key.font_id, font_id);
     assert_eq!(left_list.font_scope(), right_list.font_scope());
     assert_ne!(
-        left_list.font_scope().namespace,
+        left_list.font_scope().namespace(),
         TextLayoutCache::new().font_namespace()
     );
 
@@ -860,7 +860,7 @@ fn byte_budget_evicts_the_oldest_layout_and_preserves_draw_list_fonts() {
     assert_ne!(cache.font_scope(), left_list.font_scope());
     for list in [&left_list, &right_list] {
         let source = cache.resolve_font(list.glyphs()[0].key.font_id).unwrap();
-        assert_eq!(source.data, font_test_data::AHEM);
+        assert_eq!(source.data(), font_test_data::AHEM);
     }
 }
 

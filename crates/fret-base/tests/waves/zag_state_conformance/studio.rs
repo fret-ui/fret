@@ -241,10 +241,10 @@ fn horizontal_proportional_scrub_rejection_or_escape_rolls_back_every_axis() {
                 &mut scene.tree,
                 &mut scene.store,
                 keys[1],
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "locked".into(),
-                    message: "Host refused the vector edit".into()
-                })
+                WriteOutcome::Rejected(WriteRejection::new(
+                    "locked".into(),
+                    "Host refused the vector edit".into()
+                ))
             ));
             assert!(scene.state("y").issue().is_some());
         } else {
@@ -345,10 +345,7 @@ fn linked_discrete_steps_share_receipts_and_reject_atomically() {
             &mut scene.tree,
             &mut scene.store,
             key,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "locked".into(),
-                message: "Locked".into()
-            })
+            WriteOutcome::Rejected(WriteRejection::new("locked".into(), "Locked".into()))
         ));
         assert_eq!(vector(&scene, &axes, true), [2., 4., 6.]);
         assert_eq!(vector(&scene, &axes, false), [2., 4., 6.]);

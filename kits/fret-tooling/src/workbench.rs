@@ -9,9 +9,9 @@ use fret_syntax::{
 impl From<fret_devtools::workbench::literals::TextEdit> for crate::TextEdit {
     fn from(edit: fret_devtools::workbench::literals::TextEdit) -> Self {
         Self {
-            start: edit.range.start,
-            end: edit.range.end,
-            replacement: edit.replacement,
+            start: edit.range().start,
+            end: edit.range().end,
+            replacement: edit.into_replacement(),
         }
     }
 }

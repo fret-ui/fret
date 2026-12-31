@@ -101,19 +101,49 @@ const _: () = assert!(CONTROL_TAGS.len() == 50);
 /// Identifies a named part on a retained controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartOwner {
+    pub(crate) control: ControlId,
+    pub(crate) part: PartId,
+}
+
+impl PartOwner {
+    /// Identifies a part within a live control.
+    pub const fn new(control: ControlId, part: PartId) -> Self {
+        Self { control, part }
+    }
+
     /// Controller the part is attached to.
-    pub control: ControlId,
+    pub const fn control(&self) -> ControlId {
+        self.control
+    }
+
     /// Authored role of the attachment within that controller.
-    pub part: PartId,
+    pub const fn part(&self) -> PartId {
+        self.part
+    }
 }
 
 /// A live attachment of an authored part to a tree node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartBinding {
+    pub(crate) owner: PartOwner,
+    pub(crate) node: NodeId,
+}
+
+impl PartBinding {
+    /// Associates a mounted part with its node.
+    pub const fn new(owner: PartOwner, node: NodeId) -> Self {
+        Self { owner, node }
+    }
+
     /// Controller and part name that own the binding.
-    pub owner: PartOwner,
+    pub const fn owner(&self) -> PartOwner {
+        self.owner
+    }
+
     /// Node currently filling the role.
-    pub node: NodeId,
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
 }
 
 /// Changes to the controller part index during mount reconciliation.

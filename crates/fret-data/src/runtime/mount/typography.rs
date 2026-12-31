@@ -255,7 +255,7 @@ impl Typography {
         let token = token.packed()?;
         (token.tag == 12).then_some(())?;
         let style = *pools.text_styles.get(token.words[0] as usize)?;
-        let mut present = style.present_mask;
+        let mut present = style.present_mask();
         while present != 0 {
             let member = present.trailing_zeros() as u8;
             present &= present - 1;
@@ -348,7 +348,8 @@ fn metric_record(bundle: &FretBundle, id: u32) -> Option<&[u8]> {
     let offset = (id as usize)
         .checked_mul(TEXT_METRIC_RECORD_LEN)?
         .checked_add(TEXT_METRICS_HEADER_LEN)?;
-    SafeBytes(bundle.section(SectionKind::TextMetricsPool)?).slice(offset, TEXT_METRIC_RECORD_LEN)
+    SafeBytes::new(bundle.section(SectionKind::TextMetricsPool)?)
+        .slice(offset, TEXT_METRIC_RECORD_LEN)
 }
 
 pub(super) fn metric_tokens(
@@ -370,19 +371,19 @@ pub(super) fn metric_tokens(
 }
 
 fn style_member(style: TextStyleTokenSlots, member: u8) -> Option<(u32, u32)> {
-    if style.present_mask & (1 << member) == 0 {
+    if style.present_mask() & (1 << member) == 0 {
         return None;
     }
     Some(match member {
-        0 => (0, style.font_family_id),
-        1 => style.font_size_parts,
-        2 => (0, u32::from(style.font_weight)),
-        3 => (0, style.line_height_bits),
-        4 => (0, u32::from(style.font_style)),
-        5 => (0, u32::from(style.font_numeric)),
-        6 => style.letter_spacing_parts,
-        7 => (0, u32::from(style.locale_id)),
-        8 => (0, u32::from(style.overflow_wrap)),
+        0 => (0, style.font_family_id()),
+        1 => style.font_size_parts(),
+        2 => (0, u32::from(style.font_weight())),
+        3 => (0, style.line_height_bits()),
+        4 => (0, u32::from(style.font_style())),
+        5 => (0, u32::from(style.font_numeric())),
+        6 => style.letter_spacing_parts(),
+        7 => (0, u32::from(style.locale_id())),
+        8 => (0, u32::from(style.overflow_wrap())),
         _ => return None,
     })
 }

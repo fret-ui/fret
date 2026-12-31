@@ -56,7 +56,7 @@ fn compiled_components<'a>(bytes: &'a [u8], options: &CompileOptions) -> Vec<&'a
     .expect("valid example .fretb envelope");
     assert_eq!(header.role, BundleRole::App);
     let section = |kind| {
-        SafeBytes(
+        SafeBytes::new(
             sections
                 .iter()
                 .flatten()

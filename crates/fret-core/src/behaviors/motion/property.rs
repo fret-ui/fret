@@ -27,12 +27,12 @@ pub(super) enum ShadowStorage<'a> {
 
 fn shadow_channel(shadow: &mut BoxShadow, field: ShadowField) -> Channel<'_> {
     match field {
-        ShadowField::Offset => Channel::Vector(&mut shadow.offset),
-        ShadowField::OffsetX => Channel::Number(&mut shadow.offset[0]),
-        ShadowField::OffsetY => Channel::Number(&mut shadow.offset[1]),
-        ShadowField::Blur => Channel::Number(&mut shadow.blur),
-        ShadowField::Spread => Channel::Number(&mut shadow.spread),
-        ShadowField::Color => Channel::Color(&mut shadow.color),
+        ShadowField::Offset => Channel::Vector(shadow.offset_mut()),
+        ShadowField::OffsetX => Channel::Number(&mut shadow.offset_mut()[0]),
+        ShadowField::OffsetY => Channel::Number(&mut shadow.offset_mut()[1]),
+        ShadowField::Blur => Channel::Number(shadow.blur_mut()),
+        ShadowField::Spread => Channel::Number(shadow.spread_mut()),
+        ShadowField::Color => Channel::Color(shadow.color_mut()),
     }
 }
 

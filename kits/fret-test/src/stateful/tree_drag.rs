@@ -169,7 +169,7 @@ impl Scene {
                         .and_then(UiValue::as_str)
                 };
                 assert_eq!(field("row_key"), Some(key.as_str()));
-                assert_eq!(field("label"), Some(row.label.as_str()));
+                assert_eq!(field("label"), Some(row.label().as_str()));
                 RowProjection {
                     row,
                     token,
@@ -180,18 +180,15 @@ impl Scene {
                 }
             })
             .collect();
-        rows.sort_unstable_by(|a, b| a.row.key.cmp(&b.row.key));
+        rows.sort_unstable_by(|a, b| a.row.key().cmp(b.row.key()));
         rows
     }
 }
 
 fn rows() -> Vec<TreeRow> {
-    let mut branch = TreeRow::new("branch", "Branch");
-    branch.expanded = true;
-    let mut source = TreeRow::new("source", "Source");
-    source.parent = Some("branch".into());
-    let mut hidden = TreeRow::new("hidden", "Hidden child");
-    hidden.parent = Some("target".into());
+    let branch = TreeRow::new("branch", "Branch").with_expanded(true);
+    let source = TreeRow::new("source", "Source").with_parent(Some("branch".into()));
+    let hidden = TreeRow::new("hidden", "Hidden child").with_parent(Some("target".into()));
     vec![
         branch,
         source,
@@ -237,7 +234,7 @@ pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Obser
         invalidate(&mut scene, mode % 5, frames);
         match mode % 5 {
             2 => {
-                assert!(scene.view().row("source").unwrap().disabled);
+                assert!(scene.view().row("source").unwrap().disabled());
                 assert_eq!(scene.view().slot_token(&source_key), Some(token));
             }
             _ => {
@@ -251,7 +248,7 @@ pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Obser
             assert!(
                 projection
                     .iter()
-                    .any(|row| row.row.key == "successor" && row.token.slot == token.slot)
+                    .any(|row| row.row.key() == "successor" && row.token.slot == token.slot)
             );
             observed.tree_drag_slot_reuses += 1;
         }
@@ -362,15 +359,15 @@ fn invalidate(scene: &mut Scene, mode: u8, frames: &mut FrameAudit<'_>) {
             let mut disabled = rows();
             disabled
                 .iter_mut()
-                .find(|row| row.key == "source")
+                .find(|row| row.key() == "source")
                 .unwrap()
-                .disabled = true;
+                .set_disabled(true);
             scene.set_rows(disabled);
         }
         3 => scene.set_rows(
             rows()
                 .into_iter()
-                .filter(|row| row.key != "source")
+                .filter(|row| row.key() != "source")
                 .collect(),
         ),
         4 => {

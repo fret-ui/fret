@@ -194,13 +194,9 @@ impl<F> Painter<'_, F> {
                 paint.corners = card.corners;
                 paint.decoration = None;
             }),
-            self.palette.group_shadow.map(|color| BoxShadow {
-                offset: [0., 2.],
-                blur: 6.,
-                spread: 0.,
-                color,
-                inset: false,
-            }),
+            self.palette
+                .group_shadow
+                .map(|color| BoxShadow::new([0., 2.], 6., 0., color, false)),
         );
     }
 
@@ -215,7 +211,7 @@ impl<F> Painter<'_, F> {
         let color = sanitize_color(color);
         paint.border_color = sanitize_color(paint.border_color);
         let shadow = shadow.map(|mut shadow| {
-            shadow.color = sanitize_color(shadow.color);
+            *shadow.color_mut() = sanitize_color(shadow.color());
             shadow
         });
         #[cfg(feature = "backend-cpu")]
@@ -393,13 +389,13 @@ impl<F> Painter<'_, F> {
                 paint.corners = Corners::all(6.0);
                 paint.decoration = None;
             }),
-            Some(BoxShadow {
-                offset: [0.0, 1.0],
-                blur: 4.0,
-                spread: 0.0,
-                color: self.theme().guide_shadow,
-                inset: false,
-            }),
+            Some(BoxShadow::new(
+                [0.0, 1.0],
+                4.0,
+                0.0,
+                self.theme().guide_shadow,
+                false,
+            )),
         );
 
         let (cue_rect, emphasis_rect) = describe_guide_cue(zone, button);
@@ -634,13 +630,13 @@ impl<F> Painter<'_, F> {
                 paint.corners = Corners::all(5.);
                 paint.decoration = None;
             }),
-            Some(BoxShadow {
-                offset: [0., 2.],
-                blur: 5.,
-                spread: 0.,
-                color: self.palette.guide_shadow,
-                inset: false,
-            }),
+            Some(BoxShadow::new(
+                [0., 2.],
+                5.,
+                0.,
+                self.palette.guide_shadow,
+                false,
+            )),
         );
         let ink = sanitize_color(self.palette.ink);
         let origin = [bounds.x + 10., bounds.y + 6.];

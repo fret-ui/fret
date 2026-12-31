@@ -575,12 +575,12 @@ pub(crate) fn bundle_types(
     };
     for (&id, ty) in &host.nominal {
         let members: Vec<_> = ty
-            .members
+            .members()
             .iter()
             .map(|(name, id)| (SmolStr::new(name), id.map(|id| resolve(&mut linker, id))))
             .collect();
-        let shape = match ty.kind {
-            NominalTypeKind::Struct if ty.name.is_empty() => Type::PayloadFields(
+        let shape = match ty.kind() {
+            NominalTypeKind::Struct if ty.name().is_empty() => Type::PayloadFields(
                 members
                     .into_iter()
                     .map(|(name, id)| (name, id.unwrap_or(unsupported)))
@@ -588,7 +588,7 @@ pub(crate) fn bundle_types(
             ),
             NominalTypeKind::Struct | NominalTypeKind::Enum => {
                 let index = linker.graph.nominal.len();
-                let members = if ty.kind == NominalTypeKind::Enum {
+                let members = if ty.kind() == NominalTypeKind::Enum {
                     Members::Enum(members)
                 } else {
                     Members::Struct(
@@ -598,10 +598,7 @@ pub(crate) fn bundle_types(
                             .collect(),
                     )
                 };
-                linker
-                    .graph
-                    .nominal
-                    .push((ty.name.as_str().into(), members));
+                linker.graph.nominal.push((ty.name().into(), members));
                 Type::Nominal(index)
             }
             NominalTypeKind::List => Type::List(

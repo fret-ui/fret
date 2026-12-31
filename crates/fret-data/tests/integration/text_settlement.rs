@@ -242,7 +242,7 @@ export component Main(inout caption: String = state("")) { Relay(target <=>? cap
             .mount("Main", &mut tree, &mut store, Default::default())
             .unwrap();
         if host {
-            let port = mount.entry_ports()[0].port_id;
+            let port = mount.entry_ports()[0].port_id();
             mount.claim_entry_port(&tree, &mut store, port).unwrap();
         }
         let id = tree.find_by_key(mount.root(), "input").unwrap();
@@ -358,7 +358,7 @@ export component Main(inout prefs: Prefs = state({ caption: "", count: 7 })) {
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, Default::default())
         .unwrap();
-    let port = mount.entry_ports()[0].port_id;
+    let port = mount.entry_ports()[0].port_id();
     let root = mount.claim_entry_port(&tree, &mut store, port).unwrap();
     let id = mount.named_node("input").unwrap();
     let leaf = mount.node_write_binding(id, "value").unwrap().path;

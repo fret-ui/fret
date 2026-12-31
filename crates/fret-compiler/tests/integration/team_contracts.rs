@@ -27,7 +27,7 @@ fn app_records(output: &CompileOutput) -> Vec<SafeBytes<'_>> {
         .iter()
         .find(|node| node.path == "app/main.fret" && node.record == 0)
         .unwrap();
-    let rom = SafeBytes(bundle.require_section(SectionKind::TemplateRom));
+    let rom = SafeBytes::new(bundle.require_section(SectionKind::TemplateRom));
     let mut offset = 16;
     for _ in 0..rom.u32_le(0).unwrap() {
         let owner = rom.u16_le(offset).unwrap();
@@ -39,7 +39,7 @@ fn app_records(output: &CompileOutput) -> Vec<SafeBytes<'_>> {
                 let refs = usize::from(rom.u16_le(offset + 2).unwrap());
                 let words = usize::from(rom.u16_le(offset + 18).unwrap());
                 let len = 20 + (refs + words) * 4;
-                let record = SafeBytes(rom.slice(offset, len).unwrap());
+                let record = SafeBytes::new(rom.slice(offset, len).unwrap());
                 offset += len;
                 record
             })
@@ -413,7 +413,7 @@ fn editor_slot(output: &CompileOutput) -> &SlotContract {
     output.component_contracts["widgets.fret"]
         .values()
         .flat_map(|component| &component.slots)
-        .find(|slot| slot.name == "editor")
+        .find(|slot| slot.name() == "editor")
         .unwrap()
 }
 
@@ -427,15 +427,15 @@ export component Panel() {
     let old = library(source);
     let new = library(&source.replace(" { text(\"Default\") }", ""));
     let (before, after) = (editor_slot(&old), editor_slot(&new));
-    assert_eq!(before.fields, after.fields);
-    assert_eq!(before.fields[0].ty, "String");
+    assert_eq!(before.fields(), after.fields());
+    assert_eq!(before.fields()[0].ty(), "String");
     for slot in [before, after] {
-        assert_eq!(slot.cardinality, SlotCardinality::ExactOne);
-        assert!(slot.anchored);
-        assert!(!slot.repeatable);
+        assert_eq!(slot.cardinality(), SlotCardinality::ExactOne);
+        assert!(slot.anchored());
+        assert!(!slot.repeatable());
     }
-    assert!(!before.required && before.has_fallback);
-    assert!(after.required && !after.has_fallback);
+    assert!(!before.required() && before.has_fallback());
+    assert!(after.required() && !after.has_fallback());
 }
 
 #[test]
@@ -460,15 +460,15 @@ export component Outer(flag: Bool = false) {
     let old = library(source);
     let new = library(&tight);
     let (before, after) = (editor_slot(&old), editor_slot(&new));
-    assert_eq!(before.cardinality, SlotCardinality::Any);
-    assert_eq!(before.capability_mask, 0);
-    assert!(!before.anchored);
-    assert_eq!(after.cardinality, SlotCardinality::ExactOne);
-    assert_eq!(after.capability_mask, fret_loader::schema::CAP_PAINT);
-    assert_eq!(after.part.as_deref(), Some("target"));
-    assert!(after.anchored);
+    assert_eq!(before.cardinality(), SlotCardinality::Any);
+    assert_eq!(before.capability_mask(), 0);
+    assert!(!before.anchored());
+    assert_eq!(after.cardinality(), SlotCardinality::ExactOne);
+    assert_eq!(after.capability_mask(), fret_loader::schema::CAP_PAINT);
+    assert_eq!(after.part(), Some("target"));
+    assert!(after.anchored());
     for slot in [before, after] {
-        assert!(slot.repeatable && slot.has_fallback && !slot.required);
+        assert!(slot.repeatable() && slot.has_fallback() && !slot.required());
     }
 }
 
@@ -495,11 +495,14 @@ export component Panel(flag: Bool = false) {
             .replace("SECOND", "Chrome"),
     );
     let slot = editor_slot(&forward);
-    assert_eq!(slot.part, None);
-    assert_eq!(slot.parts, ["chrome", "content"].map(str::to_owned).into());
-    assert_eq!(slot.cardinality, SlotCardinality::ExactOne);
+    assert_eq!(slot.part(), None);
     assert_eq!(
-        slot.capability_mask,
+        slot.parts(),
+        &["chrome", "content"].map(str::to_owned).into()
+    );
+    assert_eq!(slot.cardinality(), SlotCardinality::ExactOne);
+    assert_eq!(
+        slot.capability_mask(),
         fret_loader::schema::CAP_PAINT | fret_loader::schema::CAP_TYPOGRAPHY
     );
     assert_eq!(slot, editor_slot(&reverse));

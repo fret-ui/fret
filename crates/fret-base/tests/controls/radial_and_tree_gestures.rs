@@ -82,7 +82,7 @@ impl Ui {
 
     fn outline(settings: &str, rows: impl IntoIterator<Item = TreeRow<RowKey>>) -> Self {
         let rows: Vec<_> = rows.into_iter().collect();
-        let ty = match rows.first().map(|row| &row.key) {
+        let ty = match rows.first().map(|row| row.key()) {
             Some(RowKey::Int(_)) => "Int",
             _ => "String",
         };
@@ -471,10 +471,10 @@ fn radial_drag_through_checks_radius_and_sector_then_finishes_once() {
         &mut ui.tree,
         &mut ui.store,
         edit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "denied".into(),
-            message: "Selection denied".into(),
-        }),
+        WriteOutcome::Rejected(WriteRejection::new(
+            "denied".into(),
+            "Selection denied".into()
+        )),
     ));
     ui.move_to([x - 60.0, y]);
     ui.up([x - 60.0, y]);
@@ -548,12 +548,10 @@ fn tree_swipe_applies_the_initial_target_to_each_eligible_sibling_once() {
         ["first", "7", "disabled", "branch", "child"].map(RowKey::from),
         [1_i64, 7, 2, 3, 4].map(RowKey::from),
     ] {
-        let mut disabled_row = TreeRow::new_typed(disabled.clone(), "Disabled");
-        disabled_row.disabled = true;
-        let mut branch_row = TreeRow::new_typed(branch.clone(), "Branch");
-        branch_row.expanded = true;
-        let mut child_row = TreeRow::new_typed(child.clone(), "Child");
-        child_row.parent = Some(branch.clone());
+        let disabled_row = TreeRow::new_typed(disabled.clone(), "Disabled").with_disabled(true);
+        let branch_row = TreeRow::new_typed(branch.clone(), "Branch").with_expanded(true);
+        let child_row =
+            TreeRow::new_typed(child.clone(), "Child").with_parent(Some(branch.clone()));
         let mut ui = Ui::outline(
             "row_overscan: 0, swipe_toggle: true",
             [
@@ -601,12 +599,10 @@ fn tree_host_coalesced_swipe_visits_siblings_in_travel_order_after_readback() {
         [1_i64, 7, 2, 3, 4, 5].map(RowKey::from),
     ] {
         for upward in [false, true] {
-            let mut disabled = TreeRow::new_typed(disabled.clone(), "Disabled");
-            disabled.disabled = true;
-            let mut branch_row = TreeRow::new_typed(branch.clone(), "Branch");
-            branch_row.expanded = true;
-            let mut child = TreeRow::new_typed(child.clone(), "Child");
-            child.parent = Some(branch.clone());
+            let disabled = TreeRow::new_typed(disabled.clone(), "Disabled").with_disabled(true);
+            let branch_row = TreeRow::new_typed(branch.clone(), "Branch").with_expanded(true);
+            let child =
+                TreeRow::new_typed(child.clone(), "Child").with_parent(Some(branch.clone()));
             let mut rows = [
                 TreeRow::new_typed(first.clone(), "Unchecked"),
                 TreeRow::new_typed(middle.clone(), "Checked"),
@@ -634,9 +630,9 @@ fn tree_host_coalesced_swipe_visits_siblings_in_travel_order_after_readback() {
 
             // The host applies the first intent while the same keyed row remains mounted.
             rows.iter_mut()
-                .find(|row| row.key == order[0])
+                .find(|row| row.key() == &order[0])
                 .unwrap()
-                .label = "Checked".into();
+                .set_label("Checked");
             ui.set_rows(rows);
             assert!(occupant.is_live_in(&ui.tree));
             assert!(ui.tree.pseudo_state(source).contains(PseudoState::CHECKED));
@@ -704,8 +700,7 @@ fn tree_swipe_skips_horizontal_motion_and_segments_outside_the_rows() {
 fn tree_toggle_click_and_normal_row_controls_work_without_swiping() {
     let branch = RowKey::from("branch");
     let peer = RowKey::from("peer");
-    let mut child = TreeRow::new_typed("child", "Child");
-    child.parent = Some(branch.clone());
+    let child = TreeRow::new_typed("child", "Child").with_parent(Some(branch.clone()));
     let mut ui = Ui::outline(
         "row_overscan: 0",
         [

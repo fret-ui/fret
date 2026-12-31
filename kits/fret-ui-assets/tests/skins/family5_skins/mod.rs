@@ -486,15 +486,15 @@ fn part(ui: &FretTester, root: &str, role: &str, key: u64) -> NodeId {
         .parts()
         .iter()
         .find(|part| {
-            part.owner.part.0 == role
+            part.owner().part().0 == role
                 && ui
                     .mounted()
                     .unwrap()
-                    .active_prop(&ui.store, part.node, "item_key")
+                    .active_prop(&ui.store, part.node(), "item_key")
                     == Some(UiValue::U64(key))
         })
         .unwrap_or_else(|| panic!("missing {root}/{role}/{key}"))
-        .node
+        .node()
 }
 
 fn set(ui: &mut FretTester, path: &str, value: impl Into<UiValue>) {

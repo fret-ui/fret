@@ -195,10 +195,10 @@ export component Pickers() {
     bridge.set_active(true);
     let [initial]: [_; 1] = updates(&mut tester, &mut bridge).try_into().unwrap();
     let mut live = Tree::new(initial, true);
-    let rejection = WriteOutcome::Rejected(WriteRejection {
-        code: "rejected".into(),
-        message: "The host declined the change.".into(),
-    });
+    let rejection = WriteOutcome::Rejected(WriteRejection::new(
+        "rejected".into(),
+        "The host declined the change.".into(),
+    ));
 
     let set_date = |tester: &mut FretTester,
                     picker: &mut DatePickerState,
@@ -341,10 +341,8 @@ export component Pickers() {
             assert!(time_mount.sync(tree, mount, &delta));
         })
         .unwrap();
-    let reject = WriteOutcome::Rejected(WriteRejection {
-        code: "stale".into(),
-        message: "Stale binding.".into(),
-    });
+    let reject =
+        WriteOutcome::Rejected(WriteRejection::new("stale".into(), "Stale binding.".into()));
     assert!(!time_mount.settle_time_picker(
         &tester.tree,
         &mut time_picker,
@@ -419,10 +417,10 @@ export component Picker() wraps headless::DatePicker {
                 &tester.tree,
                 &mut picker,
                 commit.key.unwrap(),
-                WriteOutcome::Rejected(WriteRejection {
-                    code: "rejected".into(),
-                    message: "Date no longer available".into(),
-                })
+                WriteOutcome::Rejected(WriteRejection::new(
+                    "rejected".into(),
+                    "Date no longer available".into()
+                ))
             )
             .unwrap()
     );

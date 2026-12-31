@@ -108,15 +108,15 @@ impl Atlas {
     }
 
     pub fn insert(&mut self, image: &RasterImage, bounds: Rect, private: bool) -> FretResult<Tile> {
-        let width = image.placement.width;
-        let height = image.placement.height;
-        let color = image.content == RasterContent::Color;
+        let width = image.placement().width;
+        let height = image.placement().height;
+        let color = image.content() == RasterContent::Color;
         let bytes_per_pixel = if color { 4 } else { 1 };
         if width == 0
             || height == 0
             || width > TILE_LIMIT
             || height > TILE_LIMIT
-            || image.data.len() != (width * height * bytes_per_pixel) as usize
+            || image.data().len() != (width * height * bytes_per_pixel) as usize
         {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
@@ -139,7 +139,7 @@ impl Atlas {
             color,
         };
         let source = self.pixels.len();
-        self.pixels.extend_from_slice(&image.data)?;
+        self.pixels.extend_from_slice(image.data())?;
         self.tiles.push(TileCopy {
             shelf,
             x,

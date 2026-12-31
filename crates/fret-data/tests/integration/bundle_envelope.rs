@@ -24,7 +24,7 @@ fn build_app(source: &str) -> Result<Vec<u8>, BundleError> {
 }
 
 fn reseal(bytes: &mut [u8]) -> Result<(), LoadError> {
-    let total = SafeBytes(bytes).u32_le(12).ok_or(INVALID)? as usize;
+    let total = SafeBytes::new(bytes).u32_le(12).ok_or(INVALID)? as usize;
     let digest = blake3_128_domain(
         DOMAIN_CONTENT,
         bytes.get(..FRETB_DIGEST_OFFSET).ok_or(INVALID)?,

@@ -125,12 +125,7 @@ pub(super) fn collisions(
         let raster = run
             .affine()
             .and_then(|affine| GlyphRaster::screen(scale, affine))
-            .unwrap_or(GlyphRaster {
-                scale,
-                zoom: 1.0,
-                offset: [0.0; 2],
-                snap: false,
-            });
+            .unwrap_or(GlyphRaster::new(scale, 1.0, [0.0; 2], false));
         for (index, &glyph) in run.glyphs.iter().enumerate() {
             if run
                 .modulations
@@ -153,7 +148,7 @@ pub(super) fn collisions(
             else {
                 continue;
             };
-            let ink = placement.bounds(bitmap.bounds);
+            let ink = placement.bounds(bitmap.bounds());
             if run.reaches_clip(ink) {
                 if is_shadow {
                     visible_shadow.insert(node);

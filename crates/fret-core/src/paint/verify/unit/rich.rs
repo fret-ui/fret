@@ -177,11 +177,9 @@ fn rich_revision_rebuilds_after_visual_mutations_and_editor_transitions() {
         .unwrap()
         .edit_style(|style| {
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
-                decoration.shadows = smallvec::smallvec![BoxShadow {
-                    color: Color::BLACK,
-                    blur: 4.0,
-                    ..Default::default()
-                }];
+                decoration.shadows = smallvec::smallvec![
+                    BoxShadow::default().with_color(Color::BLACK).with_blur(4.0)
+                ];
             }));
         })
         .unwrap();

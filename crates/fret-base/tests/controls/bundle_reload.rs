@@ -748,12 +748,8 @@ export component Main() {{
     );
     assert_eq!(base.state(id).unwrap().draft_value(), None);
     let rejected = commit(&mut base, &mut tree, &mut store, &mut mount, 70.0);
-    let rejection = || {
-        WriteOutcome::Rejected(WriteRejection {
-            code: "busy".into(),
-            message: "Try again".into(),
-        })
-    };
+    let rejection =
+        || WriteOutcome::Rejected(WriteRejection::new("busy".into(), "Try again".into()));
     assert!(base.acknowledge_write(&mut tree, &mut store, rejected, rejection()));
     let reopened = base.state(id).unwrap().edit_key().unwrap();
     assert_ne!(reopened, rejected);

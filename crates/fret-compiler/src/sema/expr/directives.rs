@@ -581,10 +581,10 @@ impl ExprChecker<'_> {
                     _ if AuthoringSchema::directive(d)
                         .and_then(|s| s.argument(k))
                         .is_some_and(|arg| {
-                            !arg.keywords.is_empty()
-                                && !arg.keyword_list
+                            !arg.keywords().is_empty()
+                                && !arg.keyword_list()
                                 && n.is_none_or(|x| {
-                                    !arg.keywords.contains(&x) && !arg.aliases.contains(&x)
+                                    !arg.keywords().contains(&x) && !arg.aliases().contains(&x)
                                 })
                         }) =>
                     {

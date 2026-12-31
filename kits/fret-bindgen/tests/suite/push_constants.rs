@@ -33,8 +33,8 @@ fn generated_block_matches_the_verified_extern_layout_and_tracks_dirty_fields() 
     let module = parse_blueprint(TELEMETRY).unwrap().compile(&[]).unwrap();
     let bundle = support::bundle(&module);
     let descriptor = bundle.host_bus().unwrap().extern_slot(0).unwrap();
-    assert_eq!(size_of::<Block>(), descriptor.byte_size as usize);
-    assert_eq!(align_of::<Block>(), usize::from(descriptor.byte_align));
+    assert_eq!(size_of::<Block>(), descriptor.byte_size() as usize);
+    assert_eq!(align_of::<Block>(), usize::from(descriptor.byte_align()));
     assert_eq!(size_of::<Block>(), 48);
     assert_eq!(Block::ALL_DIRTY, 0b1_1111);
 

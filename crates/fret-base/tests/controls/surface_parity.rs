@@ -102,7 +102,7 @@ export component Main() {
     let toggle = child.named_node("toggle").unwrap();
     let trigger = child.named_node("trigger").unwrap();
     let control = controls.control(toggle).unwrap();
-    assert_eq!(controls.part_owner(trigger).unwrap().control, control);
+    assert_eq!(controls.part_owner(trigger).unwrap().control(), control);
     assert_eq!(tree.seat_default_scope(SeatId::PRIMARY), Some(toggle));
     controls.take_delta();
 
@@ -135,7 +135,7 @@ export component Main() {
             .take_delta()
             .parts
             .iter()
-            .filter(|part| matches!(part, PartDelta::Removed(binding) if binding.node == trigger))
+            .filter(|part| matches!(part, PartDelta::Removed(binding) if binding.node() == trigger))
             .count(),
         1
     );
@@ -441,9 +441,9 @@ export component Root() {
     assert_eq!(controls.control(child_root), Some(child_id));
     assert_eq!(controls.part_owner(child_trigger), Some(child_owner));
     assert!(!controls.take_delta().parts.iter().any(|part| match part {
-        PartDelta::Added(binding) | PartDelta::Removed(binding) => binding.node == child_trigger,
+        PartDelta::Added(binding) | PartDelta::Removed(binding) => binding.node() == child_trigger,
         PartDelta::Retargeted { previous, current } =>
-            [previous.node, current.node].contains(&child_trigger),
+            [previous.node(), current.node()].contains(&child_trigger),
     }));
 
     let survivor = parent.host_slot("survivor").unwrap();

@@ -294,12 +294,26 @@ impl GlyphRasterizer {
 /// The raster for one glyph, before placement or budget-based mask reduction.
 #[derive(Debug, Clone, Copy)]
 pub struct GlyphBitmap {
+    pub(crate) bounds: Rect,
+    pub(crate) hint_independent: bool,
+    pub(crate) outline: bool,
+}
+
+impl GlyphBitmap {
     /// Ink bounds relative to the raster pen, expressed at the requested raster size.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Whether this raster is reusable across outline hint modes.
-    pub hint_independent: bool,
+    pub const fn hint_independent(&self) -> bool {
+        self.hint_independent
+    }
+
     /// Whether the image was rasterized from a vector outline.
-    pub outline: bool,
+    pub const fn outline(&self) -> bool {
+        self.outline
+    }
 }
 
 /// A font instance configured for one glyph mask request.

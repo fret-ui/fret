@@ -105,12 +105,13 @@ impl StoryFixture {
     pub fn outliner_rows(self) -> Option<[TreeRow; 4]> {
         (self == Self::StudioWorkspace).then(|| {
             OUTLINER.map(|(_, key, label, parent)| {
-                let mut row = TreeRow::new(key, label);
-                row.expanded = parent.is_none();
-                row.parent = parent
-                    .and_then(|parent| OUTLINER.iter().find(|row| row.0 == parent))
-                    .map(|row| row.1.into());
-                row
+                TreeRow::new(key, label)
+                    .with_expanded(parent.is_none())
+                    .with_parent(
+                        parent
+                            .and_then(|parent| OUTLINER.iter().find(|row| row.0 == parent))
+                            .map(|row| row.1.into()),
+                    )
             })
         })
     }
@@ -119,10 +120,9 @@ impl StoryFixture {
     pub fn outliner_rows_by_key(self) -> Option<[TreeRow<RowKey>; 4]> {
         (self == Self::StudioWorkspace).then(|| {
             OUTLINER.map(|(key, _, label, parent)| {
-                let mut row = TreeRow::new_typed(key, label);
-                row.expanded = parent.is_none();
-                row.parent = parent.map(RowKey::Uint);
-                row
+                TreeRow::new_typed(key, label)
+                    .with_expanded(parent.is_none())
+                    .with_parent(parent.map(RowKey::Uint))
             })
         })
     }

@@ -697,13 +697,7 @@ fn rounded_clip_preserves_coverage_through_an_offscreen_layer() {
 }
 
 fn font(data: &'static [u8]) -> FontSource<'static> {
-    FontSource {
-        data,
-        index: 0,
-        normalized_coords: &[],
-        embolden: false,
-        skew_degrees: None,
-    }
+    FontSource::new(data, 0, &[], false, None)
 }
 
 fn glyph(font_id: u32, glyph_id: u16, px: u16, [x, y]: [f32; 2]) -> PositionedGlyph {

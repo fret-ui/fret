@@ -156,8 +156,8 @@ impl PinUi {
         self.state()
             .parts()
             .iter()
-            .filter(|binding| binding.owner.part.0 == "slot")
-            .map(|binding| binding.node)
+            .filter(|binding| binding.owner().part().0 == "slot")
+            .map(|binding| binding.node())
     }
 
     fn slot_text(&self) -> [&str; 3] {
@@ -868,10 +868,7 @@ fn completion_waits_for_the_current_host_receipt_and_uses_its_canonical_value() 
         &mut ui.tree,
         &mut ui.store,
         first,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "invalid".into(),
-            message: "Try again".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new("invalid".into(), "Try again".into()))
     ));
     assert_eq!(ui.state().accepted_value().as_str(), Some("12"));
     assert_eq!(ui.draft(), "123");
@@ -1197,8 +1194,8 @@ fn reloading_the_input_part_retires_its_pending_receipt() {
         .state()
         .parts()
         .iter()
-        .find(|part| part.owner.part.0 == "input");
-    assert_eq!(input.map(|part| part.node), Some(replacement));
+        .find(|part| part.owner().part().0 == "input");
+    assert_eq!(input.map(|part| part.node()), Some(replacement));
     let edit = ui.tree.text_edit(replacement).unwrap();
     assert!(edit.config().is_some());
     assert_eq!(edit.draft(), "12", "{:?}", ui.tree.kind(replacement));

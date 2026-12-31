@@ -73,25 +73,57 @@ const PALETTE: &[PropSpec] = &[
 /// Semantic part bindings for a caller-owned panel and its element rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DevToolsParts {
-    /// Root node of the diagnostic panel.
-    pub panel: NodeId,
-    /// Pane containing the inspected hierarchy and selection details.
-    pub elements: NodeId,
-    /// Host slot receiving the virtualized element rows.
-    pub element_rows: NodeId,
-    /// Pane presenting style diagnostics for the current selection.
-    pub style: NodeId,
-    /// Pane presenting reactive paths and the store editor.
-    pub store: NodeId,
-    /// Pane presenting event history and routing diagnostics.
-    pub events: NodeId,
-    /// Pane presenting frame measurements and renderer statistics.
-    pub perf: NodeId,
-    /// Canvas node used to draw the performance plot.
-    pub perf_plot: NodeId,
+    pub(crate) panel: NodeId,
+    pub(crate) elements: NodeId,
+    pub(crate) element_rows: NodeId,
+    pub(crate) style: NodeId,
+    pub(crate) store: NodeId,
+    pub(crate) events: NodeId,
+    pub(crate) perf: NodeId,
+    pub(crate) perf_plot: NodeId,
 }
 
 impl DevToolsParts {
+    /// Root node of the diagnostic panel.
+    pub const fn panel(&self) -> NodeId {
+        self.panel
+    }
+
+    /// Pane containing the inspected hierarchy and selection details.
+    pub const fn elements(&self) -> NodeId {
+        self.elements
+    }
+
+    /// Host slot receiving the virtualized element rows.
+    pub const fn element_rows(&self) -> NodeId {
+        self.element_rows
+    }
+
+    /// Pane presenting style diagnostics for the current selection.
+    pub const fn style(&self) -> NodeId {
+        self.style
+    }
+
+    /// Pane presenting reactive paths and the store editor.
+    pub const fn store(&self) -> NodeId {
+        self.store
+    }
+
+    /// Pane presenting event history and routing diagnostics.
+    pub const fn events(&self) -> NodeId {
+        self.events
+    }
+
+    /// Pane presenting frame measurements and renderer statistics.
+    pub const fn perf(&self) -> NodeId {
+        self.perf
+    }
+
+    /// Canvas node used to draw the performance plot.
+    pub const fn perf_plot(&self) -> NodeId {
+        self.perf_plot
+    }
+
     /// Register these descriptors when compiling a diagnostic skin.
     pub const TAGS: &'static [CustomTagSpec] = &[
         CustomTagSpec::new(PANEL, &[])

@@ -71,31 +71,25 @@ fn cooked_preview_projects_record_editors_in_abi_order_and_tracks_bindings() {
     let [contact, credential, enabled] = preview.externs() else {
         panic!("expected the declared host externs")
     };
-    assert!(contact.bound && contact.read_only);
-    assert!(!credential.bound && credential.read_only);
+    assert!(contact.bound() && contact.read_only());
+    assert!(!credential.bound() && credential.read_only());
     assert_eq!(
-        contact.input,
-        MockInput::Fields(vec![
-            MockField {
-                name: "name".into(),
-                input: MockInput::Text
-            },
-            MockField {
-                name: "count".into(),
-                input: MockInput::Slider(MockNumber::Int)
-            },
+        contact.input(),
+        &MockInput::Fields(vec![
+            MockField::new("name".into(), MockInput::Text),
+            MockField::new("count".into(), MockInput::Slider(MockNumber::Int)),
         ])
     );
     assert_eq!(preview.value("host.contact"), contact.sample().as_ref());
-    assert!(!enabled.bound);
-    assert_eq!(enabled.input, MockInput::Toggle);
+    assert!(!enabled.bound());
+    assert_eq!(enabled.input(), &MockInput::Toggle);
     assert!(!preview.set_value("host.enabled", true.into()));
     let [choose, fault] = preview.actions() else {
         panic!("expected the reflected action names")
     };
-    assert!(choose.bound);
-    assert!(!fault.bound);
-    assert_eq!(fault.payload, Some(MockInput::Other));
+    assert!(choose.bound());
+    assert!(!fault.bound());
+    assert_eq!(fault.payload(), Some(&MockInput::Other));
 
     let edited = UiValue::Object(
         BTreeMap::from([("name".into(), "Lin".into()), ("count".into(), 9.into())]).into(),
@@ -112,10 +106,10 @@ fn cooked_preview_projects_record_editors_in_abi_order_and_tracks_bindings() {
     let nullable = preview
         .externs()
         .iter()
-        .find(|entry| entry.path == "host.maybe_contact")
+        .find(|entry| entry.path() == "host.maybe_contact")
         .unwrap();
-    assert!(matches!(nullable.input, MockInput::Nullable(_)));
-    assert!(!nullable.bound);
+    assert!(matches!(nullable.input(), &MockInput::Nullable(_)));
+    assert!(!nullable.bound());
     assert_eq!(preview.value("host.maybe_contact"), None);
     assert!(!preview.set_value("host.maybe_contact", UiValue::List(["Late".into()].into())));
 }
@@ -201,55 +195,55 @@ fn linked_externs_and_action_payloads_supply_typed_editors() {
         preview
             .externs()
             .iter()
-            .find(|item| item.path == path)
+            .find(|item| item.path() == path)
             .unwrap()
     };
     assert_eq!(
-        declaration(RATIO).input,
-        MockInput::Slider(MockNumber::Number)
+        declaration(RATIO).input(),
+        &MockInput::Slider(MockNumber::Number)
     );
-    assert_eq!(declaration("preview.enabled").input, MockInput::Toggle);
-    let modes = &declaration("preview.mode").input;
+    assert_eq!(declaration("preview.enabled").input(), &MockInput::Toggle);
+    let modes = declaration("preview.mode").input();
     let MockInput::Enum(variants) = modes else {
         panic!("expected mode choices")
     };
     assert_eq!(
         variants
             .iter()
-            .map(|variant| variant.name.as_str())
+            .map(|variant| variant.name().as_str())
             .collect::<Vec<_>>(),
         ["Compact", "Expanded"]
     );
     let selection = MockInput::MultiSelect(Box::new(modes.clone()));
-    assert_eq!(declaration("preview.selection").input, selection);
+    assert_eq!(declaration("preview.selection").input(), &selection);
     assert_eq!(
-        declaration("preview.reading").input,
-        MockInput::Consensus(Box::new(MockInput::Slider(MockNumber::Number)))
+        declaration("preview.reading").input(),
+        &MockInput::Consensus(Box::new(MockInput::Slider(MockNumber::Number)))
     );
-    assert!(declaration("preview.caption").read_only);
+    assert!(declaration("preview.caption").read_only());
     let [action] = preview.actions() else {
         panic!("expected one declared action")
     };
-    assert_eq!(action.name, "preview.report");
-    let Some(MockInput::Fields(fields)) = &action.payload else {
+    assert_eq!(action.name(), "preview.report");
+    let Some(MockInput::Fields(fields)) = action.payload() else {
         panic!("expected a typed action payload")
     };
     assert!(
         fields
             .iter()
-            .any(|field| field.name == "selection" && field.input == selection)
+            .any(|field| field.name() == "selection" && field.input() == &selection)
     );
     assert!(
         fields
             .iter()
-            .any(|field| field.name == "mode" && &field.input == modes)
+            .any(|field| field.name() == "mode" && field.input() == modes)
     );
 
     assert!(
         preview
             .externs()
             .iter()
-            .all(|item| item.path != "local_only")
+            .all(|item| item.path() != "local_only")
     );
     assert!(preview.value("local_only").is_none());
     assert!(!preview.set_value("local_only", "preview must not write this".into()));
@@ -318,7 +312,7 @@ fn nominal_enum_samples_mount_and_validate_as_action_payloads() {
         ("enabled", false.into()),
     ]);
     assert_eq!(preview.value("result"), Some(&enum_case(0, pair.clone())));
-    let action_sample = preview.actions()[0].payload.as_ref().unwrap().sample();
+    let action_sample = preview.actions()[0].payload().unwrap().sample();
     assert_eq!(
         action_sample,
         Some(object(&[("Pair", object(&[("fields", pair)]))]))
@@ -363,10 +357,10 @@ fn schema_handles_shared_nominals_and_rejects_recursive_declarations_at_linking(
         panic!("expected both extern declarations")
     };
     assert!(
-        matches!(&leaf.input, MockInput::Fields(fields) if fields[0].input == MockInput::Slider(MockNumber::Number))
+        matches!(leaf.input(), MockInput::Fields(fields) if fields[0].input() == &MockInput::Slider(MockNumber::Number))
     );
-    assert_eq!(tree.input, MockInput::Other);
-    assert!(tree.input.sample().is_none());
+    assert_eq!(tree.input(), &MockInput::Other);
+    assert!(tree.input().sample().is_none());
 }
 
 #[test]
@@ -467,12 +461,13 @@ fn chaos_outputs_reach_the_mounted_tree_and_restore_the_original_inputs() {
         (3, ChaosGlyphs::Xbox, "xbox"),
         (4, ChaosGlyphs::Keyboard, "kbm"),
     ] {
-        preview.set_chaos(ChaosBench {
-            zero_numbers: true,
-            arabic_rtl: true,
-            glyphs: Some(profile),
-            elevated_hdr: true,
-            ..Default::default()
+        preview.set_chaos({
+            let mut chaos = ChaosBench::default();
+            chaos.zero_numbers = true;
+            chaos.arabic_rtl = true;
+            chaos.glyphs = Some(profile);
+            chaos.elevated_hdr = true;
+            chaos
         });
         frame(&mut preview, epoch);
         assert_eq!(preview.value(RATIO), Some(&0.0.into()));
@@ -498,10 +493,11 @@ fn chaos_outputs_reach_the_mounted_tree_and_restore_the_original_inputs() {
 #[test]
 fn replayed_seed_settles_after_the_same_number_of_injected_frames() {
     for reject_writes in [false, true] {
-        let faults = ChaosBench {
-            reject_writes,
-            latency_frames: 2,
-            ..Default::default()
+        let faults = {
+            let mut chaos = ChaosBench::default();
+            chaos.reject_writes = reject_writes;
+            chaos.latency_frames = 2;
+            chaos
         };
         let seed: ChaosSeed = faults.seed().to_string().parse().unwrap();
         let replay = ChaosBench::from_seed(seed);

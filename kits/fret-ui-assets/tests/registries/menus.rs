@@ -503,10 +503,7 @@ export component Fixture() {{
         check_state(&ui, "Host check", false);
         assert!(ui.acknowledge_base_write(
             &action,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Rejected".into()
-            })
+            WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Rejected".into()))
         ));
         ui.pump(Duration::ZERO).unwrap();
         check_state(&ui, "Host check", false);
@@ -536,10 +533,7 @@ export component Fixture() {{
         check_state(&ui, "Host radio B", false);
         assert!(ui.acknowledge_base_write(
             &action,
-            WriteOutcome::Rejected(WriteRejection {
-                code: "veto".into(),
-                message: "Rejected".into()
-            })
+            WriteOutcome::Rejected(WriteRejection::new("veto".into(), "Rejected".into()))
         ));
         set_list(&mut ui.store, "entries", items(false, true, true));
         ui.pump(Duration::ZERO).unwrap();

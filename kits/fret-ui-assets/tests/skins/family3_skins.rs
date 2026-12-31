@@ -1027,14 +1027,16 @@ fn toast_dismiss(ui: &FretTester, viewport: ControlId, card: NodeId) -> NodeId {
         .parts()
         .iter()
         .filter(|binding| {
-            binding.owner.part == PartId("toast_dismiss")
-                && std::iter::successors(ui.tree.parent(binding.node), |&node| ui.tree.parent(node))
-                    .any(|node| node == card)
+            binding.owner().part() == PartId("toast_dismiss")
+                && std::iter::successors(ui.tree.parent(binding.node()), |&node| {
+                    ui.tree.parent(node)
+                })
+                .any(|node| node == card)
         });
     let button = buttons
         .next()
         .expect("toast must expose its dismiss button")
-        .node;
+        .node();
     assert!(buttons.next().is_none());
     button
 }

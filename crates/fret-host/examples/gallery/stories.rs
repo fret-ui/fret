@@ -104,10 +104,9 @@ impl StoryFixture {
             (4, "Stage", Some(SCENE)),
         ]
         .map(|(key, label, parent)| {
-            let mut row = TreeRow::new_typed(RowKey::Uint(key), label);
-            row.expanded = key == SCENE;
-            row.parent = parent.map(RowKey::Uint);
-            row
+            TreeRow::new_typed(RowKey::Uint(key), label)
+                .with_expanded(key == SCENE)
+                .with_parent(parent.map(RowKey::Uint))
         })
     }
 

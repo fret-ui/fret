@@ -231,7 +231,7 @@ impl PackedDecoration<'_> {
             .iter()
             .enumerate()
             .fold(0, |mask, (index, shadow)| {
-                mask | (u32::from(shadow.inset) << index)
+                mask | (u32::from(shadow.inset()) << index)
             });
         let base = words.len();
         words.push(self.ring.map(f32::to_bits));
@@ -245,19 +245,19 @@ impl PackedDecoration<'_> {
         words[base + 1][3] = gradient_words;
         for (index, shadow) in self.shadows.iter().enumerate() {
             let shadow = shadow.resolve(self.snap);
-            let [spread_x, spread_y] = shadow.spread;
+            let [spread_x, spread_y] = shadow.spread();
             // An anisotropically snapped hard inset uses the blur word for its Y spread.
             let blur_or_spread_y = if spread_x != spread_y {
                 words[base + 1][2] |= 1 << (24 + index);
                 spread_y
             } else {
-                shadow.blur
+                shadow.blur()
             };
-            words.push(premultiplied(shadow.color).map(f32::to_bits));
+            words.push(premultiplied(shadow.color()).map(f32::to_bits));
             words.push(
                 [
-                    shadow.offset[0],
-                    shadow.offset[1],
+                    shadow.offset()[0],
+                    shadow.offset()[1],
                     blur_or_spread_y,
                     spread_x,
                 ]
@@ -447,12 +447,12 @@ mod tests {
                 color_space: GradientColorSpace::Srgb,
             });
             decoration.shadows = (0..MAX_BOX_SHADOWS)
-                .map(|index| BoxShadow {
-                    offset: [0.0, index as f32 + 1.0],
-                    blur: -0.0,
-                    color: Color::WHITE.modulate_alpha(0.5),
-                    inset: index % 2 == 1,
-                    ..Default::default()
+                .map(|index| {
+                    BoxShadow::default()
+                        .with_offset([0.0, index as f32 + 1.0])
+                        .with_blur(-0.0)
+                        .with_color(Color::WHITE.modulate_alpha(0.5))
+                        .with_inset(index % 2 == 1)
                 })
                 .collect();
         });
@@ -494,15 +494,9 @@ mod tests {
                 .collect(),
                 color_space: GradientColorSpace::Linear,
             });
-            decoration.shadows = [
-                BoxShadow::default(),
-                BoxShadow {
-                    inset: true,
-                    ..Default::default()
-                },
-            ]
-            .into_iter()
-            .collect();
+            decoration.shadows = [BoxShadow::default(), BoxShadow::default().with_inset(true)]
+                .into_iter()
+                .collect();
         });
         let old = words_for(&decoration);
         let words =
@@ -561,30 +555,13 @@ mod tests {
             decoration.ring_width = 5.0;
             decoration.ring_color = Color::WHITE;
             decoration.shadows = [
-                BoxShadow {
-                    offset: [1.0, -4.0],
-                    blur: 2.0,
-                    spread: 3.0,
-                    color: Color::WHITE,
-                    inset: false,
-                },
-                BoxShadow {
-                    offset: [-6.0, 1.0],
-                    blur: 1.0,
-                    spread: -2.0,
-                    color: Color::WHITE,
-                    inset: false,
-                },
-                BoxShadow {
-                    blur: 80.0,
-                    color: Color::WHITE,
-                    inset: true,
-                    ..Default::default()
-                },
-                BoxShadow {
-                    blur: 80.0,
-                    ..Default::default()
-                },
+                BoxShadow::new([1.0, -4.0], 2.0, 3.0, Color::WHITE, false),
+                BoxShadow::new([-6.0, 1.0], 1.0, -2.0, Color::WHITE, false),
+                BoxShadow::default()
+                    .with_blur(80.0)
+                    .with_color(Color::WHITE)
+                    .with_inset(true),
+                BoxShadow::default().with_blur(80.0),
             ]
             .into_iter()
             .collect();

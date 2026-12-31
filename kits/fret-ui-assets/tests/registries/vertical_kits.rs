@@ -600,10 +600,10 @@ export component Main() {
         &mut ui.tree,
         viewport,
         edit,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "veto".into(),
-            message: "Keep the first tile".into()
-        })
+        WriteOutcome::Rejected(WriteRejection::new(
+            "veto".into(),
+            "Keep the first tile".into()
+        ))
     ));
     sync_grid(&mut ui, &mut grids, viewport);
     live.replay(&ui);

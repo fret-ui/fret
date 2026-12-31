@@ -185,15 +185,15 @@ fn fitted_sprite_and_background_match_cpu_at_half_open_pixel_centers() {
                     .resolve_bg_image(
                         PaintTemplateId((row * 2 + column) as u32),
                         PaintThemeContextId(0),
-                        &BgImageRomTemplate {
-                            asset_id: *source,
-                            tint: PaintInkRef(0),
-                            fit: fit as u8,
-                            repeat: 0,
-                            sampling: 0,
-                            flags: 0,
-                            slice_insets: [0.0; 4],
-                        },
+                        &BgImageRomTemplate::new(
+                            *source,
+                            PaintInkRef::new(0),
+                            fit as u8,
+                            0,
+                            0,
+                            0,
+                            [0.0; 4],
+                        ),
                         |_, _| [1.0; 4],
                     )
                     .unwrap();
@@ -543,15 +543,15 @@ fn straight_alpha_images_filter_premultiplied_texels_at_transparent_borders() {
         .resolve_bg_image(
             PaintTemplateId(0),
             PaintThemeContextId(0),
-            &BgImageRomTemplate {
-                asset_id: id.0,
-                tint: PaintInkRef(0),
-                fit: TextureFit::Fill as u8,
-                repeat: 0,
-                sampling: 0,
-                flags: 0,
-                slice_insets: [0.0; 4],
-            },
+            &BgImageRomTemplate::new(
+                id.0,
+                PaintInkRef::new(0),
+                TextureFit::Fill as u8,
+                0,
+                0,
+                0,
+                [0.0; 4],
+            ),
             |_, _| [1.0; 4],
         )
         .unwrap();
@@ -1243,11 +1243,8 @@ fn sprite_tiles_and_radial_sweeps_match_cpu_uv_mapping() {
             TextureFit::Fill,
             TexturePaint::default().with(|paint| {
                 paint.nine_slice = nine_slice;
-                paint.nine_slice_style = NineSliceStyle {
-                    horizontal_stretch,
-                    vertical_stretch,
-                    omit_center,
-                };
+                paint.nine_slice_style =
+                    NineSliceStyle::new(horizontal_stretch, vertical_stretch, omit_center);
             }),
         ));
     }
@@ -1270,11 +1267,7 @@ fn sprite_tiles_and_radial_sweeps_match_cpu_uv_mapping() {
             wide,
             fit,
             TexturePaint::default().with(|paint| {
-                paint.radial_fill = Some(SpriteRadialFill {
-                    amount,
-                    start_angle: -0.63,
-                    clockwise,
-                })
+                paint.radial_fill = Some(SpriteRadialFill::new(amount, -0.63, clockwise))
             }),
         ));
     }
@@ -1531,11 +1524,8 @@ fn nine_slice_tile_border_seam_keeps_mip0_without_dpdx_spike() {
         Color::WHITE,
         TexturePaint::default().with(|paint| {
             paint.nine_slice = Some(NineSliceInsets::all(1.0));
-            paint.nine_slice_style = NineSliceStyle {
-                horizontal_stretch: AxisStretchMode::Tile,
-                vertical_stretch: AxisStretchMode::Tile,
-                omit_center: false,
-            };
+            paint.nine_slice_style =
+                NineSliceStyle::new(AxisStretchMode::Tile, AxisStretchMode::Tile, false);
         }),
         TextureFit::Fill,
     );

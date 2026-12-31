@@ -696,7 +696,7 @@ export component Scene() {
         let toggle = ui.tree.style(keyed(&ui, "bold")).unwrap();
         let inset = toggle
             .decoration
-            .is_some_and(|d| d.shadows.iter().any(|s| s.inset && s.spread >= 2.));
+            .is_some_and(|d| d.shadows.iter().any(|s| s.inset() && s.spread() >= 2.));
         assert_eq!(inset, high, "{theme} toggle");
         let progress = package_fixtures::parts(&ui, "track")
             .find(|&id| ui.tree.key(id) != Some("switch_track"))
@@ -755,7 +755,7 @@ export component Scene() {{
                 assert!(
                     !style
                         .decoration
-                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset))
+                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset()))
                 );
                 if !high {
                     assert_eq!(style.border_width, 0.);
@@ -1153,7 +1153,7 @@ export component Scene() {
                         .style(node)
                         .unwrap()
                         .decoration
-                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset)),
+                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset())),
                     "{theme} {heading} selection inset"
                 );
             }

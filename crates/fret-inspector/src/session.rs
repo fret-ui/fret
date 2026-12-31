@@ -165,8 +165,8 @@ impl InspectorSession {
             && let Some(capture) = tree.pointer_capture_for_device(response.pointer_device, id)
             && self.mount.is_live_node(capture.target)
             && let Some(owner) = controls.part_owner(capture.target)
-            && owner.part == PartId("handle")
-            && let Some(control) = controls.state(owner.control)
+            && owner.part() == PartId("handle")
+            && let Some(control) = controls.state(owner.control())
             && control.accepted_value() == &UiValue::Null
             && control.draft_phase() == Some(DraftPhase::Editing)
             && let Some(input) = control.part(PartId("input"))

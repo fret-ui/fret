@@ -615,9 +615,7 @@ impl VirtualTree {
                 &mut ui.store,
                 self.control,
                 self.keys.iter().map(|&id| {
-                    let mut row = TreeRow::new(row_key(id), label("Tree", id));
-                    row.disabled = Some(id) == disabled;
-                    row
+                    TreeRow::new(row_key(id), label("Tree", id)).with_disabled(Some(id) == disabled)
                 }),
             )
             .unwrap();

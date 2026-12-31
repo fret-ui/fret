@@ -143,10 +143,10 @@ fn hot_style_setters_do_not_clone_authored_grid_tracks_or_decoration() {
             style.grid_template_columns = vec![GridTrack::fr(1.0); 64];
             style.decoration = Some(QuadDecoration::default().with(|decoration| {
                 decoration.shadows = (0..3)
-                    .map(|_| BoxShadow {
-                        color: Color::WHITE,
-                        inset: true,
-                        ..Default::default()
+                    .map(|_| {
+                        BoxShadow::default()
+                            .with_color(Color::WHITE)
+                            .with_inset(true)
                     })
                     .collect();
             }));
@@ -185,7 +185,7 @@ fn hot_style_setters_do_not_clone_authored_grid_tracks_or_decoration() {
     assert_eq!(style.grid_template_columns.len(), 64);
     let decoration = style.decoration.unwrap();
     assert_eq!(decoration.shadows.len(), 3);
-    assert_eq!(decoration.shadows[0].color, Color::WHITE);
+    assert_eq!(decoration.shadows[0].color(), Color::WHITE);
     assert_eq!(style.opacity, 0.5);
     assert_eq!(style.corners, Corners::all(2.0));
     assert_eq!(style.border_width, 1.0);

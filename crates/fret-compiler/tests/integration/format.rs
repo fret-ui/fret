@@ -24,10 +24,7 @@ fn reports_syntax_and_option_errors() {
             DiagnosticCode::BareCarriageReturn
         ))
     );
-    let options = FormatOptions {
-        indent_width: 33,
-        ..FormatOptions::default()
-    };
+    let options = FormatOptions::default().with_indent_width(33);
     assert_eq!(
         format_source_with_options("@fret(1)\n", options),
         Err(FormatError::IndentLimit)
@@ -65,15 +62,15 @@ fn apply(source: &str, edits: &[TextEdit]) -> String {
     let mut cursor = 0;
     let mut result = String::new();
     for edit in edits {
-        let (start, end) = (edit.start as usize, edit.end as usize);
+        let (start, end) = (edit.start() as usize, edit.end() as usize);
         assert!(cursor <= start && start <= end && end <= source.len());
         for offset in [start, end] {
             assert!(source.is_char_boundary(offset));
             assert!(!(offset > 0 && source.as_bytes().get(offset - 1..=offset) == Some(b"\r\n")));
         }
-        assert_ne!(&source[start..end], edit.replacement);
+        assert_ne!(&source[start..end], edit.replacement());
         result.push_str(&source[cursor..start]);
-        result.push_str(&edit.replacement);
+        result.push_str(edit.replacement());
         cursor = end;
     }
     result.push_str(&source[cursor..]);
@@ -193,11 +190,12 @@ target_version = ">=1.0, <2.0"
 "#,
     );
     fs.insert_text("workshop/patch/src/main.fret", patch);
-    let workspace = WorkspaceManifest {
-        members: ["inventory", "patch", "game", "phantom"]
+    let workspace = {
+        let mut workspace = WorkspaceManifest::default();
+        workspace.members = ["inventory", "patch", "game", "phantom"]
             .map(str::to_owned)
-            .into(),
-        ..WorkspaceManifest::default()
+            .into();
+        workspace
     };
     assert_compiles(&fs, "workshop/inventory", Some(&workspace));
     assert_compiles(&fs, "workshop/patch", Some(&workspace));
@@ -463,13 +461,7 @@ fn all_directives_and_v1_syntax_are_stable_at_each_width() {
     let expected_nodes: Vec<_> = root.descendants().map(|node| node.kind()).collect();
     let expected_tokens = skip_optional_commas(root.green(), MESSY);
     for line_width in [60, 80, 100, 120] {
-        let formatted = verified(
-            MESSY,
-            FormatOptions {
-                line_width,
-                indent_width: 4,
-            },
-        );
+        let formatted = verified(MESSY, FormatOptions::new(line_width, 4));
         let reparsed = parse(&formatted).root();
         assert!(
             reparsed
@@ -529,13 +521,7 @@ text(n[0], w: 42dp, h: 16dp)
 }
 }
 "#;
-    let formatted = verified(
-        source,
-        FormatOptions {
-            line_width: 36,
-            indent_width: 2,
-        },
-    );
+    let formatted = verified(source, FormatOptions::new(36, 2));
     assert!(
         formatted.contains("fn compute(\n  alpha: Int,\n  beta: Int,\n  gamma: Int,\n) -> Int"),
         "{formatted}"
@@ -560,10 +546,7 @@ text(n[0], w: 42dp, h: 16dp)
 #[test]
 fn measures_the_import_path_and_wraps_single_expression_groups_without_commas() {
     let source = "@fret(1)\nimport { A, B } from \"./x.fret\"\nexport { A, B } from \"./x.fret\"\nconst a: Int = (10 /* 中文 */ + 20)\nstruct S { x: Int, }\n";
-    let options = FormatOptions {
-        line_width: 22,
-        ..FormatOptions::default()
-    };
+    let options = FormatOptions::default().with_line_width(22);
     let formatted = verified(source, options);
     assert_eq!(
         formatted,
@@ -621,11 +604,7 @@ fn keeps_literal_and_comment_bytes_and_local_edits() {
     let extra_space = source.find("  //").unwrap() as u32 + 1;
     assert_eq!(
         format_edits(source).unwrap(),
-        [TextEdit {
-            start: extra_space,
-            end: extra_space + 1,
-            replacement: String::new()
-        }]
+        [TextEdit::new(extra_space, extra_space + 1, String::new())]
     );
 }
 
@@ -704,10 +683,7 @@ fn layout_growth_respects_the_output_budget() {
         "}\n".repeat(53),
     );
     assert!(parse(&source).is_ok());
-    let options = FormatOptions {
-        indent_width: 32,
-        ..FormatOptions::default()
-    };
+    let options = FormatOptions::default().with_indent_width(32);
     assert_eq!(
         format_source_with_options(&source, options),
         Err(FormatError::OutputLimit)

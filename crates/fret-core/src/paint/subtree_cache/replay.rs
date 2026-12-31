@@ -252,14 +252,14 @@ fn same_rows(left: &DrawList, old: Slots, right: &DrawList, new: Slots) -> bool 
     let right = right.paint_payloads();
     same_row::<GpuGradientPayload>(
         left.map(PaintPayloadBuffer::gradient_ssbo_bytes),
-        old.0.map(|index| index.0),
+        old.0.map(|index| index.index()),
         right.map(PaintPayloadBuffer::gradient_ssbo_bytes),
-        new.0.map(|index| index.0),
+        new.0.map(|index| index.index()),
     ) && same_row::<GpuBgImagePayload>(
         left.map(PaintPayloadBuffer::bg_image_ssbo_bytes),
-        old.1.map(|index| index.0),
+        old.1.map(|index| index.index()),
         right.map(PaintPayloadBuffer::bg_image_ssbo_bytes),
-        new.1.map(|index| index.0),
+        new.1.map(|index| index.index()),
     )
 }
 
@@ -359,7 +359,7 @@ impl<'a> Replay<'a> {
                     let paint = source.texture_paint(id).copied().unwrap_or_default();
                     let fit = source.texture_fit(id).unwrap_or_default();
                     if let Some((image, index)) = source.texture_bg_image(id).zip(slots.1) {
-                        out.push_bg_image_paint(bounds, index, paint, image.opacity, image.rtl);
+                        out.push_bg_image_paint(bounds, index, paint, image.opacity(), image.rtl());
                     } else {
                         out.push_fitted_sprite(bounds, texture, uv, tint, paint, fit);
                     }

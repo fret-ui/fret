@@ -218,8 +218,5 @@ fn read(store: &DataStore, path: PathId, channel: Option<VectorChannel>) -> Opti
 }
 
 fn rejected(code: &str, message: &str) -> WriteOutcome {
-    WriteOutcome::Rejected(WriteRejection {
-        code: code.into(),
-        message: message.into(),
-    })
+    WriteOutcome::Rejected(WriteRejection::new(code.into(), message.into()))
 }

@@ -290,10 +290,7 @@ fn runtime_field_validation_moves_the_danger_style_to_the_frame() {
         assert!(ui.base.resolve_field_validation(
             &mut ui.tree,
             pending,
-            Err(WriteRejection {
-                code: "invalid".into(),
-                message: "Review value".into()
-            }),
+            Err(WriteRejection::new("invalid".into(), "Review value".into())),
         ));
         ui.pump(Duration::ZERO).unwrap();
         assert!(ui.tree.pseudo_state(editor).contains(PseudoState::INVALID));
@@ -343,10 +340,10 @@ NumberField(value <=> high)
     assert!(ui.base.resolve_field_validation(
         &mut ui.tree,
         pending,
-        Err(WriteRejection {
-            code: "invalid".into(),
-            message: "Review quantity".into()
-        }),
+        Err(WriteRejection::new(
+            "invalid".into(),
+            "Review quantity".into()
+        )),
     ));
     ui.pump(Duration::ZERO).unwrap();
     let frame_style = ui.tree.style(frame).unwrap();
@@ -405,10 +402,7 @@ fn number_field_renders_one_selectable_rejection_message() {
     let message = "The quantity is unavailable";
     assert!(ui.acknowledge_base_write(
         write,
-        WriteOutcome::Rejected(WriteRejection {
-            code: "invalid".into(),
-            message: message.into(),
-        })
+        WriteOutcome::Rejected(WriteRejection::new("invalid".into(), message.into()))
     ));
     ui.pump(Duration::ZERO).unwrap();
 

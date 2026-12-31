@@ -244,7 +244,7 @@ fn scoped_editor_damage_and_stack_survive_early_exit() {
                 ctx.with_opacity(0.5, |ctx| {
                     ctx.fill_rect(clip, Color::WHITE);
                     ctx.push_glyph_run_checked(
-                        FontScope::new(scope.namespace, 99),
+                        FontScope::new(scope.namespace(), 99),
                         &[],
                         [0.0; 2],
                         Color::WHITE,

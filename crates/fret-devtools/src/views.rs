@@ -688,7 +688,7 @@ impl StoreView {
         }) || self
             .issue
             .as_ref()
-            .is_some_and(|issue| issue.code == InspectionWriteError::RevisionConflict.code())
+            .is_some_and(|issue| issue.code() == InspectionWriteError::RevisionConflict.code())
         {
             return;
         }
@@ -742,9 +742,11 @@ impl StoreView {
                         .and_then(UiValue::as_str)
                         .unwrap_or_default();
                     seed.and_then(|_| parse_draft(info.kind, text))
-                        .ok_or_else(|| WriteRejection {
-                            code: "invalid-draft".into(),
-                            message: "The draft does not match the path's value type".into(),
+                        .ok_or_else(|| {
+                            WriteRejection::new(
+                                "invalid-draft".into(),
+                                "The draft does not match the path's value type".into(),
+                            )
                         })?
                 }
             };
@@ -970,8 +972,8 @@ impl Session {
             .as_ref()
             .map_or(UiValue::Null, |issue| {
                 object([
-                    ("code", issue.code.clone().into()),
-                    ("message", issue.message.clone().into()),
+                    ("code", issue.code().clone().into()),
+                    ("message", issue.message().clone().into()),
                 ])
             });
         object([
@@ -1062,10 +1064,7 @@ fn path_edge(store: &DataStore, path: PathId) -> UiValue {
 }
 
 fn rejection(error: InspectionWriteError) -> WriteRejection {
-    WriteRejection {
-        code: error.code().into(),
-        message: error.to_string().into(),
-    }
+    WriteRejection::new(error.code().into(), error.to_string().into())
 }
 
 fn invalidation(invalidation: Invalidation) -> UiValue {

@@ -58,14 +58,8 @@ button(a11y_label: "Outside B", key: "outside-b", w: 144px, h: 32px)
 
 fn outliner_rows(camera_label: &str) -> [TreeRow<RowKey>; 4] {
     [
-        TreeRow {
-            expanded: true,
-            ..TreeRow::new_typed(CAMERA, camera_label)
-        },
-        TreeRow {
-            parent: Some(CAMERA),
-            ..TreeRow::new_typed(LENS, "Lens")
-        },
+        TreeRow::new_typed(CAMERA, camera_label).with_expanded(true),
+        TreeRow::new_typed(LENS, "Lens").with_parent(Some(CAMERA)),
         TreeRow::new_typed(LIGHT, "Light"),
         TreeRow::new_typed(WORLD, "World"),
     ]
@@ -163,10 +157,7 @@ AssetPickerPopover(open <=> shown, query <=> query, label: "Texture", can_clear:
                 store,
                 control,
                 [
-                    TreeRow {
-                        disabled: true,
-                        ..TreeRow::new_typed(LOCKED_TEXTURE, "Locked texture")
-                    },
+                    TreeRow::new_typed(LOCKED_TEXTURE, "Locked texture").with_disabled(true),
                     TreeRow::new_typed(LINEN, "Linen"),
                 ],
             )
@@ -630,9 +621,9 @@ fn asset_grid_logical_active_has_its_own_inset_and_one_tab_stop() {
         .unwrap()
         .shadows
         .into_iter()
-        .find(|shadow| shadow.inset)
+        .find(|shadow| shadow.inset())
         .expect("logical active inset");
-    assert_eq!(inset.spread, 1.0);
+    assert_eq!(inset.spread(), 1.0);
 
     press(&mut ui, KeyCode::Arrow(NavDirection::Down));
     let access = AccessFrame::read(&ui);
