@@ -412,13 +412,14 @@ pub(super) fn needs_compositing_preflight(
     retained_layers: Option<&LayerState>,
     retained_backdrop: bool,
 ) -> bool {
-    if list
-        .summary()
-        .is_some_and(|summary| !summary.may_need_compositing_preflight())
-    {
-        return false;
-    }
     let limits = pass.signature.admission;
+    if let Some(summary) = list.summary() {
+        let clip_upper =
+            u64::from(summary.max_clip_depth()) + u64::from(summary.has_texture_paint());
+        if !summary.has_layers_or_blurs() && clip_upper <= u64::from(limits.max_clip_paths) {
+            return false;
+        }
+    }
     let max_extent = pass.max_texture_dimension;
     let surface_fits = pass.pixel_extent.into_iter().all(|side| side <= max_extent);
     let mut clip_depth = 0_u64;

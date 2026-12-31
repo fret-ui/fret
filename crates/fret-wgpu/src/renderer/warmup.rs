@@ -33,13 +33,25 @@ impl Faces<'static> {
 
 impl<'a> Faces<'a> {
     /// Drop every borrow. The same-layout, empty iterator collects in place so
-    /// even lists with many fallback faces retain both allocations between frames.
+    /// even lists with many fallback faces retain both allocations between frames,
+    /// capped so a pathological frame cannot pin unbounded scratch capacity.
     pub fn recycle(mut self) -> Faces<'static> {
-        self.indices.clear();
-        self.entries.clear();
+        const MAX_RETAINED_FACES: usize = 256;
+        let indices = if self.indices.capacity() <= MAX_RETAINED_FACES {
+            self.indices.clear();
+            self.indices
+        } else {
+            FxHashMap::default()
+        };
+        let entries = if self.entries.capacity() <= MAX_RETAINED_FACES {
+            self.entries.clear();
+            self.entries.into_iter().map(|_| unreachable!()).collect()
+        } else {
+            Vec::new()
+        };
         Faces {
-            indices: self.indices,
-            entries: self.entries.into_iter().map(|_| unreachable!()).collect(),
+            indices,
+            entries,
             last: None,
         }
     }

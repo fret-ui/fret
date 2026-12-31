@@ -54,6 +54,8 @@ impl DrawList {
             return Err(FontScopeMismatch);
         }
         let revision_base = self.revision_base;
+        let summary_flags = self.summary.flags;
+        let summary_textures = self.summary.textures.len();
         let paint_cursor = self
             .themed_paint
             .as_ref()
@@ -65,6 +67,8 @@ impl DrawList {
                 if result.is_err() {
                     $(self.$column.truncate($column);)+
                     self.revision_base = revision_base;
+                    self.summary.flags = summary_flags;
+                    self.summary.textures.truncate(summary_textures);
                 }
                 result
             }};

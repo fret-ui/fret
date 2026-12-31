@@ -139,11 +139,17 @@ fn sandbox_pixels(bounds: Bounds, scale: f32) -> [i32; 4] {
 // Prepare validated strictly increasing indices, all pointing at glyph runs.
 // Consume the entry even if the run is later hidden or clipped.
 fn next_run(runs: &mut &[super::GlyphRunPaint], command: usize) -> super::GlyphRunPaint {
-    if let Some((run, rest)) = runs.split_first()
-        && run.command == command
-    {
-        *runs = rest;
-        return *run;
+    debug_assert!(runs.first().is_none_or(|run| run.command >= command));
+    while let Some((run, rest)) = runs.split_first() {
+        if run.command < command {
+            *runs = rest;
+            continue;
+        }
+        if run.command == command {
+            *runs = rest;
+            return *run;
+        }
+        break;
     }
     Default::default()
 }
@@ -277,7 +283,6 @@ impl WgpuUiRenderer {
                     DrawCmd::SdfQuad { .. }
                         | DrawCmd::GlyphRun { .. }
                         | DrawCmd::CustomMaterial { .. }
-                        | DrawCmd::RenderSlot { .. }
                 )
             {
                 continue;
@@ -321,11 +326,9 @@ impl WgpuUiRenderer {
                         && border_width == Default::default()
                     {
                         if measure {
-                            if let Some(visible) = geometry.clipped_bounds(
-                                Bounds::from_rect(bounds),
-                                clip,
-                                effective_transform,
-                            ) {
+                            if let Some(visible) =
+                                geometry.visible_rect_bounds(bounds, 0.0, clip, effective_transform)
+                            {
                                 geometry.include_layer_bounds(visible);
                             }
                             continue;
@@ -564,12 +567,8 @@ impl WgpuUiRenderer {
                         geometry.texture_aa_padding(paint.corners, effective_matrix, screen_scale);
                     if measure {
                         if geometry.layers.scope() != 0
-                            && let Some(visible) = geometry.clipped_bounds_with_pad(
-                                Bounds::from_rect(bounds),
-                                clip,
-                                effective_transform,
-                                pad,
-                            )
+                            && let Some(visible) =
+                                geometry.visible_rect_bounds(bounds, pad, clip, effective_transform)
                         {
                             geometry.include_layer_bounds(visible);
                         }
@@ -965,9 +964,11 @@ impl WgpuUiRenderer {
                             .get(&(material, target))
                             .filter(|m| m.distance_pipeline.is_none())
                             .ok_or(RenderError::MissingMaterial(material))?;
-                        revisions
-                            .materials
-                            .insert((material, target, registered.revision));
+                        if !measure {
+                            revisions
+                                .materials
+                                .insert((material, target, registered.revision));
+                        }
                         let groups = registered
                             .extra_groups
                             .lock()
@@ -1022,18 +1023,18 @@ impl WgpuUiRenderer {
                     let data = list
                         .material_payload(payload)
                         .ok_or(RenderError::InvalidDrawPayload)?;
-                    let mut bytes = [0; 64];
-                    bytes[..data.len()].copy_from_slice(data);
                     let transform =
                         *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
                     if measure {
                         if let Some(visible) =
-                            geometry.clipped_bounds(Bounds::from_rect(bounds), clip, transform)
+                            geometry.visible_rect_bounds(bounds, 0.0, clip, transform)
                         {
                             geometry.include_layer_bounds(visible);
                         }
                         continue;
                     }
+                    let mut bytes = [0; 64];
+                    bytes[..data.len()].copy_from_slice(data);
                     let key = BatchKey {
                         scissor,
                         vertex_count,
@@ -1188,6 +1189,12 @@ impl WgpuUiRenderer {
                 DrawCmd::RenderSlot { id, bounds } => {
                     if pass.signature.sandbox.is_some() {
                         return Err(RenderError::SandboxHostDraw);
+                    }
+                    if measure {
+                        if geometry.layers.depths().is_some() {
+                            return Err(RenderError::RenderSlotInIsolatedLayer);
+                        }
+                        continue;
                     }
                     let transform =
                         *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
@@ -1392,6 +1399,25 @@ impl Geometry {
     }
 
     #[inline]
+    fn visible_rect_bounds(
+        &self,
+        bounds: Rect,
+        pad: f32,
+        clip: ClipState,
+        transform: usize,
+    ) -> Option<Bounds> {
+        if bounds.width <= 0.0
+            || bounds.height <= 0.0
+            || ![bounds.x, bounds.y, bounds.width, bounds.height]
+                .into_iter()
+                .all(f32::is_finite)
+        {
+            return None;
+        }
+        self.clipped_bounds_with_pad(Bounds::from_rect(bounds), clip, transform, pad)
+    }
+
+    #[inline]
     fn push_with_pad<T: bytemuck::Pod>(
         &mut self,
         key: BatchKey,
@@ -1399,18 +1425,10 @@ impl Geometry {
         clip: ClipState,
         make: impl FnOnce(&mut Self, u32) -> T,
     ) -> bool {
-        if bounds.width <= 0.0
-            || bounds.height <= 0.0
-            || ![bounds.x, bounds.y, bounds.width, bounds.height]
-                .into_iter()
-                .all(f32::is_finite)
-        {
-            return false;
-        }
-        let local = Bounds::from_rect(bounds);
-        let Some(visible) = self.clipped_bounds_with_pad(local, clip, key.transform, pad) else {
+        let Some(visible) = self.visible_rect_bounds(bounds, pad, clip, key.transform) else {
             return false;
         };
+        let local = Bounds::from_rect(bounds);
         let ordering = key.scissor.map(|_| {
             // A hardware scissor stays in attachment pixels when a caller changes projection.
             // Use the unscissored geometry for overlap, and the clipped bound for layer sizing.

@@ -969,7 +969,10 @@ impl WgpuUiRenderer {
                             )
                         })
                 },
-                |summary| summary.has_public_text_runs() || summary.has_icon_runs(),
+                |summary| {
+                    (summary.has_public_text_runs() && !list.glyphs().is_empty())
+                        || (summary.has_icon_runs() && !list.icons().is_empty())
+                },
             );
         let maintenance = !public
             && state.sandbox.is_none()
@@ -1886,7 +1889,11 @@ impl WgpuUiRenderer {
         let probe = state.sandbox.is_none()
             && list.summary().map_or_else(
                 || !list.glyphs().is_empty() || !list.icons().is_empty(),
-                |s| s.has_public_text_runs() || s.has_private_text_runs() || s.has_icon_runs(),
+                |s| {
+                    ((s.has_public_text_runs() || s.has_private_text_runs())
+                        && !list.glyphs().is_empty())
+                        || (s.has_icon_runs() && !list.icons().is_empty())
+                },
             );
         let glyphs = (!probe).then_some((
             &mut pins,
@@ -2831,4 +2838,142 @@ fn compositing_preflight_commits_glyphs_once_and_preserves_the_last_frame_on_rej
     assert_eq!(release.count_total, 0, "{release:?}");
     assert!(state.glyph_pins.pages.is_empty());
     assert_eq!(state.glyph_pins.pages.capacity(), capacity);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn measure_preflight_matches_finiteness_hidden_render_slot_and_texture_overflow_parity() {
+    use fret_render::{Color, LayerEffect, Rect, TexturePaint, UvRect};
+    let (adapter, device, queue) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let target = PassTargetKey::new(format);
+    renderer.capabilities.isolated_layer_format = Some(format);
+    renderer
+        .pipelines
+        .insert(target, super::PipelineSet::default());
+    let surface = UiSurface::Offscreen {
+        width: 128.,
+        height: 128.,
+        scale_factor: 1.,
+    };
+    let (glyph, fonts) = test_glyph_and_fonts();
+
+    // 1. Non-finite quad inside an isolated layer must NOT inflate layer admission during probe.
+    let mut non_finite = DrawList::new();
+    non_finite.push(DrawCmd::PushLayer {
+        opacity: 0.5,
+        blend_mode: BlendMode::SrcOver,
+        bounds: Rect::default(),
+        effect: None,
+    });
+    non_finite.push_quad(
+        Rect::new(0., 0., f32::INFINITY, 10.),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    non_finite.push(DrawCmd::PopLayer);
+    non_finite.push_glyph_run(&[glyph], Color::WHITE);
+    renderer.set_gpu_admission_limits(super::GpuAdmissionLimits {
+        max_isolated_layers: 0,
+        ..Default::default()
+    });
+    let mut state = renderer.create_pass_state();
+    renderer
+        .prepare_with_resolver(&mut state, &queue, &non_finite, target, surface, &fonts)
+        .unwrap();
+    assert_eq!(state.layer_count(), 0);
+
+    // 2. RenderSlot inside a root-level hidden layer must still report RenderSlotInIsolatedLayer
+    //    even when followed by an over-budget blur and a glyph run.
+    renderer.set_gpu_admission_limits(super::GpuAdmissionLimits {
+        max_blur_radius: 1,
+        ..Default::default()
+    });
+    let mut hidden_slot = DrawList::new();
+    hidden_slot.push(DrawCmd::PushLayer {
+        opacity: 0.0,
+        blend_mode: BlendMode::SrcOver,
+        bounds: Rect::new(0., 0., 64., 64.),
+        effect: None,
+    });
+    hidden_slot.push(DrawCmd::RenderSlot {
+        id: 4,
+        bounds: Rect::new(0., 0., 32., 32.),
+    });
+    hidden_slot.push(DrawCmd::PopLayer);
+    let blur = hidden_slot.push_layer_effect(LayerEffect::default().with_blur(4.));
+    hidden_slot.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        bounds: Rect::new(0., 0., 64., 64.),
+        effect: Some(blur),
+    });
+    hidden_slot.push_glyph_run(&[glyph], Color::WHITE);
+    hidden_slot.push(DrawCmd::PopLayer);
+    let err = renderer
+        .prepare_with_resolver(&mut state, &queue, &hidden_slot, target, surface, &fonts)
+        .unwrap_err();
+    assert!(
+        matches!(err, RenderError::RenderSlotInIsolatedLayer),
+        "{err:?}"
+    );
+
+    // 3. > 32 distinct textures overflow summary and fall back cleanly on a public glyph frame.
+    renderer.set_gpu_admission_limits(Default::default());
+    let mut many_textures = DrawList::new();
+    for id in 10..46_u32 {
+        let tex = TextureId(id);
+        renderer
+            .register_external_texture(
+                tex,
+                crate::ExternalTextureDesc::from_texture(
+                    crate::test_support::texture(
+                        &device,
+                        4,
+                        4,
+                        format,
+                        wgpu::TextureUsages::TEXTURE_BINDING,
+                    ),
+                    crate::ColorTransfer::Linear,
+                    crate::AlphaMode::Straight,
+                    crate::TextureSamplerDesc::LINEAR,
+                ),
+            )
+            .unwrap();
+        many_textures.push_sprite(
+            Rect::new(0., 0., 8., 8.),
+            tex,
+            UvRect::FULL,
+            Color::WHITE,
+            TexturePaint::default(),
+        );
+    }
+    many_textures.push_glyph_run(&[glyph], Color::WHITE);
+    assert!(many_textures.summary().unwrap().texture_ids().is_none());
+    // Clipped UI below clip limit with no layers/blurs short-circuits preflight in O(1).
+    let mut clipped = DrawList::new();
+    clipped.push(DrawCmd::PushClip(fret_render::ClipShape::rect(Rect::new(
+        0., 0., 64., 64.,
+    ))));
+    clipped.push_quad(
+        Rect::new(0., 0., 32., 32.),
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    clipped.push(DrawCmd::PopClip);
+    let stats = renderer
+        .prepare_with_resolver(&mut state, &queue, &many_textures, target, surface, &fonts)
+        .unwrap();
+    assert_eq!(stats.sprite_instances, 36);
+    assert!(!super::admission::needs_compositing_preflight(
+        &clipped,
+        state.prepared.as_ref().unwrap(),
+        None,
+        false
+    ));
 }
