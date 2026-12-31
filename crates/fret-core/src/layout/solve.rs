@@ -302,6 +302,12 @@ impl ResolvedStyles {
         self.split_leads.remove(node);
     }
 
+    // The representative is a newly interned node still live in this sync.
+    pub(super) fn retain_interned(&mut self, id: StyleId) {
+        debug_assert!(id.scratch().is_none());
+        self.styles.entries.get_mut(id.0).users += 1;
+    }
+
     pub(super) fn sync(
         &mut self,
         node: NodeId,
@@ -748,6 +754,8 @@ impl Default for FixedResults {
 pub(super) struct LayoutCaches {
     #[cfg(test)]
     pub(super) reference_flex: bool,
+    #[cfg(test)]
+    pub(super) style_reuses: usize,
     #[cfg(test)]
     pub(super) fast_flex: usize,
     #[cfg(test)]
@@ -2138,6 +2146,7 @@ mod single_line {
             return 0.;
         }
         let grow = total < space;
+        let mut all_frozen = true;
         for i in items.iter_mut() {
             i.frozen = i.grow == 0. && i.shrink == 0.
                 || if grow {
@@ -2145,6 +2154,10 @@ mod single_line {
                 } else {
                     i.basis < i.main
                 };
+            all_frozen &= i.frozen;
+        }
+        if all_frozen {
+            return space - total;
         }
         let initial = space - (gaps + items.iter().map(Item::occupied).sum::<f32>());
         loop {
@@ -2598,8 +2611,18 @@ mod single_line {
                     height: 0.,
                 }));
             }
-            let free = distribute(items, self.line.inner.width.unwrap_or_default(), gaps);
             let specified = known.height.maybe_clamp(self.min.height, self.max.height);
+            // With both outer dimensions settled, neither flex distribution
+            // nor a child's cross measurement contributes to a size-only probe.
+            if input.run_mode == RunMode::ComputeSize
+                && let Some(height) = specified
+            {
+                return LayoutOutput::from_outer_size(a.size(Size {
+                    width: main,
+                    height: height.max(insets.height),
+                }));
+            }
+            let free = distribute(items, self.line.inner.width.unwrap_or_default(), gaps);
             let line = specified.map(|h| (h - insets.height).max(0.));
             let mut largest = 0f32;
             for i in items.iter_mut() {
@@ -3049,7 +3072,7 @@ impl LayoutPartialTree for Solve<'_> {
         }
         let node = &mut self.nodes[id];
         let old = std::mem::replace(&mut node.measured, layout);
-        if old != layout {
+        if node.post == PostState::Clean && old != layout {
             node.queue_post(id, self.changed);
         }
         if self.flags[id].scrolls() {
@@ -3777,6 +3800,147 @@ and here"
         });
         assert!(tree.layout.caches.fast_flex >= 16 * 201);
         assert_eq!(report.count_total, 0, "{report:?}");
+    }
+
+    #[test]
+    fn cold_fixed_rows_share_projections_without_skipping_placement() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.overflow_y = Overflow::Scroll;
+                s.width = Length::Percent(100.);
+                s.height = Length::Percent(100.);
+            }),
+        );
+        let row = NodeStyle::default().with(|s| {
+            s.width = Length::Percent(100.);
+            s.height = Length::Px(40.);
+            s.flex_shrink = 0.;
+        });
+        let cell = NodeStyle::default().with(|s| {
+            s.width = Length::Px(64.);
+            s.height = Length::Px(32.);
+            s.flex_shrink = 0.;
+        });
+        let mut last = root;
+        for _ in 0..3000 {
+            let parent = tree.spawn_child(root, NodeKind::Box, row.clone()).unwrap();
+            for _ in 0..12 {
+                last = tree
+                    .spawn_child(parent, NodeKind::Box, cell.clone())
+                    .unwrap();
+            }
+        }
+        tree.layout(LayoutPass::new(ViewportMetrics::new([800., 600.])));
+        let caches = &tree.layout.caches;
+        assert_eq!(caches.style_reuses, 38998);
+        assert_eq!(caches.fast_flex, 3001);
+        assert_eq!(caches.probes, 39001);
+        assert_eq!(tree.bounds(last).unwrap().x, 704.);
+        assert_eq!(tree.scroll_limit(root), [0., 119400.]);
+    }
+
+    #[test]
+    fn cold_projections_match_full_flex_for_nested_wrapped_rows() {
+        use crate::layout::AxisSizing;
+        let build = || {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.flex_direction = FlexDirection::Column;
+                    s.overflow_y = Overflow::Scroll;
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Percent(100.);
+                }),
+            );
+            for i in 0..64 {
+                let row = tree
+                    .spawn_child(
+                        root,
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| {
+                            s.width = Length::Percent(100.);
+                            s.flex_shrink = 0.;
+                            s.min_height = Length::Px(36.);
+                            s.max_height = Length::Px(160.);
+                            s.gap = Length::Px(4.);
+                            s.padding =
+                                EdgeInsets::all(Length::Px(if i % 5 == 0 { 6. } else { 2. }));
+                        }),
+                    )
+                    .unwrap();
+                for width in [Length::Px(24.), Length::Percent(20.)] {
+                    tree.spawn_child(
+                        row,
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| {
+                            s.width = width;
+                            s.height = Length::Px(24.);
+                            s.flex_shrink = 0.;
+                        }),
+                    )
+                    .unwrap();
+                }
+                let column = tree
+                    .spawn_child(
+                        row,
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| {
+                            s.w = Some(AxisSizing::Fr(1.));
+                            s.flex_direction = FlexDirection::Column;
+                        }),
+                    )
+                    .unwrap();
+                tree.spawn_child(
+                    column,
+                    NodeKind::Text(
+                        "The quick brown fox crosses the field and returns home before sunset."
+                            .into(),
+                    ),
+                    NodeStyle::default(),
+                )
+                .unwrap();
+                tree.spawn_child(
+                    column,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|s| {
+                        s.width = Length::Percent(60.);
+                        s.height = Length::Px(6.);
+                        s.min_width = Length::Px(48.);
+                        s.max_width = Length::Px(120.);
+                    }),
+                )
+                .unwrap();
+            }
+            (tree, root)
+        };
+        let (mut tree, root) = build();
+        let (mut reference, _) = build();
+        reference.layout.caches.reference_flex = true;
+        let metrics = ViewportMetrics::new([412., 240.]);
+        for (target, budget) in [(&mut tree, 8 * 1024 * 1024), (&mut reference, 0)] {
+            let mut text = TextLayoutCache::with_budget(budget);
+            text.register_font_bytes(ttf_noto_sans::REGULAR);
+            target.layout(LayoutPass::new(metrics).with_text(&mut text, 1.25));
+        }
+        assert!(
+            tree.layout.caches.style_reuses >= 200,
+            "{}",
+            tree.layout.caches.style_reuses
+        );
+        assert_eq!(reference.layout.caches.style_reuses, 0);
+        assert!(tree.scroll_limit(root)[1] > 0.);
+        for id in tree.node_ids() {
+            assert_eq!(tree.bounds(id), reference.bounds(id), "{id:?}");
+            assert_eq!(
+                tree.layout.nodes[id].measured, reference.layout.nodes[id].measured,
+                "{id:?}"
+            );
+            assert_eq!(tree.scroll_limit(id), reference.scroll_limit(id), "{id:?}");
+        }
     }
 
     #[test]

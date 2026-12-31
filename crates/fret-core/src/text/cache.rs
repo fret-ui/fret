@@ -1438,12 +1438,12 @@ impl TextShaper {
         // static and toggling short labels continue to share cached layouts.
         let use_short_cache = !text_changed || entry.changing_misses < 2;
         if use_short_cache
-            && let Some(shared) =
-                short.and_then(|slot| self.short_layouts.find(slot, text, style, scale))
+            && let Some((shared, canonical)) =
+                short.and_then(|slot| self.short_layouts.shape(slot, text, style, scale))
         {
             entry.layout_bytes = layout_bytes(&shared.layout);
             entry.layout = Arc::clone(&shared.layout);
-            entry.canonical_width = shared.canonical;
+            entry.canonical_width = canonical;
             entry.same_lines = shared.range;
             let width = shared.width;
             let trim = self.layout_trim(entry, &entry.layout);
@@ -1708,7 +1708,7 @@ impl TextShaper {
             let style = entry.style();
             let scale = entry.scale();
             if let Some(slot) = entry.home.map(usize::from).filter(|_| entry.shareable)
-                && let Some(shared) = self.short_layouts.find(slot, &entry.text, style, scale)
+                && let Some((shared, _)) = self.short_layouts.shape(slot, &entry.text, style, scale)
             {
                 shared.layout = Arc::clone(&entry.layout);
                 shared.width = width;
@@ -3150,7 +3150,7 @@ impl TextLayoutCache {
         } else {
             self.shaper
                 .short_layouts
-                .slot(input.text, input.style, input.scale)
+                .metrics_slot(input.text, input.style, input.scale)
         };
         if let Some(shared) = home.and_then(|slot| {
             self.shaper
@@ -3184,7 +3184,9 @@ impl TextLayoutCache {
             (
                 TextPresentation::default(),
                 PrepareUse {
-                    home: Some(home),
+                    // Large measurement-only shapes should never displace the
+                    // working set of visible labels. Paint admits them separately.
+                    home: Some(home.filter(|_| input.text.len() * 256 <= MEASURE_SCRATCH_BUDGET)),
                     shared: true,
                     numeric_width: Some(available_width),
                 },
@@ -3197,12 +3199,12 @@ impl TextLayoutCache {
         if template.is_some() && entry.numeric.is_none() {
             for mode in [AvailableSpace::MinContent, AvailableSpace::MaxContent] {
                 if metrics.get(mode, input.scale).is_none() {
-                    metrics.record(mode, self.shaper.measure(entry, mode));
+                    metrics.record(mode, input.scale, self.shaper.measure(entry, mode));
                 }
             }
         }
         let size = self.shaper.measure(entry, available_width);
-        metrics.record(available_width, size);
+        metrics.record(available_width, input.scale, size);
         let mut wrapped = None;
         if let AvailableSpace::Definite(width) = available_width
             && entry.numeric.is_none()
@@ -3222,16 +3224,16 @@ impl TextLayoutCache {
                 wrapped = Some((layout, key));
             }
         }
-        if let Some(shared) = home.and_then(|slot| {
-            self.shaper
-                .short_layouts
-                .find(slot, input.text, input.style, input.scale)
-        }) {
-            if let Some((layout, width)) = wrapped {
-                shared.layout = Arc::clone(layout);
-                shared.width = width;
-                shared.range = metrics.same_lines.map(|(range, _)| range);
+        if let Some(slot) = home {
+            let shared = self.shaper.short_layouts.measure(slot, input);
+            if let Some((layout, width)) = wrapped
+                && let Some(shape) = &mut shared.shape
+            {
+                shape.layout = Arc::clone(layout);
+                shape.width = width;
+                shape.range = metrics.same_lines.map(|(range, _)| range);
             }
+            shared.canonical = entry.canonical_width;
             shared.metrics = metrics;
         }
         if let Some(index) = template {
@@ -3239,21 +3241,12 @@ impl TextLayoutCache {
                 .templates
                 .store(index, input, available_width, size, metrics);
         }
-        let stored = if metrics.same_lines.is_some()
-            || metrics.single_line.is_some()
-            || metrics.intrinsic.iter().any(Option::is_some)
-        {
-            MeasuredEntry::store(&mut self.measured, key, input, metrics)
-        } else {
-            self.measured.remove(key);
-            false
-        };
-        let reusable = stored && metrics.get(available_width, input.scale).is_some();
+        let stored = MeasuredEntry::store(&mut self.measured, key, input, metrics);
         if resident {
             self.entries.finish_at_budget(key, self.entry_budget());
             self.entries.discard_transient();
-        } else if !reusable {
-            // Width-sensitive or rejected probes keep their normal shape and alternate line layout.
+        } else if !stored {
+            // Rejected probes keep their normal shape and alternate line layout.
             if let Some(entry) = self.measure_scratch.take() {
                 self.sync_entry_budget();
                 let bytes = entry.estimated_bytes();

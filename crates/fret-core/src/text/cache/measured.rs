@@ -79,6 +79,8 @@ pub(super) enum SingleLineFit {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Metrics {
     pub(super) same_lines: Option<(SameLines, MeasuredText)>,
+    // Exact physical constraint when an interval cannot be proved.
+    pub(super) definite: Option<(super::WidthKey, MeasuredText)>,
     pub(super) single_line: Option<(SingleLineFit, MeasuredText)>,
     pub(super) intrinsic: [Option<MeasuredText>; 2],
 }
@@ -248,11 +250,16 @@ impl SameLines {
     }
 }
 
+fn physical_width(width: f32) -> super::WidthKey {
+    width.is_finite().then(|| width.max(0.).to_bits())
+}
+
 impl Metrics {
     pub(super) fn merge(&mut self, shared: Self) {
         for (local, other) in self.intrinsic.iter_mut().zip(shared.intrinsic) {
             *local = local.or(other);
         }
+        self.definite = shared.definite.or(self.definite);
         self.single_line = self.single_line.or(shared.single_line);
         self.same_lines = shared.same_lines.or(self.same_lines);
     }
@@ -263,6 +270,11 @@ impl Metrics {
             AvailableSpace::MaxContent => self.intrinsic[1],
             AvailableSpace::Definite(width) => {
                 let width = width * scale;
+                if let Some((key, size)) = self.definite
+                    && key == physical_width(width)
+                {
+                    return Some(size);
+                }
                 if let Some((range, size)) = self.same_lines
                     && range.fits(width)
                 {
@@ -280,11 +292,13 @@ impl Metrics {
         }
     }
 
-    pub(super) fn record(&mut self, width: AvailableSpace, size: MeasuredText) {
+    pub(super) fn record(&mut self, width: AvailableSpace, scale: f32, size: MeasuredText) {
         match width {
             AvailableSpace::MinContent => self.intrinsic[0] = Some(size),
             AvailableSpace::MaxContent => self.intrinsic[1] = Some(size),
-            AvailableSpace::Definite(_) => {}
+            AvailableSpace::Definite(width) => {
+                self.definite = Some((physical_width(width * scale), size));
+            }
         }
     }
 }
@@ -300,7 +314,6 @@ struct EquivalentMetrics {
     scale: f32,
     revision: u64,
     metrics: Metrics,
-    definite: Option<(u32, MeasuredText)>,
 }
 
 #[derive(Default)]
@@ -350,10 +363,7 @@ impl MeasuredTemplates {
     ) -> Option<MeasuredText> {
         let t = &self.0[index];
         metrics.merge(t.metrics);
-        let size = match (width, t.definite) {
-            (AvailableSpace::Definite(w), Some((bits, size))) if bits == w.to_bits() => size,
-            _ => metrics.get(width, t.scale)?,
-        };
+        let size = metrics.get(width, t.scale)?;
         self.0[..=index].rotate_right(1);
         Some(size)
     }
@@ -380,15 +390,11 @@ impl MeasuredTemplates {
                     scale: input.scale,
                     revision: input.font_rev,
                     metrics,
-                    definite: None,
                 },
             );
         }
-        let t = &mut self.0[0];
-        t.metrics = metrics;
-        if let AvailableSpace::Definite(w) = width {
-            t.definite = Some((w.to_bits(), size));
-        }
+        self.0[0].metrics = metrics;
+        self.0[0].metrics.record(width, input.scale, size);
     }
 }
 

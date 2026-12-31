@@ -212,6 +212,10 @@ impl ContainerQueries {
         !self.scopes.is_empty()
     }
 
+    pub(super) fn has_value(&self, node: NodeId) -> bool {
+        self.values.contains_key(node)
+    }
+
     pub(super) fn value(&self, node: NodeId) -> ContainerQueryLayout {
         self.values.get(node).copied().unwrap_or_default()
     }
