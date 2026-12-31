@@ -23,6 +23,7 @@ impl<'a> MeasureInput<'a> {
         style: ResolvedTextStyle<'a>,
         scale: f32,
         font_rev: u64,
+        variations: &'a mut crate::text::FontVariationSettings,
     ) -> Option<Self> {
         let TextContent::Plain(text) = content else {
             return None;
@@ -34,7 +35,7 @@ impl<'a> MeasureInput<'a> {
         {
             return None;
         }
-        let (style, scale) = style.normalized(scale);
+        let (style, scale) = style.normalized(scale, variations);
         Some(Self {
             text,
             style,
@@ -114,6 +115,14 @@ impl SameLines {
 }
 
 impl Metrics {
+    pub(super) fn merge(&mut self, shared: Self) {
+        for (local, other) in self.intrinsic.iter_mut().zip(shared.intrinsic) {
+            *local = local.or(other);
+        }
+        self.single_line = self.single_line.or(shared.single_line);
+        self.same_lines = shared.same_lines.or(self.same_lines);
+    }
+
     pub(super) fn get(self, width: AvailableSpace, scale: f32) -> Option<MeasuredText> {
         match width {
             AvailableSpace::MinContent => self.intrinsic[0],
@@ -226,6 +235,29 @@ mod tests {
     }
 
     #[test]
+    fn shared_metrics_fill_only_missing_intrinsic_probes() {
+        let probe = |width| {
+            Some(MeasuredText {
+                size: (width, 16.),
+                first_line: None,
+            })
+        };
+        for existing in 0..2 {
+            let mut local = Metrics::default();
+            local.intrinsic[existing] = probe(32.);
+            local.merge(Metrics {
+                intrinsic: [probe(16.), probe(64.)],
+                ..Default::default()
+            });
+            assert_eq!(local.intrinsic[existing].unwrap().size.0, 32.);
+            assert_eq!(
+                local.intrinsic[1 - existing].unwrap().size.0,
+                [64., 16.][existing]
+            );
+        }
+    }
+
+    #[test]
     fn compact_metrics_match_direct_parley_at_intrinsic_and_wrapping_widths() {
         let mut actual = cache(8 * 1024 * 1024);
         let mut parley = cache(0);
@@ -272,7 +304,8 @@ mod tests {
         ];
         for (text, style) in cases {
             for scale in [1.0, 1.25, 2.0] {
-                let (style, _) = style.resolved(15.0).normalized(scale);
+                let mut variations = Default::default();
+                let (style, _) = style.resolved(15.0).normalized(scale, &mut variations);
                 let mut entry = CachedTextLayout::default();
                 parley.shaper.prepare(
                     key,

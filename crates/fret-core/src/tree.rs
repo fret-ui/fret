@@ -1997,6 +1997,7 @@ impl UiTree {
             && fixed_axis(h, height)
             && hides_axis(flags.overflow_x)
             && hides_axis(flags.overflow_y)
+            && self.layout.fixed_text_minimum_is_independent(id)
             && (decorative && capped_to_one_line
                 || !style.wrap
                 || matches!(style.white_space, WhiteSpace::NoWrap | WhiteSpace::Pre))
@@ -2030,7 +2031,10 @@ impl UiTree {
     }
 
     fn invalidate_fixed_text(&mut self, id: NodeId) {
-        self.layout.invalidate_text_envelope(id);
+        if !self.document_selections.is_empty() {
+            self.clear_document_selections_in(id);
+        }
+        self.layout.invalidate_fixed_text(id);
         if self.text_may_restore_trimmed_ink(id) {
             self.ink_extent_changed(id);
         }

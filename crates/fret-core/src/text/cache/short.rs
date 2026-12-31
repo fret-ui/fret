@@ -214,6 +214,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn style_hash_distinguishes_line_layout_policies() {
+        use crate::text::{
+            Alignment, OverflowWrap, TextBoxTrim, TextOverflow, WhiteSpace, WordBreak,
+        };
+        let hash = |style: TextStyle| {
+            let mut state = FxHasher::default();
+            hash_resolved_style(style.resolved(16.), 1., &mut state);
+            state.finish()
+        };
+        let baseline = hash(TextStyle::default());
+        for style in [
+            TextStyle::default().with(|s| s.wrap = false),
+            TextStyle::default().with(|s| s.white_space = WhiteSpace::Pre),
+            TextStyle::default().with(|s| s.alignment = Alignment::Center),
+            TextStyle::default().with(|s| s.overflow_wrap = OverflowWrap::Anywhere),
+            TextStyle::default().with(|s| s.word_break = WordBreak::BreakAll),
+            TextStyle::default().with(|s| s.text_overflow = TextOverflow::Ellipsis),
+            TextStyle::default().with(|s| s.max_lines = std::num::NonZeroU32::new(1)),
+            TextStyle::default().with(|s| s.text_box_trim = TextBoxTrim::CapBaseline),
+        ] {
+            assert_ne!(hash(style), baseline);
+        }
+    }
+
+    #[test]
+    fn equivalent_float_inputs_share_one_shape_and_slot() {
+        use crate::{
+            NodeKind, NodeStyle, UiTree,
+            text::{FontStyle, LineHeight},
+        };
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        for i in 0..32 {
+            let zero = if i % 2 == 0 { -0. } else { 0. };
+            let invalid = f32::from_bits(0x7fc0_0000 + i);
+            let style = TextStyle::default().with(|s| {
+                s.letter_spacing = zero;
+                s.word_spacing = zero;
+                s.line_height = LineHeight::Absolute(zero);
+                s.font_style = FontStyle::Oblique(Some(invalid));
+                s.font_variations.push((*b"wdth", zero));
+                s.font_variations.push((*b"wght", invalid));
+                s.decoration.thickness = Some(invalid);
+                s.decoration.offset = Some(invalid);
+            });
+            let id = tree.spawn(NodeKind::Text("same".into()), NodeStyle::default());
+            cache.shape_glyph_runs((tree.id(), id), "same", style.resolved(16.), None, 1.);
+        }
+        let pool = &cache.shaper.short_layouts;
+        assert_eq!(pool.slots.iter().flatten().count(), 1);
+        assert_eq!(pool.hand, 1);
+        let style = &pool.slots[0].as_ref().unwrap().style;
+        assert_eq!(style.font_variations.as_slice(), &[(*b"wdth", 0.)]);
+        assert_eq!(style.font_variations[0].1.to_bits(), 0);
+        assert_eq!(style.font_style, FontStyle::Oblique(None));
+        assert_eq!(style.decoration.offset, None);
+        assert_eq!(style.decoration.thickness, None);
+    }
+
+    #[test]
     fn capacity_adapts_without_rounding_down_the_enabled_budget() {
         for (budget, slots) in [
             (0, 0),

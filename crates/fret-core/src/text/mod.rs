@@ -435,27 +435,63 @@ impl TextStyle {
     }
 }
 
-impl ResolvedTextStyle<'_> {
+impl<'a> ResolvedTextStyle<'a> {
     fn wraps(self) -> bool {
         self.wrap && self.white_space.wraps()
     }
 
-    fn normalized(mut self, scale: f32) -> (Self, f32) {
+    fn normalized(mut self, scale: f32, variations: &'a mut FontVariationSettings) -> (Self, f32) {
+        let finite = |value: f32| {
+            if value.is_finite() && value != 0. {
+                value
+            } else {
+                0.
+            }
+        };
         self.font_size = positive_or(self.font_size, 0.0);
         self.font_width = positive_or(self.font_width, 1.0);
         self.line_height = typography::normalize_line_height(self.line_height);
-        if !self.letter_spacing.is_finite() {
-            self.letter_spacing = 0.0;
+        match &mut self.line_height {
+            LineHeight::Absolute(value)
+            | LineHeight::FontSizeRelative(value)
+            | LineHeight::MetricsRelative(value) => *value = finite(*value),
         }
-        if !self.word_spacing.is_finite() {
-            self.word_spacing = 0.0;
+        self.letter_spacing = finite(self.letter_spacing);
+        self.word_spacing = finite(self.word_spacing);
+        self.font_weight = if self.font_weight.value().is_finite() {
+            FontWeight::new(finite(self.font_weight.value()))
+        } else {
+            FontWeight::NORMAL
+        };
+        if let FontStyle::Oblique(angle) = &mut self.font_style {
+            *angle = angle.filter(|v| v.is_finite()).map(finite);
         }
-        self = self.for_measurement();
-        self.stroke = None;
-        self.shadow = None;
-        self.reveal = RevealLimit::All;
-        self.visible_chars_mode = VisibleCharsMode::AfterShaping;
-        (self, positive_or(scale, 1.0))
+        self.decoration.thickness = self
+            .decoration
+            .thickness
+            .filter(|v| v.is_finite())
+            .map(finite);
+        self.decoration.offset = self.decoration.offset.filter(|v| v.is_finite()).map(finite);
+        // Keep valid borrowed settings allocation-free. Discard only invalid axes.
+        if self
+            .font_variations
+            .iter()
+            .any(|&(_, v)| !v.is_finite() || v.to_bits() == (-0f32).to_bits())
+        {
+            variations.clear();
+            variations.extend(
+                self.font_variations
+                    .iter()
+                    .filter_map(|&(tag, v)| v.is_finite().then_some((tag, finite(v)))),
+            );
+            self.font_variations = variations;
+        }
+        let mut style = self.for_measurement();
+        style.stroke = None;
+        style.shadow = None;
+        style.reveal = RevealLimit::All;
+        style.visible_chars_mode = VisibleCharsMode::AfterShaping;
+        (style, positive_or(scale, 1.0))
     }
 
     fn for_measurement(mut self) -> Self {
@@ -630,4 +666,44 @@ accessors! {
     fn paint_mark(out: &mut DrawList, bounds: Rect, fill: Color) -> () = out.push(DrawCmd::SdfQuad {
         bounds, fill, border_width: Default::default(), paint: None, opacity: 1.0,
     });
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_scratch_edit_retires_a_residual_document_span() {
+    use crate::{
+        DirtyFlags, FocusMode, NodeKind, NodeStyle, SeatId, UiTree,
+        layout::{LayoutPass, Overflow, ViewportMetrics},
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.set_text_selection_scope(root, true);
+    let leaf = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("before".into()),
+            NodeStyle::default().with(|s| {
+                s.focus_mode = FocusMode::All;
+                s.width = Length::Px(80.);
+                s.height = Length::Px(24.);
+                s.overflow_x = Overflow::Hidden;
+                s.overflow_y = Overflow::Hidden;
+            }),
+        )
+        .unwrap();
+    tree.set_text_style(leaf, Some(TextStyle::default().with(|s| s.wrap = false)))
+        .unwrap();
+    tree.set_text_selectable(leaf, true);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200., 100.])));
+    assert!(tree.set_focus_in(root, leaf));
+    assert!(tree.select_document_all(SeatId::PRIMARY, root));
+    // Model stale offsets after a selectable leaf becomes a plain label.
+    // Normal selectable edits take the authoritative path instead.
+    tree.text_edits.remove(leaf).unwrap();
+    assert_eq!(tree.document_selections.len(), 1);
+    tree.clear_dirty();
+    let next = tree.push_scratch_str("X").unwrap();
+    assert!(tree.set_node_text_from_scratch(leaf, next));
+    assert!(!tree.dirty_flags(leaf).contains(DirtyFlags::LAYOUT));
+    assert!(tree.document_selections.is_empty());
 }

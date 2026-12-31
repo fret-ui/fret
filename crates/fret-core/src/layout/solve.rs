@@ -1429,13 +1429,10 @@ impl Solve<'_> {
     ) -> ([bool; 2], [bool; 2], [bool; 2]) {
         let parent = self.box_parent(node);
         let parent_axes = self.parent_supplies(node, parent);
-        let main = parent
-            .filter(|&parent| self.container_style(parent).display == TaffyDisplay::Flex)
-            .map(|parent| {
-                usize::from(!super::horizontal(
-                    self.container_style(parent).flex_direction,
-                ))
-            });
+        let flex = parent
+            .map(|id| self.container_style(id))
+            .filter(|s| s.display == TaffyDisplay::Flex);
+        let main = flex.map(|s| usize::from(!super::horizontal(s.flex_direction)));
         let size = [style.size.width, style.size.height];
         let known = [input.known_dimensions.width, input.known_dimensions.height];
         let definite = [
@@ -1454,6 +1451,30 @@ impl Solve<'_> {
                 && (known[axis].is_some() || parent.is_none() && available[axis].is_some());
             if pending_fraction {
                 return false;
+            }
+            // Taffy always marks a flex item's width definite. On the cross
+            // axis only a stretched auto size is independent of the content.
+            if let Some(parent) = flex
+                && main == Some(1 - axis)
+                && size[axis].is_auto()
+            {
+                let margins = if axis == 0 {
+                    [style.margin.left, style.margin.right]
+                } else {
+                    [style.margin.top, style.margin.bottom]
+                };
+                if !supplied
+                    || !definite[axis]
+                    || style.position.is_out_of_flow()
+                    || !matches!(
+                        style.align_self.unwrap_or(parent.align_items),
+                        taffy::AlignItems::NORMAL | taffy::AlignItems::STRETCH
+                    )
+                    || margins.into_iter().any(LengthData::is_auto)
+                    || self.authored.layout_aspect_ratio(node).is_some()
+                {
+                    return false;
+                }
             }
             let sizing = sizing[axis];
             let fractional = sizing.is_some_and(AxisSizing::is_fractional);
@@ -1931,8 +1952,11 @@ impl Solve<'_> {
             return false;
         };
         let style = self.outer_style(node);
-        if style.contain == Contain::LAYOUT {
-            return true;
+        let parent_style = self.container_style(parent);
+        if style.contain == Contain::LAYOUT && fixed_size(style) {
+            // Layout containment suppresses overflow and baselines, not the
+            // min-content contribution of an in-flow flex item.
+            return flex_minimum_is_independent(style, parent_style);
         }
         if self.nodes.baseline_dependency(node)
             || self.flags[node].auto_scroll_axes().contains(&true)
@@ -1955,23 +1979,15 @@ impl Solve<'_> {
         // automatic minimum can depend on descendants. Use the same supply
         // proof as container queries and exclude intrinsic minimums.
         if axes != [true; 2]
-            || style.aspect_ratio.is_some()
+            || self.authored.layout_aspect_ratio(node).is_some()
             || self.children(taffy_id(node)).is_empty()
         {
             return false;
         }
-        let parent_style = self.container_style(parent);
         let clipped = self.flags[node].clip_axes() == [true; 2];
         match parent_style.display {
             TaffyDisplay::Flex => {
-                let row = super::horizontal(parent_style.flex_direction);
-                let (min, overflow) = if row {
-                    (style.min_size.width, style.overflow.x)
-                } else {
-                    (style.min_size.height, style.overflow.y)
-                };
-                let independent = !min.is_auto() || overflow.is_scroll_container();
-                independent
+                flex_minimum_is_independent(style, parent_style)
                     && (clipped || style.flex_basis.into_option().is_some() || fixed_size(style))
             }
             TaffyDisplay::Grid => {
@@ -2016,6 +2032,30 @@ impl Solve<'_> {
             TaffyDisplay::Flex | TaffyDisplay::Grid | TaffyDisplay::GridLanes
         ) && fixed_size(style)
     }
+}
+
+pub(super) fn flex_minimum_is_independent(item: &Style, container: &Style) -> bool {
+    if container.display != TaffyDisplay::Flex || item.position.is_out_of_flow() {
+        return true;
+    }
+    let (size, min, overflow) = if super::horizontal(container.flex_direction) {
+        (item.size.width, item.min_size.width, item.overflow.x)
+    } else {
+        (item.size.height, item.min_size.height, item.overflow.y)
+    };
+    // Flexbox §4.5 caps the content minimum at the specified main size.
+    // Even a non-shrinking item can be raised to that minimum if its basis
+    // is smaller. Auto basis takes the specified size directly.
+    overflow.is_scroll_container()
+        || min.into_option().is_some()
+        || item.flex_shrink == 0.
+            && size.into_option().is_some_and(|preferred| {
+                item.flex_basis.is_auto()
+                    || item
+                        .flex_basis
+                        .into_option()
+                        .is_some_and(|b| b >= preferred)
+            })
 }
 
 fn fixed_size(style: &Style) -> bool {
@@ -2466,6 +2506,7 @@ mod single_line {
         max: Size<Option<f32>>,
         gap: f32,
         pack: Pack,
+        stretch_content: bool,
         scroll: bool,
         suppress: bool,
     }
@@ -2521,12 +2562,17 @@ mod single_line {
                 largest = largest.max(self.line.cross(tree, i, main, line));
             }
             let cross = line.unwrap_or_else(|| {
-                largest
-                    .maybe_clamp(
-                        self.min.height.maybe_sub(insets.height),
-                        self.max.height.maybe_sub(insets.height),
-                    )
-                    .max(0.)
+                // A max smaller than the insets can produce a negative line.
+                // Only align-content: stretch expands it to the inner minimum.
+                let cross = largest.maybe_clamp(
+                    self.min.height.maybe_sub(insets.height),
+                    self.max.height.maybe_sub(insets.height),
+                );
+                if self.stretch_content {
+                    cross.max(0.)
+                } else {
+                    cross
+                }
             });
             let height = known
                 .height
@@ -2856,6 +2902,7 @@ mod single_line {
             max,
             gap,
             pack: s.justify_content,
+            stretch_content: matches!(s.align_content, Pack::NORMAL | Pack::STRETCH),
             scroll: s.overflow.x.is_scroll_container() || s.overflow.y.is_scroll_container(),
             suppress: s.contain.suppresses_baseline(),
         };
@@ -3459,8 +3506,8 @@ mod flex_parity {
     use crate::{
         NodeKind, NodeStyle, UiTree,
         layout::{
-            AlignItems, Direction, EdgeInsets, FlexDirection, JustifyContent, LayoutPass, Length,
-            Overflow, RootSizing, ViewportMetrics,
+            AlignContent, AlignItems, Direction, EdgeInsets, FlexDirection, JustifyContent,
+            LayoutPass, Length, Overflow, RootSizing, ViewportMetrics,
         },
         text::TextLayoutCache,
     };
@@ -3471,7 +3518,7 @@ mod flex_parity {
         for text in &mut texts {
             text.register_font_bytes(ttf_noto_sans::REGULAR);
         }
-        for seed in 0..768u32 {
+        for seed in 0..1024u32 {
             let mut random = seed + 1;
             let mut sample = || {
                 random = random.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -3519,6 +3566,28 @@ mod flex_parity {
                 if seed & 64 != 0 {
                     s.overflow_y = Overflow::Hidden;
                 }
+                if seed >= 768 {
+                    s.align_content = Some(
+                        [
+                            AlignContent::START,
+                            AlignContent::FLEX_START,
+                            AlignContent::NORMAL,
+                            AlignContent::STRETCH,
+                        ][(seed as usize >> 4) % 4],
+                    );
+                    s.padding = EdgeInsets::all(Length::Px(8.));
+                    if axis == FlexDirection::Row {
+                        s.max_height = Length::Px(4.);
+                        if seed & 64 != 0 {
+                            s.min_height = Length::Px(25.);
+                        }
+                    } else {
+                        s.max_width = Length::Px(4.);
+                        if seed & 64 != 0 {
+                            s.min_width = Length::Px(25.);
+                        }
+                    }
+                }
             });
             let mut fast = UiTree::new();
             let mut reference = UiTree::new();
@@ -3563,9 +3632,25 @@ and here"
                 } else {
                     NodeKind::Box
                 };
-                fast.spawn_child(roots[0], kind.clone(), style.clone())
+                let left = fast
+                    .spawn_child(roots[0], kind.clone(), style.clone())
                     .unwrap();
-                reference.spawn_child(roots[1], kind, style).unwrap();
+                let right = reference.spawn_child(roots[1], kind, style).unwrap();
+                if seed >= 896 && n == 3 {
+                    for _ in 0..2 {
+                        let child = NodeStyle::default().with(|s| {
+                            s.width = Length::Px(sample());
+                            s.height = Length::Px(sample());
+                            s.margin = EdgeInsets::all(Length::Percent(3.));
+                            s.padding = EdgeInsets::all(Length::Percent(5.));
+                            s.min_width = Length::Px(20.);
+                            s.max_width = Length::Px(12.);
+                        });
+                        fast.spawn_child(left, NodeKind::Box, child.clone())
+                            .unwrap();
+                        reference.spawn_child(right, NodeKind::Box, child).unwrap();
+                    }
+                }
             }
             for ((tree, text), root) in [&mut fast, &mut reference]
                 .into_iter()

@@ -1186,6 +1186,21 @@ impl UiTree {
                     self.mark_dirty(id, DirtyFlags::PAINT | DirtyFlags::A11Y);
                 }
             }
+            if !self.document_selections.is_empty() {
+                // A document selection paints every participating leaf, even
+                // when only one of them owns the seat's keyboard focus.
+                let selected: SmallVec<[_; 8]> = self
+                    .text_edits
+                    .keys()
+                    .filter(|&id| {
+                        self.document_selected_byte_range(id).is_some()
+                            && self.surface_ancestors(id).any(|node| node == root)
+                    })
+                    .collect();
+                for id in selected {
+                    self.mark_dirty(id, DirtyFlags::PAINT);
+                }
+            }
             self.mark_semantics(root);
         }
     }

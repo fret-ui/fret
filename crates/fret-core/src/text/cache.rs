@@ -788,7 +788,9 @@ struct VariationKey<'a>(Cow<'a, FontVariationSettings>);
 
 impl VariationKey<'_> {
     fn bits(&self) -> impl ExactSizeIterator<Item = ([u8; 4], u32)> + '_ {
-        self.0.iter().map(|&(tag, value)| (tag, value.to_bits()))
+        self.0
+            .iter()
+            .map(|&(tag, value)| (tag, canonical_float_bits(value)))
     }
 }
 
@@ -815,22 +817,22 @@ impl<'a> FontStyleKey<'a> {
         Self {
             family: Cow::Borrowed(style.font_family),
             locale: style.locale.map(Cow::Borrowed),
-            size: style.font_size.to_bits(),
-            scale: scale.to_bits(),
-            weight: style.font_weight.value().to_bits(),
+            size: canonical_float_bits(style.font_size),
+            scale: canonical_float_bits(scale),
+            weight: canonical_float_bits(style.font_weight.value()),
             font_style: match style.font_style {
                 FontStyle::Normal => (0, None),
                 FontStyle::Italic => (1, None),
-                FontStyle::Oblique(angle) => (2, angle.map(f32::to_bits)),
+                FontStyle::Oblique(angle) => (2, angle.map(canonical_float_bits)),
             },
-            font_width: style.font_width.to_bits(),
+            font_width: canonical_float_bits(style.font_width),
             line_height: match style.line_height {
-                LineHeight::MetricsRelative(value) => (0, value.to_bits()),
-                LineHeight::FontSizeRelative(value) => (1, value.to_bits()),
-                LineHeight::Absolute(value) => (2, value.to_bits()),
+                LineHeight::MetricsRelative(value) => (0, canonical_float_bits(value)),
+                LineHeight::FontSizeRelative(value) => (1, canonical_float_bits(value)),
+                LineHeight::Absolute(value) => (2, canonical_float_bits(value)),
             },
-            letter_spacing: style.letter_spacing.to_bits(),
-            word_spacing: style.word_spacing.to_bits(),
+            letter_spacing: canonical_float_bits(style.letter_spacing),
+            word_spacing: canonical_float_bits(style.word_spacing),
             tabular_nums: style.tabular_nums,
             features: Cow::Borrowed(style.font_features),
             variations: VariationKey(Cow::Borrowed(style.font_variations)),
@@ -839,9 +841,9 @@ impl<'a> FontStyleKey<'a> {
                 style
                     .decoration
                     .color
-                    .map(|color| color.to_array().map(f32::to_bits)),
-                style.decoration.thickness.map(f32::to_bits),
-                style.decoration.offset.map(f32::to_bits),
+                    .map(|color| color.to_array().map(canonical_float_bits)),
+                style.decoration.thickness.map(canonical_float_bits),
+                style.decoration.offset.map(canonical_float_bits),
             ),
             direction: style.direction,
         }
@@ -860,6 +862,14 @@ impl<'a> FontStyleKey<'a> {
 
 fn hash_resolved_style(style: ResolvedTextStyle<'_>, scale: f32, state: &mut impl Hasher) {
     FontStyleKey::borrowed(style, scale).hash(state);
+    style.wrap.hash(state);
+    style.max_lines.hash(state);
+    std::mem::discriminant(&style.white_space).hash(state);
+    std::mem::discriminant(&style.alignment).hash(state);
+    std::mem::discriminant(&style.overflow_wrap).hash(state);
+    std::mem::discriminant(&style.word_break).hash(state);
+    std::mem::discriminant(&style.text_overflow).hash(state);
+    std::mem::discriminant(&style.text_box_trim).hash(state);
 }
 
 struct ReshapeTrace {
@@ -1222,7 +1232,8 @@ impl TextShaper {
         let private_fingerprint = presentation
             .revealed
             .then(|| self.private_fingerprint(text));
-        let (style, scale) = style.normalized(scale);
+        let mut variations = FontVariationSettings::new();
+        let (style, scale) = style.normalized(scale, &mut variations);
         let ranges = if presentation.is_private() {
             &[][..]
         } else {
@@ -2301,7 +2312,7 @@ impl TextLayoutCache {
             (
                 presentation,
                 PrepareUse {
-                    shared: tree.text_edit(id).is_none() && tree.text_decorations(id).is_none(),
+                    shared: tree.text_edit(id).is_none() && !tree.has_active_text_decorations(id),
                     numeric_width: None,
                 },
             ),
@@ -2879,7 +2890,8 @@ impl TextLayoutCache {
             &self, key: (TreeId, NodeId), text: &str, style: ResolvedTextStyle<'_>, max_width: Option<f32>, scale: f32,
         ) -> Option<&[PositionedGlyph]> = {
             let entry = self.entries.get(key)?;
-            let (style, scale) = display_shaping_style(style, false).normalized(scale);
+            let mut variations = FontVariationSettings::new();
+            let (style, scale) = display_shaping_style(style, false).normalized(scale, &mut variations);
             let available = max_width.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite);
             let width = entry.width_key(max_width, entry.scale());
             (entry.glyph_key == Some((width, false)) && entry.rich.is_none()
@@ -2912,7 +2924,8 @@ impl TextLayoutCache {
             let raw_presentation = tree.display_presentation(id);
             let edit = tree.text_edit(id);
             let style = display_shaping_style(style, edit.is_some());
-            let (style, scale) = raw_presentation.shaping_style(style).normalized(scale);
+            let mut variations = FontVariationSettings::new();
+            let (style, scale) = raw_presentation.shaping_style(style).normalized(scale, &mut variations);
             let presentation = raw_presentation.shaping_key();
             let align = tree.text_alignment(id, edit, tree.authored_semantics(id));
             let private_fingerprint = presentation
@@ -2930,7 +2943,7 @@ impl TextLayoutCache {
             if raw_presentation == TextPresentation::default()
                 && edit.is_none()
                 && self.trees.get(&tree.id()).and_then(|input| input.isolates.get(&id)).is_none()
-                && let Some(input) = MeasureInput::new(TextContent::Plain(value), style, scale, self.font_db_rev())
+                && let Some(input) = MeasureInput::new(TextContent::Plain(value), style, scale, self.font_db_rev(), &mut FontVariationSettings::new())
                 && let Some(measured) = self.measured.get((tree.id(), id)).filter(|entry| entry.matches(input))
                 && let Some(size) = measured.metrics.get(AvailableSpace::Definite(bounds.width), input.scale)
             {
@@ -2993,7 +3006,8 @@ impl TextLayoutCache {
             .get(&key.0)
             .and_then(|input| input.isolates.get(&key.1));
         let style = display_shaping_style(style, false);
-        let input = MeasureInput::new(content, style, scale, self.font_db_rev())
+        let mut variations = FontVariationSettings::new();
+        let input = MeasureInput::new(content, style, scale, self.font_db_rev(), &mut variations)
             .filter(|_| isolates.is_none());
         let Some(input) = input else {
             self.entries.discard_transient();
@@ -3022,7 +3036,7 @@ impl TextLayoutCache {
                 .short_layouts
                 .find(slot, input.text, input.style, input.scale)
         }) {
-            metrics = shared.metrics;
+            metrics.merge(shared.metrics);
             if let Some(size) = metrics.get(available_width, input.scale) {
                 self.entries.discard_transient();
                 MeasuredEntry::store(&mut self.measured, key, input, metrics);
@@ -3596,7 +3610,7 @@ impl TextLayoutCache {
         );
         let overlay = tree
             .text_decorations(id)
-            .filter(|o| !o.is_empty() && !presentation.is_private());
+            .filter(|_| !presentation.is_private() && tree.has_active_text_decorations(id));
         let entry = self.shape_with_overlay(
             (tree.id(), id),
             content,
@@ -5731,6 +5745,38 @@ mod shared_text_tests {
     }
 
     #[test]
+    fn cleared_overlay_keeps_geometry_and_paint_shareable() {
+        use crate::{
+            layout::{LayoutPass, ViewportMetrics},
+            paint::{PaintCache, extract_draw_list},
+            text::InlayDecoration,
+        };
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        let id = tree.spawn(NodeKind::Text("abc".into()), NodeStyle::default());
+        assert!(tree.update_text_decorations(id, |o| o.push_inlay(InlayDecoration::new(1, "!"))));
+        assert!(tree.update_text_decorations(id, |o| o.clear()));
+        assert!(tree.text_decorations(id).unwrap().is_empty());
+        let mut paint = PaintCache::new();
+        let mut out = DrawList::new();
+        let mut previous = None;
+        for width in [120., 140., 160.] {
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([width, 40.])).with_text(&mut cache, 1.),
+            );
+            let (entry, _) = cache.geometry(&tree, id, false).unwrap();
+            assert!(entry.shareable);
+            extract_draw_list(&tree, id, &mut cache, &mut paint, 1., &mut out);
+            assert!(cache.entries.get((tree.id(), id)).unwrap().shareable);
+            assert_eq!(
+                *previous.get_or_insert(cache.shape_count()),
+                cache.shape_count()
+            );
+        }
+    }
+
+    #[test]
     fn unchanged_label_becoming_an_editor_detaches_without_reshaping() {
         let mut cache = TextLayoutCache::new();
         cache.register_font_bytes(font_test_data::AHEM);
@@ -5816,7 +5862,8 @@ mod shared_text_tests {
                 shapes.push(Arc::clone(&entry.layout));
             }
             assert!(!Arc::ptr_eq(&shapes[0], &shapes[1]));
-            let (style, scale) = style.normalized(1.);
+            let mut variations = FontVariationSettings::new();
+            let (style, scale) = style.normalized(1., &mut variations);
             let pool = &mut cache.shaper.short_layouts;
             let home = pool.slot("draft", style, scale).unwrap();
             assert!(pool.find(home, "draft", style, scale).is_none());

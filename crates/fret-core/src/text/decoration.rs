@@ -374,7 +374,20 @@ fn hash_opt_color(color: Option<Color>, hash: &mut FxHasher) {
     }
 }
 
+impl TextDecorationOverlay {
+    pub(crate) fn active_in(
+        overlays: &slotmap::SparseSecondaryMap<NodeId, Self>,
+        id: NodeId,
+    ) -> bool {
+        overlays.get(id).is_some_and(|overlay| !overlay.is_empty())
+    }
+}
+
 impl UiTree {
+    pub(crate) fn has_active_text_decorations(&self, id: NodeId) -> bool {
+        TextDecorationOverlay::active_in(&self.text_decorations, id)
+    }
+
     /// Borrows the paint-only text decoration overlay attached to `id`, if present.
     #[must_use]
     pub fn text_decorations(&self, id: NodeId) -> Option<&TextDecorationOverlay> {

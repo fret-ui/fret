@@ -455,6 +455,7 @@ impl ScrollPaint {
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 struct RetainedFrame {
+    window_focused: bool,
     owner: (TreeId, NodeId),
     inputs: FrameInputs,
     paint: u64,
@@ -1348,6 +1349,7 @@ fn extract_impl<const PUBLIC: bool>(
     #[cfg(any(test, feature = "test-support"))]
     let eligible = eligible && !paint_cache.bypass_subtrees;
     let retained = eligible.then(|| RetainedFrame {
+        window_focused: tree.window_has_focus(root),
         owner,
         inputs: FrameInputs::new(
             tree,
@@ -3555,6 +3557,28 @@ mod tests {
         };
         tree.set_bounds(id, Rect::new(0.0, 0.0, 20.0, 20.0));
         id
+    }
+
+    #[test]
+    fn window_focus_invalidates_retained_frame_without_a_focused_seat() {
+        let mut tree = UiTree::new();
+        let root = painted_box(&mut tree, None, Color::WHITE);
+        let mut text = TextLayoutCache::new();
+        let mut paint = PaintCache::new();
+        let mut list = DrawList::new();
+        for active in [true, false, true] {
+            assert!(tree.focused_seats().next().is_none());
+            let _ = tree.dispatch(
+                root,
+                crate::InputEvent::WindowFocus(active),
+                Default::default(),
+            );
+            extract_draw_list_unobserved(&tree, root, &mut text, &mut paint, 1., &mut list);
+            assert_eq!(paint.retained.unwrap().window_focused, active);
+            assert!(paint.last_stats().visited_nodes() > 0);
+            extract_draw_list_unobserved(&tree, root, &mut text, &mut paint, 1., &mut list);
+            assert_eq!(paint.last_stats().visited_nodes(), 0);
+        }
     }
 
     #[test]

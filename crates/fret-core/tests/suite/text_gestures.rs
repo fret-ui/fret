@@ -758,6 +758,71 @@ fn document_drag_in_both_directions_copies_and_paints_each_selected_slice() {
 }
 
 #[test]
+fn window_focus_repaints_every_document_leaf_and_fixed_edits_retire_the_span() {
+    use fret_core::DirtyFlags;
+    let (mut tree, root, [first, middle, last]) = document();
+    tree.node_mut(last)
+        .unwrap()
+        .edit_style(|s| {
+            s.overflow_x = Overflow::Hidden;
+            s.overflow_y = Overflow::Hidden;
+        })
+        .unwrap();
+    // The first leaf owns the keyboard seat outside this extraction root.
+    // Blurring the owner itself would retire the document selection.
+    let panel = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = fret_core::layout::FlexDirection::Column;
+                s.width = Length::Px(240.);
+                s.height = Length::Px(100.);
+            }),
+        )
+        .unwrap();
+    for id in [middle, last] {
+        tree.append_child(panel, id).unwrap();
+    }
+    tree.node_mut(last)
+        .unwrap()
+        .set_text_style(Some(
+            fret_core::text::TextStyle::default().with(|s| s.wrap = false),
+        ))
+        .unwrap();
+    let mut text = view(&mut tree);
+    assert!(tree.set_focus_in(root, first));
+    assert!(document_key(&mut tree, root, "a").consumed);
+    let mut paint = PaintCache::new();
+    let mut list = DrawList::new();
+    for active in [true, false, true] {
+        tree.clear_dirty();
+        if tree.window_has_focus(panel) != active {
+            let _ = tree.dispatch(panel, InputEvent::WindowFocus(active), Default::default());
+            for id in [middle, last] {
+                assert!(tree.dirty_flags(id).contains(DirtyFlags::PAINT));
+            }
+        }
+        assert_eq!(tree.focused(), Some(first));
+        assert!(tree.document_selection(root).is_some());
+        extract_draw_list(&tree, panel, &mut text, &mut paint, 1., &mut list);
+        let alpha = if active { 0.25 } else { 0.12 };
+        assert_eq!(
+            list.commands()
+                .iter()
+                .filter(|cmd| matches!(cmd, DrawCmd::SdfQuad {fill, ..} if fill.a == alpha))
+                .count(),
+            2,
+            "window active = {active}"
+        );
+    }
+    assert!(tree.document_selection(root).is_some());
+    tree.set_text_decorative_fixed(last, "X").unwrap();
+    assert!(tree.document_selection(root).is_none());
+    assert!(tree.document_selected_byte_range(middle).is_none());
+}
+
+#[test]
 fn document_selection_tracks_insertions_and_reorders_between_endpoints() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());

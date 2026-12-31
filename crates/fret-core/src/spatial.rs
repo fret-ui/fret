@@ -1796,9 +1796,12 @@ impl UiTree {
     }
 
     pub(crate) fn invalidate_affine_branch(&mut self, id: NodeId) {
-        if self.transforms.is_empty()
-            || self.spatial.dirty_transforms
-                && (self.spatial.dirty_affine_roots.is_empty() || self.affected_by_affines(id))
+        if self.transforms.is_empty() {
+            self.invalidate_affines();
+            return;
+        }
+        if self.spatial.dirty_transforms
+            && (self.spatial.dirty_affine_roots.is_empty() || self.affected_by_affines(id))
         {
             return;
         }
@@ -1817,37 +1820,60 @@ impl UiTree {
         }
         let mut work = std::mem::take(&mut self.spatial.affine_work);
         let full = self.spatial.dirty_affine_roots.is_empty();
-        if full {
-            work.extend(self.transforms.keys());
-        } else {
-            // A portal inherits its host panel's world transform without being
-            // one of its structural children. Include nested portal routes too.
+        let budget = self.transforms.len();
+        let mut scan = full || budget <= 32 || self.layers().len() > budget;
+        if !scan {
+            // Keep the roots intact for a possible switch to the sparse index.
+            // Portals inherit transforms through their host, outside its subtree.
+            work.extend(self.spatial.dirty_affine_roots.iter().copied());
             work.extend(self.layers().paint_order().filter_map(|layer| {
                 let panel = self.portal_parent(layer.root)?;
                 self.affected_by_affines(panel).then_some(layer.root)
             }));
-            work.extend(self.spatial.dirty_affine_roots.drain(..));
-        }
-        while let Some(id) = work.pop() {
-            if !full {
+            let mut visited = 0;
+            while let Some(id) = work.pop() {
+                visited += 1;
+                let children = self.children(id);
+                // Charge the frontier before pushing it: a wide list should
+                // neither walk nor allocate space for all its children.
+                if visited + work.len() + children.len() > budget {
+                    scan = true;
+                    work.clear();
+                    break;
+                }
                 work.extend(
-                    self.children(id)
+                    children
                         .iter()
                         .copied()
                         .filter(|&child| !self.layers().is_layer_root(child)),
                 );
-            }
-            if self.transforms.contains_key(id) {
-                if let Some(world) = self.compute_world_space(id, ProjectionDomain::Border) {
-                    self.spatial.transformed.insert(id, world);
-                } else {
-                    self.spatial.transformed.remove(id);
+                if self.transforms.contains_key(id) {
+                    self.refresh_affine(id);
                 }
             }
         }
+        if scan {
+            work.extend(
+                self.transforms
+                    .keys()
+                    .filter(|&id| full || self.affected_by_affines(id)),
+            );
+            for id in work.drain(..) {
+                self.refresh_affine(id);
+            }
+        }
+        self.spatial.dirty_affine_roots.clear();
         self.spatial.affine_work = work;
         self.spatial.dirty_transforms = false;
         self.track_observation(|stats| stats.affine_refreshes += 1);
+    }
+
+    fn refresh_affine(&mut self, id: NodeId) {
+        if let Some(world) = self.compute_world_space(id, ProjectionDomain::Border) {
+            self.spatial.transformed.insert(id, world);
+        } else {
+            self.spatial.transformed.remove(id);
+        }
     }
 
     pub(crate) fn clear_affine(&mut self, id: NodeId) {
@@ -2789,6 +2815,42 @@ mod tests {
         assert_eq!(tree.cached_world_space(child), Some(updated));
         tree.set_transform(sibling, translation(6.)).unwrap();
         assert_eq!(tree.sticky_pass_count(), passes + 1);
+    }
+
+    #[test]
+    fn sparse_affine_refresh_bounds_the_frontier_and_clears_the_last_transform() {
+        for count in [1, 33] {
+            let mut tree = UiTree::new();
+            let list = tree.spawn(NodeKind::Box, NodeStyle::default());
+            for _ in 0..1024 {
+                tree.spawn_child(list, NodeKind::Box, NodeStyle::default())
+                    .unwrap();
+            }
+            let mut spinners = Vec::new();
+            for _ in 0..count {
+                let id = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.set_transform(
+                    id,
+                    Transform2d {
+                        translate: [1., 0.],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                spinners.push(id);
+            }
+            tree.refresh_affines();
+            let capacity = tree.spatial.affine_work.capacity();
+            tree.invalidate_affine_branch(list);
+            tree.refresh_affines();
+            assert_eq!(tree.spatial.affine_work.capacity(), capacity);
+            tree.invalidate_affine_branch(list);
+            for id in spinners {
+                tree.set_transform(id, Transform2d::default()).unwrap();
+            }
+            assert!(!tree.spatial.dirty_transforms);
+            assert!(tree.spatial.dirty_affine_roots.is_empty());
+        }
     }
 
     #[test]
