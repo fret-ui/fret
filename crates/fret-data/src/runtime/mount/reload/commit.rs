@@ -118,20 +118,25 @@ impl MountedBundle {
     ) -> Result<FxHashMap<NodeId, NodeId>, BundleError> {
         let mut ids = FxHashMap::default();
         ids.reserve(self.bundle.nodes.len());
-        for (index, node) in self.bundle.nodes.iter_mut().enumerate() {
+        for index in 0..self.bundle.nodes.len() {
+            let retained = plan.retained(current, index);
+            // Full candidates are in parent-before-child order. Scoped parents
+            // are resolved later, when their slots join the live image.
+            let parent = (retained.is_none() && plan.scoped.is_none()).then(|| {
+                self.bundle.nodes[index]
+                    .parent
+                    .map_or(self.bundle.root, |parent| self.bundle.nodes[parent].node)
+            });
+            let node = &mut self.bundle.nodes[index];
             let staged = node.node;
             let kind = if plan.scoped.is_some() {
                 &node.defaults.kind
             } else {
                 staging.kind(staged).ok_or(rom::INVALID)?
             };
-            node.node = node.defaults.admit_node(
-                tree,
-                plan.retained(current, index),
-                kind,
-                None,
-                staging.key(staged),
-            )?;
+            node.node =
+                node.defaults
+                    .admit_node(tree, retained, kind, parent, staging.key(staged))?;
             tree.set_item_group(node.node, staging.is_item_group(staged));
             ids.insert(staged, node.node);
             if let Some(anchor) = anchors
@@ -158,6 +163,9 @@ pub(super) fn order_children(
     managed: impl Fn(NodeId) -> bool,
 ) -> Result<(), BundleError> {
     let current = tree.children(parent);
+    if current == children {
+        return Ok(());
+    }
     let mut next = Vec::with_capacity(current.len());
     if host_container {
         let mut authored = children.into_iter();
@@ -324,7 +332,9 @@ impl MountedBundle {
             node.parent
                 .map_or(mount.bundle.root, |index| mount.bundle.nodes[index].node)
         };
-        let mut order: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        // Sibling vectors follow authored order. Edits to distinct child lists
+        // are independent, and ControlChanges sorts the final delta by node ID.
+        let mut order: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
         let mut structure = super::super::controls::StructureChanges::default();
         for (node, &prior) in candidate.bundle.nodes.iter().zip(&plan.previous) {
             let parent = parent_of(&candidate, node);
@@ -421,7 +431,7 @@ impl MountedBundle {
                 );
             }
         }
-        let containers: BTreeSet<_> = candidate
+        let containers: FxHashSet<_> = candidate
             .bundle
             .nodes
             .iter()
@@ -697,7 +707,11 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        let closing_nodes: BTreeMap<_, _> = closing
+        // Existing exits already own their motion. Only new snapshots need a transfer.
+        if closing.is_empty() {
+            return;
+        }
+        let closing_nodes: FxHashMap<_, _> = closing
             .iter()
             .enumerate()
             .flat_map(|(index, exit)| exit.nodes.iter().map(move |node| (node.node, index)))
@@ -729,17 +743,14 @@ impl MountedBundle {
         reset_focus: Vec<(fret_core::SeatId, NodeId)>,
     ) {
         let reset_sessions = std::mem::take(&mut plan.reset_sessions);
-        let remaining_positional: BTreeSet<_> = self
-            .bundle
-            .nodes
-            .iter()
-            .filter(|node| node.positional && !node.keyed_row)
-            .map(|node| node.node)
-            .collect();
         for (seat, id) in reset_focus {
             tree.recover_reset_focus(seat, id, |target| {
                 reset_sessions.contains(&target)
-                    || plan.mode.replaces_image() && remaining_positional.contains(&target)
+                    || plan.mode.replaces_image()
+                        && self.node_index(target).is_some_and(|index| {
+                            let node = &self.bundle.nodes[index];
+                            node.positional && !node.keyed_row
+                        })
             });
         }
         if plan.reset {

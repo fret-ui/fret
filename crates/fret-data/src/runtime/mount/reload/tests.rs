@@ -6,6 +6,77 @@ use super::*;
 mod relink;
 
 #[test]
+fn cold_and_staged_projection_settle_lexical_arguments_and_live_bindings() {
+    let source = r#"@fret(1)
+tokens Palette as ui { amount: Ratio = 100% }
+component Child(rtl: Bool, amount: Ratio) {
+    let local: Bool = $view.is_rtl
+    let alpha: Ratio = $ui.amount
+    row {
+        text(rtl ? "rtl" : "ltr", opacity: amount)
+        text(local ? "rtl" : "ltr", opacity: alpha)
+    }
+}
+export component Main() {
+    col &parent(direction: .rtl) @theme(patch: { $ui.amount: 50% }) {
+        Child(rtl: $view.is_rtl, amount: $ui.amount)
+        text_input(w: 120px, h: 24px)
+    }
+}"#;
+    for rtl in [false, true] {
+        let source = if rtl {
+            source.to_owned()
+        } else {
+            source.replace("(direction: .rtl)", "")
+        };
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let check = |mount: &MountedBundle, tree: &UiTree| {
+            let parent = mount.named_node("parent").unwrap();
+            let row = tree.children(parent)[0];
+            assert_eq!(tree.children(row).len(), 2);
+            for &child in tree.children(row) {
+                assert_eq!(
+                    tree.style(child).unwrap().opacity.to_bits(),
+                    0.5_f32.to_bits()
+                );
+                assert_eq!(
+                    tree.text_content(child).unwrap().as_str(),
+                    if rtl { "rtl" } else { "ltr" }
+                );
+            }
+        };
+        check(&mount, &tree);
+        assert_eq!(mount.scratch.full_projections, if rtl { 2 } else { 1 });
+        let prepared = mount
+            .prepare_structure(
+                &mut tree,
+                &mut store,
+                None,
+                None,
+                BundleReconcile {
+                    force: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let ReloadPayload::Staged { candidate, staging } = &prepared.payload else {
+            panic!("expected a staged tree")
+        };
+        check(candidate, staging);
+        assert_eq!(candidate.scratch.full_projections, if rtl { 2 } else { 1 });
+        mount
+            .publish_reconciliation(*prepared, &mut tree, &mut store)
+            .unwrap();
+        check(&mount, &tree);
+    }
+}
+
+#[test]
 fn admission_buffers_survive_reentry_cancellation_and_unwinding() {
     #[derive(Default)]
     struct Buffer(Vec<u32>);
