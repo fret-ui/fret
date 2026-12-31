@@ -1,19 +1,22 @@
 //! Document ownership, transport and reusable projections.
 
+mod transactions;
+mod transport;
+
 use crate::input::Capture;
 #[cfg(feature = "gltf")]
 use dopesheet::gltf;
 #[cfg(feature = "otio")]
 use dopesheet::otio;
 use dopesheet::{
-    ClipFieldEdit, ClipId, DocId, KeyFieldEdit, KeyId, KeyMap, MarkerFieldEdit, MarkerId,
-    MultiViewHost, PlaybackIntervals, SessionId, Tick, TickReal, TimelinePaneView, TrackId,
+    ClipFieldEdit, ClipId, DenseCurveOutput, DocId, InteractionSnapshot, KeyFieldEdit, KeyId,
+    KeyMap, MarkerFieldEdit, MarkerId, MultiViewHost, SessionId, SnapshotUpdate, Tick,
+    TimelinePaneView, TrackId,
     binary::{self, DecodeLimits},
-    eval::{CompiledCurvePlan, CurveEvalRequest, EvalInterval, EvalPolicy},
+    eval::{CompiledCurvePlan, CurveEvalRequest, EvalPolicy},
     format::{StackLabel, format_playhead_readout, format_ruler_tick},
     interaction::{
-        EditCapabilities, InputOutcome, LoopMode, PlayState, PlaybackController, SelectionSet,
-        SnapConfig, TimelineCommand, TimelineInput, TimelineSession,
+        EditCapabilities, InputOutcome, SelectionSet, SnapConfig, TimelineCommand, TimelineSession,
     },
     model::TimelineDoc,
     nle::{self, TrimEdge},
@@ -77,13 +80,15 @@ pub fn tighten_decode_limits(a: DecodeLimits, b: DecodeLimits) -> DecodeLimits {
 pub struct DopesheetPaneProjection<'a> {
     /// Last rebuilt geometry for this pane.
     pub snapshot: &'a TimelineViewSnapshot,
+    /// Sparse selection, hover and interactive controls for this exact snapshot.
+    pub interaction: &'a InteractionSnapshot,
     /// Layout and zoom used by this pane.
     pub viewport: &'a Viewport2D,
     /// Shared document, including any live preview.
     pub doc: &'a TimelineDoc,
 }
 
-/// One document, history and transport shared by all panes.
+/// One document and history across panes with shared transport by default.
 ///
 /// Each pane owns its viewport, scroll position and selection. When a published
 /// edit (including quantization with `OverwriteExisting`) merges keys, every
@@ -366,6 +371,17 @@ impl DopesheetSession {
         s.tracks.len() + s.keys.len() + s.clips.len() + s.markers.len()
     }
 
+    /// Choose dense graph output for this pane. Envelope avoids chronological point storage.
+    pub fn set_dense_curve_output(&mut self, mode: DenseCurveOutput) -> Result<bool> {
+        self.require_idle()?;
+        Ok(self.host.set_dense_curve_output(self.active, mode)?)
+    }
+
+    /// Refresh once and borrow damage, layer changes, identity and projected buffers together.
+    pub fn update_snapshot_detailed(&mut self) -> Result<SnapshotUpdate<'_>> {
+        Ok(self.host.update_snapshot_detailed(self.active)?)
+    }
+
     /// Refresh the active pane and report the layers written by incremental projection.
     pub fn update_snapshot(&mut self) -> Result<(UpdatedLayers, &TimelineViewSnapshot)> {
         Ok(self.host.update_snapshot(self.active)?)
@@ -405,6 +421,7 @@ impl DopesheetSession {
     pub fn active_projection(&self) -> DopesheetPaneProjection<'_> {
         DopesheetPaneProjection {
             snapshot: self.snapshot(),
+            interaction: &self.snapshot().interaction,
             viewport: self.viewport(),
             doc: self.doc(),
         }
@@ -415,93 +432,10 @@ impl DopesheetSession {
         let pane = self.pane(id)?;
         Ok(DopesheetPaneProjection {
             snapshot: pane.snapshot(),
+            interaction: &pane.snapshot().interaction,
             viewport: &pane.session().viewport,
             doc: self.host.doc(),
         })
-    }
-
-    /// Shared transport, mirrored to every pane on each change.
-    pub fn playback(&self) -> &PlaybackController {
-        &self.host.playback
-    }
-
-    /// Start advancing on host ticks.
-    pub fn play(&mut self) {
-        self.host.set_playback(PlaybackController {
-            state: PlayState::Playing,
-            ..*self.playback()
-        });
-    }
-
-    /// Freeze the playhead.
-    pub fn pause(&mut self) {
-        self.host.set_playback(PlaybackController {
-            state: PlayState::Paused,
-            ..*self.playback()
-        });
-    }
-
-    /// Switch between playing and paused.
-    pub fn toggle_playback(&mut self) {
-        if self.is_playing() {
-            self.pause()
-        } else {
-            self.play()
-        }
-    }
-
-    /// Whether the host should schedule another tick.
-    pub fn is_playing(&self) -> bool {
-        self.playback().state == PlayState::Playing
-    }
-
-    /// Whether this session needs another time sample from its host.
-    pub fn needs_tick(&self) -> bool {
-        self.is_playing()
-    }
-
-    /// Set the loop window for all panes.
-    pub fn set_loop_mode(&mut self, loop_mode: LoopMode) {
-        self.host.set_playback(PlaybackController {
-            loop_mode,
-            ..*self.playback()
-        });
-    }
-
-    /// Current sub-tick position.
-    pub fn playhead(&self) -> TickReal {
-        self.playback().playhead
-    }
-
-    /// Seek to an integral or fractional tick.
-    pub fn set_playhead(&mut self, tick: impl Into<TickReal>) -> EvalInterval {
-        let mut p = *self.playback();
-        let interval = p.seek(tick.into());
-        self.host.set_playback(p);
-        interval
-    }
-
-    /// Step by signed frames at the document's rational frame rate.
-    pub fn step_frames(&mut self, delta: i64) -> Result<EvalInterval> {
-        let mut p = *self.playback();
-        let interval = p.step_frame(self.doc().timebase(), delta)?;
-        self.host.set_playback(p);
-        Ok(interval)
-    }
-
-    /// Advance once per host frame. Reject negative, non-finite or unrepresentable durations.
-    pub fn advance_playback(&mut self, dt_secs: f64) -> Result<EvalInterval> {
-        Ok(self.host.step_playback(dt_secs)?)
-    }
-
-    /// Advance the shared clock once and start an ordered frame report.
-    /// Append any later [Self::set_playhead], [Self::step_frames] or
-    /// [crate::DopesheetOutcome::playback_interval] traversals with
-    /// [PlaybackIntervals::push]. The first two intervals fit inline.
-    pub fn step_playback(&mut self, dt_secs: f64) -> Result<PlaybackIntervals> {
-        let mut intervals = PlaybackIntervals::default();
-        intervals.push(self.advance_playback(dt_secs)?);
-        Ok(intervals)
     }
 
     /// Format an arbitrary tick in the active ruler units, for example for a tooltip.
@@ -526,11 +460,6 @@ impl DopesheetSession {
             &mut label,
         );
         label
-    }
-
-    pub(crate) fn dispatch(&mut self, input: TimelineInput) -> Result<InputOutcome> {
-        // MultiViewHost settles the single pending action and returns the published receipt.
-        Ok(self.host.editor(self.active)?.dispatch_input(input)?)
     }
 
     pub(crate) fn with_read_only_input(
@@ -699,37 +628,62 @@ impl DopesheetSession {
     fn apply_plan(
         &mut self,
         outcome: nle::PlanOutcome,
+        kind: dopesheet::CommitKind,
         label: &str,
     ) -> Result<Vec<nle::SplitRecord>> {
-        let Some(plan) = outcome.into_inner() else {
-            self.require_idle()?;
+        self.require_idle()?;
+        let Some(mut plan) = outcome.into_inner() else {
             return Ok(Vec::new());
         };
-        self.apply_edit(&plan.delta, label)?;
-        Ok(plan.splits)
+        // Keep the full split map available for review until the host decides.
+        let splits = if self.commit_policy() == dopesheet::CommitPolicy::Immediate {
+            std::mem::take(&mut plan.splits)
+        } else {
+            Vec::new()
+        };
+        self.host
+            .apply_edit_plan(Some(self.active), plan, kind, label)?;
+        Ok(splits)
     }
 
     /// Trim a clip edge by a signed timeline tick offset.
     pub fn trim_clip(&mut self, id: ClipId, edge: TrimEdge, delta: i64) -> Result<()> {
-        self.apply_plan(nle::plan_trim(self.doc(), id, edge, delta)?, "Trim clip")?;
+        self.apply_plan(
+            nle::plan_trim(self.doc(), id, edge, delta)?,
+            dopesheet::CommitKind::Trimmed,
+            "Trim clip",
+        )?;
         Ok(())
     }
 
     /// Move source content without changing timeline placement.
     pub fn slip_clip(&mut self, id: ClipId, delta: i64) -> Result<()> {
-        self.apply_plan(nle::plan_slip(self.doc(), id, delta)?, "Slip clip")?;
+        self.apply_plan(
+            nle::plan_slip(self.doc(), id, delta)?,
+            dopesheet::CommitKind::Edited,
+            "Slip clip",
+        )?;
         Ok(())
     }
 
     /// Move a clip together with its adjacent edit points.
     pub fn slide_clip(&mut self, id: ClipId, delta: i64) -> Result<()> {
-        self.apply_plan(nle::plan_slide(self.doc(), id, delta)?, "Slide clip")?;
+        self.apply_plan(
+            nle::plan_slide(self.doc(), id, delta)?,
+            dopesheet::CommitKind::Moved,
+            "Slide clip",
+        )?;
         Ok(())
     }
 
-    /// Split at an absolute tick, returning the resulting identities.
+    /// Split at an absolute tick. Immediate commits return the resulting identities.
+    /// For deferred edits inspect the pending transaction's edit plan before approval.
     pub fn split_clip(&mut self, id: ClipId, at: Tick) -> Result<Vec<nle::SplitRecord>> {
-        self.apply_plan(nle::plan_split(self.doc(), id, at)?, "Split clip")
+        self.apply_plan(
+            nle::plan_split(self.doc(), id, at)?,
+            dopesheet::CommitKind::Inserted,
+            "Split clip",
+        )
     }
 
     /// Encode committed content as a .dsbin archive.

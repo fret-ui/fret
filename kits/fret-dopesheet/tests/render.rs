@@ -4,7 +4,7 @@
 use dopesheet::{
     DocId, DopesheetWorkspace, FLICKS_PER_SECOND, FrameRate, PayloadId, Tick, TickRange,
     curve::{CurveModifier, Interpolation, KeyTangent, TangentMode, WaveBlend, WaveShape},
-    interaction::{LoopMode, Modifiers, PointerButton, TimelineInput},
+    interaction::{Modifiers, PointerButton, TimelineInput},
     model::{
         Clip, ClipLoopMode, ClipPlacementPolicy, ClipTimeWarp, ClipTrack, CurveKey, CurveTrack,
         DiscreteTrack, Marker, MarkerTrack, TrackKind,
@@ -151,9 +151,9 @@ fn scene(mode: ViewMode) -> DopesheetWorkspace {
         .unwrap();
     }
     ws.sync_session().unwrap();
+    ws.seek(ms(5220).into());
+    ws.set_loop_range(Some(range(1400, 5600)));
     let session = ws.session_mut();
-    session.playback.playhead = ms(5220).into();
-    session.playback.loop_mode = LoopMode::Range(range(1400, 5600));
     let key = selected.unwrap();
     session.selection.keys.push(key);
     session.selection.tracks.push(key.0);
@@ -300,7 +300,7 @@ fn shared_sheet_and_curve_render_one_clock_and_unit_labels() {
             ..sheet
         })
         .unwrap();
-    session.set_loop_mode(ws.playback().loop_mode);
+    session.set_loop_mode(ws.playback().loop_mode());
     session.set_playhead(ms(5220));
     let summary = DopesheetA11ySummary::new(
         &session,
@@ -368,7 +368,7 @@ fn split_captures() {
             .iter()
             .any(|seg| seg.reversed && seg.lap != 0)
     );
-    assert!(s.tangent_handles.len() >= 2);
+    assert!(s.interaction.tangent_handles.len() >= 2);
     assert!(
         s.curve_segments
             .iter()
@@ -450,7 +450,7 @@ fn split_gpu_replaces_per_edge_transforms_and_cpu_fallback_restores_pixels() {
         }
     }
     assert_eq!(transforms, 1, "only the enclosing pane translates");
-    assert!(curves > 0 && segments > ws.snapshot().tangent_handles.len());
+    assert!(curves > 0 && segments > ws.snapshot().interaction.tangent_handles.len());
     renderer.gpu.materials = CanvasMaterials::default();
     render(&ws, &mut renderer, &mut list);
     assert!(
@@ -475,7 +475,7 @@ fn warmed_projection_and_replay_allocate_nothing() {
         for scrub in [false, true] {
             let mut frame = |i: i64| {
                 if scrub {
-                    ws.session_mut().playback.playhead = ms(1200 + i * 50).into();
+                    ws.seek(ms(1200 + i * 50).into());
                 }
                 ws.rebuild_snapshot().unwrap();
                 render(&ws, &mut r, &mut list);
@@ -624,6 +624,9 @@ fn view_local_changes_invalidate_same_publication() {
 
 #[test]
 fn dense_m4_bins_cover_extrema() {
+    use dopesheet::{DenseCurveOutput, VisibleM4Span};
+    use fret_canvas::CanvasMaterials;
+    use fret_render::{DrawCmd, MaterialId};
     let mut ws = DopesheetWorkspace::new(
         DocId(44),
         Viewport2D {
@@ -646,17 +649,114 @@ fn dense_m4_bins_cover_extrema() {
             ))
             .unwrap();
     }
-    ws.doc_mut()
+    let key = curve.dense_to_key()[250];
+    let track = ws
+        .doc_mut()
         .add_track(None, TrackKind::Curve(curve))
         .unwrap();
-    assert!(!ws.rebuild_snapshot().unwrap().m4_strips.is_empty());
+    assert_eq!(size_of::<VisibleM4Span>(), 16);
     let mut list = DrawList::new();
     let mut r = DopesheetRenderer::default();
     r.style.modifier_fill = Color::WHITE;
     r.style.curve_width = 0.0;
+    let mut envelopes = Vec::new();
+    for mode in [
+        DenseCurveOutput::Polyline,
+        DenseCurveOutput::Envelope,
+        DenseCurveOutput::Both,
+    ] {
+        ws.set_dense_curve_output(mode).unwrap();
+        let s = ws.rebuild_snapshot().unwrap();
+        assert_eq!(s.m4_strips.is_empty(), mode == DenseCurveOutput::Envelope);
+        assert_eq!(s.m4_points.is_empty(), mode == DenseCurveOutput::Envelope);
+        let spans = s.m4_spans_for(0);
+        assert_eq!(spans, s.m4_spans_for_track(track));
+        assert_eq!(spans.is_empty(), mode == DenseCurveOutput::Polyline);
+        let expected: Vec<_> = spans
+            .iter()
+            .map(|s| Rect::new(s.x0, s.min_y, s.x1 - s.x0, s.max_y - s.min_y))
+            .collect();
+        for materials in [
+            CanvasMaterials::default(),
+            CanvasMaterials::default()
+                .with_segment(MaterialId(1))
+                .with_curve(MaterialId(2)),
+        ] {
+            r.gpu.materials = materials;
+            render(&ws, &mut r, &mut list);
+            let buf = pixels(&list);
+            assert!(count(&buf, 60, 128, Color::WHITE) > 3000);
+            if mode != DenseCurveOutput::Polyline {
+                let quads: Vec<_> = list
+                    .commands()
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCmd::SdfQuad { bounds, fill, .. } if *fill == Color::WHITE => {
+                            Some(*bounds)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(quads, expected);
+                envelopes.push(buf);
+            }
+            if mode == DenseCurveOutput::Envelope {
+                // Invalidate retained paint each time to measure span emission as well as replay.
+                let stats = allocation_counter::measure(|| {
+                    for i in 0..16 {
+                        ws.seek(ms(i * 10).into());
+                        ws.rebuild_snapshot().unwrap();
+                        r.gpu.generation += 1;
+                        render(&ws, &mut r, &mut list);
+                    }
+                });
+                assert_eq!((stats.bytes_total, stats.count_total), (0, 0));
+                ws.seek(ms(0).into());
+                ws.rebuild_snapshot().unwrap();
+            }
+        }
+    }
+    assert!(envelopes.windows(2).all(|pair| pair[0] == pair[1]));
+    ws.set_dense_curve_output(DenseCurveOutput::Envelope)
+        .unwrap();
+    let rev = ws
+        .rebuild_snapshot()
+        .unwrap()
+        .layer_revisions
+        .static_content;
+    ws.session_mut().selection.keys.push((track, key));
+    let update = ws.update_snapshot_detailed().unwrap();
+    assert!(!update.full_rebuild && update.layers.selection);
+    let s = update.snapshot;
+    assert_eq!(s.layer_revisions.static_content, rev);
+    assert!(s.graph_keys.is_empty());
+    assert_eq!(s.interaction.selected_dense_graph_keys, [0]);
+    let [x, y] = s.interaction.dense_graph_keys[0].position_px;
+    render(&ws, &mut r, &mut list);
+    assert!(matches_color(
+        &pixel(&pixels(&list), x as usize, y as usize),
+        r.style.selected_key
+    ));
+    ws.handle_input(TimelineInput::PointerMove {
+        pointer_px: (x + 24., y),
+        modifiers: Default::default(),
+    })
+    .unwrap();
+    let update = ws.update_snapshot_detailed().unwrap();
+    assert!(update.layers.hover && !update.layers.selection);
+    assert_eq!(update.snapshot.layer_revisions.static_content, rev);
+    let state = &update.snapshot.interaction;
+    let hovered = state.hovered_indices.dense_graph_key.unwrap() as usize;
+    assert!(!state.is_dense_graph_key_selected(hovered));
+    let pos = state.dense_graph_keys[hovered].position_px;
     render(&ws, &mut r, &mut list);
     let buf = pixels(&list);
-    assert!(count(&buf, 60, 128, Color::WHITE) > 3000);
+    for [x, y] in [[x, y], pos] {
+        assert!(matches_color(
+            &pixel(&buf, x as usize, y as usize),
+            r.style.selected_key
+        ));
+    }
 }
 
 #[test]

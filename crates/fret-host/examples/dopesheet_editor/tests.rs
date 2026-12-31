@@ -116,7 +116,7 @@ impl Workspace {
     }
     fn send(&mut self, event: InputEvent) -> Result<()> {
         self.app
-            .route(0, &mut self.views[0], InputDeviceId::DEFAULT, &event)?;
+            .route_and_record(0, &mut self.views[0], InputDeviceId::DEFAULT, &event)?;
         Ok(())
     }
     fn drag(&mut self, delta: f32) -> Result<[f32; 2]> {
@@ -206,7 +206,7 @@ fn live_drag_cancel_commit_and_inspector_edit_share_one_history() -> Result<()> 
     assert!(w.value(0, "ds.selected_key").as_object().is_some());
     assert_eq!(w.value(1, "ds.can_undo"), &UiValue::Bool(true));
     w.app
-        .action(0, &w.views[0], "sheet.value", &UiValue::F64(0.75))?;
+        .action_and_record(0, &w.views[0], "sheet.value", &UiValue::F64(0.75))?;
     let edited = w.peer();
     assert_ne!(edited[1], moved[1]);
     for (cmd, expected) in [
@@ -215,7 +215,8 @@ fn live_drag_cancel_commit_and_inspector_edit_share_one_history() -> Result<()> 
         ("redo", moved),
         ("redo", edited),
     ] {
-        w.app.action(1, &w.views[1], "sheet.command", &cmd.into())?;
+        w.app
+            .action_and_record(1, &w.views[1], "sheet.command", &cmd.into())?;
         assert_eq!(w.peer(), expected);
     }
     Ok(())
@@ -328,7 +329,7 @@ fn losing_tree_capture_reverts_preview_and_inspector_click_edits_the_peer() -> R
         Some(SECOND / 4)
     );
     w.app
-        .action(1, &w.views[1], "sheet.command", &"undo".into())?;
+        .action_and_record(1, &w.views[1], "sheet.command", &"undo".into())?;
     assert_eq!(w.peer(), start);
     w.frame(0.)?;
     w.click("ds_increase")?;
@@ -388,19 +389,22 @@ fn header_identity_survives_disclosure_and_shared_visibility_changes() -> Result
     let group = id(0);
     let track = id(1);
     for count in [2, 10] {
-        w.app.action(0, &w.views[0], "sheet.collapse", &group)?;
+        w.app
+            .action_and_record(0, &w.views[0], "sheet.collapse", &group)?;
         w.frame(0.)?;
         assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), count);
         assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 10);
     }
-    w.app.action(0, &w.views[0], "sheet.select", &track)?;
+    w.app
+        .action_and_record(0, &w.views[0], "sheet.select", &track)?;
     w.frame(0.)?;
     assert_eq!(w.value(0, "ds.selection_count").as_i64(), Some(1));
-    w.app.action(0, &w.views[0], "sheet.visibility", &track)?;
+    w.app
+        .action_and_record(0, &w.views[0], "sheet.visibility", &track)?;
     w.frame(0.)?;
     assert_eq!(w.value(1, "ds.tracks").as_list().unwrap().len(), 9);
     w.app
-        .action(1, &w.views[1], "sheet.command", &"show_all".into())?;
+        .action_and_record(1, &w.views[1], "sheet.command", &"show_all".into())?;
     w.frame(0.)?;
     assert_eq!(w.value(0, "ds.tracks").as_list().unwrap().len(), 10);
     Ok(())
@@ -415,7 +419,8 @@ fn rig_lock_prevents_every_dolly_inspector_edit_and_history_entry() -> Result<()
         .as_object()
         .unwrap()["id"]
         .clone();
-    w.app.action(0, &w.views[0], "sheet.lock", &group)?;
+    w.app
+        .action_and_record(0, &w.views[0], "sheet.lock", &group)?;
     w.frame(0.)?;
     let rows = w.value(0, "ds.tracks").as_list().unwrap();
     let dolly = rows[1].as_object().unwrap();
@@ -434,7 +439,7 @@ fn rig_lock_prevents_every_dolly_inspector_edit_and_history_entry() -> Result<()
         ("sheet.interpolation", "linear".into()),
         ("sheet.tangent", "free".into()),
     ] {
-        w.app.action(0, &w.views[0], action, &payload)?;
+        w.app.action_and_record(0, &w.views[0], action, &payload)?;
     }
     w.frame(0.)?;
     assert_eq!(w.value(0, "ds.selected_key"), &selected);
@@ -564,18 +569,20 @@ fn shift_extends_selection_and_canvas_exit_clears_hover() -> Result<()> {
             w.app
                 .session
                 .snapshot()
-                .dopesheet_keys
-                .iter()
-                .any(|k| k.hovered)
+                .interaction
+                .hovered_indices
+                .dopesheet_key
+                .is_some()
         );
         w.send(exit)?;
         assert!(
-            !w.app
+            w.app
                 .session
                 .snapshot()
-                .dopesheet_keys
-                .iter()
-                .any(|k| k.hovered)
+                .interaction
+                .hovered_indices
+                .dopesheet_key
+                .is_none()
         );
     }
     Ok(())
@@ -632,13 +639,16 @@ fn presentation_drains_scrub_advance_and_stop_in_order() -> Result<()> {
     })?;
     w.release(point)?;
     w.app.session.play();
+    let target = w.app.session.playhead();
     w.frame(0.125)?;
-    assert_eq!(
-        w.consumed.iter().map(|i| i.mode).collect::<Vec<_>>(),
-        [Seek, Advance]
-    );
+    assert_eq!(w.app.session.playhead(), target);
+    let mut modes = w.consumed.iter().map(|i| i.mode).collect::<Vec<_>>();
+    w.frame(0.125)?;
+    modes.extend(w.consumed.iter().map(|i| i.mode));
+    assert_eq!(modes, [Seek, Advance]);
+    assert_eq!(w.consumed[0].start, target);
     w.app
-        .action(0, &w.views[0], "sheet.command", &"stop".into())?;
+        .action_and_record(0, &w.views[0], "sheet.command", &"stop".into())?;
     w.frame(0.125)?;
     assert_eq!(w.consumed.len(), 1);
     assert_eq!(w.consumed[0].mode, Seek);
@@ -674,7 +684,7 @@ fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
     let mut w = Workspace::new()?;
     for (i, mode, scale) in [(0, "sheet", 16.), (0, "split", 16.), (1, "curve", 32.)] {
         w.app
-            .action(i, &w.views[i], "sheet.command", &mode.into())?;
+            .action_and_record(i, &w.views[i], "sheet.command", &mode.into())?;
         let frame = |w: &mut Workspace| w.frame_at_size(0., [WIDTH as f32, 265.], scale);
         frame(&mut w)?;
         frame(&mut w)?;
@@ -710,7 +720,7 @@ fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
         ] {
             assert!(
                 w.app
-                    .route(i, &mut w.views[i], InputDeviceId::DEFAULT, &event)?
+                    .route_and_record(i, &mut w.views[i], InputDeviceId::DEFAULT, &event)?
             );
             frame(&mut w)?;
         }
@@ -789,5 +799,22 @@ fn both_panes_drop_gpu_payloads_on_fallback_and_rebind_reused_ids() -> Result<()
                 .all(|p| p.renderer.gpu.materials.is_empty())
         );
     }
+    Ok(())
+}
+
+#[test]
+fn equal_position_seek_discards_only_one_dock_delta() -> Result<()> {
+    let mut w = Workspace::new()?;
+    w.app.session.play();
+    w.frame(0.25)?;
+    let position = w.app.session.playhead();
+    w.app.session.set_playhead(position);
+    w.frame(0.25)?;
+    assert_eq!(w.app.session.playhead(), position);
+    w.frame(0.25)?;
+    assert_eq!(
+        w.app.session.playhead().round_tick(),
+        Some(Tick(SECOND * 7 / 4))
+    );
     Ok(())
 }

@@ -159,7 +159,12 @@ struct PaintFrame {
 struct RetainedLayers {
     frame: Option<PaintFrame>,
     revisions: Option<LayerRevisions>,
+    background: DrawList,
+    selected_rows: DrawList,
     base: DrawList,
+    selection: DrawList,
+    accents: DrawList,
+    controls: DrawList,
     details: DrawList,
     overlay: DrawList,
     playhead: DrawList,
@@ -253,11 +258,13 @@ impl DopesheetRenderer {
             let base = &mut layers.base;
             base.clear();
             layers.details.clear();
-            quad(base, canvas, style.background);
+            let background = &mut layers.background;
+            background.clear();
+            quad(background, canvas, style.background);
             if let Some(area) = sheet {
-                clip(base, area);
-                sheet::rows(base, snapshot, viewport, style);
-                base.push(DrawCmd::PopClip);
+                clip(background, area);
+                sheet::rows(background, snapshot, viewport, style);
+                background.push(DrawCmd::PopClip);
             }
             axes::ruler(base, snapshot, viewport, doc, self.work_range, style);
             if let Some(area) = sheet {
@@ -281,19 +288,76 @@ impl DopesheetRenderer {
                     &mut self.painter,
                     &mut self.path,
                 );
-                axes::value_labels(base, ticks, snapshot.y_axis_info.unit, area, style);
-                graph::controls(base, snapshot, style, gpu);
+                let details = &mut layers.details;
+                clip(details, area);
+                axes::value_labels(details, ticks, snapshot.y_axis_info.unit, area, style);
+                for k in &snapshot.graph_keys {
+                    sheet::key(details, k.position_px, k.interpolation, false, style);
+                }
+                details.push(DrawCmd::PopClip);
                 base.push(DrawCmd::PopClip);
                 if sheet.is_some() {
                     quad(base, Rect::new(0.0, area.y - 1.0, w, 2.0), style.divider);
                 }
             }
+            compact(background);
             compact(base);
             compact(&mut layers.details);
         }
-        if previous.is_none_or(|old| old.non_playhead != revisions.non_playhead)
-            && (static_dirty || previous.is_some_and(|old| old.overlay != revisions.overlay))
-        {
+        if static_dirty || previous.is_some_and(|old| old.selection != revisions.selection) {
+            let rows = &mut layers.selected_rows;
+            let selection = &mut layers.selection;
+            let accents = &mut layers.accents;
+            accents.clear();
+            rows.clear();
+            selection.clear();
+            if let Some(area) = sheet {
+                clip(rows, area);
+                clip(selection, area);
+                sheet::selection(rows, selection, snapshot, &frame);
+                clip(accents, area);
+                for &i in &snapshot.interaction.selected_clips {
+                    sheet::clip_outline(accents, &snapshot.clips[i as usize], style);
+                }
+                accents.push(DrawCmd::PopClip);
+                rows.push(DrawCmd::PopClip);
+                selection.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = graph {
+                clip(selection, area);
+                graph::selection(
+                    selection,
+                    snapshot,
+                    &frame,
+                    area,
+                    &mut self.painter,
+                    &mut self.path,
+                );
+                selection.push(DrawCmd::PopClip);
+                clip(accents, area);
+                graph::selected_keys(accents, snapshot, style);
+                accents.push(DrawCmd::PopClip);
+            }
+            compact(accents);
+            compact(rows);
+            compact(selection);
+        }
+        if static_dirty || previous.is_some_and(|old| old.interaction != revisions.interaction) {
+            let controls = &mut layers.controls;
+            controls.clear();
+            if let Some(area) = sheet {
+                clip(controls, area);
+                sheet::controls(controls, snapshot, style);
+                controls.push(DrawCmd::PopClip);
+            }
+            if let Some(area) = graph {
+                clip(controls, area);
+                graph::controls(controls, snapshot, style, gpu);
+                controls.push(DrawCmd::PopClip);
+            }
+            compact(controls);
+        }
+        if static_dirty || previous.is_some_and(|old| old.overlay != revisions.overlay) {
             let out = &mut layers.overlay;
             out.clear();
             if let Some(area) = sheet {
@@ -335,7 +399,10 @@ impl DopesheetRenderer {
                 effect: None,
             });
         }
+        append(out, &layers.background);
+        append(out, &layers.selected_rows);
         append(out, &layers.base);
+        append(out, &layers.selection);
         if let Some(area) = sheet.and_then(|r| r.intersection(visible))
             && let Some(media) = &mut self.media
         {
@@ -349,6 +416,8 @@ impl DopesheetRenderer {
             );
         }
         append(out, &layers.details);
+        append(out, &layers.controls);
+        append(out, &layers.accents);
         append(out, &layers.overlay);
         append(out, &layers.playhead);
         if opacity < 1.0 {
@@ -583,7 +652,8 @@ mod tests {
                 p2: [840., 50.],
                 p3: [900., 460.],
                 color_token: 0,
-                selected: false,
+                endpoints: Default::default(),
+                origin: Default::default(),
             });
         let mut renderer = DopesheetRenderer::default();
         let mut list = DrawList::new();
@@ -693,6 +763,94 @@ mod tests {
             assert_eq!(paint(None), plain);
         });
         assert_eq!(stats.count_total, 0);
+    }
+
+    #[test]
+    fn hover_and_selection_retain_static_draw_lists() {
+        use dopesheet::{TimelineCommand, TimelineInput};
+        let viewport = Viewport2D {
+            mode: ViewMode::Split {
+                split_ratio: 0.5,
+                y_mode: Default::default(),
+            },
+            ..Default::default()
+        };
+        let mut doc = TimelineDoc::new(DocId(1));
+        let mut curve = CurveTrack::default();
+        for i in 1..=2 {
+            curve
+                .insert_key(CurveKey::new(
+                    Tick(FLICKS_PER_SECOND * i),
+                    0.,
+                    Default::default(),
+                ))
+                .unwrap();
+        }
+        doc.add_track(None, TrackKind::Curve(curve)).unwrap();
+        let mut session = DopesheetSession::from_doc(doc, viewport).unwrap();
+        let key = session.rebuild_snapshot().unwrap().dopesheet_keys[0];
+        let mut renderer = DopesheetRenderer::default();
+        renderer.gpu.materials = materials();
+        let mut list = DrawList::new();
+        let mut paint = |s: &mut DopesheetSession| {
+            s.rebuild_snapshot().unwrap();
+            list.clear();
+            renderer.render_snapshot(
+                s.snapshot(),
+                s.doc(),
+                s.viewport(),
+                Rect::new(0., 0., 960., 480.),
+                1.,
+                &mut list,
+            );
+            let l = &renderer.layers;
+            (
+                [
+                    l.background.cache_key(),
+                    l.base.cache_key(),
+                    l.details.cache_key(),
+                ],
+                (l.selection.cache_key(), l.accents.cache_key()),
+                l.controls.cache_key(),
+            )
+        };
+        let (base, selection, controls) = paint(&mut session);
+        let hover = |s: &mut DopesheetSession, x| {
+            s.dispatch_input(TimelineInput::PointerMove {
+                pointer_px: (x, key.row_y_px),
+                modifiers: Default::default(),
+            })
+            .unwrap();
+        };
+        hover(&mut session, key.x_px);
+        let (after, selected, hovered) = paint(&mut session);
+        assert_eq!(after, base);
+        assert_eq!(selection, selected);
+        assert_ne!(controls, hovered);
+        session.execute_command(TimelineCommand::SelectAll).unwrap();
+        let (after, selected, _) = paint(&mut session);
+        assert_eq!(after, base);
+        assert_ne!(selection, selected);
+        // The first hit test after SelectAll prepares the engine's selection scratch.
+        // Even on that transition the projection and drawing must reuse their buffers.
+        hover(&mut session, key.x_px + 30.);
+        let transition = allocation_counter::measure(|| {
+            let (after, selection, _) = paint(&mut session);
+            assert_eq!(after, base);
+            assert_eq!(selection, selected);
+        });
+        assert_eq!(transition.bytes_total, 0);
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                for x in [key.x_px, key.x_px + 30.] {
+                    hover(&mut session, x);
+                    let (after, selection, _) = paint(&mut session);
+                    assert_eq!(after, base);
+                    assert_eq!(selection, selected);
+                }
+            }
+        });
+        assert_eq!(allocations.bytes_total, 0);
     }
 
     #[test]

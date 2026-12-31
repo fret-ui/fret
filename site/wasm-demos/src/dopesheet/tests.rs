@@ -102,6 +102,7 @@ fn curve_handles_follow_selected_key_and_undo() {
         .app
         .session
         .snapshot()
+        .interaction
         .tangent_handles
         .iter()
         .find(|h| h.handle_px[0] > h.knot_px[0])
@@ -238,6 +239,20 @@ fn themes_repaint_both_chrome_and_canvas() {
 }
 
 #[test]
+fn dense_preset_switches_between_native_envelopes_and_editable_keys_on_resize() {
+    let mut session = scene::session(true, (80., 400.)).unwrap();
+    let narrow = session.snapshot();
+    assert!(!narrow.m4_spans.is_empty());
+    assert!(narrow.m4_strips.is_empty() && narrow.m4_points.is_empty());
+    assert!(narrow.graph_keys.is_empty());
+    session.set_viewport_size(1200., 400.).unwrap();
+    session.rebuild_snapshot().unwrap();
+    let wide = session.snapshot();
+    assert_eq!(wide.graph_keys.len(), 10_000);
+    assert!(wide.m4_spans.is_empty());
+}
+
+#[test]
 fn dense_preset_publishes_ten_thousand_editable_keys() {
     let mut web = studio();
     web.set_preset("dense").unwrap();
@@ -319,4 +334,18 @@ fn seeking_while_playing_resets_raf_baseline() {
     // Subsequent RAF advances cleanly from the seeked playhead.
     web.tick(12_120.).unwrap();
     assert!((seconds(&web) - seeked - 0.02).abs() < 1e-5);
+}
+
+#[test]
+fn programmatic_seek_to_the_same_tick_discards_elapsed_transport_time() {
+    let mut web = studio();
+    web.command("play").unwrap();
+    web.tick(1000.).unwrap();
+    web.tick(1010.).unwrap();
+    let position = web.app.session.playhead();
+    web.app.session.set_playhead(position);
+    web.tick(2410.).unwrap();
+    assert_eq!(web.app.session.playhead(), position);
+    web.tick(2420.).unwrap();
+    assert!(web.app.session.playhead() > position);
 }

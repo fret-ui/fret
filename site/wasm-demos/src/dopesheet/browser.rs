@@ -54,21 +54,6 @@ impl HostedSurface {
     }
 }
 
-// Records whether host-side input or commands explicitly moved the playhead,
-// without allocating a playback-interval log the browser never consumes.
-#[derive(Default)]
-struct SeekTracker {
-    seeked: bool,
-}
-impl SeekTracker {
-    fn push<T>(&mut self, _: T) {
-        self.seeked = true;
-    }
-    fn take(&mut self) -> bool {
-        std::mem::take(&mut self.seeked)
-    }
-}
-
 // The native routing and overlay hooks address panes by index. A web view
 // projects both halves of Split through one canvas and one selection.
 struct Editor {
@@ -77,7 +62,6 @@ struct Editor {
     painting: usize,
     input: DopesheetInput,
     gesture: Option<Gesture>,
-    intervals: SeekTracker,
 }
 
 impl Editor {
@@ -152,6 +136,7 @@ pub struct DopesheetWeb {
     size: Size,
     epoch: u64,
     last_raf_ns: Option<u64>,
+    transport_sample: Option<(u64, u64)>,
     painted: u64,
     damage: DamageRegion,
     draw_calls: Option<u32>,
@@ -263,7 +248,6 @@ impl DopesheetWeb {
                 painting: 0,
                 input: DopesheetInput::new(),
                 gesture: None,
-                intervals: SeekTracker::default(),
             },
             ui: HostedSurface {
                 tree,
@@ -278,6 +262,7 @@ impl DopesheetWeb {
             size: Size::with_max_edge(1440., 800., 1., 4096),
             epoch: 0,
             last_raf_ns: None,
+            transport_sample: None,
             painted: 0,
             damage: DamageRegion::FULL,
             draw_calls: None,
@@ -297,19 +282,12 @@ impl DopesheetWeb {
         self.draw_calls = None;
     }
     fn dispatch(&mut self, event: InputEvent) -> Result<bool, String> {
-        let was_playing = self.app.session.is_playing();
-        let prev_playhead = self.app.session.playhead();
-        let consumed = self.route_event(event).map_err(|e| e.to_string())?;
-        let seeked = self.app.intervals.take() || self.app.session.playhead() != prev_playhead;
-        if was_playing != self.app.session.is_playing() || seeked {
-            self.last_raf_ns = None;
-        }
-        Ok(consumed)
+        self.route_event(event).map_err(|e| e.to_string())
     }
     fn route_event(&mut self, event: InputEvent) -> Result<bool> {
         let ui = &mut self.ui;
         let app = &mut self.app;
-        let routed = app.route(0, ui, InputDeviceId::DEFAULT, &event)?;
+        let (routed, _) = app.route(0, ui, InputDeviceId::DEFAULT, &event)?;
         if routed && !matches!(event, InputEvent::WindowFocus(_)) {
             return Ok(true);
         }
@@ -364,7 +342,7 @@ impl DopesheetWeb {
                 _ => "sheet",
             },
             playing: s.is_playing(),
-            looping: s.playback().loop_mode.range().is_some(),
+            looping: s.playback().loop_mode().range().is_some(),
             snapping: s.view().snap_config.enabled_time,
             selected: s.selection().keys.len(),
             timecode: self
@@ -374,7 +352,7 @@ impl DopesheetWeb {
                 .and_then(|p| self.ui.store.get(p))
                 .and_then(UiValue::as_str)
                 .unwrap_or_default(),
-            visible_curves: s.snapshot().curve_segments.len(),
+            visible_curves: s.snapshot().curve_segments.len() + s.snapshot().m4_spans.len(),
             draw_commands: self.ui.list.commands().len(),
             custom_materials: usize::from(materials.segment.is_some())
                 + usize::from(materials.curve.is_some()),
@@ -416,15 +394,9 @@ impl DopesheetWeb {
         }
     }
     pub fn command(&mut self, id: &str) -> Result<(), String> {
-        let was_playing = self.app.session.is_playing();
-        let prev_playhead = self.app.session.playhead();
         self.app
             .action(0, &self.ui, "sheet.command", &id.into())
             .map_err(|e| e.to_string())?;
-        let seeked = self.app.intervals.take() || self.app.session.playhead() != prev_playhead;
-        if was_playing != self.app.session.is_playing() || seeked {
-            self.last_raf_ns = None;
-        }
         Ok(())
     }
     pub fn set_mode(&mut self, mode: &str) -> Result<(), String> {
@@ -591,10 +563,17 @@ impl DopesheetWeb {
             pane.renderer.gpu.scale_factor = self.size.scale;
             pane.dirty = true;
         }
-        if self.app.session.is_playing() && elapsed > 0. {
+        // UI time remains monotonic even when a seek or playback toggle starts
+        // a new transport sample. Equal-position seeks also reset this baseline.
+        let sample = (
+            self.app.session.playhead_seek_revision(),
+            self.app.session.transport_revisions().state,
+        );
+        let continuous = self.transport_sample.replace(sample) == Some(sample);
+        if continuous && self.app.session.is_playing() && elapsed > 0. {
             self.app
                 .session
-                .step_playback(elapsed)
+                .advance_playback(elapsed)
                 .map_err(|e| e.to_string())?;
             self.app.refresh(0).map_err(|e| e.to_string())?;
         }

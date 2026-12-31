@@ -673,7 +673,7 @@ fn shared_frame_reports_one_advance_and_a_scrub_inline() {
     assert_eq!(stats.count_total, 0);
     e.up(80., 10.);
     e.s.activate_pane(b).unwrap();
-    assert_eq!(e.s.view().playback.playhead, Tick(80).into());
+    assert_eq!(e.s.view().playback().playhead(), Tick(80).into());
 }
 
 #[test]
@@ -1153,6 +1153,7 @@ fn tangent_drag_reports_only_the_grabbed_key_across_multi_selections() {
         let handle =
             e.s.rebuild_snapshot()
                 .unwrap()
+                .interaction
                 .tangent_handles
                 .iter()
                 .find(|h| (h.track_id, h.key_id) == first && h.handle_px[0] > h.knot_px[0])
@@ -1185,6 +1186,7 @@ fn tangent_handle_drag_uses_preview_and_undo() {
     let handle =
         e.s.rebuild_snapshot()
             .unwrap()
+            .interaction
             .tangent_handles
             .iter()
             .find(|h| h.handle_px[0] > h.knot_px[0])
@@ -2487,6 +2489,7 @@ fn primary_modifier_toggles_hovered_tangent_once() {
         let [x, y] =
             e.s.rebuild_snapshot()
                 .unwrap()
+                .interaction
                 .tangent_handles
                 .iter()
                 .find(|h| h.key_id == b.key_id && h.handle_px[0] < x)
@@ -2645,3 +2648,6 @@ fn pinch_during_active_keyframe_drag_is_ignored_without_aborting_edit_commit() {
     assert!(released.committed.is_some());
     assert_eq!(e.times(), [Tick(140), Tick(200)]);
 }
+
+#[path = "interaction/host.rs"]
+mod host;

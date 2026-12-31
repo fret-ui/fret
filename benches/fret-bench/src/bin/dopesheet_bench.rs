@@ -118,6 +118,7 @@ fn document() -> TimelineDoc {
 fn viewport(i: usize) -> Viewport2D {
     let phase = i as f64 * std::f64::consts::TAU / 64.;
     Viewport2D {
+        dense_curve_output: fret_dopesheet::dopesheet::DenseCurveOutput::Envelope,
         mode: ViewMode::Split {
             split_ratio: 0.22,
             y_mode: YAxisMode::Raw,
@@ -184,7 +185,7 @@ impl Scene {
     }
 
     // Inspect one complete frame outside the sampling window. Match both bounds
-    // to the same round stroke, AA fringe and graph clip in physical pixels.
+    // to the same stroke, AA fringe and graph clip in physical pixels.
     fn observe(&self) -> Geometry {
         let snapshot = self.session.snapshot();
         let style = self.renderer.style;
@@ -196,25 +197,29 @@ impl Scene {
                 .map_or(0., |r| f64::from(r.width * r.height * SCALE * SCALE))
         };
         let mut counts = Geometry {
-            m4_strips: snapshot.m4_strips.len(),
+            m4_spans: snapshot.m4_spans.len(),
+            coalesced_columns: snapshot
+                .m4_spans
+                .iter()
+                .map(|span| ((span.x1 - span.x0) as usize).saturating_sub(1))
+                .sum(),
             ..Default::default()
         };
-        for &segment in &snapshot.curve_segments {
+        assert!(snapshot.m4_strips.is_empty() && snapshot.m4_points.is_empty());
+        for (i, &segment) in snapshot.curve_segments.iter().enumerate() {
             match segment {
-                VisibleCurveSegment::CubicBezier {
-                    p0,
-                    p1,
-                    p2,
-                    p3,
-                    selected,
-                    ..
-                } => {
+                VisibleCurveSegment::CubicBezier { p0, p1, p2, p3, .. } => {
                     counts.cubic += 1;
                     let points = [p0, p1, p2, p3];
+                    let selected = snapshot.interaction.is_curve_segment_selected(i);
                     let width = style.curve_width * if selected { 1.35 } else { 1. };
-                    let curve =
-                        SdfCurveInstance::new(points, width, StrokeLineCap::Round, Color::WHITE)
-                            .unwrap();
+                    let ends = segment.endpoints();
+                    let cap = if ends.start.is_authored_cap() && ends.end.is_authored_cap() {
+                        StrokeLineCap::Round
+                    } else {
+                        StrokeLineCap::Butt
+                    };
+                    let curve = SdfCurveInstance::new(points, width, cap, Color::WHITE).unwrap();
                     counts.tight_px += area(curve.bounds(SCALE).unwrap());
                     let pad = (width * 0.5).max(0.5 / SCALE) + 2. / SCALE;
                     let extent = |axis: usize| {
@@ -253,9 +258,8 @@ impl Scene {
                         counts.curve_instances += 1;
                     }
                 }
-                DrawCmd::SdfQuad { fill, bounds, .. } if *fill == style.modifier_fill => {
+                DrawCmd::SdfQuad { fill, .. } if *fill == style.modifier_fill => {
                     counts.envelope_quads += 1;
-                    counts.coalesced_columns += bounds.width as usize - 1;
                 }
                 DrawCmd::PushTransform(_) => counts.transforms += 1,
                 _ => (),
@@ -267,8 +271,8 @@ impl Scene {
         );
         assert!(
             counts.modified_polylines >= 2
-                && counts.m4_strips >= 2
-                && counts.envelope_quads > 0
+                && counts.m4_spans >= 2
+                && counts.envelope_quads >= counts.m4_spans
                 && counts.coalesced_columns > 0,
             "{counts:?}"
         );
@@ -291,7 +295,7 @@ struct Geometry {
     step: usize,
     polyline: usize,
     modified_polylines: usize,
-    m4_strips: usize,
+    m4_spans: usize,
     envelope_quads: usize,
     coalesced_columns: usize,
     curve_instances: usize,
@@ -507,8 +511,8 @@ mod tests {
                 gpu.session.snapshot().curve_segments
             );
             assert_eq!(
-                stock.session.snapshot().m4_points,
-                gpu.session.snapshot().m4_points
+                stock.session.snapshot().m4_spans,
+                gpu.session.snapshot().m4_spans
             );
             assert_eq!(
                 stock.session.snapshot().polyline_points,
