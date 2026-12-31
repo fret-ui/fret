@@ -4,10 +4,13 @@ use super::{DragKey, DragTransform, TimelineController};
 use crate::{MarkerId, TimeAxisTransform, TimeRange, TimelineError, TimelineSnapTargets};
 use fret_core::{SeatId, TransactionId};
 
+/// Chooses which keys move relative to a stationary pivot.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TimeExtendSide {
+    /// Move keys strictly before the pivot.
     Left,
+    /// Move keys strictly after the pivot.
     #[default]
     Right,
 }
@@ -21,15 +24,19 @@ pub struct TimeExtend {
 }
 
 impl TimeExtend {
+    /// Describes a signed translation on one side of a pivot, both in seconds.
     pub fn new(pivot: f64, side: TimeExtendSide, delta: f64) -> Self {
         Self { pivot, side, delta }
     }
+    /// Returns the stationary dividing time in seconds.
     pub fn pivot(self) -> f64 {
         self.pivot
     }
+    /// Identifies which side of the pivot will move.
     pub fn side(self) -> TimeExtendSide {
         self.side
     }
+    /// Returns the signed time offset in seconds.
     pub fn delta(self) -> f64 {
         self.delta
     }
@@ -52,6 +59,7 @@ impl TimelineController {
         self.begin_time_extend_for_seat(SeatId::PRIMARY, operation)
     }
 
+    /// Starts a one-sided move for this seat across expanded, unlocked tracks.
     pub fn begin_time_extend_for_seat(
         &mut self,
         seat: SeatId,

@@ -407,10 +407,7 @@ fn select_projects_and_handles_native_accesskit_expansion() {
     let mut a11y = Accessibility::default();
     a11y.set_active(true);
     let mut text = TextLayoutCache::new();
-    let target = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(TreeId::ROOT, 1.0);
     for expanded in [false, true] {
         let action = Action::Click;
         let projected = a11y.update(&ui.tree, root, &mut text, target);

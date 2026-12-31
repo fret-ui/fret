@@ -34,10 +34,10 @@ fn touch<'a>(
         root,
         event.clone(),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(DEVICE),
-            collect_gestures: collect,
-        },
+        PointerDispatchOptions::default().with(|options| {
+            options.device = Some(DEVICE);
+            options.collect_gestures = collect;
+        }),
     );
     ui.base.route_input(
         &mut ui.tree,

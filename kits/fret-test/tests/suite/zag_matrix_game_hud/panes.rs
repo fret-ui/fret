@@ -266,10 +266,9 @@ fn dual_seat_modal_oracle_replays_retirement_and_id_reuse_on_one_mount() {
         SEAT_REPLAY,
         store([]),
         SIZE,
-        MountOptions {
-            input_roles: vec![("left_player".into(), P1), ("right_player".into(), P2)],
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.input_roles = vec![("left_player".into(), P1), ("right_player".into(), P2)]
+        }),
     );
     let root = ui.root();
     let [
@@ -453,11 +452,10 @@ fn pause_and_seat_modal_keep_local_focus_during_live_preferences_and_tail_scroll
         SPLIT_SCREEN,
         store([("left_open", false.into()), ("right_open", false.into())]),
         SIZE,
-        MountOptions {
-            environment: EnvironmentScope::Initial(preferences),
-            input_roles: vec![("left_player".into(), P1), ("right_player".into(), P2)],
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.environment = EnvironmentScope::Initial(preferences);
+            options.input_roles = vec![("left_player".into(), P1), ("right_player".into(), P2)];
+        }),
     );
     ui.set_viewport(preferences.viewport);
     present(&mut ui);

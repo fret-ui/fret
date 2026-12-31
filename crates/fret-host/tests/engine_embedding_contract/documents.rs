@@ -172,10 +172,7 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let mut ui = HostedSurface::new(tree, store, Default::default(), mount.root());

@@ -85,9 +85,67 @@ use crate::{HostWindowId, SurfaceId};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 enum PresentedFrame {
     #[cfg(feature = "backend-wgpu")]
-    Wgpu(FrameStats),
+    Wgpu(Box<FrameStats>),
     #[cfg(feature = "backend-cpu")]
     Cpu(Option<fret_cpu::CpuFrameStats>),
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+#[derive(Clone, Copy, Default)]
+struct PresentedStats {
+    #[cfg(feature = "backend-wgpu")]
+    wgpu: Option<FrameStats>,
+    #[cfg(feature = "backend-cpu")]
+    cpu: Option<Option<fret_cpu::CpuFrameStats>>,
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+impl PresentedStats {
+    #[cfg(feature = "backend-wgpu")]
+    fn wgpu(stats: FrameStats) -> Self {
+        Self {
+            wgpu: Some(stats),
+            #[cfg(feature = "backend-cpu")]
+            cpu: None,
+        }
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    fn cpu(stats: Option<fret_cpu::CpuFrameStats>) -> Self {
+        Self {
+            #[cfg(feature = "backend-wgpu")]
+            wgpu: None,
+            cpu: Some(stats),
+        }
+    }
+}
+
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+impl PresentedFrame {
+    // Keep the enum small and reuse the allocation across successive presentations.
+    #[cfg(feature = "backend-wgpu")]
+    fn wgpu(host: &mut HostSession, stats: FrameStats) -> Self {
+        let mut slot = host.spare_frame_stats.take().unwrap_or_default();
+        *slot = stats;
+        Self::Wgpu(slot)
+    }
+
+    // Recycle any boxed stats immediately before fallible or early-return settlement paths.
+    fn into_stats(self, host: &mut HostSession) -> PresentedStats {
+        match self {
+            #[cfg(feature = "backend-wgpu")]
+            Self::Wgpu(stats) => {
+                let value = *stats;
+                host.spare_frame_stats = Some(stats);
+                PresentedStats::wgpu(value)
+            }
+            #[cfg(feature = "backend-cpu")]
+            Self::Cpu(stats) => {
+                let _ = host;
+                PresentedStats::cpu(stats)
+            }
+        }
+    }
 }
 
 #[cfg(any(

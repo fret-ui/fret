@@ -21,13 +21,18 @@ const GLYPHS: [[u8; 5]; 11] = [
     [0b101, 0b111, 0b101, 0b111, 0b101],
 ];
 
+/// Link between a numbered image annotation and its audit finding.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OverlayMark {
+    /// One-based badge label prefixed with `#`.
     pub id: String,
+    /// Rule that produced this annotation.
     pub rule_id: String,
+    /// Public key of the affected node, when available.
     pub node_key: Option<String>,
     /// Zero-based index into the exact findings array used to draw this overlay.
     pub finding: usize,
+    /// Logical region to highlight, absent for a full-image outline.
     pub bounds: Option<Rect>,
     /// Outline position and size in physical image pixels.
     pub pixel_box: [u32; 4],

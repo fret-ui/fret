@@ -234,7 +234,7 @@ impl AuthoredEvent {
             self.edit.as_ref(),
         ) && (self.origin == self.source || self.origin_occupant.is_live_in(tree))
             && self.edit.as_ref().is_none_or(|edit| {
-                edit.occupant.is_some_and(|owner| owner.is_live_in(tree))
+                edit.occupant().is_some_and(|owner| owner.is_live_in(tree))
                     && self
                         .surface_occupant
                         .is_some_and(|surface| surface.is_live_in(tree))
@@ -265,7 +265,7 @@ impl AuthoredEvent {
         value: UiValue,
         channel: Option<VectorChannel>,
     ) -> UiAction {
-        let mode = match self.edit.as_ref().map(|edit| (&edit.mode, edit.phase)) {
+        let mode = match self.edit.as_ref().map(|edit| (edit.mode(), edit.phase())) {
             Some((EditMode::RelativeDelta(delta), _)) => EditMode::RelativeDelta(*delta),
             Some((EditMode::ScaleRatio(_), EditPhase::Begin | EditPhase::Cancel)) => {
                 EditMode::ScaleRatio(1.0)
@@ -280,12 +280,12 @@ impl AuthoredEvent {
             phase: self
                 .edit
                 .as_ref()
-                .map_or(EditPhase::Commit, |edit| edit.phase),
+                .map_or(EditPhase::Commit, |edit| edit.phase()),
             source_kind: self.source_kind,
             reason: self
                 .edit
                 .as_ref()
-                .map_or(ChangeReason::Programmatic, |edit| edit.reason),
+                .map_or(ChangeReason::Programmatic, |edit| edit.reason()),
             seat: self.seat,
             surface: self.surface,
             tx: self.tx,
@@ -421,7 +421,7 @@ impl AuthoredActionStamp {
             .origin_occupant
             .is_none_or(|origin| self.occupant == Some(origin) || origin.is_live_in(tree))
             && self.edit.as_ref().is_none_or(|edit| {
-                edit.occupant.is_some_and(|owner| owner.is_live_in(tree))
+                edit.occupant().is_some_and(|owner| owner.is_live_in(tree))
                     && self
                         .surface_occupant
                         .is_some_and(|surface| surface.is_live_in(tree))
@@ -442,7 +442,7 @@ impl AuthoredActionStamp {
             || self
                 .edit
                 .as_ref()
-                .and_then(|edit| edit.occupant)
+                .and_then(|edit| edit.occupant())
                 .is_some_and(|owner| nodes.contains(&owner.node))
             || self
                 .dependency
@@ -612,7 +612,7 @@ impl UiTree {
                 && event
                     .edit
                     .as_ref()
-                    .and_then(|edit| edit.occupant)
+                    .and_then(|edit| edit.occupant())
                     .is_none_or(|owner| !nodes.contains(&owner.node))
                 && event
                     .edit_dependency()
@@ -1313,17 +1313,18 @@ impl UiTree {
         let mut edit = None;
         let mut dependency = None;
         let mut pen = None;
-        if let AuthoredEventMetadata::Edit(mut proposal) = metadata {
-            let owner = *proposal.occupant.get_or_insert(origin_occupant);
+        if let AuthoredEventMetadata::Edit(proposal) = metadata {
+            let owner = proposal.occupant().unwrap_or(origin_occupant);
+            let proposal = proposal.with_occupant(owner);
             let masked_editor =
                 |node| self.is_text_input(node) && self.text_presentation(node).is_masked();
-            if (proposal.tx, proposal.seat, proposal.surface)
+            if (proposal.tx(), proposal.seat(), proposal.surface())
                 != (input.tx, input.seat, input.surface)
                 || surface_occupant.is_none()
                 || !owner.is_live_in(self)
                 || masked_editor(origin)
                 || masked_editor(owner.node)
-                || match &proposal.mode {
+                || match proposal.mode() {
                     EditMode::Absolute(value) => !self.accepts_trigger_payload(origin, Some(value)),
                     EditMode::RelativeDelta(delta) | EditMode::ScaleRatio(delta) => {
                         !delta.is_finite()
@@ -1468,7 +1469,7 @@ impl UiTree {
                     && event
                         .edit
                         .as_ref()
-                        .and_then(|edit| edit.occupant)
+                        .and_then(|edit| edit.occupant())
                         .is_none_or(|owner| owner.node != source)
         });
     }

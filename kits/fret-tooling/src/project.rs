@@ -197,7 +197,9 @@ pub fn manifest_package_name(source: &str) -> Option<String> {
 /// Package inputs selected by the canonical linker in the project's physical filesystem.
 #[derive(Debug, Default)]
 pub struct ProjectPackages {
+    /// Resolved package manifests indexed by physical path.
     pub manifests: BTreeMap<PathBuf, PackageManifest>,
+    /// Dependency names mapped to resolved paths for each originating package.
     pub dependencies: BTreeMap<PathBuf, BTreeMap<String, PathBuf>>,
 }
 
@@ -256,6 +258,7 @@ where
     List: Fn(&Path) -> Option<Vec<String>>,
     Escapes: Fn(&Path) -> bool,
 {
+    /// Adapts host callbacks for reading, listing and detecting escaping paths.
     pub fn new(read: Read, list: List, escapes: Escapes) -> Self {
         Self {
             read,
@@ -310,11 +313,14 @@ where
 
 type CheckedModule = Result<Option<Arc<CompiledModule>>, Arc<BlueprintError>>;
 
+/// Results and captured inputs of a project compilation attempt.
 #[derive(Debug)]
 pub struct ProjectCompilation {
+    /// Findings emitted while resolving and checking the project.
     pub diagnostics: Vec<Diagnostic>,
     bundle: Option<FretBundle>,
     abi: Option<AbiSnapshot>,
+    /// Indexed source revisions keyed by physical path.
     pub sources: BTreeMap<PathBuf, Source>,
     pub(crate) component_contracts: ComponentContracts,
     asset_paths: BTreeMap<String, BTreeSet<String>>,
@@ -450,10 +456,12 @@ impl ProjectCompilation {
             .any(|source| source.uri() == uri.as_str() || self.export_source(uri) == Some(source))
     }
 
+    /// Borrows the entry document if it was resolved and captured.
     pub fn entry_source(&self) -> Option<&Source> {
         self.sources.get(&self.anchor.join(self.entry.as_ref()?))
     }
 
+    /// Checks whether a URI refers to the entry directly or through an export.
     pub fn matches_entry(&self, uri: &AssetUri) -> bool {
         self.entry_source().is_some_and(|entry| {
             entry.uri() == uri.as_str() || self.export_source(uri) == Some(entry)
@@ -508,6 +516,7 @@ impl ProjectCompilation {
             .clone()
     }
 
+    /// Pairs compiler file IDs with the corresponding source revisions.
     pub fn source_file_ids(&self) -> impl Iterator<Item = (u32, &Source)> {
         self.checked_sources().map(|(id, _, source)| (id, source))
     }
@@ -575,6 +584,7 @@ impl ProjectCompilation {
         }
     }
 
+    /// Maps compiler file IDs to logical document URIs.
     pub fn source_uris(&self) -> BTreeMap<u32, &str> {
         self.source_file_ids()
             .map(|(id, source)| (id, source.uri()))
@@ -588,10 +598,12 @@ impl ProjectCompilation {
             .map(|(path, bytes)| (self.anchor.join(path), bytes.as_slice()))
     }
 
+    /// Replaces the per-path provenance used to fingerprint inputs.
     pub fn set_input_origins(&mut self, origins: BTreeMap<PathBuf, String>) {
         self.origins = origins;
     }
 
+    /// Hashes the ordered input fingerprints, including consulted image extents.
     pub fn input_digest(&self) -> String {
         let inputs = self.input_fingerprints().collect::<Vec<_>>();
         crate::sha256(&serde_json::to_vec(&inputs).expect("inputs are JSON serializable"))
@@ -812,6 +824,7 @@ impl ProjectCompileSession {
         self
     }
 
+    /// Borrows the command-level lint settings applied to project inputs.
     pub fn lint_overrides(&self) -> &[(String, LintLevel)] {
         &self.lint_overrides
     }

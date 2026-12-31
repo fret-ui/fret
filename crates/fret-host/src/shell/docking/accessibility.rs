@@ -573,10 +573,7 @@ impl DockAccessibility {
                     &ui.tree,
                     ui.root,
                     text,
-                    crate::a11y::GraftTarget {
-                        tree_id: ui.tree_id,
-                        scale,
-                    },
+                    crate::a11y::GraftTarget::new(ui.tree_id, scale),
                     frame,
                 )
                 .into_iter()

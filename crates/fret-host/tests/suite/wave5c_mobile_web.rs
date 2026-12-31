@@ -232,10 +232,7 @@ fn proxy_uses_synchronous_hit_testing_and_css_geometry_at_high_dpi() {
     assert_eq!(focus, tree.occupant_id(editor));
     let caret = "👩‍🔬e\u{301}".encode_utf16().count() * 24;
     assert!(tree.set_text_selection_utf16(editor, [caret + 5, caret]));
-    let coordinates = BrowserCoordinates {
-        canvas_origin: [20.0, 34.0],
-        visual_viewport_offset: [3.0, 10.0],
-    };
+    let coordinates = BrowserCoordinates::new([20.0, 34.0], [3.0, 10.0]);
     let snapshot = browser
         .ime
         .synchronize(&tree, root, &mut text, coordinates)
@@ -256,13 +253,16 @@ fn proxy_uses_synchronous_hit_testing_and_css_geometry_at_high_dpi() {
     assert_eq!(snapshot.autocapitalize(), None);
     assert_eq!(snapshot.spellcheck(), None);
     let mirror = snapshot.surrounding.unwrap();
-    assert_eq!(mirror.text.graphemes(true).count(), 64);
-    assert!(mirror.selection_backward);
+    assert_eq!(mirror.text().graphemes(true).count(), 64);
+    assert!(mirror.selection_backward());
     assert_eq!(
-        mirror.document_start_utf16 + mirror.selection_utf16.start,
+        mirror.document_start_utf16() + mirror.selection_utf16().start,
         caret
     );
-    assert_eq!(mirror.selection_utf16.end - mirror.selection_utf16.start, 5);
+    assert_eq!(
+        mirror.selection_utf16().end - mirror.selection_utf16().start,
+        5
+    );
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn password_editor_does_not_mirror_or_copy_its_draft() {
         .ime
         .synchronize(&tree, root, &mut text, Default::default())
         .unwrap();
-    assert!(proxy.surrounding.unwrap().text.is_empty());
+    assert!(proxy.surrounding.unwrap().text().is_empty());
     let mut clipboard = Clipboard {
         text: Some("previous".into()),
         allow_write: true,
@@ -560,10 +560,7 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
         .unwrap();
     let mut browser = BrowserInput::default();
     let proxy = tree.occupant_id(editor);
-    let coordinates = BrowserCoordinates {
-        canvas_origin: [5.0, 8.0],
-        ..Default::default()
-    };
+    let coordinates = BrowserCoordinates::new([5.0, 8.0], [0.0; 2]);
     let asleep = browser.aria.project(&tree, root, coordinates, proxy, |_| {
         panic!("traversed before activation")
     });
@@ -765,10 +762,7 @@ export component Main() {{
                 tree,
                 root,
                 &mut text,
-                GraftTarget {
-                    tree_id: native::TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(native::TreeId::ROOT, 1.0),
             )
         };
         let aria_node = |projection: &AriaProjection, node| {
@@ -962,13 +956,8 @@ fn native_and_browser_share_virtual_viewport_membership() {
     let mut controls = BaseRuntime::default();
     let mut store = DataStore::new();
     let fixed_nodes = [fixed];
-    let window = |index| VirtualViewport {
-        container: viewport,
-        total_count: 60,
-        visible: index..index + 1,
-        fixed_nodes: &fixed_nodes,
-        a11y_focused_item: None,
-    };
+    let window =
+        |index| VirtualViewport::new(viewport, 60, index..index + 1).with_fixed_nodes(&fixed_nodes);
     let item = |index: usize| {
         let node = match index {
             0 => first,
@@ -1022,10 +1011,7 @@ fn native_and_browser_share_virtual_viewport_membership() {
             &tree,
             root,
             &mut text,
-            GraftTarget {
-                tree_id: native::TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(native::TreeId::ROOT, 1.0),
         );
         for (node, exposed) in [
             (fixed, true),
@@ -1312,10 +1298,7 @@ fn browser_file_hover_and_drop_validate_the_live_offer() {
     ] {
         tree.set_state_attr(zone, channel, name, Some(value));
     }
-    let coordinates = BrowserCoordinates {
-        canvas_origin: [100.0, 40.0],
-        visual_viewport_offset: [12.0, 6.0],
-    };
+    let coordinates = BrowserCoordinates::new([100.0, 40.0], [12.0, 6.0]);
     let point = [118.0, 54.0];
     assert_eq!(coordinates.canvas_point(point), [30.0, 20.0]);
     let mut dropper = BrowserFileDrop::<u32>::default();
@@ -1972,7 +1955,7 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
             .ime
             .synchronize(&tree, root, &mut text, Default::default())
             .unwrap();
-        assert_eq!(snapshot.surrounding.unwrap().text, value);
+        assert_eq!(snapshot.surrounding.unwrap().text(), value);
     }
     let BrowserKeyDown::Dispatch(event) = b.key_down(
         KeyStroke::logical(KeyCode::Backspace, Default::default()),

@@ -205,13 +205,11 @@ impl Scene {
                 &mut tree,
                 &mut store,
                 "Story",
-                MountOptions {
-                    track_changes: true,
-                    environment: EnvironmentScope::Initial(SurfaceEnvironment::new(
-                        viewport, 1.0, 1.0,
-                    )),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.track_changes = true;
+                    options.environment =
+                        EnvironmentScope::Initial(SurfaceEnvironment::new(viewport, 1.0, 1.0));
+                }),
                 adapters,
             )
             .unwrap();
@@ -616,10 +614,8 @@ export component Main() {
             size,
             &fret_tooling::standard_tags(),
             store,
-            MountOptions {
-                environment: EnvironmentScope::Initial(env),
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Initial(env)),
             adapters.clone(),
         )
         .unwrap();
@@ -753,11 +749,10 @@ export component Scene() {
         "Scene",
         (320.0, 240.0),
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            virtual_adapters: Some(adapters),
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.track_changes = true;
+            options.virtual_adapters = Some(adapters);
+        }),
     )
     .unwrap();
     ui.pump_until_settled().unwrap();
@@ -855,11 +850,10 @@ export component Scene() {
         "Scene",
         (360.0, 320.0),
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            virtual_adapters: Some(adapters),
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.track_changes = true;
+            options.virtual_adapters = Some(adapters);
+        }),
     )
     .unwrap();
     ui.pump_until_settled().unwrap();

@@ -94,10 +94,8 @@ fn reassigning_the_device_retires_scroll_until_a_fresh_start() {
                     PointerPhase::TrackpadScroll([0.0, 20.0], Modifiers::default(), phase)
                         .at(source.pointer, [20.0; 2]),
                     Default::default(),
-                    PointerDispatchOptions {
-                        device: Some(source.device),
-                        ..Default::default()
-                    },
+                    PointerDispatchOptions::default()
+                        .with(|options| options.device = Some(source.device)),
                 )
             }
         };

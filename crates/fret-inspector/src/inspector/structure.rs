@@ -251,6 +251,7 @@ impl InspectorController {
         sink.apply(document_edit(field, changes))
     }
 
+    /// Validates a structural list operation across the selection before submitting one edit.
     pub fn edit_list(
         &mut self,
         path: &str,
@@ -305,10 +306,12 @@ impl InspectorController {
             .insert(path.into(), self.structure_revision);
     }
 
+    /// Looks up a map row by its stable draft identity.
     pub fn map_draft(&self, id: DraftId) -> Option<&MapKeyDraft> {
         self.map.rows.get(&id)
     }
 
+    /// Iterates key drafts belonging to the specified map field.
     pub fn map_drafts(&self, path: &str) -> impl Iterator<Item = &MapKeyDraft> {
         self.map
             .rows
@@ -316,11 +319,13 @@ impl InspectorController {
             .filter(move |draft| draft.path == path)
     }
 
+    /// Reserves a blank key draft without writing to the document.
     pub fn begin_map_insert(&mut self, path: &str) -> Result<DraftId, WriteRejection> {
         self.map_field(path)?;
         Ok(self.map.add(path, None))
     }
 
+    /// Replaces a draft's pending key text and reports whether the draft exists.
     pub fn edit_map_key(&mut self, id: DraftId, text: impl Into<SmolStr>) -> bool {
         let Some(draft) = self.map.rows.get_mut(&id) else {
             return false;
@@ -331,6 +336,7 @@ impl InspectorController {
         true
     }
 
+    /// Cancels an insertion or restores the original spelling of a renamed key.
     pub fn cancel_map_key(&mut self, id: DraftId) -> bool {
         let Some(draft) = self.map.rows.get_mut(&id) else {
             return false;
@@ -387,6 +393,7 @@ impl InspectorController {
         }
     }
 
+    /// Removes an existing key across targets or discards an uncommitted insertion with `Ok(None)`.
     pub fn remove_map_key(
         &mut self,
         id: DraftId,

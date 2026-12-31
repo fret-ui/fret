@@ -21,18 +21,23 @@ pub enum OverflowPolicy {
     /// Reuse the slot of the earliest surviving spawn, including equal-age particles.
     #[default]
     EvictOldest,
+    /// Keep all live particles and reject additional spawns when full.
     DropNew,
 }
 
 /// Host-selected accessibility policy for new spawns.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum ReducedMotionPolicy {
+    /// Emit the configured count with normal motion.
     #[default]
     Full,
     /// Scale burst counts down and reduce continuous emission rates.
     ScaleCount(f32),
     /// Replace each nonempty burst with one stationary fade at the emitter origin.
-    StaticFlash { duration: f32 },
+    StaticFlash {
+        /// Lifetime of the stationary fade in seconds.
+        duration: f32,
+    },
     /// Clear active particles immediately and pause all spawning.
     Skip,
 }
@@ -59,52 +64,80 @@ impl ReducedMotionPolicy {
 /// Appearance of a projected particle.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum ParticleShape {
+    /// Draw a circular particle with a softened edge.
     #[default]
     SoftDisc,
+    /// Draw a filled circle with a sharp boundary.
     HardDisc,
     /// Thickness as a fraction of the outer radius, in `[0, 1]`.
     Ring {
+        /// Ring width relative to the outer radius, clamped to the unit interval.
         thickness: f32,
     },
+    /// Draw a four-cornered diamond centered on the particle.
     Diamond,
     /// Number of tips, clamped to `3..=16`.
     Star {
+        /// Number of outward tips, limited to three through sixteen.
         points: u8,
     },
+    /// Draw a radial falloff brightest at the center.
     Glow,
+    /// Fill the particle's rectangular bounds.
     Quad,
     /// Row-major frames within the UV rectangle, starting at the top left.
     Flipbook {
+        /// Atlas bounds as minimum U, minimum V, maximum U and maximum V.
         uv_rect: [f32; 4],
+        /// Frames per row, treating zero as one.
         cols: u16,
+        /// Frame rows in the atlas region, treating zero as one.
         rows: u16,
+        /// Frames advanced per second of particle age.
         fps: f32,
+        /// Wrap to the first frame instead of holding the last.
         looping: bool,
     },
 }
 
+/// Compositing rule requested by a particle's material.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ParticleBlend {
+    /// Composite according to particle opacity.
     #[default]
     Alpha,
+    /// Accumulate light over the existing surface color.
     Additive,
 }
 
 /// Live particle state. A step hook can edit its motion or appearance in place.
 #[derive(Debug)]
 pub struct Particle {
+    /// Particle center in surface-local logical pixels.
     pub position: [f32; 2],
+    /// Displacement rate in logical pixels per second.
     pub velocity: [f32; 2],
+    /// Total time in seconds before the particle expires.
     pub lifetime: f32,
+    /// Base width in logical pixels before applying the size curve.
     pub size: f32,
+    /// Width divided by height for the projected quad.
     pub aspect_ratio: f32,
+    /// Current orientation in radians before any velocity alignment.
     pub rotation_rad: f32,
+    /// Change in orientation in radians per second.
     pub angular_velocity_rad: f32,
+    /// Multiplier for the base width over normalized lifetime.
     pub size_curve: ScalarCurve,
+    /// Straight linear RGBA over normalized lifetime.
     pub color_curve: ColorCurve,
+    /// Silhouette or atlas animation used for projection.
     pub particle_shape: ParticleShape,
+    /// How the material combines this particle with the background.
     pub blend: ParticleBlend,
+    /// Add the velocity heading to the rotation while moving.
     pub align_to_velocity: bool,
+    /// Host tag carried through to any arrival event.
     pub user_data: u32,
     age: f64,
     arrived: bool,
@@ -159,15 +192,20 @@ impl Particle {
 /// The first arrival of a particle at any attraction field, with the host's spawn tag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParticleArrival {
+    /// First contact with the attraction region in logical pixels.
     pub position: [f32; 2],
+    /// Host tag copied from the arriving particle.
     pub user_data: u32,
 }
 
 /// Continuous emission driven by the host's elapsed seconds.
 #[derive(Debug, Clone)]
 pub struct ParticleEmitter {
+    /// Spawn distributions and appearance for future particles.
     pub config: EmitterConfig,
+    /// Requested spawns per second before motion policy adjustments.
     pub rate_per_sec: f32,
+    /// Whether the emitter advances its running time and spawn count.
     pub enabled: bool,
     /// Total running time in seconds. A `None` duration keeps emitting until disabled.
     pub duration: Option<f32>,
@@ -176,6 +214,7 @@ pub struct ParticleEmitter {
 }
 
 impl ParticleEmitter {
+    /// Creates an enabled continuous emitter with no time limit.
     pub fn new(config: EmitterConfig, rate_per_sec: f32) -> Self {
         Self {
             config,
@@ -187,11 +226,13 @@ impl ParticleEmitter {
         }
     }
 
+    /// Limits total running time to the supplied number of seconds.
     pub fn with_duration(mut self, duration: f32) -> Self {
         self.duration = Some(duration);
         self
     }
 
+    /// Reports whether the enabled emitter has a positive rate and time remaining.
     pub fn needs_frame(&self) -> bool {
         self.enabled && seconds(self.rate_per_sec) > 0.0 && self.remaining() > 0.0
     }
@@ -251,6 +292,7 @@ pub struct UiParticlePool {
 }
 
 impl UiParticlePool {
+    /// Preallocates reusable particle slots and seeds the deterministic spawn sequence.
     pub fn with_capacity(capacity: usize, seed: u64) -> Self {
         Self {
             particles: std::iter::repeat_with(|| None).take(capacity).collect(),
@@ -264,18 +306,22 @@ impl UiParticlePool {
         }
     }
 
+    /// Returns the maximum number of simultaneous live particles.
     pub fn capacity(&self) -> usize {
         self.particles.len()
     }
 
+    /// Counts occupied particle slots.
     pub fn active_count(&self) -> usize {
         self.active.len()
     }
 
+    /// Reports whether any live particles remain in the pool.
     pub fn is_active(&self) -> bool {
         !self.active.is_empty()
     }
 
+    /// Reports whether live particles or registered emitters need another update.
     pub fn needs_frame(&self) -> bool {
         self.is_active()
             || self
@@ -284,10 +330,12 @@ impl UiParticlePool {
                 .any(|emitter| emitter.needs_frame_for(self))
     }
 
+    /// Chooses how to handle new spawns once all slots are occupied.
     pub fn set_overflow_policy(&mut self, policy: OverflowPolicy) {
         self.overflow = policy;
     }
 
+    /// Sets the motion policy and immediately clears live particles for `Skip`.
     pub fn set_reduced_motion_policy(&mut self, policy: ReducedMotionPolicy) {
         self.reduced_motion = policy;
         if policy == ReducedMotionPolicy::Skip {
@@ -303,6 +351,7 @@ impl UiParticlePool {
         self.emitters.push(emitter);
     }
 
+    /// Borrows registered emitters for in-place rate, duration or configuration changes.
     pub fn emitters_mut(&mut self) -> &mut [ParticleEmitter] {
         &mut self.emitters
     }
@@ -369,6 +418,7 @@ impl UiParticlePool {
         admitted
     }
 
+    /// Advances particles through the ordered fields for `dt` seconds, then steps emitters.
     pub fn step(&mut self, dt: f32, fields: &[ForceField]) {
         self.step_with(dt, fields, |_, _| {});
     }

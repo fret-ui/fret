@@ -304,7 +304,7 @@ impl NodeGraphWeb {
         {
             app.pointer = [point[0] - r.x, point[1] - r.y];
         }
-        for item in batch.actions {
+        for item in batch.into_published_actions() {
             if item.is_deliverable_in(&ui.tree)
                 && let UiAction::Trigger {
                     action,

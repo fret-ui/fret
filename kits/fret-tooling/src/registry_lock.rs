@@ -4,7 +4,9 @@ use fret_data::asset::{AssetUri, PackageRootError, PackageRoots};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Workspace filename for registry installation metadata.
 pub const FRET_LOCK_FILE: &str = "fret-lock.json";
+/// Lockfile schema revision accepted by the reader.
 pub const FRET_LOCK_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Deserialize)]
@@ -81,21 +83,28 @@ pub fn valid_sha256(digest: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Failure decoding or validating a registry lockfile.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum LockReadError {
+    /// The lockfile could not be deserialized from JSON.
     #[error("invalid registry lock JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// The lockfile uses an unsupported schema revision.
     #[error("unsupported registry lock schema_version {0}")]
     SchemaVersion(u32),
+    /// A package mapping contains an invalid package root.
     #[error(transparent)]
     Package(#[from] PackageRootError),
+    /// An installation path is invalid or nonportable.
     #[error(transparent)]
     Path(#[from] InvalidRelativePath),
+    /// An install record contains an invalid projection reference.
     #[error("invalid install projection reference for {0}")]
     Projection(String),
 }
 
+/// Rejected workspace-relative path that cannot be used portably.
 #[derive(Debug, Error)]
 #[error("expected a portable relative path, got {0:?}")]
 pub struct InvalidRelativePath(String);

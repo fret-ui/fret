@@ -28,10 +28,17 @@ use value::Kind;
 /// A malformed document or a token that cannot be represented by this converter.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// The JSON reader rejected the token document.
     #[error("invalid JSON: {0}")]
     Json(String),
+    /// A token, reference or source declaration failed validation.
     #[error("{path}: {message}")]
-    Invalid { path: String, message: String },
+    Invalid {
+        /// Token path or source location associated with the failure.
+        path: String,
+        /// Reason the converter cannot represent this input.
+        message: String,
+    },
 }
 
 /// Imports DTCG tokens into a typed schema and any supplied modes into derived themes.
@@ -134,6 +141,7 @@ pub fn fret_to_dtcg_modes_with_provider(
     export_modules(&entry, &modules, None, true)
 }
 
+/// Exports a resolved module graph, selecting one theme or including all visible modes.
 #[doc(hidden)]
 pub fn export_modules(
     entry: &AssetUri,
@@ -159,26 +167,39 @@ pub fn export_modules(
     Ok(format!("{}\n", json::to_string_pretty(&base)))
 }
 
+/// Effective color declarations for one token schema and theme.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct ColorLayer {
+    /// Visible theme name, or `base` for unthemed declarations.
     pub theme: String,
+    /// Whether the theme follows the `high_contrast` naming convention.
     pub high_contrast: bool,
+    /// Schema scope with nested names separated by `::`.
     pub namespace: String,
+    /// Effective source expressions indexed by color token path.
     pub slots: BTreeMap<String, ColorSlot>,
 }
 
+/// Source span and resolved value of a color token after theme overrides.
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct ColorSlot {
+    /// Module containing the effective color expression.
     pub uri: AssetUri,
+    /// Inclusive UTF-8 byte offset of the expression.
     pub start: u32,
+    /// Exclusive UTF-8 byte offset of the expression.
     pub end: u32,
+    /// One-based source line where the expression begins.
     pub line: usize,
+    /// One-based column counted in Unicode scalar values.
     pub column: usize,
+    /// Evaluated color, or `None` when the expression cannot be resolved.
     pub color: Option<Color>,
 }
 
+/// Collects base and themed colors with their effective source locations for inspection.
 #[doc(hidden)]
 pub fn color_layers(
     root: &AssetUri,

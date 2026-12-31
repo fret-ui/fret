@@ -4,9 +4,12 @@ use super::*;
 use dockspace::{DockDocument, UnknownKeyPolicy};
 use fret_dockspace::WorkspaceManager;
 
+/// How to handle unregistered panes in a saved workspace.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownPanePolicy {
+    /// Reject the document if any pane is unknown.
     Reject,
+    /// Remove unknown panes and report them to the caller.
     #[default]
     PruneAndReport,
 }
@@ -236,6 +239,7 @@ impl HostSession {
             .map(|_| ())
     }
 
+    /// Restore the saved workspace using the specified policy for unknown panes.
     pub fn restore_dockspace_document_with_policy(
         &mut self,
         json: &[u8],

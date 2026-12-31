@@ -9,13 +9,7 @@ use fret_core::{
 };
 
 fn scope(ratio: f32) -> SplitScopeConfig {
-    SplitScopeConfig {
-        ratio,
-        min_split: 0.0,
-        max_split: f32::INFINITY,
-        min_field: 0.0,
-        leaf_min: 0.0,
-    }
+    SplitScopeConfig::new(ratio, 0.0, f32::INFINITY, 0.0, 0.0)
 }
 
 fn layout(tree: &mut UiTree) {

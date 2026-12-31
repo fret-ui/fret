@@ -13,20 +13,30 @@ use fret_core::{
 };
 use std::borrow::Cow;
 
+/// Default maximum UTF-8 byte length of a paste.
 pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 
+/// Outcome of a bounded plain-text clipboard read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardRead {
+    /// Text that fit the requested budget.
     Ok(String),
+    /// The complete text exceeds the read budget.
     OverLimit {
+        /// Size of the available text in bytes.
         actual_bytes: usize,
+        /// Maximum permitted size in bytes.
         max_bytes: usize,
     },
+    /// The clipboard could not supply text.
     Error,
 }
 
+/// Plain-text clipboard operations used by a hosted text surface.
 pub trait ClipboardPort {
+    /// Read the complete string subject to a byte limit.
     fn read_text(&mut self, max_bytes: usize) -> ClipboardRead;
+    /// Replace the clipboard text and report success.
     fn set_text(&mut self, text: &str) -> bool;
 }
 
@@ -73,6 +83,7 @@ fn editor_control_keys(claim_tab: bool) -> ControlKeys {
     }
 }
 
+/// Convert CRLF and bare carriage returns to LF, borrowing unchanged input.
 pub fn normalize_lf(source: &str) -> Cow<'_, str> {
     if source.contains('\r') {
         Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
@@ -131,44 +142,75 @@ fn is_printable_text_key(stroke: &KeyStroke, platform: ShortcutPlatform) -> bool
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TextGesture<'a> {
+    /// Begin a primary pointer gesture.
     Press {
+        /// Press location in logical coordinates.
         point: [f32; 2],
+        /// Consecutive click count.
         clicks: u8,
+        /// Extend the existing selection.
         extend: bool,
+        /// Toggle a selection at the press location.
         toggle: bool,
+        /// Begin a column selection.
         column: bool,
+        /// Input timestamp in nanoseconds.
         time_ns: u64,
     },
+    /// Update the active pointer gesture.
     Motion {
+        /// Current logical pointer position.
         point: [f32; 2],
+        /// Optional origin and timestamp of a column gesture.
         column_start: Option<([f32; 2], u64)>,
     },
     /// Primary pointer button released while captured.
     Release,
     /// Capture cancelled without accepting the gesture.
     Cancel,
+    /// Scroll by logical pixel deltas.
     Scroll([f32; 2]),
+    /// Copy selected text.
     Copy,
+    /// Copy and remove the selection.
     Cut,
+    /// Insert clipboard text.
     Paste,
+    /// Undo the previous edit.
     Undo,
+    /// Redo an undone edit.
     Redo,
+    /// Select the entire document.
     SelectAll,
+    /// Add the next occurrence to the selection.
     NextOccurrence,
+    /// Select every matching occurrence.
     AllOccurrences,
+    /// Toggle comments for the selected lines.
     ToggleComment,
+    /// Delete backward.
     Backspace,
+    /// Delete forward.
     Delete,
+    /// Insert a line break.
     Newline,
+    /// Handle forward tab or indent.
     Tab,
+    /// Handle reverse tab or outdent.
     BackTab,
+    /// Cancel the current interaction.
     Escape,
+    /// Move horizontally, with `true` selecting right.
     Horizontal(bool),
+    /// Move by a signed number of rows.
     Vertical(isize),
+    /// Move one page, with `true` selecting down.
     Page(bool),
+    /// Move to the line end when true or start when false.
     LineEdge(bool),
     /// Ordinary typing can fan out to multiple cursors. IME commits always use the primary target.
     Type(&'a str),
+    /// An input operation has already updated the editor.
     InputApplied,
 }
 
@@ -215,6 +257,7 @@ pub struct TextSurfaceHostBridge {
     multi_cursor: bool,
 }
 impl TextSurfaceHostBridge {
+    /// Bind an editor bridge to the specified node.
     pub fn new(node: NodeId) -> Self {
         Self {
             node,
@@ -235,6 +278,7 @@ impl TextSurfaceHostBridge {
             multi_cursor: false,
         }
     }
+    /// Override the maximum incoming UTF-8 paste size.
     #[must_use]
     pub fn with_max_paste_bytes(mut self, limit: usize) -> Self {
         self.limit = limit;
@@ -255,21 +299,26 @@ impl TextSurfaceHostBridge {
             self.multi_cursor = active;
         }
     }
+    /// Node associated with the bridge.
     pub fn node(&self) -> NodeId {
         self.node
     }
+    /// Seat currently interacting with the editor.
     pub fn active_seat(&self) -> Option<SeatStamp> {
         self.seat
     }
+    /// Install editor control keys on the target node.
     pub fn mount(&mut self, tree: &mut UiTree) {
         tree.set_control_keys(self.node, editor_control_keys(true));
     }
+    /// Allow Tab to leave the editor or restore editor handling.
     pub fn release_tab(&mut self, tree: &mut UiTree, release: bool) {
         if self.escape != release {
             self.escape = release;
             tree.set_control_keys(self.node, editor_control_keys(!release));
         }
     }
+    /// Observe default-device input before tree dispatch.
     pub fn observe_pre_dispatch(&mut self, tree: &UiTree, event: &InputEvent) {
         self.observe_device_input(tree, fret_core::InputDeviceId::DEFAULT, event);
     }
@@ -374,6 +423,7 @@ impl TextSurfaceHostBridge {
         accessibility.clear_custom_text(self.node);
         self.retire(ui, target);
     }
+    /// Release editor interaction state before removing the target.
     pub fn detach(&mut self, tree: &mut UiTree, target: &mut dyn TextInputTarget) {
         self.release(tree);
         self.wake = None;
@@ -416,6 +466,7 @@ impl TextSurfaceHostBridge {
         }
         revoke
     }
+    /// Update or retire the editor's scoped wake request.
     pub fn sync_wake(&mut self, tree: &UiTree, root: NodeId, demand: WakeDemand) {
         if demand == WakeDemand::Parked {
             self.wake = None;
@@ -429,6 +480,7 @@ impl TextSurfaceHostBridge {
             });
         }
     }
+    /// Advance the drag clock in milliseconds, capping a step at 50 ms.
     pub fn drag_elapsed_ms(&mut self, now: u64) -> Option<f32> {
         self.capture?;
         let dt = now.saturating_sub(self.last_tick);
@@ -551,6 +603,7 @@ impl TextSurfaceHostBridge {
         }
         Ok(outcome)
     }
+    /// Synchronize the focused target's input method projection.
     pub fn sync_ime(
         &mut self,
         ui: &mut HostedSurface,
@@ -670,6 +723,7 @@ impl TextSurfaceHostBridge {
             || (cfg!(target_os = "macos") && !ui.tree.has_settled_surface_layout(ui.root));
         self.ime = (!needs_geometry).then_some((meta, scroll));
     }
+    /// Read clipboard text under the configured paste limit.
     pub fn paste(&self, clipboard: &mut impl ClipboardPort) -> ClipboardRead {
         match clipboard.read_text(self.limit) {
             ClipboardRead::Ok(s) if s.len() > self.limit => ClipboardRead::OverLimit {

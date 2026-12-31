@@ -136,10 +136,7 @@ fn concurrent_transfers_keep_hover_effect_and_recycling_keyed() {
         root,
         InputEvent::PointerLeave { id: second.pointer },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(second.device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(second.device)),
     );
     assert_eq!(response.verdict, fret_core::RoutingVerdict::CleanupOnly);
     assert_eq!(over(&tree), [(first, Some(first_target)), (second, None)]);
@@ -1151,10 +1148,7 @@ fn moving_a_keyboard_to_another_seat_refreshes_a_mouse_drag_before_drop() {
             root,
             event,
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         )
     };
     send(
@@ -1708,10 +1702,10 @@ fn touch_drag_requires_more_travel_and_uses_the_configured_slop() {
         (PointerId::Touch(1), None, false),
         (
             PointerId::Touch(2),
-            Some(GestureSlop {
-                mouse: 4.0,
-                touch: 3.0,
-            }),
+            Some(GestureSlop::default().with(|options| {
+                options.mouse = 4.0;
+                options.touch = 3.0;
+            })),
             true,
         ),
     ] {
@@ -1852,9 +1846,7 @@ fn spring_load_requires_a_live_drag_and_delivers_once_per_dwell() {
     use std::time::Duration;
 
     let (mut tree, root, source, target) = fixture();
-    let config = SpringLoad {
-        dwell: Duration::from_millis(25),
-    };
+    let config = SpringLoad::new(Duration::from_millis(25));
     tree.set_spring_load(target, Some(config));
     let key = PointerSequenceKey {
         device: InputDeviceId(9),

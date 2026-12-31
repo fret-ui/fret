@@ -1794,12 +1794,12 @@ fn close_bar_menu_layer_commit(bar_ui: &mut HostedSurface, layer_root: NodeId) {
         &mut bar_ui.tree,
         &mut bar_ui.store,
         bar_ui.root,
-        ControlInput {
+        ControlInput::new(
             target,
-            seat: SeatId::PRIMARY,
-            source: ChangeSource::Programmatic,
-            event: ControlEvent::Commit(UiValue::Bool(false)),
-        },
+            ChangeSource::Programmatic,
+            SeatId::PRIMARY,
+            ControlEvent::Commit(UiValue::Bool(false)),
+        ),
     );
     if bar_ui.tree.layers().contains(layer_root) {
         let _ = bar_ui.tree.close_layer(layer_root);
@@ -1819,12 +1819,12 @@ fn commit_handed_off_menu_close(bar_ui: &mut HostedSurface, menu_root: NodeId) {
             &mut bar_ui.tree,
             &mut bar_ui.store,
             bar_ui.root,
-            ControlInput {
-                target: menu_root,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-                event: ControlEvent::Commit(UiValue::Bool(false)),
-            },
+            ControlInput::new(
+                menu_root,
+                ChangeSource::Programmatic,
+                SeatId::PRIMARY,
+                ControlEvent::Commit(UiValue::Bool(false)),
+            ),
         );
     }
 }

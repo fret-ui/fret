@@ -144,10 +144,8 @@ fn collection_precedes_sealing_and_stationary_hold_claims_on_its_deadline() {
             root,
             PointerPhase::Down(button).at(pointer, [12.0; 2]),
             Default::default(),
-            PointerDispatchOptions {
-                collect_gestures: Some(&mut collect),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default()
+                .with(|options| options.collect_gestures = Some(&mut collect)),
         )
         .consumed
     );
@@ -210,10 +208,8 @@ fn losing_a_strict_tap_does_not_clear_the_shared_press_for_a_loose_tap() {
             root,
             PointerPhase::Down(button).at(pointer, [10.0; 2]),
             Default::default(),
-            PointerDispatchOptions {
-                collect_gestures: Some(&mut collect),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default()
+                .with(|options| options.collect_gestures = Some(&mut collect)),
         );
         let (gesture, candidate) = press.get().unwrap();
         let moved = [30.0, 10.0];
@@ -290,20 +286,17 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
         root,
         PointerPhase::Down(button).at(pointer, start),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            collect_gestures: Some(&mut collect),
-        },
+        PointerDispatchOptions::default().with(|options| {
+            options.device = Some(device);
+            options.collect_gestures = Some(&mut collect);
+        }),
     );
     let (gesture, candidate) = press.get().unwrap();
     let _ = tree.dispatch_with_pointer_options(
         root,
         PointerPhase::Move([90.0, 80.0]).at(pointer, moved),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     let begin = tree.gesture_arena().last_sample(gesture).unwrap();
     assert_eq!(begin.candidate, candidate);
@@ -338,10 +331,7 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
         root,
         PointerPhase::Move([3.0, -2.0]).at(pointer, moved),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     assert_eq!(
         tree.gesture_arena()
@@ -434,10 +424,10 @@ fn slop_drag_capture_promotes_on_owned_motion_and_releases_on_termination() {
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
         let target = child(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
         tree.set_control_activation(target, true);
-        tree.set_gesture_slop(GestureSlop {
-            mouse: 12.0,
-            touch: 20.0,
-        });
+        tree.set_gesture_slop(GestureSlop::default().with(|options| {
+            options.mouse = 12.0;
+            options.touch = 20.0;
+        }));
         let down = PointerPhase::Down(button).at(pointer, anchor);
         let _ = tree.dispatch(root, down.clone(), Default::default());
         let lease =
@@ -1245,10 +1235,7 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
             root,
             event,
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(dev),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(dev)),
         );
     };
 

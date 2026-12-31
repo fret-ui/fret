@@ -9,17 +9,16 @@ use fret_core::{
 fn frame_quarantine_rolls_back_only_breaching_mods_in_registration_order() {
     let mut tree = UiTree::new();
     let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let limits = ModFrameUsage {
-        resources: ModRuntimeUsage {
-            offscreen_layers: 2,
-            dynamic_ink_slots: 4,
-            dynamic_gradient_slots: 8,
-            dynamic_clamp_calc_slots: 16,
-            total_anim_tracks: 32,
-            ..ModRuntimeUsage::default()
-        },
-        blur_radius_dp: 128.0,
-    };
+    let limits = ModFrameUsage::default().with(|config| {
+        config.resources = ModRuntimeUsage::default().with(|options| {
+            options.offscreen_layers = 2;
+            options.dynamic_ink_slots = 4;
+            options.dynamic_gradient_slots = 8;
+            options.dynamic_clamp_calc_slots = 16;
+            options.total_anim_tracks = 32;
+        });
+        config.blur_radius_dp = 128.0;
+    });
     let [a, b, c] = std::array::from_fn(|_| tree.register_mod_runtime(limits));
     let [first, second, last] = std::array::from_fn(|_| {
         tree.spawn_child(surface, NodeKind::Box, NodeStyle::default())
@@ -31,32 +30,19 @@ fn frame_quarantine_rolls_back_only_breaching_mods_in_registration_order() {
     assert!(tree.mount_mod_runtime(c, last));
 
     assert_eq!(
-        tree.record_mod_runtime_usage(
-            c,
-            ModFrameUsage {
-                blur_radius_dp: 64.0,
-                ..limits
-            }
-        ),
+        tree.record_mod_runtime_usage(c, limits.with(|options| options.blur_radius_dp = 64.0)),
         Some(ModRuntimeState::Active)
     );
     assert_eq!(
-        tree.record_mod_runtime_usage(
-            b,
-            ModFrameUsage {
-                blur_radius_dp: 64.25,
-                ..limits
-            }
-        ),
+        tree.record_mod_runtime_usage(b, limits.with(|options| options.blur_radius_dp = 64.25)),
         Some(ModRuntimeState::Quarantined)
     );
-    let burst = ModFrameUsage {
-        resources: ModRuntimeUsage {
-            dynamic_gradient_slots: 9,
-            ..limits.resources
-        },
-        blur_radius_dp: 0.0,
-    };
+    let burst = ModFrameUsage::default().with(|config| {
+        config.resources = limits
+            .resources
+            .with(|options| options.dynamic_gradient_slots = 9);
+        config.blur_radius_dp = 0.0;
+    });
     assert_eq!(
         tree.record_mod_runtime_usage(a, burst),
         Some(ModRuntimeState::Quarantined)
@@ -147,13 +133,9 @@ fn rollback_ownership_uses_lexical_ancestry_across_layers_and_reparenting() {
     assert_eq!(tree.parent(wrapper), Some(surface));
     assert_eq!(tree.parent(overlay), Some(first));
 
-    let breach = ModFrameUsage {
-        resources: ModRuntimeUsage {
-            offscreen_layers: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let breach = ModFrameUsage::default().with(|config| {
+        config.resources = ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1)
+    });
     assert_eq!(
         tree.record_mod_runtime_usage(a, breach),
         Some(ModRuntimeState::Quarantined)

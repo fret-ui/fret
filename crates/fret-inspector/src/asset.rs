@@ -64,6 +64,7 @@ pub fn asset_drag_payload(id: AssetId) -> DragPayload {
 
 /// Inventory record used to validate assignments and display picker results.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AssetInfo {
     /// Stable project identity for picks and drag handles.
     pub id: AssetId,
@@ -73,6 +74,23 @@ pub struct AssetInfo {
     pub name: SmolStr,
     /// Asset category checked against the reflected destination field.
     pub asset_type: SmolStr,
+}
+
+impl AssetInfo {
+    /// Pairs a project asset and its stored reference with picker display metadata.
+    pub fn new(
+        id: AssetId,
+        reference: impl Into<SmolStr>,
+        name: impl Into<SmolStr>,
+        asset_type: impl Into<SmolStr>,
+    ) -> Self {
+        Self {
+            id,
+            reference: reference.into(),
+            name: name.into(),
+            asset_type: asset_type.into(),
+        }
+    }
 }
 
 /// Inserting this record would make the project inventory ambiguous.

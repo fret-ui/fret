@@ -52,6 +52,7 @@ pub enum PresentGear {
 /// One sample of both clock domains. Real time is sampled on demand by the shell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DriverClockSample {
+    /// Unscaled monotonic instant used for real-time tracks and deadlines.
     pub real: Instant,
     /// Time to advance the UI simulation for this frame. Real deadlines use `real`.
     pub sim_delta: Duration,
@@ -118,6 +119,7 @@ impl Blackbox {
 /// Input coalescing, presentation cadence and opt-in diagnostic receipts for a session.
 #[derive(Debug, Default)]
 pub struct HostSessionDriver {
+    /// Relative pointer samples awaiting delivery to the current lock owner.
     pub mouse_motion: motion::MouseMotionBatch,
     gear: PresentGear,
     surface_gears: HashMap<SurfaceId, PresentGear>,
@@ -125,14 +127,17 @@ pub struct HostSessionDriver {
 }
 
 impl HostSessionDriver {
+    /// Sets the session cadence for surfaces without an explicit override.
     pub fn set_present_gear(&mut self, gear: PresentGear) {
         self.gear = gear;
     }
 
+    /// Overrides the session cadence for a single retained surface.
     pub fn set_surface_gear(&mut self, surface: SurfaceId, gear: PresentGear) {
         self.surface_gears.insert(surface, gear);
     }
 
+    /// Resolves a surface override against the session default.
     pub fn present_gear(&self, surface: SurfaceId) -> PresentGear {
         self.surface_gears
             .get(&surface)
@@ -140,10 +145,12 @@ impl HostSessionDriver {
             .unwrap_or(self.gear)
     }
 
+    /// Requests continued presentation only for continuous surfaces with active work.
     pub fn continues(&self, surface: SurfaceId, active_slot: bool, active_sim: bool) -> bool {
         self.present_gear(surface) == PresentGear::ContinuousSim && (active_slot || active_sim)
     }
 
+    /// Starts bounded presentation recording without clearing an existing history.
     pub fn enable_blackbox(&mut self) {
         self.blackbox.get_or_insert_with(Box::default);
     }
@@ -157,18 +164,21 @@ impl HostSessionDriver {
         self.blackbox.iter().flat_map(|tape| tape.frames.iter())
     }
 
+    /// Counts one input event toward the next recorded presentation.
     pub fn note_input(&mut self) {
         if let Some(tape) = &mut self.blackbox {
             tape.events = tape.events.saturating_add(1);
         }
     }
 
+    /// Adds the number of underlying pointer samples to the next frame's counters.
     pub fn note_pointer_samples(&mut self, samples: u32) {
         if let Some(tape) = &mut self.blackbox {
             tape.pointer_samples = tape.pointer_samples.saturating_add(samples);
         }
     }
 
+    /// Records the presenting window and surface and rolls input counters into this frame.
     pub fn note_presented(&mut self, real: Instant, window: HostWindowId, surface: SurfaceId) {
         if let Some(tape) = &mut self.blackbox {
             tape.presented(real, window, surface);
@@ -179,6 +189,14 @@ impl HostSessionDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unobserved_cursor_needs_no_default_position() {
+        struct Position;
+        let cursor = NativeCursor::<Position>::default();
+        assert!(cursor.position.is_none());
+        assert!(!cursor.outside);
+    }
 
     #[test]
     fn continuous_gear_only_advances_active_surfaces() {

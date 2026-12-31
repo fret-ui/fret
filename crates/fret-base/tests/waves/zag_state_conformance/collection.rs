@@ -310,7 +310,7 @@ fn selection_edit_from(scene: &mut Scene, expected: &str, source: ChangeSource) 
     assert_eq!(value.as_str(), Some(expected));
     let proposal = scene.base.proposal_for_action(&scene.tree, commit).unwrap();
     assert_eq!(
-        proposal.occupant,
+        proposal.occupant(),
         scene.tree.occupant_id(scene.node("opener"))
     );
     let key = scene.base.edit_key_for_action(commit).unwrap();

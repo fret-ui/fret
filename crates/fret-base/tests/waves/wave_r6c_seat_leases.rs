@@ -510,12 +510,12 @@ export component Main() {
             &mut ui.tree,
             &mut ui.store,
             ui.mount.root(),
-            ControlInput {
-                target: editor,
-                source: ActiveInputDevice::Gamepad.source(),
-                seat: SECONDARY,
-                event: ControlEvent::Commit(UiValue::F64(11.0)),
-            },
+            ControlInput::new(
+                editor,
+                ActiveInputDevice::Gamepad.source(),
+                SECONDARY,
+                ControlEvent::Commit(UiValue::F64(11.0)),
+            ),
         );
         assert_eq!(edit.is_some(), admitted);
         assert_eq!(

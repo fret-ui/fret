@@ -2402,10 +2402,8 @@ mod tests {
     #[test]
     fn shared_theme_reaches_all_surfaces_and_system_contrast_wins() -> Result<()> {
         let (mut editor, mut scene, mut logs, mut preview) = HeadlessEditor::new()?;
-        let mut preferences = fret_host::session::HostEnvironment {
-            theme: Some(winit::window::Theme::Light),
-            ..Default::default()
-        };
+        let mut preferences = fret_host::session::HostEnvironment::default();
+        preferences.theme = Some(winit::window::Theme::Light);
         for (explicit, system, expected) in [
             (false, false, "#f4f4f5"),
             (true, false, "#050506"),
@@ -2974,12 +2972,12 @@ mod tests {
             }
             for index in 0..21 {
                 editor.app.edit_catalog(|catalog| {
-                    catalog.insert(AssetInfo {
-                        id: AssetId(10_000 + index),
-                        reference: format!("orbit-{index:02}").into(),
-                        name: format!("Orbit {index:02}").into(),
-                        asset_type: "Mesh".into(),
-                    })
+                    catalog.insert(AssetInfo::new(
+                        AssetId(10_000 + index),
+                        format!("orbit-{index:02}"),
+                        format!("Orbit {index:02}"),
+                        "Mesh",
+                    ))
                 })?;
             }
             let screen = UiSurface::ScreenOverlay {
@@ -3023,7 +3021,7 @@ mod tests {
                 .unwrap();
             let clear = preview
                 .tree
-                .bounds(editor.app.preview.picker.parts().clear.unwrap())
+                .bounds(editor.app.preview.picker.parts().clear().unwrap())
                 .unwrap();
             assert!(input_rect.height >= 18. * text_scale + 8., "{input_rect:?}");
             assert!(
@@ -3033,7 +3031,7 @@ mod tests {
             let expected = 24.0 * text_scale * hud_scale;
             let picker = &editor.app.preview.picker;
             assert_eq!(picker.result_count(), 21);
-            let results = picker.parts().results;
+            let results = picker.parts().results();
             assert!(picker.result_row(&preview.tree, AssetId(10_020)).is_none());
             let viewport = preview.tree.visual_bounds(results).unwrap();
             for index in [0, 10, 20] {
@@ -3070,7 +3068,7 @@ mod tests {
             }
             let search = preview
                 .controls
-                .control(editor.app.preview.picker.parts().search)
+                .control(editor.app.preview.picker.parts().search())
                 .unwrap();
             let suggestions = preview
                 .controls
@@ -3241,7 +3239,7 @@ mod tests {
             [432, 400],
             Duration::from_millis(200),
         )?;
-        let results = editor.app.preview.picker.parts().results;
+        let results = editor.app.preview.picker.parts().results();
         assert!(preview.tree.set_focus_in(preview.root, results));
         for direction in [
             NavDirection::Down,
@@ -3282,7 +3280,7 @@ mod tests {
         )?;
         let search = preview
             .controls
-            .control(editor.app.preview.picker.parts().search)
+            .control(editor.app.preview.picker.parts().search())
             .unwrap();
         let suggestions = preview
             .controls
@@ -3984,10 +3982,7 @@ mod tests {
                 &scene.tree,
                 scene.root,
                 &mut editor.text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.0),
             );
             let target_node = bridge
                 .published_id(input)
@@ -5412,15 +5407,7 @@ mod tests {
             tree.layout(
                 LayoutPass::new(ViewportMetrics::new([320.0, 240.0])).with_text(&mut text, 1.0),
             );
-            bridge.update(
-                tree,
-                root,
-                &mut text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
-            )
+            bridge.update(tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
         };
         let mut consumer = Tree::new(publish(&mut bridge, &mut tree).pop().unwrap(), true);
         assert!(tree.set_focus_in(root, opener));
@@ -5493,10 +5480,7 @@ mod tests {
                 &scene.tree,
                 scene.root,
                 &mut editor.text,
-                GraftTarget {
-                    tree_id: accesskit::TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(accesskit::TreeId::ROOT, 1.0),
             )
             .pop()
             .ok_or("Missing AccessKit tree")?;

@@ -390,7 +390,7 @@ fn accept_string(ui: &mut FretTester, control: ControlId, seat: SeatId, expected
     assert_eq!(*origin, seat);
     assert_eq!(value.as_str(), Some(expected));
     let edit = ui.base.edit_key_for_action(action).expect("pending write");
-    assert_eq!(edit.control, control);
+    assert_eq!(edit.control(), control);
     let revision = ui.store.revision(*path).expect("bound path revision") + 1;
     assert!(ui.base.acknowledge_write(
         &mut ui.tree,

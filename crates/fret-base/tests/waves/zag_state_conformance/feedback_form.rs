@@ -46,7 +46,11 @@ fn push_toast(scene: &mut Scene, message: &str, timeout: Option<Duration>) -> To
     let deck = scene.base.control(scene.node("deck")).unwrap();
     scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new(message, timeout))
+        .push_toast(
+            &mut scene.tree,
+            deck,
+            Toast::new(message).with_timeout(timeout),
+        )
         .unwrap()
 }
 
@@ -55,7 +59,7 @@ fn toast_ids(scene: &Scene) -> Vec<ToastId> {
     scene
         .base
         .toast_presentations(deck)
-        .map(|card| card.id)
+        .map(|card| card.id())
         .collect()
 }
 
@@ -151,7 +155,7 @@ fn toast_escape_repeat_leaves_a_recycled_card_focused_and_pauses_its_timer() {
         assert_eq!(toast_ids(&scene), [second]);
         assert_eq!(scene.tree.focused(), Some(dismiss));
         assert_eq!(
-            scene.base.toast_presentations(deck).next().unwrap().timer,
+            scene.base.toast_presentations(deck).next().unwrap().timer(),
             ToastTimer::Paused(timeout)
         );
     }
@@ -568,8 +572,8 @@ fn toast_queue_starts_unslotted_timeout_at_promotion_after_a_frame_jump() {
         .toast_presentations(scene.control("deck"))
         .next()
         .unwrap();
-    assert!(card.node.is_some());
-    assert_eq!(card.timer, ToastTimer::Running(Duration::from_secs(1)));
+    assert!(card.node().is_some());
+    assert_eq!(card.timer(), ToastTimer::Running(Duration::from_secs(1)));
     scene.advance_to(3999);
     assert_eq!(toast_ids(&scene), [next]);
     scene.advance_to(4000);

@@ -174,10 +174,7 @@ fn radio_loser_settles_through_its_writer_authority() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let surface = mount.root();
@@ -219,12 +216,12 @@ fn radio_loser_settles_through_its_writer_authority() {
                     tree,
                     store,
                     surface,
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Keyboard,
-                        event: ControlEvent::Activate,
-                    },
+                        ChangeSource::Keyboard,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate,
+                    ),
                 )
             };
         tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 160.0])));
@@ -236,7 +233,7 @@ fn radio_loser_settles_through_its_writer_authority() {
         if !compatible {
             assert!(key.is_none());
             let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-            assert!(batch.actions.is_empty() && batch.settlements.is_empty());
+            assert!(batch.actions().is_empty() && batch.settlements().is_empty());
             let mounted = mount.write_binding(winner, "value").unwrap().path;
             assert_eq!(store.get(mounted), Some(&UiValue::Bool(false)));
             assert_eq!(store.get(backing), Some(&original));
@@ -251,15 +248,15 @@ fn radio_loser_settles_through_its_writer_authority() {
 
         if projected && !transactional {
             let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-            assert!(batch.actions.is_empty());
+            assert!(batch.actions().is_empty());
             assert_eq!(
-                batch.settlements.len(),
+                batch.settlements().len(),
                 if winner_name == "mounted" { 2 } else { 1 }
             );
-            assert!(batch.settlements.iter().all(|settlement| {
-                settlement.tx.0 == key.tx
+            assert!(batch.settlements().iter().all(|settlement| {
+                settlement.tx().0 == key.tx()
                     && matches!(
-                        settlement.outcome,
+                        settlement.outcome(),
                         fret_data::frame::SettlementOutcome::Applied { .. }
                     )
             }));
@@ -278,7 +275,7 @@ fn radio_loser_settles_through_its_writer_authority() {
             let (routed, actions): (Vec<_>, Vec<_>) = store
                 .publish_frame(&mut tree, [&mut mount])
                 .unwrap()
-                .actions
+                .into_published_actions()
                 .into_iter()
                 .partition(|published| {
                     published.occupant == Some(occupant) && published.writer == Some(writer)
@@ -287,8 +284,8 @@ fn radio_loser_settles_through_its_writer_authority() {
                 panic!("expected the loser's Begin and Commit, got {routed:?} and {actions:?}");
             };
             let loser_key = base.edit_key_for_action(&commit.action).unwrap();
-            assert_eq!(loser_key.control, loser_id);
-            assert_eq!(loser_key.tx, key.tx);
+            assert_eq!(loser_key.control(), loser_id);
+            assert_eq!(loser_key.tx(), key.tx());
             for (published, phase, checked) in [
                 (begin, EditPhase::Begin, true),
                 (commit, EditPhase::Commit, false),
@@ -298,10 +295,10 @@ fn radio_loser_settles_through_its_writer_authority() {
                         source, path: action_path, phase: action_phase, mode: edit_mode, ..
                     } if (*source, *action_path, *action_phase, edit_mode) == (loser, path, phase, &mode)));
                 let edit = published.edit.as_ref().unwrap();
-                assert_eq!(edit.mode, mode);
-                assert_eq!(edit.phase, phase);
-                assert_eq!(edit.tx.0, key.tx);
-                assert_eq!(edit.reason, ChangeReason::TriggerToggle);
+                assert_eq!(edit.mode(), &mode);
+                assert_eq!(edit.phase(), phase);
+                assert_eq!(edit.tx().0, key.tx());
+                assert_eq!(edit.reason(), ChangeReason::TriggerToggle);
             }
             assert_eq!(store.get(backing), Some(&original));
             assert_eq!(store.get(path), Some(&UiValue::Bool(true)));
@@ -373,7 +370,7 @@ fn radio_loser_settles_through_its_writer_authority() {
             store
                 .publish_frame(&mut tree, [&mut mount])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
     }
@@ -429,10 +426,7 @@ fn menu_bar_respects_horizontal_axis_disabled_home_end_and_seat_typeahead_space(
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let surface = mount.root();

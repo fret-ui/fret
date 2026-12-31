@@ -142,10 +142,7 @@ impl Ui {
             &self.tree,
             self.mount.root(),
             &mut self.text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
         )
     }
 
@@ -305,15 +302,7 @@ export component Main() {
         tree.layout(
             LayoutPass::new(ViewportMetrics::new([240.0, 100.0])).with_text(&mut text, 1.0),
         );
-        bridge.update(
-            tree,
-            root,
-            &mut text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
-        )
+        bridge.update(tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
     };
     let [initial]: [_; 1] = project(&mut tree, &mut bridge).try_into().unwrap();
     let mut consumer = Tree::new(initial, true);
@@ -814,7 +803,7 @@ export component Main() wraps headless::ToastViewport {
         let deck = ui.base.control(ui.node("deck")).unwrap();
         for message in ["First", "Second"] {
             ui.base
-                .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+                .push_toast(&mut ui.tree, deck, Toast::new(message))
                 .unwrap();
         }
         let mut consumer = ui.consumer();
@@ -1036,7 +1025,7 @@ export component Row() wraps headless::TreeView::Item {
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap();
-        assert_eq!(batch.actions.len(), 2);
+        assert_eq!(batch.actions().len(), 2);
         ui.refresh(&mut consumer);
         assert_eq!(checked(&ui, &consumer), [Toggled::False; 2]);
 

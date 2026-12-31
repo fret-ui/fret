@@ -188,12 +188,35 @@ pub(in crate::runtime) struct FormValidation {
 /// Identifies one host validation request for a retained field and port binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValidationKey {
+    control: ControlId,
+    binding_generation: u32,
+    validation_generation: u64,
+}
+
+impl ValidationKey {
+    /// Identifies a validation request for a specific control binding.
+    pub fn new(control: ControlId, binding_generation: u32, validation_generation: u64) -> Self {
+        Self {
+            control,
+            binding_generation,
+            validation_generation,
+        }
+    }
+
     /// Field that requested validation.
-    pub control: ControlId,
+    pub fn control(&self) -> ControlId {
+        self.control
+    }
+
     /// Binding generation observed when validation began.
-    pub binding_generation: u32,
+    pub fn binding_generation(&self) -> u32 {
+        self.binding_generation
+    }
+
     /// Request generation that distinguishes later validations on the same binding.
-    pub validation_generation: u64,
+    pub fn validation_generation(&self) -> u64 {
+        self.validation_generation
+    }
 }
 
 /// The host validation state of the current field value.

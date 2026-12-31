@@ -153,12 +153,11 @@ fn mount_grid(
         "Scene",
         size.into(),
         store,
-        MountOptions {
-            virtual_adapters: Some(adapters),
-            environment: EnvironmentScope::Initial(env),
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.virtual_adapters = Some(adapters);
+            options.environment = EnvironmentScope::Initial(env);
+            options.track_changes = true;
+        }),
     )
     .unwrap();
     pin_fonts(&mut ui, APP_FONTS);

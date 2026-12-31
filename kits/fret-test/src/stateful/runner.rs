@@ -819,7 +819,7 @@ fn check_scrub_terminal(
             phase: phase @ (EditPhase::Cancel | EditPhase::Commit),
             source_kind,
             ..
-        } if tx.0 == edit.tx => Some((*phase, *source_kind)),
+        } if tx.0 == edit.tx() => Some((*phase, *source_kind)),
         _ => None,
     });
     let (actual, source) = terminals
@@ -832,7 +832,7 @@ fn check_scrub_terminal(
         "duplicate scrub terminal for {edit:?}"
     );
     assert_eq!(
-        ui.base.state(edit.control).unwrap().edit_key(),
+        ui.base.state(edit.control()).unwrap().edit_key(),
         (expected == EditPhase::Commit).then_some(edit),
         "scrub receipt identity after {expected:?}"
     );

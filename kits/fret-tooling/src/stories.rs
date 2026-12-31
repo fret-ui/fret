@@ -22,7 +22,9 @@ mod snippets;
 
 pub use fixtures::{StoryFixture, StoryMotion};
 
+/// Component name required as the standalone preview entry.
 pub const STORY_ENTRY: &str = "Story";
+/// Package root searched for embedded story sources.
 pub const STORY_PACKAGE: &str = "@fret_ui/stories";
 const HEADER: &str = "// fret-story ";
 
@@ -56,29 +58,52 @@ pub fn embedded_story_sources<'a>(
         .collect()
 }
 
+/// Discovery metadata for a standalone UI example.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoryHeader {
+    /// Unique story identifier used for lookup.
     pub id: String,
+    /// Human-readable title for the gallery.
     pub title: String,
+    /// Symbols advertised by this example.
     pub symbols: Vec<String>,
+    /// Requested preview width and height in logical units.
     pub viewport: [u32; 2],
+    /// Optional host data preset needed to run the example.
     pub fixture: Option<StoryFixture>,
 }
 
+/// Reason an asset cannot be admitted to the story catalog.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StoryError {
+    /// Leading story metadata comment is absent.
     MissingHeader,
+    /// Metadata comment does not contain valid header JSON.
     InvalidHeader(serde_json::Error),
+    /// Required metadata field is missing or malformed.
     InvalidField(&'static str),
+    /// Header specifies an unsupported metadata revision.
     UnsupportedSchema(u64),
+    /// Requested host data preset is unavailable.
     UnknownFixture(String),
+    /// Module has no `@story` directive.
     MissingDirective,
+    /// Module declares more than one `@story` directive.
     DuplicateDirective,
+    /// The source could not be processed as a blueprint.
     Source(BlueprintError),
+    /// The required story component is absent.
     MissingEntry,
+    /// More than one component claims the story entry.
     DuplicateEntry,
-    DuplicateId { id: String, first: AssetUri },
+    /// Another asset already registered this story identifier.
+    DuplicateId {
+        /// Identifier claimed by both assets.
+        id: String,
+        /// URI of the original declaration.
+        first: AssetUri,
+    },
 }
 
 impl fmt::Display for StoryError {
@@ -110,9 +135,12 @@ impl fmt::Display for StoryError {
 
 impl std::error::Error for StoryError {}
 
+/// Story discovery failure attributed to a source asset.
 #[derive(Debug)]
 pub struct StoryCatalogError {
+    /// Asset being processed when discovery failed.
     pub uri: AssetUri,
+    /// Specific metadata, source or uniqueness failure.
     pub kind: StoryError,
 }
 
@@ -207,10 +235,14 @@ impl StoryMetadata {
     }
 }
 
+/// Indexed example retaining its original source for excerpts.
 #[derive(Debug)]
 pub struct Story<'source> {
+    /// Asset containing the example.
     pub uri: AssetUri,
+    /// Validated metadata for discovery and preview.
     pub header: StoryHeader,
+    /// Complete borrowed source including the metadata header.
     pub source: &'source str,
     entry: Range<usize>,
     usages: BTreeMap<String, Range<usize>>,
@@ -219,12 +251,16 @@ pub struct Story<'source> {
 /// The exact component text and its byte range in the original source asset.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StorySnippet<'source> {
+    /// Asset from which the excerpt was taken.
     pub uri: AssetUri,
+    /// Half-open byte range in the original asset.
     pub span: Range<usize>,
+    /// Verbatim source in the indicated range.
     pub text: &'source str,
 }
 
 impl Story<'_> {
+    /// Returns the original entry component text.
     pub fn snippet(&self) -> &str {
         &self.source[self.entry.clone()]
     }
@@ -247,6 +283,7 @@ impl Story<'_> {
     }
 }
 
+/// Validated examples indexed by unique story ID.
 #[derive(Debug, Default)]
 pub struct StoryCatalog<'source> {
     stories: BTreeMap<String, Story<'source>>,
@@ -261,6 +298,7 @@ impl<'source> StoryCatalog<'source> {
         Self::discover_matching(sources, Some(symbol))
     }
 
+    /// Indexes supplied story sources and rejects invalid or duplicate entries.
     pub fn discover(
         sources: impl IntoIterator<Item = (AssetUri, &'source str)>,
     ) -> Result<Self, StoryCatalogError> {
@@ -308,14 +346,17 @@ impl<'source> StoryCatalog<'source> {
         Ok(catalog)
     }
 
+    /// Looks up a standalone example by story ID.
     pub fn get(&self, id: &str) -> Option<&Story<'source>> {
         self.stories.get(id)
     }
 
+    /// Visits catalog entries in story ID order.
     pub fn iter(&self) -> impl Iterator<Item = &Story<'source>> {
         self.stories.values()
     }
 
+    /// Filters examples by advertised symbol and optional namespace.
     pub fn for_symbol<'catalog>(
         &'catalog self,
         symbol: &'catalog str,

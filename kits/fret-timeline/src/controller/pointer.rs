@@ -15,9 +15,23 @@ use super::{Gesture, TimelineController, transport::TransportDrag};
 /// An event accepted by the active timeline gesture's Core pointer lease.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TimelinePointerOutcome {
+    /// The event did not match an active pointer gesture.
     Ignored,
-    Move { id: TransactionId, point: [f32; 2] },
-    Release { id: TransactionId, point: [f32; 2] },
+    /// The captured pointer moved during an edit.
+    Move {
+        /// Transaction holding the pointer lease.
+        id: TransactionId,
+        /// Current pointer position in surface pixels.
+        point: [f32; 2],
+    },
+    /// The captured pointer was released at the final position.
+    Release {
+        /// Transaction whose pointer was released.
+        id: TransactionId,
+        /// Release position in surface pixels.
+        point: [f32; 2],
+    },
+    /// The pointer gesture ended without a commit.
     Cancelled(TimelineCancel),
 }
 

@@ -490,12 +490,11 @@ impl WebCapture<'_> {
             &mut tree,
             &mut store,
             "Demo",
-            MountOptions {
-                track_changes: true,
-                environment: EnvironmentScope::Initial(env),
-                virtual_adapters: playground_adapters.then(preset_virtual_adapters),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.track_changes = true;
+                options.environment = EnvironmentScope::Initial(env);
+                options.virtual_adapters = playground_adapters.then(preset_virtual_adapters);
+            }),
         )?;
         controls.attach(&mut tree, &mut store, &mount)?;
         let root = mount.root();
@@ -529,7 +528,7 @@ impl WebCapture<'_> {
         for &label in state.clicks {
             let rect = tree
                 .snapshot(SnapshotMode::Public)
-                .nodes
+                .nodes()
                 .iter()
                 .find(|n| n.semantics.label.as_deref() == Some(label))
                 .and_then(|n| tree.visual_bounds(n.id))
@@ -553,7 +552,7 @@ impl WebCapture<'_> {
         if !state.expected.is_empty() {
             let snapshot = tree.snapshot(SnapshotMode::Public);
             for &expected in state.expected {
-                if !snapshot.nodes.iter().any(|node| {
+                if !snapshot.nodes().iter().any(|node| {
                     tree.text_content(node.id)
                         .is_some_and(|s| s.as_str() == expected)
                 }) {

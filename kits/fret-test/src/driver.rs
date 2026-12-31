@@ -37,6 +37,7 @@ pub struct CaptureId {
 }
 
 impl CaptureId {
+    /// Returns the sequence number of this presentation.
     pub fn epoch(self) -> u64 {
         self.epoch
     }
@@ -49,21 +50,34 @@ pub struct ElementToken {
     index: usize,
 }
 
+/// Semantic node as observed in one surface capture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceElement {
+    /// Capture-scoped handle for targeting this element.
     pub element_token: ElementToken,
+    /// Handle of the semantic parent, absent at the root.
     pub parent: Option<ElementToken>,
+    /// Role published to AccessKit.
     pub role: Role,
+    /// Accessible name when provided.
     pub label: Option<String>,
+    /// Exposed textual representation of the current value.
     pub value: Option<String>,
+    /// Numeric value for controls that publish one.
     pub numeric_value: Option<f64>,
+    /// Visual pseudo-states at the observation boundary.
     pub state: PseudoState,
+    /// Semantic capabilities and state bits.
     pub flags: SemanticsFlags,
     /// Logical surface coordinates, including scroll and presentation transforms.
     pub bounds: Rect,
+    /// Horizontal and vertical scroll displacement in logical units.
     pub scroll_offset: [f32; 2],
+    /// Descendant representing the active item, if exposed.
     pub active_descendant: Option<ElementToken>,
+    /// Authored node key for semantic lookup.
     pub key: Option<String>,
+    /// Explicit test identifier when supplied.
     pub test_id: Option<String>,
     visible: bool,
     core_role: SemanticsRole,
@@ -71,6 +85,7 @@ pub struct SurfaceElement {
 }
 
 impl SurfaceElement {
+    /// Returns the midpoint of the transformed logical bounds.
     pub fn center(&self) -> [f32; 2] {
         [
             self.bounds.x + self.bounds.width * 0.5,
@@ -82,41 +97,62 @@ impl SurfaceElement {
 /// Retained elements of a single presentation in AccessKit tree order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceTree {
+    /// Lease identifying this semantic projection.
     pub capture_id: CaptureId,
+    /// Handle of the element holding focus, if exposed.
     pub focused: Option<ElementToken>,
+    /// Elements in AccessKit tree order.
     pub elements: Vec<SurfaceElement>,
 }
 
+/// Pixels, semantics and wake state observed at the same presentation.
 #[cfg(feature = "cpu-golden")]
 #[derive(Debug)]
 pub struct SurfaceState {
+    /// Sequence number of the captured presentation.
     pub epoch: u64,
+    /// Single-use lease for input against this presentation.
     pub capture_id: CaptureId,
+    /// Semantic projection corresponding to the captured pixels.
     pub tree: SurfaceTree,
+    /// CPU rendering of the surface at this epoch.
     pub frame: crate::golden::CpuCapture,
+    /// Pending wake activity at the observation boundary.
     pub motion: MotionSettlement,
 }
 
 /// Remaining work at the observation boundary. Reasons also cover scheduled wakeups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MotionSettlement {
+    /// Whether the surface is parked.
     pub settled: bool,
+    /// Distinct wake reasons from scheduled sources and leases.
     pub reasons: Vec<WakeReason>,
 }
 
+/// Accessibility operation requested on a captured element.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemanticAction {
+    /// Perform the element’s default action.
     Invoke,
+    /// Supply a new numeric or textual value.
     SetValue(SemanticValue),
+    /// Request input focus.
     Focus,
+    /// Open a collapsed control.
     Expand,
+    /// Request selection of this item.
     Select,
+    /// Reveal this element in its scroll container.
     ScrollIntoView,
 }
 
+/// Payload for an accessibility value change.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemanticValue {
+    /// Numeric control value.
     Number(f64),
+    /// Text to supply to the control.
     Text(String),
 }
 
@@ -213,6 +249,7 @@ impl FretTester {
         self.capture_semantics()
     }
 
+    /// Reports whether the surface is parked and what keeps it awake.
     pub fn motion_settlement(&self) -> MotionSettlement {
         let now = self.tree.frame_monotonic_ns();
         let Some(snapshot) = self.tree.surface_wake_snapshot(self.root, now) else {
@@ -225,7 +262,12 @@ impl FretTester {
             .sources
             .into_iter()
             .map(|source| source.reason)
-            .chain(snapshot.leases.into_iter().map(|lease| lease.lease.reason))
+            .chain(
+                snapshot
+                    .leases
+                    .into_iter()
+                    .map(|lease| lease.lease().reason()),
+            )
             .collect();
         reasons.sort_unstable();
         reasons.dedup();
@@ -242,10 +284,7 @@ impl FretTester {
             &self.tree,
             self.root,
             &mut self.text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: f64::from(self.environment.scale),
-            },
+            GraftTarget::new(TreeId::ROOT, f64::from(self.environment.scale)),
         );
         let [full]: [_; 1] = projection
             .try_into()
@@ -468,14 +507,17 @@ impl FretTester {
         applied.then_some(()).ok_or_else(rejected)
     }
 
+    /// Creates a locator matching an AccessKit role and label.
     pub fn by_role(&mut self, role: Role, label: &str) -> SemanticLocator<'_> {
         self.locator(Selector::by_role(role, label))
     }
 
+    /// Parses a semantic selector and binds it to this tester.
     pub fn locate(&mut self, selector: &str) -> Result<SemanticLocator<'_>, TestError> {
         Ok(self.locator(selector.parse()?))
     }
 
+    /// Binds a typed selector to this tester for fresh resolution.
     pub fn locator(&mut self, selector: Selector) -> SemanticLocator<'_> {
         SemanticLocator {
             tester: self,
@@ -529,6 +571,7 @@ impl SemanticLocator<'_> {
         self
     }
 
+    /// Captures and returns all elements matching the locator.
     pub fn find_all(&mut self) -> Result<Vec<SurfaceElement>, TestError> {
         let surface = self.tester.get_semantic_state()?;
         Ok(surface
@@ -538,6 +581,7 @@ impl SemanticLocator<'_> {
             .collect())
     }
 
+    /// Clicks the unique target using the current seat modifiers.
     pub fn click(self) -> Result<(), TestError> {
         let root = self.tester.root();
         let options = ClickOptions::default().with_modifiers(
@@ -548,6 +592,7 @@ impl SemanticLocator<'_> {
         self.click_with_options(options)
     }
 
+    /// Resolves a fresh target and clicks it with the given pointer settings.
     pub fn click_with_options(mut self, options: ClickOptions) -> Result<(), TestError> {
         let token = self.resolve()?.element_token;
         let target = self
@@ -565,6 +610,7 @@ impl SemanticLocator<'_> {
             .click_with_options(center, options)
     }
 
+    /// Returns the unique matching element from a fresh capture.
     pub fn resolve(&mut self) -> Result<SurfaceElement, TestError> {
         self.tester
             .get_semantic_state()?
@@ -572,31 +618,38 @@ impl SemanticLocator<'_> {
             .cloned()
     }
 
+    /// Resolves the target and submits an accessibility operation.
     pub fn perform(mut self, action: SemanticAction) -> Result<(), TestError> {
         let token = self.resolve()?.element_token;
         self.tester.perform(token, action)
     }
 
+    /// Invokes the unique match’s default action.
     pub fn invoke(self) -> Result<(), TestError> {
         self.perform(SemanticAction::Invoke)
     }
 
+    /// Requests a numeric or textual change on the unique match.
     pub fn set_value(self, value: impl Into<SemanticValue>) -> Result<(), TestError> {
         self.perform(SemanticAction::SetValue(value.into()))
     }
 
+    /// Requests focus for the unique match.
     pub fn focus(self) -> Result<(), TestError> {
         self.perform(SemanticAction::Focus)
     }
 
+    /// Requests expansion of the matching control.
     pub fn expand(self) -> Result<(), TestError> {
         self.perform(SemanticAction::Expand)
     }
 
+    /// Requests selection of the matching item.
     pub fn select(self) -> Result<(), TestError> {
         self.perform(SemanticAction::Select)
     }
 
+    /// Requests that the matching element be brought into view.
     pub fn scroll_into_view(self) -> Result<(), TestError> {
         self.perform(SemanticAction::ScrollIntoView)
     }

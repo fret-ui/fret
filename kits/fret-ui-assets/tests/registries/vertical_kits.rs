@@ -45,11 +45,10 @@ fn mount(source: &'static str, store: DataStore, high_contrast: bool) -> FretTes
         SIZE,
         &super::tags(),
         store,
-        MountOptions {
-            track_changes: true,
-            environment: EnvironmentScope::Initial(env),
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.track_changes = true;
+            options.environment = EnvironmentScope::Initial(env);
+        }),
     )
     .unwrap()
 }

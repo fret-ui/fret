@@ -471,7 +471,7 @@ export component Scene() {
         ui.dispatch_raw(event);
         ui.with_mount(|tree, store, _, mount| {
             let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
-            for published in &batch.actions {
+            for published in batch.actions() {
                 assert!(
                     controller
                         .handle_studio_channel(tree, store, mount, published)
@@ -484,7 +484,7 @@ export component Scene() {
         controller
             .drain_events()
             .filter_map(|event| match event {
-                ColorPickerEvent::Edit(edit) => Some(edit.phase),
+                ColorPickerEvent::Edit(edit) => Some(edit.phase()),
                 _ => None,
             })
             .collect::<Vec<_>>()

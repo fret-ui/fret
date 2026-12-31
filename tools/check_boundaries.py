@@ -192,12 +192,17 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-ui-assets": {"fret-base", "fret-data", "fret-syntax"},
 }
 
+HOST_RAW_OS_DEPS = {
+    "objc2", "objc2-app-kit", "objc2-foundation", "kqueue",
+    "windows", "windows-core", "windows-sys", "windows-registry", "winsafe", "clipboard-win",
+    "wl-clipboard-rs", "x11rb", "zbus",
+}
+
 PROC_MACRO_DEPS = {"syn", "quote", "proc-macro2"}
 HOST_DEPS = {
-    "winit", "wgpu", "accesskit", "accesskit_winit", "accesskit_xplat", "notify", "arboard", "zbus",
-    "x11rb", "objc2", "objc2-app-kit", "windows", "windows-core", "windows-sys", "windows-registry",
-    "wl-clipboard-rs", "clipboard-win", "wasm-bindgen", "web-sys", "softbuffer", "fonttide",
-}
+    "winit", "wgpu", "accesskit", "accesskit_winit", "accesskit_xplat", "notify", "arboard",
+    "wasm-bindgen", "web-sys", "softbuffer", "fonttide",
+} | HOST_RAW_OS_DEPS
 
 HOSTLESS_RUNTIME = {
     "fret-syntax",
@@ -250,9 +255,9 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
-    "fret-platform-windows": {"windows", "windows-core"},
-    "fret-platform-macos": {"objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
-    "fret-platform-linux": set(),
+    "fret-platform-windows": {"windows", "winsafe", "clipboard-win", "windows-registry"},
+    "fret-platform-macos": {"kqueue", "objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
+    "fret-platform-linux": {"wl-clipboard-rs", "x11rb", "zbus"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "png", "pollster", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
@@ -285,7 +290,7 @@ LSP_FORBIDDEN = {"winit", "fret-host", "fret-driver", "fret-wgpu", "fret-cpu", "
 LSP_FORBIDDEN_FAMILIES = {"wgpu", "accesskit"}
 MINIMAL_FORBIDDEN = {
     "fret-host", "fret-driver", "fret-wgpu", "fret-a11y", "softbuffer", "raw-window-handle",
-    "naga", "ash", "metal", "objc2-app-kit", "objc2-ui-kit", "objc2-metal", "glow",
+    "naga", "ash", "metal", "objc2-app-kit", "objc2-foundation", "kqueue", "objc2-ui-kit", "objc2-metal", "glow",
     "arboard", "clipboard-win", "wl-clipboard-rs", "notify", "zbus", "fonttide",
 } | PLATFORM_ADAPTER_CRATES
 MINIMAL_FORBIDDEN_FAMILIES = ENGINE_FAMILIES | LSP_FORBIDDEN_FAMILIES | {
@@ -451,6 +456,7 @@ def check_hardened_seams(sources: dict[Path, str], errors: list[str]) -> None:
 
 
 PRIVATE_API_DEPENDENCIES = {"notify", "slotmap"}
+PLATFORM_PRIVATE_OS_DEPS = frozenset(name.replace("-", "_") for name in HOST_RAW_OS_DEPS)
 
 
 def rust_decl_end(tokens: list[str], groups: dict[int, int], start: int, stops: set[str]) -> int:
@@ -487,6 +493,7 @@ def parse_use_into(
     end: int,
     aliases: dict[str, tuple[str, bool]],
     globs: set[str],
+    private_deps: Container[str] = PRIVATE_API_DEPENDENCIES,
 ) -> bool:
     """Resolve one `use` tree into scope-local aliases and glob dependencies. Returns True if anything changed."""
     changed = False
@@ -511,13 +518,13 @@ def parse_use_into(
             name = parts[0]
             origin = dependency
             if origin is None:
-                if name in PRIVATE_API_DEPENDENCIES:
+                if name in private_deps:
                     origin = name
                 elif name in aliases and aliases[name][1]:
                     origin = aliases[name][0]
             if origin is not None:
                 visit(seg_start + 2, seg_end, origin, name)
-        elif dependency is not None or parts[0] in PRIVATE_API_DEPENDENCIES or (
+        elif dependency is not None or parts[0] in private_deps or (
             parts[0] in aliases and aliases[parts[0]][1]
         ):
             head = parts[0]
@@ -529,7 +536,7 @@ def parse_use_into(
             origin = dependency
             is_module = False
             if origin is None:
-                if head in PRIVATE_API_DEPENDENCIES:
+                if head in private_deps:
                     origin = head
                     is_module = True
                 else:
@@ -548,7 +555,12 @@ def parse_use_into(
     return changed
 
 
-def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
+def public_dependency_uses(
+    source: str,
+    private_deps: Container[str] = PRIVATE_API_DEPENDENCIES,
+    *,
+    check_trait_impls: bool = False,
+) -> Iterator[tuple[int, str]]:
     """Scan public declarations and re-exports per lexical scope without inspecting bodies or private fields."""
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
@@ -564,25 +576,66 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
             return True, groups.get(index + 1, index + 1) + 1
         return True, index + 1
 
-    def collect_scope_items(start: int, end: int) -> tuple[list[tuple[int, int]], set[str]]:
+    def skip_test_item(index: int, end: int) -> int:
+        semicolon_item = tokens[index] in {"use", "static", "let"} or (
+            tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"], ["extern"])
+        )
+        if not semicolon_item and tokens[index] in {
+            "impl", "fn", "struct", "enum", "trait", "union", "type", "extern", "const", "unsafe", "async",
+        }:
+            delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
+            return min(groups.get(delimiter, delimiter) + 1, end)
+        while index < end and tokens[index] not in {";", ",", "}", ")", "]"}:
+            if index in groups:
+                if tokens[index] == "{" and not semicolon_item:
+                    return groups[index] + 1
+                index = groups[index]
+            index += 1
+        return index if index < end and tokens[index] in {"}", ")", "]"} else index + 1
+
+    def collect_scope_items(start: int, end: int) -> tuple[list[tuple[int, int]], set[str], dict[str, tuple[str, bool]]]:
         uses: list[tuple[int, int]] = []
         local_types: set[str] = set()
+        extern_aliases: dict[str, tuple[str, bool]] = {}
         index = start
+        item_test = False
         while index < end:
             tok = tokens[index]
             if tok == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
                 bracket = index + 1 if tokens[index + 1] == "[" else index + 2
-                index = groups.get(bracket, bracket) + 1
+                attr_end = groups.get(bracket, bracket)
+                attr = tokens[bracket + 1:attr_end]
+                is_test_attr = attr == ["test"] or (
+                    attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+                )
+                if tokens[index + 1] == "!" and is_test_attr:
+                    return [], set(), {}
+                if tokens[index + 1] == "[":
+                    item_test |= is_test_attr
+                index = attr_end + 1
                 continue
             head = index
             if tok == "pub":
                 _, head = is_public_vis(index)
             if head >= end:
                 break
+            if item_test:
+                item_test = False
+                index = skip_test_item(head, end)
+                continue
             kind = tokens[head]
             if kind == "use":
                 stop = rust_decl_end(tokens, groups, head + 1, {";", "}"})
                 uses.append((head + 1, stop))
+                index = stop + 1
+                continue
+            if kind == "extern" and tokens[head + 1:head + 2] == ["crate"] and head + 2 < end:
+                stop = rust_decl_end(tokens, groups, head + 2, {";", "}"})
+                crate_name = tokens[head + 2]
+                if crate_name in private_deps:
+                    alias = tokens[head + 4] if tokens[head + 3:head + 4] == ["as"] and head + 4 < stop else crate_name
+                    if alias != "_":
+                        extern_aliases[alias] = (crate_name, True)
                 index = stop + 1
                 continue
             if kind in {"struct", "enum", "trait", "type", "union"} and head + 1 < end:
@@ -598,7 +651,7 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
                 index = groups[index] + 1
             else:
                 index += 1
-        return uses, local_types
+        return uses, local_types, extern_aliases
 
     def scan_scope(
         start: int,
@@ -608,11 +661,12 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
     ) -> None:
         aliases = dict(inherited_aliases)
         globs = set(inherited_globs)
-        uses, local_types = collect_scope_items(start, end)
+        uses, local_types, extern_aliases = collect_scope_items(start, end)
+        aliases.update(extern_aliases)
         for _ in range(len(uses) + 1):
             changed = False
             for u_start, u_end in uses:
-                if parse_use_into(tokens, groups, u_start, u_end, aliases, globs):
+                if parse_use_into(tokens, groups, u_start, u_end, aliases, globs, private_deps):
                     changed = True
             if not changed:
                 break
@@ -635,12 +689,12 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
                 name = tokens[idx]
                 if name in aliases:
                     dependency, module = aliases[name]
-                    if dependency in PRIVATE_API_DEPENDENCIES and (
+                    if dependency in private_deps and (
                         reexport or not module or tokens[idx + 1:idx + 2] == ["::"]
                     ):
                         found.add(dependency)
                     continue
-                if name in PRIVATE_API_DEPENDENCIES and (
+                if name in private_deps and (
                     reexport or tokens[idx + 1:idx + 2] == ["::"]
                 ):
                     found.add(name)
@@ -660,44 +714,87 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
                     found.update(globs)
             return found
 
+        def item_kind(d_start: int, limit: int) -> tuple[str, int]:
+            pos = d_start
+            while pos < limit:
+                tok = tokens[pos]
+                if tok in {"unsafe", "async", "default"}:
+                    pos += 1
+                elif tok == "const" and tokens[pos + 1:pos + 2] in (["fn"], ["unsafe"], ["extern"]):
+                    pos += 1
+                elif tok == "extern" and tokens[pos + 1:pos + 2] != ["crate"]:
+                    pos += 1
+                    if pos < limit and tokens[pos].startswith('"'):
+                        pos += 1
+                else:
+                    break
+            return (tokens[pos] if pos < limit else ""), pos
+
         def declaration(d_start: int) -> tuple[int, set[str]]:
-            kind = tokens[d_start]
-            reexport = kind == "use" or tokens[d_start:d_start + 2] == ["extern", "crate"]
+            kind, k_pos = item_kind(d_start, end)
+            reexport = kind == "use" or tokens[k_pos:k_pos + 2] == ["extern", "crate"]
             stops = {";", "}"} if reexport else {"{", "}", ";", ",", ")"}
             if kind in {"struct", "union"}:
                 stops.add("(")  # Tuple fields have their own visibility.
-            if kind in {"const", "static"} and tokens[d_start + 1:d_start + 2] != ["fn"]:
+            if kind in {"const", "static"} and tokens[k_pos + 1:k_pos + 2] != ["fn"]:
                 stops.add("=")
             d_end = rust_decl_end(tokens, groups, d_start, stops)
             skip_name = kind in {"struct", "enum", "trait", "type", "union", "fn", "const", "static", "mod"}
-            found = referenced(d_start, d_end, reexport, skip_name)
+            found = referenced(k_pos, d_end, reexport, skip_name)
             if d_end in groups and kind == "enum":
                 found.update(referenced(d_end + 1, groups[d_end], False, False))
             if d_end in groups and kind == "trait":
                 t_idx = d_end + 1
                 while t_idx < groups[d_end]:
-                    if tokens[t_idx] in {"fn", "type", "const"}:
+                    t_kind, _ = item_kind(t_idx, groups[d_end])
+                    if t_kind in {"fn", "type", "const"}:
                         t_idx, dependencies = declaration(t_idx)
                         found.update(dependencies)
                     t_idx = groups.get(t_idx, t_idx) + 1
             return d_end, found
 
         index = start
+        item_test = False
         while index < end:
             tok = tokens[index]
             if tok == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
                 bracket = index + 1 if tokens[index + 1] == "[" else index + 2
-                index = groups.get(bracket, bracket) + 1
+                attr_end = groups.get(bracket, bracket)
+                attr = tokens[bracket + 1:attr_end]
+                is_test_attr = attr == ["test"] or (
+                    attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+                )
+                if tokens[index + 1] == "!" and is_test_attr:
+                    return
+                if tokens[index + 1] == "[":
+                    item_test |= is_test_attr
+                index = attr_end + 1
                 continue
             is_pub, head = is_public_vis(index)
             if head >= end:
                 break
-            kind = tokens[head]
+            kind, k_pos = item_kind(head, end)
+            if item_test:
+                item_test = False
+                index = skip_test_item(head, end)
+                continue
             if kind == "mod":
                 stop = rust_decl_end(tokens, groups, head, {";", "{"})
                 if stop < end and tokens[stop] == "{" and stop in groups:
                     # Inline `mod name { ... }` starts a fresh Rust module scope (no inherited imports).
                     scan_scope(stop + 1, groups[stop], {}, set())
+                    index = groups[stop] + 1
+                else:
+                    index = stop + 1
+                continue
+            if kind == "impl":
+                stop = rust_decl_end(tokens, groups, head, {";", "{"})
+                if check_trait_impls and "for" in tokens[k_pos:stop]:
+                    for dependency in sorted(referenced(k_pos, stop, False, False)):
+                        hits.append((source.count("\n", 0, lexed[index][1]) + 1, dependency))
+                if stop < end and tokens[stop] == "{" and stop in groups:
+                    # Recurse into impl blocks so inherent `pub fn`/`pub const`/`pub type` items are checked.
+                    scan_scope(stop + 1, groups[stop], aliases, globs)
                     index = groups[stop] + 1
                 else:
                     index = stop + 1
@@ -710,7 +807,20 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
                     # Scan public fields inside struct/tuple definitions in the same module scope.
                     f_idx = d_end + 1
                     f_end = groups[d_end]
+                    f_test = False
                     while f_idx < f_end:
+                        if tokens[f_idx] == "#" and tokens[f_idx + 1:f_idx + 2] == ["["]:
+                            attr_end = groups.get(f_idx + 1, f_idx + 1)
+                            attr = tokens[f_idx + 2:attr_end]
+                            f_test |= attr == ["test"] or (
+                                attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+                            )
+                            f_idx = attr_end + 1
+                            continue
+                        if f_test:
+                            f_test = False
+                            f_idx = skip_test_item(f_idx, f_end)
+                            continue
                         f_pub, f_head = is_public_vis(f_idx)
                         if f_pub and f_head < f_end:
                             stop, f_deps = declaration(f_head)
@@ -725,7 +835,7 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
                 else:
                     index = d_end + 1
                 continue
-            if kind in {"fn", "struct", "enum", "trait", "union", "impl"}:
+            if kind in {"fn", "struct", "enum", "trait", "union"}:
                 stop = rust_decl_end(tokens, groups, head, {";", "{"})
                 if stop < end and tokens[stop] == "{" and stop in groups:
                     index = groups[stop] + 1
@@ -757,6 +867,253 @@ def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -
             continue
         for line, dependency in public_dependency_uses(source):
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: keep {dependency} out of public API declarations")
+
+
+def check_platform_public_os_types(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """Ratchet: platform adapter crates must not expose raw OS dependency types in public APIs."""
+    for path, source in sorted(sources.items()):
+        if path.suffix != ".rs" or not path.is_relative_to(ROOT / "platform"):
+            continue
+        if not any(name in source for name in PLATFORM_PRIVATE_OS_DEPS):
+            continue
+        for line, dependency in public_dependency_uses(
+            source, PLATFORM_PRIVATE_OS_DEPS, check_trait_impls=True,
+        ):
+            errors.append(
+                f"{path.relative_to(ROOT).as_posix()}:{line}: keep raw OS dependency {dependency} out of public platform API declarations"
+            )
+
+
+def _split_top_level_commas(tokens: list[str]) -> list[list[str]]:
+    parts: list[list[str]] = []
+    depth = 0
+    start = 0
+    for idx, tok in enumerate(tokens):
+        if tok in {"(", "[", "{"}:
+            depth += 1
+        elif tok in {")", "]", "}"}:
+            depth -= 1
+        elif tok == "," and depth == 0:
+            if start < idx:
+                parts.append(tokens[start:idx])
+            start = idx + 1
+    if start < len(tokens):
+        parts.append(tokens[start:])
+    return parts
+
+
+def _missing_docs_lint_items(attr: list[str], *, levels: set[str]) -> list[str]:
+    """Return offending or matching lint names from an attribute token list (unwrapping cfg_attr)."""
+    if len(attr) < 3 or attr[1] != "(" or attr[-1] != ")":
+        return []
+    head = attr[0]
+    inner = attr[2:-1]
+    if head == "cfg_attr":
+        args = _split_top_level_commas(inner)
+        if len(args) < 2 or production_cfg(args[0]) is False:
+            return []
+        hits: list[str] = []
+        for nested in args[1:]:
+            hits.extend(_missing_docs_lint_items(nested, levels=levels))
+        return hits
+    if head not in levels:
+        return []
+    found: list[str] = []
+    for entry in _split_top_level_commas(inner):
+        if "=" in entry:
+            continue
+        lint_name = "".join(entry)
+        leaf = entry[-1] if entry else ""
+        if leaf == "missing_docs" or lint_name == "warnings":
+            found.append(f"{head}({lint_name})")
+    return found
+
+
+def has_crate_missing_docs_lint(source: str) -> bool:
+    """Return True if the crate root enables unconditional built-in #![warn/deny/forbid(missing_docs)]."""
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    index = 0
+    while index + 2 < len(tokens) and tokens[index:index + 3] == ["#", "!", "["]:
+        bracket = index + 2
+        end = groups.get(bracket)
+        if end is None:
+            break
+        attr = tokens[bracket + 1:end]
+        if len(attr) >= 3 and attr[0] in {"warn", "deny", "forbid"} and attr[1] == "(" and attr[-1] == ")":
+            for entry in _split_top_level_commas(attr[2:-1]):
+                if entry == ["missing_docs"]:
+                    return True
+        index = end + 1
+    return False
+
+
+def missing_docs_suppression_lines(source: str) -> list[tuple[int, str]]:
+    """Return (line, attr) for any production allow/expect of missing_docs or warnings."""
+    if not any(marker in source for marker in ("missing_docs", "warnings")):
+        return []
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    violations: list[tuple[int, str]] = []
+
+    def skip_item(index: int, end: int) -> int:
+        semicolon_item = tokens[index] in {"use", "static", "let"} or (
+            tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"], ["extern"])
+        )
+        if not semicolon_item and tokens[index] in {
+            "impl", "fn", "struct", "enum", "trait", "union", "type", "extern", "const", "unsafe", "async",
+        }:
+            delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
+            return min(groups.get(delimiter, delimiter) + 1, end)
+        while index < end and tokens[index] not in {";", ",", "}", ")", "]"}:
+            if index in groups:
+                if tokens[index] == "{" and not semicolon_item:
+                    return groups[index] + 1
+                index = groups[index]
+            index += 1
+        return index if index < end and tokens[index] in {"}", ")", "]"} else index + 1
+
+    def collect_attrs(index: int, end: int, marker: list[str]) -> tuple[int, bool, list[tuple[int, list[str]]]]:
+        test_only = False
+        collected: list[tuple[int, list[str]]] = []
+        while index + len(marker) <= end and tokens[index:index + len(marker)] == marker:
+            bracket = index + len(marker) - 1
+            attr_end = groups.get(bracket)
+            if attr_end is None:
+                break
+            attr = tokens[bracket + 1:attr_end]
+            test_only |= attr == ["test"] or (
+                attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+            )
+            collected.append((lexed[index][1], attr))
+            index = attr_end + 1
+        return index, test_only, collected
+
+    def scan(start: int, end: int, test_only: bool = False) -> None:
+        index, inner_test, inner_attrs = collect_attrs(start, end, ["#", "!", "["])
+        test_only |= inner_test
+        if not test_only:
+            for offset, attr in inner_attrs:
+                for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
+                    violations.append((offset, f"#![{hit}]"))
+        while index < end:
+            if tokens[index:index + 3] == ["#", "!", "["]:
+                index, block_inner_test, block_inner_attrs = collect_attrs(index, end, ["#", "!", "["])
+                if not test_only and not block_inner_test:
+                    for offset, attr in block_inner_attrs:
+                        for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
+                            violations.append((offset, f"#![{hit}]"))
+                continue
+            index, item_test, outer_attrs = collect_attrs(index, end, ["#", "["])
+            if index >= end:
+                break
+            if not test_only and not item_test:
+                for offset, attr in outer_attrs:
+                    for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
+                        violations.append((offset, f"#[{hit}]"))
+            head = index
+            if tokens[head] == "pub":
+                head += 1
+                if tokens[head:head + 1] == ["("]:
+                    head = groups.get(head, head) + 1
+            if head + 2 < end and tokens[head] == "mod":
+                body = head + 2
+                if tokens[body] == "{" and body in groups:
+                    scan(body + 1, groups[body], test_only or item_test)
+                    index = groups[body] + 1
+                    continue
+                if tokens[body] == ";":
+                    index = body + 1
+                    continue
+            if item_test:
+                index = skip_item(head, end)
+                continue
+            index += 1
+
+    scan(0, len(tokens))
+    newlines = [match.start() for match in re.finditer("\n", source)] if violations else []
+    return [(bisect_right(newlines, offset) + 1, issue) for offset, issue in violations]
+
+
+PUBLISHABLE_DOC_MANIFESTS = (
+    "Cargo.toml",
+    "kits/Cargo.toml",
+    "editors/tree-sitter-fret/Cargo.toml",
+)
+
+
+def check_publishable_missing_docs(
+    cargo: CargoQueries,
+    files: SourceFiles,
+    errors: list[str],
+    *,
+    metadata_cache: Mapping[str, dict] | None = None,
+    failed_manifests: Container[str] = (),
+) -> int:
+    """Ratchet: every publishable library crate enforces missing_docs with zero production exemptions."""
+    checked = 0
+    for manifest in PUBLISHABLE_DOC_MANIFESTS:
+        if manifest in failed_manifests:
+            continue
+        meta = metadata_cache.get(manifest) if metadata_cache is not None else None
+        if meta is None:
+            try:
+                meta = json.loads(cargo.output(
+                    "metadata", "--no-deps", "--format-version", "1", "--locked",
+                    "--manifest-path", manifest,
+                ))
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                errors.append(f"{manifest}: could not inspect publishable libraries for missing_docs: {error}")
+                continue
+        members = set(meta.get("workspace_members", ()))
+        for pkg in sorted(meta.get("packages", ()), key=lambda item: item["name"]):
+            if pkg["id"] not in members:
+                continue
+            publish = pkg.get("publish")
+            if publish is not None and not publish:
+                continue
+            for target in pkg.get("targets", ()):
+                if not (set(target.get("kind", ())) & {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}):
+                    continue
+                raw_src = target.get("src_path")
+                if not raw_src:
+                    continue
+                src_path = Path(raw_src).resolve()
+                checked += 1
+                rel = src_path.relative_to(ROOT).as_posix() if src_path.is_relative_to(ROOT) else str(src_path)
+                root_source = files.read(src_path)
+                if not has_crate_missing_docs_lint(root_source):
+                    errors.append(
+                        f"{rel}: publishable library {pkg['name']} must enable #![warn(missing_docs)] or #![deny(missing_docs)]"
+                    )
+                tree_sources = files.rust_sources(src_path.parent)
+                resolved_sources = {path.resolve(): text for path, text in tree_sources.items()}
+                resolved_sources.setdefault(src_path, root_source)
+                # Walk reachable production modules starting from src_path so #[cfg(test)] files stay exempt.
+                pending = [(src_path, False)]
+                visited: set[tuple[Path, bool]] = set()
+                production_files: set[Path] = set()
+                while pending:
+                    current, is_test = pending.pop()
+                    if (current, is_test) in visited or current not in resolved_sources:
+                        continue
+                    visited.add((current, is_test))
+                    if not is_test:
+                        production_files.add(current)
+                    _, children = scan_production_rust_file(
+                        current, resolved_sources[current], resolved_sources, lambda *_: None,
+                    )
+                    for child, child_test in children:
+                        pending.append((child, is_test or child_test))
+                for prod_file in sorted(production_files):
+                    for line, issue in missing_docs_suppression_lines(resolved_sources[prod_file]):
+                        prod_rel = prod_file.relative_to(ROOT).as_posix() if prod_file.is_relative_to(ROOT) else str(prod_file)
+                        errors.append(
+                            f"{prod_rel}:{line}: publishable library {pkg['name']} forbids {issue} in production code"
+                        )
+    return checked
 
 
 RustSourceRule = Callable[[Path, list[str], dict[int, int], int], str | None]
@@ -826,13 +1183,13 @@ def scan_production_rust_file(
             # Generics in an item header can contain commas and const-expression braces.
             delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
             return min(groups.get(delimiter, delimiter) + 1, end)
-        while index < end and tokens[index] not in {";", ","}:
+        while index < end and tokens[index] not in {";", ",", "}", ")", "]"}:
             if index in groups:
                 if tokens[index] == "{" and not semicolon_item:
                     return groups[index] + 1
                 index = groups[index]
             index += 1
-        return index + 1
+        return index if index < end and tokens[index] in {"}", ")", "]"} else index + 1
 
     def scan(start: int, end: int, module_dir: Path, path_dir: Path, test_only: bool = False) -> None:
         index, inner_test, _ = attributes(start, ["#", "!", "["])
@@ -1805,6 +2162,8 @@ def check_platform_adapter_dependencies(pkg: dict, errors: list[str]) -> None:
     is_host = name == "fret-host" and path == ROOT / "crates/fret-host/Cargo.toml"
     for dep in pkg["dependencies"]:
         dependency = dep["name"]
+        if is_host and dependency in HOST_RAW_OS_DEPS:
+            errors.append(f"{location}: raw OS dependency {dependency} belongs in a platform adapter")
         target = PLATFORM_ADAPTER_TARGETS.get(dependency)
         if target and (not is_host or dep.get("kind") is not None or dep.get("target") != target):
             errors.append(
@@ -2254,26 +2613,6 @@ FIXED_RECORDS = {
 # Existing public literals are evolution debt. Migrate callers before removing
 # an entry. New public structs must satisfy the stability rule directly.
 EXISTING_LITERAL_SEAMS = {
-    "crates/fret-a11y/src/lib.rs": {
-        "GraftTarget": "tree_id : TreeId, scale : f64",
-    },
-    "crates/fret-a11y/src/presentation.rs": {
-        "SemanticFocus": "surface : NodeId, widget : Option < SemanticActionRequest >",
-    },
-    "crates/fret-a11y/src/scheduler.rs": {
-        "A11yFrame": (
-            "dt : Duration, scrolling : bool, scroll_containers : & ' a [ NodeId ], values : & ' a [ ( NodeId "
-            ", A11yValueUpdate ) ]"
-        ),
-        "A11yScrollFrame": "dt : Duration, scrolling : bool",
-    },
-    "crates/fret-a11y/src/virtual_viewport.rs": {
-        "VirtualItem": "key : Box < str >, node : Option < NodeId >",
-        "VirtualViewport": (
-            "container : NodeId, total_count : usize, visible : Range < usize >, fixed_nodes : & ' a [ NodeId "
-            "], a11y_focused_item : Option < ( usize , VirtualItem ) >"
-        ),
-    },
     "crates/fret-base/src/controls/collection/mod.rs": {
         "CollectionItem": "key : Key, label : SmolStr, disabled : bool",
         "CommandMatch": (
@@ -2281,27 +2620,11 @@ EXISTING_LITERAL_SEAMS = {
             "SmolStr >, matched : FuzzyMatch"
         ),
     },
-    "crates/fret-base/src/controls/form/validation.rs": {
-        "ValidationKey": "control : ControlId, binding_generation : u32, validation_generation : u64",
-    },
-    "crates/fret-base/src/controls/toasts.rs": {
-        "Toast": "message : SmolStr, timeout : Option < Duration >, urgent : bool, action : Option < ActionId >",
-        "ToastPresentation": (
-            "id : ToastId, toast : & ' a Toast, node : Option < NodeId >, depth : Option < usize >, "
-            "peek_offset : f32, interactive : bool, timer : ToastTimer"
-        ),
-    },
     "crates/fret-base/src/controls/tree_view/mod.rs": {
         "IndentGuideSpan": "ancestor : TextRowKey, depth : usize, span : Range < f32 >",
         "IndentGuides": "spans : SmallVec < [ IndentGuideSpan ; 4 ] >",
         "StickyParent": "key : TextRowKey, label : SmolStr, depth : usize, offset : f64",
         "TreeRow": "key : Key, label : SmolStr, parent : Option < Key >, expanded : bool, disabled : bool",
-    },
-    "crates/fret-base/src/fuzzy.rs": {
-        "FuzzyMatch": "score : i64, byte_ranges : Vec < Range < usize > >, grapheme_ranges : Vec < Range < usize > >",
-    },
-    "crates/fret-base/src/overlay.rs": {
-        "OverlayOpenState": "requested_open : bool, presented : bool",
     },
     "crates/fret-base/src/projector.rs": {
         "Projection": (
@@ -2313,9 +2636,6 @@ EXISTING_LITERAL_SEAMS = {
         "PartBinding": "owner : PartOwner, node : NodeId",
         "PartOwner": "control : ControlId, part : PartId",
     },
-    "crates/fret-base/src/runtime/input.rs": {
-        "ControlInput": "target : NodeId, source : ChangeSource, seat : SeatId, event : ControlEvent",
-    },
     "crates/fret-base/src/spec.rs": {
         "ControlPartSpec": (
             "name : & ' static str, cardinality : PartCardinality, placement : PartPlacement, required_when : "
@@ -2323,16 +2643,10 @@ EXISTING_LITERAL_SEAMS = {
         ),
     },
     "crates/fret-base/src/step.rs": {
-        "ControlReadView": "accepted : & ' a UiValue, displayed : & ' a UiValue, writable : bool",
         "EditOrigin": "target : NodeId, surface : NodeId, seat : SeatId, source : ChangeSource",
         "StepOutput": "changes : Changes, effects : SmallVec < [ EffectOp ; 2 ] >, proposal : Option < EditProposal >",
     },
-    "crates/fret-base/src/virtual_axis.rs": {
-        "ReadingAnchor": "key : K, index : usize, within_row_offset : f64, at_tail : bool",
-        "StickyHeader": "index : usize, offset : f64",
-    },
     "crates/fret-base/src/write.rs": {
-        "EditKey": "control : ControlId, generation : u32, seat : SeatId, tx : u64",
         "WriteRejection": "code : SmolStr, message : SmolStr",
     },
     "crates/fret-canvas/src/lib.rs": {
@@ -2371,10 +2685,6 @@ EXISTING_LITERAL_SEAMS = {
         "SlotField": "name : String, ty : String",
     },
     "crates/fret-compiler/src/diagnostics.rs": {
-        "CompilerDiagnostic": (
-            "code : String, severity : Severity, path : String, span : Option < ( u32 , u32 ) >, message : "
-            "String, suggestion : Option < String >"
-        ),
         "LintRuleSpec": "name : & ' static str, group : LintGroup, default_level : LintLevel, summary : & ' static str",
         "LintSetting": "level : LintLevel, priority : i32",
     },
@@ -2392,7 +2702,6 @@ EXISTING_LITERAL_SEAMS = {
             "nominal : std :: collections :: BTreeMap < u16 , HostType >, actions : std :: collections :: "
             "BTreeMap < String , u16 >"
         ),
-        "NodeSource": "owner : u16, record : u32, path : String, span : ( u32 , u32 )",
         "PackageResolution": (
             "manifests : std :: collections :: BTreeMap < String , PackageManifest >, dependencies : std :: "
             "collections :: BTreeMap < String , std :: collections :: BTreeMap < String , String > >"
@@ -2408,7 +2717,6 @@ EXISTING_LITERAL_SEAMS = {
         "ControlsSpec": "catalog : String",
         "CursorAssetSpec": "file : String, hotspot : [ u32 ; 2 ]",
         "DependencySpec": "version : Option < String >, path : Option < String >, workspace : bool",
-        "FontFamilySpec": "files : Vec < String >, fallback : Vec < String >",
         "I18nSpec": "canonical : String, locales : Vec < String >",
         "ManifestUsageReport": (
             "used_dependencies : BTreeSet < String >, used_font_families : BTreeSet < String >, "
@@ -2435,23 +2743,6 @@ EXISTING_LITERAL_SEAMS = {
             "sites : BTreeSet < MaterialShaderSite >"
         ),
         "MaterialShaderSite": "path : String, span : ( u32 , u32 )",
-    },
-    "crates/fret-core/src/behaviors/edit_session.rs": {
-        "CoreEditProposal": (
-            "tx : TransactionId, phase : EditPhase, mode : EditMode, reason : ChangeReason, seat : SeatId, "
-            "surface : SurfaceOrigin, occupant : Option < OccupantId >, writer : Option < WriterAuthority >, "
-            "address_revision : Option < u64 >, readback_prop : Option < & ' static str >"
-        ),
-        "TransactionBatch": (
-            "tx : TransactionId, seat : SeatId, surface : SurfaceOrigin, reason : ChangeReason, entries : "
-            "SmallVec < [ TransactionEntry < Addr , Val > ; 2 ] >"
-        ),
-        "TransactionEntry": "address : Addr, expected_baseline : Val, mode : EditMode, phase : EditPhase",
-        "TransactionReceipt": (
-            "tx : TransactionId, targets : SmallVec < [ TransactionTargetReceipt < Addr , Val > ; 2 ] >, "
-            "undo_recorded : bool"
-        ),
-        "TransactionTargetReceipt": "address : Addr, canonical : Option < Val >, status : TransactionTargetStatus",
     },
     "crates/fret-core/src/behaviors/focus.rs": {
         "FocusRecovery": "target : Option < NodeId >",
@@ -2536,20 +2827,6 @@ EXISTING_LITERAL_SEAMS = {
         ),
         "PlacementConstraints": "max : [ Option < f32 > ; 2 ], width : Option < f32 >",
     },
-    "crates/fret-core/src/behaviors/placement/pipeline.rs": {
-        "PlacementPolicy": "placement : Option < AnchorPlacement >, pipeline : PlacementPipeline",
-    },
-    "crates/fret-core/src/behaviors/scope.rs": {
-        "FocusScopeBranch": "scope : ScopeId, branch : OccupantId, opening_generation : u64",
-        "PopupHopCredential": (
-            "presented : bool, tree : TreeId, surface_root : NodeId, logical_opener : OccupantId, "
-            "opening_generation : u64"
-        ),
-        "ScopePolicy": (
-            "traps_tab : bool, dir_nav : NavTrap, pointer : bool, wheel : bool, dismiss : bool, shortcut : "
-            "bool, input_route_policy : InputRoutePolicy"
-        ),
-    },
     "crates/fret-core/src/behaviors/selection.rs": {
         "SeatSelectionCursor": "anchor : Option < K >, range_head : Option < K >",
         "SelectionDelta": "added : Vec < K >, removed : Vec < K >",
@@ -2557,15 +2834,10 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-core/src/behaviors/tooltip.rs": {
         "Tooltip": "content : NodeId, dwell_seconds : f32, jitter : f32, placement : Placement, interactive : bool",
     },
-    "crates/fret-core/src/behaviors/wake.rs": {
-        "WakeLease": "surface_root : NodeId, owner : Option < OccupantId >, reason : WakeReason, demand : WakeDemand",
-        "WakeLeaseSnapshot": "id : WakeLeaseId, lease : WakeLease",
-    },
     "crates/fret-core/src/diagnostics.rs": {
         "WakeSource": "kind : WakeSourceKind, node : Option < NodeId >",
     },
     "crates/fret-core/src/input/arena.rs": {
-        "AxisDragOptions": "negative : bool, positive : bool, claim_on_release : bool, scroll_handoff : bool",
         "GestureEvent": (
             "gesture : GestureId, candidate : ArenaCandidateId, owner : OwnerStamp, spec : GestureSpec, "
             "delivery : GestureDelivery"
@@ -2590,7 +2862,6 @@ EXISTING_LITERAL_SEAMS = {
             "DropZone ) >, session : & ' a DragSession"
         ),
         "DragPreview": "content : DragPreviewContent, offset : [ f32 ; 2 ]",
-        "SpringLoad": "dwell : Duration",
         "SpringLoadEvent": (
             "drag_id : TransferDragIdentity, surface : NodeId, target : OccupantId, opening_generation : "
             "Option < u64 >"
@@ -2607,9 +2878,6 @@ EXISTING_LITERAL_SEAMS = {
             "InputRoleBinding > ; 2 ] >"
         ),
         "EditReceiptDependency": "occupant : OccupantId, tx : TransactionId",
-    },
-    "crates/fret-core/src/input/gamepad.rs": {
-        "GamepadRepeatSettings": "initial_delay : Duration, repeat_interval : Duration, min_interval : Duration",
     },
     "crates/fret-core/src/input/keymap.rs": {
         "KeyBinding": (
@@ -2628,7 +2896,6 @@ EXISTING_LITERAL_SEAMS = {
         "DragPayload": "kind : DragKindId, handles : DragHandles, effect : DragEffect, text : Option < SmolStr >",
         "DropDestination": "surface : SurfaceOrigin, target : NodeId, target_identity : u64, zone : DropZone",
         "DropTarget": "accepts : SmallVec < [ DragKindId ; 2 ] >, zones : DropZones, allow_ui_descendant : bool",
-        "GestureSlop": "mouse : f32, touch : f32",
         "InputContext": (
             "surface : NodeId, seat : SeatId, device : InputDeviceId, hit_filter : Option < & ' a HitFilter < "
             "' a > >"
@@ -2638,16 +2905,11 @@ EXISTING_LITERAL_SEAMS = {
             "id : PointerId, button : PointerButton, target : NodeId, pointer_lock : bool, cancel_on_escape : "
             "bool"
         ),
-        "PointerDispatchOptions": (
-            "device : Option < InputDeviceId >, collect_gestures : Option < & ' a mut GestureCollection < ' a "
-            "> >"
-        ),
         "ScrollSample": (
             "source : ScrollSourceId, phase : ScrollPhase, delta : [ f32 ; 2 ], point : [ f32 ; 2 ], time_ns "
             ": u64"
         ),
         "ScrollSourceId": "device : InputDeviceId, pointer : PointerId, sequence : PhysicalSequenceId",
-        "ScrollWriteLease": "node : NodeId, axis : u8, owner : OwnerStamp",
         "SurfaceOrigin": "tree : TreeId, root : NodeId",
         "UiCue": (
             "source : NodeId, trigger : CueTrigger, cue : CueId, haptic : HapticKind, source_kind : "
@@ -2705,7 +2967,6 @@ EXISTING_LITERAL_SEAMS = {
             "id : NodeId, parent : Option < NodeId >, key : Option < SmolStr >, bounds : Rect, state : "
             "PseudoState, semantics : SemanticsNode"
         ),
-        "UiSnapshot": "nodes : Vec < SnapshotNode >, focused : Option < NodeId >",
     },
     "crates/fret-core/src/resource.rs": {
         "TextureResource": (
@@ -2722,18 +2983,11 @@ EXISTING_LITERAL_SEAMS = {
         "CompactAxisSizing": "u32",
         "ModBlurBreach": "radius_dp : f32, limit_dp : f32",
         "ModRuntimeDiagnostic": "code : & ' static str, usage : ModRuntimeUsage, limits : ModRuntimeUsage",
-        "ModRuntimeUsage": (
-            "offscreen_layers : u32, dynamic_ink_slots : u32, dynamic_gradient_slots : u32, "
-            "dynamic_clamp_calc_slots : u32, total_anim_tracks : u32, font_atlas_bytes : u64, "
-            "texture_atlas_bytes : u64"
-        ),
-        "SplitScopeConfig": "ratio : f32, min_split : f32, max_split : f32, min_field : f32, leaf_min : f32",
     },
     "crates/fret-core/src/runtime/theme_and_text.rs": {
         "NodeTypographySlots": "metrics_id : u32, color_ink : InkSlotId",
         "TextOutline": "width : f32, color : InkSlotId",
         "TextShadow": "offset : [ f32 ; 2 ], blur : f32, color : InkSlotId",
-        "ThemeScopeDiff": "paint : bool, metrics : [ u64 ; 4 ], layout : [ u64 ; 4 ]",
         "ThemeScopeEntry": (
             "ctx : ThemeContextId, parent : Option < ThemeScopeId >, overridden_schemas : [ u64 ; 4 ], "
             "theme_baseline : NodeTypographySlots, paint_dynamic_subs : Option < NonZeroU32 >"
@@ -2764,7 +3018,6 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-core/src/text/cache.rs": {
         "FullTextMetrics": "size : [ f32 ; 2 ], lines : usize, max_lines : Option < usize >, overflow : TextOverflow",
-        "GlyphFont": "face : FontData, normalized_coords : Vec < i16 >, synthesis : Synthesis, cap_height_ratio : f32",
     },
     "crates/fret-core/src/text/effect.rs": {
         "TextModifierRange": "start : f32, end : f32, falloff : f32, progress : f32, unit : TextModifierUnit",
@@ -2799,16 +3052,11 @@ EXISTING_LITERAL_SEAMS = {
         ),
     },
     "crates/fret-core/src/text/style.rs": {
-        "TextDecoration": (
-            "line : TextDecorationLine, color : Option < Color >, thickness : Option < f32 >, offset : Option "
-            "< f32 >"
-        ),
         "TextShadow": "offset : [ f32 ; 2 ], color : Color",
         "TextStroke": "width : f32, color : Color",
     },
     "crates/fret-core/src/tree/mod_runtime.rs": {
         "ModFrameDiagnostic": "mod_id : ModRuntimeId, diagnostic : ModRuntimeDiagnostic, blur : Option < ModBlurBreach >",
-        "ModFrameUsage": "resources : ModRuntimeUsage, blur_radius_dp : f32",
     },
     "crates/fret-core/src/tree/paint_slots.rs": {
         "ThemedBackground": "gradient : Option < PaintTemplateId >, image : Option < PaintTemplateId >",
@@ -2863,10 +3111,6 @@ EXISTING_LITERAL_SEAMS = {
             "name : SmolStr, span : SourceSpan, channel : Option < VectorChannel >, instance_local : bool, "
             "local_declaration : Option < SourceSpan >"
         ),
-        "ParseLimits": "max_bytes : u32, max_depth : usize, max_errors : usize",
-    },
-    "crates/fret-data/src/environment.rs": {
-        "Breakpoints": "sm : f32, md : f32, lg : f32, xl : f32",
     },
     "crates/fret-data/src/expr.rs": {
         "LocalizationCall": (
@@ -2890,16 +3134,10 @@ EXISTING_LITERAL_SEAMS = {
         "PathAccess": "base : P, channel : Option < VectorChannel >",
     },
     "crates/fret-data/src/frame.rs": {
-        "AuthoredEdit": "mode : EditMode, phase : EditPhase, reason : ChangeReason, tx : TransactionId",
-        "EditSettlement": "tx : TransactionId, occupant : OccupantId, outcome : SettlementOutcome",
         "FrameEnvironment": "root : NodeId, surface : SurfaceEnvironment, system_locale : Option < & ' a str >",
         "FrameMountInputs": (
             "metrics : Option < SurfaceFrameInput >, frame_epoch : Option < u64 >, environment : Option < "
             "FrameEnvironment < ' a > >"
-        ),
-        "PublishedBatch": (
-            "id : PublishBatchId, actions : Vec < PublishedAction >, confirmations : Vec < "
-            "ConfirmationRequest >, settlements : Vec < EditSettlement >"
         ),
         "SurfaceFrame": (
             "tree : & ' a mut UiTree, store : & ' a mut DataStore, text : & ' a mut TextLayoutCache, "
@@ -2916,36 +3154,14 @@ EXISTING_LITERAL_SEAMS = {
             ": u64, offscreen_samples : u64"
         ),
     },
-    "crates/fret-data/src/patch/analysis.rs": {
-        "StaticAnalysis": "analysis_available : bool, errors : Vec < BlueprintError >, warnings : Vec < BlueprintError >",
-    },
     "crates/fret-data/src/patch/attachments.rs": {
         "DecoratorAttachment": "decorator : NodeId, primary : NodeId, route : Option < SmolStr >",
     },
     "crates/fret-data/src/patch/mod.rs": {
-        "BundleHostBindings": (
-            "externs : Vec < SmolStr >, actions : Vec < SmolStr >, token_schemas : Vec < SmolStr >, "
-            "record_fields : BTreeMap < u16 , Vec < String > >, host_schema_hash : Option < [ u8 ; 1 6 ] >"
-        ),
         "BundleRowTemplate": "site : ( u16 , u32 ), reference : SmolStr, entry : SmolStr",
-        "CompiledBundleOptions": (
-            "bindings : BundleHostBindings, row_templates : Vec < BundleRowTemplate >, internal_row_entries : "
-            "Vec < SmolStr >, profile : crate :: MountProfile, namespace : Option < crate :: MountId >"
-        ),
         "CustomPropSpec": "name : & ' static str, kind : ValueKind, required : bool",
         "EditorSubmitProvenance": "editor : OccupantId, draft_revision : u64, path_revision : u64",
-        "MountDelta": (
-            "spawned : Vec < NodeId >, props_changed : Vec < NodeId >, removed : Vec < NodeId >, "
-            "sessions_reset : Vec < NodeId >, parts_changed : Vec < NodeId >, reordered : Vec < NodeId >, "
-            "dirty_parents : Vec < NodeId >"
-        ),
-        "MountOptions": (
-            "namespace : Option < crate :: MountId >, track_changes : bool, allow_incomplete_parameters : "
-            "bool, environment : EnvironmentScope, presentation_seat : fret_core :: SeatId, input_roles : Vec "
-            "< ( SmolStr , fret_core :: SeatId ) >, virtual_adapters : Option < VirtualAdapters >"
-        ),
         "MountOwnership": "parent : NodeId, child : NodeId",
-        "PatchImpactReport": "survivors : Vec < ReloadSurvivor >, entering : Vec < NodeId >",
         "ReloadEvidence": (
             "key : Option < SmolStr >, handle : Option < SmolStr >, instance : Option < InstanceId >, ordinal "
             ": Option < usize >"
@@ -3005,22 +3221,6 @@ EXISTING_LITERAL_SEAMS = {
             ": Vec < ( Option < & ' a str > , u16 ) >"
         ),
         "BundleExtern": "descriptor : ExternSlotDesc, name : & ' a str, type_id : u16",
-    },
-    "crates/fret-data/src/sandbox.rs": {
-        "ActionPermission": "confirmation : Option < SmolStr >",
-        "GpuAdmissionLimits": (
-            "max_isolated_layers : u32, max_nesting_depth : u32, max_backdrop_blurs : u32, max_blur_radius : "
-            "u32, max_clip_paths : u32, max_offscreen_megapixels : u32"
-        ),
-        "GpuSurfaceBounds": "attachment_extent : [ u32 ; 2 ], max_scale : f32, max_samples_per_pixel : NonZeroU32",
-        "SandboxLimits": (
-            "max_nodes : usize, max_depth : usize, max_for_items : usize, max_bindings : usize, max_computed "
-            ": usize, max_expr_ops : usize, max_string_bytes : usize, max_patch_ops_per_batch : usize, "
-            "max_event_ops : usize, max_style_rules : usize, max_rules_per_bucket : usize, "
-            "max_visual_subscribers : usize, max_keyframes : usize, max_attribute_owners : usize, "
-            "max_overlays : usize, max_timers : usize, gpu : GpuAdmissionLimits"
-        ),
-        "ValidationIssue": "kind : ValidationKind, span : Span, message : String",
     },
     "crates/fret-data/src/schema.rs": {
         "ControlAttachError": (
@@ -3144,15 +3344,6 @@ EXISTING_LITERAL_SEAMS = {
             "subscribers : Vec < BindingSubscriber < ' a > >, revision : Option < u64 >, writable : bool"
         ),
     },
-    "crates/fret-data/src/store/eval.rs": {
-        "EvaluationFaultCounts": (
-            "zero_divisor : u64, integer_overflow : u64, non_finite : u64, inverted_clamp : u64, "
-            "animation_delay_out_of_range : u64"
-        ),
-    },
-    "crates/fret-data/src/store/subscriptions.rs": {
-        "FlushStats": "derived_evaluated : usize, bindings_evaluated : usize, bindings_patched : usize",
-    },
     "crates/fret-data/src/value.rs": {
         "ValueKeyError": "ValueKind",
     },
@@ -3244,131 +3435,6 @@ EXISTING_LITERAL_SEAMS = {
         "MockExtern": "path : SmolStr, input : MockInput, read_only : bool, bound : bool",
         "MockField": "name : SmolStr, input : MockInput",
         "MockVariant": "name : SmolStr, payload : Option < MockInput >, named_fields : bool",
-    },
-    "crates/fret-driver/src/driver_core/input.rs": {
-        "DriverInput": (
-            "event : & ' a InputEvent, origin : InputOrigin, scroll : Option < NativeScroll >, pointer : ( "
-            "Option < InputDeviceId > , Option < PhysicalPress > )"
-        ),
-        "InputTarget": (
-            "tree : & ' a mut UiTree, store : & ' a mut DataStore, controls : & ' a mut BaseRuntime, root : "
-            "NodeId, active_touches : & ' a mut Vec < PointerId >"
-        ),
-    },
-    "crates/fret-driver/src/driver_core/motion.rs": {
-        "MouseMotion": (
-            "window : HostWindowId, device : InputDeviceId, owner : LockOwner, lock_generation : u64, delta : "
-            "[ f64 ; 2 ], samples : u32"
-        ),
-    },
-    "crates/fret-driver/src/driver_core/pointer.rs": {
-        "NativeCursor": "position : Option < Position >, outside : bool",
-        "NativePress": "id : PhysicalPress, window : HostWindowId, position : Option < Position >",
-    },
-    "crates/fret-driver/src/driver_core/scroll.rs": {
-        "NativeScroll": "sample : ScrollSample, modifiers : Modifiers, state : Option < ScrollSessionState >",
-        "WheelOverlay": "surface : crate :: SurfaceId, root : fret_core :: NodeId, opening : u64",
-    },
-    "crates/fret-driver/src/surface/mod.rs": {
-        "GpuError": "String",
-    },
-    "crates/fret-driver/src/surface/slots.rs": {
-        "CompositorLayerPlacement": "surface : SurfaceId, id : u32, bounds : Rect, visible_bounds_px : [ u32 ; 4 ]",
-        "RenderSlotContext": (
-            "surface : SurfaceId, id : u32, bounds : Rect, scissor_px : [ u32 ; 4 ], hdr_white_scale : f32, "
-            "target : PassTargetKey, backdrop_prefix : bool, device : & ' a wgpu :: Device, queue : & ' a "
-            "wgpu :: Queue"
-        ),
-    },
-    "crates/fret-driver/src/surface/swapchain.rs": {
-        "WindowGpu": (
-            "pass : UiPassState, surface : wgpu :: Surface < ' static >, config : wgpu :: "
-            "SurfaceConfiguration, clear_color : wgpu :: Color, paper_white : f32"
-        ),
-    },
-    "crates/fret-host/src/browser.rs": {
-        "BrowserCoordinates": "canvas_origin : [ f32 ; 2 ], visual_viewport_offset : [ f32 ; 2 ]",
-        "BrowserInput": "ime : ImeProxy, aria : AriaProjector",
-    },
-    "crates/fret-host/src/browser/ime.rs": {
-        "BrowserTextResult": "prevent_default : bool, consumed : bool",
-        "ImeProxySnapshot": (
-            "target : OccupantId, caret_css : Rect, input_mode : & ' static str, enter_key_hint : Option < & "
-            "' static str >, surrounding : Option < SurroundingText >"
-        ),
-        "SurroundingText": (
-            "text : String, document_start_utf16 : usize, selection_utf16 : Utf16Range, selection_backward : "
-            "bool"
-        ),
-    },
-    "crates/fret-host/src/shell/environment.rs": {
-        "HostEnvironment": (
-            "theme : Option < Theme >, high_contrast : bool, reduced_motion : bool, reduced_transparency : "
-            "bool, text_scale_factor : f32, locale : Option < String >, safe_area : Edges < f32 >, "
-            "breakpoints : Breakpoints"
-        ),
-    },
-    "crates/fret-host/src/shell/inspection.rs": {
-        "BundleStyleProperty": (
-            "name : & ' a str, value : Option < & ' a UiValue >, origin : & ' static str, dependencies : Vec "
-            "< PathId >"
-        ),
-    },
-    "crates/fret-host/src/shell/key.rs": {
-        "NativeKey": (
-            "key : & ' a Key, key_without_modifiers : Option < Key >, physical_key : Option < PhysicalKey >, "
-            "state : ElementState, repeat : bool, text : Option < & ' a str >, modifiers : Modifiers, "
-            "right_alt : bool, is_synthetic : bool"
-        ),
-    },
-    "crates/fret-host/src/shell/mod.rs": {
-        "ActiveDocumentPane": "window : HostWindowId, surface : SurfaceId",
-    },
-    "crates/fret-host/src/shell/popup.rs": {
-        "NativePopup": (
-            "owner : HostWindowId, surface : SurfaceId, anchor : NodeId, placement : Placement, working_area "
-            ": Option < Rect >, fallback_root : NodeId"
-        ),
-    },
-    "crates/fret-inspector/src/asset.rs": {
-        "AssetInfo": "id : AssetId, reference : SmolStr, name : SmolStr, asset_type : SmolStr",
-    },
-    "crates/fret-inspector/src/asset/picker.rs": {
-        "AssetPickerParts": "search : NodeId, results : NodeId, clear : Option < NodeId >, drop_target : Option < NodeId >",
-    },
-    "crates/fret-inspector/src/color/skin.rs": {
-        "ColorEdit": "tx : TransactionId, phase : EditPhase, kind : ColorEditKind, before : Color, after : Color",
-    },
-    "crates/fret-inspector/src/model.rs": {
-        "InspectorModel": "document : DocumentId, targets : Vec < TargetId >",
-    },
-    "crates/fret-inspector/src/transaction.rs": {
-        "DocumentEdit": "label : SmolStr, path : SmolStr, changes : Vec < TargetEdit >",
-        "EditReceipt": "applied : DocumentEdit",
-        "ReflectedSink": "& ' a mut dyn InspectorTargets",
-        "TargetEdit": "target : TargetRef, before : EditValue, after : EditValue",
-    },
-    "crates/fret-inspector/src/view.rs": {
-        "ChannelView": (
-            "channel : VectorChannel, label : & ' static str, value : Consensus < UiValue >, draft : Option < "
-            "FieldDraft >"
-        ),
-        "FieldDraft": "mode : EditMode, issue : Option < WriteRejection >",
-        "FieldView": (
-            "meta : FieldMeta, value : Consensus < UiValue >, channels : Vec < ChannelView >, presence : "
-            "Option < Consensus < bool > >, keyframe : Consensus < KeyframeMark >, override_state : Consensus "
-            "< OverrideState >, read_only : bool, read_only_reason : Option < SmolStr >, driven : bool, "
-            "favorite : bool, draft : Option < FieldDraft >, widget : Option < FieldWidget >, children : Vec "
-            "< FieldView >, map_key : Option < DraftId >, list_index : Option < usize >"
-        ),
-        "InspectorView": (
-            "schema : Option < SchemaId >, filter : SmolStr, favorites : Vec < FieldView >, sections : Vec < "
-            "SectionView >"
-        ),
-        "SectionView": "id : GroupId, expanded : bool, fields : Vec < FieldView >",
-    },
-    "crates/fret-inspector/src/widgets.rs": {
-        "FieldWidget": "part : SmolStr, kind : FieldWidgetKind",
     },
     "crates/fret-loader/src/admission.rs": {
         "PoolRelocationBase": (
@@ -3499,14 +3565,8 @@ EXISTING_LITERAL_SEAMS = {
         "LexToken": "kind : K, range : TextRange",
         "LexerCheckpoint": "offset : u32, token_index : usize",
     },
-    "crates/fret-syntax/src/lib.rs": {
-        "ParseLimits": "max_bytes : u32, max_depth : usize, max_errors : usize",
-    },
     "crates/fret-syntax/src/span.rs": {
         "TextEdit": "range : TextRange, replacement : String",
-    },
-    "crates/fret-wgpu/src/atlas.rs": {
-        "GlyphAtlasBudget": "max_pages : usize, max_bytes : u64",
     },
     "crates/fret-wgpu/src/renderer/prepare.rs": {
         "InstanceUpload": (
@@ -3607,10 +3667,6 @@ EXISTING_LITERAL_SEAMS = {
         "TimeSlot": "time : Time, label : SmolStr",
     },
     "kits/fret-dockspace/src/input.rs": {
-        "DockInputOutcome": (
-            "repaint : bool, close_outcome : Option < CloseOutcome >, focus_item : Option < ItemId >, "
-            "manipulating : bool, window_effects : Vec < DockEffect >"
-        ),
         "DockPointerButton": "device : InputDeviceId, pointer : PointerId, button : PointerButton",
         "PaneCapture": "placement : PanePlacement, local : [ f32 ; 2 ]",
     },
@@ -3668,12 +3724,6 @@ EXISTING_LITERAL_SEAMS = {
     "kits/fret-game/src/compass.rs": {
         "CompassProjection": "x : f32, delta_deg : f32, edge : Option < CompassEdge >, elevation : Elevation",
     },
-    "kits/fret-game/src/hotbar.rs": {
-        "CooldownProjection": (
-            "fill : CooldownFill, recharge_progress : f32, gcd_progress : f32, charges : u16, max_charges : "
-            "NonZeroU16, ready : bool, ready_pulse : f32, selected : bool"
-        ),
-    },
     "kits/fret-game/src/inventory.rs": {
         "CompareTooltip": "primary : Rect, comparison : Rect, side : PlacementSide",
         "InventoryMove": (
@@ -3693,7 +3743,6 @@ EXISTING_LITERAL_SEAMS = {
             "hit_color : [ f32 ; 4 ]"
         ),
         "MaterialUniformSlot": "name : & ' static str, fret_property : & ' static str, byte_offset : u8, byte_len : u8",
-        "MaterialUniforms": "bytes : [ u8 ; 6 4 ], len : u8",
         "RadialSweepParams": (
             "progress : f32, start_angle_rad : f32, inner_radius : f32, outer_radius : f32, active_color : [ "
             "f32 ; 4 ], track_color : [ f32 ; 4 ]"
@@ -3714,21 +3763,12 @@ EXISTING_LITERAL_SEAMS = {
         "ParticleArrival": "position : [ f32 ; 2 ], user_data : u32",
     },
     "kits/fret-game/src/particles/spawn.rs": {
-        "EmitterConfig": (
-            "shape : EmitterShape, lifetime : RangeF32, speed : RangeF32, angle_rad : RangeF32, "
-            "radial_velocity : RangeF32, size : RangeF32, aspect_ratio : f32, rotation_rad : RangeF32, "
-            "angular_velocity_rad : RangeF32, size_curve : ScalarCurve, color_curve : ColorCurve, "
-            "particle_shape : ParticleShape, blend : ParticleBlend, align_to_velocity : bool, user_data : u32"
-        ),
         "ParticleInit": (
             "position : [ f32 ; 2 ], velocity : [ f32 ; 2 ], lifetime : f32, size : f32, aspect_ratio : f32, "
             "rotation_rad : f32, angular_velocity_rad : f32, size_curve : ScalarCurve, color_curve : "
             "ColorCurve, particle_shape : ParticleShape, blend : ParticleBlend, align_to_velocity : bool, "
             "user_data : u32"
         ),
-    },
-    "kits/fret-game/src/resource_bar.rs": {
-        "ResourceBarProjection": "current : f32, ghost_trail : f32, preview : f32, shield : f32",
     },
     "kits/fret-game/src/skill_graph.rs": {
         "SkillEdge": "from : SkillNodeId, to : SkillNodeId",
@@ -4205,10 +4245,15 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
                  "TexturePaint", "DecorationView")
 
 
-def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
+def check_public_structs(
+    sources: dict[Path, str],
+    errors: list[str],
+    *,
+    check_stale: bool = False,
+) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 634),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 531),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:
@@ -4224,6 +4269,8 @@ def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
         parsed[relative] = records, defaults
         base = relative.parent if relative.stem in ("lib", "mod", "main") else relative.with_suffix("")
         excluded.update(base.joinpath(*child) for child in children)
+    matched_fixed: set[tuple[str, str]] = set()
+    matched_debt: set[tuple[str, str]] = set()
     for path, (records, defaults) in parsed.items():
         if path.with_suffix("") in excluded or any(parent in excluded for parent in path.parents):
             continue
@@ -4236,9 +4283,25 @@ def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
                         and NON_DEFAULTABLE.get((key, name)) != fields):
                     errors.append(f"{key}:{line}: {name} needs Default for downstream configuration")
                 continue
-            allowed = FIXED_RECORDS.get(key, {}).get(name) or EXISTING_LITERAL_SEAMS.get(key, {}).get(name)
-            if allowed != fields:
+            fixed = FIXED_RECORDS.get(key, {}).get(name)
+            debt = EXISTING_LITERAL_SEAMS.get(key, {}).get(name)
+            if fixed == fields:
+                matched_fixed.add((key, name))
+            elif debt == fields:
+                matched_debt.add((key, name))
+            else:
                 errors.append(f"{key}:{line}: {name} needs a private field or #[non_exhaustive] and Default")
+    if check_stale:
+        for label, table, matched in (
+            ("fixed ABI", FIXED_RECORDS, matched_fixed),
+            ("evolution debt", EXISTING_LITERAL_SEAMS, matched_debt),
+        ):
+            for key, entries in table.items():
+                for name in entries:
+                    if (key, name) not in matched:
+                        errors.append(
+                            f"{key}: stale public struct {label} allowlist entry {name}"
+                        )
 
 
 class _SourceTree(MutableMapping[Path, str]):
@@ -4370,7 +4433,7 @@ def check_platform_nextest(members: set[str], workflow: str, errors: list[str]) 
 
 def check_workspace(
     cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str],
-    files: SourceFiles | None = None,
+    files: SourceFiles | None = None, metadata_cache: dict[str, dict] | None = None,
 ) -> dict[str, dict[str, str]]:
     files = files or SourceFiles()
     root_path = ROOT / manifest
@@ -4394,6 +4457,8 @@ def check_workspace(
     meta = json.loads(cargo.output(
         "metadata", "--locked", "--all-features", "--format-version", "1", "--manifest-path", manifest,
     ))
+    if metadata_cache is not None:
+        metadata_cache[manifest] = meta
     members = set(meta["workspace_members"])
     packages = {pkg["name"]: pkg for pkg in meta["packages"] if pkg["id"] in members}
     if manifest == "Cargo.toml":
@@ -4999,7 +5064,7 @@ def host_concurrency_issue(path: Path, tokens: list[str], groups: dict[int, int]
 def check_host_concurrency_hygiene(sources: Mapping[Path, str], errors: list[str]) -> None:
     host = ROOT / "crates/fret-host/src"
     for path, line, issue in production_rust_violations(sources, host_concurrency_issue, markers=("join", "ok")):
-        if path.is_relative_to(host):
+        if path.is_relative_to(host) or path.is_relative_to(ROOT / "platform"):
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {issue}")
 
 
@@ -6633,8 +6698,12 @@ def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
     check_compiler_type_labels(compiler_sources, errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
+    platform_sources = {}
+    for directory in sorted((ROOT / "platform").glob("*/src")):
+        platform_sources.update(files.rust_sources(directory))
     check_host_sources(host_sources, errors)
-    check_host_concurrency_hygiene(host_sources, errors)
+    check_host_concurrency_hygiene({**host_sources, **platform_sources}, errors)
+    check_platform_public_os_types(platform_sources, errors)
     base_sources = files.rust_sources(ROOT / "crates/fret-base/src")
     check_base_seat_hygiene(base_sources, errors)
     controls = base_sources.copy()
@@ -6663,6 +6732,8 @@ def main() -> int:
     files = SourceFiles()
     errors: list[str] = []
     requirements = []
+    metadata_cache: dict[str, dict] = {}
+    failed_manifests: set[str] = set()
     print("Fret Layering & Boundary Report:")
     for manifest, allowed in (
         ("Cargo.toml", ALLOWED_INTERNAL_DEPS),
@@ -6689,8 +6760,9 @@ def main() -> int:
         ),
     ):
         try:
-            requirements.append(check_workspace(cargo, manifest, allowed, errors, files))
+            requirements.append(check_workspace(cargo, manifest, allowed, errors, files, metadata_cache))
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            failed_manifests.add(manifest)
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
     check_dependency_versions(requirements, errors)
@@ -6709,11 +6781,14 @@ def main() -> int:
     check_official_registry_sources(legacy_sources, errors)
     check_user_facing_naming(legacy_sources, errors)
     check_hardened_seams(legacy_sources, errors)
-    check_public_structs(legacy_sources, errors)
+    check_public_structs(legacy_sources, errors, check_stale=True)
     check_public_dependency_types(legacy_sources, errors)
     check_legacy_rust_symbols(legacy_sources, errors)
     check_host_ime_sources(legacy_sources, errors)
     check_compiled_abi_sources(legacy_sources, errors)
+    check_publishable_missing_docs(
+        cargo, files, errors, metadata_cache=metadata_cache, failed_manifests=failed_manifests,
+    )
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)
     actual_wgsl = collect_shader_paths()

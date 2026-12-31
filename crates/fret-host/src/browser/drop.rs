@@ -8,12 +8,16 @@ use super::BrowserCoordinates;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BrowserFileMeta {
+    /// File name exposed by the browser.
     pub name: String,
+    /// Browser-reported media type, possibly empty.
     pub mime_type: String,
+    /// Reported file size in bytes.
     pub size_bytes: u64,
 }
 
 impl BrowserFileMeta {
+    /// Describe a file before its contents are available.
     pub fn new(name: impl Into<String>, mime_type: impl Into<String>, size_bytes: u64) -> Self {
         Self {
             name: name.into(),
@@ -33,10 +37,13 @@ impl BrowserFileMeta {
     }
 }
 
+/// Feedback to request from the browser's drag session.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserDropEffect {
+    /// Reject the current target.
     #[default]
     None,
+    /// Offer to copy files into the target.
     Copy,
 }
 
@@ -44,10 +51,13 @@ pub enum BrowserDropEffect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BrowserDropHandleId(u64);
 
+/// DOM response to a file drag or drop.
 #[derive(Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BrowserFileDropResult {
+    /// Whether the event handler should cancel the browser default.
     pub prevent_default: bool,
+    /// Cursor feedback for this event.
     pub drop_effect: BrowserDropEffect,
     /// Same order as the paths in the core drop action, including duplicate names.
     pub accepted_handles: Vec<BrowserDropHandleId>,
@@ -91,6 +101,7 @@ impl<F> BrowserFileDrop<F> {
     /// Reject larger batches atomically. Older unclaimed handles expire in FIFO order.
     pub const CAPACITY: usize = 256;
 
+    /// Claim a retained file handle once.
     pub fn take_file(&mut self, id: BrowserDropHandleId) -> Option<F> {
         self.files.remove(&id)
     }
@@ -107,6 +118,7 @@ impl<F> BrowserFileDrop<F> {
         let _ = tree.dispatch(root, InputEvent::ExternalFileLeave, Default::default());
     }
 
+    /// Enter a nested drag target and update hover feedback.
     pub fn drag_enter(
         &mut self,
         tree: &mut UiTree,
@@ -119,6 +131,7 @@ impl<F> BrowserFileDrop<F> {
         self.drag_over(tree, root, coordinates, client, files)
     }
 
+    /// Recompute acceptance at a viewport client position.
     pub fn drag_over(
         &mut self,
         tree: &mut UiTree,
@@ -181,6 +194,7 @@ impl<F> BrowserFileDrop<F> {
         BrowserFileDropResult::verdict(target.is_some(), true)
     }
 
+    /// Leave a nested target and clear hover when the last target exits.
     pub fn drag_leave(&mut self, tree: &mut UiTree, root: NodeId) {
         if self.depth == 0 {
             return;
@@ -191,6 +205,7 @@ impl<F> BrowserFileDrop<F> {
         }
     }
 
+    /// Deliver a batch of files and retain handles for accepted drops.
     pub fn drop_files(
         &mut self,
         tree: &mut UiTree,

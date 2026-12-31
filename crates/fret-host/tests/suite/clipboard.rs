@@ -100,13 +100,11 @@ fn clipboard_uses_the_surface_primary_modifier_for_read_only_text() {
 #[ignore = "requires an X11 session and access to its clipboard"]
 fn x11_custom_mime_and_primary_selection_round_trip() {
     use fret_host::{ClipboardError, ClipboardService};
-    use x11rb::connection::RequestConnection;
 
     assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
     let mut writer = ClipboardService::default();
     let mut reader = ClipboardService::default();
-    let (connection, _) = x11rb::connect(None).unwrap();
-    let large = connection.maximum_request_bytes() + 7;
+    let large = fret_platform_linux::clipboard::x11_max_request_bytes().unwrap() + 7;
     let mime = "application/vnd.fret-data";
     writer.set_primary_text("primary selection").unwrap();
     for payload in [Vec::new(), vec![3, 0, 7, 0], vec![0x8f; large]] {

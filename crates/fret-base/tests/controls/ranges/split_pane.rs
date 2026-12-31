@@ -502,7 +502,7 @@ fn resizable_panel_group_commits_one_keyed_layout_per_pointer_gesture() {
         UiAction::SetPath { phase: EditPhase::Begin, tx: begin, .. },
         UiAction::SetPath { phase: EditPhase::Live, tx: live, mode: EditMode::Absolute(preview), .. },
         UiAction::SetPath { phase: EditPhase::Commit, tx: commit, mode: EditMode::Absolute(value), .. },
-    ] if begin.0 == edit.tx && live == begin && commit == begin && preview == &next && value == &next),
+    ] if begin.0 == edit.tx() && live == begin && commit == begin && preview == &next && value == &next),
         "{actions:?}"
     );
     let canonical = resizable_sizes([("right", 100.0), ("left", 125.0), ("middle", 75.0)]);

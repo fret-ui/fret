@@ -1168,11 +1168,10 @@ export component Main() {
     let open_p2 = store.path("open_p2");
     assert!(store.set(open_p1, true.into()));
     assert!(store.set(open_p2, true.into()));
-    let options = MountOptions {
-        presentation_seat: p1,
-        input_roles: vec![("p2".into(), p2)],
-        ..MountOptions::default()
-    };
+    let options = MountOptions::default().with(|options| {
+        options.presentation_seat = p1;
+        options.input_roles = vec![("p2".into(), p2)];
+    });
     let mut mount = parse_blueprint(source)
         .unwrap()
         .compile(&[])

@@ -387,10 +387,8 @@ fn mount_registry_at_zero(
         (size[0] as f32, size[1] as f32),
         fret_base::CONTROL_TAGS,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount Plan 80 specimen");
     tester.tree.set_reduced_motion(mount_env.reduced_motion);
@@ -1094,17 +1092,17 @@ export component Main() {
     let t1 = ui.base.push_toast(
         &mut ui.tree,
         deck_id,
-        Toast::new("Build succeeded — artifact cached", None),
+        Toast::new("Build succeeded — artifact cached"),
     );
     let _t2 = ui.base.push_toast(
         &mut ui.tree,
         deck_id,
-        Toast::new("Hot reload applied in 4ms", None),
+        Toast::new("Hot reload applied in 4ms"),
     );
     let _t3 = ui.base.push_toast(
         &mut ui.tree,
         deck_id,
-        Toast::new("RTX 4090 GPU golden verified", None),
+        Toast::new("RTX 4090 GPU golden verified"),
     );
     assert!(t1.is_some());
     assert_parked_zero_alloc(&mut ui, 60, 4, "ToastViewport initial settle");

@@ -626,7 +626,7 @@ impl<A: HostApp> Driver<A> {
             id,
             surface,
             siblings,
-            PresentedFrame::Wgpu(stats),
+            PresentedStats::wgpu(stats),
         );
         Ok(())
     }
@@ -807,7 +807,7 @@ impl<A: HostApp> Driver<A> {
             if continuous {
                 window.request_redraw();
             }
-            Ok(Some((PresentedFrame::Wgpu(stats), composed)))
+            Ok(Some((PresentedFrame::wgpu(host, stats), composed)))
         })
     }
 }

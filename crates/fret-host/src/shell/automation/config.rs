@@ -1,42 +1,65 @@
 use std::{env, fmt, io, net::SocketAddr};
 
+/// Hard limit on bytes in one driver message.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Maximum pending requests per driver.
 pub const MAX_QUEUED_REQUESTS: usize = 64;
+/// Maximum virtual milliseconds per advance.
 pub const MAX_ADVANCE_MS: u64 = 60_000;
+/// Maximum frames per settle command.
 pub const MAX_SETTLE_STEPS: u32 = 256;
+/// Maximum bytes retained for one frame.
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+/// Total byte limit for a recording.
 pub const MAX_RECORDING_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum frames retained in the recording ring.
 pub const MAX_RECORDING_FRAMES: usize = 64;
 
+/// Failure to configure or run the local driver.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExternalDriverError {
+    /// The endpoint is malformed or nonlocal.
     #[error("invalid FRET_DRIVER endpoint (expected stdin or a local socket)")]
     InvalidEndpoint,
+    /// The queue cannot accept a request.
     #[error("external driver requires at least one queued request")]
     InvalidLimits,
+    /// The transport reported an I/O error.
     #[error("external driver I/O failed: {0}")]
     Io(#[from] io::Error),
 }
 
+/// Transport used to communicate with a local driver.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExternalDriverEndpoint {
+    /// Read requests from standard input.
     Stdin,
+    /// Listen on a loopback TCP address.
     Tcp(SocketAddr),
+    /// Listen at a Unix domain socket path.
     #[cfg(unix)]
     Unix(std::path::PathBuf),
 }
 
+/// Per-driver resource budgets bounded by the protocol maxima.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExternalDriverLimits {
+    /// Maximum message size in bytes.
     pub message_bytes: usize,
+    /// Maximum requests waiting for the host.
     pub queued_requests: usize,
+    /// Largest clock step in milliseconds.
     pub advance_ms: u64,
+    /// Maximum settle iterations.
     pub settle_steps: u32,
+    /// Byte budget for one captured frame.
     pub frame_bytes: usize,
+    /// Byte budget for the whole recording.
     pub recording_bytes: usize,
+    /// Recording capacity in frames.
     pub recording_frames: usize,
 }
 
@@ -55,6 +78,7 @@ impl Default for ExternalDriverLimits {
 }
 
 impl ExternalDriverLimits {
+    /// Take the smaller budget for each field, capped at the hard limits.
     #[must_use]
     pub fn tighten(self, other: Self) -> Self {
         Self {
@@ -84,6 +108,7 @@ impl ExternalDriverLimits {
     }
 }
 
+/// Transport endpoint and request budgets for an opt-in driver.
 #[derive(Debug, Clone)]
 pub struct ExternalDriverConfig {
     pub(super) endpoint: ExternalDriverEndpoint,
@@ -91,6 +116,7 @@ pub struct ExternalDriverConfig {
 }
 
 impl ExternalDriverConfig {
+    /// Read `FRET_DRIVER`, returning `None` when disabled.
     pub fn from_env() -> Result<Option<Self>, ExternalDriverError> {
         match env::var("FRET_DRIVER") {
             Ok(value) => Self::parse(Some(&value)),
@@ -99,6 +125,7 @@ impl ExternalDriverConfig {
         }
     }
 
+    /// Parse a local endpoint or disable the driver for absent or empty input.
     pub fn parse(value: Option<&str>) -> Result<Option<Self>, ExternalDriverError> {
         let Some(value) = value.filter(|value| !value.is_empty()) else {
             return Ok(None);
@@ -133,10 +160,12 @@ impl ExternalDriverConfig {
         }))
     }
 
+    /// Configured transport endpoint.
     pub fn endpoint(&self) -> &ExternalDriverEndpoint {
         &self.endpoint
     }
 
+    /// Apply tighter per-driver budgets.
     #[must_use]
     pub fn with_limits(mut self, limits: ExternalDriverLimits) -> Self {
         self.limits = self.limits.tighten(limits);
@@ -144,6 +173,7 @@ impl ExternalDriverConfig {
     }
 }
 
+/// Bound endpoint and connection details supplied at startup.
 #[derive(Clone)]
 pub struct ExternalDriverReport {
     endpoint: ExternalDriverEndpoint,
@@ -181,9 +211,11 @@ impl ExternalDriverReport {
         Self { endpoint, token }
     }
 
+    /// Actual listening endpoint after binding.
     pub fn endpoint(&self) -> &ExternalDriverEndpoint {
         &self.endpoint
     }
+    /// Connection token for authenticating socket requests, when required.
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
     }

@@ -8,6 +8,27 @@ use fret_core::{
 };
 
 #[test]
+fn phase_changes_preserve_the_proposal_and_all_writer_credentials() {
+    let mut tree = UiTree::new();
+    let node = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let proposal = CoreEditProposal::relative(
+        TransactionId::allocate(),
+        EditPhase::Commit,
+        2.5,
+        ChangeReason::Drag,
+        SeatId(4),
+        tree.surface_origin(node),
+    )
+    .with_occupant(tree.occupant_id(node).unwrap())
+    .with_writer(fret_core::WriterAuthority::ControlledRequest)
+    .with_address_revision(17)
+    .with_readback_prop("value");
+    let begin = proposal.clone().with_phase(EditPhase::Begin);
+    assert_eq!(begin.phase(), EditPhase::Begin);
+    assert_eq!(begin.with_phase(EditPhase::Commit), proposal);
+}
+
+#[test]
 fn focused_raw_drafts_survive_external_observation_and_rejected_commits() {
     for raw in ["-", "0.", "0.0"] {
         let mut value = ControlledValue::new("12", ChangeSource::Programmatic);
@@ -161,49 +182,52 @@ impl TransactionSink<TransactionBatch<usize, f64>> for NumericDocument {
         &mut self,
         batch: TransactionBatch<usize, f64>,
     ) -> Result<Self::Receipt, Self::Rejection> {
-        let phase = batch.entries[0].phase;
+        let phase = batch.entries()[0].phase();
         let terminal = matches!(phase, EditPhase::Commit | EditPhase::Cancel);
         let baseline = match phase {
             EditPhase::Begin => self
                 .edit
-                .begin(batch.tx, self.values, self.values)
+                .begin(batch.tx(), self.values, self.values)
                 .then_some(self.values),
             EditPhase::Live => self
                 .edit
                 .baseline()
                 .copied()
-                .filter(|_| self.edit.active_tx() == Some(batch.tx)),
-            EditPhase::Commit => self.edit.commit(batch.tx).map(|(baseline, _)| baseline),
-            EditPhase::Cancel => self.edit.cancel(batch.tx),
+                .filter(|_| self.edit.active_tx() == Some(batch.tx())),
+            EditPhase::Commit => self.edit.commit(batch.tx()).map(|(baseline, _)| baseline),
+            EditPhase::Cancel => self.edit.cancel(batch.tx()),
         };
         let Some(baseline) = baseline else {
             return self
                 .receipt
                 .as_ref()
-                .filter(|receipt| receipt.tx == batch.tx)
-                .map(|receipt| TransactionReceipt {
-                    undo_recorded: false,
-                    ..receipt.clone()
+                .filter(|receipt| receipt.tx() == batch.tx())
+                .map(|receipt| {
+                    TransactionReceipt::new(
+                        receipt.tx(),
+                        receipt.targets().iter().cloned().collect(),
+                        false,
+                    )
                 })
                 .ok_or(());
         };
-        for entry in &batch.entries {
-            assert_eq!(entry.expected_baseline, baseline[entry.address]);
+        for entry in batch.entries() {
+            assert_eq!(*entry.expected_baseline(), baseline[*entry.address()]);
         }
         let mut staged = self.values;
         self.staged_targets = 0;
         let prepared = batch.prepare(
             |&address| self.values.get(address).copied(),
             |entry| {
-                if phase == EditPhase::Commit && self.reject_second && entry.address == 1 {
+                if phase == EditPhase::Commit && self.reject_second && *entry.address() == 1 {
                     return None;
                 }
-                let proposed = match entry.mode {
-                    EditMode::RelativeDelta(delta) => entry.expected_baseline + delta,
-                    EditMode::Absolute(UiValue::F64(value)) => value,
+                let proposed = match entry.mode() {
+                    EditMode::RelativeDelta(delta) => entry.expected_baseline() + delta,
+                    EditMode::Absolute(UiValue::F64(value)) => *value,
                     _ => return None,
                 };
-                staged[entry.address] = proposed;
+                staged[*entry.address()] = proposed;
                 self.staged_targets += 1;
                 Some(proposed)
             },
@@ -216,23 +240,25 @@ impl TransactionSink<TransactionBatch<usize, f64>> for NumericDocument {
                     self.undo.push(std::mem::replace(&mut self.values, staged));
                 }
                 if phase == EditPhase::Live {
-                    assert!(self.edit.update_live(batch.tx, staged));
+                    assert!(self.edit.update_live(batch.tx(), staged));
                     self.preview = Some(staged);
                 }
-                TransactionReceipt {
-                    tx: batch.tx,
-                    targets: batch
-                        .entries
+                TransactionReceipt::new(
+                    batch.tx(),
+                    batch
+                        .entries()
                         .iter()
                         .zip(preview)
-                        .map(|(entry, canonical)| TransactionTargetReceipt {
-                            address: entry.address,
-                            canonical: Some(canonical),
-                            status: TransactionTargetStatus::Accepted,
+                        .map(|(entry, canonical)| {
+                            TransactionTargetReceipt::new(
+                                *entry.address(),
+                                Some(canonical),
+                                TransactionTargetStatus::Accepted,
+                            )
                         })
                         .collect(),
                     undo_recorded,
-                }
+                )
             }
             Err(rejected) => rejected,
         };
@@ -268,11 +294,13 @@ fn multi_target_scrub_commits_once_or_discards_all_provisional_writes() {
             baselines
                 .into_iter()
                 .enumerate()
-                .map(|(address, expected_baseline)| TransactionEntry {
-                    address,
-                    expected_baseline,
-                    mode: origin.mode.clone(),
-                    phase: origin.phase,
+                .map(|(address, expected_baseline)| {
+                    TransactionEntry::new(
+                        address,
+                        expected_baseline,
+                        origin.mode().clone(),
+                        origin.phase(),
+                    )
                 }),
         )
     };
@@ -299,8 +327,13 @@ fn multi_target_scrub_commits_once_or_discards_all_provisional_writes() {
             *session.baseline().unwrap(),
             *session.draft().unwrap(),
         );
-        assert!(!begin.entries.spilled());
-        assert!(!document.apply(begin).unwrap().undo_recorded);
+        let inline_check = batch(
+            EditPhase::Begin,
+            *session.baseline().unwrap(),
+            *session.draft().unwrap(),
+        );
+        assert!(!inline_check.into_parts().4.spilled());
+        assert!(!document.apply(begin).unwrap().undo_recorded());
         for (delta, expected_preview) in [(2.0, [12.0, 32.0]), (5.0, [15.0, 35.0])] {
             assert!(session.update_live(tx, delta));
             let live = batch(
@@ -308,7 +341,7 @@ fn multi_target_scrub_commits_once_or_discards_all_provisional_writes() {
                 *session.baseline().unwrap(),
                 *session.draft().unwrap(),
             );
-            assert!(!document.apply(live).unwrap().undo_recorded);
+            assert!(!document.apply(live).unwrap().undo_recorded());
             assert_eq!(document.preview, Some(expected_preview));
             assert_eq!(document.values, [10.0, 30.0]);
         }
@@ -323,27 +356,27 @@ fn multi_target_scrub_commits_once_or_discards_all_provisional_writes() {
         let terminal = batch(phase, baseline, delta);
         assert_eq!(
             (
-                terminal.tx,
-                terminal.seat,
-                terminal.surface,
-                terminal.reason
+                terminal.tx(),
+                terminal.seat(),
+                terminal.surface(),
+                terminal.reason()
             ),
             (tx, SeatId(4), tree.surface_origin(node), ChangeReason::Drag)
         );
         let receipt = document.apply(terminal.clone()).unwrap();
-        assert_eq!(receipt.tx, tx);
+        assert_eq!(receipt.tx(), tx);
         assert_eq!(document.values, expected);
         assert_eq!(document.preview, None);
         assert_eq!(document.undo.len(), expected_undo);
-        assert_eq!(receipt.undo_recorded, expected_undo == 1);
-        for target in &receipt.targets {
-            assert_eq!(target.canonical, Some(expected[target.address]));
-            let status = match (external.is_some(), reject_second, target.address) {
+        assert_eq!(receipt.undo_recorded(), expected_undo == 1);
+        for target in receipt.targets() {
+            assert_eq!(target.canonical(), Some(&expected[*target.address()]));
+            let status = match (external.is_some(), reject_second, *target.address()) {
                 (true, _, 1) => TransactionTargetStatus::Conflict,
                 (true, _, _) | (_, true, _) => TransactionTargetStatus::Rejected,
                 _ => TransactionTargetStatus::Accepted,
             };
-            assert_eq!(target.status, status);
+            assert_eq!(target.status(), status);
         }
         if reject_second {
             assert_eq!(document.staged_targets, 1);
@@ -354,7 +387,7 @@ fn multi_target_scrub_commits_once_or_discards_all_provisional_writes() {
         if expected_undo == 1 {
             assert_eq!(document.undo, [[10.0, 30.0]]);
         }
-        assert!(!document.apply(terminal).unwrap().undo_recorded);
+        assert!(!document.apply(terminal).unwrap().undo_recorded());
         assert_eq!(document.undo.len(), expected_undo);
         assert!(session.commit(tx).is_none());
     }
@@ -374,35 +407,27 @@ fn batch_preflight_checks_addresses_and_supports_mixed_modes() {
     );
     assert_eq!(proposal.absolute_value(), Some(&UiValue::F64(17.0)));
     assert_eq!(proposal.relative_delta(), None);
-    let mut batch = TransactionBatch::new(
+    let batch = TransactionBatch::new(
         &proposal,
         [
-            TransactionEntry {
-                address: 0,
-                expected_baseline: 10.0,
-                mode: proposal.mode.clone(),
-                phase: proposal.phase,
-            },
-            TransactionEntry {
-                address: 1,
-                expected_baseline: 10.0,
-                mode: EditMode::RelativeDelta(2.0),
-                phase: proposal.phase,
-            },
+            TransactionEntry::new(0, 10.0, proposal.mode().clone(), proposal.phase()),
+            TransactionEntry::new(1, 10.0, EditMode::RelativeDelta(2.0), proposal.phase()),
         ],
     );
     let values = batch
         .prepare(
             |_| Some(10.0),
-            |entry| match entry.mode {
-                EditMode::Absolute(UiValue::F64(value)) => Some(value),
-                EditMode::RelativeDelta(delta) => Some(entry.expected_baseline + delta),
+            |entry| match entry.mode() {
+                EditMode::Absolute(UiValue::F64(value)) => Some(*value),
+                EditMode::RelativeDelta(delta) => Some(entry.expected_baseline() + delta),
                 _ => None,
             },
         )
         .unwrap();
     assert_eq!(values.as_slice(), [17.0, 12.0]);
-    batch.entries[1].address = 0;
+    let (_, _, _, _, mut entries) = batch.into_parts();
+    entries[1] = TransactionEntry::new(0, 10.0, EditMode::RelativeDelta(2.0), proposal.phase());
+    let batch = TransactionBatch::new(&proposal, entries);
     let rejection = batch
         .prepare(
             |_| Some(10.0),
@@ -411,9 +436,9 @@ fn batch_preflight_checks_addresses_and_supports_mixed_modes() {
         .unwrap_err();
     assert!(
         rejection
-            .targets
+            .targets()
             .iter()
-            .all(|target| target.status == TransactionTargetStatus::Rejected)
+            .all(|target| target.status() == TransactionTargetStatus::Rejected)
     );
     let unavailable = batch
         .prepare(
@@ -421,11 +446,7 @@ fn batch_preflight_checks_addresses_and_supports_mixed_modes() {
             |_| panic!("a missing address must fail preflight"),
         )
         .unwrap_err();
-    assert!(
-        unavailable
-            .targets
-            .iter()
-            .all(|target| target.status == TransactionTargetStatus::Conflict
-                && target.canonical.is_none())
-    );
+    assert!(unavailable.targets().iter().all(|target| target.status()
+        == TransactionTargetStatus::Conflict
+        && target.canonical().is_none()));
 }

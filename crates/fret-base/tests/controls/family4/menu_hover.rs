@@ -184,7 +184,7 @@ fn final_hover_retargets_pointer_focus_on_an_additional_menu_controller() {
         },
         |(mount, controls), runtime| {
             let effects = runtime.publish_with_controller_mount([], (mount, controls))?;
-            assert_eq!(effects.id.0, 0);
+            assert_eq!(effects.id().0, 0);
             Ok::<_, fret_data::BlueprintError>(())
         },
     )
@@ -275,7 +275,7 @@ fn hovering_parent_siblings_closes_export_without_activating_them() {
             ui.store
                 .publish_frame(&mut ui.tree, [])
                 .unwrap()
-                .actions
+                .actions()
                 .is_empty()
         );
         if target == "check" {

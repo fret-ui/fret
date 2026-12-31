@@ -39,10 +39,8 @@ export component Scene() {{ stack(w: 100vw, h: 100vh) @theme(apply: {theme}) {{ 
         "Scene",
         (1920., 1080.),
         store,
-        MountOptions {
-            input_roles: vec![("player_two".into(), SECOND)],
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.input_roles = vec![("player_two".into(), SECOND)]),
     )
     .unwrap();
     pin_fonts(&mut ui, APP_FONTS);

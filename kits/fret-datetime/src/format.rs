@@ -7,33 +7,47 @@ use crate::{Date, DateRange, Time, Weekday, calendar_data::CalendarData};
 
 const RANGE_SEPARATOR: &str = " – ";
 
+/// Failure to interpret civil date or clock text under a format specification.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum DateTimeParseError {
+    /// No input remains after trimming whitespace.
     #[error("Enter a value.")]
     Empty,
+    /// The date fields do not match the expected syntax.
     #[error("Use the expected date format.")]
     DateSyntax,
+    /// The components do not form a Gregorian date.
     #[error("Enter a valid Gregorian date.")]
     InvalidDate,
+    /// The separator is numeric, whitespace or a control character.
     #[error("Use a date separator other than a digit or whitespace.")]
     InvalidDateSeparator,
+    /// No recognized separator divides the range endpoints.
     #[error("Enter a start and end date separated by an en dash.")]
     RangeSyntax,
+    /// The clock fields do not match the configured precision or syntax.
     #[error("Use the expected time format.")]
     TimeSyntax,
+    /// The components fall outside the civil clock's limits.
     #[error("Enter a valid time.")]
     InvalidTime,
+    /// The twelve-hour suffix is missing or does not uniquely identify AM or PM.
     #[error("Enter a recognized morning or afternoon label.")]
     InvalidMeridiem,
 }
 
+/// Reading order for the three numeric date components.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateOrder {
+    /// Place the year first and the day last.
     YearMonthDay,
+    /// Place the month before the day and year.
     MonthDayYear,
+    /// Place the day before the month and year.
     DayMonthYear,
 }
 
+/// Shared component order and delimiter for parsing and displaying civil dates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateFormatSpec {
     order: DateOrder,
@@ -47,19 +61,23 @@ impl Default for DateFormatSpec {
 }
 
 impl DateFormatSpec {
+    /// Hyphenated year-month-day notation.
     pub const ISO: Self = Self {
         order: DateOrder::YearMonthDay,
         separator: '-',
     };
+    /// Slash-separated month, day and year.
     pub const MDY: Self = Self {
         order: DateOrder::MonthDayYear,
         separator: '/',
     };
+    /// Slash-separated day, month and year.
     pub const DMY: Self = Self {
         order: DateOrder::DayMonthYear,
         separator: '/',
     };
 
+    /// Pairs an order with a nonnumeric separator, rejecting whitespace and controls.
     pub fn new(order: DateOrder, separator: char) -> Result<Self, DateTimeParseError> {
         if separator.is_numeric() || separator.is_whitespace() || separator.is_control() {
             return Err(DateTimeParseError::InvalidDateSeparator);
@@ -67,14 +85,17 @@ impl DateFormatSpec {
         Ok(Self { order, separator })
     }
 
+    /// Returns the reading order used by the date editor.
     pub fn order(self) -> DateOrder {
         self.order
     }
 
+    /// Returns the character between adjacent numeric fields.
     pub fn separator(self) -> char {
         self.separator
     }
 
+    /// Formats one civil date with the configured field order and separator.
     pub fn format(self, date: Date) -> SmolStr {
         let (year, month, day, sep) = (date.year(), date.month(), date.day(), self.separator);
         let year = format_year(year);
@@ -126,6 +147,7 @@ impl DateFormatSpec {
         Date::new(year, month, day).map_err(|_| InvalidDate)
     }
 
+    /// Joins the formatted endpoints with an en dash.
     pub fn format_range(self, range: DateRange) -> SmolStr {
         format_smolstr!(
             "{}{RANGE_SEPARATOR}{}",
@@ -134,6 +156,7 @@ impl DateFormatSpec {
         )
     }
 
+    /// Parses two dates separated by a spaced en dash, spaced hyphen or `..` and orders them.
     pub fn parse_range(self, text: &str) -> Result<DateRange, DateTimeParseError> {
         let text = text.trim();
         if text.is_empty() {
@@ -147,16 +170,22 @@ impl DateFormatSpec {
     }
 }
 
+/// Convention for numbering and distinguishing clock hours.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum HourCycle {
+    /// Use hours 00 through 23 without a suffix.
     #[default]
     Hour24,
+    /// Use hours 01 through 12 with a localized AM or PM suffix.
     Hour12,
 }
 
+/// Clock notation and precision shared by time input and display.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TimeFormatSpec {
+    /// Determines the hour range and whether a meridiem label is required.
     pub hour_cycle: HourCycle,
+    /// Include a seconds segment in both formatted and parsed times.
     pub show_seconds: bool,
 }
 
@@ -170,6 +199,7 @@ impl TimeFormatSpec {
         Time::constant(23, 59, second, current.subsec_nanosecond())
     }
 
+    /// Formats zero-padded clock fields with a localized suffix for twelve-hour time.
     pub fn format(self, time: Time, labels: &CalendarLocaleLabels) -> SmolStr {
         let hour = self.display_hour(time);
         let minute = time.minute();
@@ -184,6 +214,7 @@ impl TimeFormatSpec {
         }
     }
 
+    /// Parses the configured clock fields, using zero seconds when seconds are hidden.
     pub fn parse(
         self,
         text: &str,
@@ -243,13 +274,19 @@ impl TimeFormatSpec {
 /// Weekday labels are in Monday-first order and month labels are in January-first order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarLocaleLabels {
+    /// Abbreviated weekday headings indexed from Monday.
     pub weekdays_short: [SmolStr; 7],
+    /// Full weekday names indexed from Monday for spoken dates.
     pub weekdays_full: [SmolStr; 7],
+    /// Gregorian month names indexed from January.
     pub months: [SmolStr; 12],
+    /// Twelve-hour suffix for times before noon.
     pub am: SmolStr,
+    /// Twelve-hour suffix for noon and later.
     pub pm: SmolStr,
     /// Gregorian era abbreviations in BCE, CE order.
     pub eras: [SmolStr; 2],
+    /// Locale preference for the leading weekday in a calendar row.
     pub first_day_of_week: Weekday,
 }
 
@@ -275,18 +312,22 @@ impl CalendarLocaleLabels {
         }
     }
 
+    /// Looks up the compact heading for a weekday regardless of display order.
     pub fn weekday_short(&self, weekday: Weekday) -> &str {
         &self.weekdays_short[weekday.to_monday_zero_offset() as usize]
     }
 
+    /// Looks up the weekday's unabbreviated name.
     pub fn weekday_full(&self, weekday: Weekday) -> &str {
         &self.weekdays_full[weekday.to_monday_zero_offset() as usize]
     }
 
+    /// Looks up the localized month containing the date.
     pub fn month_name(&self, date: Date) -> &str {
         &self.months[(date.month() - 1) as usize]
     }
 
+    /// Selects the afternoon label when `pm` is true and the morning label otherwise.
     pub fn meridiem(&self, pm: bool) -> &str {
         if pm { &self.pm } else { &self.am }
     }
@@ -296,10 +337,12 @@ impl CalendarLocaleLabels {
         &self.eras[usize::from(year > 0)]
     }
 
+    /// Builds a calendar heading from the localized month and formatted year.
     pub fn month_label(&self, date: Date) -> SmolStr {
         format_smolstr!("{} {}", self.month_name(date), format_year(date.year()))
     }
 
+    /// Builds a full date label including the weekday, month, day and year.
     pub fn date_label(&self, date: Date) -> SmolStr {
         format_smolstr!(
             "{}, {} {}, {}",

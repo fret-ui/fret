@@ -35,6 +35,7 @@ impl VirtualStick {
         })
     }
 
+    /// Identifies the pointer holding the virtual stick, if any.
     pub fn active_pointer(&self) -> Option<PointerId> {
         self.drag.active_pointer()
     }
@@ -44,6 +45,7 @@ impl VirtualStick {
         self.movement
     }
 
+    /// Stays true once the stick reaches the sprint threshold until the drag ends.
     pub fn sprinting(&self) -> bool {
         self.sprinting
     }
@@ -135,9 +137,12 @@ impl VirtualStick {
     }
 }
 
+/// Result of ending a touch-driven ability aim gesture.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AimOutcome {
+    /// Release outside the cancel zone with the final deadzone-adjusted aim vector.
     Confirmed([f32; 2]),
+    /// Abandon the ability after a cancelled drag or release in the cancel zone.
     Cancelled,
 }
 
@@ -166,14 +171,17 @@ impl AbilityAimPad {
         })
     }
 
+    /// Identifies the pointer currently steering this ability.
     pub fn active_pointer(&self) -> Option<PointerId> {
         self.drag.active_pointer()
     }
 
+    /// Returns the press-relative direction and remapped magnitude as a vector.
     pub fn aim(&self) -> [f32; 2] {
         self.aim
     }
 
+    /// Reports whether releasing at the current position would cancel the ability.
     pub fn in_cancel_zone(&self) -> bool {
         self.in_cancel_zone
     }

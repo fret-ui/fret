@@ -220,13 +220,13 @@ fn snapshot_filters_private_nodes() {
         .unwrap();
     tree.append_child(root, debug).unwrap();
     let public = tree.snapshot(SnapshotMode::Public);
-    assert_eq!(public.nodes.len(), 2);
-    assert!(public.nodes[1].semantics.label.is_none() && public.nodes[1].key.is_none());
-    assert_eq!(public.nodes[1].semantics.role, SemanticsRole::Text);
-    assert!(public.nodes[1].semantics.value.is_none());
-    assert!(public.nodes[1].semantics.description.is_none());
-    assert!(public.nodes[1].semantics.test_id.is_none());
-    assert_eq!(tree.snapshot(SnapshotMode::Inspector).nodes.len(), 3);
+    assert_eq!(public.nodes().len(), 2);
+    assert!(public.nodes()[1].semantics.label.is_none() && public.nodes()[1].key.is_none());
+    assert_eq!(public.nodes()[1].semantics.role, SemanticsRole::Text);
+    assert!(public.nodes()[1].semantics.value.is_none());
+    assert!(public.nodes()[1].semantics.description.is_none());
+    assert!(public.nodes()[1].semantics.test_id.is_none());
+    assert_eq!(tree.snapshot(SnapshotMode::Inspector).nodes().len(), 3);
 }
 
 #[test]

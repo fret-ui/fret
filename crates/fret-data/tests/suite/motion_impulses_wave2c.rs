@@ -651,10 +651,7 @@ fn focus_request_preserves_the_observation_and_uses_document_order_and_presentat
         FOCUS,
         &mut tree,
         &mut store,
-        MountOptions {
-            presentation_seat: seat,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.presentation_seat = seat),
     );
     let root = mount.root();
     let [first, second, other] =

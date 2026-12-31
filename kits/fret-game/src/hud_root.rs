@@ -8,6 +8,7 @@ use fret_render::Rect;
 
 use crate::valid_rect;
 
+/// Fits HUD content inside safe insets with a configurable maximum aspect ratio.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudRoot {
     max_aspect: f32,
@@ -38,6 +39,7 @@ impl HudRoot {
         (width > 0.0 && valid_rect(rect)).then_some(rect)
     }
 
+    /// Computes pane-local HUD bounds from logical viewport dimensions and safe insets.
     pub fn safe_rect_for_viewport(self, viewport: ViewportMetrics) -> Option<Rect> {
         let [width, height] = viewport.size;
         self.safe_rect(Rect::new(0.0, 0.0, width, height), viewport.safe_area)
@@ -69,16 +71,26 @@ impl HudRoot {
     }
 }
 
+/// Alignment of a content rectangle within the inset HUD area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudAnchor {
+    /// Align the content to the upper left inside the margins.
     TopLeft,
+    /// Center horizontally along the top margin.
     TopCenter,
+    /// Align the content to the upper right inside the margins.
     TopRight,
+    /// Center vertically along the left margin.
     CenterLeft,
+    /// Center on both axes within the available area.
     Center,
+    /// Center vertically along the right margin.
     CenterRight,
+    /// Align the content to the lower left inside the margins.
     BottomLeft,
+    /// Center horizontally along the bottom margin.
     BottomCenter,
+    /// Align the content to the lower right inside the margins.
     BottomRight,
 }
 
@@ -168,9 +180,13 @@ impl TvSafeArea {
 /// Standard couch co-op split-screen pane partitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitScreenPreset {
+    /// Give the entire viewport to one seat.
     Single,
+    /// Stack two panes from top to bottom.
     Horizontal2P,
+    /// Place two panes side by side from left to right.
     Vertical2P,
+    /// Arrange four panes in row order across a two-by-two grid.
     Quad4P,
 }
 

@@ -157,8 +157,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
         if let Some(hwnd) = win32_handle(self) {
             // An owned popup can receive keyboard focus without the non-client
             // activation message that winit uses to mark it focused.
-            return winsafe::HWND::GetFocus()
-                .is_some_and(|focused| focused.ptr() as isize == hwnd.get());
+            return fret_platform_windows::window::focused(hwnd);
         }
         self.has_focus()
     }
@@ -319,68 +318,31 @@ pub(in crate::session) fn surface_origin(window: &dyn Window) -> Option<Physical
 #[cfg(target_os = "windows")]
 pub(in crate::session) fn surface_origin(window: &dyn Window) -> Option<PhysicalPosition<i32>> {
     // Winit beta.4 returns the GetClientRect origin, which omits the title bar and frame.
-    let point = win32_window(window)?
-        .ClientToScreen(winsafe::POINT::default())
-        .ok()?;
-    Some(PhysicalPosition::new(point.x, point.y))
+    let [x, y] = fret_platform_windows::window::client_origin(win32_handle(window)?)?;
+    Some(PhysicalPosition::new(x, y))
 }
 
 #[cfg(target_os = "windows")]
 pub(super) fn focus_on_window_thread(window: &dyn Window) {
-    if let Some(hwnd) = win32_window(window) {
-        let _ = hwnd.SetForegroundWindow();
+    if let Some(hwnd) = win32_handle(window) {
+        fret_platform_windows::window::focus(hwnd);
     }
 }
 
 /// Keep redraw delivery and focus while preparing a new backing for a popup.
 #[cfg(target_os = "windows")]
 pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, visible: bool) {
-    use winsafe::{
-        COLORREF,
-        co::{LWA, WS_EX},
-    };
-
-    let Some(window) = win32_window(window) else {
-        return;
-    };
-    let style = window.style_ex();
-    if visible {
-        let _ = window.SetLayeredWindowAttributes(COLORREF::default(), 255, LWA::ALPHA);
-        window.set_style_ex(style & !WS_EX::LAYERED);
-    } else {
-        window.set_style_ex(style | WS_EX::LAYERED);
-        if window
-            .SetLayeredWindowAttributes(COLORREF::default(), 0, LWA::ALPHA)
-            .is_err()
-        {
-            window.set_style_ex(style);
-        }
+    if let Some(handle) = win32_handle(window) {
+        fret_platform_windows::window::set_popup_transition_visibility(handle, visible);
     }
 }
 
 #[cfg(target_os = "macos")]
 pub(in crate::session) fn set_popup_transition_visibility(window: &dyn Window, visible: bool) {
-    use objc2_app_kit::NSApplication;
-    use objc2_foundation::MainThreadMarker;
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::raw_window_handle::HasWindowHandle;
 
-    let (Some(main), Ok(handle)) = (MainThreadMarker::new(), window.window_handle()) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    if let Some(window) = NSApplication::sharedApplication(main)
-        .windows()
-        .iter()
-        .find(|window| {
-            window.contentView().is_some_and(|view| {
-                std::ptr::from_ref(&*view).cast::<std::ffi::c_void>()
-                    == handle.ns_view.as_ptr().cast_const()
-            })
-        })
-    {
-        window.setAlphaValue(if visible { 1.0 } else { 0.0 });
+    if let Ok(handle) = window.window_handle() {
+        fret_platform_macos::window::set_window_alpha(handle, if visible { 1.0 } else { 0.0 });
     }
 }
 
@@ -397,22 +359,6 @@ pub(super) fn win32_handle(window: &dyn Window) -> Option<std::num::NonZeroIsize
     Some(handle.hwnd)
 }
 
-#[cfg(target_os = "windows")]
-fn win32_window(window: &dyn Window) -> Option<winsafe::HWND> {
-    use winsafe::{EnumThreadWindows, GetCurrentThreadId};
-
-    let handle = win32_handle(window)?.get();
-    let mut found = None;
-    let _ = EnumThreadWindows(GetCurrentThreadId(), |hwnd| {
-        if hwnd.ptr() as isize != handle {
-            return true;
-        }
-        found = Some(hwnd);
-        false
-    });
-    found
-}
-
 pub(in crate::session) fn wait_until(
     event_loop: &dyn ActiveEventLoop,
     now: Instant,
@@ -425,8 +371,10 @@ pub(in crate::session) fn wait_until(
 }
 
 records! {
+    /// Conversion between physical client pixels and logical surface coordinates.
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct SurfaceCoordinates {
+        /// Physical width and height of the client surface.
         pub pixels: [u32; 2], dpi: f64, zoom: f64, policy: UiScalePolicy, snap: UiScaleSnap,
     }
     impl SurfaceCoordinates {
@@ -437,15 +385,23 @@ records! {
             let (dpi, zoom) = if valid_scale(dpi * zoom) { (dpi, zoom) } else { (1.0, 1.0) };
             Self { pixels, dpi, zoom, policy: UiScalePolicy::NativeDpi, snap: UiScaleSnap::Continuous }
         }
+        /// Effective physical pixels per logical unit.
         pub fn scale(self) -> f64 { f64::from(self.mapping().scale()) }
+        /// Native window scale factor.
         pub fn dpi(self) -> f64 { self.dpi }
+        /// Application zoom multiplier.
         pub fn zoom(self) -> f64 { self.zoom }
         pub(in crate::session) fn set_zoom(&mut self, zoom: f64) { *self = Self::new(self.pixels, self.dpi, zoom).with_policy(self.policy, self.snap); }
+        /// Select how to resolve and round the effective UI scale.
         #[must_use]
         pub fn with_policy(mut self, policy: UiScalePolicy, snap: UiScaleSnap) -> Self { self.policy = policy; self.snap = snap; self }
+        /// Convert a physical client point to logical coordinates.
         pub fn logical(self, xy: [f64; 2]) -> [f32; 2] { self.mapping().logical_point(xy.map(|p| p as f32)) }
+        /// Convert a physical displacement without applying the surface origin.
         pub fn logical_delta(self, xy: [f64; 2]) -> [f32; 2] { xy.map(|p| (p / self.scale()) as f32) }
+        /// Resolve the render target for this coordinate mapping.
         pub fn surface(self) -> UiSurface { self.mapping().render_surface() }
+        /// Resolve the full mapping with zero safe-area insets.
         pub fn mapping(self) -> SurfaceMapping { self.mapping_with_safe_area(Edges::default()) }
         pub(in crate::session) fn mapping_with_safe_area(self, safe_area: Edges<f32>) -> SurfaceMapping {
             self.policy.resolve(self.pixels.map(|px| px as f32), self.dpi as f32, self.zoom as f32, self.snap,
@@ -460,10 +416,14 @@ pub(in crate::session) enum PointerCaptureFallback {
     Retain,
 }
 
+/// Requested native pointer constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CursorGrab {
+    /// Remove cursor constraints.
     Release,
+    /// Lock the pointer for relative motion.
     Lock,
+    /// Keep the cursor inside the window.
     Confine,
 }
 

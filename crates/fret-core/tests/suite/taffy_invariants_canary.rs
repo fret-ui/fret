@@ -152,13 +152,7 @@ impl LayoutPartialTree for ProbeTree {
                 .expect("split width is definite");
             let frame = SplitScopeFrame::enter(
                 width,
-                SplitScopeConfig {
-                    ratio: 0.5,
-                    min_split: 0.0,
-                    max_split: f32::INFINITY,
-                    min_field: 0.0,
-                    leaf_min: 0.0,
-                },
+                SplitScopeConfig::new(0.5, 0.0, f32::INFINITY, 0.0, 0.0),
             );
             split
                 .stamps

@@ -80,7 +80,7 @@ pub(super) fn select_page(
 pub(super) fn by_heading(ui: &HostedSurface, text: &str) -> Result<NodeId> {
     ui.tree
         .snapshot(SnapshotMode::Public)
-        .nodes
+        .into_nodes()
         .into_iter()
         .find(|node| {
             node.semantics.role == SemanticsRole::Heading
@@ -136,13 +136,13 @@ pub(super) fn by_role_label(
 ) -> Result<NodeId> {
     let snapshot = ui.tree.snapshot(SnapshotMode::Public);
     snapshot
-        .nodes
+        .nodes()
         .iter()
         .find(|node| node.semantics.role == role && node.semantics.label.as_deref() == Some(label))
         .map(|node| node.id)
         .ok_or_else(|| {
             let matches: Vec<_> = snapshot
-                .nodes
+                .nodes()
                 .iter()
                 .filter(|node| {
                     node.semantics.label.as_deref() == Some(label)
@@ -180,7 +180,7 @@ pub(super) fn part(ui: &HostedSurface, owner: NodeId, role: &'static str) -> Res
 pub(super) fn text_node(ui: &HostedSurface, text: &str) -> Result<NodeId> {
     ui.tree
         .snapshot(SnapshotMode::Public)
-        .nodes
+        .into_nodes()
         .into_iter()
         .find(|node| {
             ui.tree
@@ -258,10 +258,7 @@ fn check_settings_error(
         &ui.tree,
         ui.root,
         text_cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     let published = |id| {
         let access_id = bridge.published_id(id)?;
@@ -475,10 +472,7 @@ pub(super) fn verify_settings(
         &ui.tree,
         ui.root,
         &mut gallery.text_cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     assert!(
         ui.accessibility_action(
@@ -577,10 +571,7 @@ fn verify_radios(
         &ui.tree,
         ui.root,
         &mut gallery.text_cache,
-        GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: 1.0,
-        },
+        GraftTarget::new(TreeId::ROOT, 1.0),
     );
     let published = |node| {
         let access_id = bridge.published_id(node)?;
@@ -631,7 +622,7 @@ pub(super) fn verify_staples(
     assert!(
         ui.tree
             .snapshot(SnapshotMode::Public)
-            .nodes
+            .nodes()
             .iter()
             .any(|node| {
                 node.semantics.role == SemanticsRole::TextInput
@@ -646,7 +637,7 @@ pub(super) fn verify_staples(
     assert!(
         ui.tree
             .snapshot(SnapshotMode::Public)
-            .nodes
+            .nodes()
             .iter()
             .any(|node| node.semantics.role == SemanticsRole::Separator)
     );
@@ -729,7 +720,7 @@ pub(super) fn verify_staples(
     assert!(
         ui.tree
             .snapshot(SnapshotMode::Public)
-            .nodes
+            .nodes()
             .iter()
             .any(|node| node.id == empty)
     );
@@ -747,7 +738,7 @@ pub(super) fn verify_staples(
     assert!(
         !ui.tree
             .snapshot(SnapshotMode::Public)
-            .nodes
+            .nodes()
             .iter()
             .any(|node| node.id == empty)
     );

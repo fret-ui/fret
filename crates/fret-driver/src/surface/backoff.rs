@@ -5,28 +5,42 @@ use std::time::Duration;
 /// Normalized result of a surface acquisition attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceAcquireOutcome {
+    /// The acquired texture is ready to present.
     Ok,
+    /// The texture is usable but the surface configuration needs refreshing.
     Suboptimal,
+    /// Acquisition exceeded the backend's wait interval.
     Timeout,
+    /// The window is hidden from presentation.
     Occluded,
+    /// The current configuration no longer matches the surface.
     Outdated,
+    /// The native presentation surface has become unavailable.
     SurfaceLost,
+    /// The graphics device can no longer service the surface.
     DeviceLost,
+    /// The backend lacked memory to satisfy the request.
     OutOfMemory,
 }
 
 /// Next action for the shell. The shell owns the timer and native resources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackoffAction {
+    /// Present the acquired texture and resume normal pacing.
     Present,
     /// Present the acquired texture before reconfiguring the surface.
     PresentAndReconfigureImmediate,
     /// Present now and schedule reconfiguration without delaying further presents.
     PresentThenRetryReconfigureAfter(Duration),
+    /// Reconfigure before attempting another acquisition.
     ReconfigureImmediate,
+    /// Wait the supplied duration before retrying acquisition.
     RetryAfter(Duration),
+    /// Replace the native presentation surface before retrying.
     RecreateSurface,
+    /// Replace the device and rebuild its dependent presentation resources.
     RecreateDevice,
+    /// Park acquisition until the host reports visibility again.
     SuspendUntilVisible,
 }
 
@@ -47,7 +61,9 @@ impl Default for SurfaceBackoff {
 }
 
 impl SurfaceBackoff {
+    /// Initial delay after an acquisition failure that requires waiting.
     pub const MIN_RETRY: Duration = Duration::from_millis(4);
+    /// Upper bound on the exponentially increasing retry interval.
     pub const MAX_RETRY: Duration = Duration::from_millis(250);
 
     /// Resets the policy after replacing the swapchain or device.

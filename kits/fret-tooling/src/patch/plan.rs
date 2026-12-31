@@ -5,10 +5,12 @@ use fret_syntax::{Parse, SyntaxKind as K, SyntaxNode, TextRange, ast};
 use super::address::{self, *};
 use super::*;
 
+/// Hashes the node’s original UTF-8 bytes, including any contained trivia.
 pub fn patch_declaration_digest(node: &SyntaxNode) -> String {
     sha256(node.text().as_bytes())
 }
 
+/// Plans drafts without mutating inputs and issues approval only with semantic validation.
 pub fn plan_patch(
     snapshot: &PatchSnapshot,
     batch: &PatchBatch,
@@ -103,6 +105,7 @@ pub fn plan_patch(
     })
 }
 
+/// Hashes the ordered batch together with the validated candidate digest.
 pub fn patch_approval(batch: &PatchBatch, candidate_digest: &str) -> String {
     sha256(
         &serde_json::to_vec(&(batch, candidate_digest))

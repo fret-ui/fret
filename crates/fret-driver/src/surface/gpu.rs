@@ -72,10 +72,12 @@ impl std::fmt::Debug for DeviceErrorState {
 }
 
 impl DeviceErrorState {
+    /// Shares the latest recorded device diagnostic, if any.
     pub fn latest(&self) -> Option<Arc<str>> {
         self.lock_status().latest.clone()
     }
 
+    /// Reports either recoverable device loss or intentional destruction.
     pub fn is_lost(&self) -> bool {
         self.termination.load(Ordering::Acquire) != DeviceTermination::Live as u8
     }
@@ -90,6 +92,7 @@ impl DeviceErrorState {
         self.termination.load(Ordering::Acquire) == DeviceTermination::RecoverableLoss as u8
     }
 
+    /// Runs the operation only if the device is live at the time of the check.
     pub fn if_live<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
         (!self.is_lost()).then(operation)
     }
@@ -167,6 +170,7 @@ impl DeviceErrorState {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Registers this observer for the device's uncaptured errors and terminal loss callback.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn install(self: &Arc<Self>, device: &wgpu::Device) {
         let uncaptured = Arc::clone(self);
@@ -190,6 +194,7 @@ pub struct GpuErrorScopes {
 }
 
 impl GpuErrorScopes {
+    /// Pushes internal, out-of-memory, and validation scopes on the device.
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             internal: device.push_error_scope(wgpu::ErrorFilter::Internal),
@@ -295,12 +300,19 @@ fn poisoned_error_state_still_records_device_loss() {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct SharedGpuConfig {
+    /// Instance used to create compatible presentation surfaces.
     pub instance: wgpu::Instance,
+    /// Adapter from which the shared device was requested.
     pub adapter: wgpu::Adapter,
+    /// Host device used to allocate UI rendering resources.
     pub device: wgpu::Device,
+    /// Submission queue paired with the shared device.
     pub queue: wgpu::Queue,
+    /// Features the shared device must already enable.
     pub required_features: wgpu::Features,
+    /// Device limits required by the host integration.
     pub required_limits: wgpu::Limits,
+    /// Shared observer to which the device owner forwards errors and loss.
     pub errors: Arc<DeviceErrorState>,
 }
 
@@ -372,6 +384,7 @@ impl SharedGpuConfig {
         self
     }
 
+    /// Copies the required feature set and limits for device validation.
     pub fn requirements(&self) -> GpuRequirements {
         GpuRequirements {
             features: self.required_features,
@@ -380,11 +393,16 @@ impl SharedGpuConfig {
     }
 }
 
+/// Determines who supplies the graphics device and its startup handles.
 #[derive(Debug)]
 pub enum GpuOwnership {
+    /// The driver requests a device meeting the supplied requirements.
     Owned(GpuRequirements),
+    /// The embedding host supplies an existing device and queue.
     External {
+        /// Capabilities required across device generations.
         requirements: GpuRequirements,
+        /// Handles awaiting installation or retained for a later resume.
         startup: Option<Box<SharedGpuConfig>>,
     },
 }
@@ -396,6 +414,7 @@ impl Default for GpuOwnership {
 }
 
 impl GpuOwnership {
+    /// Validates the host device before retaining its startup configuration.
     pub fn external(config: SharedGpuConfig) -> Result<Self, GpuError> {
         let requirements = config.requirements();
         requirements.validate(&config.device)?;
@@ -405,6 +424,7 @@ impl GpuOwnership {
         })
     }
 
+    /// Creates a driver instance or clones the available external startup instance.
     pub fn initial_instance(&self) -> Option<wgpu::Instance> {
         match self {
             Self::Owned(_) => Some(wgpu::Instance::new(
@@ -414,6 +434,7 @@ impl GpuOwnership {
         }
     }
 
+    /// Borrows the external device's error observer before installation, if available.
     pub fn startup_errors(&self) -> Option<&Arc<DeviceErrorState>> {
         match self {
             Self::Owned(_) => None,
@@ -421,6 +442,7 @@ impl GpuOwnership {
         }
     }
 
+    /// Saves current device handles for reuse on resume under external ownership.
     pub fn retain_external_device(&mut self, instance: &wgpu::Instance, gpu: &SharedGpuContext) {
         if let Self::External {
             requirements,
@@ -532,6 +554,7 @@ impl SharedGpuContext {
             .await
     }
 
+    /// Requests a native device meeting the requirements and optional surface constraint.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn request(
         instance: &wgpu::Instance,
@@ -600,6 +623,7 @@ impl SharedGpuContext {
             .ok_or_else(|| gpu_error("device lost before renderer initialization"))
     }
 
+    /// Builds renderer state on a shared device, returning `None` if it is already lost.
     pub fn from_shared(config: &SharedGpuConfig) -> Result<Option<Self>, GpuError> {
         Self::from_device(
             config.adapter.clone(),
@@ -636,6 +660,7 @@ impl SharedGpuContext {
         }))
     }
 
+    /// Borrows the adapter used to check surface compatibility and capabilities.
     pub fn adapter(&self) -> &wgpu::Adapter {
         &self.adapter
     }
@@ -680,8 +705,11 @@ fn standalone_device_clamps_mobile_limits_before_request() {
     assert_eq!(descriptor.required_limits, cap);
 }
 
+/// Maximum retries allowed before a stable period resets the recovery budget.
 pub const GPU_RECOVERY_ATTEMPTS: u8 = 4;
+/// Delay before the first recovery attempt, doubled after each attempt.
 pub const GPU_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// Uptime after recovery required to replenish the retry budget on the next loss.
 pub const GPU_STABLE_PERIOD: Duration = Duration::from_secs(10);
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -733,6 +761,7 @@ mod error_scope_tests {
     }
 }
 
+/// Tracks a lost device's pending retry deadline and bounded exponential backoff.
 #[derive(Debug, Default)]
 pub struct GpuRecovery {
     pending: Option<(Arc<DeviceErrorState>, Instant)>,
@@ -741,6 +770,7 @@ pub struct GpuRecovery {
 }
 
 impl GpuRecovery {
+    /// Starts recovery, resetting the attempt count after a sufficiently stable interval.
     pub fn begin(
         &mut self,
         device: Arc<DeviceErrorState>,
@@ -757,6 +787,7 @@ impl GpuRecovery {
         self.schedule(device, now, reason)
     }
 
+    /// Schedules a retry unless the device was destroyed, failing if the budget is exhausted.
     pub fn schedule(
         &mut self,
         device: Arc<DeviceErrorState>,
@@ -775,6 +806,7 @@ impl GpuRecovery {
         Ok(())
     }
 
+    /// Returns the pending retry instant, ignoring intentionally destroyed devices.
     pub fn deadline(&self) -> Option<Instant> {
         self.pending
             .as_ref()
@@ -782,6 +814,7 @@ impl GpuRecovery {
             .map(|(_, at)| *at)
     }
 
+    /// Takes a due retry. Only attempts for devices that have not been destroyed count.
     pub fn take_due(&mut self, now: Instant) -> Option<Arc<DeviceErrorState>> {
         let (device, _) = self
             .pending
@@ -793,22 +826,26 @@ impl GpuRecovery {
         Some(device)
     }
 
+    /// Records when the replacement device began its stability interval.
     pub fn recovered(&mut self, now: Instant) {
         self.recovered_at = Some(now);
     }
 }
 
+/// Borrows the Vello prepass and command encoder for one UI frame.
 #[cfg(feature = "vello")]
 #[derive(Debug)]
 pub struct VectorFrame<'a, 'r> {
     prepass: &'a mut fret_wgpu::VelloPrepass<'r>,
     encoder: &'a mut wgpu::CommandEncoder,
+    /// Target surface metrics used for this vector frame.
     pub screen: UiSurface,
     validation: Option<(&'a wgpu::Device, &'a mut Option<wgpu::ErrorScopeGuard>)>,
 }
 
 #[cfg(feature = "vello")]
 impl<'a, 'r> VectorFrame<'a, 'r> {
+    /// Pairs the borrowed vector prepass with the frame's command encoder and target.
     pub fn new(
         prepass: &'a mut fret_wgpu::VelloPrepass<'r>,
         encoder: &'a mut wgpu::CommandEncoder,
@@ -822,6 +859,7 @@ impl<'a, 'r> VectorFrame<'a, 'r> {
         }
     }
 
+    /// Shares the frame's validation scope with vector operations that require rendering.
     pub fn with_validation(
         mut self,
         device: &'a wgpu::Device,

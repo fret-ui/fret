@@ -40,10 +40,12 @@ impl WindowsIme {
         self.0.set_cursor_area(area)
     }
 
+    /// Tag subsequent callbacks with the current host publication identity.
     pub fn set_stamp(&mut self, stamp: Stamp) {
         self.0.set_stamp(stamp);
     }
 
+    /// Take the oldest buffered event with the stamp captured at callback entry.
     pub fn pop_stamped(&mut self) -> Option<(Stamp, Win32ImeEvent)> {
         self.0.pop_stamped()
     }

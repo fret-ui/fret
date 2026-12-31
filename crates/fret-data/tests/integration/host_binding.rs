@@ -76,7 +76,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
         assert_eq!(store.get(leaf), Some(&UiValue::Bool(!accept)));
         let occupant = tree.occupant_id(node).unwrap();
         let tx = TransactionId::allocate();
-        let mut proposal = CoreEditProposal::absolute(
+        let proposal = CoreEditProposal::absolute(
             tx,
             EditPhase::Commit,
             accept.into(),
@@ -84,8 +84,8 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
             SeatId::PRIMARY,
             tree.surface_origin(mount.root()),
         )
-        .with_occupant(occupant);
-        proposal.writer = Some(store.writer_authority(leaf));
+        .with_occupant(occupant)
+        .with_writer(store.writer_authority(leaf));
         assert!(tree.queue_path_proposal(
             occupant,
             leaf,
@@ -95,9 +95,9 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
             false
         ));
         let batch = store.publish_frame(&mut tree, []).unwrap();
-        assert!(batch.settlements.is_empty());
-        let [published] = batch.actions.as_slice() else {
-            panic!("{:?}", batch.actions)
+        assert!(batch.settlements().is_empty());
+        let [published] = batch.actions() else {
+            panic!("{:?}", batch.actions())
         };
         assert!(
             matches!(&published.action, UiAction::SetPath { path, mode: EditMode::Absolute(UiValue::List(values)), .. }

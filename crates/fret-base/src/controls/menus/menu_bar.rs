@@ -427,12 +427,7 @@ impl BaseRuntime {
                         input.tree,
                         input.store,
                         input.surface,
-                        ControlInput {
-                            target: item,
-                            seat: input.seat,
-                            source: input.source(),
-                            event: ControlEvent::Activate,
-                        },
+                        ControlInput::new(item, input.source(), input.seat, ControlEvent::Activate),
                     );
                 }
                 Some(true)

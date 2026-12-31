@@ -111,7 +111,7 @@ impl TimelineScrubber {
 
     fn project(&self, tree: &mut UiTree) {
         let view = self.port.view();
-        let value = view.displayed.as_f64().unwrap();
+        let value = view.displayed().as_f64().unwrap();
         let handle = self.parts.part(HANDLE).unwrap();
         self.projector.configure_activation(
             tree,
@@ -121,7 +121,7 @@ impl TimelineScrubber {
             ControlKeys::HORIZONTAL,
         );
         let mut pseudo = PseudoState::empty();
-        pseudo.set(PseudoState::READ_ONLY, !view.writable);
+        pseudo.set(PseudoState::READ_ONLY, !view.writable());
         let projection = Projection {
             pseudo,
             scrubbing: self.port.draft_phase() == Some(fret_base::DraftPhase::Editing),
@@ -132,7 +132,7 @@ impl TimelineScrubber {
                     max: 100.0,
                     step: 1.0,
                 }),
-                actions: if view.writable {
+                actions: if view.writable() {
                     SemanticsActions::SET_VALUE
                 } else {
                     SemanticsActions::empty()
@@ -314,7 +314,7 @@ fn edits(
         else {
             panic!("unexpected action: {action:?}");
         };
-        assert_eq!((actual, tx.0), (path, key.tx));
+        assert_eq!((actual, tx.0), (path, key.tx()));
         edits.push((phase, reason, mode));
     }
     edits
@@ -346,10 +346,7 @@ fn read_only_scrubber(
             &mut tree,
             &mut store,
             "Timeline",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = find_by_key(&tree, &store, &mount, mount.root(), "timeline").unwrap();
@@ -365,7 +362,7 @@ fn local_read_only_roundtrip(active_draft: bool) {
         let surface = mount.root();
         scrubber.sync(&mut tree, &mut store, &mut mount);
         assert_eq!(scrubber.port.port().mode(), PortMode::Local);
-        assert_eq!(scrubber.port.view().accepted, &UiValue::F64(5.0));
+        assert_eq!(scrubber.port.view().accepted(), &UiValue::F64(5.0));
         let origin = EditOrigin {
             target: scrubber.parts.part(HANDLE).unwrap(),
             surface,
@@ -394,7 +391,7 @@ fn local_read_only_roundtrip(active_draft: bool) {
                 .event(&mut tree, &mut store, surface, down())
                 .unwrap();
             assert!(tree.pointer_capture(PointerId::Mouse).is_some());
-            assert_eq!(scrubber.port.view().displayed, &UiValue::F64(20.0));
+            assert_eq!(scrubber.port.view().displayed(), &UiValue::F64(20.0));
         }
         let lock = store.find_path("locked").unwrap();
         for locked in [true, false] {
@@ -402,16 +399,16 @@ fn local_read_only_roundtrip(active_draft: bool) {
             mount.flush(&mut tree, &mut store).unwrap();
             scrubber.sync(&mut tree, &mut store, &mut mount);
             let view = scrubber.port.view();
-            assert_eq!(view.writable, !locked, "{property}");
-            assert_eq!(view.accepted, &UiValue::F64(9.0), "{property}");
-            assert_eq!(view.displayed, view.accepted);
+            assert_eq!(view.writable(), !locked, "{property}");
+            assert_eq!(view.accepted(), &UiValue::F64(9.0), "{property}");
+            assert_eq!(view.displayed(), view.accepted());
             assert_eq!(scrubber.port.revision(), revision);
             assert_eq!(scrubber.port.edit_key(), None);
             assert_eq!(tree.pointer_capture(PointerId::Mouse), None);
             assert!(tree.pending_actions().is_empty());
         }
         commit(&mut scrubber, &mut tree, &mut store, 11.0).unwrap();
-        assert_eq!(scrubber.port.view().accepted, &UiValue::F64(11.0));
+        assert_eq!(scrubber.port.view().accepted(), &UiValue::F64(11.0));
         assert_eq!(scrubber.port.revision(), revision + 1);
     }
 }
@@ -459,8 +456,8 @@ fn toggling_read_only_retires_an_already_delivered_external_receipt() {
             mount.flush(&mut tree, &mut store).unwrap();
             scrubber.sync(&mut tree, &mut store, &mut mount);
             assert_eq!(scrubber.port.edit_key(), None, "{property}");
-            assert_eq!(scrubber.port.view().writable, !read_only);
-            assert_eq!(scrubber.port.view().accepted, &UiValue::F64(5.0));
+            assert_eq!(scrubber.port.view().writable(), !read_only);
+            assert_eq!(scrubber.port.view().accepted(), &UiValue::F64(5.0));
             assert_eq!(scrubber.port.revision(), revision);
             assert!(!scrubber.port.acknowledge_write(
                 &tree,
@@ -494,10 +491,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
             &mut tree,
             &mut store,
             "Timeline",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let surface = mount.root();
@@ -505,7 +499,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
     let mut foreign_port = ControlledPort::new(root, VALUE, UiValue::F64(0.0));
     let parts = MountedParts::new(&tree, &mount, root, &TAG);
     assert!(!foreign_port.sync(&mut tree, &DataStore::new(), &mount, &parts));
-    assert!(!foreign_port.view().writable);
+    assert!(!foreign_port.view().writable());
     assert!(foreign_port.sync(&mut tree, &store, &mount, &parts));
     let mut scrubber = TimelineScrubber::new(&mut tree, &store, &mount, root);
     let handle = scrubber.parts.part(HANDLE).unwrap();
@@ -561,10 +555,12 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
         ),
         None
     );
-    let wrong = EditKey {
-        tx: key.tx.wrapping_add(1),
-        ..key
-    };
+    let wrong = EditKey::new(
+        key.control(),
+        key.generation(),
+        key.seat(),
+        key.tx().wrapping_add(1),
+    );
     assert!(
         scrubber
             .port
@@ -582,7 +578,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
             )
             .is_none()
     );
-    assert_eq!(scrubber.port.view().displayed, &UiValue::F64(20.0));
+    assert_eq!(scrubber.port.view().displayed(), &UiValue::F64(20.0));
     assert_eq!(
         scrubber.event(
             &mut tree,
@@ -659,7 +655,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
         }
     ));
     scrubber.sync(&mut tree, &mut store, &mut mount);
-    assert_eq!(scrubber.port.view().accepted, &UiValue::F64(60.0));
+    assert_eq!(scrubber.port.view().accepted(), &UiValue::F64(60.0));
     assert_eq!(scrubber.port.revision(), store.revision(path).unwrap());
     assert!(!scrubber.port.acknowledge_write(
         &tree,
@@ -722,7 +718,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
     );
     assert_eq!(scrubber.port.port().mode(), PortMode::TwoWay);
     assert_eq!(scrubber.port.port().read_path(), Some(alternate));
-    assert_eq!(scrubber.port.view().accepted, &UiValue::F64(70.0));
+    assert_eq!(scrubber.port.view().accepted(), &UiValue::F64(70.0));
     assert_ne!(scrubber.parts.part(HANDLE), Some(handle));
 
     let local = rebound.replace("value <=> alternate", "default_value: 5.0");
@@ -787,10 +783,7 @@ export component Timeline() {
             &mut tree,
             &mut store,
             "Timeline",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let surface = mount.root();
@@ -813,16 +806,19 @@ export component Timeline() {
         let [published] = store
             .publish_frame(tree, [mount])
             .unwrap()
-            .actions
+            .into_published_actions()
             .try_into()
             .unwrap();
         let edit = published.edit.as_ref().unwrap();
-        assert_eq!((edit.tx.0, edit.phase, &edit.mode), (key.tx, phase, &mode));
+        assert_eq!(
+            (edit.tx().0, edit.phase(), edit.mode()),
+            (key.tx(), phase, &mode)
+        );
         assert_eq!(published.writer, Some(WriterAuthority::ControlledRequest));
         assert_eq!(published.occupant, tree.occupant_id(root));
         assert!(matches!(&published.action, UiAction::Trigger {
             source, action, payload: Some(UiValue::F64(payload)), seat, tx, ..
-        } if *source == root && *payload == value && *seat == key.seat && tx.0 == key.tx
+        } if *source == root && *payload == value && *seat == key.seat() && tx.0 == key.tx()
             && store.action_interner().resolve(*action) == Some("timeline.seek")));
     };
     let relative = |phase, delta| {
@@ -943,10 +939,7 @@ fn external_edit_requires_owned_parts_and_a_current_part_session() {
             &mut tree,
             &mut store,
             "Timeline",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let surface = mount.root();
@@ -999,10 +992,7 @@ fn external_edit_requires_owned_parts_and_a_current_part_session() {
         .commit_once(&mut tree, &mut store, &scrubber.parts, origin, proposal)
         .unwrap();
     assert!(tree.pointer_capture(PointerId::Mouse).is_none());
-    let delta = MountDelta {
-        sessions_reset: vec![handle],
-        ..Default::default()
-    };
+    let delta = MountDelta::default().with(|options| options.sessions_reset = vec![handle]);
     assert!(
         scrubber
             .parts
@@ -1105,10 +1095,7 @@ fn nested_boundary_retires_previously_owned_descendant_parts() {
             &mut tree,
             &mut store,
             "Timeline",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     mount.take_delta(&mut store);

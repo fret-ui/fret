@@ -23,6 +23,7 @@ pub struct ParticleGpuInstance {
 const _: () = assert!(size_of::<ParticleGpuInstance>() == 64);
 
 impl ParticleGpuInstance {
+    /// Serializes position, orientation, color and UV words in little-endian upload order.
     pub fn to_bytes(&self) -> [u8; 64] {
         let mut bytes = [0; 64];
         let values = self

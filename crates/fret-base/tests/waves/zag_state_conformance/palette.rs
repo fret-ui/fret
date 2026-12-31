@@ -489,11 +489,7 @@ fn cmdk_nested_page_back_on_escape_and_empty_backspace_plus_custom_matcher() {
             query: &str,
         ) -> Option<FuzzyMatch> {
             if label == "切换深色主题" && query.eq_ignore_ascii_case("qhszt") {
-                return Some(FuzzyMatch {
-                    score: 500,
-                    byte_ranges: std::iter::once(0..label.len()).collect(),
-                    grapheme_ranges: std::iter::once(0..6).collect(),
-                });
+                return FuzzyMatch::from_grapheme_ranges(label, 500, std::iter::once(0..6));
             }
             DefaultCommandMatcher.match_command(label, aliases, query)
         }

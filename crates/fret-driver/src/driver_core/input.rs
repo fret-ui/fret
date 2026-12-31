@@ -8,22 +8,90 @@ use fret_data::DataStore;
 
 use super::{NativeScroll, PhysicalPress};
 
+/// Exclusive runtime state borrowed for one surface input dispatch.
 #[derive(Debug)]
 pub struct InputTarget<'a> {
-    pub tree: &'a mut UiTree,
-    pub store: &'a mut DataStore,
-    pub controls: &'a mut BaseRuntime,
-    pub root: NodeId,
-    pub active_touches: &'a mut Vec<PointerId>,
+    tree: &'a mut UiTree,
+    store: &'a mut DataStore,
+    controls: &'a mut BaseRuntime,
+    root: NodeId,
+    active_touches: &'a mut Vec<PointerId>,
+}
+
+impl<'a> InputTarget<'a> {
+    /// Borrows a surface and its active touch list for one input dispatch.
+    pub fn new(
+        tree: &'a mut UiTree,
+        store: &'a mut DataStore,
+        controls: &'a mut BaseRuntime,
+        root: NodeId,
+        active_touches: &'a mut Vec<PointerId>,
+    ) -> Self {
+        Self {
+            tree,
+            store,
+            controls,
+            root,
+            active_touches,
+        }
+    }
 }
 
 /// An input sample with the physical ownership captured by the platform adapter.
 #[derive(Debug)]
 pub struct DriverInput<'a> {
-    pub event: &'a InputEvent,
-    pub origin: InputOrigin,
-    pub scroll: Option<NativeScroll>,
-    pub pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
+    event: &'a InputEvent,
+    origin: InputOrigin,
+    scroll: Option<NativeScroll>,
+    pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
+}
+
+impl<'a> DriverInput<'a> {
+    /// Starts a normalized event without native scroll or pointer metadata.
+    pub fn new(event: &'a InputEvent, origin: InputOrigin) -> Self {
+        Self {
+            event,
+            origin,
+            scroll: None,
+            pointer: (None, None),
+        }
+    }
+
+    /// Attaches the native scroll sequence for this event, when available.
+    pub fn with_scroll(mut self, scroll: Option<NativeScroll>) -> Self {
+        self.scroll = scroll;
+        self
+    }
+
+    /// Records the source device and press captured by the adapter.
+    pub fn with_pointer(
+        mut self,
+        device: Option<InputDeviceId>,
+        press: Option<PhysicalPress>,
+    ) -> Self {
+        self.pointer = (device, press);
+        self
+    }
+
+    /// Normalized event to deliver to the surface.
+    pub fn event(&self) -> &'a InputEvent {
+        self.event
+    }
+
+    /// Input provenance used when routing and tracking contacts.
+    pub fn origin(&self) -> InputOrigin {
+        self.origin
+    }
+
+    /// Native scroll sequence metadata accompanying a wheel or trackpad event.
+    pub fn scroll(&self) -> Option<NativeScroll> {
+        self.scroll
+    }
+
+    /// Device and active physical press when known to the adapter.
+    pub fn pointer(&self) -> (Option<InputDeviceId>, Option<PhysicalPress>) {
+        self.pointer
+    }
 }
 
 /// Ends retained input after publication failed, using the original routing identity.
@@ -147,6 +215,7 @@ fn note_touch(touches: &mut Vec<PointerId>, event: &InputEvent, origin: InputOri
     }
 }
 
+/// Routes input through the tree and controls without external file observations.
 pub fn dispatch_input(
     target: InputTarget<'_>,
     input: DriverInput<'_>,

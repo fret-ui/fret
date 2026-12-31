@@ -366,7 +366,7 @@ pub(crate) fn step(
             result.effects.push(EffectOp::Focus(header));
             result.changes = Some(header);
         }
-        if view.writable && !navigate {
+        if view.writable() && !navigate {
             result.proposal = Some(EditProposal::absolute(
                 tab.row_key.to_value(),
                 EditPhase::Commit,

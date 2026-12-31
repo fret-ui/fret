@@ -43,10 +43,7 @@ fn mount(
             tree,
             store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap()
 }
@@ -532,7 +529,7 @@ export component Main() {
     assert!(publication.candidate > 0);
     assert_eq!(publication.commits, 1);
     assert_eq!(publication.anchor.unwrap().node(), Some(toggle));
-    assert_eq!(result.actions.len(), 1);
+    assert_eq!(result.actions().len(), 1);
     let status = view.named_node("status").unwrap();
     assert_eq!(tree.style(status).unwrap().opacity, 0.5);
     assert_eq!(view.active_prop(&store, toggle, "value"), Some(true.into()));
@@ -783,11 +780,10 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                input_roles: vec![("operator".into(), first)],
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.track_changes = true;
+                options.input_roles = vec![("operator".into(), first)];
+            }),
         )
         .unwrap();
     let [scope, child, unscoped] =
@@ -917,10 +913,7 @@ export component Main() {
                     &mut tree,
                     &mut store,
                     "Main",
-                    MountOptions {
-                        track_changes: true,
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| options.track_changes = true),
                     adapters,
                 )
                 .unwrap()
@@ -1037,10 +1030,7 @@ export component Main() { col &panel { row &child } }"#;
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = track_changes),
             )
             .unwrap();
         let panel = bundle.named_node("panel").unwrap();

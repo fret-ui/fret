@@ -255,7 +255,11 @@ fn injected_dispatch_time_sets_the_control_timer_deadline() {
     );
     let timeout = Duration::from_secs(1);
     ui.controls
-        .push_toast(&mut ui.tree, deck, Toast::new("Saved", Some(timeout)))
+        .push_toast(
+            &mut ui.tree,
+            deck,
+            Toast::new("Saved").with_timeout(timeout),
+        )
         .unwrap();
     assert_eq!(ui.control_timer_deadline(now), Some(now + timeout));
 }
@@ -748,16 +752,16 @@ fn a_blocked_trackpad_end_cleans_up_without_applying_its_final_delta() {
 #[test]
 fn raw_release_reconciliation_waits_for_queue_drain_and_bounds_lost_releases() {
     let observed = Instant::now();
-    let press = super::super::super::input::NativePress {
-        id: PhysicalPress {
+    let press = super::super::super::input::NativePress::new(
+        PhysicalPress {
             device: InputDeviceId::DEFAULT,
             pointer: PointerId::Mouse,
             button: PointerButton::Primary,
             sequence: fret_core::input::PhysicalSequenceId(1),
         },
-        window: HostWindowId::PRIMARY,
-        position: None,
-    };
+        HostWindowId::PRIMARY,
+        None,
+    );
 
     // 1. Out-of-window / unfocused / blocked releases reconcile immediately (0ms).
     let mut outside = PendingRawRelease {
@@ -1307,10 +1311,7 @@ fn disabling_a_scrubber_in_the_admitted_batch_releases_its_native_lock() {
         &mut tree,
         &mut store,
         "Scrubber",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let root = mount.root();
@@ -1521,7 +1522,7 @@ fn locked_relative_burst_coalesces_without_counting_absolute_cursor_events() {
         );
     }
     let motion = batch.take().unwrap();
-    assert_eq!(motion.delta, [12.5, -25.0]);
+    assert_eq!(motion.delta(), [12.5, -25.0]);
     let expected = if cfg!(target_os = "macos") {
         [10.0, -20.0]
     } else {
@@ -1529,7 +1530,7 @@ fn locked_relative_burst_coalesces_without_counting_absolute_cursor_events() {
     };
     let coordinates = SurfaceCoordinates::new([800, 400], 2.0, 1.25);
     assert!(matches!(
-        locked_motion(motion.owner, cursor, coordinates.mapping(), None, motion.delta),
+        locked_motion(motion.owner(), cursor, coordinates.mapping(), None, motion.delta()),
         Some(InputEvent::PointerMove {
             id: PointerId::Mouse,
             point: [100.0, 50.0],

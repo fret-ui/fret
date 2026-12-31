@@ -1107,7 +1107,6 @@ dependencies = [
  "accesskit",
  "accesskit_xplat",
  "arboard",
- "clipboard-win",
  "dockspace",
  "fontique",
  "fonttide",
@@ -1124,11 +1123,7 @@ dependencies = [
  "fret-render",
  "fret-wgpu",
  "js-sys",
- "kqueue",
  "notify",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "png",
  "pollster",
  "raw-window-handle",
@@ -1142,12 +1137,7 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "wgpu",
- "windows-registry",
  "winit",
- "winsafe",
- "wl-clipboard-rs",
- "x11rb 0.14.0",
- "zbus 6.11.0",
 ]
 
 [[package]]
@@ -1157,11 +1147,17 @@ version = "0.1.0"
 [[package]]
 name = "fret-platform-linux"
 version = "0.1.0"
+dependencies = [
+ "wl-clipboard-rs",
+ "x11rb 0.14.0",
+ "zbus 6.11.0",
+]
 
 [[package]]
 name = "fret-platform-macos"
 version = "0.1.0"
 dependencies = [
+ "kqueue",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -1172,7 +1168,10 @@ dependencies = [
 name = "fret-platform-windows"
 version = "0.1.0"
 dependencies = [
+ "clipboard-win",
  "windows",
+ "windows-registry",
+ "winsafe",
 ]
 
 [[package]]

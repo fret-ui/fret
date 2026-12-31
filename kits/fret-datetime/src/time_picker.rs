@@ -16,15 +16,21 @@ use crate::{
     format::to_24_hour,
 };
 
+/// Independently focusable part of a formatted clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeSegment {
+    /// Hour in the configured twelve- or twenty-four-hour cycle.
     Hour,
+    /// Minute within the hour.
     Minute,
+    /// Second within the minute, when seconds are shown.
     Second,
+    /// Morning or afternoon selector for twelve-hour time.
     Meridiem,
 }
 
 impl TimeSegment {
+    /// Returns the segment identifier used by clock skins.
     pub fn key(self) -> &'static str {
         match self {
             Self::Hour => "hour",
@@ -44,23 +50,32 @@ impl TimeSegment {
     }
 }
 
+/// Behavior when an adjustment crosses a clock limit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum TimeStepPolicy {
+    /// Continue across midnight or wrap to the opposite configured bound.
     Wrap,
+    /// Stop at the nearest allowed time.
     #[default]
     Clamp,
 }
 
+/// Display, stepping, suggestions and bounds for a civil clock editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimePickerOptions {
+    /// Selects the hour cycle and visible precision.
     pub format: TimeFormatSpec,
+    /// Supplies localized AM and PM labels.
     pub labels: CalendarLocaleLabels,
     /// Step size for the minute segment. Zero is treated as one.
     pub step_minutes: u16,
     /// Step size for the second segment. Zero is treated as one.
     pub step_seconds: u16,
+    /// Controls stepping past the permitted interval.
     pub step_policy: TimeStepPolicy,
+    /// Earliest allowed time of day, inclusive.
     pub min_time: Option<Time>,
+    /// Latest allowed time of day, inclusive.
     pub max_time: Option<Time>,
     /// Spacing of suggestions on a grid anchored at midnight.
     pub slot_interval_minutes: Option<NonZeroU16>,
@@ -81,8 +96,10 @@ impl Default for TimePickerOptions {
     }
 }
 
+/// Configuration failure when creating a clock editor.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum TimePickerError {
+    /// The lower time bound is later than the upper bound.
     #[error("The minimum time must be at or before the maximum time.")]
     InvertedBounds,
 }
@@ -90,20 +107,30 @@ pub enum TimePickerError {
 /// Numeric domain and displayed text of one spinbutton.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentValue {
+    /// Clock component described by these numeric limits.
     pub segment: TimeSegment,
+    /// Displayed number, with zero for AM and one for PM.
     pub value: i8,
+    /// Lowest number for this segment, inclusive.
     pub min: i8,
+    /// Highest number for this segment, inclusive.
     pub max: i8,
+    /// Adjustment increment in units of this component.
     pub step: u16,
+    /// Zero-padded digits or a localized AM or PM label.
     pub text: SmolStr,
 }
 
+/// One selectable suggestion on the clock's midnight-based grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeSlot {
+    /// Civil time at a whole-minute grid point.
     pub time: Time,
+    /// Suggestion text in the configured clock format.
     pub label: SmolStr,
 }
 
+/// Retains segment focus, pending keystrokes and the current time transaction.
 #[derive(Debug)]
 pub struct TimePickerState {
     options: TimePickerOptions,
@@ -115,6 +142,7 @@ pub struct TimePickerState {
 }
 
 impl TimePickerState {
+    /// Rejects inverted bounds, clamps the initial value and raises zero steps to one.
     pub fn new(value: Time, mut options: TimePickerOptions) -> Result<Self, TimePickerError> {
         let min = options.min_time.unwrap_or(Time::MIN);
         let max = options.max_time.unwrap_or(Time::MAX);
@@ -136,26 +164,32 @@ impl TimePickerState {
         self.edit.embed();
     }
 
+    /// Borrows the normalized options used for clock editing.
     pub fn options(&self) -> &TimePickerOptions {
         &self.options
     }
 
+    /// Returns the accepted clock value before pending edits.
     pub fn value(&self) -> Time {
         self.edit.accepted()
     }
 
+    /// Returns the time currently shown, including staged changes.
     pub fn displayed(&self) -> Time {
         self.edit.displayed()
     }
 
+    /// Borrows the edit transaction shared by all clock segments.
     pub fn edit_session(&self) -> &EditSession<Time, Time> {
         self.edit.session()
     }
 
+    /// Identifies the segment receiving keyboard input.
     pub fn active_segment(&self) -> TimeSegment {
         self.active
     }
 
+    /// Lists visible segments in reading order for the active format.
     pub fn segments(&self) -> &'static [TimeSegment] {
         use TimeSegment::{Hour, Meridiem, Minute, Second};
         match (
@@ -169,6 +203,7 @@ impl TimePickerState {
         }
     }
 
+    /// Moves focus to a visible segment and returns false for hidden segments.
     pub fn set_active_segment(&mut self, segment: TimeSegment) -> bool {
         if !self.segments().contains(&segment) {
             return false;
@@ -180,6 +215,7 @@ impl TimePickerState {
         true
     }
 
+    /// Returns display text and stepping limits, or `None` for a hidden component.
     pub fn segment_value(&self, segment: TimeSegment) -> Option<SegmentValue> {
         if !self.segments().contains(&segment) {
             return None;
@@ -207,6 +243,7 @@ impl TimePickerState {
         })
     }
 
+    /// Handles clock traversal, digit input and adjustment keys.
     pub fn handle_key(
         &mut self,
         key: &KeyCode,
@@ -289,6 +326,7 @@ impl TimePickerState {
         self.meridiem_prefix = 0;
     }
 
+    /// Feeds a decimal digit into the active numeric component.
     pub fn input_digit(&mut self, digit: u8) -> PickerUpdate<Time> {
         if digit > 9 || self.active == TimeSegment::Meridiem {
             return PickerUpdate::ignored();
@@ -425,6 +463,7 @@ impl TimePickerState {
         self.stage(next, commit)
     }
 
+    /// Yields in-bounds suggestions at the configured minute interval from midnight.
     pub fn slots(&self) -> impl Iterator<Item = TimeSlot> + '_ {
         self.options
             .slot_interval_minutes
@@ -443,6 +482,7 @@ impl TimePickerState {
             })
     }
 
+    /// Commits a whole-minute suggestion only if it lies on the enabled grid and within bounds.
     pub fn select_slot(&mut self, time: Time) -> PickerUpdate<Time> {
         let minutes = u16::from(time.hour() as u8) * 60 + u16::from(time.minute() as u8);
         if self
@@ -462,6 +502,7 @@ impl TimePickerState {
         update
     }
 
+    /// Finishes digit entry and submits the displayed time.
     pub fn commit(&mut self) -> PickerUpdate<Time> {
         let mut update = PickerUpdate::handled();
         self.edit.commit(self.displayed(), &mut update);
@@ -469,10 +510,12 @@ impl TimePickerState {
         update
     }
 
+    /// Attempts to commit when focus leaves the clock editor.
     pub fn blur(&mut self) -> PickerUpdate<Time> {
         self.commit()
     }
 
+    /// Cancels the active edit and clears pending digit or meridiem input.
     pub fn cancel(&mut self) -> PickerUpdate<Time> {
         let mut update = PickerUpdate::ignored();
         let editing = self.edit.cancel(&mut update);

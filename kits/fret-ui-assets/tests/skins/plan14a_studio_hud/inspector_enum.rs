@@ -79,7 +79,7 @@ impl TransactionSink<DocumentEdit> for RejectBlendEdit {
     type Rejection = WriteRejection;
 
     fn apply(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
-        assert_eq!(edit.path.as_str(), "blend");
+        assert_eq!(edit.path(), "blend");
         Err(WriteRejection {
             code: "host-veto".into(),
             message: "The material is in use".into(),
@@ -187,7 +187,12 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
         );
         ui.dispatch_raw(InputEvent::KeyUp { stroke });
         let [request]: [_; 1] = ui
-            .with_mount(|tree, store, _, mount| store.publish_frame(tree, [mount]).unwrap().actions)
+            .with_mount(|tree, store, _, mount| {
+                store
+                    .publish_frame(tree, [mount])
+                    .unwrap()
+                    .into_published_actions()
+            })
             .unwrap()
             .try_into()
             .unwrap();
@@ -240,7 +245,7 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
                 store,
                 mount,
                 &retry,
-                &mut ReflectedSink(&mut targets),
+                &mut ReflectedSink::new(&mut targets),
             )
         })
         .unwrap();
@@ -335,16 +340,10 @@ export component MinimalInspector() {
     let projected = store.path("projected");
     assert!(store.set(projected, UiValue::List([].into())));
     let model = store.path("model");
-    assert!(
-        store.set(
-            model,
-            InspectorModel {
-                document: DocumentId(1),
-                targets: vec![TargetId(0), TargetId(1)],
-            }
-            .to_value()
-        )
-    );
+    assert!(store.set(
+        model,
+        InspectorModel::new(DocumentId(1), vec![TargetId(0), TargetId(1)]).to_value()
+    ));
     let mut ui = mount_tracked(
         parse_blueprint_with_tags(&source, &tags(InspectorParts::TAG_SPEC)).unwrap(),
         "MinimalInspector",
@@ -425,7 +424,7 @@ export component MinimalInspector() {
                     store,
                     mount,
                     action,
-                    &mut ReflectedSink(&mut targets),
+                    &mut ReflectedSink::new(&mut targets),
                 )
             })
             .unwrap();
@@ -470,7 +469,7 @@ export component MinimalInspector() {
                 store,
                 mount,
                 &stale,
-                &mut ReflectedSink(&mut targets),
+                &mut ReflectedSink::new(&mut targets),
             )
         })
         .unwrap();

@@ -114,10 +114,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mount.root();

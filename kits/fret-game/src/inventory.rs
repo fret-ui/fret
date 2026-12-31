@@ -15,12 +15,17 @@ pub mod showcase;
 
 pub use fret_core::behaviors::selection::GridCell;
 
+/// Clockwise orientation of an item's rectangular cell footprint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InventoryRotation {
+    /// Keep the original width and height.
     #[default]
     Deg0,
+    /// Turn clockwise by a quarter turn, swapping dimensions.
     Deg90,
+    /// Turn through half a revolution, preserving dimensions.
     Deg180,
+    /// Turn clockwise by three quarters, swapping dimensions.
     Deg270,
 }
 
@@ -35,15 +40,19 @@ impl InventoryRotation {
     }
 }
 
+/// Item origin, unrotated size and orientation in grid cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryPlacement {
+    /// Cell at the start of the occupied rectangle.
     pub anchor: GridCell,
     /// Unrotated width and height in cells, in that order.
     pub size: [usize; 2],
+    /// Orientation applied before checking occupancy.
     pub rotation: InventoryRotation,
 }
 
 impl InventoryPlacement {
+    /// Creates an unrotated placement from an anchor and dimensions in cells.
     pub const fn new(anchor: GridCell, size: [usize; 2]) -> Self {
         Self {
             anchor,
@@ -52,6 +61,7 @@ impl InventoryPlacement {
         }
     }
 
+    /// Returns occupied width and height after applying the rotation.
     pub fn footprint(self) -> [usize; 2] {
         match self.rotation {
             InventoryRotation::Deg0 | InventoryRotation::Deg180 => self.size,
@@ -64,25 +74,41 @@ impl InventoryPlacement {
 /// item and applies exactly `to` on success. The sink owns any Undo entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryMove {
+    /// Transaction identifying the grab and its proposed placement.
     pub tx: TransactionId,
+    /// Input seat that owns the grab.
     pub seat: SeatId,
+    /// Host identity of the item being moved.
     pub item: u64,
+    /// Committed placement before the grab.
     pub from: InventoryPlacement,
+    /// Proposed placement including any rotation.
     pub to: InventoryPlacement,
 }
 
+/// Reason an item cannot occupy a proposed rectangle.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryFitError {
+    /// At least one dimension is zero.
     #[error("inventory footprints must have positive dimensions")]
     EmptyFootprint,
+    /// Part of the rotated footprint lies beyond the grid.
     #[error("inventory footprint extends outside the grid")]
     OutOfBounds,
+    /// A different item already occupies a required cell.
     #[error("inventory cell {cell:?} is occupied by item {item}")]
-    Occupied { cell: GridCell, item: u64 },
+    Occupied {
+        /// Grid position where the collision was detected.
+        cell: GridCell,
+        /// Identity of the item blocking placement.
+        item: u64,
+    },
 }
 
+/// Failure to complete a grabbed item's move locally or through the host.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum InventoryPlaceError<E> {
+    /// Placement was requested without an active grab.
     #[error("no inventory item is grabbed")]
     NoGrab,
     /// The draft remains active for repositioning.
@@ -93,10 +119,14 @@ pub enum InventoryPlaceError<E> {
     HostRejected(E),
 }
 
+/// Uncommitted placement with the result of its occupancy check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventoryPreview {
+    /// Identity of the item following the cursor.
     pub item: u64,
+    /// Candidate footprint and rotation for the current grab.
     pub placement: InventoryPlacement,
+    /// Whether the candidate fits, including the blocking cell on collision.
     pub fit: Result<(), InventoryFitError>,
 }
 
@@ -157,6 +187,7 @@ pub struct InventoryGrid {
 }
 
 impl InventoryGrid {
+    /// Allocates an empty grid if the nonzero cell count fits and storage is available.
     pub fn new(columns: usize, rows: usize) -> Option<Self> {
         let len = columns.checked_mul(rows).filter(|&len| len != 0)?;
         let mut occupants = Vec::new();
@@ -175,10 +206,12 @@ impl InventoryGrid {
         })
     }
 
+    /// Looks up an item's committed position and orientation.
     pub fn placement(&self, item: u64) -> Option<InventoryPlacement> {
         self.items.get(&item).copied()
     }
 
+    /// Returns the item covering a cell, if any.
     pub fn occupant(&self, cell: GridCell) -> Option<u64> {
         self.contains(cell)
             .then(|| self.occupants[self.index(cell)])
@@ -208,14 +241,17 @@ impl InventoryGrid {
         Some(from)
     }
 
+    /// Returns the current seat's navigation cell.
     pub fn cursor(&self) -> GridCell {
         self.cursor_for_seat(self.current_seat)
     }
 
+    /// Sets the reading direction used to interpret horizontal navigation.
     pub fn set_direction(&mut self, direction: Direction) {
         self.direction = direction;
     }
 
+    /// Looks up the navigation cell for a particular input seat.
     pub fn cursor_for_seat(&self, seat: SeatId) -> GridCell {
         if let EditSession::Active {
             baseline, draft, ..
@@ -235,6 +271,7 @@ impl InventoryGrid {
         self.set_cursor_for_seat(self.current_seat, cell)
     }
 
+    /// Moves a seat's cursor and any grab it owns, reporting whether the cell changed.
     pub fn set_cursor_for_seat(&mut self, seat: SeatId, cell: GridCell) -> bool {
         if !self.contains(cell) || cell == self.cursor_for_seat(seat) {
             return false;
@@ -266,6 +303,7 @@ impl InventoryGrid {
         self.navigate_for_seat(self.current_seat, direction)
     }
 
+    /// Steps a seat's cursor in the requested direction, mirroring horizontal input for RTL.
     pub fn navigate_for_seat(&mut self, seat: SeatId, direction: NavDirection) -> bool {
         let (row_delta, column_delta) = match direction {
             NavDirection::Up => (-1, 0),
@@ -333,6 +371,7 @@ impl InventoryGrid {
         self.cancel_unverified_grab(Some(tree))
     }
 
+    /// Returns the current grab's placement and fit without committing it.
     pub fn preview(&self) -> Option<InventoryPreview> {
         let item = self.edit.baseline()?.item;
         let placement = *self.edit.draft()?;
@@ -654,8 +693,11 @@ impl CellRect {
 /// Surface-local logical bounds for a pair of side-by-side cards.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompareTooltip {
+    /// Logical bounds of the hovered item's card.
     pub primary: Rect,
+    /// Logical bounds of the second card presented alongside the first.
     pub comparison: Rect,
+    /// Side of the anchor chosen for the pair after fitting.
     pub side: PlacementSide,
 }
 

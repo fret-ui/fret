@@ -13,11 +13,16 @@ use crate::{
     time_axis::{MAX_ZOOM, MIN_ZOOM, snap_interval},
 };
 
+/// Rule for deriving curve handles and outgoing interpolation at a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurveTangentMode {
+    /// Derive tangents from neighboring keys.
     Auto,
+    /// Keep the incoming and outgoing handles collinear.
     Aligned,
+    /// Allow the two handles to move independently.
     Broken,
+    /// Use straight interpolation toward neighboring keys.
     Linear,
     /// Keeps the outgoing segment at this key's value until the next key.
     Constant,
@@ -46,24 +51,40 @@ impl From<TangentMode> for CurveTangentMode {
     }
 }
 
+/// Interpolation between adjacent keys in time and value coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CurveSegment {
+    /// Cubic segment ordered from the left key through both controls to the right key.
     Bezier([[f64; 2]; 4]),
-    Constant { start: [f64; 2], end: [f64; 2] },
+    /// Hold the left value until the right key is reached.
+    Constant {
+        /// Time and value where the hold begins.
+        start: [f64; 2],
+        /// Time and value of the following key.
+        end: [f64; 2],
+    },
 }
 
+/// Editable Bézier control point identified by its owning key and side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TangentHandle {
+    /// Numeric track containing the curve.
     pub track: TrackId,
+    /// Key to which the handle is attached.
     pub key: CurveKeyId,
+    /// Whether the handle controls the incoming or outgoing segment.
     pub side: TangentSide,
+    /// Absolute control point in seconds and value units.
     pub point: [f64; 2],
 }
 
+/// Quantization applied along the curve editor's value axis.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum ValueSnapMode {
+    /// Allow continuous value changes.
     #[default]
     None,
+    /// Round to multiples of a positive finite value increment.
     Step(f64),
 }
 
@@ -92,18 +113,22 @@ impl Default for ValueAxisTransform {
 }
 
 impl ValueAxisTransform {
+    /// Projects a curve value to a vertical surface coordinate in the pane.
     pub fn value_to_screen(self, pane: Rect, value: f64) -> f64 {
         self.in_pane(pane).domain_to_screen(value)
     }
 
+    /// Converts a vertical pixel coordinate to a curve value.
     pub fn screen_to_value(self, pane: Rect, y: f64) -> f64 {
         self.in_pane(pane).screen_to_domain(y)
     }
 
+    /// Pans the value axis by a pixel displacement and reports whether it changed.
     pub fn pan_by(&mut self, pixels: f64) -> bool {
         self.0.pan_by(pixels)
     }
 
+    /// Scales around a vertical anchor inside the pane and reports whether zoom changed.
     pub fn zoom_at(&mut self, pane: Rect, y: f64, factor: f64) -> bool {
         (f64::from(pane.y)..bottom(pane)).contains(&y) && self.0.zoom_at(y - center_y(pane), factor)
     }
@@ -144,6 +169,7 @@ impl ValueAxisTransform {
         visible
     }
 
+    /// Builds value grid spacing for the pane when its extent permits a grid.
     pub fn grid(self, pane: Rect) -> Option<ViewGrid> {
         let ticks = self.ticks(pane)?;
         let minor_step = ticks.minor_step();
@@ -179,6 +205,7 @@ fn center_y(pane: Rect) -> f64 {
     f64::from(pane.y).midpoint(bottom(pane))
 }
 
+/// Borrowed projection of numeric tracks into the time and value plane.
 #[derive(Debug)]
 pub struct CurveEditor<'a> {
     timeline: &'a TimelineController,
@@ -197,14 +224,17 @@ impl<'a> CurveEditor<'a> {
         }
     }
 
+    /// Borrows the horizontal projection shared with the dope sheet.
     pub fn time_axis(&self) -> &'a TimeAxisTransform {
         self.timeline.time_axis()
     }
 
+    /// Borrows the vertical projection for numeric values.
     pub fn value_axis(&self) -> &'a ValueAxisTransform {
         self.timeline.value_axis()
     }
 
+    /// Returns the curve pane rectangle in surface coordinates.
     pub fn bounds(&self) -> Rect {
         self.bounds
     }
@@ -230,6 +260,7 @@ impl<'a> CurveEditor<'a> {
         self.indices().collect()
     }
 
+    /// Iterates expanded numeric tracks from visible rows and offscreen selections.
     pub fn tracks(&self) -> impl ExactSizeIterator<Item = &'a TimelineTrack> + '_ {
         let mut indices = self.indices();
         (0..self.indices().count()).map(move |_| {
@@ -237,6 +268,7 @@ impl<'a> CurveEditor<'a> {
         })
     }
 
+    /// Returns the smallest and largest visible key values, if any.
     pub fn value_extent(&self) -> Option<[f64; 2]> {
         let [mut min, mut max] = [f64::INFINITY, f64::NEG_INFINITY];
         for track in self.tracks() {
@@ -249,6 +281,7 @@ impl<'a> CurveEditor<'a> {
         (min <= max).then_some([min, max])
     }
 
+    /// Projects a time in seconds and a value to surface pixels.
     pub fn data_to_screen(&self, [time, value]: [f64; 2]) -> [f64; 2] {
         [
             self.time_axis().time_to_screen(time),
@@ -263,6 +296,7 @@ impl<'a> CurveEditor<'a> {
         contains(self.bounds, center).then_some(center)
     }
 
+    /// Converts a surface point back to seconds and value units.
     pub fn screen_to_data(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         [
             self.time_axis().screen_to_time(x),
@@ -270,6 +304,7 @@ impl<'a> CurveEditor<'a> {
         ]
     }
 
+    /// Borrows keys in the visible time span, returning an empty slice for missing curves.
     pub fn keys(&self, track: TrackId) -> &'a [CurveKey] {
         self.timeline
             .snapshot
@@ -278,11 +313,13 @@ impl<'a> CurveEditor<'a> {
             .map_or(&[], |(track, time)| visible_keys(track, time))
     }
 
+    /// Returns the outgoing segment of a key when a successor exists.
     pub fn segment(&self, track: TrackId, left: CurveKeyId) -> Option<CurveSegment> {
         let track = self.timeline.snapshot.track(track)?.numeric_track()?;
         segment_at(track, track.curve.key_index(left)?)
     }
 
+    /// Iterates curve segments crossing the visible time span.
     pub fn segments(&self, track: TrackId) -> impl Iterator<Item = CurveSegment> + 'a {
         let range = self.visible_time();
         self.timeline
@@ -303,6 +340,7 @@ impl<'a> CurveEditor<'a> {
             })
     }
 
+    /// Returns the key's interpolation mode including any constant override.
     pub fn tangent_mode(&self, track: TrackId, key: CurveKeyId) -> Option<CurveTangentMode> {
         let track = self.timeline.snapshot.track(track)?;
         let index = track.key_index(key.into())?;
@@ -314,6 +352,7 @@ impl<'a> CurveEditor<'a> {
         })
     }
 
+    /// Finds a control point when the chosen side borders a Bézier segment.
     pub fn tangent_handle(
         &self,
         track: TrackId,
@@ -338,6 +377,7 @@ impl<'a> CurveEditor<'a> {
         })
     }
 
+    /// Picks a visible key within a pixel radius of the supplied surface point.
     pub fn hit_key(&self, point: [f32; 2], radius: f32) -> Option<TimelineSelectId> {
         if !contains(self.bounds, point) || !radius.is_finite() || radius < 0.0 {
             return None;
@@ -407,6 +447,7 @@ impl<'a> CurveEditor<'a> {
             .map(|(_, handle)| handle)
     }
 
+    /// Yields available handles of selected visible keys on unlocked curves.
     pub fn tangents(&self) -> impl Iterator<Item = TangentHandle> + '_ {
         self.tracks()
             .filter(|track| !track.locked)
@@ -440,6 +481,7 @@ impl TimelineTrack {
         self.sample_curve_f64(f64::from(time_secs))
     }
 
+    /// Samples a numeric curve at double-precision timeline seconds, honoring held segments.
     pub fn sample_curve_f64(&self, time_secs: f64) -> Option<f32> {
         let numeric = self.numeric_track()?;
         let keys = numeric.curve.keys();

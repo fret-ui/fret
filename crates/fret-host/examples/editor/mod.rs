@@ -399,7 +399,7 @@ impl Workspace {
                     [&mut self.mount, self.inspector.skin_mount()],
                     self.hierarchy.controller_mount(),
                 )?;
-                published.extend(batch.actions);
+                published.extend(batch.into_published_actions());
             }
             self.diagnostics.record_input(ui, event, response);
         }
@@ -1634,14 +1634,13 @@ impl Editor {
                 if (dragged && !previewed) || !console_ok || self.console.rows.offset != offset {
                     Smoke::Failed
                 } else if let Some(fallback_root) = smoke.popup_fallback {
-                    commands.push(HostCommand::OpenPopup(NativePopup {
-                        owner: PRIMARY,
-                        surface: OVERFLOW,
-                        anchor: self.console.rows.panel,
-                        placement: Placement::default(),
-                        working_area: None,
+                    commands.push(HostCommand::OpenPopup(NativePopup::new(
+                        PRIMARY,
+                        OVERFLOW,
+                        self.console.rows.panel,
+                        Placement::default(),
                         fallback_root,
-                    }));
+                    )));
                     Smoke::OpeningPopup { offset }
                 } else {
                     println!(
@@ -2839,10 +2838,7 @@ fn mount_surface(
         &mut tree,
         &mut store,
         template,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )?;
     let mut ui = Box::new(HostedSurface::new(
         tree,

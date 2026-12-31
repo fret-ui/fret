@@ -8,10 +8,14 @@ use smol_str::SmolStr;
 const MAX_EDITOR_TYPES: usize = 4096;
 const MAX_EDITOR_DEPTH: usize = 126;
 
+/// Numeric representation preserved when a mock editor constructs a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MockNumber {
+    /// Signed 64-bit integer value.
     Int,
+    /// Unsigned 64-bit integer value.
     Unsigned,
+    /// Double-precision floating-point value.
     Number,
 }
 
@@ -26,15 +30,21 @@ impl MockNumber {
     }
 }
 
+/// One named member of a structured mock input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockField {
+    /// Declared field name used as the object key.
     pub name: SmolStr,
+    /// Editor description for the field's linked type.
     pub input: MockInput,
 }
 
+/// Enum case offered by the mock editor with its optional payload shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockVariant {
+    /// Declared case name used in the action wire representation.
     pub name: SmolStr,
+    /// Editor for the case argument, absent for a unit case.
     pub payload: Option<MockInput>,
     /// The case uses the `fields` wrapper around its payload object.
     pub named_fields: bool,
@@ -80,14 +90,21 @@ impl SampleFormat {
 /// An editor description derived from the linked type of an extern or action payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MockInput {
+    /// Numeric control retaining the linked number representation.
     Slider(MockNumber),
+    /// Boolean switch.
     Toggle,
+    /// String entry for a text value.
     Text,
+    /// Choice of a declared case and its optional payload.
     Enum(Vec<MockVariant>),
+    /// List editor with the supplied element shape.
     MultiSelect(Box<Self>),
     /// The editor can supply `Same(value)`, `SameNull`, `Mixed` or `Unavailable(reason)`.
     Consensus(Box<Self>),
+    /// Editor accepting either an explicit null or the inner value.
     Nullable(Box<Self>),
+    /// Structured editor composed of named member controls.
     Fields(Vec<MockField>),
     /// The linked type has no editor projection or exceeds the projection budget.
     Other,
@@ -248,9 +265,12 @@ fn case(name: &str, value: UiValue) -> UiValue {
     UiValue::Object(BTreeMap::from([(name.into(), value)]).into())
 }
 
+/// Host input declaration projected into the preview's editable schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockExtern {
+    /// Declared path used to locate the host binding.
     pub path: SmolStr,
+    /// Editor derived from the extern's linked value type.
     pub input: MockInput,
     /// Indicates that the authored UI may only read this path.
     pub read_only: bool,
@@ -265,8 +285,10 @@ impl MockExtern {
     }
 }
 
+/// Declared host action with its preview registration and payload metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockAction {
+    /// Action name used for host dispatch and wire envelopes.
     pub name: SmolStr,
     /// Unit actions have no payload. Unavailable payload shapes use [`MockInput::Other`].
     pub payload: Option<MockInput>,

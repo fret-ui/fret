@@ -163,12 +163,12 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 root,
-                ControlInput {
-                    target: number,
-                    source: ChangeSource::Programmatic,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Preview(UiValue::F64(42.0)),
-                }
+                ControlInput::new(
+                    number,
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    ControlEvent::Preview(UiValue::F64(42.0))
+                )
             )
             .is_some()
     );
@@ -216,9 +216,10 @@ export component Main() {
     }
 }
     "#;
-    let options = || MountOptions {
-        input_roles: vec![("hud".into(), SeatId(1)), ("player".into(), SeatId(2))],
-        ..Default::default()
+    let options = || {
+        MountOptions::default().with(|options| {
+            options.input_roles = vec![("hud".into(), SeatId(1)), ("player".into(), SeatId(2))]
+        })
     };
     let mut mount = runtime
         .mount(

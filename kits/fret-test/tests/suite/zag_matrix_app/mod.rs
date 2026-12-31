@@ -63,10 +63,8 @@ fn mount_compiled_at(
         entry,
         size,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(environment)),
     )
     .unwrap();
     ui.set_viewport(environment.viewport);
@@ -239,10 +237,7 @@ impl Projection {
                 &ui.tree,
                 root,
                 &mut fret_core::text::TextLayoutCache::new(),
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale,
-                },
+                GraftTarget::new(TreeId::ROOT, scale),
             )
             .try_into()
             .expect("a full AccessKit window update");

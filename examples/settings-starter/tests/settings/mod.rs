@@ -242,7 +242,9 @@ fn the_switch_writes_back_and_a_file_save_updates_the_same_mount() {
         Some(false)
     );
     let batch = publish(&mut ui, &mut text);
-    settings.apply(&mut ui, batch.actions).unwrap();
+    settings
+        .apply(&mut ui, batch.into_published_actions())
+        .unwrap();
     assert_eq!(
         ui.store
             .get_typed(settings.bindings.paths.settings_show_details),
@@ -402,13 +404,15 @@ impl App {
         let batch = publish(&mut self.ui, &mut self.text);
         assert_eq!(
             batch
-                .actions
+                .actions()
                 .iter()
                 .filter(|a| matches!(a.edit_phase(), None | Some(EditPhase::Commit)))
                 .count(),
             1
         );
-        self.settings.apply(&mut self.ui, batch.actions).unwrap();
+        self.settings
+            .apply(&mut self.ui, batch.into_published_actions())
+            .unwrap();
         self.layout();
     }
     fn dirty_network(&mut self) {
@@ -440,8 +444,10 @@ fn mouse_back_pops_once_and_waits_for_consent_on_a_dirty_draft() {
             } else {
                 0
             };
-            assert_eq!(batch.actions.len(), count);
-            app.settings.apply(&mut app.ui, batch.actions).unwrap();
+            assert_eq!(batch.actions().len(), count);
+            app.settings
+                .apply(&mut app.ui, batch.into_published_actions())
+                .unwrap();
             app.layout();
         }
     };
@@ -638,7 +644,7 @@ fn mouse_back_during_pointer_capture_does_not_queue_a_command() {
     let event = PointerPhase::Down(PointerButton::Back).at(PointerId::Mouse, [10., 10.]);
     assert!(app.settings.mouse_back(&mut app.ui, &event));
     let batch = publish(&mut app.ui, &mut app.text);
-    assert!(batch.actions.is_empty());
+    assert!(batch.actions().is_empty());
 }
 
 #[test]

@@ -69,10 +69,7 @@ fn deep_blocks_mount_reload_and_rollback_on_a_one_mib_stack() {
                     &mut tree,
                     &mut store,
                     "Main",
-                    MountOptions {
-                        track_changes: true,
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| options.track_changes = true),
                 )
                 .unwrap();
             let track = mount.named_node("track").unwrap();
@@ -171,10 +168,7 @@ fn max_depth_compile_mount_reload_rollback_drop_on_one_mib() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let leaf = mount.named_node("leaf").unwrap();

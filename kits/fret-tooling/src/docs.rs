@@ -517,12 +517,16 @@ fn section(output: &mut String, title: &str, entries: impl Iterator<Item = Strin
     }
 }
 
+/// Failure generating a minimal skin from a controller descriptor.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SkinError {
+    /// The supplied controller contract failed validation.
     #[error("invalid skin descriptor: {0}")]
     InvalidDescriptor(#[from] fret_data::schema::DescriptorError),
+    /// Part placement or cardinality cannot be satisfied.
     #[error("cannot satisfy the part placement or cardinality for `{0}`")]
     UnsatisfiablePart(String),
+    /// The generated skin failed source validation.
     #[error("generated skin fails Fret validation: {0}")]
     InvalidSource(String),
 }

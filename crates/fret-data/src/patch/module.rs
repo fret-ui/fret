@@ -157,8 +157,16 @@ impl CompiledModule {
         if let Some(compiled) = &source.compilation {
             internal_row_entries.extend(compiled.internal_row_entries.iter().cloned());
         }
-        if let Some(options) = options {
-            for entry in options.internal_row_entries {
+        // The caller already admitted the profile and namespace into `sandbox`.
+        if let Some(CompiledBundleOptions {
+            bindings,
+            row_templates,
+            internal_row_entries: internal_entries,
+            profile: _,
+            namespace: _,
+        }) = options
+        {
+            for entry in internal_entries {
                 if !entries.contains_key(&entry) {
                     return Err(
                         invalid(Span::default(), format!("unknown row entry `{entry}`")).into(),
@@ -166,14 +174,12 @@ impl CompiledModule {
                 }
                 internal_row_entries.insert(entry);
             }
-            if !options.row_templates.is_empty() {
+            if !row_templates.is_empty() {
                 bundle
-                    .validate_row_template_sites(
-                        options.row_templates.iter().map(|mapping| mapping.site),
-                    )
+                    .validate_row_template_sites(row_templates.iter().map(|mapping| mapping.site))
                     .map_err(|error| invalid(Span::default(), error.to_string()))?;
             }
-            for mapping in options.row_templates {
+            for mapping in row_templates {
                 if mapping.reference.is_empty() || !entries.contains_key(&mapping.entry) {
                     return Err(invalid(
                         Span::default(),
@@ -194,7 +200,14 @@ impl CompiledModule {
                     .into());
                 }
             }
-            for (&ty, fields) in &options.bindings.record_fields {
+            let super::BundleHostBindings {
+                externs: _,
+                actions: _,
+                token_schemas: _,
+                record_fields,
+                host_schema_hash: _,
+            } = &bindings;
+            for (&ty, fields) in record_fields {
                 if bundle.nominal_kind(ty) != Some(fret_loader::NominalTypeKind::Struct)
                     || bundle.child_count(ty).map(usize::from) != Some(fields.len())
                     || fields.iter().collect::<FxHashSet<_>>().len() != fields.len()
@@ -207,7 +220,7 @@ impl CompiledModule {
                     .into());
                 }
             }
-            bundle_bindings = Some(options.bindings);
+            bundle_bindings = Some(bindings);
         }
         let bundle_entries = entries
             .into_iter()

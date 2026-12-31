@@ -679,6 +679,7 @@ records! {
     }
     #[derive(Clone, Copy, PartialEq)]
     /// Maximum tap excursion in surface-local logical pixels.
+    #[non_exhaustive]
     pub struct GestureSlop {
         /// Tolerance for mouse-like devices, four pixels by default.
         pub mouse: f32,
@@ -854,17 +855,44 @@ records! {
     #[derive(Clone, Copy, PartialEq, Eq)]
     /// Exclusive write ownership of one scroll axis within the owning tree.
     pub struct ScrollWriteLease {
-        /// Node whose scroll offset the lease may write.
-        pub node: NodeId,
-        /// Horizontal is 0 and vertical is 1.
-        pub axis: u8,
-        /// Gesture owner and occupancy that authorize writes.
-        pub owner: OwnerStamp,
+        node: NodeId,
+        axis: u8,
+        owner: OwnerStamp,
     }
 
     #[derive(Clone, Default)]
     /// Interns action names into stable identifiers.
     pub struct ActionInterner { ids: FxHashMap<SmolStr, ActionId>, names: Vec<SmolStr> }
+}
+
+impl ScrollWriteLease {
+    /// Records exclusive ownership after the axis has been acquired.
+    pub(crate) fn new(node: NodeId, axis: u8, owner: OwnerStamp) -> Self {
+        Self { node, axis, owner }
+    }
+
+    /// Node whose scroll offset the lease may write.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Horizontal is 0 and vertical is 1.
+    pub fn axis(&self) -> u8 {
+        self.axis
+    }
+
+    /// Gesture owner and occupancy that authorize writes.
+    pub fn owner(&self) -> OwnerStamp {
+        self.owner
+    }
+}
+
+impl GestureSlop {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl PhysicalSequenceId {
@@ -1655,12 +1683,21 @@ pub type GestureCollection<'a> = dyn FnMut(&mut GestureCollector<'_>) + 'a;
 
 /// Pointer adapter credentials and an optional collection hook for this dispatch.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct PointerDispatchOptions<'a> {
     /// Identifies the input device. For keyboard and IME input, an explicit
     /// non-default device routes to the seat registered for that device.
     pub device: Option<InputDeviceId>,
     /// Invoked on a UI-owned primary press after built-in registrations and before the arena seals.
     pub collect_gestures: Option<&'a mut GestureCollection<'a>>,
+}
+
+impl<'a> PointerDispatchOptions<'a> {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl std::fmt::Debug for PointerDispatchOptions<'_> {
@@ -1970,15 +2007,15 @@ impl UiTree {
         proposal: crate::CoreEditProposal,
         began_session: bool,
     ) -> bool {
-        let surface_occupant = self.occupant_id(proposal.surface.root);
-        let cancel = proposal.phase == EditPhase::Cancel;
+        let surface_occupant = self.occupant_id(proposal.surface().root);
+        let cancel = proposal.phase() == EditPhase::Cancel;
         if writer.tree != self.id()
-            || proposal.surface.tree != self.id()
+            || proposal.surface().tree != self.id()
             || !cancel
                 && (!writer.is_live_in(self)
                     || surface_occupant.is_none()
                     || proposal
-                        .occupant
+                        .occupant()
                         .is_none_or(|owner| !owner.is_live_in(self)))
         {
             return false;
@@ -1986,13 +2023,13 @@ impl UiTree {
         let action = UiAction::SetPath {
             source: writer.node,
             path,
-            mode: proposal.mode.clone(),
-            phase: proposal.phase,
+            mode: proposal.mode().clone(),
+            phase: proposal.phase(),
             source_kind,
-            reason: proposal.reason,
-            seat: proposal.seat,
-            surface: proposal.surface,
-            tx: proposal.tx,
+            reason: proposal.reason(),
+            seat: proposal.seat(),
+            surface: proposal.surface(),
+            tx: proposal.tx(),
             channel,
         };
         if !self.accepts_action(&action) {
@@ -2004,12 +2041,12 @@ impl UiTree {
                 node: writer.node,
                 transition_epoch: None,
                 occupant: Some(writer),
-                origin_occupant: proposal.occupant,
+                origin_occupant: proposal.occupant(),
                 surface_occupant,
-                tx: Some(proposal.tx),
+                tx: Some(proposal.tx()),
                 dependency: None,
                 text: None,
-                session_commit: began_session && proposal.phase == EditPhase::Commit,
+                session_commit: began_session && proposal.phase() == EditPhase::Commit,
                 edit: Some(proposal),
             });
             actions.push(action);

@@ -123,10 +123,7 @@ impl Hud {
         let mut controls = BaseRuntime::default();
         // HUD controls are native nodes. The host supplies the cooldown paint at extraction.
         let module = blueprint.source.compile(&[])?;
-        let options = MountOptions {
-            track_changes: true,
-            ..Default::default()
-        };
+        let options = MountOptions::default().with(|options| options.track_changes = true);
         let mut mounted = module.mount(&mut tree, &mut store, "PlayerHud", options)?;
         controls.attach(&mut tree, &mut store, &mounted)?;
         controls.flush(&mut tree, &mut store, &mut mounted)?;
@@ -477,7 +474,8 @@ impl Hud {
             let batch = self
                 .store
                 .publish_frame(&mut self.tree, [&mut self.mounted])?;
-            for request in batch.confirmations {
+            let (_, actions, confirmations, _) = batch.into_parts();
+            for request in confirmations {
                 self.store.resolve_confirmation(&self.tree, request, false);
             }
             let attempts: Vec<_> = self.tree.drain_dismiss_attempts().collect();
@@ -497,7 +495,7 @@ impl Hud {
                     tap.record_cue(origin, &cue);
                 }
             }
-            for action in batch.actions.into_iter().map(|item| item.action) {
+            for action in actions.into_iter().map(|item| item.action) {
                 if let Some(tap) = self.tools.event_tap() {
                     tap.record_action(&self.store, &action);
                     match self.tools.handle_action(
@@ -1253,17 +1251,12 @@ fn clipboard_shortcut(
     now: Instant,
 ) -> Result<InputResponse> {
     hud.key(
-        NativeKey {
-            key: &winit::keyboard::Key::Character(letter.into()),
-            key_without_modifiers: None,
-            physical_key: None,
-            right_alt: false,
-            state: winit::event::ElementState::Pressed,
-            repeat: false,
-            text: Some(letter),
-            modifiers: hud.tree.shortcut_platform().primary_modifiers(),
-            is_synthetic: false,
-        },
+        NativeKey::new(
+            &winit::keyboard::Key::Character(letter.into()),
+            winit::event::ElementState::Pressed,
+            hud.tree.shortcut_platform().primary_modifiers(),
+        )
+        .with_text(Some(letter)),
         now,
         Some(clipboard),
     )
@@ -1327,17 +1320,11 @@ fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailabl
     assert_eq!(hud.mounted_value(editor, "crew_note"), Some(&"".into()));
     assert!(
         hud.key(
-            NativeKey {
-                key: &Key::Named(NamedKey::Enter),
-                key_without_modifiers: None,
-                physical_key: None,
-                right_alt: false,
-                state: ElementState::Pressed,
-                repeat: false,
-                text: None,
-                modifiers: Default::default(),
-                is_synthetic: false,
-            },
+            NativeKey::new(
+                &Key::Named(NamedKey::Enter),
+                ElementState::Pressed,
+                Default::default()
+            ),
             now,
             Some(&mut clipboard),
         )?

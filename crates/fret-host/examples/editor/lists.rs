@@ -77,11 +77,10 @@ impl Hierarchy {
             &mut ui.tree,
             &mut ui.store,
             "EditorOutliner",
-            MountOptions {
-                environment: EnvironmentScope::Shared(ui.root),
-                track_changes: true,
-                ..MountOptions::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Shared(ui.root);
+                options.track_changes = true;
+            }),
         )?;
         ui.tree.node_mut(mount.root())?.edit_style(|style| {
             style.width = Length::Percent(100.0);
@@ -449,12 +448,7 @@ impl Hierarchy {
                     &mut ui.tree,
                     &mut ui.store,
                     ui.root,
-                    ControlInput {
-                        target,
-                        source: ChangeSource::Keyboard,
-                        seat,
-                        event: ControlEvent::Activate,
-                    },
+                    ControlInput::new(target, ChangeSource::Keyboard, seat, ControlEvent::Activate),
                 );
             } else {
                 // Async offscreen reveals (such as Left jumping to a scrolled-out parent)
@@ -488,12 +482,7 @@ impl Hierarchy {
                 &mut ui.tree,
                 &mut ui.store,
                 ui.root,
-                ControlInput {
-                    target,
-                    source: ChangeSource::Keyboard,
-                    seat,
-                    event: ControlEvent::Activate,
-                },
+                ControlInput::new(target, ChangeSource::Keyboard, seat, ControlEvent::Activate),
             );
         }
     }
@@ -693,7 +682,7 @@ impl Hierarchy {
                 let editing = tree.state_attr(item, "data-editing") == Some("true");
                 tree.set_control_hidden(node, editing);
                 if let Some(matched) = info.matched {
-                    let spans = matched.byte_ranges.iter().cloned().map(|range| TextSpan {
+                    let spans = matched.byte_ranges().iter().cloned().map(|range| TextSpan {
                         range,
                         color: Some(ink),
                         weight: Some(FontWeight::SEMI_BOLD),

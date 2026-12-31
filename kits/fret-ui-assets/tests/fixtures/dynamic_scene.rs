@@ -55,10 +55,8 @@ pub(crate) fn mount_dynamic_scene_with_store(
         size,
         tags,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(environment)),
     )
     .unwrap();
     ui.set_viewport(environment.viewport);

@@ -414,11 +414,10 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
         STORY_ENTRY,
         size.into(),
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            input_roles,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| {
+            options.environment = EnvironmentScope::Initial(environment);
+            options.input_roles = input_roles;
+        }),
     )
     .unwrap_or_else(|err| panic!("{} ({}): {err}", story.header.id, mode.name()));
 

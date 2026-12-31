@@ -397,10 +397,7 @@ fn scope_switch_prunes_combined_schema_masks_and_reuses_work_storage() {
     assert_eq!(tree.node_theme_context_for_schema(masked, b), Some(local_b));
 
     let view = ViewportMetrics::new([240.0, 200.0]);
-    let diff = ThemeScopeDiff {
-        layout: both,
-        ..ThemeScopeDiff::default()
-    };
+    let diff = ThemeScopeDiff::default().with(|options| options.layout = both);
     let switch = |tree: &mut UiTree, ctx| {
         tree.clear_dirty();
         assert!(tree.switch_theme_scope(outer, ctx, diff));
@@ -483,10 +480,7 @@ fn portal_geometry_uses_lexical_tokens_and_the_presentation_root() {
     assert!(tree.switch_theme_scope(
         scope,
         dark,
-        ThemeScopeDiff {
-            layout: mask,
-            ..Default::default()
-        }
+        ThemeScopeDiff::default().with(|options| options.layout = mask)
     ));
     assert!(tree.dirty_flags(portal).contains(DirtyFlags::LAYOUT));
     assert!(tree.dirty_flags(panel).is_empty());
@@ -816,10 +810,7 @@ fn typography_projects_all_fields_and_reset_uses_the_host_baseline() {
     assert!(tree.switch_theme_scope(
         scope,
         dark,
-        ThemeScopeDiff {
-            metrics: mask,
-            ..Default::default()
-        }
+        ThemeScopeDiff::default().with(|options| options.metrics = mask)
     ));
     assert!(tree.dirty_flags(reset).contains(DirtyFlags::LAYOUT));
     assert!(tree.dirty_flags(inherit).is_empty());

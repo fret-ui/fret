@@ -20,16 +20,19 @@ enum Step {
 pub struct Selector(Vec<Step>);
 
 impl Selector {
+    /// Matches an AccessKit role and accessible label.
     pub fn by_role(role: Role, label: impl Into<String>) -> Self {
         Self(vec![Step::AccessRole(role, label.into())])
     }
 
+    /// Scopes the next query to strict descendants of prior matches.
     #[must_use]
     pub fn then(mut self, other: Self) -> Self {
         self.0.extend(other.0);
         self
     }
 
+    /// Keeps the zero-based match at this step in the query.
     #[must_use]
     pub fn nth(mut self, index: usize) -> Self {
         self.0.push(Step::Nth(index));
@@ -94,6 +97,7 @@ impl FromStr for Selector {
 }
 
 impl SurfaceTree {
+    /// Resolves a selector against this capture in tree order.
     pub fn find_all(&self, selector: &Selector) -> Vec<&SurfaceElement> {
         self.match_indices(selector)
             .into_iter()

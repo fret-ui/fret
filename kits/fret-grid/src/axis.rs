@@ -71,12 +71,12 @@ impl Axis {
             return ReadingAnchor::capture(axis, offset, viewport, mode, band, key);
         }
         let limit = (self.total() - viewport).max(0.0);
-        ReadingAnchor {
+        ReadingAnchor::new(
             key,
-            index: band,
-            within_row_offset: (offset - self.prefix(band)).max(0.0),
-            at_tail: mode == ScrollAnchor::End && limit - offset <= 1e-3,
-        }
+            band,
+            (offset - self.prefix(band)).max(0.0),
+            mode == ScrollAnchor::End && limit - offset <= 1e-3,
+        )
     }
 
     pub fn restore<Key>(
@@ -89,14 +89,14 @@ impl Axis {
             return anchor.restore(axis, viewport, band);
         }
         let limit = (self.total() - viewport).max(0.0);
-        if anchor.at_tail {
+        if anchor.at_tail() {
             return limit;
         }
         let Some(last) = self.len().checked_sub(1) else {
             return 0.0;
         };
-        let band = band.unwrap_or(anchor.index).min(last);
-        (self.prefix(band) + anchor.within_row_offset)
+        let band = band.unwrap_or(anchor.index()).min(last);
+        (self.prefix(band) + anchor.within_row_offset())
             .min(self.prefix(band + 1))
             .min(limit)
     }
@@ -342,7 +342,7 @@ impl FlowRows {
             let height = self.prefix(index + 1) - self.prefix(index);
             (self.prefix(next) - scroll - height).min(0.0)
         });
-        Some(StickyHeader { index, offset })
+        Some(StickyHeader::new(index, offset))
     }
 }
 
@@ -384,6 +384,6 @@ mod tests {
         assert_eq!(axis.overlapping(at, at + 1.25), split..split + 1);
         assert_eq!(axis.overlapping(at + 1.25, at + 3.75), split + 1..split + 2);
         let pinned = axis.plan(at - 0.25, 1.0, 0, true).sticky.unwrap();
-        assert_eq!((pinned.index, pinned.offset), (0, -1.0));
+        assert_eq!((pinned.index(), pinned.offset()), (0, -1.0));
     }
 }

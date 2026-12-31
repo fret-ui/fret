@@ -174,7 +174,7 @@ impl Scene {
             &mut self.tree,
             &mut self.store,
             &self.mount,
-            &batch.settlements,
+            batch.settlements(),
         );
         batch
     }
@@ -222,12 +222,12 @@ impl Scene {
     }
 
     fn activate(&mut self, key: &str) {
-        let input = ControlInput {
-            target: self.node(key),
-            seat: SeatId::PRIMARY,
-            source: ChangeSource::Keyboard,
-            event: ControlEvent::Activate,
-        };
+        let input = ControlInput::new(
+            self.node(key),
+            ChangeSource::Keyboard,
+            SeatId::PRIMARY,
+            ControlEvent::Activate,
+        );
         self.base
             .handle(&mut self.tree, &mut self.store, self.mount.root(), input)
             .unwrap();
@@ -385,10 +385,10 @@ fn assert_progressive_drag(
     let batch = scene.flush();
     assert!(
         batch
-            .settlements
+            .settlements()
             .iter()
-            .any(|receipt| receipt.tx.0 == edit.tx
-                && matches!(receipt.outcome, SettlementOutcome::Applied { .. }))
+            .any(|receipt| receipt.tx().0 == edit.tx()
+                && matches!(receipt.outcome(), SettlementOutcome::Applied { .. }))
     );
     assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
     assert_eq!(scene.state(control).accepted_value().as_f64(), Some(value));

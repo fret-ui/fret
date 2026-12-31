@@ -19,7 +19,9 @@ use crate::{RenderSlotContext, RenderSlots};
 
 /// App services available while handling a published action.
 pub struct ActionContext<'a> {
+    /// Identity of the surface being updated.
     pub surface: SurfaceId,
+    /// Mutable UI state for that surface.
     pub ui: &'a mut HostedSurface,
     textures: &'a mut TextureUploads,
     clipboard: &'a mut ClipboardService,
@@ -31,10 +33,15 @@ pub struct ActionContext<'a> {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ActionContextParts<'a> {
+    /// UI state receiving the action.
     pub ui: &'a mut HostedSurface,
+    /// Session text layout cache.
     pub text: &'a mut TextLayoutCache,
+    /// Clipboard shared across session windows.
     pub clipboard: &'a mut ClipboardService,
+    /// Texture updates to submit for presentation.
     pub textures: &'a mut TextureUploads,
+    /// Commands deferred until action delivery completes.
     pub commands: ActionCommands<'a>,
 }
 
@@ -43,6 +50,7 @@ pub struct ActionContextParts<'a> {
 pub struct ActionCommands<'a>(&'a mut Vec<HostCommand>);
 
 impl ActionCommands<'_> {
+    /// Queue a host command for event-loop delivery.
     pub fn push(&mut self, command: HostCommand) {
         self.0.push(command);
     }
@@ -109,6 +117,7 @@ impl<'a> ActionContext<'a> {
         }
     }
 
+    /// Submit a window or surface operation to the host.
     pub fn command(&mut self, command: HostCommand) {
         self.commands.push(command);
     }
@@ -232,6 +241,7 @@ impl AppHost {
         ))
     }
 
+    /// Configure a native session around the primary surface.
     pub fn new(config: HostConfig, primary: impl Into<Box<HostedSurface>>) -> Self {
         Self {
             #[cfg(feature = "external-driver")]
@@ -253,12 +263,14 @@ impl AppHost {
         }
     }
 
+    /// Use an application-owned GPU for presentation.
     #[cfg(feature = "backend-wgpu")]
     pub fn with_gpu(mut self, gpu: crate::session::SharedGpuConfig) -> Self {
         self.gpu = Some(gpu);
         self
     }
 
+    /// Install the initial pane layout.
     pub fn with_dockspace(mut self, layout: DockLayout) -> Self {
         self.dock = Some(DockSetup::Layout(layout));
         self
@@ -290,6 +302,7 @@ impl AppHost {
         self
     }
 
+    /// Register a surface as a dock tab.
     pub fn with_tab(
         mut self,
         id: SurfaceId,
@@ -300,6 +313,7 @@ impl AppHost {
         self
     }
 
+    /// Select fonts for session text layout.
     pub fn with_fonts(mut self, policy: FontPolicy) -> Self {
         self.fonts = policy;
         self
@@ -321,16 +335,19 @@ impl AppHost {
         self
     }
 
+    /// Set the default presentation cadence.
     pub fn with_present_gear(mut self, gear: PresentGear) -> Self {
         self.driver.set_present_gear(gear);
         self
     }
 
+    /// Override presentation cadence for one surface.
     pub fn with_surface_gear(mut self, surface: SurfaceId, gear: PresentGear) -> Self {
         self.driver.set_surface_gear(surface, gear);
         self
     }
 
+    /// Enable bounded presentation history.
     pub fn with_blackbox(mut self) -> Self {
         self.driver.enable_blackbox();
         self
@@ -369,12 +386,14 @@ impl AppHost {
         self.into_session()?.run(app)
     }
 
+    /// Enable the configured external driver endpoint.
     #[cfg(feature = "external-driver")]
     pub fn with_external_driver(mut self, config: crate::automation::ExternalDriverConfig) -> Self {
         self.external_driver = Some(config);
         self
     }
 
+    /// Build the session without starting its event loop.
     pub fn into_session(self) -> Result<HostSession, HostError> {
         let Self {
             #[cfg(feature = "external-driver")]
@@ -685,7 +704,7 @@ export component Panel(inout settings: Settings) { row &editor(value <=>? settin
                 }
             ));
             let frame = ui.store.publish_frame(&mut ui.tree, []).unwrap();
-            let [published] = frame.actions.as_slice() else {
+            let [published] = frame.actions() else {
                 panic!("missing projected edit")
             };
             let settle = |backend: &mut dyn SettleBackend| {
@@ -768,12 +787,12 @@ export component App(inout checked: Bool = state(false)) {
                 &mut ui.tree,
                 &mut ui.store,
                 ui.root,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: ChangeSource::Agent,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Commit(UiValue::Bool(true)),
-                },
+                    ChangeSource::Agent,
+                    SeatId::PRIMARY,
+                    ControlEvent::Commit(UiValue::Bool(true)),
+                ),
             )
             .unwrap();
         let action = ui
@@ -784,18 +803,18 @@ export component App(inout checked: Bool = state(false)) {
             .find(|action| ui.controls.edit_key_for_action(action) == Some(edit))
             .unwrap();
         assert_eq!(
-            ui.controls.state(edit.control).unwrap().draft_phase(),
+            ui.controls.state(edit.control()).unwrap().draft_phase(),
             Some(DraftPhase::Settling)
         );
         let context = WriteContext::new(
             EditPhase::Commit,
-            edit.seat,
-            fret_core::TransactionId(edit.tx),
+            edit.seat(),
+            fret_core::TransactionId(edit.tx()),
         )
         .with_edit_key(&action);
         let _settled = SettleToken::new(ui.as_mut(), slot, StackPath::default(), context)
             .commit_raw(UiValue::Bool(true));
-        let state = ui.controls.state(edit.control).unwrap();
+        let state = ui.controls.state(edit.control()).unwrap();
         assert_eq!(state.accepted_value(), &UiValue::Bool(true));
         assert!(state.edit_key().is_none());
     }

@@ -88,12 +88,12 @@ impl Scene {
                 &mut self.tree,
                 &mut self.store,
                 self.mount.root(),
-                ControlInput {
-                    target: trigger,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Activate,
-                    source: ChangeSource::Keyboard,
-                },
+                ControlInput::new(
+                    trigger,
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap();
     }
@@ -579,12 +579,12 @@ fn cold_and_reloaded_controls_project_the_same_parts_values_and_outputs() {
                     &mut tree,
                     &mut store,
                     mount.root(),
-                    ControlInput {
-                        target: trigger,
-                        seat: SeatId::PRIMARY,
-                        event: ControlEvent::Activate,
-                        source: ChangeSource::Keyboard,
-                    },
+                    ControlInput::new(
+                        trigger,
+                        ChangeSource::Keyboard,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate,
+                    ),
                 )
                 .unwrap();
             }
@@ -672,12 +672,7 @@ export component Main() {{
             tree,
             store,
             root,
-            ControlInput {
-                target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event,
-            },
+            ControlInput::new(target, ChangeSource::Keyboard, SeatId::PRIMARY, event),
         )
     };
     let commit = |base: &mut BaseRuntime,
@@ -689,12 +684,12 @@ export component Main() {{
         let key = send(base, tree, store, ControlEvent::Commit(proposal.clone())).unwrap();
         let batch = store.publish_frame(tree, [mount]).unwrap();
         let commits: Vec<_> = batch
-            .actions
+            .actions()
             .iter()
             .filter(|item| item.edit_phase() == Some(EditPhase::Commit))
             .collect();
         let [request] = commits.as_slice() else {
-            panic!("{:?}", batch.actions)
+            panic!("{:?}", batch.actions())
         };
         assert_eq!(base.edit_key_for_action(&request.action), Some(key));
         assert!(

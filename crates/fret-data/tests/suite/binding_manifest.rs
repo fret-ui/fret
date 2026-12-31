@@ -331,7 +331,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     mount.flush(&mut tree, &mut store).unwrap();
@@ -437,7 +437,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     mount.flush(&mut tree, &mut store).unwrap();

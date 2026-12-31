@@ -328,7 +328,7 @@ fn standalone_publication_keeps_actions_when_neither_tree_pool_fits() {
     );
     assert_eq!(scene.view().mounted_rows().count(), 4);
     assert!(scene.view().accepts_slot_token(old_slot));
-    assert!(publish(&mut scene).actions.is_empty());
+    assert!(publish(&mut scene).actions().is_empty());
 
     scene.height = 60.0;
     scene.frame();
@@ -474,10 +474,8 @@ fn declarative_skin_prebuilt_and_later_rows_use_the_shared_environment() {
             &mut store,
             parse_blueprint(&source).unwrap(),
             "SeedLedger",
-            MountOptions {
-                environment: EnvironmentScope::Shared(surface),
-                ..Default::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Shared(surface)),
         )
         .unwrap();
     assert_eq!(tree.parent(mount.root()), None);
@@ -757,20 +755,20 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
     let namespace = MountId("mod.tree".into());
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.allow_action(namespace.qualify("inscribe"), ActionPermission::default());
-    policy.gpu_surface = Some(GpuSurfaceBounds {
-        attachment_extent: [200, 200],
-        max_scale: 1.0,
-        max_samples_per_pixel: NonZeroU32::MIN,
-    });
+    policy.gpu_surface = Some(
+        GpuSurfaceBounds::new([200, 200], 1.0, NonZeroU32::MIN).expect("valid GPU surface bounds"),
+    );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut tags = CONTROL_TAGS.to_vec();
     tags.push(fret_data::schema::TagSpec::new("row_host", &[]));
     store
-        .set_gpu_device_limits(fret_data::GpuAdmissionLimits {
-            max_isolated_layers: 1,
-            ..policy.limits.gpu
-        })
+        .set_gpu_device_limits(
+            policy
+                .limits
+                .gpu
+                .with(|options| options.max_isolated_layers = 1),
+        )
         .unwrap();
     let mut mount = BlueprintDraft::new(
         fret_data::blueprint::parse_blueprint_with_tags(&source, &tags).unwrap(),
@@ -779,11 +777,10 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
         &mut tree,
         &mut store,
         "SeedLedger",
-        MountOptions {
-            namespace: Some(namespace),
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.namespace = Some(namespace);
+            options.track_changes = true;
+        }),
         &policy,
         &tags,
     )
@@ -875,21 +872,22 @@ fn tree_gpu_admission_parks_and_recovers_when_another_mount_releases_its_budget(
         let namespace = MountId(namespace.into());
         let mut policy = SandboxPolicy::for_mount(namespace.clone());
         policy.allow_action(namespace.qualify("inscribe"), ActionPermission::default());
-        policy.gpu_surface = Some(GpuSurfaceBounds {
-            attachment_extent: [200, 200],
-            max_scale: 1.0,
-            max_samples_per_pixel: NonZeroU32::MIN,
-        });
+        policy.gpu_surface = Some(
+            GpuSurfaceBounds::new([200, 200], 1.0, NonZeroU32::MIN)
+                .expect("valid GPU surface bounds"),
+        );
         policy
     };
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let tree_policy = policy("mod.tree");
     store
-        .set_gpu_device_limits(fret_data::GpuAdmissionLimits {
-            max_isolated_layers: 2,
-            ..tree_policy.limits.gpu
-        })
+        .set_gpu_device_limits(
+            tree_policy
+                .limits
+                .gpu
+                .with(|options| options.max_isolated_layers = 2),
+        )
         .unwrap();
     let mut tags = CONTROL_TAGS.to_vec();
     tags.push(fret_data::schema::TagSpec::new("row_host", &[]));
@@ -900,11 +898,10 @@ fn tree_gpu_admission_parks_and_recovers_when_another_mount_releases_its_budget(
         &mut tree,
         &mut store,
         "SeedLedger",
-        MountOptions {
-            namespace: Some(MountId("mod.tree".into())),
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.namespace = Some(MountId("mod.tree".into()));
+            options.track_changes = true;
+        }),
         &tree_policy,
         &tags,
     )
@@ -917,10 +914,8 @@ fn tree_gpu_admission_parks_and_recovers_when_another_mount_releases_its_budget(
         &mut tree,
         &mut store,
         "Blocker",
-        MountOptions {
-            namespace: Some(MountId("mod.blocker".into())),
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.namespace = Some(MountId("mod.blocker".into()))),
         &policy("mod.blocker"),
         &[],
     )

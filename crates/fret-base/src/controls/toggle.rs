@@ -75,13 +75,13 @@ pub(crate) enum Event {
 }
 
 pub(crate) fn step(_state: (), event: Event, view: ControlReadView<'_>) -> StepOutput {
-    if !view.writable {
+    if !view.writable() {
         return StepOutput::default();
     }
     match event {
         Event::Activate => StepOutput {
             proposal: Some(EditProposal::absolute(
-                UiValue::Bool(*view.accepted != UiValue::Bool(true)),
+                UiValue::Bool(*view.accepted() != UiValue::Bool(true)),
                 EditPhase::Commit,
                 ChangeReason::TriggerToggle,
             )),

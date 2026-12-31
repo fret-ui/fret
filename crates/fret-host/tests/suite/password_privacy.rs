@@ -40,10 +40,7 @@ const SECRETS: [&str; 4] = [
     "a-very-long-secret-password-0123456789",
     "e\u{301}👩‍🚀",
 ];
-const TARGET: GraftTarget = GraftTarget {
-    tree_id: TreeId::ROOT,
-    scale: 1.0,
-};
+const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
 #[derive(Default)]
 struct App {
@@ -208,7 +205,7 @@ fn password_projections_are_invariant_under_native_accessibility_edits() {
             let snapshot = ui.tree.snapshot(SnapshotMode::Public);
             assert!(
                 snapshot
-                    .nodes
+                    .nodes()
                     .iter()
                     .find(|node| node.id == password)
                     .unwrap()
@@ -536,17 +533,9 @@ fn native_key<'a>(
     repeat: bool,
     text: Option<&'a str>,
 ) -> NativeKey<'a> {
-    NativeKey {
-        key,
-        key_without_modifiers: None,
-        physical_key: None,
-        state,
-        repeat,
-        text,
-        modifiers: Default::default(),
-        right_alt: false,
-        is_synthetic: false,
-    }
+    NativeKey::new(key, state, Default::default())
+        .with_text(text)
+        .with_repeat(repeat)
 }
 
 #[derive(Debug, PartialEq)]

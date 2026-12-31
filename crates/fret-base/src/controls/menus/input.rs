@@ -275,12 +275,7 @@ impl BaseRuntime {
                 tree,
                 store,
                 surface,
-                ControlInput {
-                    target,
-                    seat,
-                    source,
-                    event: ControlEvent::Commit(value),
-                },
+                ControlInput::new(target, source, seat, ControlEvent::Commit(value)),
             );
         }
         if menu.kind != ControlKind::MenuItem && !self.owns_menu_item_part(tree, id, target) {

@@ -368,10 +368,8 @@ fn mount_source_with_env(
         (size[0] as f32, size[1] as f32),
         fret_base::CONTROL_TAGS,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount compound menus specimen");
     tester.set_environment(env);

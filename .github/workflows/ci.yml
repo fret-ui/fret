@@ -180,7 +180,12 @@ jobs:
       - name: Check rustdoc (zero warnings)
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --no-deps
+        run: |
+          cargo doc --locked --workspace --no-deps
+          cargo doc --locked --workspace --all-features --no-deps
+          cargo doc --locked --manifest-path kits/Cargo.toml --workspace --lib --no-deps
+          cargo doc --locked --manifest-path kits/Cargo.toml --workspace --lib --all-features --no-deps
+          cargo doc --locked --manifest-path editors/tree-sitter-fret/Cargo.toml --no-deps
 
   # Stage 1B: Dedicated parallel WASM / WebGPU verification (shares wasm32 Tier-1 cache with Pages!)
   wasm:
@@ -223,6 +228,13 @@ jobs:
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-ai --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-lsp --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
+
+      - name: Check wasm32 host compilation and rustdoc (zero warnings)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo check --locked --target wasm32-unknown-unknown -p fret-host
+          cargo doc --locked --target wasm32-unknown-unknown -p fret-host --no-deps
 
       - name: Check and lint all web player targets
         run: |
@@ -371,6 +383,18 @@ jobs:
         run: |
           cargo test --locked --doc --workspace
           cargo test --locked -p fret --all-features --doc
+
+      - name: Check Windows platform adapter and host rustdoc (zero warnings)
+        if: runner.os == 'Windows'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p fret-platform-windows -p fret-host --all-features --no-deps
+
+      - name: Check macOS platform adapter and host rustdoc (zero warnings)
+        if: runner.os == 'macOS'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked -p fret-platform-macos -p fret-host --all-features --no-deps
 
   test-kits:
     name: Test Kits (${{ matrix.os }})

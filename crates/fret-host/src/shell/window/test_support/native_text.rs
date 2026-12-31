@@ -1033,10 +1033,7 @@ fn native_selection_updates_reuse_published_runs_and_bound_allocations() {
             &ui.tree,
             ui.root,
             &mut text,
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.0,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.0),
             |produce| {
                 let update = produce();
                 assert_eq!(

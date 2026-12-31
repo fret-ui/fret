@@ -295,9 +295,13 @@ impl Finder<'_> {
     }
 
     pub(super) fn find(&self, snapshot: &UiSnapshot) -> Vec<NodeId> {
-        let nodes = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
+        let nodes = snapshot
+            .nodes()
+            .iter()
+            .map(|node| (node.id, node))
+            .collect();
         snapshot
-            .nodes
+            .nodes()
             .iter()
             .filter(|node| self.matches(node, &nodes))
             .map(|node| node.id)
@@ -328,8 +332,8 @@ impl Finder<'_> {
 pub(super) fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
     use {SemanticsActions as A, SemanticsFlags as F};
     let mut errors = Vec::new();
-    let mut nodes = HashMap::with_capacity(snapshot.nodes.len());
-    for node in &snapshot.nodes {
+    let mut nodes = HashMap::with_capacity(snapshot.nodes().len());
+    for node in snapshot.nodes() {
         if node.parent.is_some_and(|id| !nodes.contains_key(&id)) {
             errors.push(format!(
                 "{:?} must follow its parent in the snapshot",
@@ -340,8 +344,11 @@ pub(super) fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<Str
             errors.push(format!("{:?} occurs twice in the snapshot", node.id));
         }
     }
-    if snapshot.focused.is_some_and(|id| !nodes.contains_key(&id)) {
-        errors.push(format!("focused node {:?} is missing", snapshot.focused));
+    if snapshot
+        .focused()
+        .is_some_and(|id| !nodes.contains_key(&id))
+    {
+        errors.push(format!("focused node {:?} is missing", snapshot.focused()));
     }
 
     let labelled = |node: &SnapshotNode| {
@@ -350,7 +357,7 @@ pub(super) fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<Str
             .as_deref()
             .is_some_and(|label| !label.trim().is_empty())
     };
-    for node in &snapshot.nodes {
+    for node in snapshot.nodes() {
         let mut issue = |message| errors.push(format!("{:?} {message}", node.id));
         let sem = &node.semantics;
         let Rect {
@@ -385,7 +392,7 @@ pub(super) fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<Str
         {
             issue("exposes unredacted SECRET semantics");
         }
-        let focused = snapshot.focused == Some(node.id);
+        let focused = snapshot.focused() == Some(node.id);
         if focused != node.state.contains(PseudoState::FOCUSED)
             || (focused && (!sem.flags.contains(F::FOCUSABLE) || !sem.actions.contains(A::FOCUS)))
         {

@@ -43,6 +43,7 @@ pub enum DragAxis {
 
 /// Direction and settlement limits for a single-axis controller drag.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct AxisDragOptions {
     /// Allow travel in the negative direction along the drag's local axis.
     pub negative: bool,
@@ -52,6 +53,25 @@ pub struct AxisDragOptions {
     pub claim_on_release: bool,
     /// Remain eligible for a handoff when a descendant pan wins and reaches its edge.
     pub scroll_handoff: bool,
+}
+
+impl AxisDragOptions {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+}
+
+impl Default for AxisDragOptions {
+    fn default() -> Self {
+        Self {
+            negative: true,
+            positive: true,
+            claim_on_release: false,
+            scroll_handoff: false,
+        }
+    }
 }
 
 /// Participation rules for one gesture candidate. Slop is in surface-local logical pixels.

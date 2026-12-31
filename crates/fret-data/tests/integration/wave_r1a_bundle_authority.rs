@@ -66,8 +66,8 @@ fn bundle_vector_extern_projects_and_merges_each_width() {
             }
         ));
         let frame = store.publish_frame(&mut tree, []).unwrap();
-        let [action] = frame.actions.as_slice() else {
-            panic!("{:?}", frame.actions)
+        let [action] = frame.actions() else {
+            panic!("{:?}", frame.actions())
         };
         assert!(matches!(action.action, UiAction::SetPath {
             path: target, channel: Some(fret_core::value::VectorChannel::X), ..
@@ -314,8 +314,8 @@ export component Main() {
     let batch = store
         .publish_frame(&mut tree, [&mut primary, &mut peer])
         .unwrap();
-    let [action] = batch.actions.as_slice() else {
-        panic!("{:?}", batch.actions)
+    let [action] = batch.actions() else {
+        panic!("{:?}", batch.actions())
     };
     assert_eq!(action.writer, Some(writer));
     assert!(matches!(action.action, UiAction::SetPath { path, .. } if path == local));
@@ -379,7 +379,7 @@ export component Main() { text &label(title) }
             )
             .unwrap_err();
         assert!(
-            matches!(&error, BundleError::Sandbox(issue) if issue.kind == ValidationKind::WritePath),
+            matches!(&error, BundleError::Sandbox(issue) if issue.kind() == &ValidationKind::WritePath),
             "{error:?}"
         );
         assert_eq!(mount.root(), root);
@@ -419,7 +419,7 @@ export component Main() {
         )
         .unwrap_err();
     assert!(
-        matches!(&error, BundleError::Sandbox(issue) if issue.kind == ValidationKind::Limit(SandboxLimit::Nodes)),
+        matches!(&error, BundleError::Sandbox(issue) if issue.kind() == &ValidationKind::Limit(SandboxLimit::Nodes)),
         "{error:?}"
     );
     assert!(tree.children(parent).is_empty());
@@ -446,9 +446,7 @@ export component Main() {
     let mut policy = SandboxPolicy::for_mount(namespace.clone());
     policy.allow_action(
         "mod.confirm.apply",
-        ActionPermission {
-            confirmation: Some("Apply?".into()),
-        },
+        ActionPermission::default().with(|options| options.confirmation = Some("Apply?".into())),
     );
     let mut mount = BlueprintDraft::new(source)
         .mount(&mut tree, &mut store, "Main", Some(namespace), &policy)
@@ -456,9 +454,9 @@ export component Main() {
     let node = mount.named_node("button").unwrap();
     assert!(tree.trigger(node, &EventKind::Click, ChangeSource::Programmatic));
     let publication = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    assert!(publication.actions.is_empty());
+    assert!(publication.actions().is_empty());
     assert_eq!(mount.named_output("accepted"), Some(&UiValue::I64(0)));
-    let [request] = &publication.confirmations[..] else {
+    let [request] = publication.confirmations() else {
         panic!("expected one confirmation")
     };
     let [(action, prompt)] = request.actions() else {
@@ -471,8 +469,8 @@ export component Main() {
     assert_eq!(prompt.as_str(), "Apply?");
     assert!(store.approve_confirmation(&tree, request.clone()));
     let publication = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    assert!(publication.confirmations.is_empty());
-    assert!(matches!(publication.actions.as_slice(), [item]
+    assert!(publication.confirmations().is_empty());
+    assert!(matches!(publication.actions(), [item]
         if matches!(item.action, UiAction::Trigger { action: delivered, .. } if delivered == *action)));
     assert_eq!(mount.named_output("accepted"), Some(&UiValue::I64(1)));
 }
@@ -587,8 +585,11 @@ fn action_payload_serializes_nested_record_lists_as_named_objects() {
         ChangeSource::Programmatic,
     ));
     let published = store.publish_frame(&mut tree, [&mut mount]).unwrap();
-    let [action] = published.actions.as_slice() else {
-        panic!("expected one published action, got {:?}", published.actions);
+    let [action] = published.actions() else {
+        panic!(
+            "expected one published action, got {:?}",
+            published.actions()
+        );
     };
     let UiAction::Trigger {
         payload: Some(UiValue::Object(root)),

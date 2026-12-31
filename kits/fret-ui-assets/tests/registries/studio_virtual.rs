@@ -162,12 +162,11 @@ export component Scene() {{
         "Scene",
         size.into(),
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            virtual_adapters: Some(adapters),
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| {
+            options.environment = EnvironmentScope::Initial(environment);
+            options.virtual_adapters = Some(adapters);
+            options.track_changes = true;
+        }),
     )
     .unwrap();
     pin_fonts(&mut ui, APP_FONTS);

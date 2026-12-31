@@ -433,10 +433,7 @@ fn mapped_native_and_grafted_envelopes_use_content_scale_and_origin() {
         for tree_id in [TreeId::ROOT, TreeId(Uuid::from_u128(1))] {
             let mut bridge = Accessibility::default();
             bridge.set_active(true);
-            let target = GraftTarget {
-                tree_id,
-                scale: f64::from(dpi),
-            };
+            let target = GraftTarget::new(tree_id, f64::from(dpi));
             let updates = bridge.update(&tree, root, &mut text, target);
             let native = &updates[0];
             assert_eq!(native.tree_id, TreeId::ROOT);
@@ -444,10 +441,7 @@ fn mapped_native_and_grafted_envelopes_use_content_scale_and_origin() {
                 node(native, window_id(native)).transform(),
                 Some(&Affine::new([2.5, 0.0, 0.0, 2.5, 0.0, top]))
             );
-            let only_dpi_changed = GraftTarget {
-                scale: 3.0,
-                ..target
-            };
+            let only_dpi_changed = GraftTarget::new(target.tree_id, 3.0);
             assert!(
                 bridge
                     .update(&tree, root, &mut text, only_dpi_changed)
@@ -467,10 +461,7 @@ fn native_root_grafts_a_logical_surface_before_focusing_it() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let tree_id = TreeId(Uuid::from_u128(1));
-    let target = GraftTarget {
-        tree_id,
-        scale: 2.0,
-    };
+    let target = GraftTarget::new(tree_id, 2.0);
     let [native, subtree, focus]: [TreeUpdate; 3] = bridge
         .update(&tree, root, &mut text, target)
         .try_into()
@@ -523,10 +514,7 @@ fn native_root_grafts_a_logical_surface_before_focusing_it() {
             &tree,
             root,
             &mut text,
-            GraftTarget {
-                scale: 3.0,
-                ..target
-            },
+            GraftTarget::new(target.tree_id, 3.0),
         )
         .try_into()
         .unwrap();
@@ -545,10 +533,7 @@ fn native_root_grafts_a_logical_surface_before_focusing_it() {
             &tree,
             root,
             &mut text,
-            GraftTarget {
-                tree_id: replacement_id,
-                scale: 2.0,
-            },
+            GraftTarget::new(replacement_id, 2.0),
         )
         .try_into()
         .unwrap();

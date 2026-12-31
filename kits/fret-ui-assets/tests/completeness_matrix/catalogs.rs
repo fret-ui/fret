@@ -278,13 +278,12 @@ impl ExecutedCoverage {
             story_uri,
             crate::package_fixtures::standard_tags(),
         );
-        let options = MountOptions {
-            input_roles: input_roles
+        let options = MountOptions::default().with(|options| {
+            options.input_roles = input_roles
                 .iter()
                 .map(|&(name, seat)| (name.into(), seat))
-                .collect(),
-            ..MountOptions::default()
-        };
+                .collect()
+        });
         let mut ui =
             FretTester::mount_compiled(module, "Story", viewport, DataStore::new(), options)
                 .unwrap_or_else(|err| panic!("failed to mount story {story_uri}: {err:?}"));

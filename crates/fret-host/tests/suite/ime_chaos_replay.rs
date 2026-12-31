@@ -507,10 +507,8 @@ impl Fixture {
             self.ui.root,
             event.clone(),
             Default::default(),
-            fret_core::input::PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            fret_core::input::PointerDispatchOptions::default()
+                .with(|options| options.device = Some(device)),
         );
         let gesture = self
             .bridge
@@ -639,10 +637,7 @@ fn live_host_permissions_revoke_native_and_accessible_edits_before_republication
                 &f.ui.tree,
                 f.ui.root,
                 &mut TextLayoutCache::new(),
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.),
             );
             let parent = bridge.published_id(leaf).unwrap();
             let selection = *updates
@@ -742,10 +737,7 @@ fn retained_overlay_reopening_rotates_the_parent_and_all_run_addresses() {
             &f.ui.tree,
             f.ui.root,
             &mut TextLayoutCache::new(),
-            GraftTarget {
-                tree_id: TreeId::ROOT,
-                scale: 1.,
-            },
+            GraftTarget::new(TreeId::ROOT, 1.),
         );
         let parent = a11y.published_id(node).unwrap();
         let runs = updates

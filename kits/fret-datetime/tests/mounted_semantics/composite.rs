@@ -38,10 +38,7 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         (560.0, 520.0),
         DATETIME_TAGS,
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let [mut field_mount, mut composite_mount] = tester
@@ -614,10 +611,7 @@ fn mounted_composite() -> (
         (560.0, 520.0),
         DATETIME_TAGS,
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mounted = tester

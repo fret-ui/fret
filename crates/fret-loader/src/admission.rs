@@ -28,14 +28,23 @@ pub const DEFAULT_MAX_ENTRIES_PER_THEME_PATCH: u16 = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AdmissionLimits {
+    /// Requested variants per skin lookup table, capped at 64.
     pub max_skin_lut_variants: u16,
+    /// Requested entries per skin lookup table, capped at 512.
     pub max_skin_lut_entries: u16,
+    /// Maximum controller role attachments in the wire table.
     pub max_wire_attachments: u32,
+    /// Maximum explicit relationships between controller roles.
     pub max_wire_sparse_edges: u32,
+    /// Maximum named state providers in the scope table.
     pub max_state_scopes: u16,
+    /// Maximum consumer references to state scopes.
     pub max_state_scope_bindings: u32,
+    /// Maximum distinct static theme patches.
     pub max_theme_patch_contexts: u32,
+    /// Maximum override rows across all theme contexts.
     pub max_theme_patch_entries: u32,
+    /// Maximum override rows in a single patch.
     pub max_entries_per_theme_patch: u16,
 }
 
@@ -164,17 +173,29 @@ pub fn check_skin_lut_budget(
 /// 12-pool watermark relocation bases (including `type_base: u16` to avoid `0x04 TypeTable` collisions across bundles).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PoolRelocationBase {
+    /// Offset added to local static RGBA indices.
     pub static_ink_base: u32,
+    /// Offset added to local gradient template indices.
     pub static_grad_base: u32,
+    /// First relocated background image template index.
     pub bg_image_base: u32,
+    /// First relocated text metric record index.
     pub text_metrics_base: u32,
+    /// Base index for sizing clamp descriptors.
     pub sizing_clamp_base: u32,
+    /// Base index for static length calculations.
     pub calc_base: u32,
+    /// Base index for skin lookup tables.
     pub skin_lut_base: u32,
+    /// Base index for animation keyframes.
     pub keyframe_base: u32,
+    /// Base index for flat expression programs.
     pub dag_base: u32,
+    /// Offset added to local font family indices.
     pub font_base: u32,
+    /// Offset added to local asset indices.
     pub asset_base: u32,
+    /// Relocation offset for nominal type IDs.
     pub type_base: u16,
 }
 
@@ -182,22 +203,39 @@ pub struct PoolRelocationBase {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct MountProfile {
+    /// Largest accepted App bundle in bytes.
     pub max_app_bundle_bytes: u32,
+    /// Largest accepted Mod bundle in bytes.
     pub max_mod_bundle_bytes: u32,
+    /// Largest accepted Mod archive in bytes.
     pub max_mod_pak_bytes: u64,
+    /// Maximum texture extent along either axis in pixels.
     pub max_texture_dimension: u32,
+    /// Reject unsigned bundles and require successful signature verification.
     pub require_ed25519_signature: bool,
+    /// Verify a present signature even when signing is optional.
     pub verify_optional_signature: bool,
+    /// Permit Mods to use extended color headroom.
     pub allow_mod_hdr_headroom: bool,
+    /// Layer budget for offscreen Mod rendering.
     pub max_mod_offscreen_layers: u16,
+    /// Maximum Mod blur radius in density-independent pixels.
     pub max_mod_blur_radius_dp: f32,
+    /// Slot budget for dynamic Mod colors.
     pub max_mod_dynamic_ink_slots: u16,
+    /// Slot budget for dynamic Mod gradients.
     pub max_mod_dynamic_gradient_slots: u16,
+    /// Shared dynamic slot budget for Mod clamps and calculations.
     pub max_mod_dynamic_clamp_calc_slots: u16,
+    /// Budget for simultaneous Mod animation tracks.
     pub max_mod_total_anim_tracks: u16,
+    /// Mod font atlas memory budget in bytes.
     pub max_mod_font_atlas_bytes: u32,
+    /// Mod texture atlas memory budget in bytes.
     pub max_mod_texture_atlas_bytes: u32,
+    /// Minimum separation between Mod cues in milliseconds.
     pub min_mod_cue_interval_ms: u16,
+    /// Structural limits applied to tables and skin variants.
     pub admission_limits: AdmissionLimits,
 }
 
@@ -378,17 +416,29 @@ impl Default for MountProfile {
 /// Decoded `0x01 StaticAdmission` 48 B resource/version header (`§3.7`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StaticAdmissionSummary {
+    /// Declared offscreen layer demand.
     pub offscreen_layers: u16,
+    /// Runtime color slots claimed by the bundle.
     pub dynamic_ink_slots: u16,
+    /// Runtime gradient slots claimed by the bundle.
     pub dynamic_gradient_slots: u16,
+    /// Runtime sizing slots shared by clamps and calculations.
     pub dynamic_clamp_calc_slots: u16,
+    /// Peak simultaneous animation tracks claimed.
     pub concurrent_anim_tracks: u16,
+    /// Largest requested blur radius in density-independent pixels.
     pub max_blur_radius_dp: f32,
+    /// Declared font atlas footprint in bytes.
     pub font_atlas_bytes: u32,
+    /// Declared texture atlas footprint in bytes.
     pub texture_atlas_bytes: u32,
+    /// Package version as major, minor and patch components.
     pub pkg_semver: [u16; 3],
+    /// Inclusive lower bound on the target package version.
     pub target_min_semver: [u16; 3],
+    /// Exclusive upper bound on the target package version.
     pub target_max_excl_semver: [u16; 3],
+    /// Whether the target version bounds apply.
     pub has_target_range: bool,
 }
 

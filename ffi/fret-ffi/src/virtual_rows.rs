@@ -486,10 +486,7 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    virtual_adapters: Some(staged),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.virtual_adapters = Some(staged)),
             )
             .unwrap();
         let viewport = tree

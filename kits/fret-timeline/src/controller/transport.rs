@@ -55,12 +55,14 @@ pub(super) struct TimeGrab {
 }
 
 impl TimelineController {
+    /// Installs or removes the range navigator while the controller is idle.
     pub fn set_time_range_bar(&mut self, bar: Option<TimeRangeBar>) -> Result<(), TimelineError> {
         self.ensure_idle()?;
         self.range_bar = bar;
         Ok(())
     }
 
+    /// Projects the pane's visible times into the configured navigator domain.
     pub fn time_range_bar_view(&self, pane: Rect) -> Option<TimeRangeBarView> {
         self.range_bar
             .zip(self.time_axis.visible_time(horizontal_span(pane)?))
@@ -114,6 +116,7 @@ impl TimelineController {
         ))
     }
 
+    /// Clips the loop band and reports handle visibility for the given pane.
     pub fn loop_region_view(&self, pane: Rect) -> Option<LoopRegionView> {
         let region = self.snapshot.loop_region()?;
         let screen = horizontal_span(pane)?;
@@ -270,6 +273,7 @@ impl TimelineController {
         self.edit_marker(marker.id, Some(marker), sink)
     }
 
+    /// Proposes deletion by marker identity through the host transaction sink.
     pub fn remove_marker<S: TransactionSink<TimelineTransaction>>(
         &mut self,
         id: MarkerId,

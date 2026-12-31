@@ -203,7 +203,7 @@ export component Main() { button &run { on click => emit report("before") } }
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(mount.named_node("run"), Some(button));

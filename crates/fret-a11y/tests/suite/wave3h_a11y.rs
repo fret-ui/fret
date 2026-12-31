@@ -17,10 +17,7 @@ use fret_render::Rect;
 
 use crate::fixtures::IgnoreChanges;
 
-const TARGET: GraftTarget = GraftTarget {
-    tree_id: TreeId::ROOT,
-    scale: 1.0,
-};
+const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 
 struct Editor {
     tree: UiTree,

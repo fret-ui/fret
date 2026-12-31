@@ -191,7 +191,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .len(),
         1
     );
@@ -201,7 +201,7 @@ export component Main() {
         store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -1063,12 +1063,7 @@ export component Main() {
         EditPhase::Commit,
         EditPhase::Cancel,
     ] {
-        let edit = AuthoredEdit {
-            mode: EditMode::RelativeDelta(3.5),
-            phase,
-            reason: ChangeReason::Drag,
-            tx,
-        };
+        let edit = AuthoredEdit::new(EditMode::RelativeDelta(3.5), phase, ChangeReason::Drag, tx);
         assert!(route.dispatch_edit(
             &mut tree,
             node,
@@ -1088,7 +1083,7 @@ export component Main() {
         let actions = store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
-            .actions;
+            .into_published_actions();
         let [intent, trigger] = actions.as_slice() else {
             panic!("expected an intent and trigger, got {actions:?}")
         };

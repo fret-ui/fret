@@ -13,23 +13,32 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ByteSpan, EditError, Source, TextEdit};
 
+/// Importance assigned to a diagnostic by the checker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
+    /// Problem that prevents a successful check.
     Error,
+    /// Advisory finding that permits checking to continue.
     Warning,
 }
 
+/// Editor presentation metadata for a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiagnosticTag {
+    /// Marks the affected source as deprecated.
     Deprecated,
 }
 
+/// Secondary source location explaining a diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RelatedSpan {
+    /// Document containing the related location.
     pub uri: String,
+    /// Half-open UTF-8 byte range in that document.
     pub span: ByteSpan,
+    /// Explanation of the relationship to the primary location.
     pub message: String,
 }
 
@@ -51,39 +60,58 @@ impl RelatedSpan {
     }
 }
 
+/// Confidence and completeness of a proposed source change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Applicability {
+    /// The supplied edits can be applied automatically.
     MachineApplicable,
+    /// The proposed replacement requires review.
     MaybeIncorrect,
+    /// The replacement contains values the author must supply.
     HasPlaceholders,
+    /// No assessment of the suggested change is available.
     Unspecified,
 }
 
+/// Tooling finding with source coordinates and optional remediation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
+    /// Reporting level for this finding.
     pub severity: Severity,
+    /// Diagnostic or lint rule identifier.
     pub code: &'static str,
     #[serde(flatten)]
     lint: Option<LintMetadata>,
+    /// Presentation hints such as deprecated usage.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<DiagnosticTag>,
+    /// Document containing the primary location.
     pub uri: String,
+    /// Source revision for the byte offsets, when known.
     pub version: Option<String>,
+    /// Primary half-open range in UTF-8 bytes.
     pub span: ByteSpan,
+    /// Explanation of the finding.
     pub message: String,
+    /// Proposed correction or help text for the author.
     pub fix: Option<String>,
     #[serde(skip)]
     help_only: bool,
+    /// Replacement operations for the affected source revision.
     pub edits: Vec<TextEdit>,
+    /// Supporting locations, possibly in other files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_spans: Vec<RelatedSpan>,
     #[serde(skip)]
     related_source_versions: BTreeMap<String, String>,
+    /// Assessment of whether the supplied fix can be automated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applicability: Option<Applicability>,
+    /// One-based display line for text diagnostics.
     #[serde(skip)]
     pub line: usize,
+    /// One-based display column for text diagnostics.
     #[serde(skip)]
     pub column: usize,
     #[serde(skip)]
@@ -136,6 +164,7 @@ impl Diagnostic {
         result
     }
 
+    /// Creates a tagged deprecation warning pinned to a source revision.
     pub fn deprecated_usage(uri: &str, version: &str, span: ByteSpan, message: String) -> Self {
         let mut diagnostic = Self::new(
             uri,
@@ -176,6 +205,7 @@ impl Diagnostic {
         )
     }
 
+    /// Serializes the diagnostic list as a compact JSON array.
     pub fn render_json(diagnostics: &[Self]) -> serde_json::Result<String> {
         serde_json::to_string(diagnostics)
     }
@@ -391,6 +421,7 @@ impl Diagnostic {
         }
     }
 
+    /// Creates an error for a URI without a resolved version or location.
     pub fn unresolved(uri: &str, message: impl Into<String>) -> Self {
         Self::new(
             uri,

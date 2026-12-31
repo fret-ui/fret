@@ -73,10 +73,7 @@ pub(super) fn fuzz_graph(stream: &[u8]) {
         (PANE.width, PANE.height),
         &[GRAPH_CANVAS_TAG],
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();

@@ -1,55 +1,92 @@
-//! Session semantics for the winit-owned Wayland and XIM transports.
+//! Native Linux services for the Fret host, including Wayland and XIM session handling.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+#[cfg(any(target_os = "linux", test))]
+pub mod clipboard;
+#[cfg(any(target_os = "linux", test))]
+pub mod file_dialog;
+#[cfg(target_os = "linux")]
+pub mod fs;
+#[cfg(any(target_os = "linux", test))]
+pub mod portal;
+#[cfg(any(target_os = "linux", test))]
+mod worker;
+#[cfg(any(target_os = "linux", test))]
+pub mod x11;
 
 use std::fmt;
 
 /// winit rejects 4000 bytes, including for the initial enable request.
 pub const MAX_SURROUNDING: usize = 3999;
 
+/// Text services negotiated for the current editor and display protocol.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LinuxImeCapabilities {
     surrounding: bool,
 }
 
 impl LinuxImeCapabilities {
+    /// Allow surrounding text only for unprotected Wayland sessions.
     pub fn negotiate(wayland: bool, protected: bool) -> Self {
         Self {
             surrounding: wayland && !protected,
         }
     }
+    /// Whether the client may publish nearby text.
     pub fn surrounding_text(self) -> bool {
         self.surrounding
     }
+    /// Whether the compositor may request deletion against a publication.
     pub fn delete_surrounding(self) -> bool {
         self.surrounding
     }
 }
 
+/// Input notifications from the active Wayland or XIM connection.
 #[derive(PartialEq, Eq)]
 pub enum LinuxImeEvent {
+    /// The input method became available.
     Enabled,
+    /// Preedit text and optional selection endpoints in UTF-8 bytes.
     Preedit(String, Option<(usize, usize)>),
+    /// Text accepted by the input method.
     Commit(String),
+    /// Remove text around the published selection.
     DeleteSurrounding {
+        /// UTF-8 bytes preceding the selection.
         before_bytes: usize,
+        /// UTF-8 bytes following the selection.
         after_bytes: usize,
     },
+    /// The input method left the session.
     Disabled,
 }
 
+/// Validated operation for the host's focused editor.
 #[derive(PartialEq, Eq)]
 pub enum LinuxImeCommand {
+    /// Start accepting composition updates.
     Enabled,
+    /// Replace the current composition.
     SetMarkedText {
+        /// Preedit string to display.
         text: String,
+        /// Directed selection relative to the preedit, in UTF-16 units.
         selection_utf16: Option<[usize; 2]>,
     },
+    /// Clear preedit while awaiting a possible commit in this batch.
     ClearMarkedText,
+    /// Insert the committed string.
     Commit(String),
+    /// Delete ranges adjacent to the last accepted selection.
     DeleteSurrounding {
+        /// UTF-8 bytes before the selection.
         before_bytes: usize,
+        /// UTF-8 bytes after the selection.
         after_bytes: usize,
     },
+    /// Release composition state.
     Disabled,
 }
 
@@ -105,6 +142,7 @@ impl<S> Default for LinuxImeAdapter<S> {
     }
 }
 impl<S: Copy + Eq> LinuxImeAdapter<S> {
+    /// Start a fresh session and discard any previous publication.
     pub fn enable(&mut self, stamp: S, caps: LinuxImeCapabilities) {
         *self = Self {
             stamp: Some(stamp),
@@ -112,12 +150,15 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
             ..Self::default()
         };
     }
+    /// Forget the target, capabilities and surrounding text.
     pub fn retire(&mut self) {
         *self = Self::default();
     }
+    /// Current host publication identity, if enabled.
     pub fn stamp(&self) -> Option<S> {
         self.stamp
     }
+    /// Capabilities of the current session.
     pub fn capabilities(&self) -> LinuxImeCapabilities {
         self.caps
     }
@@ -134,6 +175,7 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
         }
         true
     }
+    /// Publish a bounded UTF-8 excerpt and byte selection for the matching stamp.
     pub fn publish(&mut self, stamp: S, text: String, selection: [usize; 2]) -> bool {
         if self.stamp != Some(stamp) {
             return false;
@@ -157,6 +199,7 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
         self.stamp
             .filter(|_| self.phase == PreeditPhase::AwaitingCommit)
     }
+    /// End the batch and return the stamp of any composition awaiting cancellation.
     pub fn finish_batch(&mut self) -> Option<S> {
         self.invalid_batch = false;
         self.awaiting_commit()
@@ -171,14 +214,17 @@ impl<S: Copy + Eq> LinuxImeAdapter<S> {
         self.stamp = Some(next);
         true
     }
+    /// Borrow the last accepted excerpt and its UTF-8 byte selection.
     pub fn committed_surrounding(&self) -> Option<(&str, [usize; 2])> {
         self.committed_surrounding
             .as_ref()
             .map(|(text, sel)| (text.as_str(), *sel))
     }
+    /// Whether marked text is active or awaiting commit.
     pub fn composing(&self) -> bool {
         self.phase != PreeditPhase::Idle
     }
+    /// Translate a notification, rejecting stale stamps and invalid ranges.
     pub fn handle(&mut self, stamp: S, event: LinuxImeEvent) -> Option<LinuxImeCommand> {
         use LinuxImeCommand as C;
         use LinuxImeEvent as E;

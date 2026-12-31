@@ -2,35 +2,54 @@
 
 use fret_core::{EditPhase, KeyCode, KeyStroke, TransactionId, input::ShortcutPlatform};
 
+/// Half-open byte interval in a source revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteRange {
+    /// Inclusive UTF-8 byte offset of the first character.
     pub start: usize,
+    /// Exclusive byte offset immediately after the selected text.
     pub end: usize,
 }
 
+/// Single source replacement produced when a literal scrub commits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextEdit {
+    /// Interval in the checked source revision to replace.
     pub range: ByteRange,
+    /// Complete spelling of the edited expression.
     pub replacement: String,
 }
 
+/// Time suffix used when writing a duration literal back to source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurationUnit {
+    /// Express the amount in thousandths of a second using `ms`.
     Milliseconds,
+    /// Express the amount in seconds using `s`.
     Seconds,
 }
 
+/// Typed preview value that can be written back as one source expression.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LiteralValue {
+    /// Finite unitless numeric literal.
     Scalar(f64),
+    /// Nonnegative time quantity with an explicit suffix.
     Duration {
+        /// Finite magnitude in the associated time unit.
         amount: f64,
+        /// Unit used to interpret and format the magnitude.
         unit: DurationUnit,
     },
+    /// Perceptual color literal with optional explicit opacity.
     Oklch {
+        /// Finite OKLCH lightness component.
         lightness: f64,
+        /// Finite nonnegative distance from the neutral axis.
         chroma: f64,
+        /// Hue angle in degrees.
         hue_degrees: f64,
+        /// Explicit opacity in `0..=1`, or `None` to omit the alpha argument.
         alpha: Option<f64>,
     },
 }
@@ -105,26 +124,35 @@ impl<'a> LiteralSite<'a> {
         })
     }
 
+    /// Returns the byte interval verified by the source adapter.
     pub fn range(self) -> ByteRange {
         self.range
     }
+    /// Returns the original typed value before preview overrides.
     pub fn value(self) -> LiteralValue {
         self.value
     }
 }
 
+/// Ordered host operation emitted during a literal drag.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScrubEffect {
+    /// Publish a phase of the active preview transaction.
     Lease {
+        /// Identifier shared by all phases of this drag.
         tx: TransactionId,
+        /// Literal location in the pinned document revision.
         range: ByteRange,
+        /// Lifecycle stage of the preview edit.
         phase: EditPhase,
+        /// Typed literal carried by this phase.
         value: LiteralValue,
     },
     /// Map to the host's continuous pointer grab and feed relative motion as live values.
     LockCursor,
     /// Release the grab and restore the surface-local start point.
     RestoreCursor([f32; 2]),
+    /// Invoke document undo after canceling the drag and releasing the pointer.
     Undo,
 }
 
@@ -132,12 +160,16 @@ pub enum ScrubEffect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ScrubError {
+    /// A second scrub was requested while another drag owns the document.
     #[error("a literal drag is already active")]
     Busy,
+    /// The transaction does not own an active drag.
     #[error("the literal drag lease is inactive or belongs to another transaction")]
     LeaseMismatch,
+    /// The supplied source no longer matches the pinned revision.
     #[error("the source revision changed")]
     Stale,
+    /// The cursor or literal is invalid, or the preview changed literal kind.
     #[error("the preview value must be finite and match the literal's type")]
     InvalidValue,
 }
@@ -220,6 +252,7 @@ pub struct LiteralOverrideTable<'a> {
 }
 
 impl<'a> LiteralOverrideTable<'a> {
+    /// Pins the document text and starts without an active preview.
     pub fn new(source: &'a str) -> Self {
         Self {
             source,
@@ -227,11 +260,13 @@ impl<'a> LiteralOverrideTable<'a> {
         }
     }
 
+    /// Returns the live override only for the exact range being scrubbed.
     pub fn get(&self, range: ByteRange) -> Option<LiteralValue> {
         let lease = self.guard.active.as_ref()?;
         (lease.site.range == range).then_some(lease.value)
     }
 
+    /// Acquires the sole scrub lease and requests pointer lock at the supplied start position.
     pub fn begin(
         &mut self,
         tx: TransactionId,
@@ -261,6 +296,7 @@ impl<'a> LiteralOverrideTable<'a> {
         Ok(())
     }
 
+    /// Updates the matching preview with a validated value of the original literal kind.
     pub fn live(
         &mut self,
         tx: TransactionId,
@@ -304,6 +340,7 @@ impl<'a> LiteralOverrideTable<'a> {
         Ok(edit)
     }
 
+    /// Ends the matching drag without a source edit and requests cursor restoration.
     pub fn cancel(
         &mut self,
         tx: TransactionId,
@@ -313,6 +350,7 @@ impl<'a> LiteralOverrideTable<'a> {
         Ok(())
     }
 
+    /// Consumes Escape or undo during a drag, emitting cancellation before any undo request.
     pub fn preempt_shortcut(
         &mut self,
         stroke: &KeyStroke,
@@ -335,6 +373,7 @@ pub struct SectionSync {
 }
 
 impl SectionSync {
+    /// Sets section visibility and invalidates the saved revision when collapsing.
     pub fn set_expanded(&mut self, expanded: bool) {
         self.expanded = expanded;
         if !expanded {
@@ -342,10 +381,12 @@ impl SectionSync {
         }
     }
 
+    /// Reports whether the expanded section has yet to reflect this revision.
     pub fn needs_sync(self, revision: u64) -> bool {
         self.expanded && self.synced_revision != Some(revision)
     }
 
+    /// Records the applied revision only while the section is expanded.
     pub fn mark_synced(&mut self, revision: u64) {
         if self.expanded {
             self.synced_revision = Some(revision);

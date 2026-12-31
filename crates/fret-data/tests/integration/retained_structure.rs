@@ -39,10 +39,7 @@ impl Api {
                     tree,
                     store,
                     "Main",
-                    MountOptions {
-                        track_changes: true,
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| options.track_changes = true),
                     adapters.clone(),
                 )
                 .unwrap(),
@@ -303,21 +300,19 @@ export component Main() {
         assert_eq!(tree.children(slot), [first, second, nested_slot]);
         assert_eq!(
             mount.take_delta(&mut store),
-            MountDelta {
-                spawned: vec![nested_slot],
-                dirty_parents: vec![slot],
-                ..Default::default()
-            }
+            MountDelta::default().with(|options| {
+                options.spawned = vec![nested_slot];
+                options.dirty_parents = vec![slot];
+            })
         );
         assert!(store.set(nested, false.into()));
         mount.flush(&mut tree, &mut store).unwrap();
         assert_eq!(
             mount.take_delta(&mut store),
-            MountDelta {
-                removed: vec![nested_slot],
-                dirty_parents: vec![slot],
-                ..Default::default()
-            }
+            MountDelta::default().with(|options| {
+                options.removed = vec![nested_slot];
+                options.dirty_parents = vec![slot];
+            })
         );
 
         set_items(&mut store, rows, &[8, 7]);
@@ -325,10 +320,7 @@ export component Main() {
         assert_eq!(tree.children(slot), [second, first]);
         assert_eq!(
             mount.take_delta(&mut store),
-            MountDelta {
-                reordered: vec![slot],
-                ..Default::default()
-            }
+            MountDelta::default().with(|options| options.reordered = vec![slot])
         );
         set_items(&mut store, rows, &[7, 8, 99]);
         assert!(store.set(nested, true.into()));

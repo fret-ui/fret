@@ -176,10 +176,7 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
             blueprint.clone(),
             size,
             false,
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         );
         let mut tables = Tables::default();
         let mut grids = GridMounts::default();
@@ -256,8 +253,8 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
         );
         let active_spans: Vec<_> = tester
             .snapshot()
-            .nodes
-            .into_iter()
+            .nodes()
+            .iter()
             .filter_map(|node| {
                 let span = tester.mounted()?.source_span(node.id)?;
                 let source = blueprint.source_snapshot(span.file_id)?;
@@ -328,8 +325,8 @@ fn reload_scroll_viewport(tester: &FretTester) -> NodeId {
         .unwrap();
     tester
         .snapshot()
-        .nodes
-        .into_iter()
+        .nodes()
+        .iter()
         .find(|node| {
             node.key.as_deref() == Some("scroll_area_viewport")
                 && std::iter::successors(node.parent, |&parent| tester.tree.parent(parent))
@@ -538,7 +535,7 @@ fn app_gallery_floating_toast_does_not_shift_viewport_layout() {
         .push_toast(
             &mut tester.tree,
             deck,
-            fret_base::Toast::new("Settings applied.", None),
+            fret_base::Toast::new("Settings applied."),
         )
         .unwrap();
     tester.pump_until_settled().unwrap();
@@ -555,8 +552,8 @@ fn app_gallery_floating_toast_does_not_shift_viewport_layout() {
     let card_node = tester
         .base
         .toast_presentations(deck)
-        .find(|card| card.id == id)
-        .and_then(|card| card.node)
+        .find(|card| card.id() == id)
+        .and_then(|card| card.node())
         .expect("visible toast card");
     let card_bounds = tester.tree.visual_bounds(card_node).expect("toast bounds");
     assert!(

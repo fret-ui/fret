@@ -20,10 +20,12 @@ crate-type = ["cdylib"]
 [[bin]]
 name = "phantom_hud_web"
 path = "src/phantom/main.rs"
+required-features = ["source"]
 
 [[bin]]
 name = "three_kingdoms_web"
 path = "src/kingdoms/main.rs"
+required-features = ["source"]
 
 [[bin]]
 name = "studio_web"
@@ -32,10 +34,12 @@ path = "src/studio/main.rs"
 [[bin]]
 name = "water_tracker_web"
 path = "src/water_tracker/main.rs"
+required-features = ["source"]
 
 [[bin]]
 name = "streaming_ui_web"
 path = "src/streaming_ui/main.rs"
+required-features = ["source"]
 
 [[bin]]
 name = "rich_editor_web"

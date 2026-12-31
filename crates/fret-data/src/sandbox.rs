@@ -20,14 +20,61 @@ use smol_str::SmolStr;
 use std::{fmt, num::NonZeroU32, ops::BitOr, sync::Arc};
 
 data_records! {
+    /// Resource charged against a mount's [`SandboxLimits`].
     [Clone, Copy, PartialEq, Eq] pub enum SandboxLimit {
-        Nodes, Depth, ForItems, Bindings, Computed, ExprOps, StringBytes, PatchOpsPerBatch, EventOps,
-        StyleRules, RulesPerBucket, VisualSubscribers, Keyframes, AttributeOwners, Overlays, Timers,
+        /// Authored or expanded nodes counted during admission.
+        Nodes,
+        /// Nesting depth of the mounted node hierarchy.
+        Depth,
+        /// Items in a list or loop expansion.
+        ForItems,
+        /// Reactive bindings retained by the mount.
+        Bindings,
+        /// Computed declarations in the blueprint.
+        Computed,
+        /// Operations within a single expression.
+        ExprOps,
+        /// UTF-8 bytes in one string.
+        StringBytes,
+        /// Operations in a single patch batch.
+        PatchOpsPerBatch,
+        /// Operations in one event handler.
+        EventOps,
+        /// Style rules across sheets and themes.
+        StyleRules,
+        /// Candidates in one cascade index bucket.
+        RulesPerBucket,
+        /// Visual projections subscribed to one source node.
+        VisualSubscribers,
+        /// Authored stops across animation timelines.
+        Keyframes,
+        /// Nodes contributing private style facts.
+        AttributeOwners,
+        /// Concurrent overlays including retained exits.
+        Overlays,
+        /// Concurrent interaction timers.
+        Timers,
     }
     /// Bounds source nodes and entries, expanded visits, expression work, and individual strings.
+    #[non_exhaustive]
     [Clone, Copy, PartialEq, Eq] pub struct SandboxLimits {
-        pub max_nodes: usize, pub max_depth: usize, pub max_for_items: usize, pub max_bindings: usize,
-        pub max_computed: usize, pub max_expr_ops: usize, pub max_string_bytes: usize, pub max_patch_ops_per_batch: usize,
+        /// Maximum node count during admission and expansion.
+        pub max_nodes: usize,
+        /// Maximum node depth, counting a mounted root as depth one.
+        pub max_depth: usize,
+        /// Maximum entries per list or loop expansion.
+        pub max_for_items: usize,
+        /// Maximum reactive bindings per mount.
+        pub max_bindings: usize,
+        /// Maximum computed declarations per mount.
+        pub max_computed: usize,
+        /// Maximum operation count per expression.
+        pub max_expr_ops: usize,
+        /// Maximum UTF-8 byte length of an individual string or object key.
+        pub max_string_bytes: usize,
+        /// Maximum patch operations accepted together.
+        pub max_patch_ops_per_batch: usize,
+        /// Maximum operations in an individual event handler.
         pub max_event_ops: usize,
         /// Total authored style rules across the base sheet, themes, and cascade layers.
         pub max_style_rules: usize,
@@ -46,45 +93,98 @@ data_records! {
         /// Per-mount GPU compositing ceilings for restricted content.
         pub gpu: GpuAdmissionLimits,
     }
+    /// Upper bounds on compositing work admitted for one restricted mount.
+    #[non_exhaustive]
     [Clone, Copy, PartialEq, Eq] pub struct GpuAdmissionLimits {
+        /// Maximum number of layers requiring isolated rendering.
         pub max_isolated_layers: u32,
+        /// Maximum depth of nested compositing layers.
         pub max_nesting_depth: u32,
+        /// Maximum number of backdrop blur operations.
         pub max_backdrop_blurs: u32,
         /// Maximum effective radius in physical pixels, before downsampling.
         pub max_blur_radius: u32,
+        /// Maximum number of path clips charged to this mount.
         pub max_clip_paths: u32,
         /// Maximum aggregate offscreen samples in units of 1,000,000 samples.
         pub max_offscreen_megapixels: u32,
     }
     /// Host-proved upper bound for the candidate surface's compositing attachments.
     [Clone, Copy, PartialEq] pub struct GpuSurfaceBounds {
-        /// Maximum allocated width and height, including renderer bucket rounding,
-        /// retained textures, and the full-size scene copy.
-        pub attachment_extent: [u32; 2],
-        /// Upper bound on the renderer's physical pixels per logical pixel.
-        pub max_scale: f32,
-        /// Upper bound on samples per pixel, including temporary attachments.
-        pub max_samples_per_pixel: NonZeroU32,
+        attachment_extent: [u32; 2],
+        max_scale: f32,
+        max_samples_per_pixel: NonZeroU32,
     }
+    /// Compositing cost that exceeded the host's admission budget.
     [Clone, Copy, PartialEq, Eq] pub enum GpuAdmissionResource {
-        IsolatedLayers, NestingDepth, BackdropBlurs, BlurRadius, ClipPaths, OffscreenSamples,
+        /// Layers requiring their own render targets.
+        IsolatedLayers,
+        /// Peak compositing layer depth.
+        NestingDepth,
+        /// Backdrop blur operations.
+        BackdropBlurs,
+        /// Effective blur radius in physical pixels before downsampling.
+        BlurRadius,
+        /// Path clips required by the candidate.
+        ClipPaths,
+        /// Aggregate sample count across offscreen attachments.
+        OffscreenSamples,
     }
+    /// Machine-readable reason for rejecting a blueprint or mount operation.
     #[non_exhaustive]
     [Clone, PartialEq, Eq] pub enum ValidationKind {
-        Limit(SandboxLimit), Namespace, Tag, ReadPath, WritePath, Action, Asset, StaleDraft, Unmounted, MissingNode, Blueprint,
+        /// The candidate exceeds a resource quota.
+        Limit(SandboxLimit),
+        /// The mount lacks a permitted namespace.
+        Namespace,
+        /// The primitive or material requires an unavailable capability.
+        Tag,
+        /// The requested read falls outside the mount's grants.
+        ReadPath,
+        /// The requested write falls outside the mount's grants.
+        WritePath,
+        /// The action is outside the permitted namespace or grants.
+        Action,
+        /// The asset URI or scheme is unavailable to this mount.
+        Asset,
+        /// The draft no longer matches the mounted source revision.
+        StaleDraft,
+        /// The operation requires a live mount.
+        Unmounted,
+        /// A referenced tree node is no longer available.
+        MissingNode,
+        /// The blueprint violates a structural or semantic requirement.
+        Blueprint,
+        /// An input binding names a seat role the host cannot resolve.
         UnknownInputSeatRole,
+        /// Expression evaluation reported an arithmetic fault.
         Arithmetic(crate::expr::EvalFault),
-        GpuLimit(GpuAdmissionResource), GpuBoundsUnproved,
+        /// The estimated compositing cost exceeds a GPU ceiling.
+        GpuLimit(GpuAdmissionResource),
+        /// The host has not established sufficient bounds for offscreen work.
+        GpuBoundsUnproved,
+        /// The control could not attach to its declared parts.
         ControlAttachment(Box<crate::schema::ControlAttachError>),
     }
+    /// A validation failure tied to a location in the candidate source.
     [Clone, PartialEq, Eq] pub struct ValidationIssue {
-        pub kind: ValidationKind, pub span: Span, pub message: String,
+        kind: ValidationKind,
+        span: Span,
+        message: String,
     }
     /// An action the host can dispatch after obtaining any required confirmation.
-    [Clone, Default] pub struct ActionPermission { pub confirmation: Option<SmolStr>, }
+    #[non_exhaustive]
+    [Clone, Default] pub struct ActionPermission {
+        /// Prompt the host must present for confirmation before dispatch, if required.
+        pub confirmation: Option<SmolStr>,
+    }
     /// Capabilities apply to a single mount.
     [Clone, Default, PartialEq] pub struct SandboxPolicy {
-        pub limits: SandboxLimits, pub allowed_tags: SandboxTags, parse_limits: ParseLimits, allowed_namespaces: FxHashSet<MountId>,
+        /// Resource ceilings applied during admission and execution.
+        pub limits: SandboxLimits,
+        /// Primitive categories available to the mounted content.
+        pub allowed_tags: SandboxTags,
+        parse_limits: ParseLimits, allowed_namespaces: FxHashSet<MountId>,
         /// Required when the candidate needs offscreen attachments. The host must
         /// re-admit before presenting outside these bounds.
         pub gpu_surface: Option<GpuSurfaceBounds>,
@@ -110,6 +210,74 @@ data_records! {
     /// A pinned source snapshot for restricted mounts and policy changes.
     [Clone] pub struct BlueprintDraft { source: Arc<UiBlueprint>, }
     [Clone, PartialEq] pub(crate) struct Sandbox { pub policy: Arc<SandboxPolicy>, pub namespace: MountId, }
+}
+
+impl ValidationIssue {
+    /// Associates a validation failure with its source span.
+    pub fn new(kind: ValidationKind, span: Span, message: String) -> Self {
+        Self {
+            kind,
+            span,
+            message,
+        }
+    }
+
+    /// Category callers can match without parsing the diagnostic.
+    pub fn kind(&self) -> &ValidationKind {
+        &self.kind
+    }
+
+    /// Source byte range associated with the failure.
+    pub fn span(&self) -> Span {
+        self.span
+    }
+
+    /// Human-readable detail for the author or host.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl GpuSurfaceBounds {
+    /// Rejects zero attachment dimensions and nonpositive or nonfinite scale bounds.
+    pub fn new(
+        attachment_extent: [u32; 2],
+        max_scale: f32,
+        max_samples_per_pixel: NonZeroU32,
+    ) -> Option<Self> {
+        if attachment_extent.contains(&0) || !max_scale.is_finite() || max_scale <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            attachment_extent,
+            max_scale,
+            max_samples_per_pixel,
+        })
+    }
+
+    /// Maximum allocated width and height, including renderer bucket rounding,
+    /// retained textures, and the full-size scene copy.
+    pub fn attachment_extent(&self) -> [u32; 2] {
+        self.attachment_extent
+    }
+
+    /// Upper bound on the renderer's physical pixels per logical pixel.
+    pub fn max_scale(&self) -> f32 {
+        self.max_scale
+    }
+
+    /// Upper bound on samples per pixel, including temporary attachments.
+    pub fn max_samples_per_pixel(&self) -> NonZeroU32 {
+        self.max_samples_per_pixel
+    }
+}
+
+impl ActionPermission {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 pub(crate) type Checked<T> = Result<T, ValidationIssue>;
 
@@ -195,6 +363,12 @@ impl Default for GpuAdmissionLimits {
 }
 
 impl GpuAdmissionLimits {
+    /// Applies caller overrides and returns the updated configuration.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     fn intersect(self, other: Self) -> Self {
         Self {
             max_isolated_layers: self.max_isolated_layers.min(other.max_isolated_layers),
@@ -213,11 +387,17 @@ impl GpuAdmissionLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SandboxTags(u8);
 impl SandboxTags {
+    /// Empty capability set. A tag requiring this value cannot be granted.
     pub const NONE: Self = Self(0);
+    /// Permits layout containers and scroll views.
     pub const BOX: Self = Self(1);
+    /// Permits text display and text editing primitives.
     pub const TEXT: Self = Self(2);
+    /// Permits image and sprite primitives subject to asset grants.
     pub const SPRITE: Self = Self(4);
+    /// Permits embedded viewport primitives.
     pub const VIEWPORT: Self = Self(8);
+    /// Permits custom primitives and material use.
     pub const CUSTOM: Self = Self(16);
 
     accessors! {
@@ -326,10 +506,9 @@ impl SandboxPolicy {
 
     #[cfg(feature = "source")]
     pub(crate) fn parse_limits(&self) -> ParseLimits {
-        ParseLimits {
-            max_depth: self.parse_limits.max_depth.min(self.limits.max_depth),
-            ..self.parse_limits
-        }
+        self.parse_limits.with(|options| {
+            options.max_depth = self.parse_limits.max_depth.min(self.limits.max_depth)
+        })
     }
 
     accessors! {
@@ -342,16 +521,19 @@ impl SandboxPolicy {
         pub fn trusted() -> Self = Self { trusted: true, ..Self::default() };
     }
 
+    /// Adds a mount namespace without granting access to host data.
     pub fn allow_namespace(&mut self, namespace: MountId) -> &mut Self {
         self.allowed_namespaces.insert(namespace);
         self
     }
 
+    /// Grants read access to one exact host path.
     pub fn allow_read(&mut self, path: impl Into<SmolStr>) -> &mut Self {
         self.readable_host_paths.exact.insert(path.into(), ());
         self
     }
 
+    /// Grants write access to one exact host path independently of read access.
     pub fn allow_write(&mut self, path: impl Into<SmolStr>) -> &mut Self {
         self.writable_host_paths.exact.insert(path.into(), ());
         self
@@ -373,6 +555,7 @@ impl SandboxPolicy {
         self
     }
 
+    /// Grants one exact action name and updates its confirmation prompt.
     pub fn allow_action(
         &mut self,
         name: impl Into<SmolStr>,
@@ -927,16 +1110,15 @@ pub(crate) fn bundle_gpu_bounds() -> ValidationIssue {
 }
 
 pub(crate) fn intersect_parse_limits(left: ParseLimits, right: ParseLimits) -> ParseLimits {
-    ParseLimits {
-        max_bytes: left.max_bytes.min(right.max_bytes),
-        max_depth: left.max_depth.min(right.max_depth),
-        max_errors: left.max_errors.min(right.max_errors),
-    }
+    left.intersect(right)
 }
 impl BlueprintDraft {
     accessors! {
+        /// Takes ownership of the blueprint and pins its revision for validation.
         pub fn new(source: UiBlueprint) -> Self = Self { source: Arc::new(source) };
+        /// Shares the mount's source snapshot if the mount retained one.
         pub fn from_mounted(mounted: &MountedBundle) -> Option<Self> = Some(Self { source: mounted.source()?.clone() });
+        /// Borrows the pinned blueprint without consulting the live mount.
         pub fn source(&self) -> &UiBlueprint = &self.source;
         #[cfg(feature = "source")]
         /// Validates and mounts this draft without tracking deltas.

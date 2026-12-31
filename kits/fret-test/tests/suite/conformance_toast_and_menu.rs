@@ -117,7 +117,11 @@ fn toast_timer_resumes_only_after_hover_focus_and_window_pause_causes_clear() {
     let remaining = timeout - spent;
     let toast = ui
         .base
-        .push_toast(&mut ui.tree, deck, Toast::new("Timed", Some(timeout)))
+        .push_toast(
+            &mut ui.tree,
+            deck,
+            Toast::new("Timed").with_timeout(timeout),
+        )
         .expect("toast is admitted");
     let timer = |ui: &FretTester| {
         let presentation = ui
@@ -125,8 +129,8 @@ fn toast_timer_resumes_only_after_hover_focus_and_window_pause_causes_clear() {
             .toast_presentations(deck)
             .next()
             .expect("toast remains present");
-        assert_eq!(presentation.id, toast);
-        presentation.timer
+        assert_eq!(presentation.id(), toast);
+        presentation.timer()
     };
 
     ui.pump(Duration::ZERO).expect("toast presentation frame");

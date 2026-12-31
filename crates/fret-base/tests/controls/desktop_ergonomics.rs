@@ -415,7 +415,7 @@ fn surface_resize_unlocks_tab_geometry_and_retargets_the_indicator_in_one_frame(
             |(mount, additional), runtime| {
                 if let Some(controls) = additional.as_deref_mut() {
                     let batch = runtime.publish_with_controller_mount([], (mount, controls))?;
-                    assert!(batch.actions.is_empty());
+                    assert!(batch.actions().is_empty());
                     Ok(())
                 } else {
                     runtime.flush([&mut **mount])
@@ -504,7 +504,11 @@ fn toasts(scene: &mut Scene, timeout: Option<Duration>) -> (ControlId, [ToastId;
     let ids = ["First", "Second", "Third", "Queued"].map(|message| {
         scene
             .base
-            .push_toast(&mut scene.tree, deck, Toast::new(message, timeout))
+            .push_toast(
+                &mut scene.tree,
+                deck,
+                Toast::new(message).with_timeout(timeout),
+            )
             .unwrap()
     });
     scene.layout();
@@ -523,18 +527,18 @@ fn expanded_toast_pause_bridges_a_non_hittable_gap() {
     ];
     scene.hover(scene.point("a"));
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Paused(timeout)
     );
     assert_ne!(scene.hover(gap).target, Some(scene.node("deck")));
     scene.advance(600);
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Paused(timeout)
     );
     scene.hover(scene.point("outside"));
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(timeout)
     );
     scene.advance(400);
@@ -556,7 +560,7 @@ fn final_hover_resumes_toasts_on_an_additional_controller() {
     scene.hover(scene.point("a"));
     assert!(scene.tree.pointer_hovers(PointerId::Mouse, card));
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Paused(timeout)
     );
 
@@ -588,8 +592,8 @@ fn final_hover_resumes_toasts_on_an_additional_controller() {
             |(mount, controls), runtime| {
                 after_hover += usize::from(!runtime.frame.tree.pointer_hover_is_deferred());
                 let effects = runtime.publish_with_controller_mount([], (mount, controls))?;
-                assert_eq!(effects.id.0, 0);
-                assert!(effects.actions.is_empty());
+                assert_eq!(effects.id().0, 0);
+                assert!(effects.actions().is_empty());
                 Ok(())
             },
             |_, _| Ok::<_, BlueprintError>(None),
@@ -598,7 +602,7 @@ fn final_hover_resumes_toasts_on_an_additional_controller() {
     assert_eq!(after_hover, 1);
     assert!(!scene.tree.pointer_hovers(PointerId::Mouse, card));
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(timeout)
     );
 }
@@ -623,7 +627,7 @@ fn engine_only_toast_pointer_movement_clears_the_bridge_and_releases_deferred_sl
     let held: Vec<_> = scene
         .base
         .toast_presentations(deck)
-        .map(|toast| (toast.id, toast.node))
+        .map(|toast| (toast.id(), toast.node()))
         .collect();
     assert!(!held.iter().any(|&(id, _)| id == first));
     assert!(held.contains(&(queued, None)));
@@ -637,16 +641,16 @@ fn engine_only_toast_pointer_movement_clears_the_bridge_and_releases_deferred_sl
         scene
             .base
             .toast_presentations(deck)
-            .any(|toast| toast.id == queued && toast.node == Some(a))
+            .any(|toast| toast.id() == queued && toast.node() == Some(a))
     );
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().id,
+        scene.base.toast_presentations(deck).next().unwrap().id(),
         second
     );
     assert!(scene.tree.set_focus_in(scene.root(), outside));
     scene.layout();
     assert_eq!(
-        scene.base.toast_presentations(deck).next().unwrap().timer,
+        scene.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(timeout)
     );
 }
@@ -680,13 +684,13 @@ fn pointer_dismissal_keeps_toast_positions_and_retires_interaction_before_reflow
         scene
             .base
             .toast_presentations(deck)
-            .all(|toast| toast.id != a)
+            .all(|toast| toast.id() != a)
     );
     assert!(
         scene
             .base
             .toast_presentations(deck)
-            .any(|toast| toast.id == queued && toast.node.is_none())
+            .any(|toast| toast.id() == queued && toast.node().is_none())
     );
 
     assert!(scene.click(close_b));
@@ -696,7 +700,7 @@ fn pointer_dismissal_keeps_toast_positions_and_retires_interaction_before_reflow
         scene
             .base
             .toast_presentations(deck)
-            .all(|toast| toast.id != b)
+            .all(|toast| toast.id() != b)
     );
     assert_eq!(scene.tree.focused(), Some(scene.node("dismiss-c")));
 
@@ -707,7 +711,7 @@ fn pointer_dismissal_keeps_toast_positions_and_retires_interaction_before_reflow
     let assignments: Vec<_> = scene
         .base
         .toast_presentations(deck)
-        .map(|toast| (toast.id, toast.node))
+        .map(|toast| (toast.id(), toast.node()))
         .collect();
     assert_eq!(
         assignments,
@@ -769,7 +773,7 @@ export component Main() {"#,
         scene
             .base
             .toast_presentations(deck)
-            .any(|toast| toast.id == queued && toast.node.is_none())
+            .any(|toast| toast.id() == queued && toast.node().is_none())
     );
 
     scene.leave();
@@ -781,7 +785,7 @@ export component Main() {"#,
         scene
             .base
             .toast_presentations(deck)
-            .any(|toast| toast.id == queued && toast.node == Some(a))
+            .any(|toast| toast.id() == queued && toast.node() == Some(a))
     );
 }
 

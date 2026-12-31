@@ -21,19 +21,14 @@ pub(super) fn dispatch_surface_input(
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
     dispatch_input(
-        InputTarget {
-            tree: &mut ui.tree,
-            store: &mut ui.store,
-            controls: &mut ui.controls,
-            root: ui.root,
+        InputTarget::new(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.controls,
+            ui.root,
             active_touches,
-        },
-        DriverInput {
-            event,
-            origin: InputOrigin::Real,
-            scroll: None,
-            pointer: (None, None),
-        },
+        ),
+        DriverInput::new(event, InputOrigin::Real),
         clipboard,
     )
 }

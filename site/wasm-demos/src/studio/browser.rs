@@ -138,17 +138,17 @@ struct InspectorRow<'a> {
 impl<'a> From<&'a FieldView> for InspectorRow<'a> {
     fn from(field: &'a FieldView) -> Self {
         Self {
-            path: &field.meta.path,
-            label: &field.meta.label,
-            read_only: field.read_only,
-            reason: field.read_only_reason.as_deref(),
-            value: (&field.value).into(),
+            path: &field.meta().path,
+            label: &field.meta().label,
+            read_only: field.read_only(),
+            reason: field.read_only_reason(),
+            value: field.value().into(),
             channels: field
-                .channels
+                .channels()
                 .iter()
-                .map(|channel| (channel.label, (&channel.value).into()))
+                .map(|channel| (channel.label(), channel.value().into()))
                 .collect(),
-            children: field.children.iter().map(Self::from).collect(),
+            children: field.children().iter().map(Self::from).collect(),
         }
     }
 }
@@ -262,9 +262,9 @@ impl StudioWorkbench {
             .sections
             .iter()
             .map(|section| InspectorSection {
-                label: &section.id.0,
-                expanded: section.expanded,
-                fields: section.fields.iter().map(InspectorRow::from).collect(),
+                label: &section.id().0,
+                expanded: section.expanded(),
+                fields: section.fields().iter().map(InspectorRow::from).collect(),
             })
             .collect();
         serialize(&sections)

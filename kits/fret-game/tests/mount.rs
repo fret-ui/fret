@@ -160,10 +160,7 @@ fn hud(bar: &ResourceBar) -> (FretTester, ResourceBarPaths) {
         SIZE,
         GAME_TAGS,
         store,
-        MountOptions {
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let initial = ui.pump(Duration::ZERO).unwrap();
@@ -215,10 +212,7 @@ export component Main() {{
         SIZE,
         GAME_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -242,10 +236,7 @@ fn world_marker_detach_restores_authored_slot_opacity_after_rebinding() {
                     tree,
                     store,
                     mounted,
-                    &MountDelta {
-                        props_changed: vec![faded],
-                        ..Default::default()
-                    },
+                    &MountDelta::default().with(|options| options.props_changed = vec![faded]),
                 )
                 .unwrap();
         })
@@ -417,10 +408,7 @@ fn vacant_combat_feed_slots_leave_accesskit_without_losing_layout_or_occupancy()
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut layout = TextLayoutCache::new();
-    let graft = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let initial = bridge.update(&ui.tree, root, &mut layout, graft);
     let mut initial = initial.into_iter();
     let mut consumer = Tree::new(initial.next().unwrap(), true);
@@ -982,10 +970,7 @@ fn single_tree_pie_preserves_lexical_themes_and_updates_live_accesskit() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut text = TextLayoutCache::new();
-    let graft = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let mut initial = bridge.update(&ui.tree, root, &mut text, graft).into_iter();
     let mut consumer = Tree::new(initial.next().unwrap(), true);
     let mut changes = Changes::default();
@@ -1100,10 +1085,7 @@ fn resource_fill_rebinding_does_not_allocate_when_occupants_are_unchanged() {
     let (mut ui, _) = hud(&bar);
     let mut health = attach(&mut ui, "health");
     let fill = node(&ui, "current");
-    let delta = MountDelta {
-        props_changed: vec![fill],
-        ..MountDelta::default()
-    };
+    let delta = MountDelta::default().with(|options| options.props_changed = vec![fill]);
     assert!(health.project_resource(&mut ui.tree, bar.project()));
     let painted = ui.tree.paint_bounds(fill).unwrap();
     ui.with_mount(|tree, store, _, mounted| {
@@ -1222,10 +1204,7 @@ fn live_recipe(entry: &str) -> FretTester {
         SIZE,
         GAME_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -1478,10 +1457,7 @@ fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
         SIZE,
         GAME_TAGS,
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -1658,10 +1634,7 @@ export component Main() {
         SIZE,
         GAME_TAGS,
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -1722,10 +1695,7 @@ export component Main() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let mut layout = TextLayoutCache::new();
-    let graft = GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(accesskit::TreeId::ROOT, 1.0);
     let mut consumer = None;
     let mut check = |ui: &FretTester, active: Option<usize>| {
         let previous = glyphs.map(|glyph| bridge.published_id(glyph));
@@ -1776,10 +1746,7 @@ export component Main() {
                 tree,
                 store,
                 mounted,
-                &MountDelta {
-                    props_changed: slots.to_vec(),
-                    ..Default::default()
-                },
+                &MountDelta::default().with(|options| options.props_changed = slots.to_vec()),
             )
             .unwrap();
     })

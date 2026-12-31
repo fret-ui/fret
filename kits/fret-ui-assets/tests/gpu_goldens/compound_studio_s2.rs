@@ -103,12 +103,11 @@ export component Scene() {{
         "Scene",
         viewport.size.into(),
         store,
-        MountOptions {
-            track_changes: true,
-            environment: EnvironmentScope::Initial(env),
-            virtual_adapters: Some(adapters),
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.track_changes = true;
+            options.environment = EnvironmentScope::Initial(env);
+            options.virtual_adapters = Some(adapters);
+        }),
     )
     .unwrap();
     ui.set_environment(env);

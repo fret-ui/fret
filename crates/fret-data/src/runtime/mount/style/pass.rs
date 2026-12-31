@@ -2745,10 +2745,7 @@ impl<'a> Projection<'a> {
             if let Some(&resources) = layer.dynamic.get(&binding.dag) {
                 charge(
                     &mut self.mod_usage,
-                    ModFrameUsage {
-                        resources,
-                        ..Default::default()
-                    },
+                    ModFrameUsage::default().with(|options| options.resources = resources),
                 );
             }
             if matches!(

@@ -149,11 +149,10 @@ pub fn mount(
         "Scene",
         size.into(),
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(environment),
-            virtual_adapters: Some(adapters),
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| {
+            options.environment = EnvironmentScope::Initial(environment);
+            options.virtual_adapters = Some(adapters);
+        }),
     )
     .unwrap();
     let command = ui.store.action_interner_mut().intern(OPEN_COMMANDS);
@@ -179,7 +178,7 @@ pub fn open_editor(ui: &mut FretTester) {
         .push_toast(
             &mut ui.tree,
             viewport,
-            Toast::new("Changes synced. Your workbench is up to date.", None),
+            Toast::new("Changes synced. Your workbench is up to date."),
         )
         .unwrap();
     ui.click(

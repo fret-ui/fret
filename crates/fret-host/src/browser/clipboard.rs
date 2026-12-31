@@ -4,7 +4,9 @@ use fret_data::DataStore;
 
 /// Synchronous `ClipboardEvent.clipboardData` access within a native copy, cut or paste.
 pub trait ClipboardEventData {
+    /// Read plain text when the clipboard event permits access.
     fn read_text(&mut self) -> Option<String>;
+    /// Write plain text and report whether the browser accepted it.
     fn write_text(&mut self, text: &str) -> bool;
 }
 

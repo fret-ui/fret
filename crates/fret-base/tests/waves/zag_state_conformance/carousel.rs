@@ -143,7 +143,7 @@ fn carousel_user_pause_survives_hover_focus_and_window_blur_until_resumed() {
         .store
         .publish_frame(&mut scene.tree, [&mut scene.mount])
         .unwrap();
-    let [request] = batch.actions.as_slice() else {
+    let [request] = batch.actions() else {
         panic!("expected one autoplay request: {batch:?}")
     };
     assert_eq!(request.edit_phase(), Some(EditPhase::Commit));

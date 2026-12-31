@@ -407,10 +407,7 @@ fn invalid_motion_declarations_cannot_partially_patch_a_mount() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let stable = mount.named_node("stable").unwrap();

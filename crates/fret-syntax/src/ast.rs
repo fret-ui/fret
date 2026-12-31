@@ -1,8 +1,11 @@
 //! Typed, source-backed views over the `@fret(1)` concrete syntax tree.
 use crate::{BuiltinDirective, SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken};
 
+/// Typed view of a compatible concrete syntax node.
 pub trait AstNode: Sized {
+    /// Wraps the node if its grammar production matches this view.
     fn cast(node: SyntaxNode) -> Option<Self>;
+    /// Borrows the underlying node with its source and byte range.
     fn syntax(&self) -> &SyntaxNode;
 
     /// Contiguous documentation comments above this syntax node.
@@ -10,10 +13,12 @@ pub trait AstNode: Sized {
         self.syntax().leading_doc_comments()
     }
 
+    /// Finds the declaration’s explicit visibility marker.
     fn visibility(&self) -> Option<PackageVisibility> {
         child(self.syntax())
     }
 
+    /// Iterates declaration suffixes carrying deprecation metadata.
     fn deprecations(&self) -> impl Iterator<Item = DeclSuffix> + '_ {
         children(self.syntax())
     }
@@ -22,6 +27,7 @@ pub trait AstNode: Sized {
 macro_rules! views {
     ($($(#[$attr:meta])* $name:ident),* $(,)?) => {$(
         $(#[$attr])*
+        #[doc = concat!("Source-backed view of [`crate::SyntaxKind::", stringify!($name), "`].")]
         #[derive(Clone, Debug)]
         pub struct $name(SyntaxNode);
 
@@ -239,10 +245,12 @@ pub type Template = Component;
 /// The syntactic place used for an assignment or binding.
 pub type PlaceExpr = Writable;
 
+/// Yields direct children castable to `T` in source order.
 pub fn children<'a, T: AstNode + 'a>(node: &'a SyntaxNode) -> impl Iterator<Item = T> + 'a {
     node.children().filter_map(T::cast)
 }
 
+/// Returns the first direct child castable to `T`.
 pub fn child<T: AstNode>(node: &SyntaxNode) -> Option<T> {
     children(node).next()
 }
@@ -255,6 +263,7 @@ fn direct_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> + '_ {
         })
 }
 
+/// Finds the first direct token of the requested kind.
 pub fn token(node: &SyntaxNode, kind: K) -> Option<SyntaxToken> {
     direct_tokens(node).find(|token| token.kind() == kind)
 }
@@ -270,6 +279,7 @@ fn string_token(node: &SyntaxNode) -> Option<SyntaxToken> {
 macro_rules! accessors {
     ($name:ident, $($method:ident -> $ty:ident),+ $(,)?) => {
         impl $name { $(
+            #[doc = concat!("Returns the first direct [`", stringify!($ty), "`] child, if present.")]
             pub fn $method(&self) -> Option<$ty> { child(self.syntax()) }
         )+ }
     };
@@ -278,6 +288,7 @@ macro_rules! accessors {
 macro_rules! iterators {
     ($name:ident, $($method:ident -> $ty:ident),+ $(,)?) => {
         impl $name { $(
+            #[doc = concat!("Iterates direct [`", stringify!($ty), "`] children in source order.")]
             pub fn $method(&self) -> impl Iterator<Item = $ty> + '_ { children(self.syntax()) }
         )+ }
     };
@@ -358,11 +369,13 @@ iterators!(Module, items -> Item, imports -> Import, reexports -> Reexport, comp
     templates -> Template, tokens -> Tokens, themes -> Theme, skins -> Skin, mod_overrides -> ModOverride);
 accessors!(Module, header -> FretHeader);
 impl FretHeader {
+    /// Returns the numeric token inside the grammar header.
     pub fn revision(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::NumCandidate)
     }
 }
 impl PackageVisibility {
+    /// Whether visibility is explicitly scoped to the package.
     pub fn is_package(&self) -> bool {
         word(self.syntax(), "package")
     }
@@ -372,24 +385,29 @@ accessors!(Import, selection -> ImportList, namespace_alias -> Name);
 accessors!(Reexport, selection -> ImportList);
 iterators!(ImportList, items -> ImportItem);
 impl Import {
+    /// Returns the quoted module path as written.
     pub fn source(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
 }
 impl Reexport {
+    /// Returns the original module path token for the re-export.
     pub fn source(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
 }
 impl ImportItem {
+    /// Returns the name selected from the source module.
     pub fn name(&self) -> Option<Name> {
         child(self.syntax())
     }
+    /// Returns the optional replacement name for this import.
     pub fn alias(&self) -> Option<Name> {
         children(self.syntax()).nth(1)
     }
 }
 impl Name {
+    /// Iterates identifier tokens along the qualified path.
     pub fn segments(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
         direct_tokens(self.syntax()).filter(|token| token.kind() == K::Ident)
     }
@@ -397,6 +415,7 @@ impl Name {
 iterators!(Name, turbofishes -> Turbofish);
 accessors!(Turbofish, arguments -> TypeArgs);
 impl SurfaceKey {
+    /// Returns the identifier spelling this surface key.
     pub fn identifier(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
     }
@@ -405,17 +424,20 @@ impl SurfaceKey {
 accessors!(TypeAlias, name -> Name, type_params -> TypeParams, type_expr -> TypeExpr);
 accessors!(TypeExpr, name -> Name, arguments -> TypeArgs, tuple -> TupleType, grouping -> ParenType);
 impl TypeExpr {
+    /// Whether the type carries a `?` suffix.
     pub fn is_nullable(&self) -> bool {
         token(self.syntax(), K::Question).is_some()
     }
 }
 impl TypeParams {
+    /// Iterates declared type parameter identifiers in order.
     pub fn names(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
         direct_tokens(self.syntax()).filter(|token| token.kind() == K::Ident)
     }
 }
 iterators!(TypeArgs, types -> TypeExpr, slices -> RootCapability);
 impl TypeArgs {
+    /// Yields capability names, including those inside filtered slices.
     pub fn capabilities(&self) -> impl Iterator<Item = Name> + '_ {
         self.syntax()
             .children()
@@ -447,9 +469,11 @@ accessors!(PureBlock, tail -> Expr);
 iterators!(PureBlock, bindings -> Let);
 
 impl Tokens {
+    /// Returns the declared token schema name.
     pub fn name(&self) -> Option<Name> {
         child(self.syntax())
     }
+    /// Returns the optional alias following the schema name.
     pub fn alias(&self) -> Option<Name> {
         children(self.syntax()).nth(1)
     }
@@ -459,6 +483,7 @@ accessors!(TokenField, key -> TokenKey, type_expr -> TypeExpr, value -> Expr);
 accessors!(TokenGroup, key -> TokenKey);
 iterators!(TokenGroup, fields -> TokenField, groups -> TokenGroup);
 impl TokenKey {
+    /// Returns the identifier or quoted key without decoding it.
     pub fn spelling(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident).or_else(|| string_token(self.syntax()))
     }
@@ -469,12 +494,15 @@ impl Theme {
         child::<SurfaceKey>(self.syntax()).is_some()
     }
 
+    /// Returns the declared theme name.
     pub fn name(&self) -> Option<Name> {
         child(self.syntax())
     }
+    /// Returns the token schema named by the theme.
     pub fn schema(&self) -> Option<Name> {
         children(self.syntax()).nth(1)
     }
+    /// Returns the inherited theme name when specified.
     pub fn base(&self) -> Option<Name> {
         children(self.syntax()).nth(2)
     }
@@ -500,9 +528,11 @@ impl Module {
 
 accessors!(Extern, name -> Name, type_expr -> TypeExpr);
 impl Extern {
+    /// Whether this host binding carries the `readonly` modifier.
     pub fn is_readonly(&self) -> bool {
         word(self.syntax(), "readonly")
     }
+    /// Returns the explicit host key string before decoding.
     pub fn host_name(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
@@ -513,6 +543,7 @@ impl Extern {
 }
 accessors!(Action, name -> Name, payload -> PayloadDecl);
 impl Action {
+    /// Returns the action’s explicit host key string before decoding.
     pub fn host_name(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
@@ -556,6 +587,7 @@ accessors!(PureAlias, pattern -> LetPattern, type_expr -> TypeExpr, expression -
 accessors!(LetPattern, binder -> LocalBind);
 iterators!(LetPattern, elements -> LetPattern);
 impl LocalBind {
+    /// Returns the identifier introduced by this binding.
     pub fn identifier(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
     }
@@ -585,6 +617,7 @@ accessors!(Keyframes, name -> Name);
 iterators!(Keyframes, frames -> Frame);
 iterators!(Frame, properties -> Property, emissions -> EmitOp);
 impl Frame {
+    /// Returns the `from`, `to` or percentage token locating this frame.
     pub fn position(&self) -> Option<SyntaxToken> {
         direct_tokens(self.syntax())
             .find(|token| matches!(token.kind(), K::Ident | K::NumCandidate))
@@ -593,9 +626,11 @@ impl Frame {
 accessors!(Choreo, name -> Name, condition -> Expr);
 iterators!(Choreo, edges -> Edge);
 impl Edge {
+    /// Returns the source states of the transition.
     pub fn from(&self) -> Option<EdgeStates> {
         child(self.syntax())
     }
+    /// Returns the destination states of the transition.
     pub fn to(&self) -> Option<EdgeStates> {
         children(self.syntax()).nth(1)
     }
@@ -603,6 +638,7 @@ impl Edge {
 iterators!(Edge, handoffs -> Handoff, cues -> MotionCue, targets -> MotionTarget);
 iterators!(EdgeStates, states -> EdgeState);
 impl EdgeStates {
+    /// Whether `*` matches any state at this endpoint.
     pub fn is_wildcard(&self) -> bool {
         token(self.syntax(), K::Star).is_some()
     }
@@ -617,6 +653,7 @@ accessors!(Track, frames -> Name, property -> SurfaceKey, offset -> TrackOffset)
 iterators!(Track, fields -> TrackField);
 accessors!(TrackField, value -> Expr);
 impl TrackField {
+    /// Returns the name of the timing or playback option.
     pub fn key(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
     }
@@ -628,10 +665,12 @@ iterators!(Keymap, directives -> Directive);
 accessors!(Component, name -> Name, type_params -> TypeParams, parameters -> CompParams,
     wraps -> WrapsClause, body -> ComponentBody);
 impl Component {
+    /// Iterates recursion bounds attached to this component.
     pub fn max_depths(&self) -> impl Iterator<Item = MaxDepth> + '_ {
         children(self.syntax())
     }
 
+    /// Visits direct items in the component body.
     pub fn items(&self) -> impl Iterator<Item = Item> {
         self.body()
             .into_iter()
@@ -640,6 +679,7 @@ impl Component {
 }
 accessors!(MaxDepth, remaining -> Name);
 impl MaxDepth {
+    /// Parses the declared recursion limit if it fits in a byte.
     pub fn limit(&self) -> Option<u8> {
         token(self.syntax(), K::NumCandidate)?.text().parse().ok()
     }
@@ -651,26 +691,36 @@ iterators!(ComponentBody, items -> Item, state_scopes -> StateScope);
 accessors!(Event, name -> Name, payload -> PayloadDecl);
 accessors!(Out, name -> Name, type_expr -> TypeExpr, expression -> Expr, pure_block -> PureBlock);
 
+/// How a component parameter receives values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamMode {
+    /// Ordinary value supplied by the caller.
     Input,
+    /// Writable channel shared with the caller.
     Inout,
+    /// Forwarded root properties introduced by `...`.
     RootProps,
 }
 /// Ownership of an `inout` parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InoutKind {
+    /// Caller supplies the writable binding without a default.
     Controlled,
+    /// Optional `inout?` channel forwarded when present.
     Relay,
+    /// Default creates local storage through `state(...)`.
     LocalState,
+    /// Default expression outside the recognized local state form.
     RawDefault,
 }
 
 impl Param {
+    /// Whether the parameter carries the optional channel marker.
     pub fn is_optional_inout(&self) -> bool {
         token(self.syntax(), K::Question).is_some()
     }
 
+    /// Classifies channel ownership, returning `None` for other parameters.
     pub fn inout_kind(&self) -> Option<InoutKind> {
         match self.mode() {
             ParamMode::Input | ParamMode::RootProps => None,
@@ -701,6 +751,7 @@ impl Param {
         arg.value()
     }
 
+    /// Distinguishes ordinary inputs, writable channels and root property spreads.
     pub fn mode(&self) -> ParamMode {
         if token(self.syntax(), K::Ellipsis).is_some() {
             ParamMode::RootProps
@@ -716,6 +767,7 @@ accessors!(Node, name -> Name, reference -> Ref, actuals -> Actuals, body -> Nod
 iterators!(Node, parts -> PartSpec, state_scopes -> StateScope);
 accessors!(StateScope, name -> Name, body -> Body);
 impl Node {
+    /// Visits directives in the argument list followed by direct node attachments.
     pub fn directives(&self) -> impl Iterator<Item = DirectiveAttachment> {
         self.actuals()
             .into_iter()
@@ -728,6 +780,7 @@ impl Node {
             .chain(self.0.children().filter_map(DirectiveAttachment::cast))
     }
 
+    /// Visits direct items in the node body.
     pub fn items(&self) -> impl Iterator<Item = Item> {
         self.body()
             .into_iter()
@@ -736,6 +789,7 @@ impl Node {
 }
 iterators!(NodeBody, items -> Item, skin_matches -> SkinMatch, whens -> WhenBlock, state_scopes -> StateScope);
 impl NodeBody {
+    /// Flattens individual and grouped slot exports in source order.
     pub fn exported_slots(&self) -> impl Iterator<Item = ExportSlot> + '_ {
         self.syntax().children().flat_map(|node| {
             let group = (node.kind() == K::ExportSlotGroup).then(|| node.clone().into_children());
@@ -745,6 +799,7 @@ impl NodeBody {
         })
     }
 
+    /// Flattens individual and grouped part exports in source order.
     pub fn exported_parts(&self) -> impl Iterator<Item = ExportPart> {
         self.syntax().children().flat_map(|node| {
             if node.kind() == K::ExportPartGroup {
@@ -755,6 +810,7 @@ impl NodeBody {
         })
     }
 
+    /// Flattens individual and grouped event exports in source order.
     pub fn exported_events(&self) -> impl Iterator<Item = ExportOn> {
         self.syntax().children().flat_map(|node| {
             if node.kind() == K::ExportOnGroup {
@@ -766,6 +822,7 @@ impl NodeBody {
     }
 }
 impl Ref {
+    /// Returns the handle identifier following `&`.
     pub fn name(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
     }
@@ -780,6 +837,7 @@ iterators!(Policy, choices -> SurfaceKey);
 accessors!(Writable, root -> Name);
 iterators!(Writable, fields -> PlaceField, indices -> PlaceIndex);
 impl PlaceField {
+    /// Returns the field selected on the writable place.
     pub fn member(&self) -> Option<SyntaxToken> {
         member_token(self.syntax())
     }
@@ -787,10 +845,14 @@ impl PlaceField {
 accessors!(PlaceIndex, index -> Expr);
 iterators!(ChannelTarget, places -> Writable);
 
+/// Data flow requested by a binding operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingMode {
+    /// Read a value through `:`.
     Read,
+    /// Bind a writable place through `<=>`.
     Write,
+    /// Forward an optional channel through `<=>?`.
     Forward,
 }
 impl BindingMode {
@@ -806,15 +868,18 @@ impl BindingMode {
     }
 }
 impl Binding {
+    /// Classifies the binding operator if present.
     pub fn mode(&self) -> Option<BindingMode> {
         BindingMode::from_syntax(self.syntax())
     }
 }
 accessors!(PartSpec, name -> SurfaceKey, capabilities -> TypeArgs);
 impl PartSpec {
+    /// Whether this part is explicitly exported.
     pub fn is_exported(&self) -> bool {
         word(self.syntax(), "export")
     }
+    /// Returns the second part key when an inner part is specified.
     pub fn inner_part(&self) -> Option<SurfaceKey> {
         children(self.syntax()).nth(1)
     }
@@ -822,6 +887,7 @@ impl PartSpec {
 accessors!(OverridePart, name -> SurfaceKey, body -> SkinLeafBody);
 accessors!(ExportPart, name -> SurfaceKey, capabilities -> TypeArgs);
 impl ExportPart {
+    /// Resolves the inner part key, falling back to the unaliased export name.
     pub fn inner_part(&self) -> Option<SurfaceKey> {
         if token(self.syntax(), K::Eq).is_some() {
             children(self.syntax()).nth(1)
@@ -835,9 +901,11 @@ iterators!(ExportOnGroup, events -> ExportOn);
 iterators!(ExportSlotGroup, slots -> ExportSlot);
 accessors!(ExportSlot, name -> SurfaceKey);
 impl ExportSlot {
+    /// Whether the export uses the default slot form.
     pub fn is_default(&self) -> bool {
         word(self.syntax(), "slot") && self.name().is_none()
     }
+    /// Resolves the inner slot key for an aliased or direct export.
     pub fn inner_slot(&self) -> Option<SurfaceKey> {
         if token(self.syntax(), K::Eq).is_some() {
             children(self.syntax()).nth(1)
@@ -848,6 +916,7 @@ impl ExportSlot {
 }
 accessors!(ExportOn, name -> SurfaceKey);
 impl ExportOn {
+    /// Resolves the inner event key for an aliased or direct export.
     pub fn inner_event(&self) -> Option<SurfaceKey> {
         if token(self.syntax(), K::Eq).is_some() {
             children(self.syntax()).nth(1)
@@ -859,6 +928,7 @@ impl ExportOn {
 accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
 accessors!(SlotDelegation, name -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 impl SlotDelegation {
+    /// Returns the delegated name or inherits it from the enclosing fill.
     pub fn outer_name(&self) -> Option<SurfaceKey> {
         self.name()
     }
@@ -866,6 +936,7 @@ impl SlotDelegation {
 iterators!(FillSlot, arguments -> FillArg);
 accessors!(FillArg, key -> SurfaceKey, binder -> LocalBind);
 impl FillArg {
+    /// Whether the fill argument enables relay with `true`.
     pub fn is_relay(&self) -> bool {
         word(self.syntax(), "true")
     }
@@ -874,9 +945,11 @@ accessors!(Slot, key -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 iterators!(SlotArgs, arguments -> SlotHeadArg);
 accessors!(SlotHeadArg, expression -> Expr, key -> SurfaceKey, reference -> Ref, parameter -> Name);
 impl SlotHeadArg {
+    /// Returns the part key following the argument key.
     pub fn part(&self) -> Option<SurfaceKey> {
         children(self.syntax()).nth(1)
     }
+    /// Whether the slot argument enables anchoring with `true`.
     pub fn is_anchor(&self) -> bool {
         word(self.syntax(), "true")
     }
@@ -899,6 +972,7 @@ accessors!(ForNode, source -> ForSource, body -> Body);
 iterators!(ForNode, patterns -> LetPattern, directives -> DirectiveAttachment);
 accessors!(ForSource, iterable -> Expr, virtualization -> DirectiveAttachment);
 impl ForSource {
+    /// Returns the iteration key expression following the iterable.
     pub fn key_expression(&self) -> Option<Expr> {
         children(self.syntax()).nth(1)
     }
@@ -913,9 +987,11 @@ impl Provide {
 }
 accessors!(Consume, context -> Name, type_expr -> TypeExpr, default_value -> Expr);
 impl Consume {
+    /// Returns the local name introduced for the consumed context.
     pub fn local_name(&self) -> Option<Name> {
         children(self.syntax()).nth(1)
     }
+    /// Whether the context is consumed as a writable channel.
     pub fn is_inout(&self) -> bool {
         word(self.syntax(), "inout")
     }
@@ -924,12 +1000,14 @@ impl Consume {
 accessors!(On, event -> EventKey, handler -> Handler, emission -> EmitOp, set -> SetOp);
 iterators!(On, binding_fields -> BindField);
 impl EventKey {
+    /// Returns the identifier naming the subscribed event.
     pub fn identifier(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
     }
 }
 accessors!(BindField, key -> SurfaceKey, binder -> LocalBind);
 impl BindField {
+    /// Whether `...` captures the remaining payload fields.
     pub fn is_rest(&self) -> bool {
         token(self.syntax(), K::Ellipsis).is_some()
     }
@@ -951,6 +1029,7 @@ iterators!(TuplePattern, elements -> Pattern);
 iterators!(DotCase, arguments -> PatArg);
 accessors!(PatArg, key -> SurfaceKey, pattern -> Pattern);
 impl PatArg {
+    /// Whether `...` matches remaining case arguments.
     pub fn is_rest(&self) -> bool {
         token(self.syntax(), K::Ellipsis).is_some()
     }
@@ -959,6 +1038,7 @@ impl PatArg {
 accessors!(Directive, attachment -> DirectiveAttachment);
 accessors!(DirectiveAttachment, key -> SurfaceKey, payload -> DirectivePayload);
 impl DirectiveAttachment {
+    /// Whether the attachment is the built-in `@item_group`.
     pub fn is_item_group(&self) -> bool {
         self.builtin() == Some(BuiltinDirective::ItemGroup)
     }
@@ -980,10 +1060,12 @@ impl DirectiveAttachment {
         path.name()
     }
 
+    /// Finds the first nested patch argument in the payload.
     pub fn theme_patch(&self) -> Option<ThemePatch> {
         self.payload()?.arguments().find_map(|arg| arg.patch())
     }
 
+    /// Resolves the directive key against the built-in vocabulary.
     pub fn builtin(&self) -> Option<BuiltinDirective> {
         BuiltinDirective::from_name(self.key()?.identifier()?.text())
     }
@@ -993,6 +1075,7 @@ accessors!(DirectivePayload, virtual_adapter -> Expr);
 iterators!(ThemePatch, entries -> ThemePatchEntry);
 accessors!(ThemePatchEntry, path -> TokenPath, group -> ThemePatch, value -> Expr);
 impl ThemePatchEntry {
+    /// Whether the token path starts with `$`.
     pub fn has_dollar(&self) -> bool {
         token(self.syntax(), K::Dollar).is_some()
     }
@@ -1000,6 +1083,7 @@ impl ThemePatchEntry {
 iterators!(DirectivePayload, arguments -> Arg, virtual_options -> VirtualOpt, deprecation_fields -> DeprecatedField);
 accessors!(DeprecatedField, key -> SurfaceKey);
 impl DeprecatedField {
+    /// Returns the original string token for the deprecation field.
     pub fn value(&self) -> Option<SyntaxToken> {
         string_token(self.syntax())
     }
@@ -1007,8 +1091,14 @@ impl DeprecatedField {
 
 macro_rules! alternatives {
     ($name:ident { $($variant:ident => $ty:ident),+ $(,)? }) => {
+        #[doc = concat!("Alternative syntax forms accepted by the `", stringify!($name), "` view.")]
         #[derive(Clone, Debug)]
-        pub enum $name { $($variant($ty)),+ }
+        pub enum $name {
+            $(
+                #[doc = concat!("Wraps the [`", stringify!($ty), "`] production.")]
+                $variant($ty)
+            ),+
+        }
 
         impl AstNode for $name {
             fn cast(node: SyntaxNode) -> Option<Self> {
@@ -1057,29 +1147,35 @@ iterators!(CallExpr, arguments -> Arg);
 accessors!(Arg, key -> SurfaceKey, value -> Expr, patch -> ThemePatch);
 iterators!(DotEnum, arguments -> Arg);
 impl DotEnum {
+    /// Returns the variant selected by the shorthand constructor.
     pub fn member(&self) -> Option<SyntaxToken> {
         member_token(self.syntax())
     }
 }
 impl DotCase {
+    /// Returns the variant selected by the shorthand pattern.
     pub fn member(&self) -> Option<SyntaxToken> {
         member_token(self.syntax())
     }
 }
 impl EdgeState {
+    /// Returns the direct boolean or variant identifier at this endpoint.
     pub fn value_token(&self) -> Option<SyntaxToken> {
         token(self.syntax(), K::Ident)
     }
 }
 impl Case {
+    /// Whether a minus sign precedes the case literal.
     pub fn is_negative(&self) -> bool {
         token(self.syntax(), K::Minus).is_some()
     }
+    /// Returns the literal token independently of its sign.
     pub fn literal(&self) -> Option<SyntaxToken> {
         literal_token(self.syntax())
     }
 }
 impl LiteralExpr {
+    /// Returns the original scalar token without decoding it.
     pub fn value(&self) -> Option<SyntaxToken> {
         literal_token(self.syntax())
     }
@@ -1097,12 +1193,16 @@ fn member_token(node: &SyntaxNode) -> Option<SyntaxToken> {
 }
 
 accessors!(Query, path -> TokenPath);
+/// Projection following a token path head.
 #[derive(Clone, Debug)]
 pub enum TokenSegment {
+    /// Named member selected by a dot.
     Field(SurfaceKey),
+    /// Quoted key retained with its delimiters.
     StringIndex(SyntaxToken),
 }
 impl TokenPath {
+    /// Iterates name and key tokens forming the path head.
     pub fn head(&self) -> impl Iterator<Item = SyntaxToken> + '_ {
         self.syntax()
             .children_with_tokens()
@@ -1112,6 +1212,7 @@ impl TokenPath {
                 _ => None,
             })
     }
+    /// Iterates field and quoted index projections in source order.
     pub fn segments(&self) -> impl Iterator<Item = TokenSegment> + '_ {
         self.syntax()
             .children_with_tokens()
@@ -1129,13 +1230,17 @@ accessors!(ParenExpr, expression -> Expr);
 iterators!(TupleExpr, elements -> Expr);
 iterators!(ListExpr, elements -> Expr, spreads -> ListSpread);
 impl ListExpr {
+    /// Visits elements and spreads in their original order.
     pub fn items(&self) -> impl Iterator<Item = ListItem> + '_ {
         children(self.syntax())
     }
 }
+/// Entry in a list literal before spread expansion.
 #[derive(Clone, Debug)]
 pub enum ListItem {
+    /// Expression contributing a single element.
     Value(Expr),
+    /// Expression spliced into the enclosing list.
     Spread(ListSpread),
 }
 impl AstNode for ListItem {
@@ -1164,6 +1269,7 @@ iterators!(TernaryExpr, operands -> Expr);
 iterators!(BinaryExpr, operands -> Expr);
 accessors!(PrefixExpr, operand -> Expr);
 impl BinaryExpr {
+    /// Returns the infix operator between operands.
     pub fn operator(&self) -> Option<SyntaxToken> {
         direct_tokens(self.syntax()).find(|token| {
             matches!(
@@ -1187,6 +1293,7 @@ impl BinaryExpr {
     }
 }
 impl PrefixExpr {
+    /// Returns the unary operator preceding the operand.
     pub fn operator(&self) -> Option<SyntaxToken> {
         direct_tokens(self.syntax()).find(|token| matches!(token.kind(), K::Bang | K::Minus))
     }
@@ -1219,20 +1326,25 @@ impl PostfixField {
         names.next().is_none().then_some(name)
     }
 
+    /// Whether member access uses optional chaining.
     pub fn is_optional(&self) -> bool {
         token(self.syntax(), K::QuestionDot).is_some()
     }
+    /// Returns the selected member token.
     pub fn member(&self) -> Option<SyntaxToken> {
         member_token(self.syntax())
     }
 }
 impl PostfixIndex {
+    /// Whether the subscript uses optional chaining.
     pub fn is_optional(&self) -> bool {
         token(self.syntax(), K::QuestionDot).is_some()
     }
+    /// Returns the expression being indexed.
     pub fn receiver(&self) -> Option<Expr> {
         child(self.syntax())
     }
+    /// Returns the subscript expression after the receiver.
     pub fn index(&self) -> Option<Expr> {
         children(self.syntax()).nth(1)
     }
@@ -1241,9 +1353,11 @@ iterators!(FmtString, interpolations -> Interpolation);
 /// A source-backed segment of a format string.
 #[derive(Clone, Debug)]
 pub enum FmtPart {
+    /// Unescaped run of literal text.
     Text(SyntaxToken),
     /// A doubled brace or a backslash escape in its original spelling.
     Escape(SyntaxToken),
+    /// Embedded expression and optional formatting precision.
     Interpolation(Interpolation),
 }
 impl FmtString {
@@ -1263,6 +1377,7 @@ impl FmtString {
 }
 accessors!(Interpolation, expression -> Expr);
 impl Interpolation {
+    /// Parses the requested fractional digit count in `0..=18`.
     pub fn precision(&self) -> Option<u8> {
         token(self.syntax(), K::FmtPrecision)?
             .text()

@@ -30,14 +30,13 @@ export component Main() {
 "#;
 
 fn seats() -> MountOptions {
-    MountOptions {
-        input_roles: vec![
+    MountOptions::default().with(|options| {
+        options.input_roles = vec![
             ("hud".into(), SeatId(1)),
             ("player".into(), SeatId(2)),
             ("inactive".into(), SeatId(3)),
-        ],
-        ..MountOptions::default()
-    }
+        ]
+    })
 }
 
 #[test]

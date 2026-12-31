@@ -143,6 +143,7 @@ impl ColorPickerParts {
     /// Register this tag for Studio components declaring `wraps headless::ColorPicker`.
     pub const STUDIO_TAG: CustomTagSpec = Self::tag("color_picker");
 
+    /// Part descriptors used to validate an authored picker skin.
     pub const SPECS: &'static [PartSpec] = &[
         one("plane"),
         optional("plane_saturation"),
@@ -175,6 +176,7 @@ impl ColorPickerParts {
         optional("close"),
     ];
 
+    /// Builds the picker attachment contract under a host-selected tag name.
     pub const fn tag(tag: &'static str) -> CustomTagSpec {
         CustomTagSpec::new(tag, PROPS)
             .with_properties(LAYER_PROPS)
@@ -321,6 +323,7 @@ impl ColorPickerParts {
         })
     }
 
+    /// Returns the mounted node that owns the picker parts.
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -451,23 +454,32 @@ pub(crate) fn studio_view_if_open(store: &DataStore, path: PathId) -> Option<UiV
         .then(|| value.clone())
 }
 
+/// Failure to attach a picker skin or exchange values with its bindings.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ColorSkinError {
+    /// The attachment is stale or belongs to a different tree or store.
     #[error("the color picker requires a live attachment in this tree and store")]
     Attachment,
+    /// The skin omitted the named required part.
     #[error("the color picker is missing part `{0}`")]
     MissingPart(&'static str),
+    /// More than one node claims the named part.
     #[error("the color picker has more than one `{0}` part")]
     DuplicatePart(&'static str),
+    /// The named port lacks a writable mount-local record.
     #[error("the color picker requires a writable mount-local record for `{0}`")]
     Port(&'static str),
+    /// The text editor needs its own mount-local string committed on Enter.
     #[error("color picker part `{0}` requires its own mount-local string with `using .enter`")]
     TextPort(&'static str),
+    /// The requested editor channel is unknown.
     #[error("unknown color picker channel `{0}`")]
     Channel(String),
+    /// The bound store path rejected the new color.
     #[error("the bound store path did not accept the color picker write")]
     ValueBinding,
+    /// A color conversion or numeric edit failed validation.
     #[error(transparent)]
     Color(#[from] ColorValueError),
 }
@@ -475,17 +487,65 @@ pub enum ColorSkinError {
 /// A picker edit the application can preview or route to its document transaction sink.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorEdit {
-    pub tx: TransactionId,
-    pub phase: EditPhase,
-    pub kind: ColorEditKind,
-    pub before: Color,
-    pub after: Color,
+    pub(crate) tx: TransactionId,
+    pub(crate) phase: EditPhase,
+    pub(crate) kind: ColorEditKind,
+    pub(crate) before: Color,
+    pub(crate) after: Color,
 }
 
+impl ColorEdit {
+    /// Describes one phase of a color transaction relative to its original baseline.
+    pub fn new(
+        tx: TransactionId,
+        phase: EditPhase,
+        kind: ColorEditKind,
+        before: Color,
+        after: Color,
+    ) -> Self {
+        Self {
+            tx,
+            phase,
+            kind,
+            before,
+            after,
+        }
+    }
+
+    /// Identity shared by the phases of one edit.
+    pub fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
+    /// Stage of the edit used to preview, commit, or cancel the change.
+    pub fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
+    /// How the host should apply this edit across selected targets.
+    pub fn kind(&self) -> ColorEditKind {
+        self.kind
+    }
+
+    /// Linear color at the edit baseline.
+    pub fn before(&self) -> Color {
+        self.before
+    }
+
+    /// Proposed linear color for this phase.
+    pub fn after(&self) -> Color {
+        self.after
+    }
+}
+
+/// Scope of a picker change when applying it to a document selection.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColorEditKind {
+    /// Continuous picker interaction spanning multiple edit phases.
     Session,
+    /// Color obtained from a host pixel sample.
     Eyedropper,
+    /// Discrete color change applied in one operation.
     OneShot,
     /// Maps each selected color on its own exposure-normalized base.
     MapGamut(Gamut),
@@ -493,11 +553,14 @@ pub enum ColorEditKind {
     RgbOnly,
     /// Sets only alpha. `session` is true for a continuous track edit.
     Alpha {
+        /// True while editing alpha through a continuous gesture.
         session: bool,
     },
     /// Adjusts each target by the cumulative number of EV stops from the edit baseline.
     Exposure {
+        /// True for a continuous exposure gesture.
         session: bool,
+        /// Cumulative exposure change in binary stops.
         stops: f64,
     },
 }
@@ -510,12 +573,17 @@ pub struct EyedropperRequest {
     pub id: TransactionId,
 }
 
+/// Notification queued for the host by the picker controller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum ColorPickerEvent {
+    /// Preview, commit, or cancellation to route to the edit target.
     Edit(ColorEdit),
+    /// Start host sampling and retain this request for completion.
     EyedropperRequested(EyedropperRequest),
+    /// Stop sampling for this request and discard outstanding results.
     EyedropperCancelled(EyedropperRequest),
+    /// The picker has closed and released its interaction state.
     Closed,
 }
 
@@ -523,12 +591,17 @@ pub enum ColorPickerEvent {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ColorSettlement {
+    /// Whether the batch changed the document.
     pub changed: bool,
+    /// Whether the picker closed during settlement.
     pub closed: bool,
+    /// Whether the inspector projection needs refreshing.
     pub refresh: bool,
+    /// Rejection to surface after processing the batch, if any.
     pub issue: Option<crate::WriteRejection>,
 }
 
+/// Coordinates a mounted skin, editable color state, and pending host events.
 #[derive(Debug)]
 pub struct ColorPickerController {
     parts: ColorPickerParts,
@@ -679,9 +752,11 @@ impl ColorPickerController {
         Ok(())
     }
 
+    /// Borrows the validated nodes and bindings for this attachment.
     pub fn parts(&self) -> &ColorPickerParts {
         &self.parts
     }
+    /// Borrows the current working color and palette state.
     pub fn picker(&self) -> &ColorPicker {
         &self.picker
     }
@@ -699,6 +774,7 @@ impl ColorPickerController {
         self.picker
     }
 
+    /// Removes pending host notifications in emission order.
     pub fn drain_events(&mut self) -> impl Iterator<Item = ColorPickerEvent> + '_ {
         self.events.drain(..)
     }
@@ -868,16 +944,16 @@ impl ColorPickerController {
             root,
             &kind,
             input,
-            AuthoredEdit {
-                tx: edit.tx,
-                phase: edit.phase,
+            AuthoredEdit::new(
                 mode,
-                reason: if session {
+                edit.phase,
+                if session {
                     ChangeReason::Drag
                 } else {
                     ChangeReason::Programmatic
                 },
-            },
+                edit.tx,
+            ),
         );
         if edit.phase == EditPhase::Cancel {
             let cancel = EventKind::named("cancel");
@@ -1145,7 +1221,7 @@ impl ColorPickerController {
             });
         }
         if phase != EditPhase::Begin {
-            let value = match published.edit.as_ref().map(|e| &e.mode) {
+            let value = match published.edit.as_ref().map(|e| e.mode()) {
                 Some(mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_))) => mode
                     .apply_to(&UiValue::F64(self.picker.number(field)))
                     .and_then(|n| n.as_f64()),
@@ -1247,6 +1323,7 @@ impl ColorPickerController {
         self.publish_swatches(store)
     }
 
+    /// Enables picker input and publishes the initial state if currently closed.
     pub fn open(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), ColorSkinError> {
         self.require_live(tree, store)?;
         if !self.open {
@@ -1483,7 +1560,7 @@ impl ColorPickerController {
             };
             let writer = stamp
                 .and_then(|stamp| stamp.edit.as_ref())
-                .and_then(|proposal| proposal.writer)
+                .and_then(|proposal| proposal.writer())
                 .unwrap_or_else(|| store.writer_authority(path));
             if editor.node != source
                 || surface_occupant.node != surface.root
@@ -1526,7 +1603,7 @@ impl ColorPickerController {
                 }
                 continue;
             };
-            let SettlementOutcome::Applied { revision } = receipt.outcome else {
+            let SettlementOutcome::Applied { revision } = receipt.outcome() else {
                 continue;
             };
             if self.has_active_edit()

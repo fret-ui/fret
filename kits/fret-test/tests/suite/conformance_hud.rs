@@ -67,10 +67,10 @@ fn touch<'a>(
         root,
         event.clone(),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(TOUCHSCREEN),
-            collect_gestures: collect,
-        },
+        PointerDispatchOptions::default().with(|options| {
+            options.device = Some(TOUCHSCREEN);
+            options.collect_gestures = collect;
+        }),
     );
     ui.base.route_input(
         &mut ui.tree,
@@ -318,11 +318,10 @@ export component Scene() {
 }
 "#,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(scaled),
-            input_roles: vec![("player_one".into(), P1), ("player_two".into(), P2)],
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| {
+            options.environment = EnvironmentScope::Initial(scaled);
+            options.input_roles = vec![("player_one".into(), P1), ("player_two".into(), P2)];
+        }),
     );
     ui.set_viewport(scaled.viewport);
     present(&mut ui);

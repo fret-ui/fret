@@ -242,6 +242,7 @@ pub enum WireEdgeKind {
 }
 
 impl WireEdgeKind {
+    /// Decodes a sparse relationship tag, rejecting unknown values.
     #[inline]
     pub const fn from_u8(raw: u8) -> Option<Self> {
         match raw {
@@ -258,8 +259,11 @@ impl WireEdgeKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct WireAttachmentRow {
+    /// Template containing the attached node.
     pub owner_id: u16,
+    /// Nominal controller and role assigned to the node.
     pub wire: WireAttachment,
+    /// Preorder index of the attached record.
     pub record_index: u32,
 }
 
@@ -267,11 +271,17 @@ pub struct WireAttachmentRow {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct WireSparseEdge {
+    /// Template containing this relationship.
     pub owner_id: u16,
+    /// Controller role at the origin of the edge.
     pub source_wire: WireAttachment,
+    /// Controller role at the destination of the edge.
     pub target_wire: WireAttachment,
+    /// Relationship between the two roles.
     pub kind: WireEdgeKind,
+    /// Edge modifiers restricted to the supported bit mask.
     pub flags: u8,
+    /// Preorder index of the node associated with this edge.
     pub node_record_index: u32,
 }
 
@@ -285,16 +295,19 @@ pub struct VerifiedControllerWireTable<'a> {
 }
 
 impl<'a> VerifiedControllerWireTable<'a> {
+    /// Returns the number of controller role assignments.
     #[inline]
     pub const fn attachment_count(&self) -> u32 {
         self.attachment_count
     }
 
+    /// Returns the number of explicit role relationships.
     #[inline]
     pub const fn sparse_edge_count(&self) -> u32 {
         self.sparse_edge_count
     }
 
+    /// Decodes an attachment by zero-based row index.
     pub fn attachment(&self, idx: usize) -> Option<WireAttachmentRow> {
         let off = idx.checked_mul(WIRE_ATTACHMENT_ROW_LEN)?;
         let raw = SafeBytes(self.attachment_bytes).slice(off, WIRE_ATTACHMENT_ROW_LEN)?;
@@ -309,6 +322,7 @@ impl<'a> VerifiedControllerWireTable<'a> {
         })
     }
 
+    /// Decodes a relationship by zero-based row index.
     pub fn sparse_edge(&self, idx: usize) -> Option<WireSparseEdge> {
         let off = idx.checked_mul(WIRE_SPARSE_EDGE_LEN)?;
         let raw = SafeBytes(self.sparse_edge_bytes).slice(off, WIRE_SPARSE_EDGE_LEN)?;

@@ -105,11 +105,15 @@ action save(String) = "save"
             .unwrap()
             .unwrap();
         assert_eq!(ui.store.get(notes).unwrap().as_str(), Some(draft.as_str()));
-        assert!(batch.settlements.iter().any(|receipt| {
-            receipt.occupant == editor
-                && matches!(receipt.outcome, SettlementOutcome::Applied { .. })
+        assert!(batch.settlements().iter().any(|receipt| {
+            receipt.occupant() == editor
+                && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
         }));
-        let actions: Vec<_> = batch.actions.iter().map(|action| &action.action).collect();
+        let actions: Vec<_> = batch
+            .actions()
+            .iter()
+            .map(|action| &action.action)
+            .collect();
         assert!(
             matches!(actions.as_slice(), [
             UiAction::Trigger { action, payload: Some(value), .. }

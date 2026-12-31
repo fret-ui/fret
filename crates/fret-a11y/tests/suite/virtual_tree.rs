@@ -154,10 +154,7 @@ fn validated_expand_cannot_reach_a_different_row_in_the_same_slot() {
     assert!(ui.view().row_node("folder-b").is_none());
     let mut projection = Accessibility::default();
     projection.set_active(true);
-    let graft = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let graft = GraftTarget::new(TreeId::ROOT, 1.0);
     let _ = projection.update(&ui.tree, ui.root, &mut ui.text, graft);
     let origin = projection.published_id(slot).unwrap();
     let expand = |tree: &mut UiTree, id| {
@@ -230,10 +227,7 @@ fn ten_thousand_model_rows_keep_selection_and_accesskit_hierarchy_after_recyclin
     let parent = ui.view().row_node("parent").unwrap();
     let mut projection = Accessibility::default();
     projection.set_active(true);
-    let target = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(TreeId::ROOT, 1.0);
     let [initial]: [_; 1] = projection
         .update(&ui.tree, ui.root, &mut ui.text, target)
         .try_into()

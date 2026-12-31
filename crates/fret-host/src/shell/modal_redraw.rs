@@ -1,14 +1,16 @@
 //! Win32's move/size loop dispatches WM_PAINT but skips winit's about_to_wait.
 //! AppKit schedules its run-loop timer in common modes, including tracking.
 
+use fret_platform_windows::modal_redraw::{
+    arm_thread_timer, cancel_thread_timer, in_move_size_loop,
+};
 use std::{
-    cell::RefCell,
+    rc::Rc,
     sync::{Arc, Condvar, Mutex, Weak},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use winit::window::Window;
-use winsafe::{HWND, co, prelude::Handle};
 
 const GRACE: Duration = Duration::from_millis(2);
 
@@ -31,9 +33,9 @@ impl ModalRedraw {
         let mut state = crate::worker::lock_recover(lock);
         state.schedule(window, deadline);
         if state.update_timer(
-            |at| arm_timer(at, &worker.shared),
+            |at| arm_timer(at, &worker.on_timer),
             |id| {
-                cancel_timer(id);
+                cancel_thread_timer(id);
             },
         ) {
             changed.notify_one();
@@ -100,52 +102,41 @@ impl<T: ?Sized> Schedule<T> {
 
 type Shared = (Mutex<Schedule<dyn Window>>, Condvar);
 
-// Win32 assigns a unique thread timer ID. Never put Rust pointers in timer IDs.
-thread_local! {
-    static TIMERS: RefCell<Vec<(usize, Weak<Shared>)>> = const { RefCell::new(Vec::new()) };
+fn on_timer_fired(shared: &Weak<Shared>, id: usize) {
+    if let Some(shared) = shared.upgrade() {
+        let mut state = crate::worker::lock_recover(&shared.0);
+        if state.timer.is_some_and(|(active, _)| active == id) {
+            state.timer = None;
+            shared.1.notify_one();
+        }
+    }
 }
 
-fn arm_timer(at: Instant, shared: &Arc<Shared>) -> Option<usize> {
-    // A normal frame cancels the timer before dispatch, leaving the worker
-    // asleep. During tracking use the waiter to avoid WM_TIMER's 10 ms minimum.
-    if winsafe::GetGUIThreadInfo(winsafe::GetCurrentThreadId())
-        .is_ok_and(|info| info.flags & co::GUI::INMOVESIZE != co::GUI::default())
-    {
+fn arm_timer(at: Instant, on_timer: &Rc<dyn Fn(usize)>) -> Option<usize> {
+    // During tracking use the waiter to avoid WM_TIMER's 10 ms minimum.
+    if in_move_size_loop() {
         return None;
     }
     let ms = at
         .saturating_duration_since(Instant::now())
         .as_nanos()
         .div_ceil(1_000_000);
-    let id = HWND::NULL
-        .SetTimer(0, ms.try_into().ok()?, Some(timer_elapsed))
-        .ok()?;
-    TIMERS.with_borrow_mut(|timers| timers.push((id, Arc::downgrade(shared))));
-    Some(id)
+    arm_thread_timer(ms.try_into().ok()?, Rc::clone(on_timer))
 }
 
-fn cancel_timer(id: usize) -> Option<Weak<Shared>> {
-    TIMERS.with_borrow_mut(|timers| {
-        let index = timers.iter().position(|entry| entry.0 == id)?;
-        let _ = HWND::NULL.KillTimer(id);
-        Some(timers.swap_remove(index).1)
-    })
-}
-
-extern "system" fn timer_elapsed(_: HWND, _: co::WM, id: usize, _: u32) {
-    if let Some(shared) = cancel_timer(id).and_then(|weak| weak.upgrade())
-        && let Ok(mut state) = shared.0.lock()
-        && state.timer.is_some_and(|timer| timer.0 == id)
-    {
-        state.timer = None;
-        shared.1.notify_one();
-    }
-}
-
-#[derive(Debug)]
 struct Worker {
     shared: Arc<Shared>,
+    on_timer: Rc<dyn Fn(usize)>,
     thread: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
+            .field("shared", &self.shared)
+            .field("thread", &self.thread)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Worker {
@@ -159,6 +150,8 @@ impl Worker {
             }),
             Condvar::new(),
         ));
+        let weak = Arc::downgrade(&shared);
+        let on_timer: Rc<dyn Fn(usize)> = Rc::new(move |id| on_timer_fired(&weak, id));
         let waiter = shared.clone();
         let thread = thread::spawn(move || {
             let (lock, changed) = &*waiter;
@@ -191,7 +184,11 @@ impl Worker {
                 };
             }
         });
-        Self { shared, thread }
+        Self {
+            shared,
+            on_timer,
+            thread,
+        }
     }
 }
 
@@ -201,7 +198,7 @@ impl Drop for ModalRedraw {
             let (lock, changed) = &*worker.shared;
             let mut state = crate::worker::lock_recover(lock);
             if let Some((id, _)) = state.timer.take() {
-                cancel_timer(id);
+                cancel_thread_timer(id);
             }
             state.stopped = true;
             drop(state);
@@ -216,21 +213,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_timer_cancellation_and_late_dispatch_are_one_shot() {
+    fn dropping_redraw_cancels_the_pending_thread_timer() {
         let mut redraw = ModalRedraw::default();
         assert!(redraw.worker.is_none());
         let worker = redraw.worker.insert(Worker::start());
         let due = Instant::now() + Duration::from_secs(60);
-        let id = arm_timer(due, &worker.shared).unwrap();
-        worker.shared.0.lock().unwrap().timer = Some((id, due));
-        timer_elapsed(HWND::NULL, co::WM::TIMER, id, 0);
-        assert!(worker.shared.0.lock().unwrap().timer.is_none());
-        assert!(cancel_timer(id).is_none());
-        let pending = arm_timer(due, &worker.shared).unwrap();
+        let pending = arm_timer(due, &worker.on_timer).unwrap();
         worker.shared.0.lock().unwrap().timer = Some((pending, due));
         drop(redraw);
-        assert!(cancel_timer(pending).is_none());
-        timer_elapsed(HWND::NULL, co::WM::TIMER, pending, 0);
+        assert!(!cancel_thread_timer(pending));
+    }
+
+    #[test]
+    fn firing_timer_callback_clears_matching_schedule_timer_only() {
+        let worker = Worker::start();
+        let due = Instant::now() + Duration::from_secs(60);
+        worker.shared.0.lock().unwrap().timer = Some((42, due));
+        // Stale timer IDs leave the active schedule timer intact.
+        (worker.on_timer)(7);
+        assert_eq!(worker.shared.0.lock().unwrap().timer, Some((42, due)));
+        // Matching timer ID clears Schedule.timer so the waiter can service due windows.
+        (worker.on_timer)(42);
+        assert_eq!(worker.shared.0.lock().unwrap().timer, None);
+        drop(ModalRedraw {
+            worker: Some(worker),
+            event_thread: std::marker::PhantomData,
+        });
     }
 
     #[test]

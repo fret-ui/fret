@@ -4,10 +4,12 @@ pub use fret_compiler::{FormatError, FormatOptions, format_source, format_source
 
 use crate::TextEdit;
 
+/// Computes canonical formatting edits using the default options.
 pub fn format_edits(source: &str) -> Result<Vec<TextEdit>, FormatError> {
     format_edits_with_options(source, FormatOptions::default())
 }
 
+/// Projects compiler formatting changes into UTF-8 byte edits for the supplied options.
 pub fn format_edits_with_options(
     source: &str,
     options: FormatOptions,

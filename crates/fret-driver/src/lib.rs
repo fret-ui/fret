@@ -1,6 +1,7 @@
 //! Shared Fret session driving and presentation for caller-owned surfaces.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 pub mod driver_core;
 pub mod native;

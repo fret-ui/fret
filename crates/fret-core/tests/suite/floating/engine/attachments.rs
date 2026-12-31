@@ -687,11 +687,12 @@ fn direct_engine_collision_override_clears_legacy_flip_and_shift_but_keeps_fit()
     let inherited = pipeline(collision | Adjust::RESIZE_X);
     let expected = place(input, &pipeline(Adjust::RESIZE_X));
     assert_ne!(place(input, &inherited).bounds, expected.bounds);
-    let policy = PlacementPolicy {
-        pipeline: inherited,
-        placement: None,
-    }
-    .with_collision(CollisionPolicy::None);
+    let policy = PlacementPolicy::default()
+        .with(|options| {
+            options.pipeline = inherited;
+            options.placement = None;
+        })
+        .with_collision(CollisionPolicy::None);
     assert_eq!(place(input, &policy.pipeline), expected);
     assert_eq!(
         FloatingEngine::resolve(input, &policy.pipeline).constraints(),

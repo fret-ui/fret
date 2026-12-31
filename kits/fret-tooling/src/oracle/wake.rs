@@ -7,19 +7,27 @@ use super::{
     presents_public_text, public_key,
 };
 
+/// Public origin of a request for further frame work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeAttribution {
+    /// Reason the surface requested another wake.
     pub source: WakeSourceKind,
+    /// Node responsible for the request, if attributable.
     pub node_id: Option<NodeId>,
+    /// Public key of the requesting node when disclosure is permitted.
     pub node_key: Option<String>,
 }
 
+/// Paint and outstanding work sampled after presentation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeObservation {
+    /// Active sources after filtering private text activity.
     pub sources: Vec<WakeAttribution>,
+    /// Whether the sampled frame produced a repaint.
     pub repainted: bool,
     /// Includes caller-owned controller and choreography work.
     pub motion_busy: bool,
+    /// Whether layout must feed results back into a later frame.
     #[serde(default)]
     pub pending_layout_feedback: bool,
 }
@@ -55,16 +63,19 @@ impl WakeObservation {
         }
     }
 
+    /// Records layout feedback still pending at the observation boundary.
     #[must_use]
     pub fn with_layout_feedback(mut self, pending: bool) -> Self {
         self.pending_layout_feedback = pending;
         self
     }
 
+    /// Whether paint and work other than an isolated caret blink are idle.
     pub fn is_quiet(&self) -> bool {
         !self.repainted && !self.has_work()
     }
 
+    /// Whether a repaint coincides with pending work beyond caret blinking.
     pub fn active_redraw(&self) -> bool {
         self.repainted && self.has_work()
     }
@@ -109,6 +120,7 @@ impl WakeObservation {
     }
 }
 
+/// Compares successive idle observations to assess continuing redraw.
 pub fn inspect_idle(previous: &WakeObservation, idle: WakeObservation) -> OracleFinding {
     use OracleVerdict::*;
     let bounded_motion = previous.has_only_bounded_motion() && idle.has_only_bounded_motion();
@@ -164,9 +176,13 @@ pub fn inspect_idle(previous: &WakeObservation, idle: WakeObservation) -> Oracle
 /// One NumberField sample in the injected frame clock's time domain.
 #[derive(Debug, Clone, Copy)]
 pub struct NumberFieldRepeatSample {
+    /// Monotonic test clock time in nanoseconds.
     pub at_ns: u64,
+    /// Accepted numeric control value, if available.
     pub value: Option<f64>,
+    /// Controller timer demand at this sample.
     pub demand: WakeDemand,
+    /// Live pointer captures on the sampled surface.
     pub captures: usize,
 }
 
@@ -284,6 +300,7 @@ pub fn inspect_wake_pair(
     }
 }
 
+/// Checks idle behavior and attaches an optional active-phase observation.
 pub fn wake_finding(
     active: Option<WakeObservation>,
     previous_idle: &WakeObservation,

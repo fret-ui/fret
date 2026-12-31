@@ -127,10 +127,8 @@ impl AppScene {
                 &mut store,
                 app_blueprint(source),
                 "Main",
-                MountOptions {
-                    environment: EnvironmentScope::Initial(env),
-                    ..Default::default()
-                },
+                MountOptions::default()
+                    .with(|options| options.environment = EnvironmentScope::Initial(env)),
             )
             .unwrap();
         let mut scene = Self {
@@ -2031,7 +2029,7 @@ export component Main() {
             base.flush_bundle(tree, store, mount).unwrap();
             let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
             base.flush_bundle(tree, store, mount).unwrap();
-            base.settle_bundle_edits(tree, store, mount, &batch.settlements);
+            base.settle_bundle_edits(tree, store, mount, batch.settlements());
             actions.extend(batch.into_actions());
             tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
             base.sync_layout(tree);
@@ -3339,7 +3337,7 @@ export component Main() {
             base.flush_bundle(tree, store, mount).unwrap();
             let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
             base.flush_bundle(tree, store, mount).unwrap();
-            base.settle_bundle_edits(tree, store, mount, &batch.settlements);
+            base.settle_bundle_edits(tree, store, mount, batch.settlements());
             actions.extend(batch.into_actions());
             tree.layout(LayoutPass::new(ViewportMetrics::new([640.0, 480.0])));
             base.sync_layout(tree);

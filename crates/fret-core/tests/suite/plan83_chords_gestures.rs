@@ -1211,10 +1211,7 @@ fn retire_input_seat_clears_chord_feedback_and_bumps_revision() {
             repeat: false,
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(kb_device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(kb_device)),
     );
     let _ = tree.dispatch_with_pointer_options(
         surface,
@@ -1223,10 +1220,7 @@ fn retire_input_seat_clears_chord_feedback_and_bumps_revision() {
             repeat: false,
         },
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(kb_device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(kb_device)),
     );
     assert!(matches!(
         tree.pending_chord_feedback(surface, seat),
@@ -1763,10 +1757,7 @@ fn pinch_device_seat_reassignment_escape_and_blocked_count() {
         root,
         PointerPhase::Pinch(0.1, ScrollPhase::Started).at(PointerId::Mouse, [50.0, 50.0]),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     assert_eq!(
         tree.active_pinch_target(root, device, PointerId::Mouse),
@@ -1791,10 +1782,7 @@ fn pinch_device_seat_reassignment_escape_and_blocked_count() {
         root,
         PointerPhase::Pinch(0.2, ScrollPhase::Moved).at(PointerId::Mouse, [50.0, 50.0]),
         Default::default(),
-        PointerDispatchOptions {
-            device: Some(device),
-            ..Default::default()
-        },
+        PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     assert_eq!(moved.verdict, InputRoutingVerdict::CleanupOnly);
     assert!(fired_actions(&mut tree).is_empty());

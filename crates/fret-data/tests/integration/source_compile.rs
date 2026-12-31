@@ -58,10 +58,7 @@ fn source_mount_projects_host_updates_and_preserves_reload_survivors() {
             &mut tree,
             &mut store,
             "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let root = mounted.root();

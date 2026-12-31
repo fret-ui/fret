@@ -60,10 +60,7 @@ impl Cabinet {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let mut controls = BaseRuntime::default();
@@ -118,10 +115,7 @@ impl Cabinet {
                 &self.tree,
                 self.mount.root(),
                 &mut self.text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0,
-                },
+                GraftTarget::new(TreeId::ROOT, 1.0),
             )
             .try_into()
             .unwrap();

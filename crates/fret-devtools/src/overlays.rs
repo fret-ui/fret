@@ -13,11 +13,16 @@ use crate::{
     valid_rect,
 };
 
+/// Independent diagnostic layers enabled for the inspected surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverlayToggles {
+    /// Outline the selected element's box regions.
     pub box_model: bool,
+    /// Show clipping bounds and affected axes.
     pub clips: bool,
+    /// Highlight recently invalidated nodes.
     pub dirty: bool,
+    /// Visualize host-reported draw batch boundaries.
     pub batches: bool,
 }
 
@@ -32,29 +37,47 @@ impl Default for OverlayToggles {
     }
 }
 
+/// Host-provided location and cause of a renderer batch boundary.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BatchTrace {
+    /// Logical bounds to highlight on the inspected surface.
     pub rect: Rect,
+    /// Index of the first instance in the new batch.
     pub instance_start: u32,
+    /// Renderer state or ordering constraint that forced the break.
     pub reason: BatchBreakReason,
 }
 
+/// Meaning of an overlay mark and any diagnostic evidence associated with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// Outer extent including the selected box's margins.
     Margin,
+    /// Outer edge of the border box.
     Border,
+    /// Padding region inside the border.
     Padding,
+    /// Inner content area available to the element.
     Content,
+    /// Overflow clipping boundary.
     Clip {
+        /// Horizontal and vertical clipping flags, in that order.
         axes: [bool; 2],
     },
+    /// Recent invalidations grouped by node.
     Dirty {
+        /// Combined dirty categories from the grouped notifications.
         flags: DirtyFlags,
+        /// Cause of the most recent notification in the group.
         last_cause: InvalidationCause,
+        /// Number of invalidations represented by the mark.
         count: usize,
     },
+    /// Boundary between renderer batches.
     Batch {
+        /// Constraint that required a separate batch.
         reason: BatchBreakReason,
+        /// First instance index following the break.
         instance_start: u32,
     },
 }
@@ -76,9 +99,13 @@ impl OverlayKind {
 /// A mark in the inspected surface's logical coordinates, with its current skin tint.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayDescriptor {
+    /// Subject node when the mark can be tied to one element.
     pub node: Option<NodeId>,
+    /// Diagnostic category and associated details for this mark.
     pub kind: OverlayKind,
+    /// Bounds in logical coordinates of the inspected surface.
     pub rect: Rect,
+    /// Tint resolved from the current skin when available.
     pub color: Option<Color>,
 }
 

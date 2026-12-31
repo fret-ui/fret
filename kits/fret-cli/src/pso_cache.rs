@@ -14,6 +14,7 @@ pub struct DiskPsoCacheStore {
 }
 
 impl DiskPsoCacheStore {
+    /// Selects a trusted cache directory, creating it on the first write if needed.
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),

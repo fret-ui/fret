@@ -452,16 +452,10 @@ export component Fixture() {{
         set_list(&mut store, "rows", []);
         set_list(&mut store, "projected", []);
         let model = store.path("model");
-        assert!(
-            store.set(
-                model,
-                InspectorModel {
-                    document: DocumentId(1),
-                    targets: vec![TargetId(1)],
-                }
-                .to_value()
-            )
-        );
+        assert!(store.set(
+            model,
+            InspectorModel::new(DocumentId(1), vec![TargetId(1)]).to_value()
+        ));
         let mut ui = configure(
             FretTester::mount_with_store(
                 pack.load("legacy-inspector.fret"),

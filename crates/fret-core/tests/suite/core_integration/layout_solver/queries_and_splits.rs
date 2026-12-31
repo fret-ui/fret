@@ -31,17 +31,8 @@ fn split_prepass_updates_flex_and_grid_before_child_width_is_read() {
                 style.margin.start = Px(5.);
             }),
         );
-        tree.set_split_scope(
-            root,
-            Some(SplitScopeConfig {
-                ratio: 0.5,
-                min_split: 20.,
-                max_split: 300.,
-                min_field: 50.,
-                leaf_min: 12.,
-            }),
-        )
-        .unwrap();
+        tree.set_split_scope(root, Some(SplitScopeConfig::new(0.5, 20., 300., 50., 12.)))
+            .unwrap();
         for width in [
             320., 460., 260., 280., 300., 340., 360., 380., 400., 420., 440., 480., 460., 320.,
         ] {
@@ -87,17 +78,8 @@ fn query_activates_a_hoisted_split_lead_in_the_current_probe() {
         NodeStyle::default().with(|style| style.display_mode = DisplayMode::Contents),
     );
     let lead = child(&mut tree, fragment, fixed(15., 20.));
-    tree.set_split_scope(
-        scope,
-        Some(SplitScopeConfig {
-            ratio: 0.5,
-            min_split: 20.,
-            max_split: 200.,
-            min_field: 30.,
-            leaf_min: 12.,
-        }),
-    )
-    .unwrap();
+    tree.set_split_scope(scope, Some(SplitScopeConfig::new(0.5, 20., 200., 30., 12.)))
+        .unwrap();
     tree.set_container_query_scope(
         host,
         Some(query(

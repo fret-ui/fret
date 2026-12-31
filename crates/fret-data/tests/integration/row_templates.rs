@@ -12,10 +12,8 @@ fn mount_row_template_admits_internal_and_entry_templates_and_rejects_unknown() 
     let bytes = include_bytes!("../../src/runtime/binary_fixtures/scopes.fretb");
     let bundle = FretBundle::from_fretb(bytes, &fret_loader::MountProfile::default()).unwrap();
     let internal = "scopes::Row";
-    let options = CompiledBundleOptions {
-        internal_row_entries: vec![internal.into()],
-        ..Default::default()
-    };
+    let options = CompiledBundleOptions::default()
+        .with(|options| options.internal_row_entries = vec![internal.into()]);
     let module = CompiledModule::from_verified_bundle_with_options(bundle, &[], options).unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
 

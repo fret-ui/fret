@@ -615,10 +615,8 @@ fn mount_source(source: String, size: [u32; 2], direction: Direction) -> FretTes
         (size[0] as f32, size[1] as f32),
         CONTROL_TAGS,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount Plan 84 Wave E1 test scene");
     tester.set_environment(env);

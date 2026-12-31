@@ -73,7 +73,7 @@ impl AccessibilityScroll {
                                 == Some(ScrollSessionState::Direct)
                         }
                         ScrollWriter::ScrollBar(lease) => {
-                            tree.scroll_write_lease(lease.node, lease.axis) == Some(*lease)
+                            tree.scroll_write_lease(lease.node(), lease.axis()) == Some(*lease)
                         }
                     }
             })
@@ -152,7 +152,7 @@ pub(in crate::session) fn sample_accessibility_scroll(
                         )
                     })
                 });
-    A11yScrollFrame { dt, scrolling }
+    A11yScrollFrame::new(dt, scrolling)
 }
 
 struct WindowAccessHandler {

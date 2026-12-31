@@ -11,22 +11,32 @@ use std::{
 
 static NEXT_FILE_DIALOG_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Selection mode of a native file chooser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileDialogKind {
+    /// Choose one existing file.
     OpenSingle,
+    /// Choose one or more existing files.
     OpenMultiple,
+    /// Select a file destination.
     Save,
+    /// Choose a directory.
     PickFolder,
 }
 
+/// File request validation or admission failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FileDialogError {
+    /// A native string contains an embedded NUL.
     #[error("dialog text and paths must be free of NUL characters")]
     InteriorNul,
+    /// A filter label or extension is invalid.
     #[error("expected a label and one or more bare file extensions")]
     InvalidFilter,
+    /// All request slots are occupied.
     #[error("too many pending file dialogs")]
     Capacity,
+    /// The request identifier space is exhausted.
     #[error("file dialog request IDs exhausted")]
     Exhausted,
 }
@@ -43,6 +53,7 @@ fn contains_nul(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().contains(&0)
 }
 
+/// Display label and normalized extension list for one filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileFilter {
     label: String,
@@ -72,14 +83,17 @@ impl FileFilter {
             extensions: normalized,
         })
     }
+    /// Label shown by the chooser.
     pub fn label(&self) -> &str {
         &self.label
     }
+    /// Normalized extensions without wildcard prefixes.
     pub fn extensions(&self) -> &[String] {
         &self.extensions
     }
 }
 
+/// Validated file chooser parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDialogRequest {
     kind: FileDialogKind,
@@ -99,22 +113,28 @@ impl FileDialogRequest {
             filters: Vec::new(),
         }
     }
+    /// Request one existing file.
     pub fn open_file() -> Self {
         Self::new(FileDialogKind::OpenSingle)
     }
+    /// Request multiple existing files.
     pub fn open_files() -> Self {
         Self::new(FileDialogKind::OpenMultiple)
     }
+    /// Request a save destination.
     pub fn save_file() -> Self {
         Self::new(FileDialogKind::Save)
     }
+    /// Request one directory.
     pub fn pick_folder() -> Self {
         Self::new(FileDialogKind::PickFolder)
     }
+    /// Set a dialog title after checking for embedded NULs.
     pub fn with_title(mut self, title: impl Into<String>) -> Result<Self, FileDialogError> {
         self.title = Some(checked_text(title)?);
         Ok(self)
     }
+    /// Suggest the initial directory.
     pub fn with_default_directory(
         mut self,
         directory: impl Into<PathBuf>,
@@ -126,40 +146,53 @@ impl FileDialogRequest {
         self.default_directory = Some(directory);
         Ok(self)
     }
+    /// Suggest a file name for the chooser.
     pub fn with_default_name(mut self, name: impl Into<String>) -> Result<Self, FileDialogError> {
         self.default_name = Some(checked_text(name)?);
         Ok(self)
     }
+    /// Append a filter in display order.
     #[must_use]
     pub fn with_filter(mut self, filter: FileFilter) -> Self {
         self.filters.push(filter);
         self
     }
+    /// Requested selection mode.
     pub fn kind(&self) -> FileDialogKind {
         self.kind
     }
+    /// Optional window title.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }
+    /// Suggested initial directory.
     pub fn default_directory(&self) -> Option<&Path> {
         self.default_directory.as_deref()
     }
+    /// Suggested file name.
     pub fn default_name(&self) -> Option<&str> {
         self.default_name.as_deref()
     }
+    /// File filters in display order.
     pub fn filters(&self) -> &[FileFilter] {
         &self.filters
     }
 }
 
+/// Identity used to correlate one opening with its outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileDialogRequestId(u64);
 
+/// Terminal result for one file chooser request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileDialogOutcome {
+    /// Selected local filesystem paths.
     Selected(Vec<PathBuf>),
+    /// The user dismissed the chooser.
     Cancelled,
+    /// The backend could not accept the request.
     Unavailable,
+    /// A native operation failed with the supplied message.
     Error(String),
 }
 
@@ -183,13 +216,19 @@ impl FileDialogOutcome {
     }
 }
 
+/// Backend that accepts identified requests and queues their outcomes.
 pub trait FileDialogProvider: Debug {
+    /// Whether the backend supports this selection mode.
     fn is_supported(&self, kind: FileDialogKind) -> bool;
+    /// Open a chooser and report whether the request was accepted.
     fn open(&mut self, id: FileDialogRequestId, request: &FileDialogRequest) -> bool;
     /// Called after a synchronous refusal is registered for polling.
     fn wake_unavailable(&self) {}
+    /// Revoke outcome delivery for one request.
     fn cancel(&mut self, id: FileDialogRequestId);
+    /// Drain ready outcomes with their request identities.
     fn poll_completed(&mut self) -> Vec<(FileDialogRequestId, FileDialogOutcome)>;
+    /// Drain completions for pending requests when the backend supports filtering.
     fn poll_completed_for(
         &mut self,
         _pending: &[FileDialogRequestId],
@@ -198,6 +237,7 @@ pub trait FileDialogProvider: Debug {
     }
 }
 
+/// Fallback provider that declines every file request.
 #[derive(Debug, Default)]
 pub struct NullFileDialogProvider {
     _private: (),
@@ -216,6 +256,7 @@ impl FileDialogProvider for NullFileDialogProvider {
     }
 }
 
+/// Bounded request queue that validates outcomes against their original modes.
 #[derive(Debug)]
 pub struct FileDialogService {
     provider: Box<dyn FileDialogProvider>,
@@ -231,9 +272,11 @@ impl Default for FileDialogService {
 }
 
 impl FileDialogService {
+    /// Create a service with the default queue capacity.
     pub fn new(provider: impl FileDialogProvider + 'static) -> Self {
         Self::with_capacity(provider, 16)
     }
+    /// Set the maximum number of outstanding requests.
     pub fn with_capacity(provider: impl FileDialogProvider + 'static, capacity: usize) -> Self {
         Self {
             provider: Box::new(provider),
@@ -242,13 +285,16 @@ impl FileDialogService {
             unavailable: Vec::new(),
         }
     }
+    /// Cancel all requests before replacing the backend.
     pub fn set_provider(&mut self, provider: impl FileDialogProvider + 'static) {
         self.cancel_all();
         self.provider = Box::new(provider);
     }
+    /// Check support for a selection mode.
     pub fn is_supported(&self, kind: FileDialogKind) -> bool {
         self.provider.is_supported(kind)
     }
+    /// Count outstanding requests including refusals awaiting delivery.
     pub fn pending_count(&self) -> usize {
         self.pending.len() + self.unavailable.len()
     }
@@ -276,6 +322,7 @@ impl FileDialogService {
         }
         Ok(id)
     }
+    /// Revoke one outstanding request and report whether it existed.
     pub fn cancel(&mut self, id: FileDialogRequestId) -> bool {
         if self.pending.remove(&id).is_some() {
             self.provider.cancel(id);
@@ -287,12 +334,14 @@ impl FileDialogService {
         }
         false
     }
+    /// Cancel all pending requests and discard queued refusals.
     pub fn cancel_all(&mut self) {
         self.unavailable.clear();
         for id in std::mem::take(&mut self.pending).into_keys() {
             self.provider.cancel(id);
         }
     }
+    /// Take completed outcomes once, discarding stale or duplicate deliveries.
     pub fn poll_outcomes(&mut self) -> Vec<(FileDialogRequestId, FileDialogOutcome)> {
         let pending: Vec<_> = self.pending.keys().copied().collect();
         let mut results = self.provider.poll_completed_for(&pending);
@@ -330,12 +379,15 @@ struct DialogQueue {
 pub struct QueuedFileDialogProvider(Rc<RefCell<DialogQueue>>);
 
 impl QueuedFileDialogProvider {
+    /// Snapshot requests opened by the test provider.
     pub fn opened(&self) -> Vec<(FileDialogRequestId, FileDialogRequest)> {
         self.0.borrow().opened.clone()
     }
+    /// Snapshot request IDs cancelled by the service.
     pub fn cancelled(&self) -> Vec<FileDialogRequestId> {
         self.0.borrow().cancelled.clone()
     }
+    /// Queue an outcome for a simulated request.
     pub fn complete(&self, id: FileDialogRequestId, outcome: FileDialogOutcome) {
         self.0.borrow_mut().completed.push((id, outcome));
     }

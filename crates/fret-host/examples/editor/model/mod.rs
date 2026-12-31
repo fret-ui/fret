@@ -125,7 +125,10 @@ impl Document {
 
     pub fn edit<T>(&mut self, apply: impl FnOnce(&mut DocumentEditSink<'_>) -> T) -> T {
         self.edit_targets(|targets, history| {
-            apply(&mut HistorySink::new(history, &mut ReflectedSink(targets)))
+            apply(&mut HistorySink::new(
+                history,
+                &mut ReflectedSink::new(targets),
+            ))
         })
     }
 
@@ -196,26 +199,22 @@ impl Document {
             .iter()
             .map(|&target| {
                 let visible = self.targets.objects[target.0 as usize].visible;
-                TargetEdit {
-                    target: TargetRef {
+                TargetEdit::new(
+                    TargetRef {
                         document: self.targets.document,
                         target,
                     },
-                    before: EditValue::Field(visible.into()),
-                    after: EditValue::Field((!visible).into()),
-                }
+                    EditValue::Field(visible.into()),
+                    EditValue::Field((!visible).into()),
+                )
             })
             .collect();
         // Keep all selected targets in one atomic reflected write and one undo step.
         let label = "Toggle visibility";
         self.edit_targets(|targets, history| {
             history.begin_group(label);
-            let write =
-                HistorySink::new(history, &mut ReflectedSink(targets)).apply(PropertyEdit {
-                    label: label.into(),
-                    path: VISIBLE.into(),
-                    changes,
-                });
+            let write = HistorySink::new(history, &mut ReflectedSink::new(targets))
+                .apply(PropertyEdit::new(label, VISIBLE, changes));
             if write.is_ok() {
                 history.end_group();
             } else {
@@ -278,7 +277,7 @@ impl Document {
                         HistoryDirection::Undo => edit.reversed(),
                         HistoryDirection::Redo => edit.clone(),
                     };
-                    ReflectedSink(targets)
+                    ReflectedSink::new(targets)
                         .apply(replay)
                         .map_err(|issue| issue.message.to_string())?;
                     targets.record_property(edit, changes);

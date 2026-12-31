@@ -35,10 +35,7 @@ use fret_game::{
 use fret_render::Rect;
 use fret_table::{ColumnDef, Row, RowKey, Table, TableRowKey, WindowRequest};
 
-const TARGET: GraftTarget = GraftTarget {
-    tree_id: TreeId::ROOT,
-    scale: 1.0,
-};
+const TARGET: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 const SURFACE: Rect = Rect::new(0.0, 0.0, 960.0, 600.0);
 const LOG_ROWS: usize = 100_000;
 const LOG_RECT: Rect = Rect::new(0.0, 24.0, 480.0, 160.0);
@@ -419,13 +416,8 @@ impl CombatLog {
         };
         bridge.set_virtual_viewport(
             tree,
-            VirtualViewport {
-                container: self.owner,
-                total_count: LOG_ROWS,
-                visible: self.visible.clone(),
-                fixed_nodes: &[],
-                a11y_focused_item: item(0).map(|item| (0, item)),
-            },
+            VirtualViewport::new(self.owner, LOG_ROWS, self.visible.clone())
+                .with_focused_item(item(0).map(|item| (0, item))),
             item,
         );
         reads.get()
@@ -751,11 +743,7 @@ fn citadel_stash_reconciles_a_100k_combat_log_at_60_hz() {
             root,
             &mut text,
             TARGET,
-            A11yFrame {
-                dt: FRAME_DT,
-                scrolling,
-                ..A11yFrame::default()
-            },
+            A11yFrame::new(FRAME_DT, scrolling),
         );
         let projection = start.elapsed();
         assert!(

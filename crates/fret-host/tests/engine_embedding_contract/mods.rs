@@ -51,7 +51,7 @@ fn sandbox_rejection_and_frame_quarantine_preserve_live_host_bindings() {
         .mount("Main", &mut tree, &mut store, options)
         .unwrap_err();
     assert!(
-        matches!(rejected,BundleError::Sandbox(issue) if issue.kind==ValidationKind::Limit(SandboxLimit::Nodes))
+        matches!(rejected,BundleError::Sandbox(issue) if issue.kind()==&ValidationKind::Limit(SandboxLimit::Nodes))
     );
     assert_eq!(tree.len(), count);
     let bundle =
@@ -71,13 +71,9 @@ fn sandbox_rejection_and_frame_quarantine_preserve_live_host_bindings() {
         Layer::new(popup, LayerKind::Persistent),
     ))
     .unwrap();
-    let breach = ModFrameUsage {
-        resources: ModRuntimeUsage {
-            offscreen_layers: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let breach = ModFrameUsage::default().with(|config| {
+        config.resources = ModRuntimeUsage::default().with(|options| options.offscreen_layers = 1)
+    });
     assert_eq!(
         tree.record_mod_runtime_usage(id, breach),
         Some(ModRuntimeState::Quarantined)
@@ -154,13 +150,10 @@ fn verified_mod_quarantine_restores_paint_and_pool_watermark() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(card).unwrap().opacity, 0.5);
     assert_ne!(mount.pool_watermark(), before);
-    let usage = ModFrameUsage {
-        resources: ModRuntimeUsage {
-            offscreen_layers: u32::MAX,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let usage = ModFrameUsage::default().with(|config| {
+        config.resources =
+            ModRuntimeUsage::default().with(|options| options.offscreen_layers = u32::MAX)
+    });
     assert_eq!(
         tree.record_mod_runtime_usage(id, usage),
         Some(ModRuntimeState::Quarantined)

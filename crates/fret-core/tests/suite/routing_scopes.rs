@@ -88,18 +88,24 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     .unwrap();
     let p_hop = tree.popup_hop_credential(surface, p).unwrap();
     let q_hop = tree.popup_hop_credential(surface, q).unwrap();
-    assert_eq!(p_hop.logical_opener, tree.occupant_id(p_opener).unwrap());
-    assert_eq!(q_hop.logical_opener, tree.occupant_id(q_opener).unwrap());
+    assert_eq!(p_hop.logical_opener(), tree.occupant_id(p_opener).unwrap());
+    assert_eq!(q_hop.logical_opener(), tree.occupant_id(q_opener).unwrap());
     assert!(tree.validate_popup_hop(p_hop));
     assert!(tree.validate_popup_hop(q_hop));
-    assert!(!tree.validate_popup_hop(PopupHopCredential {
-        logical_opener: tree.occupant_id(sibling_item).unwrap(),
-        ..q_hop
-    }));
-    assert!(!tree.validate_popup_hop(PopupHopCredential {
-        presented: false,
-        ..q_hop
-    }));
+    assert!(!tree.validate_popup_hop(PopupHopCredential::new(
+        q_hop.presented(),
+        q_hop.tree(),
+        q_hop.surface_root(),
+        tree.occupant_id(sibling_item).unwrap(),
+        q_hop.opening_generation()
+    )));
+    assert!(!tree.validate_popup_hop(PopupHopCredential::new(
+        false,
+        q_hop.tree(),
+        q_hop.surface_root(),
+        q_hop.logical_opener(),
+        q_hop.opening_generation()
+    )));
 
     assert!(tree.close_layer(q));
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -108,8 +114,8 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     ))
     .unwrap();
     let reopened = tree.popup_hop_credential(surface, q).unwrap();
-    assert_ne!(q_hop.opening_generation, reopened.opening_generation);
-    assert_eq!(q_hop.logical_opener, reopened.logical_opener);
+    assert_ne!(q_hop.opening_generation(), reopened.opening_generation());
+    assert_eq!(q_hop.logical_opener(), reopened.logical_opener());
     assert!(!tree.validate_popup_hop(q_hop));
     assert!(tree.validate_popup_hop(reopened));
 
@@ -117,7 +123,7 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     // invalidates every hop credential in it.
     assert_ne!(
         tree.retire_occupant(p_opener),
-        Some(p_hop.logical_opener.epoch)
+        Some(p_hop.logical_opener().epoch)
     );
     assert_eq!(tree.layer_open_generation(p), None);
     assert_eq!(tree.layer_open_generation(q), None);

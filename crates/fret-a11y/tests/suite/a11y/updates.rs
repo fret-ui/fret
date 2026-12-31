@@ -23,10 +23,7 @@ fn update_factory_can_be_polled_twice_and_does_not_route_to_other_trees() {
     let mut text = TextLayoutCache::new();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let target = GraftTarget {
-        tree_id: TreeId(Uuid::from_u128(7)),
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(TreeId(Uuid::from_u128(7)), 1.0);
     let mut sent = Vec::new();
     bridge.update_if_active(&first, root, &mut text, target, |produce| {
         let update = produce();
@@ -68,15 +65,7 @@ fn inactive_projection_skips_updates_and_activation_reads_the_current_snapshot()
     tree.clear_dirty();
     assert!(
         bridge
-            .update(
-                &tree,
-                root,
-                &mut text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0
-                }
-            )
+            .update(&tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
             .is_empty()
     );
     bridge.set_active(true);
@@ -110,15 +99,7 @@ fn inactive_projection_skips_updates_and_activation_reads_the_current_snapshot()
     );
     assert!(
         bridge
-            .update(
-                &tree,
-                root,
-                &mut text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0
-                }
-            )
+            .update(&tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
             .is_empty()
     );
 
@@ -128,15 +109,7 @@ fn inactive_projection_skips_updates_and_activation_reads_the_current_snapshot()
         .unwrap();
     assert!(
         bridge
-            .update(
-                &tree,
-                root,
-                &mut text,
-                GraftTarget {
-                    tree_id: TreeId::ROOT,
-                    scale: 1.0
-                }
-            )
+            .update(&tree, root, &mut text, GraftTarget::new(TreeId::ROOT, 1.0))
             .is_empty()
     );
     bridge.set_active(true);
@@ -167,10 +140,7 @@ fn two_consumers_of_the_same_root_get_the_same_coalesced_change() {
     tree.node_mut(input)
         .and_then(|mut node| node.set_text("final"))
         .unwrap();
-    let target = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(TreeId::ROOT, 1.0);
     let shared = &tree;
     let first_delta = first.update(shared, root, &mut text, target);
     let second_delta = second.update(shared, root, &mut text, target);
@@ -704,10 +674,7 @@ fn a_declined_factory_does_not_advance_the_cursor_and_interrupted_grafts_rebuild
     let mut text = TextLayoutCache::new();
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
-    let target = GraftTarget {
-        tree_id: TreeId(Uuid::from_u128(2)),
-        scale: 1.0,
-    };
+    let target = GraftTarget::new(TreeId(Uuid::from_u128(2)), 1.0);
     let mut calls = 0;
     bridge.update_if_active(&tree, root, &mut text, target, |_| calls += 1);
     assert_eq!(calls, 1);

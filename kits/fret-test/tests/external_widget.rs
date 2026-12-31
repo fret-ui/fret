@@ -45,10 +45,7 @@ fn number_fixture(source: &str) -> (FretTester, DragNumber, PathKey<f64>) {
         (120.0, 72.0),
         &[DRAG_NUMBER_TAG],
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     assert!(

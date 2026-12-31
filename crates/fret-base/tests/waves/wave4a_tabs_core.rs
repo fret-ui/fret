@@ -181,12 +181,12 @@ fn typed_tabs_keep_selection_panel_and_close_distinct() {
                     &mut ui.tree,
                     &mut ui.store,
                     ui.mount.root(),
-                    ControlInput {
+                    ControlInput::new(
                         target,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Activate,
-                    },
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    ),
                 )
                 .is_some()
         );
@@ -272,12 +272,12 @@ export component Main() {
                     &mut ui.tree,
                     &mut ui.store,
                     ui.mount.root(),
-                    ControlInput {
-                        target: second,
-                        seat: SeatId::PRIMARY,
-                        source: ChangeSource::Programmatic,
-                        event: ControlEvent::Activate,
-                    }
+                    ControlInput::new(
+                        second,
+                        ChangeSource::Programmatic,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    )
                 )
                 .is_some()
         );
@@ -313,7 +313,7 @@ export component Main() {
         .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
         .unwrap();
     assert_eq!(ui.value(), &UiValue::from("first"));
-    let tabs = ui.base.state(rejected.control).unwrap();
+    let tabs = ui.base.state(rejected.control()).unwrap();
     assert_eq!(tabs.draft_value(), Some(&UiValue::from("second")));
     let retry = tabs.edit_key().unwrap();
     assert_ne!(retry, rejected);
@@ -364,12 +364,7 @@ export component Main() {
             &mut ui.tree,
             &mut ui.store,
             ui.mount.root(),
-            ControlInput {
-                target,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Programmatic,
-                event,
-            },
+            ControlInput::new(target, ChangeSource::Programmatic, SeatId::PRIMARY, event),
         )
     };
     for (ty, other, chosen, preview, selected) in [
@@ -384,21 +379,21 @@ export component Main() {
         );
         let key = handle(&mut ui, "other", ControlEvent::Preview(preview.clone())).unwrap();
         assert_eq!(
-            ui.base.state(key.control).unwrap().draft_value(),
+            ui.base.state(key.control()).unwrap().draft_value(),
             Some(&preview)
         );
         let actions = ui
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap()
-            .actions;
+            .into_published_actions();
         let [begin, live] = actions.as_slice() else {
             panic!("expected tab preview Begin and Live, got {actions:?}");
         };
         assert_eq!(begin.edit_phase(), Some(EditPhase::Begin));
         assert_eq!(live.edit_phase(), Some(EditPhase::Live));
-        assert_eq!(begin.edit.as_ref().unwrap().tx.0, key.tx);
-        assert_eq!(live.edit.as_ref().unwrap().tx.0, key.tx);
+        assert_eq!(begin.edit.as_ref().unwrap().tx().0, key.tx());
+        assert_eq!(live.edit.as_ref().unwrap().tx().0, key.tx());
         let root = ui.node("tabs");
         for request in [begin, live] {
             assert!(
@@ -414,12 +409,12 @@ export component Main() {
             .store
             .publish_frame(&mut ui.tree, [&mut ui.mount])
             .unwrap()
-            .actions;
+            .into_published_actions();
         let [commit] = actions.as_slice() else {
             panic!("expected one tab activation Commit, got {actions:?}");
         };
         assert_eq!(commit.edit_phase(), Some(EditPhase::Commit));
-        assert_eq!(commit.edit.as_ref().unwrap().tx.0, key.tx);
+        assert_eq!(commit.edit.as_ref().unwrap().tx().0, key.tx());
         assert!(
             matches!(&commit.action, UiAction::Trigger { action, source, payload: Some(payload), .. }
             if ui.store.action_interner().resolve(*action) == Some("select") && *source == root && *payload == selected)
@@ -456,12 +451,12 @@ export component Main() {
                 &mut controlled.tree,
                 &mut controlled.store,
                 controlled.mount.root(),
-                ControlInput {
+                ControlInput::new(
                     target,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Programmatic,
-                    event: ControlEvent::Commit(UiValue::Null),
-                },
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    ControlEvent::Commit(UiValue::Null)
+                ),
             )
             .is_none()
     );
@@ -693,11 +688,10 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            fret_data::patch::MountOptions {
-                namespace: Some(namespace),
-                track_changes: true,
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default().with(|options| {
+                options.namespace = Some(namespace);
+                options.track_changes = true;
+            }),
             &policy,
             fret_base::CONTROL_TAGS,
         )

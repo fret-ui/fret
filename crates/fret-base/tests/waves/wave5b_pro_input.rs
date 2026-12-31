@@ -206,20 +206,20 @@ fn mixed_number_scale_emits_a_ratio_for_each_host_baseline() {
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap();
     let commit = batch
-        .actions
+        .actions()
         .iter()
         .find(|action| action.edit_phase() == Some(EditPhase::Commit))
         .unwrap_or_else(|| panic!("expected a scale commit, got {batch:?}"));
     let edit = commit.edit.as_ref().unwrap();
     assert!(
         batch
-            .actions
+            .actions()
             .iter()
             .filter_map(|action| action.edit.as_ref())
-            .any(|begin| begin.phase == EditPhase::Begin && begin.tx == edit.tx),
+            .any(|begin| begin.phase() == EditPhase::Begin && begin.tx() == edit.tx()),
         "expected a matching Begin, got {batch:?}"
     );
-    let mode = &edit.mode;
+    let mode = edit.mode();
     assert_eq!(*mode, EditMode::ScaleRatio(1.5));
     assert_eq!(mode.apply_to(&8.0.into()), Some(12.0.into()));
     assert_eq!(mode.apply_to(&20.0.into()), Some(30.0.into()));
@@ -304,17 +304,12 @@ fn host_supplied_radial_direction_commits_before_first_layout() {
             &mut ui.tree,
             &mut ui.store,
             root,
-            ControlInput {
-                target: wheel,
-                source: ChangeSource::Gamepad,
-                seat,
-                event: ControlEvent::Activate,
-            },
+            ControlInput::new(wheel, ChangeSource::Gamepad, seat, ControlEvent::Activate),
         )
         .unwrap();
     assert!(matches!(ui.edits().as_slice(), [
         UiAction::SetPath { phase: EditPhase::Begin, tx: begin, .. },
         UiAction::SetPath { phase: EditPhase::Commit, mode: EditMode::Absolute(value), tx: commit, source_kind: ChangeSource::Gamepad, .. },
-    ] if begin == commit && commit.0 == key.tx && value.as_str() == Some("west")));
+    ] if begin == commit && commit.0 == key.tx() && value.as_str() == Some("west")));
     assert_eq!(ui.tree.bounds(wheel).unwrap().width, 0.0);
 }

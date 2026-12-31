@@ -19,15 +19,19 @@ impl Deref for Source {
 /// Zero-based line and column coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Position {
+    /// Line number counted from the start of the source.
     pub line: u32,
+    /// Distance from the line start in bytes or UTF-16 units, depending on the conversion.
     pub column: u32,
 }
+/// Line starts and shared source text for editor coordinate conversion.
 #[derive(Clone, Debug)]
 pub struct LineIndex {
     source: Source,
     starts: Vec<u32>,
 }
 impl LineIndex {
+    /// Indexes the first byte and each position following LF.
     pub fn new(source: Arc<str>) -> Self {
         Self::from_source(Source::Shared(source))
     }
@@ -49,6 +53,7 @@ impl LineIndex {
         let line = self.starts.partition_point(|&start| start <= offset) - 1;
         Some((line as u32, self.starts[line]))
     }
+    /// Maps a UTF-8 boundary to a line and byte column.
     pub fn byte_position(&self, offset: u32) -> Option<Position> {
         let (line, start) = self.line_start(offset)?;
         Some(Position {
@@ -82,12 +87,14 @@ impl LineIndex {
             .unwrap_or(text);
         Some((start, text))
     }
+    /// Resolves a byte column on the given line, rejecting mid-character positions.
     pub fn byte_offset(&self, pos: Position) -> Option<u32> {
         let start = *self.starts.get(pos.line as usize)?;
         let offset = start.checked_add(pos.column)?;
         (self.source.is_char_boundary(offset as usize) && self.line_start(offset)?.0 == pos.line)
             .then_some(offset)
     }
+    /// Resolves a UTF-16 column to a byte offset, rejecting split surrogate pairs.
     pub fn utf16_offset(&self, pos: Position) -> Option<u32> {
         let (start, text) = self.line_text(pos.line)?;
         let mut units = 0;

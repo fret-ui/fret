@@ -189,7 +189,7 @@ export component Main() {
         .unwrap()
         .edit_key()
         .expect("commit key");
-    assert_eq!(old_key.seat, SECONDARY);
+    assert_eq!(old_key.seat(), SECONDARY);
     assert!(ui.runtime.acknowledge_write(
         &mut ui.tree,
         &mut ui.store,
@@ -231,9 +231,9 @@ export component Main() {
         .unwrap()
         .edit_key()
         .expect("fresh commit after seat reuse");
-    assert_eq!(new_key.seat, SECONDARY);
+    assert_eq!(new_key.seat(), SECONDARY);
     assert_ne!(new_key, reopened_key);
-    assert_ne!(new_key.tx, reopened_key.tx);
+    assert_ne!(new_key.tx(), reopened_key.tx());
     assert_eq!(
         ui.runtime.state(id).unwrap().draft_phase(),
         Some(DraftPhase::Settling)

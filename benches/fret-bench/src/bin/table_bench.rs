@@ -279,10 +279,7 @@ impl TableScene {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         controls.attach(&mut tree, &mut store, &mount).unwrap();

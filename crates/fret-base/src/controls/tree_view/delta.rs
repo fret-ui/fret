@@ -707,10 +707,15 @@ impl TreeView {
                 .map(|i| model.entries[i].key.clone())
         };
         if let Some((anchor, _)) = reading
-            && !anchor.at_tail
-            && let Some(key) = nearest(anchor.index, false)
+            && !anchor.at_tail()
+            && let Some(key) = nearest(anchor.index(), false)
         {
-            anchor.key = key;
+            *anchor = ReadingAnchor::new(
+                key,
+                anchor.index(),
+                anchor.within_row_offset(),
+                anchor.at_tail(),
+            );
         }
         let mut order = SmallVec::new();
         for (key, index) in endpoints {

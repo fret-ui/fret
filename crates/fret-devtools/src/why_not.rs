@@ -25,11 +25,17 @@ pub use reactive::{
 /// blocker identity even if the node has since been removed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InputDiagnostic<'a> {
+    /// Sequence number locating this entry in the recorded input history.
     pub sequence: u64,
+    /// Original hit test, routing decisions, and dispatch outcome.
     pub route: &'a RoutingTraceEntry,
+    /// Human-readable reason for the recorded routing outcome.
     pub explanation: &'static str,
+    /// Current pointer policy of the blocking node, when still available.
     pub blocker_pointer_filter: Option<PointerFilter>,
+    /// Horizontal and vertical clipping flags read from the live blocker.
     pub blocker_clip_axes: Option<[bool; 2]>,
+    /// Layer category when the blocking node is a current layer root.
     pub blocker_layer: Option<LayerKind>,
     /// A recorded blocker or skipped candidate belongs to a currently exiting branch.
     pub blocker_exiting: bool,
@@ -239,40 +245,86 @@ impl InputTrace {
 /// Geometry and style for one retained node, read after layout. Axes are horizontal and vertical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutBlame {
+    /// Retained element whose settled layout was inspected.
     pub node: NodeId,
+    /// Computed layout box of the inspected element.
     pub bounds: Rect,
     /// The nearest ancestor with a layout box. `Display::Contents` wrappers are skipped.
     pub parent: Option<NodeId>,
+    /// Layout box of the nearest box-generating ancestor, if present.
     pub parent_bounds: Option<Rect>,
     /// Available content box before scrolling and visual transforms.
     pub content_bounds: Option<Rect>,
+    /// Parent's available content area used to diagnose overflow.
     pub parent_content_bounds: Option<Rect>,
     /// Settled `self.width`, `self.height`, `self.content-width` and `self.content-height`.
     pub layout_metrics: [f32; 4],
     /// Placement constraint for `self.available-width` and `self.available-height`, when present.
     pub available_size: Option<[f32; 2]>,
+    /// Horizontal and vertical overflow policies on the inspected element.
     pub overflow: [Overflow; 2],
+    /// Axes on which this element clips descendants, horizontal first.
     pub clip_axes: [bool; 2],
+    /// Display mode determining whether this element generates a box.
     pub display: Display,
+    /// Shrink factor used to diagnose collapse on a flex container's main axis.
     pub flex_shrink: f32,
     /// Signed far-edge offsets measured from the layout origin.
     pub scroll_limit: [f32; 2],
+    /// Layout conditions that may explain missing or clipped content.
     pub issues: Vec<LayoutIssue>,
 }
 
+/// Evidence from settled geometry and styles that can explain a visibility problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutIssue {
+    /// The element contributes children to layout without generating its own box.
     DisplayContents,
-    DisplayNone { by: NodeId },
-    ZeroSize { axes: [bool; 2] },
-    FlexShrink { parent: NodeId, axis: usize },
-    ParentOverflow { parent: NodeId, axes: [bool; 2] },
-    ContentOverflow { axes: [bool; 2] },
-    Clipped { by: NodeId, axes: [bool; 2] },
-    ClipPath { by: NodeId },
+    /// A display rule removes this branch from layout.
+    DisplayNone {
+        /// Node whose display mode suppresses the branch.
+        by: NodeId,
+    },
+    /// The computed box has no positive extent on at least one axis.
+    ZeroSize {
+        /// Collapsed dimensions in horizontal, vertical order.
+        axes: [bool; 2],
+    },
+    /// A positive size request collapsed with flex shrinking enabled.
+    FlexShrink {
+        /// Flex container establishing the affected main axis.
+        parent: NodeId,
+        /// Main axis index, zero for horizontal and one for vertical.
+        axis: usize,
+    },
+    /// The computed box extends beyond the parent's content area.
+    ParentOverflow {
+        /// Container whose content bounds were exceeded.
+        parent: NodeId,
+        /// Overflowing dimensions in horizontal, vertical order.
+        axes: [bool; 2],
+    },
+    /// The element's contents exceed the available space.
+    ContentOverflow {
+        /// Dimensions with excess content, horizontal first.
+        axes: [bool; 2],
+    },
+    /// An ancestor's overflow clip cuts into the computed box.
+    Clipped {
+        /// Ancestor imposing the clip.
+        by: NodeId,
+        /// Clipped dimensions in horizontal, vertical order.
+        axes: [bool; 2],
+    },
+    /// Part of the box lies outside a shaped clip.
+    ClipPath {
+        /// Node contributing the clip path.
+        by: NodeId,
+    },
 }
 
 impl LayoutIssue {
+    /// Returns a displayable explanation of the detected layout condition.
     pub fn explanation(self) -> &'static str {
         match self {
             Self::DisplayContents => {
@@ -523,15 +575,31 @@ impl LayoutBlame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PaneWakeReason {
+    /// The pane needs its first frame after attachment.
     InitialMount,
+    /// The host explicitly requested a redraw of this pane.
     ExplicitRedraw,
+    /// Another pane's redraw caused this pane to be admitted.
     SiblingRedraw,
+    /// Input targeting the pane requires processing.
     Input,
-    StoreWrite { key: fret_data::PathId },
-    SharedFallback { key: fret_data::PathId },
+    /// A write to the pane's store triggered admission.
+    StoreWrite {
+        /// Changed path in the pane's local path table.
+        key: fret_data::PathId,
+    },
+    /// A shared fallback value changed for the pane.
+    SharedFallback {
+        /// Local path through which the pane observes the fallback.
+        key: fret_data::PathId,
+    },
+    /// Pane geometry or surface environment changed.
     GeometryOrEnvironment,
+    /// An animation or timer requires a new frame.
     AnimationOrTimer,
+    /// Previously queued pane work remains unsettled.
     PendingWork,
+    /// The host requests its before-frame hook on every frame.
     AlwaysBeforeFrame,
 }
 
@@ -547,6 +615,7 @@ pub struct PaneWakeStats {
 }
 
 impl PaneWakeStats {
+    /// Counts pane admissions since the last reset.
     pub fn wake_count(&self) -> u64 {
         self.wake_count
     }
@@ -556,6 +625,7 @@ impl PaneWakeStats {
         self.wake_reason
     }
 
+    /// Counts frames served by reuse instead of admitting the pane.
     pub fn skipped_frames(&self) -> u64 {
         self.skipped_frames
     }
@@ -565,12 +635,14 @@ impl PaneWakeStats {
         self.rebuilt_slots
     }
 
+    /// Records the latest admission reason and adds its rebuilt paint slots to the total.
     pub fn record_wake(&mut self, reason: PaneWakeReason, rebuilt_slots: usize) {
         self.wake_count = self.wake_count.saturating_add(1);
         self.wake_reason = Some(reason);
         self.rebuilt_slots = self.rebuilt_slots.saturating_add(rebuilt_slots as u64);
     }
 
+    /// Counts a reused frame without changing the last admission reason.
     pub fn record_reuse(&mut self) {
         self.skipped_frames = self.skipped_frames.saturating_add(1);
     }
@@ -579,14 +651,20 @@ impl PaneWakeStats {
 /// Effective scheduling demand and its producers for the inspected surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeDiagnostics {
+    /// Root node of the surface whose scheduling state was sampled.
     pub surface: NodeId,
+    /// Monotonic sample time in nanoseconds.
     pub monotonic_ns: u64,
+    /// Combined wake requirement presented to the host scheduler.
     pub demand: WakeDemand,
+    /// Producers contributing to the effective wake requirement.
     pub sources: Vec<EffectiveWakeSource>,
+    /// Snapshot of wake leases associated with the surface.
     pub leases: Vec<WakeLeaseSnapshot>,
 }
 
 impl WakeDiagnostics {
+    /// Samples wake demand and its producers at the supplied monotonic time, if available.
     pub fn inspect(tree: &UiTree, surface: NodeId, monotonic_ns: u64) -> Option<Self> {
         let snapshot = tree.surface_wake_snapshot(surface, monotonic_ns)?;
         Some(Self {
@@ -616,8 +694,8 @@ impl WakeDiagnostics {
             (
                 "leases",
                 list(self.leases.iter().map(|snapshot| {
-                    let lease = snapshot.lease;
-                    wake_source_model(lease.owner, lease.reason, lease.demand)
+                    let lease = snapshot.lease();
+                    wake_source_model(lease.owner(), lease.reason(), lease.demand())
                 })),
             ),
         ])

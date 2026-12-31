@@ -228,12 +228,12 @@ impl NumberEditor {
                 &mut ui.tree,
                 &mut ui.store,
                 surface,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    source: ChangeSource::Keyboard,
-                    seat: SeatId::PRIMARY,
-                    event: ControlEvent::Cancel,
-                }
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Cancel
+                )
             ),
             Some(draft.key),
             "cancelled the wrong draft"
@@ -595,7 +595,7 @@ impl NumberEditor {
             .proposal_for_action(&ui.tree, commit)
             .expect("admitted AccessKit numeric proposal");
         assert_eq!(
-            proposal.occupant,
+            proposal.occupant(),
             ui.tree.occupant_id(node(ui, "editor")),
             "AccessKit numeric proposal target"
         );

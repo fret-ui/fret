@@ -76,10 +76,7 @@ export component Main() {{
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| options.track_changes = true),
             )
             .unwrap();
         let node = tree.children(mount.root())[0];
@@ -145,7 +142,7 @@ export component Main() {{
             .publish_frame(&mut self.tree, [&mut self.mount])
             .unwrap();
         self.sync();
-        batch.actions
+        batch.into_published_actions()
     }
 
     fn send(&mut self, event: InputEvent) -> bool {
@@ -157,10 +154,7 @@ export component Main() {{
             self.mount.root(),
             event.clone(),
             Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default().with(|options| options.device = Some(device)),
         );
         self.route(&event, &mut response)
     }
@@ -458,8 +452,8 @@ fn bound_select_all_proposes_presentation_order_and_waits_for_readback() {
     let events = fixture.publish();
     assert_eq!(events.len(), 1);
     assert_eq!(
-        events[0].edit.as_ref().unwrap().mode,
-        EditMode::Absolute(expected.clone())
+        events[0].edit.as_ref().unwrap().mode(),
+        &EditMode::Absolute(expected.clone())
     );
     fixture.update(expected);
     fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]);
@@ -487,8 +481,8 @@ fn controlled_expression_proposes_only_exceptions_and_waits_for_readback() {
         let actions = fixture.publish();
         assert_eq!(actions.len(), 1);
         assert_eq!(
-            actions[0].edit.as_ref().unwrap().mode,
-            EditMode::Absolute(expr.to_value())
+            actions[0].edit.as_ref().unwrap().mode(),
+            &EditMode::Absolute(expr.to_value())
         );
         fixture.update(expr.to_value());
         assert!(
@@ -503,8 +497,8 @@ fn controlled_expression_proposes_only_exceptions_and_waits_for_readback() {
         expr.toggle(RowKey::Uint(key));
     }
     assert_eq!(
-        fixture.publish()[0].edit.as_ref().unwrap().mode,
-        EditMode::Absolute(expr.to_value())
+        fixture.publish()[0].edit.as_ref().unwrap().mode(),
+        &EditMode::Absolute(expr.to_value())
     );
     fixture.update(expr.to_value());
     let grid = fixture.grids.get(fixture.node).unwrap();
@@ -612,7 +606,7 @@ fn one_way_multiple_selection_sends_one_typed_request_without_optimistic_members
         Some("choice")
     );
     assert_eq!(
-        (edit.tx, edit.phase, &edit.mode),
+        (edit.tx(), edit.phase(), edit.mode()),
         (
             *tx,
             EditPhase::Commit,
@@ -636,7 +630,7 @@ fn store_readback_reproposes_the_latest_intent_even_if_it_matched_the_old_value(
             action: UiAction::Trigger { .. },
             edit: Some(edit),
             ..
-        }] if edit.mode == EditMode::Absolute(UiValue::U64(1))
+        }] if edit.mode() == &EditMode::Absolute(UiValue::U64(1))
     ));
 
     grid.click(RowKey::Uint(4), Modifiers::default());
@@ -652,7 +646,7 @@ fn store_readback_reproposes_the_latest_intent_even_if_it_matched_the_old_value(
             action: UiAction::Trigger { .. },
             edit: Some(edit),
             ..
-        }] if edit.mode == EditMode::Absolute(UiValue::U64(7))
+        }] if edit.mode() == &EditMode::Absolute(UiValue::U64(7))
     ));
     grid.update(UiValue::U64(7));
     grid.assert_selection(&[RowKey::Uint(7)]);
@@ -762,7 +756,7 @@ fn two_way_single_selection_uses_only_one_host_transaction_and_requires_its_rece
         assert!(matches!(
             event.action,
             UiAction::SetPath { source, path, phase: actual, mode: EditMode::Absolute(ref next), tx, .. }
-                if source == grid.node && path == grid.picked && actual == phase && *next == value && tx.0 == key.tx
+                if source == grid.node && path == grid.picked && actual == phase && *next == value && tx.0 == key.tx()
         ));
     }
     grid.update(UiValue::U64(1));
@@ -1009,7 +1003,7 @@ fn bound_marquee_commits_offscreen_keys_and_settles_host_readback() {
     ] {
         assert!(
             matches!(event.action, UiAction::SetPath { source, path, phase, mode: EditMode::Absolute(ref next), tx, .. }
-            if source == fixture.node && path == fixture.picked && phase == expected_phase && *next == value && tx.0 == key.tx)
+            if source == fixture.node && path == fixture.picked && phase == expected_phase && *next == value && tx.0 == key.tx())
         );
     }
     fixture.update(expected.clone());
@@ -1091,7 +1085,7 @@ fn pointer_marquee_ignores_another_mouse_and_another_seats_cancel() {
     for (entry, phase) in [(begin, EditPhase::Begin), (commit, EditPhase::Commit)] {
         assert!(
             matches!(entry.action, UiAction::SetPath { tx, seat: owner, phase: actual, .. }
-            if tx.0 == key.tx && owner == key.seat && actual == phase)
+            if tx.0 == key.tx() && owner == key.seat() && actual == phase)
         );
     }
     assert!(!fixture.send_on(owner, release));
@@ -1508,7 +1502,7 @@ fn controlled_non_additive_marquee_from_all_except_proposes_subset_and_empty() {
             GridSelectionExpr::explicit(9, [RowKey::Uint(1), RowKey::Uint(4)]).to_value();
         let events = fixture.publish();
         let last = events.last().expect("expected subset write proposal");
-        let proposed = last.edit.as_ref().map(|e| &e.mode).or(match &last.action {
+        let proposed = last.edit.as_ref().map(|e| e.mode()).or(match &last.action {
             UiAction::SetPath { mode, .. } => Some(mode),
             _ => None,
         });
@@ -1527,7 +1521,7 @@ fn controlled_non_additive_marquee_from_all_except_proposes_subset_and_empty() {
         let expected_empty = GridSelectionExpr::explicit(9, []).to_value();
         let events = fixture.publish();
         let last = events.last().expect("expected empty write proposal");
-        let proposed = last.edit.as_ref().map(|e| &e.mode).or(match &last.action {
+        let proposed = last.edit.as_ref().map(|e| e.mode()).or(match &last.action {
             UiAction::SetPath { mode, .. } => Some(mode),
             _ => None,
         });
@@ -1633,7 +1627,7 @@ fn late_older_scope_snapshot_cannot_suppress_subsequent_current_scope_commits() 
         let last = events
             .last()
             .expect("expected scope 10 commit after late scope 9 snapshot");
-        let proposed = last.edit.as_ref().map(|e| &e.mode).or(match &last.action {
+        let proposed = last.edit.as_ref().map(|e| e.mode()).or(match &last.action {
             UiAction::SetPath { mode, .. } => Some(mode),
             _ => None,
         });
@@ -1756,8 +1750,8 @@ fn malformed_selection_object_preserves_scope_and_last_valid_expression() {
     let events = fixture.publish();
     assert_eq!(events.len(), 1);
     assert_eq!(
-        events[0].edit.as_ref().unwrap().mode,
-        EditMode::Absolute(expected)
+        events[0].edit.as_ref().unwrap().mode(),
+        &EditMode::Absolute(expected)
     );
 }
 

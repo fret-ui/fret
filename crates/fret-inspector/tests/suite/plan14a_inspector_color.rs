@@ -80,13 +80,7 @@ export component Panel() { frame &picker }"#,
 }
 
 fn edit(tx: TransactionId, phase: EditPhase, after: Color) -> ColorEdit {
-    ColorEdit {
-        tx,
-        phase,
-        kind: ColorEditKind::Session,
-        before: FIRST,
-        after,
-    }
+    ColorEdit::new(tx, phase, ColorEditKind::Session, FIRST, after)
 }
 
 #[test]
@@ -109,15 +103,15 @@ fn preview_is_live_and_a_multiselect_gesture_is_one_undoable_edit() {
                     &tree,
                     &mount,
                     edit(tx, phase, after),
-                    &mut ReflectedSink(&mut targets)
+                    &mut ReflectedSink::new(&mut targets)
                 )
                 .unwrap()
                 .is_none()
         );
     }
     assert_eq!(
-        inspector.draft("tint", None).unwrap().mode,
-        fret_core::EditMode::Absolute(SCRUBBED.into())
+        inspector.draft("tint", None).unwrap().mode(),
+        &fret_core::EditMode::Absolute(SCRUBBED.into())
     );
     assert_eq!(
         targets.0.each_ref().map(|material| material.0),
@@ -130,12 +124,12 @@ fn preview_is_live_and_a_multiselect_gesture_is_one_undoable_edit() {
             &tree,
             &mount,
             edit(tx, EditPhase::Commit, SCRUBBED),
-            &mut ReflectedSink(&mut targets),
+            &mut ReflectedSink::new(&mut targets),
         )
         .unwrap()
         .unwrap();
     let mut history = EditHistory::<DocumentEdit>::default();
-    history.push(receipt.applied);
+    history.push(receipt.into_applied());
     assert_eq!(history.undo_len(), 1);
     assert_eq!(
         targets.0.each_ref().map(|material| material.0),
@@ -144,7 +138,7 @@ fn preview_is_live_and_a_multiselect_gesture_is_one_undoable_edit() {
     assert!(inspector.draft("tint", None).is_none());
     history
         .try_undo(|edits| {
-            ReflectedSink(&mut targets)
+            ReflectedSink::new(&mut targets)
                 .apply(edits[0].reversed())
                 .map(drop)
         })
@@ -155,7 +149,7 @@ fn preview_is_live_and_a_multiselect_gesture_is_one_undoable_edit() {
     );
     history
         .try_redo(|edits| {
-            ReflectedSink(&mut targets)
+            ReflectedSink::new(&mut targets)
                 .apply(edits[0].clone())
                 .map(drop)
         })
@@ -184,18 +178,15 @@ fn multi_select_eyedropper_preserves_each_alpha_and_undoes_together() {
                 &target,
                 &tree,
                 &mount,
-                ColorEdit {
-                    kind: ColorEditKind::Eyedropper,
-                    ..edit(tx, phase, after)
-                },
-                &mut ReflectedSink(&mut targets),
+                ColorEdit::new(tx, phase, ColorEditKind::Eyedropper, FIRST, after),
+                &mut ReflectedSink::new(&mut targets),
             )
             .unwrap()
     };
     assert!(route(EditPhase::Begin, baseline[0]).is_none());
     let receipt = route(EditPhase::Commit, SCRUBBED).unwrap();
     let mut history = EditHistory::<DocumentEdit>::default();
-    history.push(receipt.applied);
+    history.push(receipt.into_applied());
     assert_eq!(history.undo_len(), 1);
     assert_eq!(
         targets.0.each_ref().map(|material| material.0),
@@ -206,7 +197,7 @@ fn multi_select_eyedropper_preserves_each_alpha_and_undoes_together() {
     );
     history
         .try_undo(|edits| {
-            ReflectedSink(&mut targets)
+            ReflectedSink::new(&mut targets)
                 .apply(edits[0].reversed())
                 .map(drop)
         })
@@ -229,7 +220,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
                 &tree,
                 &mount,
                 edit(tx, phase, after),
-                &mut ReflectedSink(&mut targets),
+                &mut ReflectedSink::new(&mut targets),
             )
         };
     route(&mut inspector, &target, tx, EditPhase::Begin, FIRST).unwrap();
@@ -253,7 +244,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
             &tree,
             &mount,
             edit(tx, EditPhase::Begin, FIRST),
-            &mut ReflectedSink(&mut targets),
+            &mut ReflectedSink::new(&mut targets),
         )
         .unwrap();
     targets.0[1].0 = Color::BLACK;
@@ -264,7 +255,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
             &tree,
             &mount,
             edit(tx, EditPhase::Commit, SCRUBBED),
-            &mut ReflectedSink(&mut targets),
+            &mut ReflectedSink::new(&mut targets),
         )
         .unwrap_err();
     assert_eq!(conflict.code, "edit.conflict");
@@ -281,7 +272,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
             &tree,
             &mount,
             edit(tx, EditPhase::Begin, FIRST),
-            &mut ReflectedSink(&mut targets),
+            &mut ReflectedSink::new(&mut targets),
         )
         .unwrap();
     inspector.set_selection(DOCUMENT, [TargetId(1)]);
@@ -293,7 +284,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
                 &tree,
                 &mount,
                 edit(tx, EditPhase::Commit, SCRUBBED),
-                &mut ReflectedSink(&mut targets)
+                &mut ReflectedSink::new(&mut targets)
             )
             .unwrap()
             .is_none()
@@ -309,7 +300,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
             &tree,
             &mount,
             edit(tx, EditPhase::Begin, FIRST),
-            &mut ReflectedSink(&mut targets),
+            &mut ReflectedSink::new(&mut targets),
         )
         .unwrap();
     mount.unmount(&mut tree, &mut store);
@@ -320,7 +311,7 @@ fn conflicting_cancelled_and_stale_sessions_cannot_turn_into_one_shot_writes() {
                 &tree,
                 &mount,
                 edit(tx, EditPhase::Commit, SCRUBBED),
-                &mut ReflectedSink(&mut targets)
+                &mut ReflectedSink::new(&mut targets)
             )
             .unwrap()
             .is_none()
@@ -344,11 +335,14 @@ fn multiselect_color_alpha_and_ev_preserve_each_target_rgb_and_alpha() {
                 &target,
                 &tree,
                 &mount,
-                ColorEdit {
-                    kind: ColorEditKind::Alpha { session: true },
-                    ..edit(tx, phase, Color { a: 0.25, ..FIRST })
-                },
-                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+                ColorEdit::new(
+                    tx,
+                    phase,
+                    ColorEditKind::Alpha { session: true },
+                    FIRST,
+                    Color { a: 0.25, ..FIRST },
+                ),
+                &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets)),
             )
             .unwrap();
         assert_eq!(result.is_some(), phase == EditPhase::Commit);
@@ -356,13 +350,16 @@ fn multiselect_color_alpha_and_ev_preserve_each_target_rgb_and_alpha() {
     assert_eq!(targets.0[0].0, Color { a: 0.25, ..FIRST });
     assert_eq!(targets.0[1].0, Color { a: 0.25, ..SECOND });
     let tx = TransactionId::allocate();
-    let ev = ColorEdit {
-        kind: ColorEditKind::Exposure {
+    let ev = ColorEdit::new(
+        tx,
+        EditPhase::Commit,
+        ColorEditKind::Exposure {
             session: false,
             stops: 1.0,
         },
-        ..edit(tx, EditPhase::Commit, SCRUBBED)
-    };
+        FIRST,
+        SCRUBBED,
+    );
     for expected in [true, false] {
         assert_eq!(
             inspector
@@ -371,7 +368,7 @@ fn multiselect_color_alpha_and_ev_preserve_each_target_rgb_and_alpha() {
                     &tree,
                     &mount,
                     ev,
-                    &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets))
+                    &mut HistorySink::new(&mut history, &mut ReflectedSink::new(&mut targets))
                 )
                 .unwrap()
                 .is_some(),

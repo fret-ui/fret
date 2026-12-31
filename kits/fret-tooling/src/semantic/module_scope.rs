@@ -7,17 +7,22 @@ use super::*;
 const MAX_IMPORT_DEPTH: usize = 32;
 const MAX_IMPORT_PROJECTIONS: usize = 512;
 
+/// Declaration identified by its index and document-local position.
 #[derive(Clone, Copy, Debug)]
 pub struct SymbolSite<'a> {
+    /// Document owning the declaration.
     pub index: &'a DocumentIndex,
+    /// Zero-based index into the document’s symbol slice.
     pub id: usize,
 }
 
 impl<'a> SymbolSite<'a> {
+    /// Borrows the declaration at this site’s symbol index.
     pub fn symbol(&self) -> &'a Symbol {
         &self.index.symbols()[self.id]
     }
 
+    /// Finds the syntax node exactly covering the declaration span.
     pub fn syntax(&self) -> Option<fret_syntax::SyntaxNode> {
         let span = self.symbol().declaration.bytes;
         let mut node = self.index.parse().root();
@@ -48,9 +53,13 @@ impl<'a> SymbolSite<'a> {
 /// A visible spelling with both declaration and rename provenance.
 #[derive(Clone, Debug)]
 pub struct ImportedSymbol<'a> {
+    /// Name visible in the importing scope.
     pub spelling: String,
+    /// Site of the original declaration.
     pub declaration: SymbolSite<'a>,
+    /// Site whose binding controls renames of this spelling.
     pub binding: SymbolSite<'a>,
+    /// Import location introducing the name.
     pub import_span: Span,
     visibility: Visibility,
 }
@@ -62,6 +71,7 @@ impl ImportedSymbol<'_> {
 }
 
 impl SymbolKind {
+    /// Whether the symbol participates in type lookup.
     pub fn is_type(self) -> bool {
         matches!(
             self,
@@ -69,6 +79,7 @@ impl SymbolKind {
         )
     }
 
+    /// Whether the symbol can resolve as a value binding.
     pub fn is_value(self) -> bool {
         matches!(
             self,

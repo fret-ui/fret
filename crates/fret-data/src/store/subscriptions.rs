@@ -94,6 +94,7 @@ type Readers = SmallVec<[(BindingId, usize); 2]>;
 
 data_records! {
     /// Work performed during one call to [`DataStore::flush`].
+    #[non_exhaustive]
     [Default, Clone, Copy, PartialEq, Eq] pub struct FlushStats {
         /// Number of computed paths evaluated during the flush.
         pub derived_evaluated: usize,

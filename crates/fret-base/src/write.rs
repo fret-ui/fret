@@ -10,14 +10,42 @@ use crate::{ControlId, ControlState, runtime::drag_number::Scrub};
 /// Identifies an edit across its preview, commit, and host receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EditKey {
+    control: ControlId,
+    generation: u32,
+    seat: SeatId,
+    tx: u64,
+}
+
+impl EditKey {
+    /// Identifies an edit on a particular control binding and seat.
+    pub fn new(control: ControlId, generation: u32, seat: SeatId, tx: u64) -> Self {
+        Self {
+            control,
+            generation,
+            seat,
+            tx,
+        }
+    }
+
     /// Control that opened the edit.
-    pub control: ControlId,
+    pub fn control(&self) -> ControlId {
+        self.control
+    }
+
     /// Generation of the control's binding when the edit began.
-    pub generation: u32,
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
     /// Input seat that owns the edit.
-    pub seat: SeatId,
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Transaction identifier assigned when the edit began.
-    pub tx: u64,
+    pub fn tx(&self) -> u64 {
+        self.tx
+    }
 }
 
 /// Structured failure to accept a proposed value.
@@ -181,19 +209,21 @@ impl Draft {
         phase: EditPhase,
         mode: EditMode,
     ) -> CoreEditProposal {
-        let mut proposal = CoreEditProposal::new(
+        let proposal = CoreEditProposal::new(
             TransactionId(self.key.tx),
             phase,
             mode,
             self.reason,
             self.key.seat,
             self.surface,
-        );
-        proposal.occupant = self.origin_occupant(tree);
-        proposal.writer = self.writer;
-        proposal.address_revision = self.address_revision;
-        proposal.readback_prop = self.readback_prop;
-        proposal
+        )
+        .with_writer(self.writer)
+        .with_address_revision(self.address_revision)
+        .with_readback_prop(self.readback_prop);
+        match self.origin_occupant(tree) {
+            Some(owner) => proposal.with_occupant(owner),
+            None => proposal,
+        }
     }
 
     pub(crate) fn edit_mode(&self, value: &UiValue) -> EditMode {

@@ -222,10 +222,8 @@ fn touch_scroll_and_palm_rejection_close_the_child_press_once() {
             scroller,
             press(pointer, point),
             Default::default(),
-            PointerDispatchOptions {
-                collect_gestures: Some(&mut collect),
-                ..Default::default()
-            },
+            PointerDispatchOptions::default()
+                .with(|options| options.collect_gestures = Some(&mut collect)),
         );
         assert!(!tree.pseudo_state(child).contains(PseudoState::ACTIVE));
         assert_eq!(

@@ -3,12 +3,15 @@ use fret_cpu::CpuUiRenderer;
 /// Software renderer and resource cache shared by the session's windows.
 #[derive(Debug)]
 pub struct SharedCpuContext {
+    /// Shared rasterizer holding the session's software texture cache.
     pub renderer: CpuUiRenderer,
+    /// Wrapping invalidation counter for retained window pixels.
     pub generation: u64,
     upload_revision: u64,
 }
 
 impl SharedCpuContext {
+    /// Starts with an empty renderer and upload revision zero.
     pub fn new() -> Self {
         Self {
             renderer: CpuUiRenderer::new(),
@@ -17,6 +20,7 @@ impl SharedCpuContext {
         }
     }
 
+    /// Replays retained uploads and advances the generation if renderer resources changed.
     pub fn sync_uploads(
         &mut self,
         uploads: &super::TextureUploads,

@@ -96,10 +96,7 @@ pub fn mount_tracked(
         size,
         tags,
         store,
-        MountOptions {
-            track_changes: true,
-            ..MountOptions::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap()
 }
@@ -215,10 +212,8 @@ impl SceneBuilder {
             "Scene",
             environment.viewport.size.into(),
             store,
-            MountOptions {
-                environment: EnvironmentScope::Initial(environment),
-                ..MountOptions::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Initial(environment)),
         )
         .unwrap_or_else(|err| panic!("{context}: {err:?}"));
         ui.set_environment(environment);

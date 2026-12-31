@@ -310,7 +310,7 @@ fn context_continuation(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {
     assert_eq!(openings(ui, panels), initial);
     assert_context_point(ui, a, first);
     assert_eq!(
-        ui.base.state(close.control).unwrap().edit_key(),
+        ui.base.state(close.control()).unwrap().edit_key(),
         Some(close)
     );
     assert!(
@@ -347,7 +347,7 @@ fn context_continuation(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {
     accept(ui, close, false, 4);
     frames.present(ui, STEP, "context Escape close accepted");
     assert_eq!(openings(ui, panels), [None; 2]);
-    assert_eq!(ui.base.state(close.control).unwrap().edit_key(), None);
+    assert_eq!(ui.base.state(close.control()).unwrap().edit_key(), None);
 }
 
 fn reload(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {

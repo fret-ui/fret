@@ -235,7 +235,7 @@ impl TableWeb {
         );
         let batch = ui.runtime().publish([&mut self.mount], |_, _, _, _| {})?;
         let mut filter = None;
-        for item in batch.actions {
+        for item in batch.actions() {
             if !item.is_deliverable_in(&ui.tree) {
                 continue;
             }

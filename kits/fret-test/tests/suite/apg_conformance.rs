@@ -99,10 +99,7 @@ impl ApgSurface {
         ui: &mut FretTester,
     ) -> Vec<fret_a11y::accesskit::TreeUpdate> {
         let root = ui.root();
-        let target = GraftTarget {
-            tree_id: TreeId::ROOT,
-            scale: f64::from(ui.scale_factor()),
-        };
+        let target = GraftTarget::new(TreeId::ROOT, f64::from(ui.scale_factor()));
         let mut text = std::mem::take(ui.text_cache());
         let updates = bridge.update(&ui.tree, root, &mut text, target);
         *ui.text_cache() = text;
@@ -693,10 +690,7 @@ toast_viewport(key: "deck", visible_count: 1, default_expanded: true) {
         .push_toast(
             &mut apg.ui.tree,
             deck,
-            Toast {
-                urgent: priority == Live::Assertive,
-                ..Toast::new(message, None)
-            },
+            Toast::new(message).with_urgent(priority == Live::Assertive),
         )
         .unwrap();
     apg.frame();
@@ -730,10 +724,7 @@ export component Main() {
         (360.0, 200.0),
         &[DATA_TABLE_TAG],
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut tables = Tables::default();

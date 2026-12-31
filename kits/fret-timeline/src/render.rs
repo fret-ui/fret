@@ -19,16 +19,26 @@ use crate::{
 
 const TOLERANCE: f32 = 0.25;
 
+/// Palette for painting timeline panes and their interaction feedback.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimelineStyle {
+    /// Base fill behind tracks and curves.
     pub background: Color,
+    /// Stripe fill distinguishing adjacent track rows.
     pub alternate_row: Color,
+    /// Row fill for a selected track.
     pub selected_row: Color,
+    /// Color of secondary divisions and row separators.
     pub minor_grid: Color,
+    /// Color emphasizing primary grid divisions.
     pub major_grid: Color,
+    /// Fill for unselected key markers.
     pub key: Color,
+    /// Highlight for selected key markers.
     pub selected_key: Color,
+    /// Stroke marking the current playback time.
     pub playhead: Color,
+    /// Curve colors indexed by track ID modulo four.
     pub curves: [Color; 4],
 }
 
@@ -114,8 +124,10 @@ fn append(out: &mut DrawList, layer: &DrawList) {
         .expect("balanced canvas layer without text or external slots");
 }
 
+/// Reusable drawing buffers and cached geometry for both timeline panes.
 #[derive(Debug, Default)]
 pub struct TimelineRenderer {
+    /// Palette applied to subsequent draw calls.
     pub style: TimelineStyle,
     path: PathBuilder,
     painter: Painter2D,
@@ -130,6 +142,7 @@ pub struct TimelineRenderer {
 }
 
 impl TimelineRenderer {
+    /// Binds painting to the controller and mounted pane occupants for this overlay.
     pub fn overlay<'a>(
         &'a mut self,
         timeline: &'a TimelineController,
@@ -142,6 +155,7 @@ impl TimelineRenderer {
         }
     }
 
+    /// Appends clipped row, key and playhead drawing commands at the requested opacity.
     pub fn paint_dope_sheet(
         &mut self,
         timeline: &TimelineController,
@@ -222,6 +236,7 @@ impl TimelineRenderer {
         out.push(DrawCmd::PopClip);
     }
 
+    /// Appends the value grid, curves and editing feedback for the given pane.
     pub fn paint_curve_editor(
         &mut self,
         timeline: &TimelineController,

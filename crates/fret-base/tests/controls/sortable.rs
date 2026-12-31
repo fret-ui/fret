@@ -1256,10 +1256,8 @@ export component Main() {
                 &mut tree,
                 &mut store,
                 "Main",
-                fret_data::patch::MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default()
+                    .with(|options| options.track_changes = true),
             )
             .unwrap();
         let mut base = BaseRuntime::default();
@@ -2407,10 +2405,8 @@ export component Main() {
             root,
             event.clone(),
             Default::default(),
-            fret_core::input::PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
+            fret_core::input::PointerDispatchOptions::default()
+                .with(|options| options.device = Some(device)),
         );
         base.route_host_input(tree, store, root, &event, before, &mut response);
     };
@@ -3152,10 +3148,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            fret_data::patch::MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let mut base = BaseRuntime::default();
@@ -3303,10 +3296,7 @@ export component Main() {
             &mut tree,
             &mut store,
             "Main",
-            fret_data::patch::MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            fret_data::patch::MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     let mut base = BaseRuntime::default();

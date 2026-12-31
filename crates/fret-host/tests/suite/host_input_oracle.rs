@@ -1194,10 +1194,7 @@ fn scroll_offset_containment_matrix_blocks_paint_hittest_and_accesskit_leaks() {
                     &tree,
                     root,
                     &mut text,
-                    GraftTarget {
-                        tree_id: TreeId::ROOT,
-                        scale: f64::from(dpi),
-                    },
+                    GraftTarget::new(TreeId::ROOT, f64::from(dpi)),
                 );
                 let update = updates.into_iter().next().unwrap();
                 let consumer_tree = match &mut consumer {

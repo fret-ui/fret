@@ -359,25 +359,30 @@ impl Default for TemporalCraftOracle {
 }
 
 impl TemporalCraftOracle {
+    /// Creates a temporal check with the default sample times and tolerances.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Sets cumulative sample times in milliseconds after the trigger.
     pub fn with_samples_ms(mut self, samples_ms: impl Into<Vec<u64>>) -> Self {
         self.samples_ms = samples_ms.into();
         self
     }
 
+    /// Sets the minimum effective opacity for opaque panels.
     pub fn with_min_overlay_opacity(mut self, min_overlay_opacity: f32) -> Self {
         self.min_overlay_opacity = min_overlay_opacity;
         self
     }
 
+    /// Sets the largest permitted per-channel change after the initial frame.
     pub fn with_max_snap_channel_delta(mut self, max_snap_channel_delta: f32) -> Self {
         self.max_snap_channel_delta = max_snap_channel_delta;
         self
     }
 
+    /// Requires an observable color change when enabled.
     pub fn with_require_color_change(mut self, require_color_change: bool) -> Self {
         self.require_color_change = require_color_change;
         self
@@ -802,14 +807,22 @@ pub fn effective_visible_rect(tree: &UiTree, node: NodeId, viewport: [f32; 2]) -
 /// Visual mechanism through which a node paints a focus-ring indicator.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FocusRingKind {
+    /// Focus indicator painted as an outline.
     OutlineRing {
+        /// Outline thickness in logical units.
         width: f32,
+        /// Distance of the outline from the node edge.
         offset: f32,
+        /// Resolved outline paint.
         color: Color,
     },
+    /// Focus indicator painted as an inset shadow.
     InsetShadowRing {
+        /// Extent of the inset shadow in logical units.
         spread: f32,
+        /// Shadow blur radius in logical units.
         blur: f32,
+        /// Resolved shadow paint.
         color: Color,
     },
 }
@@ -829,38 +842,47 @@ pub struct FocusRingHit {
 }
 
 impl FocusRingHit {
+    /// Returns the node painting this indicator.
     pub fn node(&self) -> NodeId {
         self.node
     }
 
+    /// Returns the ring owner’s authored key when present.
     pub fn key(&self) -> Option<&str> {
         self.key.as_deref()
     }
 
+    /// Returns the accessible label of the ring owner.
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
     }
 
+    /// Returns the owner’s semantic role.
     pub fn role(&self) -> SemanticsRole {
         self.role
     }
 
+    /// Returns the state bits observed when the ring was detected.
     pub fn pseudo_state(&self) -> PseudoState {
         self.pseudo_state
     }
 
+    /// Returns the inspected node’s logical bounds.
     pub fn bounds(&self) -> Rect {
         self.bounds
     }
 
+    /// Returns the paint mechanism and measured ring properties.
     pub fn kind(&self) -> FocusRingKind {
         self.kind
     }
 
+    /// Returns the containing layer root when available.
     pub fn layer_root(&self) -> Option<NodeId> {
         self.layer_root
     }
 
+    /// Whether the ring owner uses high-contrast presentation.
     pub fn is_node_high_contrast(&self) -> bool {
         self.node_high_contrast
     }
@@ -875,14 +897,17 @@ pub struct SeatFocusSnapshot {
 }
 
 impl SeatFocusSnapshot {
+    /// Returns the input seat whose focus was inspected.
     pub fn seat(&self) -> SeatId {
         self.seat
     }
 
+    /// Returns the focus owner reported for this seat.
     pub fn focused(&self) -> Option<NodeId> {
         self.focused
     }
 
+    /// Returns nodes carrying focus for this seat at inspection time.
     pub fn focused_nodes(&self) -> &[NodeId] {
         &self.focused_nodes
     }
@@ -1053,6 +1078,7 @@ impl Default for SingleFocusOracle {
 }
 
 impl SingleFocusOracle {
+    /// Creates the default focus ownership and ring check.
     pub fn new() -> Self {
         Self::default()
     }
@@ -1100,7 +1126,7 @@ impl SingleFocusOracle {
         }
 
         let mut primary_focused_nodes = Vec::new();
-        for node in &snapshot.nodes {
+        for node in snapshot.nodes() {
             if node.state.contains(PseudoState::FOCUSED)
                 && !secondary_focused_nodes.contains(&node.id)
             {
@@ -1281,7 +1307,9 @@ impl SingleFocusOracle {
 /// Axis reported by [`ZeroSpuriousScrollOracle`] and [`ZeroFlushClipOracle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScrollOracleAxis {
+    /// Horizontal scrolling or clipping.
     X,
+    /// Vertical scrolling or clipping.
     Y,
 }
 
@@ -1322,58 +1350,72 @@ pub struct SpuriousScrollViolation {
 }
 
 impl SpuriousScrollViolation {
+    /// Returns physical pixels per logical unit at detection time.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }
 
+    /// Returns the scroll node that exhibited unintended movement or range.
     pub fn scroll_view(&self) -> NodeId {
         self.scroll_view
     }
 
+    /// Returns the scroll node’s authored key if present.
     pub fn scroll_key(&self) -> Option<&str> {
         self.scroll_key.as_deref()
     }
 
+    /// Returns the diagnostic path to the scroll node.
     pub fn scroll_path(&self) -> &str {
         &self.scroll_path
     }
 
+    /// Returns the adaptive container measured against its cap.
     pub fn container(&self) -> NodeId {
         self.container
     }
 
+    /// Returns the adaptive container’s authored key.
     pub fn container_key(&self) -> Option<&str> {
         self.container_key.as_deref()
     }
 
+    /// Returns the diagnostic path to the adaptive container.
     pub fn container_path(&self) -> &str {
         &self.container_path
     }
 
+    /// Describes the enclosing overlay for failure reports.
     pub fn overlay_context(&self) -> &str {
         &self.overlay_context
     }
 
+    /// Returns the direction in which scrolling was detected.
     pub fn axis(&self) -> ScrollOracleAxis {
         self.axis
     }
 
+    /// Returns the container’s resolved length along this axis in logical units.
     pub fn resolved_extent(&self) -> f32 {
         self.resolved_extent
     }
 
+    /// Returns the configured cap on that length in logical units.
     pub fn max_extent(&self) -> f32 {
         self.max_extent
     }
 
+    /// Returns horizontal and vertical scroll limits in logical units.
     pub fn scroll_limit(&self) -> [f32; 2] {
         self.scroll_limit
     }
 
+    /// Returns the logical scroll position on both axes.
     pub fn scroll_offset(&self) -> [f32; 2] {
         self.scroll_offset
     }
 
+    /// Returns the displayed displacement including overscroll.
     pub fn visual_scroll_offset(&self) -> [f32; 2] {
         self.visual_scroll_offset
     }
@@ -1406,6 +1448,7 @@ pub struct SpuriousScrollReport {
 }
 
 impl SpuriousScrollReport {
+    /// Returns display scale factors sampled during inspection.
     pub fn scales_checked(&self) -> &[f32] {
         &self.scales_checked
     }
@@ -1431,14 +1474,17 @@ impl SpuriousScrollReport {
         self.skipped
     }
 
+    /// Lists failures for adaptive containers below their size caps.
     pub fn violations(&self) -> &[SpuriousScrollViolation] {
         &self.violations
     }
 
+    /// Whether all inspected candidates passed the scroll checks.
     pub fn is_clean(&self) -> bool {
         self.violations.is_empty()
     }
 
+    /// Formats the measured scroll ranges and locations for failure output.
     pub fn format_diagnostics(&self) -> String {
         let mut out = format!(
             "SpuriousScrollReport (scales={:?}, candidates={}, probed={}, skipped={}, violations={}):\n",
@@ -1499,15 +1545,18 @@ impl Default for ZeroSpuriousScrollOracle {
 }
 
 impl ZeroSpuriousScrollOracle {
+    /// Creates a scroll check with the default fractional display scales.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Replaces the display scale factors used for probing.
     pub fn with_scales(mut self, scales: impl Into<Vec<f32>>) -> Self {
         self.scales = scales.into();
         self
     }
 
+    /// Sets the minimum headroom below a size cap in density-independent pixels.
     pub fn with_uncapped_margin_dp(mut self, margin_dp: f32) -> Self {
         self.uncapped_margin_dp = margin_dp;
         self
@@ -1760,54 +1809,67 @@ pub struct FlushClipViolation {
 }
 
 impl FlushClipViolation {
+    /// Returns the display scale at which clipping occurred.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
     }
 
+    /// Returns the scroll node responsible for clipping.
     pub fn scroll_view(&self) -> NodeId {
         self.scroll_view
     }
 
+    /// Returns the scroll node’s authored key.
     pub fn scroll_key(&self) -> Option<&str> {
         self.scroll_key.as_deref()
     }
 
+    /// Returns the diagnostic path to the scroll node.
     pub fn scroll_path(&self) -> &str {
         &self.scroll_path
     }
 
+    /// Returns the child whose edge was clipped.
     pub fn child(&self) -> NodeId {
         self.child
     }
 
+    /// Returns the clipped child’s authored key.
     pub fn child_key(&self) -> Option<&str> {
         self.child_key.as_deref()
     }
 
+    /// Returns the diagnostic path to the clipped child.
     pub fn child_path(&self) -> &str {
         &self.child_path
     }
 
+    /// Returns the child’s accessible label when available.
     pub fn child_label(&self) -> Option<&str> {
         self.child_label.as_deref()
     }
 
+    /// Describes the overlay enclosing the clipped child.
     pub fn overlay_context(&self) -> &str {
         &self.overlay_context
     }
 
+    /// Returns the direction of the measured deficit.
     pub fn axis(&self) -> ScrollOracleAxis {
         self.axis
     }
 
+    /// Returns the logical rectangle available after clipping.
     pub fn clip_bounds(&self) -> Rect {
         self.clip_bounds
     }
 
+    /// Returns the logical rectangle occupied by the child.
     pub fn child_bounds(&self) -> Rect {
         self.child_bounds
     }
 
+    /// Returns the clipped distance in physical pixels.
     pub fn clipped_physical_px(&self) -> f32 {
         self.clipped_physical_px
     }
@@ -1845,26 +1907,32 @@ pub struct FlushClipReport {
 }
 
 impl FlushClipReport {
+    /// Returns the display scale factors used for clip inspection.
     pub fn scales_checked(&self) -> &[f32] {
         &self.scales_checked
     }
 
+    /// Counts scroll views inspected across display scales.
     pub fn scroll_views_checked(&self) -> usize {
         self.scroll_views_checked
     }
 
+    /// Counts child bounds inspected across display scales.
     pub fn children_checked(&self) -> usize {
         self.children_checked
     }
 
+    /// Lists children clipped beyond the allowed pixel deficit.
     pub fn violations(&self) -> &[FlushClipViolation] {
         &self.violations
     }
 
+    /// Whether every inspected child met the clipping tolerance.
     pub fn is_clean(&self) -> bool {
         self.violations.is_empty()
     }
 
+    /// Formats failing bounds and pixel deficits for test output.
     pub fn format_diagnostics(&self) -> String {
         let mut out = format!(
             "FlushClipReport (scales={:?}, scroll_views={}, children={}, violations={}):\n",
@@ -1917,15 +1985,18 @@ impl Default for ZeroFlushClipOracle {
 }
 
 impl ZeroFlushClipOracle {
+    /// Creates a clip check with the default scale and pixel tolerances.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Selects the display scale factors for clip inspection.
     pub fn with_scales(mut self, scales: impl Into<Vec<f32>>) -> Self {
         self.scales = scales.into();
         self
     }
 
+    /// Sets the allowed edge deficit in physical pixels.
     pub fn with_max_clipped_physical_px(mut self, max_px: f32) -> Self {
         self.max_clipped_physical_px = max_px;
         self
@@ -2246,10 +2317,12 @@ impl StoryControlInventory {
         &self.by_role
     }
 
+    /// Counts unique enabled controls found during the sweep.
     pub fn discovered_total(&self) -> usize {
         self.discovered.len()
     }
 
+    /// Counts controls whose input reached the intended target successfully.
     pub fn succeeded_count(&self) -> usize {
         self.succeeded.len()
     }
@@ -2267,26 +2340,32 @@ pub struct TextContrastViolation {
 }
 
 impl TextContrastViolation {
+    /// Returns the node containing low-contrast text.
     pub fn node(&self) -> NodeId {
         self.node
     }
 
+    /// Returns the authored key of the text node.
     pub fn key(&self) -> Option<&str> {
         self.key.as_deref()
     }
 
+    /// Returns the text associated with the contrast finding.
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    /// Returns the measured contrast ratio when it could be resolved.
     pub fn ratio(&self) -> Option<f32> {
         self.ratio
     }
 
+    /// Returns the required minimum WCAG contrast ratio.
     pub fn min_ratio(&self) -> f32 {
         self.min_ratio
     }
 
+    /// Returns the text bounds when available.
     pub fn bounds(&self) -> Option<Rect> {
         self.bounds
     }
@@ -2296,60 +2375,104 @@ impl TextContrastViolation {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum SweepDefectKind {
+    /// Expression evaluation reported faults during the sweep.
     EvaluationFault {
+        /// Fault totals grouped by evaluation category.
         counts: EvaluationFaultCounts,
     },
+    /// A controller panicked while processing an interaction.
     ControllerPanic {
+        /// Captured panic description.
         message: String,
     },
+    /// Advancing a frame failed.
     PumpError {
+        /// Failure returned by the frame pump.
         message: String,
     },
+    /// The UI failed to reach a settled state.
     SettleFailure {
+        /// Reason the settling check failed.
         message: String,
     },
+    /// Focus ownership or indicator count violated the active policy.
     DualFocus {
+        /// Focus owners and visible ring evidence.
         report: SingleFocusReport,
     },
+    /// An opaque overlay became translucent during presentation.
     TranslucentOverlayEnter {
+        /// Panel sampled during its entrance.
         overlay: NodeId,
+        /// Root of the overlay’s presentation layer.
         layer_root: NodeId,
+        /// Authored key of the sampled panel.
         key: Option<String>,
+        /// Accessible label of the sampled panel.
         label: Option<String>,
+        /// Minimum opacity used by the entrance check.
         min_opacity: f32,
+        /// Opacity observations over the entrance timeline.
         samples: Vec<OpacitySample>,
     },
+    /// An overlay violated its expected presentation lifecycle.
     OverlayLifecycleViolation {
+        /// Affected panel node.
         overlay: NodeId,
+        /// Root of the affected overlay layer.
         layer_root: NodeId,
+        /// Authored key of the affected panel.
         key: Option<String>,
+        /// Accessible label of the affected panel.
         label: Option<String>,
+        /// Lifecycle phase under observation.
         phase: String,
+        /// Condition that failed during this phase.
         reason: String,
     },
+    /// Two sibling controls occupy overlapping space.
     SiblingControlOverlap {
+        /// Authored key of the first control.
         first_key: Option<String>,
+        /// Accessible label of the first control.
         first_label: Option<String>,
+        /// Semantic role of the first control.
         first_role: SemanticsRole,
+        /// Logical rectangle of the first control.
         first_bounds: Rect,
+        /// Authored key of the second control.
         second_key: Option<String>,
+        /// Accessible label of the second control.
         second_label: Option<String>,
+        /// Semantic role of the second control.
         second_role: SemanticsRole,
+        /// Logical rectangle of the second control.
         second_bounds: Rect,
+        /// Intersection of the two control rectangles.
         overlap: Rect,
     },
+    /// Text failed the configured contrast threshold.
     LowTextContrast {
+        /// Measured text and contrast evidence.
         violation: TextContrastViolation,
     },
+    /// An uncapped container allowed unintended scrolling.
     SpuriousScroll {
+        /// Scroll metrics and affected container.
         violation: SpuriousScrollViolation,
     },
+    /// Scrolling geometry clipped a flush child edge.
     FlushClip {
+        /// Bounds and physical pixel deficit at the clipped edge.
         violation: FlushClipViolation,
     },
+    /// The surface still requested work at the observation boundary.
     UnparkedWake {
+        /// Outstanding scheduling demand.
         wake: WakeDemand,
+        /// Human-readable descriptions of outstanding work.
         reasons: Vec<String>,
+        /// Typed sources of wake activity.
         wake_reasons: Vec<WakeReason>,
     },
 }
@@ -2364,18 +2487,22 @@ pub struct SweepDefect {
 }
 
 impl SweepDefect {
+    /// Returns the sweep step that exposed this defect.
     pub fn step_index(&self) -> usize {
         self.step_index
     }
 
+    /// Describes the operation that exposed this defect.
     pub fn step_description(&self) -> &str {
         &self.step_description
     }
 
+    /// Returns the identity of the triggering control.
     pub fn trigger_identity(&self) -> &str {
         &self.trigger_identity
     }
 
+    /// Borrows the classified failure and supporting observations.
     pub fn kind(&self) -> &SweepDefectKind {
         &self.kind
     }
@@ -2394,34 +2521,42 @@ pub struct StorySweepReport {
 }
 
 impl StorySweepReport {
+    /// Counts operations performed during the sweep.
     pub fn steps_executed(&self) -> usize {
         self.steps_executed
     }
 
+    /// Lists control identities exercised by the sweep.
     pub fn controls_exercised(&self) -> &[String] {
         &self.controls_exercised
     }
 
+    /// Borrows discovery, reachability and successful dispatch counts.
     pub fn inventory(&self) -> &StoryControlInventory {
         &self.inventory
     }
 
+    /// Counts overlays sampled during interactions.
     pub fn overlays_sampled(&self) -> usize {
         self.overlays_sampled
     }
 
+    /// Returns all defects detected by the sweep.
     pub fn defects(&self) -> &[SweepDefect] {
         &self.defects
     }
 
+    /// Returns scheduling demand at the final observation.
     pub fn final_wake(&self) -> WakeDemand {
         self.final_wake
     }
 
+    /// Returns wake reasons encountered during the sweep.
     pub fn observed_wake_reasons(&self) -> &[WakeReason] {
         &self.observed_wake_reasons
     }
 
+    /// Whether the sweep completed without recording defects.
     pub fn is_clean(&self) -> bool {
         self.defects.is_empty()
     }
@@ -2442,6 +2577,7 @@ impl Default for InteractiveStorySweep {
 }
 
 impl InteractiveStorySweep {
+    /// Builds an interaction sweep using the supplied limits and checks.
     pub fn new(config: StorySweepConfig) -> Self {
         Self { config }
     }
@@ -3239,23 +3375,23 @@ impl InteractiveStorySweep {
         let focus_oracle = SingleFocusOracle::new();
         let current_faults = ui.store.evaluation_faults();
         if current_faults != state.prev_faults {
-            let delta = EvaluationFaultCounts {
-                zero_divisor: current_faults
+            let delta = EvaluationFaultCounts::default().with(|options| {
+                options.zero_divisor = current_faults
                     .zero_divisor
-                    .saturating_sub(state.prev_faults.zero_divisor),
-                integer_overflow: current_faults
+                    .saturating_sub(state.prev_faults.zero_divisor);
+                options.integer_overflow = current_faults
                     .integer_overflow
-                    .saturating_sub(state.prev_faults.integer_overflow),
-                non_finite: current_faults
+                    .saturating_sub(state.prev_faults.integer_overflow);
+                options.non_finite = current_faults
                     .non_finite
-                    .saturating_sub(state.prev_faults.non_finite),
-                inverted_clamp: current_faults
+                    .saturating_sub(state.prev_faults.non_finite);
+                options.inverted_clamp = current_faults
                     .inverted_clamp
-                    .saturating_sub(state.prev_faults.inverted_clamp),
-                animation_delay_out_of_range: current_faults
+                    .saturating_sub(state.prev_faults.inverted_clamp);
+                options.animation_delay_out_of_range = current_faults
                     .animation_delay_out_of_range
-                    .saturating_sub(state.prev_faults.animation_delay_out_of_range),
-            };
+                    .saturating_sub(state.prev_faults.animation_delay_out_of_range);
+            });
             state.prev_faults = current_faults;
             state.defects.push(SweepDefect {
                 step_index,
@@ -3713,7 +3849,7 @@ fn discover_interactive_controls(
     let snapshot = ui.snapshot();
     let viewport = ui.viewport().size;
     let mut out = Vec::new();
-    for (preorder_index, node) in snapshot.nodes.iter().enumerate() {
+    for (preorder_index, node) in snapshot.nodes().iter().enumerate() {
         let sem = &node.semantics;
         if sem.flags.intersects(
             SemanticsFlags::DISABLED
@@ -4602,7 +4738,7 @@ fn detect_control_overlaps(
     // Group all visible interactive controls by their enclosing layer root so in-flow, Stack,
     // Absolute, and Sticky controls in the same layer are checked against clipped visible rects.
     let mut by_layer: BTreeMap<Option<NodeId>, Vec<(&SnapshotNode, Rect)>> = BTreeMap::new();
-    for node in &snapshot.nodes {
+    for node in snapshot.nodes() {
         let sem = &node.semantics;
         if !is_overlap_control_role(sem.role) {
             continue;

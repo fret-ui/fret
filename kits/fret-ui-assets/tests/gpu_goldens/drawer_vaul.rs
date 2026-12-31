@@ -310,10 +310,8 @@ fn mount_specimen(
         (size[0] as f32, size[1] as f32),
         fret_base::CONTROL_TAGS,
         store,
-        MountOptions {
-            environment: EnvironmentScope::Initial(env),
-            ..MountOptions::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(env)),
     )
     .expect("mount drawer vaul specimen");
     tester.tree.set_reduced_motion(reduced_motion);
@@ -1242,10 +1240,8 @@ export component Main() {{
             (SNAP_HANDLE_SIZE[0] as f32, SNAP_HANDLE_SIZE[1] as f32),
             fret_base::CONTROL_TAGS,
             store,
-            MountOptions {
-                environment: EnvironmentScope::Initial(env),
-                ..MountOptions::default()
-            },
+            MountOptions::default()
+                .with(|options| options.environment = EnvironmentScope::Initial(env)),
         )
         .expect("mount app sheet half-snap specimen");
         ui.set_environment(env);

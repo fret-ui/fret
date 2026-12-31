@@ -21,6 +21,7 @@ pub use file_dialog::*;
 pub use menu::*;
 pub use remote_selection::{RemoteSelectionGate, RemoteSelectionTicket};
 
+/// Session-level access to menus, file dialogs and color sampling.
 #[derive(Debug, Default)]
 pub struct PlatformServices {
     menu: NativeMenuBridge,
@@ -36,14 +37,17 @@ impl PlatformServices {
             .set_provider(NativeFileDialogProvider::with_wakeup(wake));
     }
 
+    /// Access menu projection and activation delivery.
     pub fn menu(&mut self) -> &mut NativeMenuBridge {
         &mut self.menu
     }
 
+    /// Access file chooser requests and completions.
     pub fn file_dialog(&mut self) -> &mut FileDialogService {
         &mut self.file_dialog
     }
 
+    /// Access system color sampling.
     pub fn eyedropper(&mut self) -> &mut EyedropperService {
         &mut self.eyedropper
     }

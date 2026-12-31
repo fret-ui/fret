@@ -171,7 +171,7 @@ fn finder_composes_role_label_key_and_test_id_across_public_descendants() {
 
     let snapshot = ui.snapshot();
     assert_eq!(frame.stats.semantics_fingerprint, snapshot.fingerprint());
-    assert_eq!(snapshot.focused, Some(primary));
+    assert_eq!(snapshot.focused(), Some(primary));
     let saves = || Finder::Role(SemanticsRole::Button).and(Finder::Label("Save"));
     assert_eq!(saves().find(&snapshot), [primary, secondary]);
     assert_eq!(
@@ -360,20 +360,20 @@ fn a11y_invariants_require_an_actionable_label_target_in_the_public_snapshot() {
         .unwrap();
     ui.pump(Duration::ZERO);
     let mut snapshot = ui.snapshot();
-    assert!(!snapshot.nodes.iter().any(|node| node.id == label));
+    assert!(!snapshot.nodes().iter().any(|node| node.id == label));
     let owner = snapshot
-        .nodes
+        .nodes()
         .iter()
         .position(|node| node.id == button)
         .unwrap();
-    assert_eq!(snapshot.nodes[owner].semantics.labelled_by, None);
+    assert_eq!(snapshot.nodes()[owner].semantics.labelled_by, None);
     let errors = check_a11y_invariants(&snapshot).unwrap_err();
     assert!(
         errors
             .iter()
             .any(|error| error.contains("need an accessible label"))
     );
-    snapshot.nodes[owner].semantics.labelled_by = Some(label);
+    snapshot.nodes_mut()[owner].semantics.labelled_by = Some(label);
     assert!(
         check_a11y_invariants(&snapshot)
             .unwrap_err()
@@ -388,7 +388,7 @@ fn a11y_invariants_require_an_actionable_label_target_in_the_public_snapshot() {
     ui.pump(Duration::ZERO);
     let snapshot = ui.snapshot();
     let exposed = snapshot
-        .nodes
+        .nodes()
         .iter()
         .find(|node| node.id == button)
         .unwrap();
@@ -432,12 +432,12 @@ fn a11y_invariants_detect_each_unredacted_secret_field_and_edit_action() {
     let snapshot = ui.snapshot();
     check_a11y_invariants(&snapshot).unwrap();
     let index = snapshot
-        .nodes
+        .nodes()
         .iter()
         .position(|node| node.id == secret)
         .unwrap();
     assert!(
-        snapshot.nodes[index]
+        snapshot.nodes()[index]
             .semantics
             .actions
             .contains(A::FOCUS | A::ACTIVATE)
@@ -464,7 +464,7 @@ fn a11y_invariants_detect_each_unredacted_secret_field_and_edit_action() {
     ];
     for leak in leaks {
         let mut leaked = snapshot.clone();
-        leak(&mut leaked.nodes[index]);
+        leak(&mut leaked.nodes_mut()[index]);
         assert_eq!(
             check_a11y_invariants(&leaked).unwrap_err(),
             [format!("{secret:?} exposes unredacted SECRET semantics")]

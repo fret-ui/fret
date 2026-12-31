@@ -10,34 +10,50 @@ pub enum ForceField {
     Gravity([f32; 2]),
     /// Exponential velocity decay rate per second.
     LinearDrag(f32),
+    /// Apply tangential acceleration and radial pull within a circular region.
     Vortex {
+        /// Center of rotation in surface-local logical pixels.
         center: [f32; 2],
         /// Positive values accelerate clockwise in Y-down coordinates.
         tangential_accel: f32,
         /// Positive values accelerate toward the center.
         radial_pull: f32,
+        /// Largest affected distance from the center in logical pixels.
         max_radius: f32,
     },
     /// Curl of a seeded, smoothed 2D value field. Frequency is in cells per logical pixel.
     Turbulence {
+        /// Noise grid cells per logical pixel.
         frequency: f32,
+        /// Acceleration multiplier applied to the sampled curl.
         amplitude: f32,
+        /// Selects a repeatable spatial noise pattern.
         seed: u32,
     },
     /// Spring acceleration toward a point, with exponential velocity damping.
     Attractor {
+        /// Spring destination in surface-local logical pixels.
         target: [f32; 2],
+        /// Acceleration per pixel of displacement, in inverse seconds squared.
         strength: f32,
+        /// Exponential velocity decay rate per second.
         damping: f32,
+        /// Contact distance from the point in logical pixels.
         arrival_radius: f32,
+        /// Retire the particle when it reaches the contact radius.
         kill_on_arrive: bool,
     },
     /// Spring acceleration toward the nearest point on a rectangle.
     AttractToRect {
+        /// Target bounds in surface-local logical pixels.
         rect: Rect,
+        /// Acceleration per pixel of distance to the rectangle, in inverse seconds squared.
         strength: f32,
+        /// Exponential velocity decay rate per second.
         damping: f32,
+        /// Contact distance from the nearest point of the rectangle in logical pixels.
         arrival_radius: f32,
+        /// Retire the particle upon contact with the expanded target.
         kill_on_arrive: bool,
     },
 }

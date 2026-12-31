@@ -188,12 +188,12 @@ fn nested_tabs_and_visual_mod() {
         &mut tree,
         &mut store,
         root,
-        ControlInput {
-            target: b,
-            source: ChangeSource::Programmatic,
-            seat: SeatId::PRIMARY,
-            event: ControlEvent::Activate,
-        },
+        ControlInput::new(
+            b,
+            ChangeSource::Programmatic,
+            SeatId::PRIMARY,
+            ControlEvent::Activate,
+        ),
     )
     .unwrap();
     base.flush_bundle(&mut tree, &mut store, &mut mount)

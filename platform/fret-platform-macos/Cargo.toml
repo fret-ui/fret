@@ -11,7 +11,7 @@ readme = "README.md"
 documentation = "https://docs.rs/fret-platform-macos"
 keywords = ["ui", "macos", "ime"]
 categories = ["gui"]
-description = "macOS text input and menu adapter for the Fret native host."
+description = "macOS desktop services, input and menu adapter for the Fret native host."
 exclude = ["/tests/"]
 
 [lints.rust]
@@ -21,10 +21,14 @@ missing_debug_implementations = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
+[features]
+hot-reload = ["dep:kqueue"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
+kqueue = { version = "1.2.1", optional = true }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSAttributedString", "NSCell", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSTextInputContext", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSBundle", "NSDate", "NSDictionary", "NSGeometry", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString", "NSValue"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSAttributedString", "NSCell", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSSavePanel", "NSScreen", "NSTextInputContext", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSGeometry", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString", "NSURL", "NSValue"] }
 raw-window-handle = { workspace = true }
 
 # AppKit construction requires the process main thread, not a libtest worker.

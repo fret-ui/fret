@@ -330,7 +330,7 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
         &mut text,
         epoch + Duration::from_nanos(start),
     );
-    let toast = fret_base::Toast::new("Saved", Some(Duration::from_millis(120)));
+    let toast = fret_base::Toast::new("Saved").with_timeout(Duration::from_millis(120));
     assert!(
         ui.controls
             .push_toast(&mut ui.tree, viewport, toast)
@@ -356,7 +356,7 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
             .push_toast(
                 &mut later.tree,
                 later_viewport,
-                fret_base::Toast::new("Later", Some(later_timeout))
+                fret_base::Toast::new("Later").with_timeout(later_timeout)
             )
             .is_some()
     );
@@ -584,10 +584,7 @@ fn embedded_default_frame_paints_the_retained_scrollbar_and_the_host_overlay() {
         &mut tree,
         &mut store,
         "Main",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let root = mount.root();

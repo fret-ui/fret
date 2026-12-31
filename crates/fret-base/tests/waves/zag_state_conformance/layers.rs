@@ -902,7 +902,7 @@ export component Main() {
     let deck = scene.control("deck");
     scene
         .base
-        .push_toast(&mut scene.tree, deck, Toast::new("Ready", None))
+        .push_toast(&mut scene.tree, deck, Toast::new("Ready"))
         .unwrap();
     scene.layout();
     scene.focus("dismiss");

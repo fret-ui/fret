@@ -68,10 +68,7 @@ export component Main() {{
         (200.0, 160.0),
         &[DATA_TABLE_TAG],
         DataStore::new(),
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut tables = Tables::default();
@@ -165,10 +162,7 @@ fn table_reorder_and_marquee_keep_the_starting_physical_pointer() {
                 surface,
                 event.clone(),
                 Default::default(),
-                PointerDispatchOptions {
-                    device: Some(device),
-                    ..Default::default()
-                },
+                PointerDispatchOptions::default().with(|options| options.device = Some(device)),
             );
             table.handle_input(&mut ui.tree, &event, &mut response)
         };
@@ -1040,10 +1034,7 @@ export component Main() {{
         (630., 510.),
         &fret_tooling::standard_tags(),
         store,
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
+        MountOptions::default().with(|options| options.track_changes = true),
     )
     .unwrap();
     let mut tables = Tables::default();

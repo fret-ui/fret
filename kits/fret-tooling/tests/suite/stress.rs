@@ -418,8 +418,5 @@ export component Pane(rows: List<Row>, inout caption: String) {
 }
 
 fn tracked() -> MountOptions {
-    MountOptions {
-        track_changes: true,
-        ..MountOptions::default()
-    }
+    MountOptions::default().with(|options| options.track_changes = true)
 }

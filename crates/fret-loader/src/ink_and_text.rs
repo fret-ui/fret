@@ -31,7 +31,9 @@ crate::fingerprint::abi_constants! { INK_CONSTANTS;
     /// Canonical `InkSlotId` sentinel for `.transparent` (`G12`).
     pub const INK_SENTINEL_TRANSPARENT: u32 = INK_SENTINEL_PREFIX | 2;
 
+    /// Gradient template size in bytes.
     pub const GRADIENT_TEMPLATE_LEN: usize = 80;
+    /// Background image template size in bytes.
     pub const BG_IMAGE_TEMPLATE_LEN: usize = 32;
     /// Fixed byte length of a [`RomCornerRadiusSpec`] record (`[mode: u8, pad: [u8; 3], corners: [f32; 4]]`).
     pub const ROM_CORNER_RADIUS_SPEC_LEN: usize = 20;
@@ -259,6 +261,7 @@ impl InkSlotId {
     /// Canonical `.transparent` ink sentinel handle (`G12`).
     pub const TRANSPARENT: Self = Self(INK_SENTINEL_TRANSPARENT);
 
+    /// Encodes an inherited or transparent ink as its reserved handle.
     #[inline]
     pub const fn from_sentinel(sentinel: RomInkSentinel) -> Self {
         match sentinel {
@@ -267,11 +270,13 @@ impl InkSlotId {
         }
     }
 
+    /// Whether the handle lies in the reserved static sentinel range.
     #[inline]
     pub const fn is_sentinel_range(self) -> bool {
         (self.0 & INK_TAG_MASK) == 0 && self.0 >= INK_SENTINEL_PREFIX
     }
 
+    /// Recognizes the two assigned sentinel values.
     #[inline]
     pub const fn as_sentinel(self) -> Option<RomInkSentinel> {
         match self.0 {
@@ -281,21 +286,25 @@ impl InkSlotId {
         }
     }
 
+    /// Encodes the low 30 bits as a static color index without bounds checks.
     #[inline]
     pub const fn from_static_rgba(index: u32) -> Self {
         Self(index & INK_INDEX_MASK)
     }
 
+    /// Packs a color schema and slot into a token reference.
     #[inline]
     pub const fn from_token(schema: u8, slot: u16) -> Self {
         Self(TOKEN_INK_BIT | ((schema as u32) << 16) | (slot as u32))
     }
 
+    /// Packs the low 30 bits as a runtime color slot.
     #[inline]
     pub const fn from_dynamic_slot(index: u32) -> Self {
         Self(DYNAMIC_INK_BIT | (index & INK_INDEX_MASK))
     }
 
+    /// Packs a 29-bit gradient index and its dynamic storage flag.
     #[inline]
     pub const fn from_gradient(index: u32, is_dynamic_slot: bool) -> Self {
         let dyn_bit = if is_dynamic_slot {
@@ -306,21 +315,25 @@ impl InkSlotId {
         Self(GRADIENT_INK_BITS | dyn_bit | (index & GRADIENT_INDEX_MASK))
     }
 
+    /// Whether the handle addresses a color token.
     #[inline]
     pub const fn is_token(self) -> bool {
         (self.0 & INK_TAG_MASK) == TOKEN_INK_BIT
     }
 
+    /// Whether the tag denotes a dynamic solid color slot.
     #[inline]
     pub const fn is_dynamic(self) -> bool {
         (self.0 & INK_TAG_MASK) == DYNAMIC_INK_BIT
     }
 
+    /// Whether the tag denotes a static or dynamic gradient.
     #[inline]
     pub const fn is_gradient(self) -> bool {
         (self.0 & INK_TAG_MASK) == GRADIENT_INK_BITS
     }
 
+    /// Returns the dynamic flag and 29-bit index for a gradient.
     #[inline]
     pub const fn gradient_slot(self) -> Option<(bool, usize)> {
         if self.is_gradient() {
@@ -333,6 +346,7 @@ impl InkSlotId {
         }
     }
 
+    /// Returns the schema and slot for a token reference.
     #[inline]
     pub const fn as_token(self) -> Option<(u8, u16)> {
         if self.is_token() {
@@ -342,6 +356,7 @@ impl InkSlotId {
         }
     }
 
+    /// Returns the low 30 bits without interpreting the tag.
     #[inline]
     pub const fn pool_index(self) -> usize {
         (self.0 & INK_INDEX_MASK) as usize
@@ -429,17 +444,26 @@ pub fn verify_and_relocate_rom_ink_with_sentinels(
 /// Decoded and relocated `0x07` `GradientTemplateDesc` (`80 B = 5 × 16 B`, `§3.4`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientTemplateDesc {
+    /// Gradient geometry tag in `0..=2`.
     pub kind: u8,
+    /// Number of active stops, from two through eight.
     pub stop_count: u8,
+    /// Interpolation flags with only the Oklab bit available.
     pub flags: u16,
+    /// Linear direction or conic starting angle in radians.
     pub angle_or_from_rad: f32,
+    /// Finite horizontal center coordinate.
     pub center_x: f32,
+    /// Finite vertical center coordinate.
     pub center_y: f32,
+    /// Relocated stop colors with unused slots zeroed.
     pub stops_ink: [InkSlotId; 8],
+    /// Nondecreasing positions in `0..=1` for active stops.
     pub stops_pos: [f32; 8],
 }
 
 impl GradientTemplateDesc {
+    /// Checks an 80-byte template and resolves its active color references.
     pub fn decode_verify_and_relocate(
         raw: &[u8],
         local_rgba_len: u32,
@@ -522,19 +546,30 @@ impl GradientTemplateDesc {
 /// Decoded and relocated `0x07` `BgImageTemplateDesc` (`32 B = 2 × 16 B`, `§3.4`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BgImageTemplateDesc {
+    /// Image index after applying the asset pool base.
     pub asset_id: u32,
+    /// Relocated ink applied to the image.
     pub tint: InkSlotId,
+    /// Image fitting mode in `0..=3`.
     pub fit: u8,
+    /// Tiling mode in `0..=3`.
     pub repeat: u8,
+    /// Texture filtering mode in `0..=1`.
     pub sampling: u8,
+    /// Reserved image flags, zero in ABI v1.
     pub flags: u8,
+    /// Nonnegative top inset for nine-slice scaling.
     pub slice_top: f32,
+    /// Nonnegative bottom inset for nine-slice scaling.
     pub slice_bottom: f32,
+    /// Nonnegative leading inset for nine-slice scaling.
     pub slice_start: f32,
+    /// Nonnegative trailing inset for nine-slice scaling.
     pub slice_end: f32,
 }
 
 impl BgImageTemplateDesc {
+    /// Checks a 32-byte template and relocates its asset and tint.
     pub fn decode_verify_and_relocate(
         raw: &[u8],
         local_asset_len: u32,
@@ -612,26 +647,44 @@ impl BgImageTemplateDesc {
 /// Decoded and relocated 64-byte (4 consecutive `RawTokenSlot`) `TextStyle` composite token (`§3.3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextStyleTokenSlots {
+    /// Bits selecting explicit style fields. Absent fields must be zero.
     pub present_mask: u32,
+    /// Relocated font family index when specified.
     pub font_family_id: u32,
+    /// Requested numeric font weight.
     pub font_weight: u16,
+    /// Resolved locale identifier when specified.
     pub locale_id: u16,
+    /// Encoded font slant choice.
     pub font_style: u8,
+    /// Numeric glyph style selector.
     pub font_numeric: u8,
+    /// Word wrapping policy for overflowing text.
     pub overflow_wrap: u8,
+    /// Length tag and payload for font size.
     pub font_size_parts: (u32, u32),
+    /// Raw floating-point bits of the line height.
     pub line_height_bits: u32,
+    /// Length tag and payload for extra glyph spacing.
     pub letter_spacing_parts: (u32, u32),
 }
 
 crate::fingerprint::abi_constants! { TEXT_CONSTANTS;
+    /// Text metrics pool header size in bytes.
     pub const TEXT_METRICS_HEADER_LEN: usize = 16;
+    /// Byte stride of a metric source descriptor.
     pub const TEXT_METRIC_COLUMN_LEN: usize = 8;
+    /// Metric columns per text record.
     pub const TEXT_METRIC_COLUMNS: usize = 10;
+    /// Byte stride of a complete text metric record.
     pub const TEXT_METRIC_RECORD_LEN: usize = TEXT_METRIC_COLUMN_LEN * TEXT_METRIC_COLUMNS;
+    /// Metric inherited from the parent.
     pub const METRIC_INHERIT: u8 = 0;
+    /// Metric supplied as an inline literal.
     pub const METRIC_LITERAL: u8 = 1;
+    /// Metric read from a token slot.
     pub const METRIC_TOKEN: u8 = 2;
+    /// Metric projected from a text style field.
     pub const METRIC_STYLE_FIELD: u8 = 3;
     const TEXT_STYLE_SLOTS: usize = 4;
     const TEXT_PRESENT_MASK: u32 = 0x01FF;
@@ -645,13 +698,21 @@ crate::fingerprint::abi_constants! { TEXT_CONSTANTS;
     const TEXT_LETTER_SPACING: u32 = 1 << 6;
     const TEXT_LOCALE: u32 = 1 << 7;
     const TEXT_OVERFLOW_WRAP: u32 = 1 << 8;
+    /// Length tag for pixels.
     pub const LEN_TAG_PX: u32 = 3;
+    /// Length tag for density-independent pixels.
     pub const LEN_TAG_DP: u32 = 4;
+    /// Length tag for root font units.
     pub const LEN_TAG_REM: u32 = 5;
+    /// Length tag relative to viewport width.
     pub const LEN_TAG_VW: u32 = 11;
+    /// Length tag relative to viewport height.
     pub const LEN_TAG_VH: u32 = 12;
+    /// Length tag relative to the smaller viewport axis.
     pub const LEN_TAG_VMIN: u32 = 13;
+    /// Length tag relative to the larger viewport axis.
     pub const LEN_TAG_VMAX: u32 = 14;
+    /// Length tag for a static calculation pool reference.
     pub const LEN_TAG_STATIC_CALC: u32 = 15;
 }
 
@@ -669,6 +730,7 @@ fn is_valid_non_percent_len_tag(tag: u32) -> bool {
 }
 
 impl TextStyleTokenSlots {
+    /// Validates four style slots and resolves font, locale and calculation references.
     #[allow(clippy::too_many_arguments)]
     pub fn decode_verify_and_relocate(
         s: [[u32; 4]; TEXT_STYLE_SLOTS],

@@ -6,26 +6,32 @@ use fret_core::FrameClockSample;
 
 use super::DriverClockSample;
 
+/// Monotonic origin for one surface's timestamps and wake deadlines.
 #[derive(Debug)]
 pub struct SurfaceClock(Instant);
 
 impl SurfaceClock {
+    /// Uses the supplied instant as time zero.
     pub fn new(epoch: Instant) -> Self {
         Self(epoch)
     }
 
+    /// Measures elapsed time, returning zero for samples before the epoch.
     pub fn elapsed(&self, real: Instant) -> Duration {
         real.saturating_duration_since(self.0)
     }
 
+    /// Resolves an offset to a host instant if the sum is representable.
     pub fn instant_at(&self, elapsed: Duration) -> Option<Instant> {
         self.0.checked_add(elapsed)
     }
 
+    /// Returns elapsed nanoseconds saturated to the range of `u64`.
     pub fn nanoseconds(&self, real: Instant) -> u64 {
         u64::try_from(self.elapsed(real).as_nanos()).unwrap_or(u64::MAX)
     }
 
+    /// Pairs the frame epoch with simulation seconds and surface-relative real nanoseconds.
     pub fn frame(&self, sample: DriverClockSample, frame_epoch: u64) -> FrameClockSample {
         FrameClockSample {
             frame_epoch,
@@ -35,6 +41,7 @@ impl SurfaceClock {
     }
 }
 
+/// Updates the previous instant and caps the simulation step at 100 ms. The first step is zero.
 pub fn sequential_frame_clock(previous: &mut Option<Instant>, real: Instant) -> DriverClockSample {
     let elapsed = previous
         .replace(real)

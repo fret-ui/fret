@@ -97,7 +97,7 @@ fn slider_collision_modes_keep_the_gap_and_one_host_transaction() {
             UiAction::SetPath { phase: EditPhase::Begin, tx: begin, .. },
             UiAction::SetPath { phase: EditPhase::Live, tx: live, mode: EditMode::Absolute(preview), .. },
             UiAction::SetPath { phase: EditPhase::Commit, tx: commit, mode: EditMode::Absolute(value), .. },
-        ] if begin.0 == key.tx && live == begin && commit == begin && preview == &values(&expected) && value == &values(&expected)),
+        ] if begin.0 == key.tx() && live == begin && commit == begin && preview == &values(&expected) && value == &values(&expected)),
             "{mode}: {actions:?}"
         );
         let canonical = values(&expected);
@@ -408,7 +408,7 @@ fn semantic_slider_swap_requires_an_editable_destination_and_focus_waits_for_app
     assert!(
         matches!(commits.as_slice(), [UiAction::SetPath {
         mode: EditMode::Absolute(value), tx, ..
-    }] if value == &swapped && tx.0 == rejected.tx),
+    }] if value == &swapped && tx.0 == rejected.tx()),
         "{actions:?}"
     );
     assert_eq!(ui.tree.focused(), Some(first));

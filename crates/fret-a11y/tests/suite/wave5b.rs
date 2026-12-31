@@ -21,10 +21,7 @@ use fret_core::{
 
 use crate::fixtures::IgnoreChanges;
 
-const WINDOW: GraftTarget = GraftTarget {
-    tree_id: TreeId::ROOT,
-    scale: 1.0,
-};
+const WINDOW: GraftTarget = GraftTarget::new(TreeId::ROOT, 1.0);
 const ROWS: usize = 100_000;
 const ROW_HEIGHT: f32 = 20.0;
 
@@ -177,13 +174,9 @@ fn install_window(
     };
     bridge.set_virtual_viewport(
         tree,
-        VirtualViewport {
-            container,
-            total_count: ROWS,
-            visible,
-            fixed_nodes,
-            a11y_focused_item: pinned.map(|index| (index, item(index))),
-        },
+        VirtualViewport::new(container, ROWS, visible)
+            .with_fixed_nodes(fixed_nodes)
+            .with_focused_item(pinned.map(|index| (index, item(index)))),
         |index| Some(item(index)),
     );
 }
@@ -238,10 +231,7 @@ fn native_scroll_factory_retries_due_work_and_keeps_discrete_updates_urgent() {
             root,
             &mut text,
             WINDOW,
-            A11yScrollFrame {
-                dt: Duration::from_millis(ms),
-                scrolling,
-            },
+            A11yScrollFrame::new(Duration::from_millis(ms), scrolling),
             |produce| {
                 offers += 1;
                 if accept {
@@ -486,10 +476,7 @@ fn virtual_rows_keep_logical_focus_and_ids_across_a_100k_scroll() {
         install_window(bridge, &tree, root, 0..4, &slots, &fixed_nodes, Some(0));
     };
     stage(&mut bridge);
-    let moving = A11yFrame {
-        scrolling: true,
-        ..Default::default()
-    };
+    let moving = A11yFrame::new(std::time::Duration::ZERO, true);
     assert!(
         bridge
             .update_with_dt(&tree, root, &mut text, WINDOW, moving)
@@ -500,10 +487,7 @@ fn virtual_rows_keep_logical_focus_and_ids_across_a_100k_scroll() {
         root,
         &mut text,
         WINDOW,
-        A11yFrame {
-            dt: Duration::from_millis(100),
-            ..moving
-        },
+        A11yFrame::new(Duration::from_millis(100), moving.scrolling),
     );
     assert_eq!(updates[0].nodes.len(), 2);
     consumer.apply(updates);
@@ -632,10 +616,7 @@ fn virtual_rows_keep_logical_focus_and_ids_across_a_100k_scroll() {
         root,
         &mut text,
         WINDOW,
-        A11yFrame {
-            scrolling: true,
-            ..Default::default()
-        },
+        A11yFrame::new(std::time::Duration::ZERO, true),
     ));
     assert_eq!(bridge.published_id(a), None);
     let active = consumer.tree().state().focus().unwrap();
@@ -672,16 +653,10 @@ fn a_large_reported_viewport_never_queries_or_publishes_more_than_500_stubs() {
                 let mut lookups = 0;
                 bridge.set_virtual_viewport(
                     &tree,
-                    VirtualViewport {
-                        container: root,
-                        total_count: ROWS,
-                        visible: 0..ROWS,
-                        fixed_nodes: &[],
-                        a11y_focused_item: Some((
-                            pinned,
-                            VirtualItem::new(pinned.to_string(), None),
-                        )),
-                    },
+                    VirtualViewport::new(root, ROWS, 0..ROWS).with_focused_item(Some((
+                        pinned,
+                        VirtualItem::new(pinned.to_string(), None),
+                    ))),
                     |index| {
                         lookups += 1;
                         assert!(lookups <= 500);
@@ -757,11 +732,7 @@ fn scroll_batches_update_one_transform_and_no_text_runs_then_flush_on_settle() {
     tree.layout(LayoutPass::new(ViewportMetrics::new([150.0, 40.0])).with_text(&mut text, 1.0));
     let mut bridge = active_bridge();
     let mut consumer = Consumer::default();
-    let tick = |dt, scrolling| A11yFrame {
-        dt: Duration::from_millis(dt),
-        scrolling,
-        ..Default::default()
-    };
+    let tick = |dt, scrolling| A11yFrame::new(Duration::from_millis(dt), scrolling);
     consumer.apply(bridge.update_with_dt(&tree, root, &mut text, WINDOW, tick(0, false)));
     assert_eq!(
         snapshot(&consumer),
@@ -922,11 +893,7 @@ fn value_lanes_use_focus_threshold_and_exact_edges() {
             root,
             &mut text,
             WINDOW,
-            A11yFrame {
-                dt: Duration::from_millis(dt),
-                values,
-                ..Default::default()
-            },
+            A11yFrame::new(Duration::from_millis(dt), false).with_values(values),
         );
         assert_eq!(!updates.is_empty(), expect_update);
         consumer.apply(updates);
@@ -991,10 +958,7 @@ fn value_lanes_use_focus_threshold_and_exact_edges() {
     let scroll_layer = viewport_node.data().children()[0];
     let previous_transform = *consumer.node(scroll_layer).data().transform().unwrap();
     assert!(tree.set_scroll_offset(root, [0.0, 9.0]));
-    let moving = A11yFrame {
-        scrolling: true,
-        ..Default::default()
-    };
+    let moving = A11yFrame::new(std::time::Duration::ZERO, true);
     assert!(
         bridge
             .update_with_dt(&tree, root, &mut text, WINDOW, moving)
@@ -1053,10 +1017,7 @@ fn live_lane_collapses_to_one_summary_with_independent_surface_clocks() {
                 root,
                 &mut text,
                 WINDOW,
-                A11yFrame {
-                    dt: Duration::from_millis(dt),
-                    ..Default::default()
-                },
+                A11yFrame::new(Duration::from_millis(dt), false),
             );
             let messages = updates
                 .iter()
@@ -1116,10 +1077,7 @@ fn a_timed_update_delivers_both_due_live_lanes() {
             root,
             &mut text,
             WINDOW,
-            A11yFrame {
-                dt: Duration::from_millis(millis),
-                ..Default::default()
-            },
+            A11yFrame::new(Duration::from_millis(millis), false),
         )
     };
 

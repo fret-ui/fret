@@ -903,9 +903,7 @@ mod tests {
             adapter.begin_custom_text_publish(&ui.tree, ui.root, tree_id);
             app.publish_custom_text_a11y(SurfaceId::ROOT, ui, text, adapter);
             adapter.finish_custom_text_publish();
-            for update in
-                adapter.update(&ui.tree, ui.root, text, GraftTarget { tree_id, scale: 1. })
-            {
+            for update in adapter.update(&ui.tree, ui.root, text, GraftTarget::new(tree_id, 1.)) {
                 if let Some(tree) = consumer {
                     tree.update_and_process_changes(update, &mut Changes);
                 } else {

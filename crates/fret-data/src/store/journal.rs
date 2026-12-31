@@ -138,11 +138,11 @@ impl DataStore {
 
     pub(crate) fn begin_publication(&mut self) -> Checked<Publication<'_>> {
         if self.batch.is_some() {
-            return Err(ValidationIssue {
-                kind: crate::sandbox::ValidationKind::Blueprint,
-                span: SourceSpan::default(),
-                message: "nested frame publication".into(),
-            });
+            return Err(ValidationIssue::new(
+                crate::sandbox::ValidationKind::Blueprint,
+                SourceSpan::default(),
+                "nested frame publication".into(),
+            ));
         }
         self.reap_dropped_mounts();
         self.sync_fallback();
@@ -539,14 +539,14 @@ impl DataStore {
             return;
         }
         let receipts = self.local_receipts.entry(tree.id()).or_default();
-        receipts.retain(|receipt| receipt.occupant.is_live_in(tree));
+        receipts.retain(|receipt| receipt.occupant().is_live_in(tree));
         for &receipt in settlements
             .iter()
-            .filter(|receipt| receipt.occupant.is_live_in(tree))
+            .filter(|receipt| receipt.occupant().is_live_in(tree))
         {
             if let Some(previous) = receipts
                 .iter_mut()
-                .find(|previous| previous.occupant == receipt.occupant)
+                .find(|previous| previous.occupant() == receipt.occupant())
             {
                 *previous = receipt;
             } else {
@@ -562,7 +562,7 @@ impl DataStore {
         tx: TransactionId,
     ) -> Option<crate::frame::EditSettlement> {
         let outcomes = self.local_receipts.get_mut(&tree)?;
-        let index = outcomes.iter().position(|outcome| outcome.tx == tx)?;
+        let index = outcomes.iter().position(|outcome| outcome.tx() == tx)?;
         Some(outcomes.swap_remove(index))
     }
 
@@ -576,7 +576,7 @@ impl DataStore {
             .get(&tree)?
             .iter()
             .copied()
-            .find(|receipt| receipt.tx == tx)
+            .find(|receipt| receipt.tx() == tx)
     }
 
     /// Reads one member's local receipt, including in edits shared by several controls.
@@ -589,7 +589,7 @@ impl DataStore {
             .get(&occupant.tree)?
             .iter()
             .copied()
-            .find(|receipt| receipt.tx == tx && receipt.occupant == occupant)
+            .find(|receipt| receipt.tx() == tx && receipt.occupant() == occupant)
     }
 
     /// Claims one member's local receipt, including in edits shared by several controls.
@@ -601,7 +601,7 @@ impl DataStore {
         let receipts = self.local_receipts.get_mut(&occupant.tree)?;
         let index = receipts
             .iter()
-            .position(|receipt| receipt.tx == tx && receipt.occupant == occupant)?;
+            .position(|receipt| receipt.tx() == tx && receipt.occupant() == occupant)?;
         Some(receipts.swap_remove(index))
     }
 

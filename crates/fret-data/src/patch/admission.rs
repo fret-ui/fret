@@ -182,7 +182,7 @@ impl Budget {
 
     fn reserve_blurs(&mut self, radius: f32, count: u64, span: SourceSpan) -> Checked<()> {
         let bounds = self.surface(span)?;
-        let physical = f64::from(radius) * f64::from(bounds.max_scale);
+        let physical = f64::from(radius) * f64::from(bounds.max_scale());
         if physical.ceil() >= u64::MAX as f64 {
             return Err(overflow(span));
         }
@@ -193,11 +193,11 @@ impl Budget {
 
     fn reserve(&mut self, attachments: u64, span: SourceSpan) -> Checked<()> {
         let bounds = self.surface(span)?;
-        let [width, height] = bounds.attachment_extent.map(u64::from);
+        let [width, height] = bounds.attachment_extent().map(u64::from);
         let pixels = width * height;
         let copies = add(attachments, u64::from(!self.scene_copy), span)?;
         let samples = pixels
-            .checked_mul(u64::from(bounds.max_samples_per_pixel.get()))
+            .checked_mul(u64::from(bounds.max_samples_per_pixel().get()))
             .and_then(|samples| samples.checked_mul(copies))
             .ok_or_else(|| overflow(span))?;
         self.demand.offscreen_samples = add(self.demand.offscreen_samples, samples, span)?;
@@ -208,9 +208,9 @@ impl Budget {
     fn surface(&self, span: SourceSpan) -> Checked<GpuSurfaceBounds> {
         self.bounds
             .filter(|bounds| {
-                !bounds.attachment_extent.contains(&0)
-                    && bounds.max_scale.is_finite()
-                    && bounds.max_scale > 0.0
+                !bounds.attachment_extent().contains(&0)
+                    && bounds.max_scale().is_finite()
+                    && bounds.max_scale() > 0.0
             })
             .ok_or_else(|| {
                 unproved(

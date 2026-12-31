@@ -536,16 +536,49 @@ pub fn derive_aspect_ratio_known_dimensions(
 /// Resolved inline split constraints, all in logical pixels except the proportional target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplitScopeConfig {
+    ratio: f32,
+    min_split: f32,
+    max_split: f32,
+    min_field: f32,
+    leaf_min: f32,
+}
+
+impl SplitScopeConfig {
+    /// Sets the preferred ratio, split bounds and minimum field and lead widths.
+    pub fn new(ratio: f32, min_split: f32, max_split: f32, min_field: f32, leaf_min: f32) -> Self {
+        Self {
+            ratio,
+            min_split,
+            max_split,
+            min_field,
+            leaf_min,
+        }
+    }
+
     /// Fraction of the scope's content width before clamping.
-    pub ratio: f32,
+    pub fn ratio(&self) -> f32 {
+        self.ratio
+    }
+
     /// Lower bound for the split position.
-    pub min_split: f32,
+    pub fn min_split(&self) -> f32 {
+        self.min_split
+    }
+
     /// Upper bound for the split position.
-    pub max_split: f32,
+    pub fn max_split(&self) -> f32 {
+        self.max_split
+    }
+
     /// Minimum width reserved for the trailing field.
-    pub min_field: f32,
+    pub fn min_field(&self) -> f32 {
+        self.min_field
+    }
+
     /// Minimum allowed width of each split lead.
-    pub leaf_min: f32,
+    pub fn leaf_min(&self) -> f32 {
+        self.leaf_min
+    }
 }
 
 /// Stack-local split geometry carried down a scope's layout spine.
@@ -769,6 +802,7 @@ impl<T> ExitingSnapshotQueue<T> {
 
 /// Live resources that can grow after a Mod mount, or the corresponding mount limits.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModRuntimeUsage {
     /// Allocated offscreen layers, including live exit presentations.
     pub offscreen_layers: u32,
@@ -787,6 +821,12 @@ pub struct ModRuntimeUsage {
 }
 
 impl ModRuntimeUsage {
+    /// Updates selected fields and returns the resulting record.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Tests every live-resource ceiling. Usage equal to its limit is admitted.
     pub const fn fits_within(self, limits: Self) -> bool {
         self.offscreen_layers <= limits.offscreen_layers

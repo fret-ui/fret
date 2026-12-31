@@ -99,10 +99,12 @@ impl EmbeddedPackages {
         }
     }
 
+    /// Copies an indexed asset’s bytes when the path is embedded.
     pub fn read(&self, file: &Path) -> Option<Vec<u8>> {
         Some(self.asset(file)?.1.as_ref().to_vec())
     }
 
+    /// Iterates child names under an indexed directory.
     pub fn list(&self, path: &Path) -> impl Iterator<Item = &String> {
         path.strip_prefix(&self.parent)
             .ok()
@@ -111,10 +113,12 @@ impl EmbeddedPackages {
             .flatten()
     }
 
+    /// Resolves an embedded path to its asset URI.
     pub fn uri(&self, file: &Path) -> Option<&AssetUri> {
         Some(&self.asset(file)?.0)
     }
 
+    /// Returns the provenance recorded for an embedded file.
     pub fn origin(&self, file: &Path) -> Option<&str> {
         Some(&self.asset(file)?.2)
     }

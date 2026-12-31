@@ -13,11 +13,20 @@ pub struct ModRuntimeId(u64);
 
 /// Live resource accounting at the Mod mount's frame preparation boundary.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[non_exhaustive]
 pub struct ModFrameUsage {
     /// Resource counts, including resources still held by exiting snapshots.
     pub resources: ModRuntimeUsage,
     /// Largest live blur radius in density-independent pixels.
     pub blur_radius_dp: f32,
+}
+
+impl ModFrameUsage {
+    /// Updates selected fields and returns the resulting record.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 /// A quota rollback for one Mod, including optional details about a blur breach.

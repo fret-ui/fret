@@ -819,8 +819,8 @@ fn palette_uses_opening_context_shortcuts_stable_matches_and_ime() {
             [LOCKED, RUN]
         );
         assert_eq!(results[0].matched, results[1].matched);
-        assert_eq!(results[1].matched.grapheme_ranges.len(), 1);
-        assert_eq!(results[1].matched.grapheme_ranges.first(), Some(&(5..6)));
+        assert_eq!(results[1].matched.grapheme_ranges().len(), 1);
+        assert_eq!(results[1].matched.grapheme_ranges().first(), Some(&(5..6)));
         assert_eq!(
             ui.tree.state_attr(enabled, "data-match-graphemes"),
             Some("5:6")
@@ -944,10 +944,10 @@ fn missing_content_is_reported_for_the_authored_skin() {
 fn fuzzy_matches_keep_utf8_and_extended_graphemes_aligned() {
     let text = "A e\u{301} 🧑‍🚀!";
     let matched = fuzzy_match(text, "E\u{301}🧑‍🚀!").unwrap();
-    assert_eq!(matched.grapheme_ranges, [2..3, 4..6]);
+    assert_eq!(matched.grapheme_ranges(), [2..3, 4..6]);
     assert_eq!(
         matched
-            .byte_ranges
+            .byte_ranges()
             .iter()
             .map(|range| &text[range.clone()])
             .collect::<Vec<_>>(),
@@ -955,8 +955,8 @@ fn fuzzy_matches_keep_utf8_and_extended_graphemes_aligned() {
     );
     assert!(fuzzy_match(text, "e").is_none());
     assert!(fuzzy_match(text, "🚀").is_none());
-    assert!(fuzzy_match(text, "!").unwrap().score < fuzzy_match("!", "!").unwrap().score);
-    assert!(fuzzy_match(text, "").unwrap().grapheme_ranges.is_empty());
+    assert!(fuzzy_match(text, "!").unwrap().score() < fuzzy_match("!", "!").unwrap().score());
+    assert!(fuzzy_match(text, "").unwrap().grapheme_ranges().is_empty());
 }
 
 #[test]

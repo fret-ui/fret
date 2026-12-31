@@ -363,8 +363,5 @@ impl A11y {
 }
 
 fn graft() -> GraftTarget {
-    GraftTarget {
-        tree_id: accesskit::TreeId::ROOT,
-        scale: 1.0,
-    }
+    GraftTarget::new(accesskit::TreeId::ROOT, 1.0)
 }

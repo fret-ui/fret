@@ -58,7 +58,7 @@ fn text_settlement_aba_and_external_same_bytes_have_different_undo_semantics() {
                 let revision = store.revision(path).unwrap();
                 assert!(store.acknowledge_text_edit(
                     &mut tree,
-                    &batch.actions[0].action,
+                    &batch.actions()[0].action,
                     Ok((text.into(), revision))
                 ));
                 store.flush(&mut tree);
@@ -100,7 +100,7 @@ fn text_settlement_local_batch_preserves_ime_and_identical_commits() {
     );
     let stamp = tree.capture_ime_commit(id).unwrap();
     let batch = store.publish_frame(&mut tree, []).unwrap();
-    assert_eq!(batch.settlements.len(), 140);
+    assert_eq!(batch.settlements().len(), 140);
     assert_eq!(tree.pending_text_edits(id).len(), 0);
     assert_eq!(tree.capture_ime_commit(id), Some(stamp));
     assert!(tree.discard_text_preedit(id, id));
@@ -129,7 +129,7 @@ fn text_settlement_host_canonical_readback_defers_until_commit_or_escape() {
             let action = store
                 .publish_frame(&mut tree, [])
                 .unwrap()
-                .actions
+                .into_published_actions()
                 .remove(0)
                 .action;
             assert!(
@@ -263,7 +263,10 @@ export component Main(inout caption: String = state("")) { Relay(target <=>? cap
                     called = true;
                 },
             )
-            .acknowledge_port(&batch.actions[0].action, Ok(("canonical".into(), revision)));
+            .acknowledge_port(
+                &batch.actions()[0].action,
+                Ok(("canonical".into(), revision)),
+            );
             assert!(called);
         }
         mount.flush(&mut tree, &mut store).unwrap();
@@ -305,7 +308,7 @@ fn rejected_host_text_cannot_hide_an_authoritative_ingress_write() {
     let action = store
         .publish_frame(&mut tree, [])
         .unwrap()
-        .actions
+        .into_published_actions()
         .remove(0)
         .action;
     assert!(store.acknowledge_text_edit(
@@ -324,7 +327,7 @@ fn rejected_host_text_cannot_hide_an_authoritative_ingress_write() {
     let late = store
         .publish_frame(&mut tree, [])
         .unwrap()
-        .actions
+        .into_published_actions()
         .remove(0)
         .action;
     store.enable_ingress().submit(path, "first".into());
@@ -362,7 +365,7 @@ export component Main(inout prefs: Prefs = state({ caption: "", count: 7 })) {
     assert!(tree.set_focus_in(mount.root(), id));
     assert!(tree.paste_text(mount.root(), "typed", ChangeSource::Keyboard));
     let batch = store.publish_frame(&mut tree, []).unwrap();
-    let proposal = batch.actions[0].resolve_write(&tree, &store).unwrap();
+    let proposal = batch.actions()[0].resolve_write(&tree, &store).unwrap();
     assert!(
         matches!(&proposal, UiAction::SetPath { path, mode: EditMode::Absolute(UiValue::Str(text)), .. } if *path == leaf && text.as_ref() == "typed")
     );
@@ -500,7 +503,10 @@ fn session_coalesces_live_and_published_receipts_match_exact_sequences() {
         assert!(tree.insert_text(id, id, "x", ChangeSource::Keyboard));
         assert!(tree.pending_text_edits(id).len() <= 2);
     }
-    let actions = store.publish_frame(&mut tree, []).unwrap().actions;
+    let actions = store
+        .publish_frame(&mut tree, [])
+        .unwrap()
+        .into_published_actions();
     let last = actions.last().unwrap();
     assert_eq!(
         last.text_proposal(),
@@ -535,10 +541,10 @@ fn five_hundred_commits_in_one_input_origin_have_distinct_transactions() {
         );
         let batch = store.publish_frame(&mut tree, []).unwrap();
         if origin == PathOrigin::Local {
-            assert_eq!(batch.settlements.len(), 500);
+            assert_eq!(batch.settlements().len(), 500);
         } else {
-            assert_eq!(batch.actions.len(), 500);
-            for (action, p) in batch.actions.iter().zip(pending) {
+            assert_eq!(batch.actions().len(), 500);
+            for (action, p) in batch.actions().iter().zip(pending) {
                 assert_eq!(action.text_proposal(), Some(p));
                 assert!(store.acknowledge_published_text_edit(
                     &mut tree,
@@ -556,7 +562,10 @@ fn rejected_newer_write_does_not_hide_an_earlier_host_acceptance() {
     let (mut tree, mut store, id, path) = bound(PathOrigin::Host, CommitPolicy::Change);
     replace(&mut tree, id, "A");
     replace(&mut tree, id, "AB");
-    let actions = store.publish_frame(&mut tree, []).unwrap().actions;
+    let actions = store
+        .publish_frame(&mut tree, [])
+        .unwrap()
+        .into_published_actions();
     assert!(store.acknowledge_published_text_edit(
         &mut tree,
         &actions[1],
@@ -610,7 +619,7 @@ fn read_only_source_switch_and_noop_expression_use_independent_clocks() {
     let action = store
         .publish_frame(&mut tree, [])
         .unwrap()
-        .actions
+        .into_published_actions()
         .remove(0);
     let rev = tree.text_edit(id).unwrap().doc_revision();
     assert!(store.set(dep, "1".into()));
@@ -656,7 +665,7 @@ fn projected_host_receipts_use_the_leaf_clock_and_live_address() {
     let published = store
         .publish_frame(&mut tree, [])
         .unwrap()
-        .actions
+        .into_published_actions()
         .remove(0);
     assert!(
         matches!(published.writer,Some(fret_data::WriterAuthority::ProjectedHostPath{local,host}) if local==path && host==rows)

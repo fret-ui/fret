@@ -12,9 +12,12 @@ use fret_render::{
 
 use super::{Measurements, OracleFinding, OracleStatus, OracleVerdict, presents_public_text};
 
+/// Raster coverage and clipping evidence for glyphs below the baseline.
 #[derive(Debug, Default)]
 pub struct DescenderCheck {
+    /// Number of glyphs tested against their own text clip.
     pub sampled_glyphs: usize,
+    /// Findings attributed to text nodes with clipped ink.
     pub findings: Vec<OracleFinding>,
 }
 

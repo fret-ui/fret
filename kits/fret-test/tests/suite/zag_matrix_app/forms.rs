@@ -254,12 +254,12 @@ fn form_oracle_checks_initial_reset_late_receipt_idempotence_and_redaction() {
             &mut ui.tree,
             &mut ui.store,
             root,
-            ControlInput {
-                target: editor,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Commit(7.0.into()),
-            },
+            ControlInput::new(
+                editor,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Commit(7.0.into()),
+            ),
         )
         .unwrap();
     let edit_action = commit(&mut ui, "amount", 7.0.into());

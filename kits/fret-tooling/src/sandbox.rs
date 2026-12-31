@@ -160,13 +160,12 @@ fn preflight_inner(
     let mut diagnostics = Vec::new();
     let mut modules = Vec::new();
     let mut source_bytes = 0usize;
-    let limits = ParseLimits {
-        max_depth: policy
+    let limits = ParseLimits::default().with(|options| {
+        options.max_depth = policy
             .limits
             .max_depth
-            .min(ParseLimits::default().max_depth),
-        ..ParseLimits::default()
-    };
+            .min(ParseLimits::default().max_depth)
+    });
     for (index, source) in sources.into_iter().enumerate() {
         source_bytes = source_bytes.saturating_add(source.text().len());
         if index >= MAX_SOURCE_FILES || source_bytes > MAX_SANDBOX_SOURCE_GRAPH_BYTES {

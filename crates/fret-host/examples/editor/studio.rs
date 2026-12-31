@@ -1132,12 +1132,7 @@ pub(super) fn project_assets() -> impl Iterator<Item = AssetInfo> {
         ),
     ]
     .into_iter()
-    .map(|(id, reference, name, kind)| AssetInfo {
-        id,
-        reference: reference.into(),
-        name: name.into(),
-        asset_type: kind.into(),
-    })
+    .map(|(id, reference, name, kind)| AssetInfo::new(id, reference, name, kind))
 }
 
 fn record<'a>(fields: impl IntoIterator<Item = (&'a str, UiValue)>) -> UiValue {
@@ -1188,11 +1183,10 @@ impl Preview {
             &mut ui.tree,
             &mut ui.store,
             "PreviewInspector",
-            MountOptions {
-                track_changes: true,
-                environment: EnvironmentScope::Shared(ui.root),
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.track_changes = true;
+                options.environment = EnvironmentScope::Shared(ui.root);
+            }),
         )?;
         ui.tree.node_mut(skin.root())?.edit_style(|style| {
             style.width = fret_core::layout::Length::Percent(100.0);
@@ -1222,7 +1216,7 @@ impl Preview {
         )?;
         let search = ui
             .controls
-            .control(picker.parts().search)
+            .control(picker.parts().search())
             .ok_or("Missing asset search control")?;
         let suggestions = ui
             .controls
@@ -1464,7 +1458,7 @@ impl Preview {
                         },
                     );
                     request = super::take_new_trigger(&mut ui.tree, start, |action| {
-                        matches!(action, UiAction::Trigger { source, .. } if *source == self.picker.parts().results)
+                        matches!(action, UiAction::Trigger { source, .. } if *source == self.picker.parts().results())
                     }).and_then(|pick| self.picker.request(&ui.tree, &ui.controls, &pick));
                     request.map(|request| request.assignment)
                 }
@@ -1480,7 +1474,7 @@ impl Preview {
             match document.edit(|sink| self.inspector.assign_asset(MESH, catalog, assignment, sink))
             {
                 Ok(receipt) => {
-                    changed |= !receipt.applied.changes.is_empty();
+                    changed |= !receipt.applied().changes().is_empty();
                     if let Some(request) = request {
                         request.acknowledge(
                             &mut ui.tree,

@@ -6,16 +6,21 @@ use smallvec::SmallVec;
 
 use crate::valid_rect;
 
+/// Host-supplied world point to project into a HUD viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldMarker {
+    /// Stable identity preserved by projection and clustering.
     pub id: u64,
+    /// Three-dimensional point in the host's world coordinates.
     pub position: [f32; 3],
 }
 
 /// Parameters along the same host ray, using its original direction and scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarkerRayDepth {
+    /// Ray parameter at the marker using the host's direction scale.
     pub marker_t: f32,
+    /// Parameter of the scene hit, or `None` for an unobstructed ray.
     pub scene_t: Option<f32>,
 }
 
@@ -25,8 +30,10 @@ impl MarkerRayDepth {
     }
 }
 
+/// Directional cue pinned to the safe rectangle for a point outside the view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffscreenIndicator {
+    /// Edge anchor in logical screen pixels.
     pub position: [f32; 2],
     /// Screen-space bearing in radians, clockwise from +X (right).
     pub angle_rad: f32,
@@ -55,21 +62,28 @@ impl OffscreenIndicator {
     }
 }
 
+/// Screen representation chosen after projecting a world marker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WorldMarkerPlacement {
+    /// Place the icon directly at the projected logical coordinates.
     Onscreen([f32; 2]),
+    /// Pin a directional cue to the edge of the safe area.
     Offscreen(OffscreenIndicator),
 }
 
+/// Projected position, visibility cue and depth result for one world point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldMarkerProjection {
+    /// Identity copied from the source world marker.
     pub id: u64,
+    /// Direct screen point or pinned directional indicator.
     pub placement: WorldMarkerPlacement,
     /// True when a valid scene hit is nearer than or tied with the marker.
     pub occluded: bool,
 }
 
 impl WorldMarkerProjection {
+    /// Returns the logical icon anchor for either placement.
     pub fn position(self) -> [f32; 2] {
         match self.placement {
             WorldMarkerPlacement::Onscreen(position) => position,
@@ -153,11 +167,14 @@ fn half_extent(rect: Rect) -> [f64; 2] {
     [f64::from(rect.width) * 0.5, f64::from(rect.height) * 0.5]
 }
 
+/// Connected group of projected markers within the clustering radius.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerCluster {
     /// The smallest member ID, independent of input order and position.
     pub id: u64,
+    /// Arithmetic mean of member positions in logical screen pixels.
     pub position: [f32; 2],
+    /// Stable marker identities sorted in ascending order.
     pub members: SmallVec<[u64; 4]>,
 }
 

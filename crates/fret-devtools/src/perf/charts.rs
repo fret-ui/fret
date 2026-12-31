@@ -10,9 +10,13 @@ use std::{num::NonZeroUsize, ops::Range, time::Duration};
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct FrameBar {
+    /// Host frame ordinal associated with the column.
     pub frame: u64,
+    /// Measured time before normalization.
     pub duration: Duration,
+    /// Half-open horizontal extent as a fraction of the chart width.
     pub x: Range<f64>,
+    /// Fraction of the chart's full-scale duration occupied by this bar.
     pub height: f64,
 }
 
@@ -20,7 +24,9 @@ pub struct FrameBar {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct BudgetLine {
+    /// Reference duration represented by the line.
     pub budget: Duration,
+    /// Vertical position as a fraction of the chart scale.
     pub height: f64,
 }
 
@@ -35,6 +41,7 @@ pub struct FrameHistoryBarChart<'a> {
 }
 
 impl<'a> FrameHistoryBarChart<'a> {
+    /// Scales the chosen series to include both retained samples and supplied time budgets.
     pub fn new(history: &'a PerfHistory, series: TimingSeries, budgets: &'a [Duration]) -> Self {
         let scale = history
             .frames
@@ -53,10 +60,12 @@ impl<'a> FrameHistoryBarChart<'a> {
         }
     }
 
+    /// Returns the duration at full height, with a minimum of one nanosecond.
     pub fn scale(&self) -> Duration {
         self.scale
     }
 
+    /// Yields normalized reference lines in the supplied budget order.
     pub fn lines(&self) -> impl Iterator<Item = BudgetLine> + '_ {
         self.budgets.iter().copied().map(|budget| BudgetLine {
             budget,
@@ -64,6 +73,7 @@ impl<'a> FrameHistoryBarChart<'a> {
         })
     }
 
+    /// Yields measured frames in history order, preserving gaps for missing samples.
     pub fn bars(&self) -> impl Iterator<Item = FrameBar> + '_ {
         (0..self.history.frames.len()).filter_map(|index| self.bar(index))
     }
@@ -178,18 +188,23 @@ pub struct ProfilerSpan {
 }
 
 impl ProfilerSpan {
+    /// Returns the stage and device measured by this span.
     pub fn series(&self) -> TimingSeries {
         self.series
     }
+    /// Returns the half-open time interval relative to the recording origin.
     pub fn interval(&self) -> Range<Duration> {
         self.interval.clone()
     }
+    /// Returns the span's elapsed time including nested work.
     pub fn duration(&self) -> Duration {
         self.interval.end - self.interval.start
     }
+    /// Identifies the enclosing span in this recording, if any.
     pub fn parent(&self) -> Option<SpanId> {
         self.parent
     }
+    /// Returns the nesting level, starting at zero for root spans.
     pub fn depth(&self) -> usize {
         self.depth
     }
@@ -206,18 +221,23 @@ pub struct FlameBar<'a> {
 }
 
 impl<'a> FlameBar<'a> {
+    /// Returns the recording-scoped handle for the underlying span.
     pub fn id(&self) -> SpanId {
         self.id
     }
+    /// Borrows the complete span even when the bar is clipped.
     pub fn span(&self) -> &'a ProfilerSpan {
         self.span
     }
+    /// Returns the visible half-open horizontal range normalized to the time window.
     pub fn x(&self) -> Range<f64> {
         self.x.clone()
     }
+    /// Returns the zero-based row relative to the first visible depth.
     pub fn row(&self) -> usize {
         self.row
     }
+    /// Reports whether this bar represents the selected span.
     pub fn selected(&self) -> bool {
         self.selected
     }
@@ -238,6 +258,7 @@ pub struct ProfilerFlameGraph {
 }
 
 impl ProfilerFlameGraph {
+    /// Starts a recording with a fixed maximum number of spans.
     pub fn new(capacity: NonZeroUsize) -> Self {
         Self {
             recording: next_recording(),
@@ -333,6 +354,7 @@ impl ProfilerFlameGraph {
         true
     }
 
+    /// Returns the visible time range, defaulting to the entire recording.
     pub fn window(&self) -> Range<Duration> {
         self.window.clone().unwrap_or(Duration::ZERO..self.end)
     }
@@ -366,6 +388,7 @@ impl ProfilerFlameGraph {
         true
     }
 
+    /// Shifts the visible interval by signed nanoseconds, clamping it to the recording.
     pub fn pan_nanos(&mut self, delta: i128) {
         let current = self.window();
         if !current.is_empty() {
@@ -384,6 +407,7 @@ impl ProfilerFlameGraph {
         self.set_window(start..start + width);
     }
 
+    /// Restricts visible nesting levels to a half-open range.
     pub fn set_depths(&mut self, depths: Range<usize>) {
         if self.depths != depths {
             self.snapshots = Default::default();
@@ -391,6 +415,7 @@ impl ProfilerFlameGraph {
         }
     }
 
+    /// Yields spans clipped to the visible time window and depth range.
     pub fn bars(&self) -> impl Iterator<Item = FlameBar<'_>> {
         let window = self.window();
         let width = (window.end - window.start).as_secs_f64();
@@ -421,10 +446,12 @@ impl ProfilerFlameGraph {
             })
     }
 
+    /// Finds the visible bar at a normalized horizontal position and zero-based row.
     pub fn hit_test(&self, x: f64, row: usize) -> Option<FlameBar<'_>> {
         self.bars().find(|bar| bar.row == row && bar.x.contains(&x))
     }
 
+    /// Selects the hit span or clears the selection when the point misses all bars.
     pub fn select_at(&mut self, x: f64, row: usize) -> Option<&ProfilerSpan> {
         let selected = self.hit_test(x, row).map(|bar| bar.id);
         self.select(selected);
@@ -539,6 +566,7 @@ impl ProfilerFlameGraph {
         self.zoom(width, center)
     }
 
+    /// Borrows the selected span from the current recording, even if outside the view.
     pub fn selected_span(&self) -> Option<&ProfilerSpan> {
         self.spans.get(self.selected?.index)
     }

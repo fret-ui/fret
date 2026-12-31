@@ -14,14 +14,19 @@ use crate::{
     format::format_year,
 };
 
+/// Independently editable part of a civil date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateSegment {
+    /// Signed Gregorian year.
     Year,
+    /// Month number from January (1) through December (12).
     Month,
+    /// Day number within the current month.
     Day,
 }
 
 impl DateSegment {
+    /// Returns the segment identifier used by the skin.
     pub fn key(self) -> &'static str {
         match self {
             Self::Year => "year",
@@ -31,9 +36,12 @@ impl DateSegment {
     }
 }
 
+/// Display and validation rules for a segmented date field.
 #[derive(Debug, Clone)]
 pub struct DateFieldOptions {
+    /// Controls the order and separators of date segments.
     pub format: DateFormatSpec,
+    /// Restrictions applied to completed civil dates.
     pub constraint: DateConstraint,
     /// Wrap within a segment's civil domain when stepping past its end.
     pub wrap: bool,
@@ -55,11 +63,16 @@ impl Default for DateFieldOptions {
     }
 }
 
+/// Numeric bounds and display text for one segment of the current draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateSegmentValue {
+    /// Entered number, or `None` for an empty segment.
     pub value: Option<i16>,
+    /// Smallest permitted segment value, inclusive.
     pub min: i16,
+    /// Largest permitted value given the other date segments.
     pub max: i16,
+    /// Formatted digits or the configured placeholder.
     pub text: SmolStr,
 }
 
@@ -71,6 +84,7 @@ struct Digits {
     original_day: Option<i16>,
 }
 
+/// Tracks partial digits, segment focus and accepted dates during editing.
 #[derive(Debug)]
 pub struct DateFieldState {
     options: DateFieldOptions,
@@ -112,10 +126,12 @@ impl DateFieldState {
         self.fields
     }
 
+    /// Borrows the field's display and validation rules.
     pub fn options(&self) -> &DateFieldOptions {
         &self.options
     }
 
+    /// Returns the accepted date, which can differ from the visible draft.
     pub fn value(&self) -> Option<Date> {
         self.edit.accepted()
     }
@@ -128,6 +144,7 @@ impl DateFieldState {
         Date::new(year, month as i8, day as i8).ok()
     }
 
+    /// Reports the draft error, deferring bounds feedback while digits are pending.
     pub fn validation(&self) -> Option<DateValidationError> {
         // Keep invalid drafts out of live edits, but announce bounds only after entry ends.
         self.validation
@@ -138,14 +155,17 @@ impl DateFieldState {
         self.digits.is_some()
     }
 
+    /// Returns the three segments in configured reading order.
     pub fn segments(&self) -> &'static [DateSegment; 3] {
         segments(self.options.format)
     }
 
+    /// Identifies the segment receiving digit input.
     pub fn active_segment(&self) -> DateSegment {
         self.active
     }
 
+    /// Moves input focus and resets pending digits when the segment changes.
     pub fn set_active_segment(&mut self, segment: DateSegment) {
         if self.active != segment {
             self.reset_digits();
@@ -153,6 +173,7 @@ impl DateFieldState {
         }
     }
 
+    /// Projects the current digits, limits and placeholder for a segment.
     pub fn segment_value(&self, segment: DateSegment) -> DateSegmentValue {
         let value = self.fields[segment as usize];
         let (min, max) = self.limits(segment);
@@ -169,6 +190,7 @@ impl DateFieldState {
         }
     }
 
+    /// Handles segment traversal, date adjustment and edit completion keys.
     pub fn handle_key(
         &mut self,
         key: &KeyCode,
@@ -221,6 +243,7 @@ impl DateFieldState {
         self.digits = None;
     }
 
+    /// Feeds one decimal digit into the active segment's pending entry.
     pub fn input_digit(&mut self, digit: u8) -> PickerUpdate<Option<Date>> {
         if digit > 9 {
             return PickerUpdate::ignored();
@@ -261,6 +284,7 @@ impl DateFieldState {
         update
     }
 
+    /// Stages a segment value and ignores numbers outside its limits.
     pub fn set_segment_value(
         &mut self,
         segment: DateSegment,
@@ -320,6 +344,7 @@ impl DateFieldState {
         self.edit_segment_value(segment, value, commit)
     }
 
+    /// Empties the active segment and resets its digit buffer.
     pub fn clear_segment(&mut self) -> PickerUpdate<Option<Date>> {
         self.reset_digits();
         self.apply_segment(self.active, None, None, false)
@@ -343,6 +368,7 @@ impl DateFieldState {
         self.apply_segment(self.active, Some(value), digits.original_day, false)
     }
 
+    /// Ends digit entry and attempts to accept the draft.
     pub fn commit(&mut self) -> PickerUpdate<Option<Date>> {
         self.reset_digits();
         let mut update = PickerUpdate::handled();
@@ -350,10 +376,12 @@ impl DateFieldState {
         update
     }
 
+    /// Attempts to commit when the field loses focus.
     pub fn blur(&mut self) -> PickerUpdate<Option<Date>> {
         self.commit()
     }
 
+    /// Cancels pending input and restores the accepted date.
     pub fn revert(&mut self) -> PickerUpdate<Option<Date>> {
         let mut update = PickerUpdate::ignored();
         update.handled = self.edit.cancel(&mut update) || self.digits.is_some();
@@ -361,10 +389,12 @@ impl DateFieldState {
         update
     }
 
+    /// Borrows the transaction state for the entire date field.
     pub fn edit_session(&self) -> &EditSession<Option<Date>, Option<Date>> {
         self.edit.session()
     }
 
+    /// Validates a host replacement before discarding the current draft.
     pub fn sync_external(
         &mut self,
         date: Option<Date>,

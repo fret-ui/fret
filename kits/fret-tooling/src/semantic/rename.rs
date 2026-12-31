@@ -13,33 +13,48 @@ use crate::source::Source;
 /// supplies them after resolving package roots through its asset provider.
 #[derive(Clone, Debug)]
 pub struct Projection<'a> {
+    /// Indexed revision of the importing document.
     pub index: &'a DocumentIndex,
+    /// Authored import paths mapped to physical document URIs.
     pub imports: BTreeMap<String, String>,
 }
 
+/// Rename edits for one immutable document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameDocument {
+    /// Physical URI of the affected source.
     pub document: String,
+    /// Source version required to apply these changes.
     pub revision: String,
+    /// Replacements for declarations and resolved uses in this file.
     pub edits: Vec<TextEdit>,
 }
 
+/// Reason a rename cannot be planned consistently across projections.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RenameError {
+    /// Document contains damaged syntax.
     #[error("document {0} is damaged")]
     Damaged(String),
+    /// The requested revision is no longer current.
     #[error("source revision changed for {0}")]
     Stale(String),
+    /// The selected position has no renameable symbol.
     #[error("no renameable symbol at that position")]
     Missing,
+    /// Resolution did not identify a unique symbol.
     #[error("the symbol resolves ambiguously")]
     Ambiguous,
+    /// Replacement spelling is invalid for the target.
     #[error("invalid identifier {0}")]
     InvalidName(String),
+    /// A declaration or projection conflicts with the new name.
     #[error("rename conflicts with an existing declaration or projection")]
     Conflict,
+    /// This declaration category does not support renaming.
     #[error("unsupported rename role {0:?}")]
     Unsupported(SymbolKind),
+    /// An import lacks its required physical projection.
     #[error("missing import projection {0}")]
     MissingProjection(String),
 }

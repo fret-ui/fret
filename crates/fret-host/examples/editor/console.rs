@@ -240,7 +240,7 @@ impl Console {
                 let band = self
                     .view
                     .entries
-                    .partition_point(|row| row.first < anchor.key);
+                    .partition_point(|row| row.first < *anchor.key());
                 rows.offset = anchor.restore(&rows.axis, rows.viewport_height, Some(band));
             }
             tree.node_mut(canvas)?
@@ -341,15 +341,19 @@ impl ConsoleRows {
         self.offset = anchor.map_or_else(
             || self.limit(),
             |anchor| {
-                let band = view.entries.partition_point(|row| row.end() <= anchor.key);
+                let band = view
+                    .entries
+                    .partition_point(|row| row.end() <= *anchor.key());
                 let resolved = match (
                     band.checked_sub(1)
                         .and_then(|index| view.entries.get(index)),
                     view.entries.get(band),
                 ) {
                     (Some(previous), Some(next))
-                        if anchor.key.saturating_sub(previous.end().saturating_sub(1))
-                            < next.first.saturating_sub(anchor.key) =>
+                        if anchor
+                            .key()
+                            .saturating_sub(previous.end().saturating_sub(1))
+                            < next.first.saturating_sub(*anchor.key()) =>
                     {
                         Some(band - 1)
                     }
@@ -922,8 +926,8 @@ mod tests {
                 [&mut self.mount],
                 |_, _, _, _| {},
             )?;
-            for item in batch.actions {
-                route_editor_binding(&mut self.ui, item.action, None);
+            for action in batch.into_actions() {
+                route_editor_binding(&mut self.ui, action, None);
             }
             Ok(())
         }
@@ -1092,8 +1096,8 @@ mod tests {
             .rows
             .anchor(&fixture.console.view.entries)
             .ok_or("missing reading anchor")?;
-        assert_eq!(anchor.key, 7);
-        assert!((anchor.within_row_offset - 3.5).abs() < 0.001);
+        assert_eq!(*anchor.key(), 7);
+        assert!((anchor.within_row_offset() - 3.5).abs() < 0.001);
         assert_eq!(fixture.read(NEW_COUNT_PATH).as_i64(), Some(2));
 
         fixture.console.latest();

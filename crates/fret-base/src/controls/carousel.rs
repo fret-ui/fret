@@ -2301,12 +2301,12 @@ impl Carousel {
             tree,
             store,
             origin.surface,
-            ControlInput {
-                target: origin.target,
-                seat: origin.seat,
-                source: origin.source,
-                event: ControlEvent::Commit(UiValue::I64(i64::try_from(next).ok()?)),
-            },
+            ControlInput::new(
+                origin.target,
+                origin.source,
+                origin.seat,
+                ControlEvent::Commit(UiValue::I64(i64::try_from(next).ok()?)),
+            ),
             reason,
         )
     }
@@ -2587,12 +2587,12 @@ impl Carousel {
             } else {
                 DragAxis::Vertical
             },
-            AxisDragOptions {
-                negative,
-                positive,
-                claim_on_release: false,
-                scroll_handoff: false,
-            },
+            AxisDragOptions::default().with(|options| {
+                options.negative = negative;
+                options.positive = positive;
+                options.claim_on_release = false;
+                options.scroll_handoff = false;
+            }),
         )?;
         let (drag_origin, pre_drag_pos, caught_target) = if track_mode {
             let current_pos = carousel.track.spring.position();

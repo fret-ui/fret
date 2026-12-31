@@ -59,11 +59,14 @@ impl RadialDriver {
 /// Sends input to either seat using the same gamepad routing as a single-seat session.
 #[derive(Clone, Copy, Debug)]
 pub struct MultiSeatDriver {
+    /// First independent gamepad input seat.
     pub primary: SeatId,
+    /// Second independent gamepad input seat.
     pub secondary: SeatId,
 }
 
 impl MultiSeatDriver {
+    /// Extracts the two seat IDs from a multi-seat session.
     pub fn for_session(session: &MatrixSession<'_>) -> Result<Self, StepError> {
         if let Modality::MultiSeat { primary, secondary } = session.modality() {
             Ok(Self { primary, secondary })
@@ -74,6 +77,7 @@ impl MultiSeatDriver {
         }
     }
 
+    /// Sends a directional navigation command for one seat.
     pub fn navigate(
         self,
         session: &mut MatrixSession<'_>,
@@ -83,10 +87,12 @@ impl MultiSeatDriver {
         navigate(session, seat, direction)
     }
 
+    /// Sends a gamepad confirmation for one seat.
     pub fn confirm(self, session: &mut MatrixSession<'_>, seat: SeatId) -> Result<(), StepError> {
         confirm(session, seat)
     }
 
+    /// Returns focused nodes in primary, secondary order.
     pub fn focus(self, session: &MatrixSession<'_>) -> [Option<NodeId>; 2] {
         [self.primary, self.secondary].map(|seat| session.tester().tree.focused_for_seat(seat))
     }
@@ -95,11 +101,14 @@ impl MultiSeatDriver {
 /// Drives unified `slot_transfer` pickup, move, and drop across pointer, keyboard, and gamepad.
 #[derive(Clone, Copy, Debug)]
 pub struct SlotTransferDriver<'a> {
+    /// Inventory endpoint to pick up from.
     pub source: &'a str,
+    /// Inventory endpoint receiving the transfer.
     pub dest: &'a str,
 }
 
 impl SlotTransferDriver<'_> {
+    /// Starts pickup using the active input route.
     pub fn begin_transfer(
         self,
         session: &mut MatrixSession<'_>,
@@ -133,6 +142,7 @@ impl SlotTransferDriver<'_> {
         }
     }
 
+    /// Finishes the transfer at the destination slot.
     pub fn complete_transfer(
         self,
         session: &mut MatrixSession<'_>,
@@ -155,14 +165,17 @@ impl SlotTransferDriver<'_> {
 /// Drives `input_capture` arming and chord/button/gamepad capture interception.
 #[derive(Clone, Copy, Debug)]
 pub struct InputCaptureDriver<'a> {
+    /// Endpoint that arms input capture.
     pub trigger: &'a str,
 }
 
 impl InputCaptureDriver<'_> {
+    /// Activates the control to begin listening for a binding.
     pub fn arm(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.trigger)
     }
 
+    /// Sends a modality-specific binding and returns its expected spelling.
     pub fn send_binding(self, session: &mut MatrixSession<'_>) -> Result<&'static str, StepError> {
         match session.modality() {
             Modality::Mouse | Modality::Touch => {
@@ -210,10 +223,12 @@ impl InputCaptureDriver<'_> {
 /// Drives `typewriter` fast-complete and dialogue advance across modalities.
 #[derive(Clone, Copy, Debug)]
 pub struct TypewriterDriver<'a> {
+    /// Endpoint for fast completion or dialogue advance.
     pub advance: &'a str,
 }
 
 impl TypewriterDriver<'_> {
+    /// Activates the typewriter’s advance control.
     pub fn trigger(self, session: &mut MatrixSession<'_>) -> Result<(), StepError> {
         activate(session, self.advance)
     }

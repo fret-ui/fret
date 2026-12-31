@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 //! Hostless runtime diagnostics for Fret.
 
 mod elements;
@@ -67,18 +68,31 @@ use why_not::InputTrace;
 
 /// Built-in neutral action names for authored controls in the diagnostic skin.
 pub mod actions {
+    /// Toggles element picking on the inspected surface.
     pub const PICK: &str = "fret.devtools.pick";
+    /// Switches panes using the view name in the trigger payload.
     pub const VIEW: &str = "fret.devtools.view";
+    /// Selects the live subject represented by the triggering element row.
     pub const SELECT_ELEMENT: &str = "fret.devtools.select-element";
+    /// Expands or collapses the triggering hierarchy branch.
     pub const TOGGLE_BRANCH: &str = "fret.devtools.toggle-branch";
+    /// Toggles a named pseudo-state preview on the selected element.
     pub const TOGGLE_PSEUDO: &str = "fret.devtools.toggle-pseudo";
+    /// Toggles the diagnostic overlay named by the payload.
     pub const TOGGLE_OVERLAY: &str = "fret.devtools.toggle-overlay";
+    /// Requests a host reset of the selected mount's local state.
     pub const HARD_RESET_STATE: &str = "fret.devtools.hard-reset-state";
+    /// Selects the store path identified by the trigger payload.
     pub const SELECT_PATH: &str = "fret.devtools.select-path";
+    /// Navigates the store listing using the requested page command.
     pub const STORE_PAGE: &str = "fret.devtools.store-page";
+    /// Submits the store editor's draft for validation and application.
     pub const APPLY_DRAFT: &str = "fret.devtools.apply-draft";
+    /// Pauses or resumes event recording and input tracing.
     pub const PAUSE_EVENTS: &str = "fret.devtools.pause-events";
+    /// Selects the named filter for the event log.
     pub const FILTER_EVENTS: &str = "fret.devtools.filter-events";
+    /// Closes the panel and releases its inspection session.
     pub const CLOSE: &str = "fret.devtools.close";
 }
 
@@ -87,18 +101,24 @@ const PREVIEW_BITS: PseudoState = PseudoState::HOVERED
     .union(PseudoState::ACTIVE)
     .union(PseudoState::DISABLED);
 
+/// Active diagnostic pane, also used to select the skin model to publish.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DevToolsView {
+    /// Retained node hierarchy and selected element details.
     #[default]
     Elements,
+    /// Style inspection and pseudo-state previews for the selection.
     Style,
+    /// Reactive paths, values, and draft editing.
     Store,
     /// Host event history and the core input Why-Not inspector.
     Events,
+    /// Frame timings, renderer counters, and performance history.
     Perf,
 }
 
 impl DevToolsView {
+    /// All panes in panel navigation order.
     pub const ALL: [Self; 5] = [
         Self::Elements,
         Self::Style,
@@ -107,6 +127,7 @@ impl DevToolsView {
         Self::Perf,
     ];
 
+    /// Returns the lowercase identifier used by skin bindings and view actions.
     pub fn name(self) -> &'static str {
         match self {
             Self::Elements => "elements",
@@ -143,36 +164,52 @@ pub enum DevToolsAction {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum DevToolsError {
+    /// The runtime could not load or mount the diagnostic bundle.
     #[error(transparent)]
     Bundle(#[from] fret_data::runtime::BundleError),
+    /// An existing panel must close before another can open on this instance.
     #[error("devtools already has an open panel")]
     AlreadyOpen,
+    /// The requested operation requires an open inspection session.
     #[error("devtools is closed")]
     Closed,
+    /// Another session is observing the requested surface.
     #[error("devtools is already observing this surface")]
     ObserverInUse,
+    /// The supplied tree or store differs from the session owner.
     #[error("devtools belongs to a different tree or store")]
     ForeignOwner,
+    /// The requested node lies outside the inspected hierarchy.
     #[error("the node is outside the inspected tree")]
     ForeignElement,
+    /// A pseudo-state preview requires the selected element's live mount.
     #[error("the selected node needs its live blueprint mount to preview pseudo-states")]
     MissingSubjectMount,
+    /// The authored panel omits a required part.
     #[error("skin requires `{0}`")]
     MissingPart(&'static str),
+    /// The skin assigns the same required part more than once.
     #[error("skin requires exactly one `{0}`")]
     DuplicatePart(&'static str),
+    /// Two view panes share a subtree where separate roots are required.
     #[error("skin view panes must occupy separate subtrees")]
     NestedPane,
+    /// The element row host slot must sit directly inside a vertical scroll view.
     #[error("skin part `element_rows` must be a host slot directly inside a vertical scroll_view")]
     ElementsHostSlot,
+    /// The named panel state is absent or has an incompatible type.
     #[error("skin has no compatible local state named `{0}`")]
     InvalidPort(&'static str),
+    /// The row pool needs positive finite height and nonzero capacity.
     #[error("element rows require a finite positive row height and a nonzero capacity")]
     RowGeometry,
+    /// The panel or row blueprint failed processing.
     #[error(transparent)]
     Blueprint(#[from] BlueprintError),
+    /// The virtual element row pool rejected an operation.
     #[error(transparent)]
     Pool(#[from] VirtualRowPoolError),
+    /// The retained tree rejected a panel operation.
     #[error(transparent)]
     Tree(#[from] TreeError),
 }
@@ -212,6 +249,7 @@ impl Default for DevTools {
 }
 
 impl DevTools {
+    /// Creates a closed panel with separate retention limits for events and frame timings.
     pub fn new(event_capacity: NonZeroUsize, timing_capacity: NonZeroUsize) -> Self {
         Self {
             session: None,
@@ -336,6 +374,7 @@ impl DevTools {
         Ok(true)
     }
 
+    /// Reports whether an inspection session is attached, including while picking.
     pub fn is_open(&self) -> bool {
         self.session.is_some()
     }
@@ -348,18 +387,22 @@ impl DevTools {
             .check_owner(tree, store)
     }
 
+    /// Returns the active pane, or `None` while the panel is closed.
     pub fn view(&self) -> Option<DevToolsView> {
         self.session.as_ref().map(|session| session.view)
     }
 
+    /// Returns the panel mount's root node while attached.
     pub fn root(&self) -> Option<NodeId> {
         Some(self.session.as_ref()?.panel.mount.root())
     }
 
+    /// Returns the resolved panel part handles for the open session.
     pub fn parts(&self) -> Option<DevToolsParts> {
         Some(self.session.as_ref()?.panel.parts)
     }
 
+    /// Reports whether input is currently being used to pick a subject element.
     pub fn is_picking(&self) -> bool {
         self.session.as_ref().is_some_and(|session| session.picking)
     }
@@ -542,16 +585,19 @@ impl DevTools {
         Ok(result.handled || result.consumed_activate || activated)
     }
 
+    /// Returns the inspected subject node if there is a selection.
     pub fn selected(&self) -> Option<NodeId> {
         Some(self.session.as_ref()?.observed()?.selected?.node)
     }
 
+    /// Borrows the projected hierarchy rows, including those outside the resident pool.
     pub fn elements(&self) -> &[ElementRow] {
         self.session
             .as_ref()
             .map_or(&[], |session| session.elements.rows())
     }
 
+    /// Finds the mounted row root for a subject currently resident in the pool.
     pub fn element_row_root(&self, node: NodeId) -> Option<NodeId> {
         self.session.as_ref()?.rows.row_root(node)
     }
@@ -571,17 +617,20 @@ impl DevTools {
         self.session.as_ref()?.rows.row_node(node, handle)
     }
 
+    /// Counts resident virtual row slots, returning zero while closed.
     pub fn resident_element_slots(&self) -> usize {
         self.session
             .as_ref()
             .map_or(0, |session| session.rows.resident_slots())
     }
 
+    /// Borrows the event recorder while the panel is open and outside picking mode.
     pub fn event_tap(&mut self) -> Option<&mut EventTap> {
         let session = self.session.as_mut()?;
         (!session.picking).then_some(&mut session.events)
     }
 
+    /// Borrows retained events even when picking suspends recording.
     pub fn event_log(&self) -> Option<&EventTap> {
         Some(&self.session.as_ref()?.events)
     }
@@ -646,15 +695,18 @@ impl DevTools {
             .node_dependencies(tree, store, mounts.iter().copied())
     }
 
+    /// Borrows the timing recorder while the panel is open and outside picking mode.
     pub fn perf_tap(&mut self) -> Option<&mut PerfHistory> {
         let session = self.session.as_mut()?;
         (!session.picking).then_some(&mut session.perf)
     }
 
+    /// Borrows the open session's retained frame timings.
     pub fn perf_history(&self) -> Option<&PerfHistory> {
         Some(&self.session.as_ref()?.perf)
     }
 
+    /// Counts observed frames in this session, independently of timing history capacity.
     pub fn frame_samples(&self) -> u64 {
         self.session
             .as_ref()
@@ -662,14 +714,17 @@ impl DevTools {
             .map_or(0, |observed| observed.frames)
     }
 
+    /// Returns structural work counts from the latest observed frame, if available.
     pub fn frame_counters(&self) -> Option<FrameCounters> {
         self.session.as_ref()?.observed()?.counters
     }
 
+    /// Finds the most recent retained invalidation for the given subject node.
     pub fn last_invalidation(&self, node: NodeId) -> Option<Invalidation> {
         self.session.as_ref()?.last_invalidation(node)
     }
 
+    /// Activates a pane after checking the owning tree and store.
     pub fn set_view(
         &mut self,
         tree: &mut UiTree,
@@ -682,6 +737,7 @@ impl DevTools {
         Ok(())
     }
 
+    /// Selects an element on the inspected surface or clears the selection with `None`.
     pub fn select(
         &mut self,
         tree: &mut UiTree,
@@ -725,18 +781,21 @@ impl DevTools {
         session.force_pseudo(tree, store, mounts, states & PREVIEW_BITS)
     }
 
+    /// Updates overlay visibility for the open session.
     pub fn set_overlays(&mut self, toggles: OverlayToggles) {
         if let Some(session) = &mut self.session {
             session.overlays.set_toggles(toggles);
         }
     }
 
+    /// Reports whether the host should collect batch boundaries for the current view.
     pub fn wants_batch_trace(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|session| !session.picking && session.overlays.toggles.batches)
     }
 
+    /// Replaces the enabled batch overlay with the latest host trace outside picking mode.
     pub fn record_batches(&mut self, batches: impl IntoIterator<Item = BatchTrace>) {
         if let Some(session) = &mut self.session
             && !session.picking
@@ -752,6 +811,7 @@ impl DevTools {
         }
     }
 
+    /// Builds logical overlay marks for the owning surface, returning none while picking.
     pub fn overlay_descriptors(&self, tree: &UiTree, store: &DataStore) -> Vec<OverlayDescriptor> {
         let Some(session) = self
             .session
@@ -882,6 +942,7 @@ impl DevTools {
             .guard_action(tree, store, action)
     }
 
+    /// Dispatches a deferred action only if its pooled row still represents the same element.
     pub fn handle_guarded_element_action(
         &mut self,
         tree: &mut UiTree,

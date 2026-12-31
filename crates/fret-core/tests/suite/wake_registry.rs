@@ -49,11 +49,11 @@ fn wake_leases_merge_by_surface_and_retire_with_their_occupant() {
     assert_eq!(tree.surface_wake_demand(b, 100).demand, Parked);
     assert!(tree.update_wake_lease(timer, ContinuousFrame));
     assert_eq!(tree.surface_wake_demand(a, 100).demand, ContinuousFrame);
-    let snapshot = tree.wake_leases(a).find(|item| item.id == timer).unwrap();
-    assert_eq!(snapshot.lease.owner, Some(occupant));
-    assert_eq!(snapshot.lease.surface_root, a);
-    assert_eq!(snapshot.lease.reason, WakeReason::Toast);
-    assert_eq!(snapshot.lease.demand, ContinuousFrame);
+    let snapshot = tree.wake_leases(a).find(|item| item.id() == timer).unwrap();
+    assert_eq!(snapshot.lease().owner(), Some(occupant));
+    assert_eq!(snapshot.lease().surface_root(), a);
+    assert_eq!(snapshot.lease().reason(), WakeReason::Toast);
+    assert_eq!(snapshot.lease().demand(), ContinuousFrame);
 
     tree.retire_occupant(a).unwrap();
     assert!(!tree.update_wake_lease(timer, ContinuousFrame));

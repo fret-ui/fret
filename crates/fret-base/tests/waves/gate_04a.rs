@@ -238,12 +238,7 @@ impl Harness {
             &mut self.tree,
             &mut self.store,
             root,
-            ControlInput {
-                target,
-                source,
-                seat,
-                event,
-            },
+            ControlInput::new(target, source, seat, event),
         )
     }
 
@@ -434,7 +429,7 @@ fn controlled_toggle_keeps_the_physical_pointer_seat_through_settlement() {
         );
     }
     let edit = ui.state("relay").edit_key().expect("controlled proposal");
-    assert_eq!(edit.seat, seat);
+    assert_eq!(edit.seat(), seat);
     let actions = ui
         .store
         .publish_frame(&mut ui.tree, [])
@@ -460,10 +455,12 @@ fn controlled_toggle_keeps_the_physical_pointer_seat_through_settlement() {
         revision: ui.store.revision(path).unwrap() + 1,
     };
     assert!(!ui.acknowledge(
-        EditKey {
-            seat: SeatId::PRIMARY,
-            ..edit
-        },
+        EditKey::new(
+            edit.control(),
+            edit.generation(),
+            SeatId::PRIMARY,
+            edit.tx()
+        ),
         accepted.clone()
     ));
     assert!(ui.acknowledge(edit, accepted));
@@ -502,7 +499,7 @@ fn null_bindings_keep_the_authored_mode_and_local_targets_commit_atomically() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     ui.flush();
@@ -677,7 +674,7 @@ fn controlled_proposals_survive_submission_and_attribute_flush_echoes() {
                 .iter()
                 .any(|delta| matches!(delta,
             PortDelta::ValueChanged { control, current, source: ChangeSource::Agent, .. }
-            if *control == edit.control && current == &value))
+            if *control == edit.control() && current == &value))
         );
     }
     ui.commit("reed", UiValue::Bool(false));
@@ -772,10 +769,12 @@ fn late_receipt_retires_the_draft_without_overwriting_a_newer_readback() {
         canonical: UiValue::F64(11.0),
         revision: late_revision,
     };
-    let stale = EditKey {
-        generation: edit.generation.wrapping_add(1),
-        ..edit
-    };
+    let stale = EditKey::new(
+        edit.control(),
+        edit.generation().wrapping_add(1),
+        edit.seat(),
+        edit.tx(),
+    );
     assert!(!ui.acknowledge(stale, receipt.clone()));
     assert_eq!(ui.state("caliper").edit_key(), Some(edit));
     ui.runtime.take_delta();
@@ -822,7 +821,7 @@ fn conflict_retry_begins_at_the_latest_authoritative_number() {
         assert!(!ui.acknowledge(edit, conflict));
         let state = ui.state("caliper");
         let retry = state.edit_key().unwrap();
-        assert_ne!(retry.tx, edit.tx);
+        assert_ne!(retry.tx(), edit.tx());
         assert_eq!(state.draft_phase(), Some(DraftPhase::Editing));
         assert_eq!(state.accepted_value(), &accepted);
         assert_eq!(state.draft_value(), Some(&proposed));
@@ -858,7 +857,7 @@ fn conflict_retry_begins_at_the_latest_authoritative_number() {
         else {
             panic!("expected retry Begin and Commit, got {actions:?}");
         };
-        assert_eq!((begin.0, commit.0), (retry.tx, retry.tx));
+        assert_eq!((begin.0, commit.0), (retry.tx(), retry.tx()));
         assert_eq!(baseline, &accepted);
         assert_eq!(value, &proposed);
     }
@@ -1017,7 +1016,7 @@ fn rebind_and_unmount_drop_undrained_host_commits() {
             .into_actions()
             .collect::<Vec<_>>();
         assert!(
-            matches!(actions.as_slice(), [UiAction::SetPath { tx, phase: EditPhase::Cancel, reason: ChangeReason::Programmatic, .. }] if tx.0 == edit.tx)
+            matches!(actions.as_slice(), [UiAction::SetPath { tx, phase: EditPhase::Cancel, reason: ChangeReason::Programmatic, .. }] if tx.0 == edit.tx())
         );
     }
 }
@@ -1061,12 +1060,12 @@ fn pooled_local_port_reads_the_new_rows_default_after_recycle() {
                 &mut ui.tree,
                 &mut ui.store,
                 surface,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Keyboard,
-                    event: ControlEvent::Activate
-                }
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate
+                )
             )
             .is_some()
     );
@@ -1179,7 +1178,7 @@ fn focused_numeric_drafts_survive_controlled_updates_and_commit_on_blur() {
         .unwrap();
     assert!(matches!(
         batch
-            .actions
+            .actions()
             .iter()
             .filter(|action| action.edit_phase() == Some(EditPhase::Commit))
             .map(|action| &action.action)
@@ -1202,7 +1201,7 @@ fn late_controlled_receipt_can_settle_the_original_edit_after_an_external_change
         .publish_frame(&mut ui.tree, [&mut ui.mount])
         .unwrap();
     let [action]: [_; 1] = batch
-        .actions
+        .actions()
         .iter()
         .filter(|action| action.edit_phase() == Some(EditPhase::Commit))
         .collect::<Vec<_>>()
@@ -1298,12 +1297,12 @@ fn cancelling_a_mount_retires_its_queued_request_and_receipt_only() {
             &mut ui.tree,
             &mut ui.store,
             other_mount.root(),
-            ControlInput {
-                target: other_trigger,
-                source: ChangeSource::Gamepad,
-                seat: SeatId(2),
-                event: ControlEvent::Commit(UiValue::Bool(true)),
-            },
+            ControlInput::new(
+                other_trigger,
+                ChangeSource::Gamepad,
+                SeatId(2),
+                ControlEvent::Commit(UiValue::Bool(true)),
+            ),
         )
         .unwrap();
     ui.focus("etch", SeatId::PRIMARY);
@@ -1324,7 +1323,7 @@ fn cancelling_a_mount_retires_its_queued_request_and_receipt_only() {
     assert!(!ui.tree.is_text_editing(input));
     assert_eq!(ui.text(), "10");
     assert_eq!(
-        ui.runtime.state(retained.control).unwrap().edit_key(),
+        ui.runtime.state(retained.control()).unwrap().edit_key(),
         Some(retained)
     );
     assert_eq!(ui.runtime.take_delta().cancelled, [abandoned]);
@@ -1367,7 +1366,7 @@ fn hard_reset_restores_implicit_control_defaults_from_the_current_mount() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -1387,8 +1386,8 @@ fn seats_own_independent_transactions_and_a_competing_seat_cannot_replace_one() 
     assert!(ui.dispatch(confirm(seat_b)).consumed);
     let a = ui.state("relay").edit_key().unwrap();
     let b = ui.state("folios").edit_key().unwrap();
-    assert_eq!((a.seat, b.seat), (seat_a, seat_b));
-    assert_ne!(a.tx, b.tx);
+    assert_eq!((a.seat(), b.seat()), (seat_a, seat_b));
+    assert_ne!(a.tx(), b.tx());
     assert!(
         ui.input(
             "reed",
@@ -1399,7 +1398,7 @@ fn seats_own_independent_transactions_and_a_competing_seat_cannot_replace_one() 
         .is_none()
     );
     assert!(!ui.acknowledge(
-        EditKey { seat: seat_b, ..a },
+        EditKey::new(a.control(), a.generation(), seat_b, a.tx()),
         WriteOutcome::Accepted {
             canonical: UiValue::Bool(true),
             revision: 1
@@ -1449,7 +1448,7 @@ fn drag_number_protects_ime_preedit_and_submits_a_relative_scrub() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(ui.state("caliper").edit_key(), Some(edit));
@@ -1522,7 +1521,7 @@ fn drag_number_protects_ime_preedit_and_submits_a_relative_scrub() {
                 source_kind: ChangeSource::Mouse,
                 tx,
                 ..
-            } if tx.0 == scrub.tx => Some((*phase, *delta)),
+            } if tx.0 == scrub.tx() => Some((*phase, *delta)),
             _ => None,
         })
         .collect();
@@ -1573,7 +1572,7 @@ fn compatible_reload_preserves_values_and_only_swapped_port_is_cancelled() {
     ui.reload(&swapped).unwrap();
     let delta = ui.runtime.take_delta();
     assert_eq!(delta.cancelled, [number]);
-    assert!(delta.ports.iter().any(|delta| matches!(delta, PortDelta::PathChanged { control, .. } if *control == number.control)));
+    assert!(delta.ports.iter().any(|delta| matches!(delta, PortDelta::PathChanged { control, .. } if *control == number.control())));
     let actions = ui
         .store
         .publish_frame(&mut ui.tree, [])
@@ -1581,7 +1580,7 @@ fn compatible_reload_preserves_values_and_only_swapped_port_is_cancelled() {
         .into_actions()
         .collect::<Vec<_>>();
     assert!(
-        matches!(actions.as_slice(), [UiAction::SetPath { path, tx, phase: EditPhase::Cancel, .. }] if ui.store.resolve_path(*path) == Some("remote_caliper") && tx.0 == number.tx)
+        matches!(actions.as_slice(), [UiAction::SetPath { path, tx, phase: EditPhase::Cancel, .. }] if ui.store.resolve_path(*path) == Some("remote_caliper") && tx.0 == number.tx())
     );
     assert_eq!(ui.state("folios").edit_key(), Some(tab));
     assert_eq!(ui.state("relay").accepted_value(), &UiValue::Bool(true));
@@ -1599,7 +1598,7 @@ fn compatible_reload_preserves_values_and_only_swapped_port_is_cancelled() {
         ui.store
             .publish_frame(&mut ui.tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -1763,10 +1762,7 @@ fn attach_consumes_the_baseline_before_immediate_unmount() {
             &mut tree,
             &mut store,
             "PaperMachine",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| options.track_changes = true),
         )
         .unwrap();
     runtime.attach(&mut tree, &mut store, &mount).unwrap();
@@ -1785,12 +1781,12 @@ fn attach_consumes_the_baseline_before_immediate_unmount() {
             &mut tree,
             &mut store,
             mount.root(),
-            ControlInput {
-                target: tab,
-                seat: SeatId::PRIMARY,
-                source: ChangeSource::Keyboard,
-                event: ControlEvent::Commit(UiValue::from("wax")),
-            },
+            ControlInput::new(
+                tab,
+                ChangeSource::Keyboard,
+                SeatId::PRIMARY,
+                ControlEvent::Commit(UiValue::from("wax")),
+            ),
         )
         .unwrap();
     let _ = runtime.take_delta();
@@ -1866,7 +1862,7 @@ fn detaching_the_number_handle_cancels_the_scrub_before_pointer_up() {
             .unwrap()
             .into_actions()
             .filter_map(|action| match action {
-                UiAction::SetPath { phase, tx, .. } if tx.0 == edit.tx => Some(phase),
+                UiAction::SetPath { phase, tx, .. } if tx.0 == edit.tx() => Some(phase),
                 _ => None,
             })
             .collect();

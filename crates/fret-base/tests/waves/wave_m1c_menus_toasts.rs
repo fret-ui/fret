@@ -106,12 +106,12 @@ impl Scene {
                 &mut self.tree,
                 &mut self.store,
                 root,
-                ControlInput {
+                ControlInput::new(
                     target,
-                    seat: SeatId::PRIMARY,
-                    source: ChangeSource::Keyboard,
-                    event: ControlEvent::Activate,
-                },
+                    ChangeSource::Keyboard,
+                    SeatId::PRIMARY,
+                    ControlEvent::Activate,
+                ),
             )
             .unwrap()
     }
@@ -654,12 +654,12 @@ fn toast_expiring_during_pointer_up_does_not_dismiss_the_recycled_slot() {
         .push_toast(
             &mut ui.tree,
             deck,
-            Toast::new("A", Some(Duration::from_millis(100))),
+            Toast::new("A").with_timeout(Duration::from_millis(100)),
         )
         .unwrap();
     let next = ui
         .base
-        .push_toast(&mut ui.tree, deck, Toast::new("B", None))
+        .push_toast(&mut ui.tree, deck, Toast::new("B"))
         .unwrap();
     ui.layout();
     ui.base.sample_timer_time(&ui.tree, 0);
@@ -672,17 +672,20 @@ fn toast_expiring_during_pointer_up_does_not_dismiss_the_recycled_slot() {
     ui.tree.clear_focus_for_seat(SeatId::PRIMARY);
     ui.layout();
     assert_eq!(
-        ui.base.toast_presentations(deck).next().unwrap().timer,
+        ui.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(Duration::from_millis(100))
     );
     ui.base.sample_timer_time(&ui.tree, 100_000_000);
-    assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id, first);
+    assert_eq!(
+        ui.base.toast_presentations(deck).next().unwrap().id(),
+        first
+    );
 
     ui.send(primary_up(touch, point));
     assert_eq!(
         ui.base
             .toast_presentations(deck)
-            .map(|entry| (entry.id, entry.node))
+            .map(|entry| (entry.id(), entry.node()))
             .collect::<Vec<_>>(),
         [(next, Some(slot))]
     );
@@ -701,7 +704,7 @@ fn toast_capture_revocation_clears_swipe_projection_and_resumes_timer() {
         .push_toast(
             &mut ui.tree,
             deck,
-            Toast::new("A", Some(Duration::from_millis(100))),
+            Toast::new("A").with_timeout(Duration::from_millis(100)),
         )
         .unwrap();
     ui.layout();
@@ -717,7 +720,7 @@ fn toast_capture_revocation_clears_swipe_projection_and_resumes_timer() {
     assert_eq!(ui.tree.pointer_capture(touch).unwrap().target, slot);
     assert_eq!(ui.tree.state_attr(slot, "data-swipe-offset"), Some("26"));
     assert_eq!(
-        ui.base.toast_presentations(deck).next().unwrap().timer,
+        ui.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Paused(Duration::from_millis(100))
     );
 
@@ -730,7 +733,7 @@ fn toast_capture_revocation_clears_swipe_projection_and_resumes_timer() {
     ui.layout();
     assert_eq!(ui.tree.state_attr(slot, "data-swipe-offset"), None);
     assert_eq!(
-        ui.base.toast_presentations(deck).next().unwrap().timer,
+        ui.base.toast_presentations(deck).next().unwrap().timer(),
         ToastTimer::Running(Duration::from_millis(100))
     );
     ui.advance(100);
@@ -748,24 +751,28 @@ fn toast_settlement_retains_the_card_restarts_its_timer_and_announces_once() {
         let timeout = Duration::from_millis(100);
         let id = ui
             .base
-            .push_toast(&mut ui.tree, deck, Toast::new("Saving…", Some(timeout)))
+            .push_toast(
+                &mut ui.tree,
+                deck,
+                Toast::new("Saving…").with_timeout(timeout),
+            )
             .unwrap();
         let slot = ui.node("slot");
         let identity = ui.tree.occupant_id(slot).unwrap();
         ui.advance(70);
         let mut announcements = ui.tree.subscribe_a11y_announcements(ui.root());
-        let settled = Toast::new("Finished", Some(timeout));
+        let settled = Toast::new("Finished").with_timeout(timeout);
         assert!(
             ui.base
                 .settle_toast(&mut ui.tree, deck, id, outcome, settled.clone())
         );
         let entry = ui.base.toast_presentations(deck).next().unwrap();
         assert_eq!(
-            (entry.id, entry.node, entry.toast),
+            (entry.id(), entry.node(), entry.toast()),
             (id, Some(slot), &settled)
         );
         assert_eq!(ui.tree.occupant_id(slot), Some(identity));
-        assert_eq!(entry.timer, ToastTimer::Running(timeout));
+        assert_eq!(entry.timer(), ToastTimer::Running(timeout));
         assert_eq!(ui.tree.state_attr(slot, "data-tone"), Some(tone));
         assert_eq!(ui.tree.semantic_node(slot).unwrap().live, None);
         let [announcement]: [_; 1] = announcements.pull(&ui.tree).try_into().unwrap();
@@ -776,7 +783,7 @@ fn toast_settlement_retains_the_card_restarts_its_timer_and_announces_once() {
                 .settle_toast(&mut ui.tree, deck, id, outcome, settled.clone())
         );
         ui.advance(99);
-        assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id, id);
+        assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id(), id);
         ui.advance(1);
         assert!(ui.base.toast_presentations(deck).next().is_none());
         assert!(
@@ -793,7 +800,7 @@ fn toast_swipe_rebounds_with_release_velocity_and_parks() {
         let mut ui = Scene::new(TOASTS, &[]);
         let deck = ui.control("deck");
         ui.base
-            .push_toast(&mut ui.tree, deck, Toast::new("Keep open", None))
+            .push_toast(&mut ui.tree, deck, Toast::new("Keep open"))
             .unwrap();
         ui.layout();
         let slot = ui.node("slot");
@@ -847,7 +854,7 @@ fn toast_regrab_continues_from_the_rebounding_card() {
     let mut ui = Scene::new(TOASTS, &[]);
     let deck = ui.control("deck");
     ui.base
-        .push_toast(&mut ui.tree, deck, Toast::new("Stay", None))
+        .push_toast(&mut ui.tree, deck, Toast::new("Stay"))
         .unwrap();
     ui.layout();
     let slot = ui.node("slot");
@@ -920,7 +927,7 @@ export component Main",
         let deck = ui.control("deck");
         for message in ["Front", "Back"] {
             ui.base
-                .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+                .push_toast(&mut ui.tree, deck, Toast::new(message))
                 .unwrap();
         }
         let demand = |ui: &Scene| {
@@ -957,7 +964,7 @@ fn toast_hover_tucks_then_fans_out_and_allows_back_card_dismissal() {
     let deck = ui.control("deck");
     for message in ["Front", "Back"] {
         ui.base
-            .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+            .push_toast(&mut ui.tree, deck, Toast::new(message))
             .unwrap();
     }
     ui.layout();
@@ -975,13 +982,13 @@ fn toast_hover_tucks_then_fans_out_and_allows_back_card_dismissal() {
             .toast_presentations(deck)
             .nth(1)
             .unwrap()
-            .interactive
+            .interactive()
     );
     ui.hover("front");
     assert!(
         ui.base
             .toast_presentations(deck)
-            .all(|entry| entry.interactive)
+            .all(|entry| entry.interactive())
     );
     ui.layout();
     ui.advance(32);
@@ -1001,7 +1008,7 @@ fn toast_hover_tucks_then_fans_out_and_allows_back_card_dismissal() {
     assert!(
         ui.base
             .toast_presentations(deck)
-            .all(|entry| entry.interactive)
+            .all(|entry| entry.interactive())
     );
     let close = visual(&ui, "back-x");
     let point = [close.x + close.width / 2.0, close.y + close.height / 2.0];
@@ -1012,8 +1019,8 @@ fn toast_hover_tucks_then_fans_out_and_allows_back_card_dismissal() {
             .toast_presentations(deck)
             .next()
             .unwrap()
-            .toast
-            .message,
+            .toast()
+            .message(),
         "Front"
     );
     assert_eq!(ui.base.toast_presentations(deck).count(), 1);
@@ -1026,7 +1033,7 @@ fn toast_focus_fans_out_and_mid_stack_dismissal_restores_focus() {
     let deck = ui.control("deck");
     let ids = ["Front", "Middle", "Last"].map(|message| {
         ui.base
-            .push_toast(&mut ui.tree, deck, Toast::new(message, None))
+            .push_toast(&mut ui.tree, deck, Toast::new(message))
             .unwrap()
     });
     ui.layout();
@@ -1036,7 +1043,7 @@ fn toast_focus_fans_out_and_mid_stack_dismissal_restores_focus() {
     assert!(
         ui.base
             .toast_presentations(deck)
-            .all(|entry| entry.interactive)
+            .all(|entry| entry.interactive())
     );
     ui.focus("back-x", SeatId::PRIMARY);
     ui.activate("back-x");
@@ -1045,21 +1052,24 @@ fn toast_focus_fans_out_and_mid_stack_dismissal_restores_focus() {
     let owner = ui.tree.occupant_id(middle).unwrap();
     let replacement = ui
         .base
-        .push_toast(&mut ui.tree, deck, Toast::new("New", None))
+        .push_toast(&mut ui.tree, deck, Toast::new("New"))
         .unwrap();
     assert!(!ui.base.settle_toast(
         &mut ui.tree,
         deck,
         ids[1],
         ToastOutcome::Success,
-        Toast::new("Stale", None)
+        Toast::new("Stale")
     ));
     assert_eq!(ui.tree.occupant_id(middle), Some(owner));
-    assert_eq!(ui.base.toast_presentations(deck).last().unwrap().node, None);
+    assert_eq!(
+        ui.base.toast_presentations(deck).last().unwrap().node(),
+        None
+    );
     ui.advance(200);
     ui.advance(16);
     let entry = ui.base.toast_presentations(deck).last().unwrap();
-    assert_eq!((entry.id, entry.node), (replacement, Some(middle)));
+    assert_eq!((entry.id(), entry.node()), (replacement, Some(middle)));
     assert_ne!(ui.tree.occupant_id(middle), Some(owner));
     assert_eq!(ui.tree.focused(), Some(ui.node("last-x")));
 }

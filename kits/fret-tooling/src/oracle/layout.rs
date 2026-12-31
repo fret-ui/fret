@@ -21,55 +21,94 @@ const TOLERANCE: f32 = 0.01;
 /// Existing callers differ in whether an empty layout-only box needs an extent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutPolicy {
+    /// Inspect public preview content while permitting empty layout-only boxes.
     Preview,
+    /// Require extents for all inspected boxes, including layout-only nodes.
     AllBoxes,
 }
 
+/// Geometry or text condition detected by a layout check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutIssueKind {
+    /// Missing or invalid layout bounds.
     InvalidRect,
+    /// Expected horizontal extent is zero.
     ZeroWidth,
+    /// Expected vertical extent is zero.
     ZeroHeight,
-    ChildOverflow { container: NodeId },
+    /// A clipping ancestor cuts into the child box.
+    ChildOverflow {
+        /// Ancestor imposing the clip.
+        container: NodeId,
+    },
+    /// Shaped content exceeds its box or line limit.
     TextTruncation,
-    ConcentricRadius { container: NodeId },
+    /// Child corner does not follow the parent’s rounded contour.
+    ConcentricRadius {
+        /// Parent supplying the outer corner radius.
+        container: NodeId,
+    },
 }
 
+/// Layout defect paired with its reportable evidence.
 #[derive(Debug)]
 pub struct LayoutIssue {
+    /// Affected node in the inspected tree.
     pub node: NodeId,
+    /// Geometry or text rule that was violated.
     pub kind: LayoutIssueKind,
+    /// Diagnostic evidence and source locations for this issue.
     pub finding: OracleFinding,
 }
 
+/// Position of a visited node in the inspected surface.
 #[derive(Debug, Clone, Copy)]
 pub enum LayoutPosition {
+    /// Main surface root.
     Root,
+    /// Layer root identified by its layer index.
     Layer(usize),
-    Child { parent: NodeId, index: usize },
+    /// Ordinary child in traversal order.
+    Child {
+        /// Node containing the child.
+        parent: NodeId,
+        /// Zero-based position excluding layer roots.
+        index: usize,
+    },
 }
 
+/// Position and geometry recorded for a visited node.
 #[derive(Debug)]
 pub struct LayoutNode {
+    /// Identity in the retained tree.
     pub node: NodeId,
+    /// Root, layer or parent-relative location.
     pub position: LayoutPosition,
+    /// Visual bounds or layout fallback when available.
     pub bounds: Option<Rect>,
 }
 
+/// Results of traversing the surface and its active layers.
 #[derive(Debug, Default)]
 pub struct LayoutInspection {
+    /// Visited nodes and their observed bounds.
     pub nodes: Vec<LayoutNode>,
+    /// Detected geometry and text problems.
     pub issues: Vec<LayoutIssue>,
+    /// Coverage finding when text does not respond to scaling.
     pub text_scale: Option<OracleFinding>,
 }
 
 /// Retained source metadata is optional for surfaces created directly in Rust.
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutSource<'a> {
+    /// Bindings associated with the presented surface.
     pub store: &'a DataStore,
+    /// Mount linking retained nodes to their authored sources.
     pub mount: &'a MountedBundle,
     /// Used to resolve the source URI of imported spans.
     pub blueprint: Option<&'a UiBlueprint>,
+    /// Fallback document URI for source locations.
     pub uri: &'a str,
 }
 
@@ -96,14 +135,20 @@ impl LayoutSource<'_> {
     }
 }
 
+/// Presented surface, text resources and policy for layout inspection.
 #[derive(Debug)]
 pub struct LayoutInput<'a> {
+    /// Retained tree to inspect.
     pub tree: &'a UiTree,
+    /// Root identifying the surface and its layers.
     pub root: NodeId,
+    /// Source mapping for diagnostics when backed by a blueprint.
     pub source: Option<LayoutSource<'a>>,
+    /// Cache used to measure shaped text.
     pub text: &'a mut TextLayoutCache,
     /// Root text scale relative to the fixture's unscaled root font.
     pub text_scale: f32,
+    /// Rules governing visibility and required box extents.
     pub policy: LayoutPolicy,
 }
 
@@ -126,6 +171,7 @@ struct Clip {
     surface: bool,
 }
 
+/// Traverses the surface and reports box, clipping and text issues.
 pub fn inspect_layout(input: LayoutInput<'_>) -> LayoutInspection {
     inspect_layout_with_file_uris(input, None, &BTreeMap::new())
 }

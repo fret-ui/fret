@@ -110,23 +110,14 @@ impl VirtualRows {
             if !scrolling {
                 assert_eq!(current, published_offset, "settled virtual scroll offset");
             }
-            let frame = A11yFrame {
-                scrolling,
-                ..Default::default()
-            };
+            let frame = A11yFrame::new(std::time::Duration::ZERO, scrolling);
             ui.assert_surface_invariants_with_a11y(
                 frame,
                 |tree, bridge| {
                     let mut reads = 0;
                     bridge.set_virtual_viewport(
                         tree,
-                        VirtualViewport {
-                            container: self.root,
-                            total_count: ROWS,
-                            visible: self.visible.clone(),
-                            fixed_nodes: &[],
-                            a11y_focused_item: None,
-                        },
+                        VirtualViewport::new(self.root, ROWS, self.visible.clone()),
                         |index| {
                             reads += 1;
                             Some(VirtualItem::new(index.to_string(), self.slots.get(&index)))

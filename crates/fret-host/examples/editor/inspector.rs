@@ -97,10 +97,8 @@ impl WorkbenchInspector {
         });
         let material = BundleMaterialBinding::new("editor.color_plane", material_path, &uniforms)?;
         let selection = ui.store.path("editor.inspector_selection");
-        let model = fret_inspector::InspectorModel {
-            document: document.targets.document,
-            targets: selected.to_vec(),
-        };
+        let model =
+            fret_inspector::InspectorModel::new(document.targets.document, selected.to_vec());
         let _ = ui.store.set(selection, model.to_value());
         let studio = ui.store.path("editor.inspector_studio");
         let _ = ui.store.set(studio, model.initial_studio_value());
@@ -109,13 +107,13 @@ impl WorkbenchInspector {
         let rows = ui.store.path("editor.inspector_rows");
         let _ = ui.store.set(rows, UiValue::List(Default::default()));
         let module = compile_skin(skin)?;
-        let mount = MountOptions {
-            track_changes: true,
-            environment: EnvironmentScope::Shared(ui.root),
-            ..Default::default()
-        }
-        .with_materials(vec![material.clone()])
-        .mount(&module, &mut ui.tree, &mut ui.store, "PropertyInspector")?;
+        let mount = MountOptions::default()
+            .with(|options| {
+                options.track_changes = true;
+                options.environment = EnvironmentScope::Shared(ui.root);
+            })
+            .with_materials(vec![material.clone()])
+            .mount(&module, &mut ui.tree, &mut ui.store, "PropertyInspector")?;
         let mount_root = mount.root();
         ui.tree.node_mut(mount_root)?.edit_style(|style| {
             style.width = Length::Percent(100.0);
@@ -397,7 +395,7 @@ impl WorkbenchInspector {
                 self.catalog_stamp = None;
             }
             Some(InspectorAction::Applied(edit)) => {
-                changed |= !edit.applied.changes.is_empty();
+                changed |= !edit.applied().changes().is_empty();
                 self.feedback(ui, "");
                 self.color
                     .sync_inspector(&mut ui.tree, &mut ui.store, &self.session)?;
@@ -706,16 +704,16 @@ impl WorkbenchInspector {
             )
         {
             let before = picker.picker().linear();
-            let edit = ColorEdit {
-                tx: request.id,
-                phase: fret_core::EditPhase::Commit,
-                kind: ColorEditKind::Eyedropper,
+            let edit = ColorEdit::new(
+                request.id,
+                fret_core::EditPhase::Commit,
+                ColorEditKind::Eyedropper,
                 before,
-                after: Color {
+                Color {
                     a: before.a,
                     ..color
                 },
-            };
+            );
             // Borrow the mount and the controller independently for this edit.
             let mut controller = std::mem::take(self.session.controller_mut());
             controller.refresh(&document.targets);
@@ -725,7 +723,7 @@ impl WorkbenchInspector {
             *self.session.controller_mut() = controller;
             match receipt {
                 Ok(Some(receipt)) => {
-                    changed = !receipt.applied.changes.is_empty();
+                    changed = !receipt.applied().changes().is_empty();
                     self.feedback(ui, "");
                 }
                 Ok(None) => {}
@@ -849,7 +847,7 @@ mod tests {
                     .chain(peers.iter_mut().map(|peer| &mut **peer)),
                 |_, _, _, _| {},
             )?;
-            self.apply_actions(ui, document, batch.actions)
+            self.apply_actions(ui, document, batch.into_published_actions())
         }
     }
 
@@ -1136,12 +1134,12 @@ mod tests {
             )?;
             let mut commits = 0;
             let mut history = EditHistory::<DocumentEdit>::default();
-            for action in batch.actions {
+            for action in batch.actions() {
                 let result = inspector.session.handle_action(
                     &mut ui.tree,
                     &mut ui.store,
                     &mut ui.controls,
-                    &action,
+                    action,
                     count,
                     &mut history,
                 )?;
@@ -1217,12 +1215,12 @@ mod tests {
                     [inspector.session.mount_mut()],
                     |_, _, _, _| {},
                 )?;
-                assert_eq!(batch.actions.len(), expected.len());
-                for (published, &(phase, delta)) in batch.actions.iter().zip(expected) {
+                assert_eq!(batch.actions().len(), expected.len());
+                for (published, &(phase, delta)) in batch.actions().iter().zip(expected) {
                     let edit = published.edit.as_ref().expect("published scrub edit");
-                    assert_eq!(edit.tx, *transaction.get_or_insert(edit.tx));
-                    assert_eq!(edit.phase, phase);
-                    assert_eq!(edit.mode, EditMode::RelativeDelta(delta));
+                    assert_eq!(edit.tx(), *transaction.get_or_insert(edit.tx()));
+                    assert_eq!(edit.phase(), phase);
+                    assert_eq!(edit.mode(), &EditMode::RelativeDelta(delta));
                     assert_eq!(
                         published.writer,
                         Some(WriterAuthority::ProjectedHostPath {
@@ -1231,7 +1229,9 @@ mod tests {
                         })
                     );
                 }
-                Ok(inspector.apply_actions(ui, document, batch.actions)?.0)
+                Ok(inspector
+                    .apply_actions(ui, document, batch.into_published_actions())?
+                    .0)
             };
             pointer(
                 &mut ui,
@@ -1263,8 +1263,8 @@ mod tests {
                         .controller()
                         .draft(POSITION, Some(VectorChannel::Y))
                         .unwrap()
-                        .mode,
-                    EditMode::RelativeDelta(expected.last().unwrap().1)
+                        .mode(),
+                    &EditMode::RelativeDelta(expected.last().unwrap().1)
                 );
                 assert_eq!(values(&document), [10.0, 30.0]);
                 assert_eq!(ui.store.get(path), Some(&UiValue::Null));
@@ -1393,7 +1393,7 @@ export component Bounded() {
             [inspector.session.mount_mut()],
             |_, _, _, _| {},
         )?;
-        assert!(batch.actions.iter().any(|item| {
+        assert!(batch.actions().iter().any(|item| {
             matches!(&item.action, UiAction::SetPath { source, phase: EditPhase::Commit, .. }
                     if *source == input)
                 && item.writer
@@ -1409,7 +1409,7 @@ export component Bounded() {
         );
         assert!(
             inspector
-                .apply_actions(&mut ui, &mut document, batch.actions)?
+                .apply_actions(&mut ui, &mut document, batch.into_published_actions())?
                 .0
         );
         assert_eq!(
@@ -1515,7 +1515,7 @@ export component Bounded() {
                 [inspector.session.mount_mut()],
                 |_, _, _, _| {},
             )?;
-            let delayed = published.actions.into_iter().find(|item| {
+            let delayed = published.into_published_actions().into_iter().find(|item| {
                     matches!(&item.action, UiAction::SetPath { source, mode: EditMode::Absolute(value), phase: EditPhase::Commit, .. }
                         if *source == input && value == &"Delayed".into())
                 }).ok_or("Missing delayed Commit from A")?;

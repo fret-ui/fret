@@ -235,29 +235,40 @@ fn record<const N: usize, const M: usize>(
 /// Host selection supplied through the native `model` port. Document and target IDs are lossless.
 /// Supply the pinned selection here when presenting a pinned inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InspectorModel {
+    /// Document in which the target identifiers are resolved.
     pub document: DocumentId,
+    /// Ordered target identities supplied to the inspector.
     pub targets: Vec<TargetId>,
 }
 
 impl InspectorModel {
+    /// Selects an ordered set of targets in the given document.
+    pub fn new(document: DocumentId, targets: Vec<TargetId>) -> Self {
+        Self { document, targets }
+    }
+
+    /// Encodes the selection as a model record with unsigned 64-bit identifiers.
     pub fn to_value(&self) -> UiValue {
+        let Self { document, targets } = self;
         object([
-            ("document", UiValue::U64(self.document.0)),
+            ("document", UiValue::U64(document.0)),
             (
                 "targets",
-                UiValue::List(self.targets.iter().map(|id| UiValue::U64(id.0)).collect()),
+                UiValue::List(targets.iter().map(|id| UiValue::U64(id.0)).collect()),
             ),
         ])
     }
 
     /// Seeds the Studio output before mounting a component with no published groups yet.
     pub fn initial_studio_value(&self) -> UiValue {
+        let Self { document, targets } = self;
         object([
-            ("document", UiValue::U64(self.document.0)),
+            ("document", UiValue::U64(document.0)),
             (
                 "targets",
-                UiValue::List(self.targets.iter().map(|id| UiValue::U64(id.0)).collect()),
+                UiValue::List(targets.iter().map(|id| UiValue::U64(id.0)).collect()),
             ),
             ("groups", UiValue::List(Default::default())),
         ])
@@ -314,6 +325,7 @@ impl ModelInspectorParts {
     /// Register alongside the controls used by the model-driven skin.
     pub const TAG_SPEC: CustomTagSpec = MODEL_TAG;
 
+    /// Validates the mounted inspector root and resolves its model and projection ports.
     pub fn attach(
         tree: &UiTree,
         store: &DataStore,
@@ -361,6 +373,7 @@ impl ModelInspectorParts {
         })
     }
 
+    /// Returns the node that owns the model bindings.
     pub fn root(&self) -> NodeId {
         self.root
     }
@@ -630,7 +643,8 @@ impl ModelInspectorParts {
             self.edit_request(
                 value,
                 published.edit.as_ref().is_some_and(|edit| {
-                    !matches!(edit.mode, EditMode::Absolute(_)) || edit.phase == EditPhase::Begin
+                    !matches!(edit.mode(), EditMode::Absolute(_))
+                        || edit.phase() == EditPhase::Begin
                 }),
             )
         }) else {
@@ -641,23 +655,23 @@ impl ModelInspectorParts {
         }
         let supports_relative = route.numeric || route.color_exposure;
         let (phase, reason, mode) = match &published.edit {
-            Some(edit) if edit.tx == *tx => {
-                let mode = match &edit.mode {
+            Some(edit) if edit.tx() == *tx => {
+                let mode = match edit.mode() {
                     EditMode::RelativeDelta(delta) if supports_relative && delta.is_finite() => {
-                        Some(edit.mode.clone())
+                        Some(edit.mode().clone())
                     }
                     EditMode::ScaleRatio(ratio) if supports_relative && ratio.is_finite() => {
-                        Some(edit.mode.clone())
+                        Some(edit.mode().clone())
                     }
                     EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_) => None,
                     EditMode::Absolute(_)
-                        if matches!(edit.phase, EditPhase::Begin | EditPhase::Cancel) =>
+                        if matches!(edit.phase(), EditPhase::Begin | EditPhase::Cancel) =>
                     {
-                        Some(edit.mode.clone())
+                        Some(edit.mode().clone())
                     }
                     EditMode::Absolute(_) => route.edit_mode(value),
                 };
-                (edit.phase, edit.reason, mode)
+                (edit.phase(), edit.reason(), mode)
             }
             Some(_) => return InspectorAction::Handled,
             None => (
@@ -740,8 +754,8 @@ impl ModelInspectorParts {
             return InspectorAction::Handled;
         };
         let (phase, reason, mode) = match &published.edit {
-            Some(edit) if edit.tx == *tx && commit == (edit.phase == EditPhase::Commit) => {
-                (edit.phase, edit.reason, edit.mode.clone())
+            Some(edit) if edit.tx() == *tx && commit == (edit.phase() == EditPhase::Commit) => {
+                (edit.phase(), edit.reason(), edit.mode().clone())
             }
             None if commit => (
                 EditPhase::Commit,

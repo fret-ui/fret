@@ -184,10 +184,8 @@ fn radial(west_disabled: bool) -> FretTester {
             ("west_disabled", west_disabled.into()),
         ]),
         SIZE,
-        fret_data::patch::MountOptions {
-            environment: EnvironmentScope::Initial(preferences),
-            ..Default::default()
-        },
+        fret_data::patch::MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(preferences)),
     )
 }
 
@@ -416,10 +414,8 @@ export component Scene() {
 "#,
         store([("blocked", false.into()), ("locked", false.into())]),
         size,
-        MountOptions {
-            environment: EnvironmentScope::Initial(preferences),
-            ..Default::default()
-        },
+        MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(preferences)),
     );
     let targets = ["Zoom in", "Zoom out", "Link Position axes"].map(|name| labelled(&ui, name));
     let enabled = targets.map(|node| ui.tree.style(node).unwrap().opacity);
@@ -777,10 +773,8 @@ export component Scene() {
 "#,
         store([]),
         SIZE,
-        fret_data::patch::MountOptions {
-            environment: EnvironmentScope::Initial(preferences),
-            ..Default::default()
-        },
+        fret_data::patch::MountOptions::default()
+            .with(|options| options.environment = EnvironmentScope::Initial(preferences)),
     );
     assert_eq!(ui.tree.node_foreground(part(&ui, "line")), Color::WHITE);
     let [enabled, disabled] =

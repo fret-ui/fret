@@ -444,7 +444,7 @@ export component Main() {
     assert!(
         publish_preferences(&mut scene, &mut mount, 3)
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert!(scene.tree.reduced_motion());
@@ -471,7 +471,7 @@ export component Main() {
             .surface()
             .publish([&mut mount], |_, _, _, _| {})
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
 }
@@ -631,7 +631,7 @@ export component Main() {
         .surface()
         .publish([&mut source, &mut bundle], |_, _, _, _| {})
         .unwrap();
-    assert!(idle.actions.is_empty());
+    assert!(idle.actions().is_empty());
     assert!(!scene.tree.has_input_output());
 }
 
@@ -663,7 +663,7 @@ export component Main() {
     let mut surface = scene.surface();
     surface.set_frame_metrics(input);
     let batch = surface.publish([&mut mount], |_, _, _, _| {}).unwrap();
-    assert!(batch.actions.is_empty());
+    assert!(batch.actions().is_empty());
     let mut layouts = 0;
     surface
         .finish_with_bundles(input, [&mut mount], |input, tree, text| {
@@ -693,7 +693,7 @@ export component Main() {
         .publish([&mut mount], |_, _, _, _| {})
         .unwrap();
     assert!(matches!(
-        batch.actions.as_slice(),
+        batch.actions(),
         [fret_data::frame::PublishedAction {
             action: UiAction::Trigger { action: delivered, .. },
             ..
@@ -962,7 +962,7 @@ export component Main() {
                     .surface()
                     .publish([&mut mount], |_, _, _, _| {})
                     .unwrap()
-                    .actions
+                    .actions()
                     .is_empty()
             );
         }
@@ -1147,10 +1147,8 @@ export component Main() { Pair(limit: 1rem) }
                 &mut scene.tree,
                 &mut scene.store,
                 "Main",
-                fret_data::patch::MountOptions {
-                    track_changes: true,
-                    ..Default::default()
-                },
+                fret_data::patch::MountOptions::default()
+                    .with(|options| options.track_changes = true),
             )
             .unwrap();
         scene

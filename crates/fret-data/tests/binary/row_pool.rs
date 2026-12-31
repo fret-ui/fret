@@ -415,7 +415,7 @@ fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() 
     let tx = TransactionId::allocate();
     let surface = tree.surface_origin(container);
     let queue = |tree: &mut UiTree, tx, phase, delta, began_session| {
-        let mut proposal = CoreEditProposal::relative(
+        let proposal = CoreEditProposal::relative(
             tx,
             phase,
             delta,
@@ -423,8 +423,8 @@ fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() 
             SeatId::PRIMARY,
             surface,
         )
-        .with_occupant(occupant);
-        proposal.writer = Some(WriterAuthority::HostPath(host_path));
+        .with_occupant(occupant)
+        .with_writer(WriterAuthority::HostPath(host_path));
         assert!(tree.queue_path_proposal(
             occupant,
             host_path,
@@ -436,7 +436,7 @@ fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() 
     };
     queue(&mut tree, tx, EditPhase::Begin, 0.0, false);
     let published = store.publish_frame(&mut tree, []).unwrap();
-    let [begin] = published.actions.as_slice() else {
+    let [begin] = published.actions() else {
         panic!("expected one Begin: {published:?}");
     };
     assert_eq!(begin.edit_phase(), Some(EditPhase::Begin));
@@ -463,7 +463,7 @@ fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() 
     )
     .unwrap();
     let published = store.publish_frame(&mut tree, []).unwrap();
-    let [cancel] = published.actions.as_slice() else {
+    let [cancel] = published.actions() else {
         panic!("expected one Cancel: {published:?}");
     };
     assert!(matches!(cancel.action,
@@ -479,7 +479,7 @@ fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() 
         store
             .publish_frame(&mut tree, [])
             .unwrap()
-            .actions
+            .actions()
             .is_empty()
     );
     assert_eq!(pool.resident_slots(), 2);

@@ -590,10 +590,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                     &mut tree,
                     &mut store,
                     "Main",
-                    MountOptions {
-                        track_changes: true,
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| options.track_changes = true),
                 )
                 .unwrap();
             base.attach(&mut tree, &mut store, &mount).unwrap();
@@ -672,12 +669,12 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                     &mut tree,
                     &mut store,
                     root,
-                    ControlInput {
-                        target: mount.named_node(target).unwrap(),
-                        source: ChangeSource::Keyboard,
-                        seat: SeatId::PRIMARY,
-                        event: ControlEvent::Activate,
-                    }
+                    ControlInput::new(
+                        mount.named_node(target).unwrap(),
+                        ChangeSource::Keyboard,
+                        SeatId::PRIMARY,
+                        ControlEvent::Activate
+                    )
                 )
                 .is_some(),
                 "{label}: no edit for {handle}"
@@ -807,7 +804,7 @@ fn publish(
     } else {
         let batch = store.publish_frame(tree, []).unwrap();
         base.flush_bundle(tree, store, mount).unwrap();
-        base.settle_bundle_edits(tree, store, mount, &batch.settlements);
+        base.settle_bundle_edits(tree, store, mount, batch.settlements());
         batch.into_actions().collect()
     }
 }

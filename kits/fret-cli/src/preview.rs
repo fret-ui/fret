@@ -1379,17 +1379,16 @@ fn render_entry(
     mock.extend(data::install(&mut store, compiled, options.data.as_ref())?);
     let environment = fixture.environment(ViewportMetrics::new(options.size.map(|n| n as f32)));
     let viewport = environment.viewport;
-    let mut mount = MountOptions {
-        track_changes: true,
-        allow_incomplete_parameters: true,
-        environment: EnvironmentScope::Initial(environment),
-        input_roles: options
+    let mut mount = MountOptions::default().with(|config| {
+        config.track_changes = true;
+        config.allow_incomplete_parameters = true;
+        config.environment = EnvironmentScope::Initial(environment);
+        config.input_roles = options
             .input_roles
             .iter()
             .map(|(role, seat)| (role.as_str().into(), *seat))
-            .collect(),
-        ..MountOptions::default()
-    };
+            .collect();
+    });
     let mut base = BaseRuntime::default();
     let restricted = options.restricted.then(|| {
         let namespace = MountId("ai.preview".into());
@@ -1718,10 +1717,7 @@ fn render_entry(
     }
     let mut accessibility = Accessibility::default();
     accessibility.set_active(true);
-    let target = GraftTarget {
-        tree_id: TreeId::ROOT,
-        scale: f64::from(options.scale),
-    };
+    let target = GraftTarget::new(TreeId::ROOT, f64::from(options.scale));
     let updates = accessibility.update(probe.runtime.tree, root, probe.runtime.text, target);
     inspect::collect_accessibility(
         report,
@@ -2080,10 +2076,10 @@ export component Dark() {
                     &mut tree,
                     &mut store,
                     entry,
-                    MountOptions {
-                        environment: EnvironmentScope::Initial(fixture.environment(viewport)),
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| {
+                        options.environment =
+                            EnvironmentScope::Initial(fixture.environment(viewport))
+                    }),
                 )
                 .unwrap();
             let caption = tree.node_ids().find(|&node| {

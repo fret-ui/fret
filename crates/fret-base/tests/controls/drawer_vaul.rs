@@ -67,11 +67,10 @@ impl Scene {
                 &mut tree,
                 &mut store,
                 "Main",
-                MountOptions {
-                    track_changes: true,
-                    environment: EnvironmentScope::Initial(env),
-                    ..Default::default()
-                },
+                MountOptions::default().with(|options| {
+                    options.track_changes = true;
+                    options.environment = EnvironmentScope::Initial(env);
+                }),
             )
             .unwrap();
         let mut base = BaseRuntime::default();
@@ -655,10 +654,7 @@ export component Main() {
                     &mut tree,
                     &mut store,
                     "Main",
-                    MountOptions {
-                        track_changes: true,
-                        ..Default::default()
-                    },
+                    MountOptions::default().with(|options| options.track_changes = true),
                 )
                 .unwrap();
             base.attach(&mut tree, &mut store, &mount).unwrap();
@@ -702,7 +698,7 @@ export component Main() {
                 } else if let Some(m) = bnd.as_mut() {
                     let batch = store.publish_frame(tree, []).unwrap();
                     base.flush_bundle(tree, store, m).unwrap();
-                    base.settle_bundle_edits(tree, store, m, &batch.settlements);
+                    base.settle_bundle_edits(tree, store, m, batch.settlements());
                 }
                 tree.layout(LayoutPass::new(ViewportMetrics::new(VIEWPORT)));
                 base.sync_layout(tree);
@@ -1551,10 +1547,7 @@ export component Main() {
                             &mut tree,
                             &mut store,
                             "Main",
-                            MountOptions {
-                                track_changes: true,
-                                ..Default::default()
-                            },
+                            MountOptions::default().with(|options| options.track_changes = true),
                         )
                         .unwrap();
                     base.attach(&mut tree, &mut store, &mount).unwrap();
@@ -1605,7 +1598,7 @@ export component Main() {
                         } else if let Some(m) = bnd.as_mut() {
                             let batch = store.publish_frame(tree, []).unwrap();
                             base.flush_bundle(tree, store, m).unwrap();
-                            base.settle_bundle_edits(tree, store, m, &batch.settlements);
+                            base.settle_bundle_edits(tree, store, m, batch.settlements());
                             actions.extend(batch.into_actions());
                         }
                         tree.layout(LayoutPass::new(ViewportMetrics::new(VIEWPORT)));

@@ -38,6 +38,7 @@ impl Drop for ClockOwner {
     }
 }
 
+/// Executes driver commands while retaining observations, virtual time and captures.
 #[derive(Debug, Default)]
 pub struct ExternalDriverExecutor {
     pub(super) limits: ExternalDriverLimits,
@@ -309,19 +310,14 @@ impl<App: HostApp> Host<'_, App> {
                 ui.sample_control_clock(now);
                 let seat = ui.tree.seat_for_input(&event, Default::default());
                 let stamp = ui.tree.seat_stamp(seat);
-                let target = crate::driver_core::InputTarget {
-                    tree: &mut ui.tree,
-                    store: &mut ui.store,
-                    controls: &mut ui.controls,
-                    root: ui.root,
-                    active_touches: &mut ui.active_touches,
-                };
-                let input = crate::driver_core::DriverInput {
-                    event: &event,
-                    origin: InputOrigin::Programmatic,
-                    scroll: None,
-                    pointer: (None, None),
-                };
+                let target = crate::driver_core::InputTarget::new(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    &mut ui.controls,
+                    ui.root,
+                    &mut ui.active_touches,
+                );
+                let input = crate::driver_core::DriverInput::new(&event, InputOrigin::Programmatic);
                 if blocked {
                     crate::driver_core::dispatch_cleanup(target, input, stamp)
                 } else {
@@ -596,8 +592,8 @@ fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
             reasons.push(source.reason);
         }
         for lease in snapshot.leases {
-            settled &= lease.lease.demand == WakeDemand::Parked;
-            reasons.push(lease.lease.reason);
+            settled &= lease.lease().demand() == WakeDemand::Parked;
+            reasons.push(lease.lease().reason());
         }
         reasons.sort_unstable();
         reasons.dedup();
@@ -612,6 +608,7 @@ fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
 }
 
 impl ExternalDriverExecutor {
+    /// Create an executor with budgets capped by protocol limits.
     pub fn with_limits(limits: ExternalDriverLimits) -> Self {
         Self {
             limits: ExternalDriverLimits::default().tighten(limits),
@@ -619,6 +616,7 @@ impl ExternalDriverExecutor {
         }
     }
 
+    /// Run a request without an application callback handler.
     pub fn execute_headless(
         &mut self,
         session: &mut HostSession,
@@ -627,6 +625,7 @@ impl ExternalDriverExecutor {
         self.execute_headless_with_app(session, &mut (), request)
     }
 
+    /// Run a headless request and dispatch application callbacks.
     pub fn execute_headless_with_app(
         &mut self,
         session: &mut HostSession,
@@ -636,6 +635,7 @@ impl ExternalDriverExecutor {
         self.execute(&mut Host::Headless(session, app), request)
     }
 
+    /// Rebase surfaces using this executor's virtual clock to host time.
     pub fn release_clock(&mut self, session: &mut HostSession) {
         let owner = std::mem::take(&mut self.clock);
         let released = *owner.0.get_or_init(Instant::now);

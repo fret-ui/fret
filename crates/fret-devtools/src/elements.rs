@@ -24,12 +24,19 @@ const ROW_FIELDS: [&str; 5] = ["label", "depth", "branch", "expanded", "selected
 /// A logical hierarchy item. `node` is independent of the recycled row's identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementRow {
+    /// Subject node represented by this hierarchy row.
     pub node: NodeId,
+    /// Identity used to detect reuse of the subject's node slot.
     pub occupant: OccupantId,
+    /// Nesting level used to indent the row.
     pub depth: usize,
+    /// Display text derived from the inspected element.
     pub label: SmolStr,
+    /// Whether the row has children that can be expanded.
     pub branch: bool,
+    /// Whether the hierarchy currently exposes the branch's children.
     pub expanded: bool,
+    /// Whether the row represents the current inspection target.
     pub selected: bool,
 }
 
@@ -414,11 +421,10 @@ impl ElementRows {
             tree,
             store,
             &self.component,
-            MountOptions {
-                environment: EnvironmentScope::Shared(tree.interaction_root(self.canvas)),
-                track_changes: true,
-                ..Default::default()
-            },
+            MountOptions::default().with(|options| {
+                options.environment = EnvironmentScope::Shared(tree.interaction_root(self.canvas));
+                options.track_changes = true;
+            }),
         )?;
         let root = mount.root();
         let result = (|| {

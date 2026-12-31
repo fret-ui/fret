@@ -45,6 +45,7 @@ pub enum ThemeMetricValue {
 
 /// The affected property classes and schema masks for a theme context switch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThemeScopeDiff {
     /// Paint depends on the switched context.
     pub paint: bool,
@@ -55,6 +56,12 @@ pub struct ThemeScopeDiff {
 }
 
 impl ThemeScopeDiff {
+    /// Updates selected fields and returns the resulting record.
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Contrast guards can change literal geometry independently of any token.
     pub const CONTRAST: Self = Self {
         paint: true,

@@ -8,10 +8,14 @@ use smol_str::SmolStr;
 
 use crate::TimeRange;
 
+/// Draggable portion of a time interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeRangePart {
+    /// Translate the entire window without resizing it.
     Pan,
+    /// Adjust the earlier endpoint.
     Start,
+    /// Adjust the later endpoint.
     End,
 }
 
@@ -23,6 +27,7 @@ pub struct TimeRangeBar {
 }
 
 impl TimeRangeBar {
+    /// Creates a navigator if its positive minimum duration fits inside the domain.
     pub fn new(domain: TimeRange, min_duration: f64) -> Option<Self> {
         (min_duration > 0.0 && min_duration <= domain.duration()).then_some(Self {
             domain,
@@ -30,10 +35,12 @@ impl TimeRangeBar {
         })
     }
 
+    /// Returns the full span available for navigation.
     pub fn domain(self) -> TimeRange {
         self.domain
     }
 
+    /// Returns the shortest permitted viewport duration in seconds.
     pub fn min_duration(self) -> f64 {
         self.min_duration
     }
@@ -65,15 +72,19 @@ impl TimeRangeBar {
     }
 }
 
+/// Navigator projection of a viewport into a bounded time domain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeRangeBarView {
+    /// Full time span represented by the bar.
     pub domain: TimeRange,
+    /// Visible interval constrained to the domain and minimum duration.
     pub window: TimeRange,
     /// The two handle positions on the bar's physical left-to-right axis, from 0 to 1.
     pub fractions: [f64; 2],
 }
 
 impl TimeRangeBarView {
+    /// Picks the nearest handle within the pixel radius, then the window interior.
     pub fn hit_test(self, bar: Range<f64>, x: f64, radius: f64) -> Option<TimeRangePart> {
         let width = bar.end - bar.start;
         if !width.is_finite() || width <= 0.0 || !radius.is_finite() || radius < 0.0 {
@@ -94,14 +105,19 @@ impl TimeRangeBarView {
     }
 }
 
+/// Playback interval whose bounds can be retained while looping is disabled.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopRegion {
+    /// Earlier loop boundary in timeline seconds.
     pub start: f64,
+    /// Later loop boundary in timeline seconds.
     pub end: f64,
+    /// Whether playback and seeks should honor the loop.
     pub enabled: bool,
 }
 
 impl LoopRegion {
+    /// Returns the underlying interval if it has positive finite duration.
     pub fn range(self) -> Option<TimeRange> {
         TimeRange::new(self.start, self.end).filter(|range| range.duration() > 0.0)
     }
@@ -137,8 +153,10 @@ impl LoopRegion {
     }
 }
 
+/// Pane projection of a loop and its draggable edges.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopRegionView {
+    /// Original loop bounds and playback state before clipping.
     pub region: LoopRegion,
     /// Band edges clipped to the pane, in surface coordinates.
     pub screen: [f64; 2],
@@ -146,41 +164,63 @@ pub struct LoopRegionView {
     pub handles: [bool; 2],
 }
 
+/// Stable marker identity independent of its position on the ruler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct MarkerId(pub u64);
+pub struct MarkerId(
+    /// Host key that distinguishes markers even when they share a time.
+    pub u64,
+);
 
+/// Named point on the timeline ruler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineMarker {
+    /// Identifier unique among the snapshot's markers.
     pub id: MarkerId,
+    /// Finite position in timeline seconds.
     pub time: f64,
+    /// Text displayed at the marker.
     pub label: SmolStr,
 }
 
+/// Borrowed marker and its current horizontal projection.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimelineMarkerView<'a> {
+    /// Underlying marker with its identity and label.
     pub marker: &'a TimelineMarker,
+    /// Horizontal marker position in surface pixels.
     pub screen_x: f64,
+    /// Whether the marker is the current drag target.
     pub dragging: bool,
 }
 
+/// Transport element affected by a gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportTarget {
+    /// Pan or resize the navigator window.
     RangeBar(TimeRangePart),
     /// A loop handle, or a direct edit such as toggling or replacing the region.
     Loop(Option<TimeRangePart>),
+    /// Edit the marker with this stable identity.
     Marker(MarkerId),
 }
 
+/// Lifecycle notification for a navigator, loop or marker interaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportGesture {
+    /// Transport element receiving the edit.
     pub target: TransportTarget,
+    /// Transaction shared by successive phases of this gesture.
     pub id: TransactionId,
+    /// Current stage of the transport interaction.
     pub phase: EditPhase,
 }
 
+/// Completed transport interaction and any host acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportCommit<Receipt> {
+    /// Final gesture state for the completed interaction.
     pub gesture: TransportGesture,
+    /// Host receipt when the gesture produced an accepted document change.
     pub receipt: Option<Receipt>,
 }
 
