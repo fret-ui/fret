@@ -37,6 +37,18 @@ impl Features {
     pub(super) const FOCUS_POLICY: u16 = 128;
 
     pub(super) const HUD_SCALE: u16 = 256;
+    pub(super) const SPLIT: u16 = 512;
+    pub(super) const TYPOGRAPHY: u16 = 1024;
+    pub(super) const TEXT_LEAF: u16 = 2048;
+    const PUBLISHED: u16 = Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF;
+
+    pub(super) fn published(self) -> u16 {
+        self.0 & Self::PUBLISHED
+    }
+
+    pub(super) fn set_published(&mut self, mask: u16) {
+        self.0 = (self.0 & !Self::PUBLISHED) | (mask & Self::PUBLISHED);
+    }
 
     pub(super) fn read(props: &[Property]) -> Self {
         use BuiltinProp::*;
@@ -621,7 +633,7 @@ struct Link<'a> {
     store: Option<&'a DataStore>,
     mount: &'a MountedBundle,
     tree: Option<&'a UiTree>,
-    slots: FxHashMap<ports::ProbeSlot, usize>,
+    slots: &'a FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
     virtual_rows: BTreeSet<usize>,
 }
@@ -638,9 +650,11 @@ impl Link<'_> {
         indices: impl Iterator<Item = usize>,
         offset: usize,
         part_nodes: &mut FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
+        mut admission: impl FnMut(usize),
     ) {
         let mount = self.mount;
         for index in indices {
+            admission(index);
             let node = &mount.bundle.nodes[index];
             let target = (offset + index) as Target;
             let scope = Some(index);
@@ -1778,6 +1792,7 @@ struct BranchSelection {
 impl BranchInputs {
     fn new(
         mount: &MountedBundle,
+        slots: &FxHashMap<ports::ProbeSlot, usize>,
         steps: &[ports::ValueStep],
         tree: &UiTree,
         store: &DataStore,
@@ -1788,11 +1803,7 @@ impl BranchInputs {
             mount,
             store: Some(store),
             tree: Some(tree),
-            slots: steps
-                .iter()
-                .enumerate()
-                .map(|(index, step)| (step.target, index))
-                .collect(),
+            slots,
             readers: Readers {
                 keyed: KeyedReaders {
                     epoch: store.keyed_table_epoch(),
@@ -2323,134 +2334,145 @@ struct AdmissionInputs {
 }
 
 impl AdmissionInputs {
-    fn build(
-        mount: &MountedBundle,
-        steps: &[ports::ValueStep],
-        slots: &FxHashMap<ports::ProbeSlot, usize>,
-        effects: &Effects,
-        virtual_rows: &mut BTreeSet<usize>,
-        projection: AdmissionProjection,
-    ) -> Self {
-        let mut link = Link {
+    fn linker<'a>(
+        mount: &'a MountedBundle,
+        slots: &'a FxHashMap<ports::ProbeSlot, usize>,
+    ) -> Link<'a> {
+        Link {
             retiring: None,
             mount,
             store: None,
             tree: None,
-            slots: slots.clone(),
+            slots,
             readers: Readers::default(),
             virtual_rows: BTreeSet::new(),
+        }
+    }
+
+    fn link_node(
+        link: &mut Link<'_>,
+        index: usize,
+        steps: &[ports::ValueStep],
+        effects: &Effects,
+        projection: AdmissionProjection,
+    ) {
+        let mount = link.mount;
+        let node = &mount.bundle.nodes[index];
+        let portal = node.features.has(Features::PORTAL);
+        let endpoint = effects.portal_inputs.contains_key(&node.node);
+        let include = |key| match projection {
+            AdmissionProjection::Sandbox => quota_property(key),
+            AdmissionProjection::Portals => portal_property(key, portal, endpoint),
         };
-        for (index, node) in mount.bundle.nodes.indexed() {
-            let portal = node.features.has(Features::PORTAL);
-            let endpoint = effects.portal_inputs.contains_key(&node.node);
-            let include = |key| match projection {
-                AdmissionProjection::Sandbox => quota_property(key),
-                AdmissionProjection::Portals => portal_property(key, portal, endpoint),
+        let mut dags = SmallVec::<[_; 8]>::new();
+        for prop in &node.props {
+            let key = prop.binding.key;
+            let scope = if key == PropKey::Theme {
+                node.theme_parent
+            } else {
+                Some(index)
             };
-            let mut dags = SmallVec::<[_; 8]>::new();
-            for prop in &node.props {
-                let key = prop.binding.key;
-                let scope = if key == PropKey::Theme {
-                    node.theme_parent
-                } else {
-                    Some(index)
-                };
-                if !include(key)
-                    && !(key == PropKey::Builtin(BuiltinProp::Skin)
-                        && link.skin_choices(prop.binding.dag, scope, index, 0, Some(&include)))
-                {
-                    continue;
-                }
-                link.property_effects(&mount.bundle.program, prop.binding, index, 0);
-                dags.push((Some(prop.instance), scope, prop.binding.dag));
-                dags.extend(
-                    prop.guards
-                        .iter()
-                        .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
-                );
-                if let Some(track) = prop.directive.and_then(|record| {
-                    mount.bundle.rom.owners[&mount.bundle.instances[prop.instance].owner]
-                        .motion
-                        .get(&record)
-                }) {
-                    dags.extend(
-                        [
-                            track.duration_dag,
-                            track.delay_dag,
-                            track.iterations_dag,
-                            track.curve_dag,
-                            track.restart_dag,
-                        ]
-                        .map(|dag| (Some(prop.instance), scope, dag)),
-                    );
-                    link.motion_tokens(track, Some(prop.instance), scope, index, 0);
-                }
-            }
-            for caller in mount
-                .bundle
-                .lifecycle
-                .structure
-                .caller_styles
-                .get(&index)
-                .into_iter()
-                .flatten()
+            if !include(key)
+                && !(key == PropKey::Builtin(BuiltinProp::Skin)
+                    && link.skin_choices(prop.binding.dag, scope, index, 0, Some(&include)))
             {
-                let owner =
-                    &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
-                let records = &owner.records[caller.record..owner.records[caller.record].end];
-                let mut matched = false;
-                for record in records {
-                    for binding in owner.refs(record) {
-                        if include(binding.key)
-                            || binding.key == PropKey::Builtin(BuiltinProp::Skin)
-                                && link.skin_choices(
-                                    binding.dag,
-                                    caller.theme_parent,
-                                    index,
-                                    0,
-                                    Some(&include),
-                                )
-                        {
-                            matched = true;
-                            link.property_effects(&mount.bundle.program, binding, index, 0);
-                            dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
-                        }
-                    }
-                    if let (rom::SKIN_SPREAD, [skin]) = (record.tag, owner.payload(record)) {
-                        matched |= link.skins(
-                            SmallVec::from_slice(&[*skin]),
-                            caller.theme_parent,
-                            index,
-                            0,
-                            Some(&include),
-                        );
-                    }
-                }
-                if !matched {
-                    continue;
-                }
-                for record in records {
-                    if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record)) {
-                        dags.push((Some(caller.instance), caller.theme_parent, *dag));
-                        link.dag_at(
-                            *dag,
-                            Some(caller.instance),
-                            caller.theme_parent,
-                            Some(index),
-                            0,
-                        );
-                    }
-                }
+                continue;
             }
-            if !dags.is_empty() {
+            link.property_effects(&mount.bundle.program, prop.binding, index, 0);
+            dags.push((Some(prop.instance), scope, prop.binding.dag));
+            dags.extend(
+                prop.guards
+                    .iter()
+                    .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
+            );
+            if let Some(track) = prop.directive.and_then(|record| {
+                mount.bundle.rom.owners[&mount.bundle.instances[prop.instance].owner]
+                    .motion
+                    .get(&record)
+            }) {
                 dags.extend(
-                    node.gates
-                        .iter()
-                        .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
+                    [
+                        track.duration_dag,
+                        track.delay_dag,
+                        track.iterations_dag,
+                        track.curve_dag,
+                        track.restart_dag,
+                    ]
+                    .map(|dag| (Some(prop.instance), scope, dag)),
                 );
-                link.structural_dags(steps, dags, 0);
+                link.motion_tokens(track, Some(prop.instance), scope, index, 0);
             }
         }
+        for caller in mount
+            .bundle
+            .lifecycle
+            .structure
+            .caller_styles
+            .get(&index)
+            .into_iter()
+            .flatten()
+        {
+            let owner = &mount.bundle.rom.owners[&mount.bundle.instances[caller.instance].owner];
+            let records = &owner.records[caller.record..owner.records[caller.record].end];
+            let mut matched = false;
+            for record in records {
+                for binding in owner.refs(record) {
+                    if include(binding.key)
+                        || binding.key == PropKey::Builtin(BuiltinProp::Skin)
+                            && link.skin_choices(
+                                binding.dag,
+                                caller.theme_parent,
+                                index,
+                                0,
+                                Some(&include),
+                            )
+                    {
+                        matched = true;
+                        link.property_effects(&mount.bundle.program, binding, index, 0);
+                        dags.push((Some(caller.instance), caller.theme_parent, binding.dag));
+                    }
+                }
+                if let (rom::SKIN_SPREAD, [skin]) = (record.tag, owner.payload(record)) {
+                    matched |= link.skins(
+                        SmallVec::from_slice(&[*skin]),
+                        caller.theme_parent,
+                        index,
+                        0,
+                        Some(&include),
+                    );
+                }
+            }
+            if !matched {
+                continue;
+            }
+            for record in records {
+                if let (rom::WHEN, [dag, ..]) = (record.tag, owner.payload(record)) {
+                    dags.push((Some(caller.instance), caller.theme_parent, *dag));
+                    link.dag_at(
+                        *dag,
+                        Some(caller.instance),
+                        caller.theme_parent,
+                        Some(index),
+                        0,
+                    );
+                }
+            }
+        }
+        if !dags.is_empty() {
+            dags.extend(
+                node.gates
+                    .iter()
+                    .map(|guard| (Some(guard.instance), Some(index), guard.dag)),
+            );
+            link.structural_dags(steps, dags, 0);
+        }
+    }
+
+    fn finish(
+        mut link: Link<'_>,
+        steps: &[ports::ValueStep],
+        virtual_rows: &mut BTreeSet<usize>,
+    ) -> Self {
         link.lexical_selectors(steps, 0);
         virtual_rows.append(&mut link.virtual_rows);
         Self {
@@ -2659,12 +2681,11 @@ impl Invalidation {
             mount,
             tree: Some(tree),
             store: None,
-            slots: std::mem::take(&mut self.slots),
+            slots: &self.slots,
             readers: std::mem::take(self.edge_scratch.get_or_insert_with(Box::default).as_mut()),
             virtual_rows: Default::default(),
         };
-        link.link_nodes(indices, self.steps.len(), &mut Default::default());
-        self.slots = link.slots;
+        link.link_nodes(indices, self.steps.len(), &mut Default::default(), |_| {});
         link.readers
     }
 
@@ -2756,16 +2777,17 @@ impl Invalidation {
 
     pub(super) fn build(mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
         let steps = mount.value_steps();
+        let slots = steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| (step.target, index))
+            .collect();
         let mut link = Link {
             retiring: None,
             mount,
             store: Some(store),
             tree: Some(tree),
-            slots: steps
-                .iter()
-                .enumerate()
-                .map(|(index, step)| (step.target, index))
-                .collect(),
+            slots: &slots,
             readers: Readers {
                 keyed: KeyedReaders {
                     epoch: store.keyed_table_epoch(),
@@ -2799,32 +2821,45 @@ impl Invalidation {
             }
         }
         let mut part_nodes: FxHashMap<_, SmallVec<[u32; 1]>> = FxHashMap::default();
+        let effects = Effects::new(mount, tree);
+        let mut sandbox = mount
+            .bundle
+            .sandbox
+            .is_some()
+            .then(|| AdmissionInputs::linker(mount, &slots));
+        let mut portals = (!mount.bundle.lifecycle.structure.portal_sites.is_empty())
+            .then(|| AdmissionInputs::linker(mount, &slots));
         link.link_nodes(
             mount.bundle.nodes.indexed().map(|(i, _)| i),
             steps.len(),
             &mut part_nodes,
+            |index| {
+                if let Some(link) = &mut sandbox {
+                    AdmissionInputs::link_node(
+                        link,
+                        index,
+                        &steps,
+                        &effects,
+                        AdmissionProjection::Sandbox,
+                    );
+                }
+                if let Some(link) = &mut portals {
+                    AdmissionInputs::link_node(
+                        link,
+                        index,
+                        &steps,
+                        &effects,
+                        AdmissionProjection::Portals,
+                    );
+                }
+            },
         );
         link.mod_parts(&part_nodes, steps.len());
-        let effects = Effects::new(mount, tree);
         let mut virtual_rows = BTreeSet::new();
-        let mut admission = |projection| {
-            AdmissionInputs::build(
-                mount,
-                &steps,
-                &link.slots,
-                &effects,
-                &mut virtual_rows,
-                projection,
-            )
-        };
-        let sandbox_projection = mount
-            .bundle
-            .sandbox
-            .is_some()
-            .then(|| admission(AdmissionProjection::Sandbox));
-        let portal_projection = (!mount.bundle.lifecycle.structure.portal_sites.is_empty())
-            .then(|| admission(AdmissionProjection::Portals));
-        let slots = link.slots;
+        let sandbox_projection =
+            sandbox.map(|link| AdmissionInputs::finish(link, &steps, &mut virtual_rows));
+        let portal_projection =
+            portals.map(|link| AdmissionInputs::finish(link, &steps, &mut virtual_rows));
         let mut readers = link.readers;
         readers.keyed.index_rows(mount, &steps);
         for admission in [&sandbox_projection, &portal_projection]
@@ -2845,7 +2880,7 @@ impl Invalidation {
         let branches = if mount.bundle.branches.is_empty() && mount.bundle.loop_dags.is_empty() {
             None
         } else {
-            let inputs = BranchInputs::new(mount, &steps, tree, store, &mut virtual_rows);
+            let inputs = BranchInputs::new(mount, &slots, &steps, tree, store, &mut virtual_rows);
             for &path in inputs.readers.paths.keys() {
                 readers.paths.entry(path).or_default();
             }
@@ -3342,9 +3377,23 @@ impl Invalidation {
     }
 
     pub(super) fn collect(&mut self, mount: &MountedBundle, store: &DataStore, tree: &mut UiTree) {
-        self.readers
-            .keyed
-            .collect(store, |target| self.work.mark(target));
+        self.readers.keyed.collect(store, |target| {
+            self.work.mark(target);
+            // A virtual slot's bucket subscription is an independent invalidation
+            // source. Republish its direct readers on bucket collisions and full
+            // journal invalidation, even if the sampled fallback remains equal.
+            if !mount.bundle.virtual_windows.is_empty()
+                && let Some(step) = self.steps.get(target as usize)
+                && step.target.0.is_some_and(|frame| {
+                    mount.bundle.instances[frame]
+                        .loop_inputs
+                        .is_some_and(|inputs| inputs.source.is_none())
+                })
+                && let Some(readers) = self.readers.outputs.get(&(target as usize))
+            {
+                self.work.extend(readers);
+            }
+        });
         // Structural admission samples the context before binding publication.
         // A scope switched during this flush must be probed on the next one.
         self.theme_generation = mount.bundle.motion_generation;
@@ -3437,6 +3486,9 @@ impl Invalidation {
     }
 
     pub(super) fn collect_pseudo(&mut self, mount: &MountedBundle, tree: &mut UiTree) {
+        if !tree.has_pending_selector_changes(|_| true) {
+            return;
+        }
         let exits = tree.has_pending_selector_changes(|node| {
             mount.node_index(*node).is_some() && tree.is_exiting_snapshot(*node)
         });
@@ -3489,12 +3541,16 @@ impl Invalidation {
         let mut next = 0;
         while let Some(index) = self.work.values.pop_from(next) {
             let _capture = self.readers.keyed.capture(mount, index as Target);
-            self.steps[index].refresh(mount, store, tree);
-            if let Some(targets) = self.readers.outputs.get(&index) {
-                self.work.extend(targets);
+            let step = self.steps[index];
+            if step.refresh(mount, store, tree) {
+                mount.queue_event_value(step.target);
+                if let Some(targets) = self.readers.outputs.get(&index) {
+                    self.work.extend(targets);
+                }
             }
             next = index + 1;
         }
+        mount.publish_event_values();
     }
 
     // A group or prefix can precede its editor in document order. Consume only

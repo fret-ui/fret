@@ -254,15 +254,26 @@ impl<'a> Inputs<'a> {
         node: Option<usize>,
         tree: Option<&UiTree>,
     ) -> Self {
+        let mut input = Self::base(mount, store, instance, node, tree);
+        if let Some((tree, retained)) =
+            tree.zip(node.and_then(|index| mount.bundle.nodes.get(index)))
+        {
+            input.pseudo = projected_pseudo(mount, tree, retained, false);
+        }
+        input
+    }
+
+    fn base(
+        mount: &'a MountedBundle,
+        store: &'a DataStore,
+        instance: Option<usize>,
+        node: Option<usize>,
+        tree: Option<&UiTree>,
+    ) -> Self {
         let retained = node.and_then(|index| mount.bundle.nodes.get(index));
         let rtl = tree.is_some_and(|tree| {
             layout_direction(tree, retained.map_or(mount.bundle.root, |node| node.node)).is_rtl()
         });
-        let pseudo = tree
-            .zip(retained)
-            .map_or_else(PseudoBits::default, |(tree, retained)| {
-                projected_pseudo(mount, tree, retained, false)
-            });
         let reduced_motion = tree.is_some_and(UiTree::reduced_motion);
         Self {
             mount,
@@ -272,7 +283,7 @@ impl<'a> Inputs<'a> {
             node,
             hud_factor: mount.hud_factor(node),
             layer: None,
-            pseudo,
+            pseudo: PseudoBits::default(),
             rtl,
             environment: mount.host.environment,
             reduced_motion,
@@ -1306,7 +1317,7 @@ impl MountedBundle {
         dag: u32,
         tree: &mut UiTree,
         store: &DataStore,
-    ) {
+    ) -> bool {
         let input = Inputs {
             propagate_computed_faults: true,
             ..Inputs::app(self, store, None, None, Some(tree)).with_default_root_font_size()
@@ -1318,12 +1329,13 @@ impl MountedBundle {
             &mut vm::Scratch::Live(tree),
         ) {
             Ok(value) => {
-                self.bundle.globals.insert(slot, value);
-                self.scratch.computed_faults.remove(&slot);
+                // Fault recovery is observable even when the last good value is unchanged.
+                let recovered = self.scratch.computed_faults.remove(&slot).is_some();
+                super::ports::replace_sample(&mut self.bundle.globals, slot, value) || recovered
             }
             Err(fault) => {
-                self.scratch.computed_faults.insert(slot, fault);
                 self.bundle.globals.entry(slot).or_insert(UiValue::Null);
+                self.scratch.computed_faults.insert(slot, fault) != Some(fault)
             }
         }
     }
@@ -1587,6 +1599,7 @@ impl Default for StagedEditorText {
 }
 
 struct Projection<'a> {
+    motion_declared: bool,
     faults: LowerFaults,
     style: NodeStyle,
     computed: ComputedLengths,

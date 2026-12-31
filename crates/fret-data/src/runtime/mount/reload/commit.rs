@@ -29,6 +29,7 @@ pub(in crate::runtime::mount) struct ExitingNode {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ProjectionOwnership {
+    published: u16,
     authored_semantics_mask: u32,
     authored_pseudo_mask: fret_core::PseudoState,
     authored_display: Option<fret_core::layout::DisplayMode>,
@@ -41,6 +42,7 @@ pub(super) struct ProjectionOwnership {
 impl ProjectionOwnership {
     pub(super) fn capture(node: &super::super::Retained) -> Self {
         Self {
+            published: node.features.published(),
             authored_semantics_mask: node.authored_semantics_mask,
             authored_pseudo_mask: node.authored_pseudo_mask,
             authored_display: node.authored_display,
@@ -52,6 +54,7 @@ impl ProjectionOwnership {
     }
 
     pub(super) fn restore(self, node: &mut super::super::Retained) {
+        node.features.set_published(self.published);
         node.authored_semantics_mask = self.authored_semantics_mask;
         node.authored_pseudo_mask = self.authored_pseudo_mask;
         node.authored_display = self.authored_display;

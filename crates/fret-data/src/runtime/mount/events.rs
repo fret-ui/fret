@@ -48,6 +48,7 @@ const MAX_OPERATIONS: usize = 1024;
 const MAX_DEPTH: usize = 96;
 
 pub(super) struct Scope {
+    environment: Option<SurfaceEnvironment>,
     has_handlers: bool,
     registration: super::MountRegistration,
     _lifetime: Arc<()>,
@@ -1617,6 +1618,7 @@ impl MountedBundle {
         let lifetime = Arc::new(());
         self.install_routes(tree, store, sites, (&image, &lifetime, token), preserved);
         self.bundle.lifecycle.events.event_scope = Some(Scope {
+            environment: self.host.environment,
             has_handlers,
             registration,
             _lifetime: lifetime,
@@ -1979,7 +1981,10 @@ impl MountedBundle {
         .flatten()
     }
 
-    pub(super) fn refresh_event_inputs(&self) {
+    pub(super) fn refresh_event_inputs(&mut self) {
+        if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope {
+            scope.environment = self.host.environment;
+        }
         if let Some(scope) = self
             .bundle
             .lifecycle
@@ -2066,18 +2071,15 @@ impl MountedBundle {
         self.scratch.computed_readbacks_dirty.clear();
     }
 
-    pub(super) fn refresh_event_environment(&self) {
-        if let Some(scope) = self
-            .bundle
-            .lifecycle
-            .events
-            .event_scope
-            .as_ref()
-            .filter(|scope| scope.has_handlers)
+    pub(super) fn refresh_event_environment(&mut self) {
+        if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope
+            && scope.has_handlers
+            && scope.environment != self.host.environment
         {
+            scope.environment = self.host.environment;
             scope
                 .image
-                .update_snapshot(|snapshot| snapshot.environment = self.host.environment);
+                .update_snapshot(|snapshot| snapshot.environment = scope.environment);
         }
     }
 
@@ -2110,7 +2112,17 @@ impl MountedBundle {
         }
     }
 
-    pub(super) fn refresh_event_value(&self, frame: Option<usize>, opcode: u8, slot: u16) {
+    pub(super) fn queue_event_value(&mut self, target: super::ports::ProbeSlot) {
+        if self.has_event_handlers() {
+            self.scratch.event_values.push(target);
+        }
+    }
+
+    pub(super) fn publish_event_values(&mut self) {
+        if self.scratch.event_values.is_empty() {
+            return;
+        }
+        let values = self.scratch.event_values.drain(..);
         let Some(scope) = self
             .bundle
             .lifecycle
@@ -2122,21 +2134,23 @@ impl MountedBundle {
             return;
         };
         scope.image.update_snapshot(|snapshot| {
-            if let Some(index) = frame {
-                let Some(frame) = snapshot.frames.get_mut(index) else {
-                    return;
-                };
-                let instance = &self.bundle.instances[index];
-                let (samples, current) = match opcode {
-                    OP_LOAD_PARAM => (&mut frame.parameters, &instance.parameters),
-                    OP_LOAD_CONTEXT => (&mut frame.contexts, &instance.contexts),
-                    _ => (&mut frame.values, &instance.values),
-                };
-                if let Some(value) = current.get(&slot) {
-                    samples.entry(slot).or_default().clone_from(value);
+            for (frame, opcode, slot) in values {
+                if let Some(index) = frame {
+                    let Some(frame) = snapshot.frames.get_mut(index) else {
+                        continue;
+                    };
+                    let instance = &self.bundle.instances[index];
+                    let (samples, current) = match opcode {
+                        OP_LOAD_PARAM => (&mut frame.parameters, &instance.parameters),
+                        OP_LOAD_CONTEXT => (&mut frame.contexts, &instance.contexts),
+                        _ => (&mut frame.values, &instance.values),
+                    };
+                    if let Some(value) = current.get(&slot) {
+                        samples.entry(slot).or_default().clone_from(value);
+                    }
+                } else if let Some(value) = self.bundle.globals.get(&slot) {
+                    snapshot.globals.entry(slot).or_default().clone_from(value);
                 }
-            } else if let Some(value) = self.bundle.globals.get(&slot) {
-                snapshot.globals.entry(slot).or_default().clone_from(value);
             }
         });
     }

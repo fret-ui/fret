@@ -2236,3 +2236,278 @@ fn controller_reload_admits_paths_watched_by_the_binding_owner() {
     assert_eq!(mount.host.binding_mount, Some(token));
     assert!(store.mount_reads_for_admission(tree.id(), token, paths[0]));
 }
+
+#[test]
+fn keyed_replacement_reuses_unpinned_rows_and_renews_handlers() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    state chosen: Int = 0
+    col {
+        text &result(f"{chosen}")
+        col &list { for item, index in items key item {
+            row { button(focusable: true) { on click => set chosen = item + index }
+                text(f"{item}:{index}") }
+        } }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    assert!(store.set(items, int_items(&[1, 2, 3])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[items]),
+        )
+        .unwrap();
+    let parent = mount.named_node("list").unwrap();
+    let [one, two, three] = tree.children(parent).try_into().unwrap();
+    let button = tree.children(one)[0];
+    let old = tree.occupant_id(button).unwrap();
+    let _ = mount.take_delta(&mut store);
+    assert!(store.set(items, int_items(&[2, 4, 5])));
+    let plan = mount
+        .prepare_structure(&mut tree, &mut store, None, None, Default::default())
+        .unwrap()
+        .unwrap();
+    let ReloadPayload::KeyedLoops(keyed) = &plan.payload else {
+        panic!("expected keyed update")
+    };
+    assert_eq!(keyed.staged_nodes(), 0);
+    assert_eq!(keyed.recycled_nodes().count(), 6);
+    mount
+        .publish_reconciliation(*plan, &mut tree, &mut store)
+        .unwrap();
+    assert!(mount.take_delta(&mut store).spawned.is_empty());
+    assert_eq!(tree.children(parent), [two, one, three]);
+    assert!(!old.is_live_in(&tree));
+    assert_eq!(
+        tree.text_content(tree.children(one)[1]).unwrap().as_str(),
+        "4:1"
+    );
+    assert!(tree.trigger(
+        button,
+        &fret_core::EventKind::Click,
+        fret_core::ChangeSource::Mouse
+    ));
+    store.publish_frame(&mut tree, [&mut mount]).unwrap();
+    assert_eq!(
+        tree.text_content(mount.named_node("result").unwrap())
+            .unwrap()
+            .as_str(),
+        "5"
+    );
+    tree.set_focus(Some(button));
+    assert_eq!(tree.focused(), Some(button));
+    assert!(store.set(items, int_items(&[2, 6, 7])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(tree.kind(one).is_none());
+    assert_eq!(tree.children(parent)[1], three);
+    assert_eq!(
+        tree.text_content(tree.children(three)[1]).unwrap().as_str(),
+        "6:1"
+    );
+}
+
+#[test]
+fn unchanged_let_does_not_project_its_reader() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly seed: Int
+export component Main() {
+    let parity = seed % 2
+    text &result(f"{parity}")
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let seed = store.path("seed");
+    assert!(store.set(seed, 1.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[seed]),
+        )
+        .unwrap();
+    for (value, projected) in [(2, 1), (4, 0), (5, 1)] {
+        assert!(store.set(seed, UiValue::I64(value)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.last_flush_node_count(), projected);
+        assert_eq!(
+            tree.text_content(mount.named_node("result").unwrap())
+                .unwrap()
+                .as_str(),
+            (value % 2).to_string()
+        );
+    }
+}
+
+#[test]
+fn warmed_window_alternates_cardinality_without_rebuilding() {
+    use crate::patch::{VirtualAdapterSnapshot, VirtualRowSize};
+    use fret_core::layout::{Display, LayoutPass, ViewportMetrics};
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 100px, h: 800px) {
+        for item in @virtual(rows, extent: 20px, capacity: 39, overscan: 0) {
+            button(focusable: true, h: 20px) { text(f"{item}") }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let snapshot = |revision, count, bad| {
+        VirtualAdapterSnapshot::new(
+            1,
+            revision,
+            (0..40)
+                .map(|i| {
+                    (
+                        crate::ValueKey::U64(i),
+                        if bad && i == 38 {
+                            "bad".into()
+                        } else {
+                            UiValue::I64(i as i64)
+                        },
+                    )
+                })
+                .collect(),
+            0..count,
+            VirtualRowSize::Fixed(20.),
+        )
+        .unwrap()
+        .with_order_revision(7)
+    };
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(1, 39, false)).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let parent = mount.named_node("list").unwrap();
+    let original = tree.children(parent).to_vec();
+    let spare = original[38];
+    let survivor = tree.occupant_id(original[37]).unwrap();
+    let layout = || LayoutPass::new(ViewportMetrics::new([100., 800.]));
+    tree.layout(layout());
+    for (revision, count) in [(2, 38), (3, 39), (4, 38), (5, 39)] {
+        let old = tree.occupant_id(spare).unwrap();
+        let semantic = tree.semantics_id(spare);
+        if count == 39 {
+            assert!(
+                mount
+                    .set_virtual_adapter(
+                        &mut tree,
+                        &mut store,
+                        "rows",
+                        snapshot(revision, count, true)
+                    )
+                    .is_err()
+            );
+            assert!(old.is_live_in(&tree));
+            assert!(!tree.is_painted(spare));
+        }
+        mount
+            .stage_virtual_adapter("rows", snapshot(revision, count, false))
+            .unwrap();
+        let plan = mount
+            .prepare_bundle_structure(
+                &mut tree,
+                &mut store,
+                Some(mount.requested_adapters()),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        let Some(PreparedBundleUpdate::Window(window)) = &plan else {
+            panic!("unexpected structural rebuild")
+        };
+        assert!(window.reuses_geometry());
+        mount.publish_update(&mut tree, &mut store, plan).unwrap();
+        tree.layout(layout());
+        assert_eq!(mount.bundle.virtual_windows["rows"][0].rows.len(), count);
+        assert_eq!(tree.children(parent), original);
+        assert!(survivor.is_live_in(&tree));
+        assert!(!old.is_live_in(&tree));
+        assert_eq!(tree.node_for_semantics_id(semantic), None);
+        let eligible = tree.eligibility(spare);
+        assert_eq!(eligible.is_painted(), count == 39);
+        assert_eq!(tree.is_painted(tree.children(spare)[0]), count == 39);
+        assert_eq!(
+            mount
+                .bundle
+                .virtual_row_roots
+                .contains_key(&mount.node_index(spare).unwrap()),
+            count == 39
+        );
+        assert_eq!(eligible.is_a11y_projected(), count == 39);
+        if count == 38 {
+            assert_eq!(tree.effective_layout_display(spare), Some(Display::None));
+            assert!(!eligible.is_pointer_hittable());
+            assert_ne!(tree.hit_test(mount.root(), [5., 765.]), Some(spare));
+            assert!(!tree.set_focus_in(mount.root(), spare));
+            tree.tab_focus_from(mount.root(), original[37], false);
+            assert_ne!(tree.focused(), Some(spare));
+        }
+    }
+}
+
+#[test]
+fn keyed_text_editor_never_inherits_a_departing_draft() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern draft: String
+export component Main() {
+    col &list { for item in items key item {
+        text_input(value <=> draft using .enter, w: 120px, h: 24px)
+    } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    let draft = store.path("draft");
+    assert!(store.set(items, int_items(&[1])));
+    assert!(store.set(draft, "initial".into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[items, draft]),
+        )
+        .unwrap();
+    let parent = mount.named_node("list").unwrap();
+    let editor = tree.children(parent)[0];
+    assert!(tree.set_focus_in(mount.root(), editor));
+    assert!(
+        tree.dispatch(
+            mount.root(),
+            fret_core::InputEvent::TextCommit("draft".into()),
+            Default::default()
+        )
+        .consumed
+    );
+    assert_ne!(tree.text_edit(editor).unwrap().draft(), "initial");
+    assert!(store.set(items, int_items(&[2])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let next = tree.children(parent)[0];
+    assert_ne!(editor, next);
+    assert!(tree.kind(editor).is_none());
+    assert_eq!(tree.text_edit(next).unwrap().draft(), "initial");
+}

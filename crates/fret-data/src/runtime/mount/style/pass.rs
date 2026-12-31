@@ -459,6 +459,12 @@ impl MountedBundle {
             }
             node.transform = transform.is_some();
             node.gradient = gradient;
+            node.features.set_published(published_features(
+                split.is_some() || split_lead,
+                &typography,
+                typography_reset,
+                max_lines.is_some() || truncate,
+            ));
             tree.set_split_scope(id, split).map_err(tree_error)?;
             tree.set_split_lead(id, split_lead).map_err(tree_error)?;
             typography.publish_names(tree);
@@ -1002,6 +1008,13 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?.node;
         usage.fill(ModFrameUsage::default());
+        if self
+            .bundle
+            .parked_frames
+            .contains(&self.bundle.nodes[index].instance)
+        {
+            return Ok(());
+        }
         if let Some(changes) = self
             .binding_owner()
             .and_then(|owner| store.mount_changes(owner))
@@ -1025,8 +1038,10 @@ impl MountedBundle {
             self.settle_portal_presence(index, tree, store)?;
         }
         if !self.bundle.nodes[index].exiting && tree.is_exiting_snapshot(node)
-            || crate::store::in_closing_layer(tree, node, &self.scratch.closing_layers)
+            || !self.scratch.closing_layers.is_empty()
+                && crate::store::in_closing_layer(tree, node, &self.scratch.closing_layers)
             || (self.host.tree == tree.id()
+                && !store.closing_layers().is_empty()
                 && crate::store::in_closing_layer(tree, node, store.closing_layers()))
         {
             self.bundle.lifecycle.tables.node_cursors.remove(&node);
@@ -1154,6 +1169,7 @@ impl MountedBundle {
                 .ok_or(rom::INVALID)? = properties;
         }
         let Published {
+            published,
             faults,
             visible,
             ensure_visible,
@@ -1272,6 +1288,7 @@ impl MountedBundle {
         node.transform = transform;
         node.gradient = gradient;
         node.material = material;
+        node.features.set_published(published);
         node.text_reveal_mask = text_reveal_mask;
         node.media_mask = media_mask;
         node.authored_pseudo_mask = authored_pseudo_mask;
@@ -1337,9 +1354,9 @@ impl MountedBundle {
         live: LiveBinding,
         store: &DataStore,
         tree: &mut UiTree,
-    ) {
+    ) -> bool {
         let Some((opcode, slot)) = live.target() else {
-            return;
+            return false;
         };
         let (source, theme_parent, binding) = live.input(Some(target));
         let inputs = Inputs::app(self, store, source, theme_parent, Some(tree))
@@ -1347,9 +1364,9 @@ impl MountedBundle {
         let value = owned(&self.bundle.program, binding, &inputs, tree).unwrap_or_default();
         let instance = &mut self.bundle.instances[target];
         if opcode == fret_loader::OP_LOAD_CONTEXT {
-            instance.contexts.insert(slot, value);
+            super::super::ports::replace_sample(&mut instance.contexts, slot, value)
         } else {
-            instance.values.insert(slot, value);
+            super::super::ports::replace_sample(&mut instance.values, slot, value)
         }
     }
 
@@ -1540,7 +1557,7 @@ impl MountedBundle {
         }: NodePass<'_>,
     ) -> Result<bool, BundleError> {
         let node = &self.bundle.nodes[index];
-        let mut scope = Inputs::app(self, store, None, Some(index), Some(tree.tree()));
+        let mut scope = Inputs::base(self, store, None, Some(index), Some(tree.tree()));
         if let Some((sample, values)) = self
             .bundle
             .lifecycle
@@ -1620,49 +1637,40 @@ impl MountedBundle {
         projection.seeded_pseudo_mask = seeded_mask;
         projection.seeded_pseudo_bits = seeded_bits;
         projection.preview_pseudo = preview;
-        if node.features.has(Features::SKIN)
-            || node
-                .props
-                .iter()
-                .any(|p| p.guards.iter().any(|g| g.tier != 0))
-        {
-            for cascade in super::LAYERS {
-                scope.cascade = cascade;
-                self.project_style_layer(index, &scope, tree, projection)?;
-            }
-            scope.cascade = Cascade::All;
-        } else {
-            self.project_style_layer(index, &scope, tree, projection)?;
+        let mut skins = SkinCascade::default();
+        for prop in &node.props {
+            skins.tiers |= 1 << property_tier(prop);
         }
+        while skins.tiers != 0 {
+            let tier = skins.tiers.trailing_zeros() as usize;
+            scope.cascade = super::LAYERS[tier];
+            self.project_style_layer(index, &scope, tree, projection, &mut skins)?;
+            skins.tiers &= !(1 << tier);
+        }
+        scope.cascade = Cascade::All;
         projection.capture_guards(&node.gates, &[]);
         projection.property_origin = StyleOrigin::Caller;
-        for cascade in super::LAYERS {
-            for caller in self
-                .bundle
-                .lifecycle
-                .structure
-                .caller_styles
-                .get(&index)
-                .into_iter()
-                .flatten()
-            {
-                let owner = &image.rom.owners[&self.bundle.instances[caller.instance].owner];
-                let mut input = Inputs::app(
-                    self,
-                    store,
-                    Some(caller.instance),
-                    caller.theme_parent,
-                    Some(tree.tree()),
-                );
-                input.image = image;
-                input.hud_factor = scope.hud_factor;
-                input.probe = projection.probe;
-                input.pseudo = scope.pseudo;
-                input.scroll = scope.scroll;
-                input.scroll_values = scope.scroll_values;
-                input.reuse_scroll_values = scope.reuse_scroll_values;
-                input.cascade = cascade;
-                projection.apply_body(owner, caller.record, &input, node, tree, 0)?;
+        if let Some(callers) = self.bundle.lifecycle.structure.caller_styles.get(&index) {
+            for cascade in super::LAYERS {
+                for caller in callers {
+                    let owner = &image.rom.owners[&self.bundle.instances[caller.instance].owner];
+                    let mut input = Inputs::base(
+                        self,
+                        store,
+                        Some(caller.instance),
+                        caller.theme_parent,
+                        Some(tree.tree()),
+                    );
+                    input.image = image;
+                    input.hud_factor = scope.hud_factor;
+                    input.probe = projection.probe;
+                    input.pseudo = scope.pseudo;
+                    input.scroll = scope.scroll;
+                    input.scroll_values = scope.scroll_values;
+                    input.reuse_scroll_values = scope.reuse_scroll_values;
+                    input.cascade = cascade;
+                    projection.apply_body(owner, caller.record, &input, node, tree, 0)?;
+                }
             }
         }
         projection.property_origin = StyleOrigin::Mod;
@@ -1746,67 +1754,77 @@ impl MountedBundle {
         scope: &Inputs<'_>,
         tree: &mut vm::Scratch<'_>,
         projection: &mut Projection<'_>,
+        skins: &mut SkinCascade,
     ) -> Result<(), BundleError> {
         let node = &self.bundle.nodes[index];
         let image = scope.image;
         let bundle = image.bundle;
-        let phase = |prop: &super::super::Property| {
-            u16::from(prop.guards.iter().map(|g| g.tier).max().unwrap_or(0))
-        };
         projection.property_origin = StyleOrigin::Skin;
         if node.features.has(Features::SKIN) {
-            for (property, prop) in node
-                .props
-                .iter()
-                .enumerate()
-                .filter(|(_, prop)| prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
-            {
-                let layer = phase(prop);
-                if matches!(scope.cascade, Cascade::Resting) && layer != 0
-                    || matches!(scope.cascade,Cascade::Response(t) if layer>t)
-                {
+            // Resolve each tuple at its declaration tier. Replay only the body
+            // against the current pseudo state, preserving skin/inline order.
+            for (property, prop) in node.props.iter().enumerate() {
+                if prop.binding.key != PropKey::Builtin(BuiltinProp::Skin) {
                     continue;
                 }
-                let (_, matched) =
-                    self.bundle
-                        .lifecycle
-                        .queries
-                        .projection(index, property, tree.tree());
+                let layer = property_tier(prop);
                 let mut input = projection.projected_inputs(scope, node, tree.tree());
                 input.inherited_tier = layer;
-                if !projection
-                    .faults
-                    .vm(
-                        node.node,
-                        "when",
-                        style_gates_pass(prop, input, node.node, tree, matched),
-                    )
-                    .unwrap_or(false)
-                {
-                    continue;
+                if scope.cascade.includes(layer) {
+                    let (_, matched) =
+                        self.bundle
+                            .lifecycle
+                            .queries
+                            .projection(index, property, tree.tree());
+                    if !projection
+                        .faults
+                        .vm(
+                            node.node,
+                            "when",
+                            style_gates_pass(prop, input, node.node, tree, matched),
+                        )
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    input.instance = Some(prop.instance);
+                    let collected =
+                        input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
+                            let mut calls = smallvec::SmallVec::<[SkinCall; 4]>::new();
+                            collect_skins(value, &input, tree, &mut calls)?;
+                            Ok::<_, BundleError>(calls)
+                        });
+                    if let Some(collected) = projection.faults.vm(node.node, "skin", collected) {
+                        for (id, values) in collected? {
+                            let call = projection.resolve_skin(id, &values, &input, node, tree)?;
+                            skins.tiers |= call.tiers;
+                            skins.calls.push((property, call));
+                        }
+                    }
                 }
-                input.instance = Some(prop.instance);
-                let collected =
-                    input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
-                        let mut skins = smallvec::SmallVec::<[SkinCall; 4]>::new();
-                        collect_skins(value, &input, tree, &mut skins)?;
-                        Ok::<_, BundleError>(skins)
-                    });
-                if let Some(collected) = projection.faults.vm(node.node, "skin", collected) {
+                for (_, call) in skins
+                    .calls
+                    .iter()
+                    .filter(|(p, call)| *p == property && call.applies(scope.cascade))
+                {
+                    input.instance = Some(prop.instance);
                     projection.capture_guards(&node.gates, &prop.guards);
                     if projection.captures_values() {
                         projection
                             .property_reads
                             .push((input.instance, prop.binding.dag));
                     }
-                    for (id, params) in collected? {
-                        projection.skin(id, &params, &input, node, tree, 0)?;
-                    }
+                    projection.apply_skin(call, &input, node, tree, 0)?;
                 }
             }
         }
         projection.property_origin = StyleOrigin::Inline;
         for (property, prop) in node.props.iter().enumerate() {
+            if !scope.cascade.includes(property_tier(prop))
+                || prop.binding.key == PropKey::Builtin(BuiltinProp::Skin)
+            {
+                continue;
+            }
             let (native_layout, matched) =
                 self.bundle
                     .lifecycle
@@ -1814,9 +1832,6 @@ impl MountedBundle {
                     .projection(index, property, tree.tree());
             let mut input = projection.projected_inputs(scope, node, tree.tree());
             if native_layout
-                || !scope.cascade.includes(phase(prop))
-                || (node.features.has(Features::SKIN)
-                    && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
                 || !projection
                     .faults
                     .vm(
@@ -2156,7 +2171,35 @@ pub(in crate::runtime::mount) struct PreparedNode {
     typography_reset: bool,
 }
 
+// Keep the previous projection's bits as well: removing a declaration must
+// clear its retained state even if no current property mentions the subsystem.
+fn published_features(
+    split: bool,
+    typography: &typography::Typography,
+    reset: bool,
+    leaf: bool,
+) -> u16 {
+    let mut mask = 0;
+    if split {
+        mask |= Features::SPLIT;
+    }
+    if reset
+        || !typography.overrides.is_empty()
+        || typography.stroke.is_some()
+        || typography.shadow.is_some()
+        || typography.gradient.is_some()
+        || !typography.decoration.is_empty()
+    {
+        mask |= Features::TYPOGRAPHY;
+    }
+    if leaf {
+        mask |= Features::TEXT_LEAF;
+    }
+    mask
+}
+
 struct Published {
+    published: u16,
     faults: LowerFaults,
     visible: bool,
     ensure_visible: Option<smol_str::SmolStr>,
@@ -2178,6 +2221,38 @@ struct Published {
     properties: Vec<PropertySample>,
     host_slot_style: Option<Box<NodeStyle>>,
     scroll_bounce: Option<fret_core::behaviors::ScrollBounceConfig>,
+}
+
+fn property_tier(prop: &super::super::Property) -> u16 {
+    u16::from(
+        prop.guards
+            .iter()
+            .map(|guard| guard.tier)
+            .max()
+            .unwrap_or(0),
+    )
+}
+
+#[derive(Default)]
+struct SkinCascade {
+    tiers: u8,
+    calls: smallvec::SmallVec<[(usize, ResolvedSkin); 2]>,
+}
+
+struct ResolvedSkin {
+    id: u32,
+    params: smallvec::SmallVec<[(u16, UiValue); 8]>,
+    tiers: u8,
+}
+
+impl ResolvedSkin {
+    fn applies(&self, cascade: Cascade) -> bool {
+        match cascade {
+            Cascade::All => true,
+            Cascade::Resting => self.tiers & 1 != 0,
+            Cascade::Response(tier) => self.tiers & (1 << tier) != 0,
+        }
+    }
 }
 
 impl<'a> Projection<'a> {
@@ -2312,6 +2387,7 @@ impl<'a> Projection<'a> {
             property_origin: StyleOrigin::Inline,
             property_reads: reads,
             probe: None,
+            motion_declared: false,
             motion: motion::Projection::default(),
             mod_usage: ModFrameUsage::default(),
             origin,
@@ -2779,18 +2855,14 @@ impl<'a> Projection<'a> {
         }
     }
 
-    fn skin(
+    fn resolve_skin(
         &mut self,
         id: u32,
         values: &[(usize, UiValue)],
         input: &Inputs<'_>,
         node: &Retained,
         tree: &mut vm::Scratch<'_>,
-        depth: usize,
-    ) -> Result<(), BundleError> {
-        if depth >= 64 {
-            return Err(QUOTA.into());
-        }
+    ) -> Result<ResolvedSkin, BundleError> {
         let bundle = input.image.bundle;
         let Some(skin) = input.image.rom.skins.get(&id) else {
             return Err(rom::INVALID.into());
@@ -2829,9 +2901,40 @@ impl<'a> Projection<'a> {
                 params.push((slot, value));
             }
         }
+        let mut tiers = 1 << input.inherited_tier;
+        for record in &owner.records {
+            match record.tag {
+                rom::WHEN => {
+                    tiers |= 1
+                        << input
+                            .inherited_tier
+                            .max(record.flags & fret_loader::WHEN_TIER_MASK)
+                }
+                // A spread can contribute responses from a different owner.
+                rom::SKIN_SPREAD => tiers |= (0b1111u8 << input.inherited_tier) & 0b1111,
+                _ => {}
+            }
+        }
+        Ok(ResolvedSkin { id, params, tiers })
+    }
+
+    fn apply_skin(
+        &mut self,
+        call: &ResolvedSkin,
+        input: &Inputs<'_>,
+        node: &Retained,
+        tree: &mut vm::Scratch<'_>,
+        depth: usize,
+    ) -> Result<(), BundleError> {
+        if depth >= 64 {
+            return Err(QUOTA.into());
+        }
+        let skin = &input.image.rom.skins[&call.id];
+        let owner = &input.image.rom.owners[&skin.owner];
+        let params = &call.params;
         let mut scope = self.projected_inputs(input, node, tree.tree());
-        scope.skin_params = Some(&params);
-        if skin.row(&params, scope.pseudo).is_none() {
+        scope.skin_params = Some(params);
+        if skin.row(params, scope.pseudo).is_none() {
             return Ok(());
         }
         scope.skin = Some(skin);
@@ -2863,6 +2966,7 @@ impl<'a> Projection<'a> {
             }
             return Ok(());
         }
+        self.motion_declared = true;
         self.motion.collect(owner, index, input, node, tree)
     }
 
@@ -2996,7 +3100,8 @@ impl<'a> Projection<'a> {
                             Err(_) => {}
                         }
                     }
-                    self.skin(id, &values, input, node, tree, depth + 1)?;
+                    let call = self.resolve_skin(id, &values, input, node, tree)?;
+                    self.apply_skin(&call, input, node, tree, depth + 1)?;
                 }
                 _ => {}
             }
@@ -3101,10 +3206,20 @@ impl<'a> Projection<'a> {
         } else if retained.material {
             material::clear(tree, retained.node, &retained.defaults.kind)?;
         }
-        let gradient = self.complete_motion(retained)?;
+        let has_motion = retained.motion.is_some()
+            || retained.gradient
+            || self
+                .style
+                .decoration
+                .as_ref()
+                .is_some_and(|d| d.gradient.is_some())
+            || self.motion_declared;
+        let gradient = has_motion && self.complete_motion(retained)?;
         let node = retained.node;
-        self.motion
-            .publish_flip(tree, node, retained.motion.as_deref());
+        if has_motion {
+            self.motion
+                .publish_flip(tree, node, retained.motion.as_deref());
+        }
         let empty = Effects::default();
         let old = retained
             .motion
@@ -3112,11 +3227,13 @@ impl<'a> Projection<'a> {
             .map_or(&empty, |motion| &motion.effects);
         let motion = &mut self.motion.effects;
         let origin = self.origin;
-        motion.remove_replaced_animations(tree, node, old, origin, preserve_entrances);
-        if retained.visible {
-            motion.set_transitions(tree, node, old);
-        } else {
-            empty.set_transitions(tree, node, old);
+        if has_motion {
+            motion.remove_replaced_animations(tree, node, old, origin, preserve_entrances);
+            if retained.visible {
+                motion.set_transitions(tree, node, old);
+            } else {
+                empty.set_transitions(tree, node, old);
+            }
         }
         let split_lead = self.style.w == Some(fret_core::layout::AxisSizing::SplitLead);
         let authored_display = self.style.display_mode;
@@ -3155,11 +3272,22 @@ impl<'a> Projection<'a> {
                 .set_transform(self.transform.unwrap_or_default())
                 .map_err(tree_error)?;
         }
-        tree.set_split_scope(node, self.split).map_err(tree_error)?;
-        tree.set_split_lead(node, split_lead).map_err(tree_error)?;
-        tree.project_node_typography(node, self.typography.metrics, self.typography.overrides);
-        tree.set_node_typography_reset(node, self.typography_reset);
-        self.typography.publish_paints(tree, node);
+        let published = published_features(
+            self.split.is_some() || split_lead,
+            &self.typography,
+            self.typography_reset,
+            self.max_lines.is_some() || self.truncate,
+        );
+        let dirty = retained.features.published() | published;
+        if dirty & Features::SPLIT != 0 {
+            tree.set_split_scope(node, self.split).map_err(tree_error)?;
+            tree.set_split_lead(node, split_lead).map_err(tree_error)?;
+        }
+        if dirty & Features::TYPOGRAPHY != 0 {
+            tree.project_node_typography(node, self.typography.metrics, self.typography.overrides);
+            tree.set_node_typography_reset(node, self.typography_reset);
+            self.typography.publish_paints(tree, node);
+        }
         if let Some(config) = self.editor {
             tree.set_text_input(node, Some(config));
         }
@@ -3188,7 +3316,7 @@ impl<'a> Projection<'a> {
                 ..Default::default()
             };
             tree.set_node_text_leaf_options(node, text);
-        } else {
+        } else if dirty & Features::TEXT_LEAF != 0 {
             tree.clear_node_text_leaf_options(node);
         }
         let text_reveal_mask = self
@@ -3197,24 +3325,27 @@ impl<'a> Projection<'a> {
         let icon = self.media.icon_sample();
         let textures = self.media.texture_samples();
         let media_mask = self.media.publish(tree, node, retained.media_mask)?;
-        if !retained.visible {
-            motion.set_transitions(tree, node, &empty);
+        if has_motion {
+            if !retained.visible {
+                motion.set_transitions(tree, node, &empty);
+            }
+            motion.apply_exit_animations(tree, node, old);
+            motion.play_animations(
+                tree,
+                node,
+                retained.visible.then_some(old),
+                deferred,
+                origin,
+                preserve_entrances,
+            );
         }
-        motion.apply_exit_animations(tree, node, old);
-        motion.play_animations(
-            tree,
-            node,
-            retained.visible.then_some(old),
-            deferred,
-            origin,
-            preserve_entrances,
-        );
         if !visible && let Some(properties) = self.control_properties {
             for property in properties.iter_mut() {
                 property.active = false;
             }
         }
         Ok(Published {
+            published,
             faults: self.faults,
             visible,
             ensure_visible: self.ensure_visible,

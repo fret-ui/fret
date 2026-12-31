@@ -1904,3 +1904,36 @@ export component Main() {
         "expected zero systematic sub-quarter-pixel drift (limit ~{expected_limit}), got {actual_limit}"
     );
 }
+
+#[test]
+fn stable_sparse_order_preserves_leases_without_probing_offscreen_keys() {
+    let oracle = Arc::new(AdvancingKeys {
+        current: Mutex::new(Keys(
+            VirtualRevision {
+                generation: 1,
+                revision: 1,
+            },
+            (0..100).collect(),
+        )),
+        reads: AtomicUsize::new(0),
+    });
+    let snapshot = |visible| {
+        sparse_rows(oracle.clone(), visible, vec![], VirtualAxisSize::Fixed(20.))
+            .with_order_revision(42)
+    };
+    let mut adapters = VirtualAdapters::default();
+    adapters.insert("rows", snapshot(0..39)).unwrap();
+    let lease = adapters
+        .lease_key("rows", VirtualItemKey::Row(ValueKey::U64(90)))
+        .unwrap()
+        .unwrap();
+    oracle.current.lock().unwrap().0.revision += 1;
+    let next = snapshot(1..39);
+    oracle.reads.store(0, Ordering::Relaxed);
+    adapters.insert("rows", next).unwrap();
+    assert_eq!(oracle.reads.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        adapters.resolve_key_lease("rows", &lease).unwrap(),
+        Some((90, None))
+    );
+}

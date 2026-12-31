@@ -681,22 +681,49 @@ impl ValueStep {
             .flat_map(Native::paths)
     }
 
-    pub(super) fn refresh(self, mount: &mut MountedBundle, store: &DataStore, tree: &mut UiTree) {
-        let (frame, opcode, slot) = self.target;
+    pub(super) fn refresh(
+        self,
+        mount: &mut MountedBundle,
+        store: &DataStore,
+        tree: &mut UiTree,
+    ) -> bool {
+        let (frame, _, slot) = self.target;
         match (frame, self.value) {
             (Some(frame), Value::Live(binding)) => mount.evaluate_live(frame, binding, store, tree),
             (Some(frame), value) => {
                 let next = mount.linked_parameter(value, self.read(mount), store, tree);
-                mount.bundle.instances[frame].parameters.insert(slot, next);
+                replace_sample(&mut mount.bundle.instances[frame].parameters, slot, next)
             }
             (None, Value::Live(LiveBinding::Value { binding, .. })) => {
-                mount.global_sample(slot, binding.dag, tree, store);
-                mount.scratch.computed_readbacks_dirty.push(slot);
+                let changed = mount.global_sample(slot, binding.dag, tree, store);
+                if changed {
+                    mount.scratch.computed_readbacks_dirty.push(slot);
+                }
+                changed
             }
-            _ => return,
+            _ => false,
         }
-        mount.refresh_event_value(frame, opcode, slot);
     }
+}
+
+pub(super) fn replace_sample(
+    samples: &mut rustc_hash::FxHashMap<u16, UiValue>,
+    slot: u16,
+    next: UiValue,
+) -> bool {
+    use std::collections::hash_map::Entry;
+    match samples.entry(slot) {
+        Entry::Occupied(mut entry) => {
+            if entry.get() == &next {
+                return false;
+            }
+            entry.insert(next);
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(next);
+        }
+    }
+    true
 }
 
 impl Value {

@@ -525,6 +525,24 @@ impl MountedBundle {
         }
     }
 
+    /// Keep the registration for renewal, but remove dispatch and public keys
+    /// while no logical occupant owns the retained node.
+    pub(super) fn park_virtual_node(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        index: usize,
+    ) -> Result<(), super::BundleError> {
+        let node = self.bundle.nodes[index].node;
+        tree.set_authored_event_handlers(node, &[], Default::default());
+        tree.node_mut(node)
+            .map_err(super::tree_error)?
+            .clear_key()
+            .map_err(super::tree_error)?;
+        self.retire_nodes(tree, store, [(node, RetireMode::Recycle)], &BTreeSet::new());
+        Ok(())
+    }
+
     pub(super) fn recycle_node(&mut self, tree: &mut UiTree, store: &mut DataStore, index: usize) {
         self.retire_nodes(
             tree,

@@ -1358,6 +1358,10 @@ struct MountedImage {
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
     virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
     virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
+    // Spares have no occupant, lease or public row metadata. Their frame and
+    // retained ordinals belong to this image and expire with it.
+    virtual_spares: FxHashMap<(SmolStr, usize), Vec<reload::SpareSlot>>,
+    parked_frames: FxHashSet<usize>,
     structural_virtual_rows: BTreeSet<usize>,
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
@@ -1394,6 +1398,7 @@ struct MountScratch {
     exit_removals: Vec<NodeId>,
     closing_layers: SmallVec<[NodeId; 4]>,
     presence_changes: SmallVec<[NodeId; 4]>,
+    event_values: SmallVec<[ports::ProbeSlot; 8]>,
     computed_readbacks_dirty: SmallVec<[u16; 4]>,
     computed_faults: FxHashMap<u16, vm::VmFault>,
     token_readbacks: token_readback::Readbacks,
@@ -2035,6 +2040,8 @@ impl FretBundle {
                 structural_virtual_rows: BTreeSet::new(),
                 virtual_budgets: BTreeMap::new(),
                 virtual_row_roots: BTreeMap::new(),
+                virtual_spares: Default::default(),
+                parked_frames: Default::default(),
                 structure_generation: 0,
                 root_style,
                 inherited_row_themes: SmallVec::from_slice(inherited_row_themes),

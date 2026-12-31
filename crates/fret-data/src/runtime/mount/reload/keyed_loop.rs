@@ -1,7 +1,10 @@
 //! Same-image loop reconciliation. The prepared delta owns scratch until publication.
 //! Retained frame parameters are the authoritative item and index samples.
 use super::super::{
-    build::MAX_MOUNT_NODES, dirty::Features, resources, scroll_queries, style, style::PropKey,
+    build::{MAX_MOUNT_NODES, SiteIdentity, site_identity},
+    dirty::Features,
+    resources, scroll_queries, style,
+    style::PropKey,
 };
 use super::*;
 use fret_loader::schema::BuiltinProp;
@@ -31,6 +34,7 @@ pub(in crate::runtime::mount) struct RetainedKeyedLoop {
     vacant_frames: Vec<usize>,
     flat: bool,
     node_keys: bool,
+    rebuild_routes: bool,
 }
 
 impl RetainedKeyedLoop {
@@ -54,6 +58,7 @@ impl RetainedKeyedLoop {
             vacant_frames: Vec::new(),
             flat: true,
             node_keys: false,
+            rebuild_routes: false,
         }
     }
     pub(in crate::runtime::mount) fn rebase(
@@ -167,6 +172,9 @@ impl RetainedKeyedLoop {
 
 #[derive(Default)]
 pub(in crate::runtime::mount) struct KeyedLoopScratch {
+    recycled: Vec<RowReuse>,
+    identities: Vec<(usize, SiteIdentity)>,
+    row_keys: Vec<Option<u64>>,
     counts: FxHashMap<u64, u32>,
     lookup: FxHashMap<Key, usize>,
     keys: Vec<Key>,
@@ -183,6 +191,9 @@ pub(in crate::runtime::mount) struct KeyedLoopScratch {
 impl super::super::ScratchBuffer for KeyedLoopScratch {
     fn clear_on_return(&mut self) {
         self.rows.clear();
+        self.recycled.clear();
+        self.identities.clear();
+        self.row_keys.clear();
     }
 }
 
@@ -228,7 +239,44 @@ pub(super) struct KeyedLoopPlan {
     first: usize,
     insertion: Option<Box<RowInsertion>>,
 }
+struct RowReuse {
+    old: usize,
+    ordinal: usize,
+    identity: SiteIdentity,
+    nodes: Range<usize>,
+}
+
+// Mirror the build-time row preimage for both reconciliation modes. Check
+// against a live row before trusting the template for any new identity.
+fn row_identity(scope: SiteIdentity, (key, duplicate): Key) -> SiteIdentity {
+    let hash = |parent: u64| {
+        let mut bytes = [0; 24];
+        bytes[..8].copy_from_slice(&parent.to_le_bytes());
+        bytes[8..16].copy_from_slice(&key.to_le_bytes());
+        bytes[16..].copy_from_slice(&u64::from(duplicate).to_le_bytes());
+        blake3_64(&bytes)
+    };
+    SiteIdentity {
+        reload: hash(scope.reload),
+        streaming: hash(scope.streaming),
+    }
+}
+
 impl KeyedLoopPlan {
+    #[cfg(all(test, feature = "source"))]
+    pub(super) fn staged_nodes(&self) -> usize {
+        self.insertion
+            .as_ref()
+            .map_or(0, |insert| insert.image.nodes.len())
+    }
+
+    pub(super) fn recycled_nodes(&self) -> impl Iterator<Item = usize> + '_ {
+        self.scratch
+            .buffer
+            .iter()
+            .flat_map(|s| s.identities.iter().map(|&(i, _)| i))
+    }
+
     pub(super) fn removes(&self, index: usize) -> bool {
         self.scratch
             .buffer
@@ -336,7 +384,11 @@ impl MountedBundle {
                 .sources()
                 .any(|s| s.opcode == OP_LOAD_PARAM && Some(s.a) == item_slot);
         for (i, item) in items.iter().enumerate() {
+            let mut row_key = None;
             let hash = if direct {
+                if let UiValue::U64(value) = item {
+                    row_key = Some(*value);
+                }
                 key_hash(item, i)
             } else {
                 let mut params = SmallVec::<[_; 2]>::new();
@@ -349,11 +401,14 @@ impl MountedBundle {
                 let input =
                     style::Inputs::app(self, store, Some(live.outer), anchor.parent, Some(tree))
                         .with_loop_params(&params);
-                key_hash(
-                    &style::owned_dag(&self.bundle.program, key, &input, tree).unwrap_or_default(),
-                    i,
-                )
+                let value =
+                    style::owned_dag(&self.bundle.program, key, &input, tree).unwrap_or_default();
+                if let UiValue::U64(value) = value {
+                    row_key = Some(value);
+                }
+                key_hash(&value, i)
             };
+            scratch.row_keys.push(row_key);
             let duplicate = scratch.counts.entry(hash).or_default();
             scratch.keys.push((hash, *duplicate));
             *duplicate += 1;
@@ -417,6 +472,13 @@ impl MountedBundle {
         }
         if end > children.len() {
             return Ok(None);
+        }
+        if !live.rebuild_routes
+            && !scratch.entering.is_empty()
+            && !scratch.leaving.is_empty()
+            && self.host.mods.is_empty()
+        {
+            self.pair_rows(tree, live, scratch)?;
         }
         scratch.before.extend_from_slice(children);
         scratch.removed.clear();
@@ -532,6 +594,141 @@ impl MountedBundle {
 }
 
 impl MountedBundle {
+    fn keyed_template(&self, live: &RetainedKeyedLoop) -> Option<SiteIdentity> {
+        let row = live.rows.first()?;
+        let instance = &self.bundle.instances[row.frame];
+        let inputs = instance.loop_inputs?;
+        if inputs.duplicate_group {
+            return None;
+        }
+        let owner = &self.bundle.rom.owners[&instance.owner];
+        let outer = self.bundle.instances[live.outer].identity;
+        let parent = self
+            .node_index(live.parent)
+            .map_or(outer, |i| self.bundle.nodes[i].identity);
+        let site = self.bundle.nodes[*row.nodes.first()?].record as usize;
+        for record in owner.records.iter().take(site) {
+            if record.tag != rom::FOR || record.end <= site || record.duplicate_loop {
+                continue;
+            }
+            let &[source, key, _, _, _, lo, hi] = owner.payload(record) else {
+                continue;
+            };
+            if [source, key] != live.dags {
+                continue;
+            }
+            let header = u64::from(lo) | u64::from(hi) << 32;
+            let (_, streaming) =
+                loop_identity(header, outer.streaming, parent.streaming, None, 0, None);
+            let mut bytes = [0; 16];
+            bytes[..8].copy_from_slice(&streaming.to_le_bytes());
+            bytes[8..].copy_from_slice(&record.streaming_site.to_le_bytes());
+            let template = SiteIdentity {
+                reload: inputs.group,
+                streaming: blake3_64(&bytes),
+            };
+            if row_identity(template, row.key) == instance.identity {
+                return Some(template);
+            }
+        }
+        None
+    }
+
+    fn can_recycle_keyed(&self, tree: &UiTree, row: &Row, parent: NodeId) -> bool {
+        let frame = &self.bundle.instances[row.frame];
+        !row.roots.is_empty()
+            && frame.live_bindings.is_empty()
+            && frame.channels.is_empty()
+            && row.nodes.iter().all(|&index| {
+                let node = &self.bundle.nodes[index];
+                let id = node.node;
+                node.instance == row.frame
+                    && !node.secret
+                    && !node.exiting
+                    && !node.structural_branch
+                    && !node
+                        .features
+                        .has(Features::MOTION | Features::COMMAND_CONTEXT)
+                    && node.motion.is_none()
+                    && !node.portal_host
+                    && !tree.is_exiting_snapshot(id)
+                    && !tree.can_retain_exit(id)
+                    && !tree.layers().is_layer_root(id)
+                    && tree.layers_released_on_retire(id).next().is_none()
+                    && !tree.drag_source_active(id)
+                    && tree.text_edit(id).is_none()
+                    && !tree.focused_seats().any(|(_, focus)| focus == id)
+                    && !tree
+                        .active_ime_editors_by_seat()
+                        .any(|(_, editor)| editor == id)
+                    && tree.parent(id)
+                        == Some(if row.roots.contains(&index) {
+                            parent
+                        } else {
+                            node.parent
+                                .map_or(self.bundle.root, |i| self.bundle.nodes[i].node)
+                        })
+                    && tree.children(id).iter().all(|&child| {
+                        self.node_index(child)
+                            .is_some_and(|i| self.bundle.nodes[i].instance == row.frame)
+                    })
+            })
+    }
+
+    fn pair_rows(
+        &self,
+        tree: &UiTree,
+        live: &RetainedKeyedLoop,
+        scratch: &mut KeyedLoopScratch,
+    ) -> Result<(), BundleError> {
+        let Some(template) = self.keyed_template(live) else {
+            return Ok(());
+        };
+        let mut remaining = 0;
+        for i in 0..scratch.leaving.len() {
+            let old = scratch.leaving[i];
+            let row = &live.rows[old];
+            let instance = &self.bundle.instances[row.frame];
+            if let Some(&(ordinal, _)) = scratch.entering.get(scratch.recycled.len())
+                && self.can_recycle_keyed(tree, row, live.parent)
+                && row_identity(template, row.key) == instance.identity
+            {
+                let identity = row_identity(template, scratch.keys[ordinal]);
+                let owner = &self.bundle.rom.owners[&instance.owner];
+                let start = scratch.identities.len();
+                for &index in &row.nodes {
+                    let node = &self.bundle.nodes[index];
+                    let site = node.record as usize;
+                    if site_identity(&self.bundle.program, instance.identity, owner, site)?
+                        != node.identity
+                    {
+                        break;
+                    }
+                    scratch.identities.push((
+                        index,
+                        site_identity(&self.bundle.program, identity, owner, site)?,
+                    ));
+                }
+                if scratch.identities.len() == start + row.nodes.len() {
+                    scratch.prior[ordinal] = Some(old);
+                    scratch.recycled.push(RowReuse {
+                        old,
+                        ordinal,
+                        identity,
+                        nodes: start..scratch.identities.len(),
+                    });
+                    continue;
+                }
+                scratch.identities.truncate(start);
+            }
+            scratch.leaving[remaining] = old;
+            remaining += 1;
+        }
+        scratch.leaving.truncate(remaining);
+        scratch.entering.drain(..scratch.recycled.len());
+        Ok(())
+    }
+
     fn patch_row(&mut self, frame: usize, slots: [Option<u16>; 2], item: &UiValue, ordinal: usize) {
         for (slot, value) in slots.into_iter().zip([item, &UiValue::I64(ordinal as i64)]) {
             let Some(slot) = slot else { continue };
@@ -544,7 +741,7 @@ impl MountedBundle {
                 if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
                     dirty.parameter_changed(frame, slot);
                 }
-                self.refresh_event_value(Some(frame), OP_LOAD_PARAM, slot);
+                self.queue_event_value((Some(frame), OP_LOAD_PARAM, slot));
             }
         }
     }
@@ -776,11 +973,25 @@ impl MountedBundle {
         // leaving rows. A generation and sibling check preserves that permutation
         // proof across the gap between preparation and publication.
         self.check_owner(tree, store)?;
+        if !self.bundle.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers() {
+            // A lost event scope breaks the proof that the live handlers can
+            // simply be renewed. Relink entering routes on the next retry.
+            if generation == self.bundle.structure_generation
+                && let Some(live) = self.bundle.scopes[scope].keyed.as_mut()
+            {
+                live.rebuild_routes = true;
+            }
+            return Err(rom::INVALID.into());
+        }
         if generation != self.bundle.structure_generation
-            || !self.bundle.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
+            || live.rebuild_routes && !scratch.recycled.is_empty()
             || self.bundle.lifecycle.invalidation.is_none()
             || tree.kind(live.parent).is_none()
             || tree.children(live.parent) != scratch.before
+            || scratch
+                .recycled
+                .iter()
+                .any(|pair| !self.can_recycle_keyed(tree, &live.rows[pair.old], live.parent))
             || !self.scratch.row_exits.is_empty()
             || !self.scratch.exit_removals.is_empty()
             || self.bundle.scopes[scope].parent != self.node_index(live.parent)
@@ -829,6 +1040,37 @@ impl MountedBundle {
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter();
+            if !scratch.recycled.is_empty() {
+                tree.reset_interactive_subtrees(scratch.recycled.iter().flat_map(|pair| {
+                    live.rows[pair.old]
+                        .roots
+                        .iter()
+                        .map(|&index| self.bundle.nodes[index].node)
+                }));
+                for pair in &scratch.recycled {
+                    let row = &mut live.rows[pair.old];
+                    self.prepare_row_recycle(row.frame);
+                    row.key = scratch.keys[pair.ordinal];
+                    let instance = &mut self.bundle.instances[row.frame];
+                    instance.identity = pair.identity;
+                    if let Some(inputs) = &mut instance.loop_inputs {
+                        inputs.row_key =
+                            scratch.row_keys[pair.ordinal].map(|key| (live.dags[1], key));
+                    }
+                    for &index in &row.roots {
+                        tree.retire_reset_occupant(self.bundle.nodes[index].node)
+                            .ok_or(rom::INVALID)?;
+                    }
+                    for &(index, identity) in &scratch.identities[pair.nodes.clone()] {
+                        self.bundle.nodes[index].identity = identity;
+                        self.bundle.nodes[index].projected_text_hash = None;
+                        self.recycle_node(tree, store, index);
+                        if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
+                            dirty.mark_node(index);
+                        }
+                    }
+                }
+            }
             scratch
                 .after
                 .extend_from_slice(&scratch.before[..live.first]);
@@ -845,6 +1087,7 @@ impl MountedBundle {
                     .extend(row.roots.iter().map(|&i| self.bundle.nodes[i].node));
                 scratch.rows.push(row);
             }
+            self.publish_event_values();
             scratch.after.extend_from_slice(&scratch.before[end..]);
             scratch.after.extend(
                 self.scratch
@@ -860,6 +1103,7 @@ impl MountedBundle {
                     .lifecycle
                     .reorder(live.parent, &scratch.before, &scratch.after);
             }
+            live.rebuild_routes = false;
             std::mem::swap(&mut live.rows, &mut scratch.rows);
             scratch.rows.clear();
             let key_read = self.bundle.scopes[scope].expansion.loops.start + 1;
