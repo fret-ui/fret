@@ -457,6 +457,11 @@ def check_hardened_seams(sources: dict[Path, str], errors: list[str]) -> None:
 
 
 PRIVATE_API_DEPENDENCIES = {"notify", "slotmap"}
+PLATFORM_PRIVATE_OS_DEPS = frozenset({
+    "objc2", "objc2_app_kit", "objc2_foundation", "kqueue",
+    "windows", "windows_sys", "windows_core", "windows_registry", "winsafe", "clipboard_win",
+    "wl_clipboard_rs", "x11rb", "zbus",
+})
 
 
 def rust_decl_end(tokens: list[str], groups: dict[int, int], start: int, stops: set[str]) -> int:
@@ -493,6 +498,7 @@ def parse_use_into(
     end: int,
     aliases: dict[str, tuple[str, bool]],
     globs: set[str],
+    private_deps: Container[str] = PRIVATE_API_DEPENDENCIES,
 ) -> bool:
     """Resolve one `use` tree into scope-local aliases and glob dependencies. Returns True if anything changed."""
     changed = False
@@ -517,13 +523,13 @@ def parse_use_into(
             name = parts[0]
             origin = dependency
             if origin is None:
-                if name in PRIVATE_API_DEPENDENCIES:
+                if name in private_deps:
                     origin = name
                 elif name in aliases and aliases[name][1]:
                     origin = aliases[name][0]
             if origin is not None:
                 visit(seg_start + 2, seg_end, origin, name)
-        elif dependency is not None or parts[0] in PRIVATE_API_DEPENDENCIES or (
+        elif dependency is not None or parts[0] in private_deps or (
             parts[0] in aliases and aliases[parts[0]][1]
         ):
             head = parts[0]
@@ -535,7 +541,7 @@ def parse_use_into(
             origin = dependency
             is_module = False
             if origin is None:
-                if head in PRIVATE_API_DEPENDENCIES:
+                if head in private_deps:
                     origin = head
                     is_module = True
                 else:
@@ -554,7 +560,10 @@ def parse_use_into(
     return changed
 
 
-def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
+def public_dependency_uses(
+    source: str,
+    private_deps: Container[str] = PRIVATE_API_DEPENDENCIES,
+) -> Iterator[tuple[int, str]]:
     """Scan public declarations and re-exports per lexical scope without inspecting bodies or private fields."""
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
@@ -618,7 +627,7 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
         for _ in range(len(uses) + 1):
             changed = False
             for u_start, u_end in uses:
-                if parse_use_into(tokens, groups, u_start, u_end, aliases, globs):
+                if parse_use_into(tokens, groups, u_start, u_end, aliases, globs, private_deps):
                     changed = True
             if not changed:
                 break
@@ -641,12 +650,12 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
                 name = tokens[idx]
                 if name in aliases:
                     dependency, module = aliases[name]
-                    if dependency in PRIVATE_API_DEPENDENCIES and (
+                    if dependency in private_deps and (
                         reexport or not module or tokens[idx + 1:idx + 2] == ["::"]
                     ):
                         found.add(dependency)
                     continue
-                if name in PRIVATE_API_DEPENDENCIES and (
+                if name in private_deps and (
                     reexport or tokens[idx + 1:idx + 2] == ["::"]
                 ):
                     found.add(name)
@@ -689,16 +698,34 @@ def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
             return d_end, found
 
         index = start
+        item_test = False
         while index < end:
             tok = tokens[index]
             if tok == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
                 bracket = index + 1 if tokens[index + 1] == "[" else index + 2
-                index = groups.get(bracket, bracket) + 1
+                attr_end = groups.get(bracket, bracket)
+                attr = tokens[bracket + 1:attr_end]
+                is_test_attr = attr == ["test"] or (
+                    attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+                )
+                if tokens[index + 1] == "!" and is_test_attr:
+                    return
+                if tokens[index + 1] == "[":
+                    item_test |= is_test_attr
+                index = attr_end + 1
                 continue
             is_pub, head = is_public_vis(index)
             if head >= end:
                 break
             kind = tokens[head]
+            if item_test:
+                item_test = False
+                stop = rust_decl_end(tokens, groups, head, {";", "{"})
+                if stop < end and tokens[stop] == "{" and stop in groups:
+                    index = groups[stop] + 1
+                else:
+                    index = stop + 1
+                continue
             if kind == "mod":
                 stop = rust_decl_end(tokens, groups, head, {";", "{"})
                 if stop < end and tokens[stop] == "{" and stop in groups:
@@ -763,6 +790,245 @@ def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -
             continue
         for line, dependency in public_dependency_uses(source):
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: keep {dependency} out of public API declarations")
+
+
+def check_platform_public_os_types(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """Ratchet: platform adapter crates must not expose raw OS dependency types in public APIs."""
+    for path, source in sorted(sources.items()):
+        if path.suffix != ".rs" or not path.is_relative_to(ROOT / "platform"):
+            continue
+        if not any(name in source for name in PLATFORM_PRIVATE_OS_DEPS):
+            continue
+        for line, dependency in public_dependency_uses(source, PLATFORM_PRIVATE_OS_DEPS):
+            errors.append(
+                f"{path.relative_to(ROOT).as_posix()}:{line}: keep raw OS dependency {dependency} out of public platform API declarations"
+            )
+
+
+def _split_top_level_commas(tokens: list[str]) -> list[list[str]]:
+    parts: list[list[str]] = []
+    depth = 0
+    start = 0
+    for idx, tok in enumerate(tokens):
+        if tok in {"(", "[", "{"}:
+            depth += 1
+        elif tok in {")", "]", "}"}:
+            depth -= 1
+        elif tok == "," and depth == 0:
+            if start < idx:
+                parts.append(tokens[start:idx])
+            start = idx + 1
+    if start < len(tokens):
+        parts.append(tokens[start:])
+    return parts
+
+
+def _missing_docs_lint_items(attr: list[str], *, levels: set[str]) -> list[str]:
+    """Return offending or matching lint names from an attribute token list (unwrapping cfg_attr)."""
+    if len(attr) < 3 or attr[1] != "(" or attr[-1] != ")":
+        return []
+    head = attr[0]
+    inner = attr[2:-1]
+    if head == "cfg_attr":
+        args = _split_top_level_commas(inner)
+        if len(args) < 2 or production_cfg(args[0]) is False:
+            return []
+        hits: list[str] = []
+        for nested in args[1:]:
+            hits.extend(_missing_docs_lint_items(nested, levels=levels))
+        return hits
+    if head not in levels:
+        return []
+    found: list[str] = []
+    for entry in _split_top_level_commas(inner):
+        if "=" in entry:
+            continue
+        lint_name = "".join(entry)
+        leaf = entry[-1] if entry else ""
+        if leaf == "missing_docs" or lint_name == "warnings":
+            found.append(f"{head}({lint_name})")
+    return found
+
+
+def has_crate_missing_docs_lint(source: str) -> bool:
+    """Return True if the crate root enables unconditional #![warn/deny/forbid(missing_docs)]."""
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    index = 0
+    while index + 2 < len(tokens) and tokens[index:index + 3] == ["#", "!", "["]:
+        bracket = index + 2
+        end = groups.get(bracket)
+        if end is None:
+            break
+        attr = tokens[bracket + 1:end]
+        if attr[:1] != ["cfg_attr"] and any(
+            item.endswith("(missing_docs)") or "::missing_docs)" in item
+            for item in _missing_docs_lint_items(attr, levels={"warn", "deny", "forbid"})
+        ):
+            return True
+        index = end + 1
+    return False
+
+
+def missing_docs_suppression_lines(source: str) -> list[tuple[int, str]]:
+    """Return (line, attr) for any production allow/expect of missing_docs or warnings."""
+    if not any(marker in source for marker in ("missing_docs", "warnings")):
+        return []
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    violations: list[tuple[int, str]] = []
+
+    def skip_item(index: int, end: int) -> int:
+        semicolon_item = tokens[index] in {"use", "static", "let"} or (
+            tokens[index] == "const" and tokens[index + 1:index + 2] not in (["fn"], ["unsafe"], ["extern"])
+        )
+        if not semicolon_item and tokens[index] in {
+            "impl", "fn", "struct", "enum", "trait", "union", "type", "extern", "const", "unsafe", "async",
+        }:
+            delimiter = rust_decl_end(tokens, groups, index, {"{", ";"})
+            return min(groups.get(delimiter, delimiter) + 1, end)
+        while index < end and tokens[index] not in {";", ","}:
+            if index in groups:
+                if tokens[index] == "{" and not semicolon_item:
+                    return groups[index] + 1
+                index = groups[index]
+            index += 1
+        return index + 1
+
+    def collect_attrs(index: int, end: int, marker: list[str]) -> tuple[int, bool, list[tuple[int, list[str]]]]:
+        test_only = False
+        collected: list[tuple[int, list[str]]] = []
+        while index + len(marker) <= end and tokens[index:index + len(marker)] == marker:
+            bracket = index + len(marker) - 1
+            attr_end = groups.get(bracket)
+            if attr_end is None:
+                break
+            attr = tokens[bracket + 1:attr_end]
+            test_only |= attr == ["test"] or (
+                attr[:2] == ["cfg", "("] and production_cfg(attr[2:-1]) is False
+            )
+            collected.append((lexed[index][1], attr))
+            index = attr_end + 1
+        return index, test_only, collected
+
+    def scan(start: int, end: int, test_only: bool = False) -> None:
+        index, inner_test, inner_attrs = collect_attrs(start, end, ["#", "!", "["])
+        test_only |= inner_test
+        if not test_only:
+            for offset, attr in inner_attrs:
+                for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
+                    violations.append((offset, f"#![{hit}]"))
+        while index < end:
+            index, item_test, outer_attrs = collect_attrs(index, end, ["#", "["])
+            if index >= end:
+                break
+            if not test_only and not item_test:
+                for offset, attr in outer_attrs:
+                    for hit in _missing_docs_lint_items(attr, levels={"allow", "expect"}):
+                        violations.append((offset, f"#[{hit}]"))
+            head = index
+            if tokens[head] == "pub":
+                head += 1
+                if tokens[head:head + 1] == ["("]:
+                    head = groups.get(head, head) + 1
+            if head + 2 < end and tokens[head] == "mod":
+                body = head + 2
+                if tokens[body] == "{" and body in groups:
+                    scan(body + 1, groups[body], test_only or item_test)
+                    index = groups[body] + 1
+                    continue
+                if tokens[body] == ";":
+                    index = body + 1
+                    continue
+            if item_test:
+                index = skip_item(head, end)
+                continue
+            index += 1
+
+    scan(0, len(tokens))
+    newlines = [match.start() for match in re.finditer("\n", source)] if violations else []
+    return [(bisect_right(newlines, offset) + 1, issue) for offset, issue in violations]
+
+
+PUBLISHABLE_DOC_MANIFESTS = (
+    "Cargo.toml",
+    "kits/Cargo.toml",
+    "editors/tree-sitter-fret/Cargo.toml",
+)
+
+
+def check_publishable_missing_docs(
+    cargo: CargoQueries,
+    files: SourceFiles,
+    errors: list[str],
+    *,
+    metadata_cache: Mapping[str, dict] | None = None,
+    failed_manifests: Container[str] = (),
+) -> int:
+    """Ratchet: every publishable library crate enforces missing_docs with zero production exemptions."""
+    checked = 0
+    for manifest in PUBLISHABLE_DOC_MANIFESTS:
+        if manifest in failed_manifests:
+            continue
+        meta = metadata_cache.get(manifest) if metadata_cache is not None else None
+        if meta is None:
+            try:
+                meta = json.loads(cargo.output(
+                    "metadata", "--no-deps", "--format-version", "1", "--locked",
+                    "--manifest-path", manifest,
+                ))
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                errors.append(f"{manifest}: could not inspect publishable libraries for missing_docs: {error}")
+                continue
+        members = set(meta.get("workspace_members", ()))
+        for pkg in sorted(meta.get("packages", ()), key=lambda item: item["name"]):
+            if pkg["id"] not in members:
+                continue
+            publish = pkg.get("publish")
+            if publish is not None and not publish:
+                continue
+            for target in pkg.get("targets", ()):
+                if not (set(target.get("kind", ())) & {"lib", "proc-macro"}):
+                    continue
+                raw_src = target.get("src_path")
+                if not raw_src:
+                    continue
+                src_path = Path(raw_src).resolve()
+                checked += 1
+                rel = src_path.relative_to(ROOT).as_posix() if src_path.is_relative_to(ROOT) else str(src_path)
+                root_source = files.read(src_path)
+                if not has_crate_missing_docs_lint(root_source):
+                    errors.append(
+                        f"{rel}: publishable library {pkg['name']} must enable #![warn(missing_docs)] or #![deny(missing_docs)]"
+                    )
+                tree_sources = files.rust_sources(src_path.parent)
+                resolved_sources = {path.resolve(): text for path, text in tree_sources.items()}
+                resolved_sources.setdefault(src_path, root_source)
+                # Walk reachable production modules starting from src_path so #[cfg(test)] files stay exempt.
+                pending = [(src_path, False)]
+                visited: set[tuple[Path, bool]] = set()
+                production_files: set[Path] = set()
+                while pending:
+                    current, is_test = pending.pop()
+                    if (current, is_test) in visited or current not in resolved_sources:
+                        continue
+                    visited.add((current, is_test))
+                    if not is_test:
+                        production_files.add(current)
+                    _, children = scan_production_rust_file(
+                        current, resolved_sources[current], resolved_sources, lambda *_: None,
+                    )
+                    for child, child_test in children:
+                        pending.append((child, is_test or child_test))
+                for prod_file in sorted(production_files):
+                    for line, issue in missing_docs_suppression_lines(resolved_sources[prod_file]):
+                        prod_rel = prod_file.relative_to(ROOT).as_posix() if prod_file.is_relative_to(ROOT) else str(prod_file)
+                        errors.append(
+                            f"{prod_rel}:{line}: publishable library {pkg['name']} forbids {issue} in production code"
+                        )
+    return checked
 
 
 RustSourceRule = Callable[[Path, list[str], dict[int, int], int], str | None]
@@ -4082,7 +4348,7 @@ def check_platform_nextest(members: set[str], workflow: str, errors: list[str]) 
 
 def check_workspace(
     cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str],
-    files: SourceFiles | None = None,
+    files: SourceFiles | None = None, metadata_cache: dict[str, dict] | None = None,
 ) -> dict[str, dict[str, str]]:
     files = files or SourceFiles()
     root_path = ROOT / manifest
@@ -4106,6 +4372,8 @@ def check_workspace(
     meta = json.loads(cargo.output(
         "metadata", "--locked", "--all-features", "--format-version", "1", "--manifest-path", manifest,
     ))
+    if metadata_cache is not None:
+        metadata_cache[manifest] = meta
     members = set(meta["workspace_members"])
     packages = {pkg["name"]: pkg for pkg in meta["packages"] if pkg["id"] in members}
     if manifest == "Cargo.toml":
@@ -6345,8 +6613,10 @@ def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
     check_compiler_type_labels(compiler_sources, errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
+    platform_sources = files.rust_sources(ROOT / "platform")
     check_host_sources(host_sources, errors)
-    check_host_concurrency_hygiene({**host_sources, **files.rust_sources(ROOT / "platform")}, errors)
+    check_host_concurrency_hygiene({**host_sources, **platform_sources}, errors)
+    check_platform_public_os_types(platform_sources, errors)
     base_sources = files.rust_sources(ROOT / "crates/fret-base/src")
     check_base_seat_hygiene(base_sources, errors)
     controls = base_sources.copy()
@@ -6375,6 +6645,8 @@ def main() -> int:
     files = SourceFiles()
     errors: list[str] = []
     requirements = []
+    metadata_cache: dict[str, dict] = {}
+    failed_manifests: set[str] = set()
     print("Fret Layering & Boundary Report:")
     for manifest, allowed in (
         ("Cargo.toml", ALLOWED_INTERNAL_DEPS),
@@ -6401,8 +6673,9 @@ def main() -> int:
         ),
     ):
         try:
-            requirements.append(check_workspace(cargo, manifest, allowed, errors, files))
+            requirements.append(check_workspace(cargo, manifest, allowed, errors, files, metadata_cache))
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            failed_manifests.add(manifest)
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
     check_dependency_versions(requirements, errors)
@@ -6426,6 +6699,9 @@ def main() -> int:
     check_legacy_rust_symbols(legacy_sources, errors)
     check_host_ime_sources(legacy_sources, errors)
     check_compiled_abi_sources(legacy_sources, errors)
+    check_publishable_missing_docs(
+        cargo, files, errors, metadata_cache=metadata_cache, failed_manifests=failed_manifests,
+    )
 
     # Enforce explicit allowlisted built-in WGSL manifest in fret-wgpu (ADR-0002 / ADR-0022)
     actual_wgsl = collect_shader_paths()

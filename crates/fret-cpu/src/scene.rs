@@ -412,7 +412,7 @@ impl Scene {
                 let ring_visible = |caster| {
                     let clip = draw
                         .clip
-                        .map_or_else(|| scope_clip, |id| self.clips[id].surface_bounds);
+                        .map_or(scope_clip, |id| self.clips[id].surface_bounds);
                     clip.intersection(draw.space.world.bounds(caster)).is_some()
                 };
                 let Some(quad) = Quad::new(

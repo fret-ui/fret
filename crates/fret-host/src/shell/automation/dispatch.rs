@@ -592,8 +592,8 @@ fn motion(ui: &HostedSurface) -> (bool, Vec<String>) {
             reasons.push(source.reason);
         }
         for lease in snapshot.leases {
-            settled &= lease.lease.demand == WakeDemand::Parked;
-            reasons.push(lease.lease.reason);
+            settled &= lease.lease().demand() == WakeDemand::Parked;
+            reasons.push(lease.lease().reason());
         }
         reasons.sort_unstable();
         reasons.dedup();

@@ -1,6 +1,6 @@
 # ADR-0026: Platform Adapter Layer, OS IME Boundaries, and Cross-Platform Menu Policy
 
-- **Status**: Accepted (updated 2026-12-31 for cross-platform menu bar & IME parity baseline)
+- **Status**: Accepted (updated 2027-01-01 for complete 3-OS native isolation, menu bar & IME parity baseline)
 - **Date**: 2026-12-23
 
 ## Context and Decision Drivers
@@ -26,13 +26,46 @@
 
 ## Decision Outcome
 
-Place OS bindings in per-OS crates under `platform/` (`fret-platform-windows`,
+Place all raw OS bindings in per-OS crates under `platform/` (`fret-platform-windows`,
 `fret-platform-macos`, `fret-platform-linux`). Platform crates never depend on
 internal Fret crates (`crates/` or `kits/`): `fret-host` depends unidirectionally
 on the active OS adapter, owns window/surface/revision state and command routing,
-and retains `#![forbid(unsafe_code)]`. Each platform crate audits every unsafe
-OS call and exposes safe, non-reentrant Rust APIs. The `ffi/` layer owns outward
-C ABI exports.
+and retains `#![forbid(unsafe_code)]`. `fret-platform-linux` also keeps
+`#![forbid(unsafe_code)]`, while `fret-platform-windows` and `fret-platform-macos`
+isolate and audit every unsafe OS call behind `unsafe_op_in_unsafe_fn = "deny"`
+and expose safe, non-reentrant Rust APIs. The `ffi/` layer owns outward C ABI
+exports.
+
+### Complete 3-OS native isolation
+
+No raw OS crate (`objc2`, `objc2-app-kit`, `objc2-foundation`, `kqueue`,
+`windows`, `windows-sys`, `windows-registry`, `winsafe`, `clipboard-win`,
+`wl-clipboard-rs`, `x11rb`, `zbus`) may appear in any dependency section
+(normal, build, dev, target-gated, or renamed) of `crates/fret-host/Cargo.toml`:
+
+- **macOS (`platform/fret-platform-macos`)**: Owns AppKit `NSTextInputClient`
+  IME, `NSMenu` global/context menus, `NSOpenPanel`/`NSSavePanel` file dialogs,
+  `NSPasteboard` MIME clipboard (typed `ReadError`, `autoreleasepool`),
+  accessibility/environment queries, lock-key state, logical desktop monitor
+  work areas & `isFlipped()` drop hit-testing, window chrome/focus helpers, and
+  optional `kqueue` atomic-save watching (`hot-reload` feature with 500ms
+  bounded `fret-reaper`).
+- **Windows (`platform/fret-platform-windows`)**: Owns Win32 IMM32 IME
+  subclassing, COM STA file dialogs, `clipboard-win` MIME formats,
+  `windows-registry` preferences/text-scale queries, lock-key queries,
+  non-reentrant TLS thread-timer primitives for `ModalRedraw`, monitor work
+  areas, process helpers, and window chrome/drop helpers.
+- **Linux (`platform/fret-platform-linux`, `#![forbid(unsafe_code)]`)**: Owns
+  opaque X11 session/RandR/CRTC/drop queries, persistent Wayland/X11
+  `MimeClipboard` (16-INCR cap and 500ms bounded `fret-reaper`), Wayland
+  surrounding-text clipping, and `zbus` XDG Portal preferences & `FileChooser`
+  with wakeable `PortalCancelToken` and unique-owner `Close`.
+
+Mechanical boundaries in `tools/check_boundaries.py` enforce all three
+invariants continuously: raw OS crates are forbidden in `crates/fret-host`,
+raw OS dependency types cannot leak into `platform/*` public APIs, and host
+concurrency hygiene (no blocking `Drop::join()` or `.lock().ok()`) applies to
+both `crates/fret-host` and `platform/*`.
 
 ### OS IME parity baseline
 

@@ -2302,6 +2302,7 @@ class BoundaryReportTests(unittest.TestCase):
                 "kits/Cargo.toml": f"kits/{name}/Cargo.toml",
                 "fuzz/Cargo.toml": manifest,
                 "examples/settings-starter/Cargo.toml": manifest,
+                "editors/tree-sitter-fret/Cargo.toml": manifest,
             }
             if name in check_boundaries.PLATFORM_ADAPTER_CRATES and manifest == "Cargo.toml":
                 paths[manifest] = f"platform/{name}/Cargo.toml"
@@ -2333,7 +2334,10 @@ class BoundaryReportTests(unittest.TestCase):
                 manifest = "Cargo.toml"
             elif Path(manifest).is_absolute() and "backend-cpu" in command:
                 manifest = "examples/settings-starter/Cargo.toml"
-            members = self.workspaces.get(manifest, {"fret-settings-starter": set()})
+            members = self.workspaces.get(
+                manifest,
+                {"tree-sitter-fret": set()} if manifest == "editors/tree-sitter-fret/Cargo.toml" else {"fret-settings-starter": set()},
+            )
             packages = [package(name, manifest) for name in members]
             result = {"packages": packages, "workspace_members": list(members)}
             if "--no-deps" not in command:
@@ -3828,6 +3832,90 @@ class BoundaryReportTests(unittest.TestCase):
                 verify_tool.check_wasm_kits(before_target)
             with self.assertRaises(RuntimeError):
                 verify_tool.check_wasm_kits(after_target)
+
+
+class PublishableDocsAndPlatformApiTests(unittest.TestCase):
+    def test_all_44_publishable_libraries_enforce_missing_docs_with_zero_exemptions(self):
+        errors = []
+        checked = check_boundaries.check_publishable_missing_docs(
+            check_boundaries.CargoQueries(),
+            check_boundaries.SourceFiles(),
+            errors,
+        )
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(checked, 44)
+
+    def test_missing_docs_root_lint_and_production_suppression_detection(self):
+        self.assertTrue(check_boundaries.has_crate_missing_docs_lint("#![warn(missing_docs)]\npub struct A;"))
+        self.assertTrue(check_boundaries.has_crate_missing_docs_lint("//! Docs.\n#![deny(clippy::all, missing_docs)]\n"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("#![cfg_attr(feature = \"docs\", warn(missing_docs))]\n"))
+        self.assertFalse(check_boundaries.has_crate_missing_docs_lint("pub struct Undocumented;"))
+
+        source = """\
+#![warn(missing_docs)]
+#![allow(missing_docs)]
+#[allow(clippy::too_many_arguments, missing_docs)]
+pub fn a() {}
+#[expect(rustdoc::missing_docs, reason = "nope")]
+pub fn b() {}
+#[cfg_attr(feature = "extra", allow(warnings))]
+pub fn c() {}
+#[cfg(test)]
+#[allow(missing_docs)]
+mod tests {
+    #![allow(missing_docs, warnings)]
+    pub fn helper() {}
+}
+#[cfg(test)]
+#[expect(warnings)]
+fn test_helper() {}
+"""
+        hits = check_boundaries.missing_docs_suppression_lines(source)
+        self.assertEqual(
+            hits,
+            [
+                (2, "#![allow(missing_docs)]"),
+                (3, "#[allow(missing_docs)]"),
+                (5, "#[expect(rustdoc::missing_docs)]"),
+                (7, "#[allow(warnings)]"),
+            ],
+        )
+
+    def test_platform_public_os_type_leak_ratchet_passes_repo_and_catches_leaks(self):
+        files = check_boundaries.SourceFiles()
+        errors = []
+        check_boundaries.check_platform_public_os_types(
+            files.rust_sources(check_boundaries.ROOT / "platform"),
+            errors,
+        )
+        self.assertEqual(errors, [])
+
+        path = check_boundaries.ROOT / "platform/fret-platform-linux/src/x11.rs"
+        source = """\
+use x11rb::protocol::xproto::Window;
+use zbus::Connection;
+pub struct PrivateWrapper(Window);
+pub fn leaked_window() -> Window { todo!() }
+pub use zbus::Error;
+pub struct BadStruct {
+    pub conn: Connection,
+}
+#[cfg(test)]
+mod tests {
+    use x11rb::protocol::xproto::Window;
+    pub fn test_only() -> Window { todo!() }
+}
+"""
+        leak_errors = []
+        check_boundaries.check_platform_public_os_types({path: source}, leak_errors)
+        self.assertEqual(
+            leak_errors,
+            [
+                "platform/fret-platform-linux/src/x11.rs:4: keep raw OS dependency x11rb out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:5: keep raw OS dependency zbus out of public platform API declarations",
+                "platform/fret-platform-linux/src/x11.rs:7: keep raw OS dependency zbus out of public platform API declarations",
+            ],
+        )
 
 
 if __name__ == "__main__":

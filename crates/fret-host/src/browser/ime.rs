@@ -268,8 +268,8 @@ impl ImeProxy {
         let query = tree.ime_query_for_seat(root, self.seat, text)?;
         let edit = tree.text_edit(query.node)?;
         let config = edit.config()?;
-        let input_mode = config.input_mode.map_or_else(
-            || match query.purpose {
+        let input_mode = config.input_mode.map_or(
+            match query.purpose {
                 ImePurpose::Normal | ImePurpose::Password => "text",
                 ImePurpose::Number => "numeric",
                 ImePurpose::Decimal => "decimal",
