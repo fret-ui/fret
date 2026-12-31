@@ -31,6 +31,12 @@ pub(super) struct Fixture {
     font: &'static str,
     locale: &'static str,
     rtl: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reduced_motion: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    coarse: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) allow_infinite_motion: bool,
     pseudo_l10n: bool,
     pub(super) frames: u32,
     pub(super) sampled_frames: u32,
@@ -76,6 +82,9 @@ impl Fixture {
             font: "Noto Sans",
             locale,
             rtl: options.rtl,
+            reduced_motion: options.reduced_motion,
+            coarse: options.coarse,
+            allow_infinite_motion: options.allow_infinite_motion,
             pseudo_l10n: options.pseudo_l10n,
             // The follow-up frames also flush bindings that sample the preceding layout.
             frames: 3,
@@ -113,6 +122,8 @@ impl Fixture {
             PreviewTheme::Light => ColorScheme::Light,
             PreviewTheme::Dark | PreviewTheme::HighContrast => ColorScheme::Dark,
         });
+        env.pointer_coarse = self.coarse;
+        env.reduced_motion = self.reduced_motion.then_some(true);
         env.high_contrast = matches!(self.theme, PreviewTheme::HighContrast);
         env
     }

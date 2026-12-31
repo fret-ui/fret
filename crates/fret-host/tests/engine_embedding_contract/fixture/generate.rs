@@ -26,7 +26,14 @@ fn generate_overlay_bytes() -> Vec<u8> {
 
 #[test]
 fn overlay_bytes_are_reproducible() {
-    assert_eq!(generate_overlay_bytes(), include_bytes!("overlay.fretpak"));
+    let bytes = generate_overlay_bytes();
+    if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fret-host/tests/engine_embedding_contract/fixture/overlay.fretpak");
+        std::fs::write(path, &bytes).unwrap();
+        return;
+    }
+    assert_eq!(bytes, include_bytes!("overlay.fretpak"));
 }
 
 #[cfg(not(test))]

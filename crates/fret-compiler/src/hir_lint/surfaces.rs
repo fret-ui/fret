@@ -90,16 +90,21 @@ fn unlabelled(
     let tag = sema::nominal_name(b, n.tag).unwrap_or_default();
     if matches!(tag.as_str(), "button" | "toggle" | "base_button") {
         return !body_nodes(b, n).iter().any(|&h| {
-            b.nodes()
-                .get(h)
-                .and_then(|n| sema::nominal_name(b, n.tag))
-                .is_some_and(|tag| {
+            b.nodes().get(h).is_some_and(|child| {
+                sema::nominal_name(b, child.tag).is_some_and(|tag| {
                     Controller::for_node_tag(&tag).is_some()
                         || u.resolve(owner.file, &tag).is_some_and(|sym| {
                             u.component_contract(sym.owner)
                                 .is_some_and(|c| c.wraps.is_some())
+                                || layout::component_action(
+                                    u,
+                                    sym.owner,
+                                    body_nodes(b, child).is_empty(),
+                                    0,
+                                )
                         })
                 })
+            })
         });
     }
     u.resolve(owner.file, &tag)

@@ -617,6 +617,31 @@ impl ExprChecker<'_> {
             | "text_decoration_thickness"
             | "text_underline_offset" => boolean,
             "max_lines" => numeric.is_some_and(|(v, _)| v < 1. || v.fract() != 0.),
+            "heading_level" => {
+                let mut invalid_leaf = false;
+                for leaf in branches(b, e) {
+                    let leaf_bool = matches!(
+                        b.exprs().get(unwrap_group(b, leaf)),
+                        Some(HirExpr::Literal(Literal::Bool(_)))
+                    );
+                    let leaf_bad = leaf_bool
+                        || number(b, leaf)
+                            .is_some_and(|(v, _)| !(1.0..=6.0).contains(&v) || v.fract() != 0.)
+                        || integer(b, leaf, env).is_some_and(|v| !(1..=6).contains(&v));
+                    if leaf_bad {
+                        if leaf != unwrap_group(b, e) {
+                            self.push_error(
+                                self.expr_span(leaf),
+                                "E205",
+                                "invalid value for heading_level",
+                            );
+                        } else {
+                            invalid_leaf = true;
+                        }
+                    }
+                }
+                invalid_leaf
+            }
             "min_lines" => {
                 numeric.is_some_and(|(v, _)| !(1.0..=64.0).contains(&v) || v.fract() != 0.)
             }
@@ -941,7 +966,19 @@ impl ExprChecker<'_> {
             }
         };
         if !valid && self.resolver.diagnostics.len() == before {
-            self.push_error(span, "E205", format!("expression type does not match its destination: invalid expression type for {key}"));
+            let found = self.resolver.types.label(ty);
+            let help = match key {
+                "bg" | "color" | "border_color" => {
+                    "Use a color literal such as `#2563eb` or a Color token.".to_owned()
+                }
+                "w" | "h" => "Use a size such as `24dp`, `.fit` or `.fill`.".to_owned(),
+                _ => format!(
+                    "Check the accepted values for `{key}` with `fret docs {}`.",
+                    tag.unwrap_or("row")
+                ),
+            };
+            self.resolver.error_at_with_help(self.owner, e, "E205",
+                format!("expression type does not match its destination: invalid expression type for {key}, found {found}"), Some(&help));
         }
         ty
     }

@@ -399,7 +399,7 @@ fn imported_and_derived_palettes_color_the_builtin_app_button() {
     fs::create_dir_all(project.join("src")).unwrap();
     fs::write(
         project.join("fret.toml"),
-        "[package]\nname = 'brand_preview'\nversion = '0.1.0'\nrole = 'app'\nentry = 'src/app-button.fret'\n\n[dependencies]\n\"@fret_ui/app\" = '1.0.0'\n",
+        "[package]\nname = 'brand_preview'\nversion = '0.1.0'\nrole = 'app'\nentry = 'src/app-button.fret'\n\n[dependencies]\n\"@fret_ui/app\" = '0.1.0'\n",
     )
     .unwrap();
     for (name, source) in [

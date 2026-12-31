@@ -602,3 +602,48 @@ export component Main() { text_input &editor(value <=> draft using .enter) }
         }
     }
 }
+
+#[test]
+fn skin_when_cascade_flag_edit_stays_on_presentation_reload_and_updates_disabled_gating() {
+    let source = r##"@fret(1)
+skin Readout {
+    opacity: 0.25
+    when .hover { opacity: 0.75 }
+}
+export component Main() {
+    col {
+        frame &sample(skin: Readout)
+        frame &idle(opacity: 0.5)
+    }
+}
+"##;
+    let revised = source.replace(".hover", ".checked");
+    let [old, next] =
+        [source, revised.as_str()].map(|s| FretBundle::compile_single_module(s).unwrap());
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let options = BundleMountOptions::default();
+    let mut mount = old.mount("Main", &mut tree, &mut store, options).unwrap();
+    let sample = mount.named_node("sample").unwrap();
+    tree.set_pseudo_state(
+        sample,
+        fret_core::PseudoState::DISABLED
+            | fret_core::PseudoState::HOVERED
+            | fret_core::PseudoState::CHECKED,
+        true,
+    );
+    mount.flush(&mut tree, &mut store).unwrap();
+    // Transient `.hover` is auto-gated while `.disabled`.
+    assert_eq!(tree.style(sample).unwrap().opacity, 0.25);
+
+    assert!(
+        mount
+            .prepare_presentation_reload(&next, "Main", &tree, &store, options)
+            .is_some()
+    );
+    mount
+        .reload(&next, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(mount.last_flush_node_count(), 1);
+    // Persistent `.checked` is not auto-gated by `.disabled` after swapping ROM.
+    assert_eq!(tree.style(sample).unwrap().opacity, 0.75);
+}

@@ -3,9 +3,7 @@ use std::ops::Range;
 use fret_render::{
     Color, DrawList, GlyphModulation, GlyphRunFlags, GlyphRunSource, PositionedGlyph, Rect,
 };
-use parley::{
-    FontVariation, FontVariations, RangedBuilder, StyleProperty, layout::GlyphRun, setting::Tag,
-};
+use parley::{FontVariations, RangedBuilder, StyleProperty, layout::GlyphRun};
 use smallvec::SmallVec;
 
 use crate::text::{
@@ -23,6 +21,7 @@ use super::{RevealGroup, StyleBudget};
 pub(super) fn push_span_metrics(
     builder: &mut RangedBuilder<'_, Brush>,
     spans: &[LayoutSpan<'_>],
+    base: ResolvedTextStyle<'_>,
     budget: &mut StyleBudget,
 ) {
     for span in spans {
@@ -53,19 +52,28 @@ pub(super) fn push_span_metrics(
         if let Some(weight) = span.weight {
             budget.push(builder, weight, range.clone());
         }
-        if let Some(variations) = span.variations {
-            let settings: SmallVec<[FontVariation; 2]> = variations
-                .iter()
-                .filter(|(_, value)| value.is_finite())
-                .map(|(tag, value)| FontVariation::new(Tag::new(tag), *value))
-                .collect();
+    }
+    // Size and variation declarations can overlap in either author order.
+    span_segments(
+        spans.iter().map(|span| (span.range.clone(), span)),
+        |span| [span.size.is_some(), span.variations.is_some()],
+        |range, [size, variations]| {
+            if size.is_none() && variations.is_none() {
+                return;
+            }
+            let settings = super::shaping_variations(
+                variations
+                    .and_then(|span| span.variations)
+                    .unwrap_or(base.font_variations),
+                size.and_then(|span| span.size).unwrap_or(base.font_size),
+            );
             budget.push(
                 builder,
                 StyleProperty::FontVariations(FontVariations::from(settings.as_slice())),
-                range.clone(),
+                range,
             );
-        }
-    }
+        },
+    );
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

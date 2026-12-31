@@ -304,11 +304,10 @@ fn metrics_inherit_and_deduplicate_with_token_provenance() {
         None
     );
 
-    let mut leaf = TextLeafPayload {
-        truncate: true,
-        max_lines: 2.try_into().ok(),
-        ..Default::default()
-    };
+    let mut leaf = TextLeafPayload::default().with(|payload| {
+        payload.truncate = true;
+        payload.max_lines = 2.try_into().ok();
+    });
     assert!(leaf.cached_text.update_if_changed("label"));
     assert_eq!(leaf.max_lines.unwrap().get(), 2);
     assert!(leaf.truncate);

@@ -1511,7 +1511,11 @@ impl UiTree {
             return false;
         }
         self.stop_scroll_motion(id)
-            | self.write_scroll(id, offset.map(f64::from), self.scroll_limit(id))
+            | self.write_scroll(
+                id,
+                self.preserve_f32_scroll_round_trip(id, offset),
+                self.scroll_limit(id),
+            )
     }
 
     /// Revision of the occupant's direct or inertial scroll writes. Reveals and layout
@@ -1693,17 +1697,18 @@ impl UiTree {
     /// axes whose offsets remain unchanged continue to own those axes.
     #[must_use]
     pub fn set_scroll_offset_for_reveal(&mut self, id: NodeId, offset: [f32; 2]) -> bool {
+        self.set_scroll_offset_for_reveal_f64(id, self.preserve_f32_scroll_round_trip(id, offset))
+    }
+
+    fn preserve_f32_scroll_round_trip(&self, id: NodeId, offset: [f32; 2]) -> [f64; 2] {
         let previous = self.scroll_offset_f64(id);
-        self.set_scroll_offset_for_reveal_f64(
-            id,
-            std::array::from_fn(|axis| {
-                if offset[axis] == previous[axis] as f32 {
-                    previous[axis]
-                } else {
-                    f64::from(offset[axis])
-                }
-            }),
-        )
+        std::array::from_fn(|axis| {
+            if offset[axis] == previous[axis] as f32 {
+                previous[axis]
+            } else {
+                f64::from(offset[axis])
+            }
+        })
     }
 
     /// Reveals caller-positioned content using an absolute logical offset at full precision.

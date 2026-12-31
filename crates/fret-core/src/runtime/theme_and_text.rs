@@ -214,9 +214,12 @@ pub struct TextShadow {
 
 /// Text options and cached bytes stored only on text leaves.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct TextLeafPayload {
     /// Ellipsizes text when it exceeds the measured line limit.
     pub truncate: bool,
+    /// Overflow elision mode (`Clip`, trailing `Ellipsis`, or `MiddleEllipsis`).
+    pub text_overflow: crate::text::TextOverflow,
     /// Maximum number of shaped lines, when capped.
     pub max_lines: Option<NonZeroU16>,
     /// Optional paint-only outline.
@@ -225,6 +228,15 @@ pub struct TextLeafPayload {
     pub text_shadow: Option<TextShadow>,
     /// Last text bytes used by the leaf's shaping cache.
     pub cached_text: CachedLeafText,
+}
+
+impl TextLeafPayload {
+    /// Mutates a leaf payload in place and returns it for fluent construction.
+    #[must_use]
+    pub fn with(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
 }
 
 /// A typography field with either a literal value or a lexical token reference.

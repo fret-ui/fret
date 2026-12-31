@@ -185,11 +185,13 @@ impl BaseRuntime {
                 source,
             };
             let owner = self.enclosing_menu(tree, control.root);
-            let select_payload = menu
-                .select_args
-                .get(&target)
-                .cloned()
-                .or_else(|| control.part_key(target).map(UiValue::from));
+            let select_payload = Some(
+                menu.select_args
+                    .get(&target)
+                    .cloned()
+                    .or_else(|| control.part_key(target).map(UiValue::from))
+                    .unwrap_or(UiValue::Null),
+            );
             let emit_owner_select = |runtime: &Self, tree: &mut UiTree| {
                 owner.and_then(|owner_id| {
                     let owner_root = runtime.controls[owner_id].root;
@@ -284,11 +286,13 @@ impl BaseRuntime {
         if menu.kind != ControlKind::MenuItem && !self.owns_menu_item_part(tree, id, target) {
             return None;
         }
-        let payload = menu
-            .select_args
-            .get(&target)
-            .cloned()
-            .or_else(|| control.part_key(target).map(UiValue::from));
+        let payload = Some(
+            menu.select_args
+                .get(&target)
+                .cloned()
+                .or_else(|| control.part_key(target).map(UiValue::from))
+                .unwrap_or(UiValue::Null),
+        );
         let origin = crate::EditOrigin {
             target,
             surface,

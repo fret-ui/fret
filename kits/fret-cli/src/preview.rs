@@ -53,8 +53,8 @@ use self::{
 
 pub(super) const USAGE: &str = "Usage: fret preview <source.fret> [--entry <component>] [--inspect] [--check] \
 [-o|--output|--out <preview.png>] [--format human|json] [--theme light|dark|high-contrast] \
-[--size <width>x<height>] [--scale <dpi-scale>] [--rtl] [--pseudo-l10n] [--data <mock.json>] \
-[--text-scale <factor>] [--input-role <role=seat>]... [--focus <key>] [--resting-border <key>] \
+[--size <width>x<height>] [--scale <dpi-scale>] [--rtl] [--reduced-motion] [--coarse] [--allow-infinite-motion] [--pseudo-l10n] [--data <mock.json>] \
+[--text-scale <factor>] [--input-role <role=seat>]... [--focus <key>|--focus-first] [--resting-border <key>] \
 [--oracle] [--trace] [--overlay <annotated.png>] \
 [--backend cpu|gpu] [--root <dir>] [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>]";
 
@@ -88,6 +88,9 @@ pub(super) struct PreviewOptions {
     pub scale: f32,
     pub theme: PreviewTheme,
     pub rtl: bool,
+    pub reduced_motion: bool,
+    pub coarse: bool,
+    pub allow_infinite_motion: bool,
     pub pseudo_l10n: bool,
     pub data: Option<Value>,
     pub backend: PreviewBackend,
@@ -124,6 +127,9 @@ impl Default for PreviewOptions {
             scale: 1.0,
             theme: PreviewTheme::default(),
             rtl: false,
+            reduced_motion: false,
+            coarse: false,
+            allow_infinite_motion: false,
             pseudo_l10n: false,
             data: None,
             backend: PreviewBackend::default(),
@@ -435,6 +441,20 @@ impl PreviewReport {
     }
 
     fn record_oracle(&mut self, mut finding: OracleFinding) {
+        if self.fixture.allow_infinite_motion
+            && finding.rule_id == "FRT-RT-008"
+            && finding.verdict == oracle::OracleVerdict::Fail
+            && let oracle::Measurements::Wake { active, idle } = &finding.measurements
+            && active
+                .as_ref()
+                .is_none_or(oracle::WakeObservation::only_repeating_motion)
+            && idle.only_repeating_motion()
+        {
+            finding.status = oracle::OracleStatus::Measured;
+            finding.severity = oracle::OracleSeverity::Info;
+            finding.verdict = oracle::OracleVerdict::NeedsReview;
+            finding.message = "Repeating animation is allowed for this preview".into();
+        }
         finding
             .repro
             .get_or_insert_with(|| self.fixture.oracle_repro());
@@ -1321,6 +1341,7 @@ fn render_entry(
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let fixture = &report.fixture;
+    tree.set_reduced_motion(options.reduced_motion);
     let warmup = fixture.frames;
     let blueprint = candidate.source();
     let locale = fixture.install_locale(&mut tree, &mut store);
@@ -1818,6 +1839,10 @@ pub(super) fn run_with_defaults(
             }
             Some("--json") => json = true,
             Some("--rtl") => options.rtl = true,
+            Some("--reduced-motion") => options.reduced_motion = true,
+            Some("--coarse") => options.coarse = true,
+            Some("--allow-infinite-motion") => options.allow_infinite_motion = true,
+            Some("--focus-first") => options.probe_first_focus = true,
             Some("--pseudo-l10n") => options.pseudo_l10n = true,
             Some("--size") => options.size = logical_size(&utf8(value()?)?)?,
             Some("--scale") => options.scale = utf8(value()?)?.parse()?,
@@ -1857,6 +1882,9 @@ pub(super) fn run_with_defaults(
         }
     }
 
+    if !skin_check && options.focus.is_some() && options.probe_first_focus {
+        return Err("choose either --focus <key> or --focus-first".into());
+    }
     let input = input.ok_or(USAGE)?;
     options.data = data.as_deref().map(read_mock).transpose()?;
     options.png = output.is_some();
@@ -1864,10 +1892,30 @@ pub(super) fn run_with_defaults(
     if options.overlay && matches!(options.backend, PreviewBackend::Gpu) {
         return Err("--overlay requires --backend cpu".into());
     }
-    let (files, input) = sources.resolve(&input)?;
+    let (mut files, input) = sources.resolve(&input)?;
+    // Official libraries may reference siblings (e.g. App -> Icons). For
+    // loose scenes, fill those gaps from the bundled registry. Explicit
+    // mounts remain authoritative and authored manifests stay unchanged.
+    if files.manifest_path().is_none()
+        && sources
+            .packages
+            .keys()
+            .any(|id| id.starts_with("@fret_ui/"))
+    {
+        files.enable_builtin_fallback();
+    }
     options.catalog = files.catalog().clone();
     let uri = files.project_uri(&input)?;
-    let project = files.compile_entry(&uri)?;
+    // Loose scenes with mounted dependencies need the same synthetic manifest
+    // as check/build, including imports reached through local re-exports.
+    let project = match files.compile_entry(&uri)? {
+        None if files.has_standalone_dependencies(&uri) => {
+            let (options, _) =
+                fret_tooling::project::standalone_check_options(files.lint_overrides());
+            Some(files.compile_standalone(&uri, &mut *files.provider()?, options)?)
+        }
+        project => project,
+    };
     if suite.is_some() {
         if options.png || matches!(options.backend, PreviewBackend::Gpu) {
             return Err(

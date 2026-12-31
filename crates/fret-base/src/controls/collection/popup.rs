@@ -464,7 +464,7 @@ impl BaseRuntime {
         if collection.select_press.is_none() {
             self.floating.select_presses.retain(|other| *other != id);
         }
-        collection.sync_bound_query(tree);
+        collection.sync_bound_query(tree, None);
         collection.sync_row_visibility(tree, control.root);
         collection.active = collection
             .selected_index(tree, &control.value_state.accepted)

@@ -1383,6 +1383,58 @@ fn disabling_or_removing_a_selected_item_recovers_within_its_roving_group() {
 }
 
 #[test]
+fn disabled_select_all_reflects_selection_and_keeps_activation_disabled() {
+    let source = RACK.replace(
+        "default_value: initial_filters",
+        "disabled: true, value: initial_filters",
+    );
+    let mut ui = Harness::new(&source, "SignalRack");
+    let all = ui.semantics("all-filters");
+    assert!(all.flags.contains(SemanticsFlags::MIXED));
+    assert!(!all.actions.contains(SemanticsActions::ACTIVATE));
+    ui.set("initial_filters", list(&["lime", "ash"]));
+    let all = ui.semantics("all-filters");
+    assert!(all.flags.contains(SemanticsFlags::CHECKED));
+    assert!(!all.actions.contains(SemanticsActions::ACTIVATE));
+}
+
+#[test]
+fn disabled_select_all_excludes_items_inside_nested_disabled_container() {
+    let source = RACK
+        .replace(
+            "default_value: initial_filters",
+            "disabled: true, value: initial_filters",
+        )
+        .replace(
+            r#"                text(
+                    "Clay",
+                    key: "clay-chip",
+                    item_key: "clay",
+                    w: 80px,
+                    disabled: true,
+                ) @wire(headless::CheckboxGroup::Item) as export part item"#,
+            r#"                col(disabled: true) {
+                    text(
+                        "Clay",
+                        key: "clay-chip",
+                        item_key: "clay",
+                        w: 80px,
+                    ) @wire(headless::CheckboxGroup::Item) as export part item
+                }"#,
+        );
+    let mut ui = Harness::new(&source, "SignalRack");
+    assert!(
+        ui.semantics("all-filters")
+            .flags
+            .contains(SemanticsFlags::MIXED)
+    );
+    ui.set("initial_filters", list(&["lime", "ash"]));
+    let all = ui.semantics("all-filters");
+    assert!(all.flags.contains(SemanticsFlags::CHECKED));
+    assert!(!all.actions.contains(SemanticsActions::ACTIVATE));
+}
+
+#[test]
 fn read_only_select_all_reflects_selection_and_keeps_activation_disabled() {
     let source = RACK.replace("default_value: initial_filters", "value: initial_filters");
     let mut ui = Harness::new(&source, "SignalRack");

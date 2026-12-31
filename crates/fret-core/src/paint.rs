@@ -543,7 +543,7 @@ struct PaintContext {
     concentric_smoothing: Option<f32>,
     space: ProjectionSpace,
     subpixel: bool,
-    layout_origin: Option<[f32; 2]>,
+    layout_origin: Option<[f64; 2]>,
     scroll_group: bool,
 }
 
@@ -557,12 +557,37 @@ struct PaintNode {
 
 impl PaintNode {
     #[inline]
-    fn rect(self, tree: &UiTree, layout_origin: Option<[f32; 2]>) -> Option<Rect> {
+    fn rect(self, tree: &UiTree, layout_origin: Option<[f64; 2]>) -> Option<Rect> {
+        self.rect_with_origin(tree, layout_origin)
+            .map(|(bounds, _)| bounds)
+    }
+
+    #[inline]
+    fn rect_with_origin(
+        self,
+        tree: &UiTree,
+        layout_origin: Option<[f64; 2]>,
+    ) -> Option<(Rect, [f64; 2])> {
         match layout_origin {
-            Some(origin) => tree
-                .exit_snapshot_bounds(self.id)
-                .or_else(|| Some(tree.local_bounds(self.id)?.translated(origin))),
-            None => tree.bounds(self.id),
+            Some(origin) => {
+                if let Some(bounds) = tree.exit_snapshot_bounds(self.id) {
+                    return Some((bounds, [f64::from(bounds.x), f64::from(bounds.y)]));
+                }
+                let local = tree.local_bounds(self.id)?;
+                let exact = [
+                    origin[0] + f64::from(local.x),
+                    origin[1] + f64::from(local.y),
+                ];
+                Some((
+                    Rect {
+                        x: exact[0] as f32,
+                        y: exact[1] as f32,
+                        ..local
+                    },
+                    exact,
+                ))
+            }
+            None => tree.bounds_with_origin(self.id),
         }
     }
 }
@@ -1925,8 +1950,8 @@ fn extract_impl<const PUBLIC: bool>(
         let flags = styles.flags[id];
         let blend_mode = tree.layer_blend_mode(id);
         let opacity = ctx.opacity * paint_opacity(flags.opacity);
-        let Some(bounds) = (opacity > 0.0 || blend_mode.clears_without_source())
-            .then(|| node.rect(tree, ctx.layout_origin))
+        let Some((bounds, exact_origin)) = (opacity > 0.0 || blend_mode.clears_without_source())
+            .then(|| node.rect_with_origin(tree, ctx.layout_origin))
             .flatten()
         else {
             index = end;
@@ -1943,7 +1968,7 @@ fn extract_impl<const PUBLIC: bool>(
             index = end;
             continue;
         }
-        let layout_origin = Some([bounds.x, bounds.y]);
+        let layout_origin = Some(exact_origin);
         let effect = has_layer_effects.then(|| tree.layer_effect(id)).flatten();
         let text_allowed = !PUBLIC || !tree.text_presentation(id).is_masked();
         let text_start = hooks.text_start(out);
@@ -2195,7 +2220,7 @@ fn extract_impl<const PUBLIC: bool>(
                     || footprints.overlap(
                         tree,
                         order,
-                        (id, bounds, sample),
+                        (id, exact_origin, sample),
                         index..end,
                         (has_transforms, grid, hooks.overlay.as_deref()),
                         (active_clip, descendant_clip, child_space),

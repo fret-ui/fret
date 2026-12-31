@@ -1431,7 +1431,12 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
     let manifest = manifest.expect("valid stories manifest");
     assert_eq!(manifest.name, "@fret_ui/stories");
     assert_eq!(manifest.role, PackageRole::Library);
-    assert_eq!(manifest.version, [1, 0, 0]);
+    let expected_version: [u16; 3] = [
+        env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap(),
+        env!("CARGO_PKG_VERSION_MINOR").parse().unwrap(),
+        env!("CARGO_PKG_VERSION_PATCH").parse().unwrap(),
+    ];
+    assert_eq!(manifest.version, expected_version);
     assert_eq!(
         manifest
             .dependencies

@@ -665,21 +665,43 @@ impl UiTree {
         &mut self,
         id: NodeId,
         bindings: &[(SmolStr, WriteBinding)],
-        changed: bool,
     ) -> bool {
-        if !self.editor_readbacks.staging || self.current_text_edit(id).is_none() {
+        if !self.editor_readbacks.staging {
             return false;
         }
+        let Some(current_generation) = self
+            .current_text_edit(id)
+            .map(|edit| edit.settlement.binding_generation)
+        else {
+            return false;
+        };
         let Some(owner) = self.occupant_id(id) else {
             return false;
         };
-        if !changed && !self.editor_readbacks.rebinds.contains_key(&owner) {
-            return false;
+        let committed_bindings = self.committed_write_bindings(id);
+        if committed_bindings == bindings {
+            self.editor_readbacks.rebinds.remove(&owner);
+            return true;
         }
-        let generation = if changed {
-            next_identity()
+        let value_binding = |slice: &[(SmolStr, WriteBinding)]| {
+            slice
+                .iter()
+                .rev()
+                .find_map(|(name, binding)| (name == "value").then_some(*binding))
+        };
+        let committed_value = value_binding(committed_bindings);
+        let next_value = value_binding(bindings);
+        let generation = if next_value == committed_value {
+            current_generation
+        } else if let Some(existing) = self
+            .editor_readbacks
+            .rebinds
+            .get(&owner)
+            .filter(|staged| value_binding(&staged.bindings) == next_value)
+        {
+            existing.generation
         } else {
-            self.editor_readbacks.rebinds[&owner].generation
+            next_identity()
         };
         self.editor_readbacks.rebinds.insert(
             owner,

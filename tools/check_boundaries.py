@@ -1210,12 +1210,19 @@ def fret_node_header(
     if args is not None:
         index = groups[args] + 1
     while index < len(tokens):
-        if tokens[index] == "@" and index + 2 in groups and tokens[index + 2] == "(":
-            end = groups[index + 2]
-            if (tokens[index + 1] == "wire" and end == index + 8
-                    and tokens[index + 3:index + 5] == ["headless", "::"] and tokens[index + 6] == "::"):
-                wire = tokens[index + 7]
-            index = end + 1
+        if tokens[index] == "@":
+            if index + 2 in groups and tokens[index + 2] == "(":
+                end = groups[index + 2]
+                if (tokens[index + 1] == "wire" and end == index + 8
+                        and tokens[index + 3:index + 5] == ["headless", "::"] and tokens[index + 6] == "::"):
+                    wire = tokens[index + 7]
+                index = end + 1
+            elif index + 1 < len(tokens) and tokens[index + 1].isidentifier():
+                index += 2
+            else:
+                break
+        elif tokens[index] == "state_scope" and index + 1 < len(tokens) and tokens[index + 1].isidentifier():
+            index += 2
         elif tokens[index] == "as":
             index += 2 if tokens[index + 1:index + 2] == ["export"] else 1
             if tokens[index:index + 1] != ["part"]:
@@ -1314,7 +1321,7 @@ def fret_component_issues(
                 previous == ">" and tokens[statement] in FRET_NON_NODE_BLOCKS | FRET_CONTROL_FLOW
             )
             if (index == start or previous in {";", "}"} or (
-                index in breaks and not continued_expr and token not in {"{", "as", "@"}
+                index in breaks and not continued_expr and token not in {"{", "as", "@", "state_scope"}
             )):
                 statement = index
                 if studio and token == "let" and tokens[index + 1].isidentifier():
@@ -2722,10 +2729,6 @@ EXISTING_LITERAL_SEAMS = {
     },
     "crates/fret-core/src/runtime/theme_and_text.rs": {
         "NodeTypographySlots": "metrics_id : u32, color_ink : InkSlotId",
-        "TextLeafPayload": (
-            "truncate : bool, max_lines : Option < NonZeroU16 >, text_outline : Option < TextOutline >, "
-            "text_shadow : Option < TextShadow >, cached_text : CachedLeafText"
-        ),
         "TextOutline": "width : f32, color : InkSlotId",
         "TextShadow": "offset : [ f32 ; 2 ], blur : f32, color : InkSlotId",
         "ThemeScopeDiff": "paint : bool, metrics : [ u64 ; 4 ], layout : [ u64 ; 4 ]",
@@ -4203,7 +4206,7 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
 def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 635),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 634),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

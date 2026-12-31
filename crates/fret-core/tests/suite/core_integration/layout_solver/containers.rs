@@ -290,6 +290,30 @@ fn fixed_stack_track_aligns_to_the_box_when_another_child_overflows() {
 }
 
 #[test]
+fn contents_projection_preserves_fractional_offsets_below_a_large_origin() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, topology(Row, Fr(1.0), Fr(1.0)));
+    let sibling = child(&mut tree, root, fixed(0.125, 10.0));
+    let wrapper = child(
+        &mut tree,
+        root,
+        fixed(10., 10.).with(|s| s.display_mode = DisplayMode::Contents),
+    );
+    let item = child(&mut tree, wrapper, fixed(10., 10.));
+    tree.layout(pass(150., 80.));
+    let mut bounds = tree.bounds(root).unwrap();
+    bounds.x = 16_777_216.0;
+    tree.node_mut(root).unwrap().set_bounds(bounds).unwrap();
+    for parent in [root, sibling] {
+        let point = tree
+            .parent_affine(item, Some(parent))
+            .unwrap()
+            .point([0.0; 2]);
+        assert_eq!(point[0], 0.125);
+    }
+}
+
+#[test]
 fn display_contents_uses_one_layout_paint_hit_and_semantics_geometry() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, topology(Row, Fr(1.0), Fr(1.0)));

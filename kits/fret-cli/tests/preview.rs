@@ -62,6 +62,53 @@ fn builtin_hud_mounts_with_explicit_roles_and_points_at_unmapped_directive() {
 }
 
 #[test]
+fn scratch_manifest_follows_bare_selective_and_reexported_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("library");
+    fs::create_dir_all(library.join("src")).unwrap();
+    fs::write(
+        library.join("fret.toml"),
+        r#"[package]
+name = "@test/widgets"
+version = "1.0.0"
+role = "library"
+fret = "1"
+entry = "src/lib.fret"
+[exports]
+"." = "src/lib.fret"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        library.join("src/lib.fret"),
+        "@fret(1)\nexport component Chip() { row() }\n",
+    )
+    .unwrap();
+    let path = dir.path().join("scene.fret");
+    let mount = format!("@test/widgets={}", library.display());
+    for declaration in ["import", "import { Chip } from", "export { Chip } from"] {
+        fs::write(
+            &path,
+            format!(
+                "@fret(1)\n{declaration} \"@test/widgets\"\nexport component Main() {{ row() }}\n"
+            ),
+        )
+        .unwrap();
+        let report = preview(
+            &[
+                path.to_str().unwrap(),
+                "--package",
+                &mount,
+                "--entry",
+                "Main",
+            ],
+            true,
+        );
+        assert_eq!(phase(&report, "mount"), "passed", "{report}");
+    }
+}
+
+#[test]
 fn preview_reports_a_limited_entry_and_requested_png_failure() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("entry.fret");
@@ -1032,6 +1079,10 @@ export component Main() {
     let wake = &persistent["oracle"]["findings"][0];
     assert_eq!(wake["verdict"], "fail");
     assert_eq!(wake["repro"]["sampled_frames"], 117);
+    let mut allowed = args.to_vec();
+    allowed.push("--allow-infinite-motion");
+    let looping = preview(&allowed, true);
+    assert_eq!(looping["oracle"]["findings"][0]["status"], "measured");
 }
 
 #[test]
@@ -1095,6 +1146,25 @@ export component Main() {
         "            when .focus_visible { border_color: #fff }\n            text(\"Save\"",
     );
     fs::write(&focus_path, with_ring).unwrap();
+    let first = preview(
+        &[
+            focus_path.to_str().unwrap(),
+            "--size=160x80",
+            "--focus-first",
+            "--reduced-motion",
+            "--coarse",
+        ],
+        true,
+    );
+    assert_eq!(first["fixture"]["reduced_motion"], true);
+    assert_eq!(first["fixture"]["coarse"], true);
+    assert!(
+        first["oracle"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule_id"] == "drawlist-focus-indicator" && f["verdict"] == "pass")
+    );
     let passed_focus = preview(
         &[
             "--check",

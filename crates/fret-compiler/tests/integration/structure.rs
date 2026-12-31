@@ -53,6 +53,119 @@ fn clean(output: &CompileOutput) {
     );
 }
 
+fn expects_help(output: &CompileOutput, code: &str, hint: &str) {
+    assert!(output.fretb.is_none());
+    assert!(
+        !output.diagnostics.iter().any(|d| d.code == "E608"),
+        "{:#?}",
+        output.diagnostics
+    );
+    assert!(
+        output.diagnostics.iter().any(|d| d.code == code
+            && d.span.is_some()
+            && d.suggestion.as_deref().is_some_and(|s| s.contains(hint))),
+        "{:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn qualified_calls_are_resolved_before_encoding() {
+    for source in [
+        "skin PaintIt { when .hover { bg: brand::solid_selection() } }\nexport component Main() { row(skin: PaintIt) }",
+        "export component Main() { row(bg: brand::solid_selection()) }",
+        "skin PaintIt { ...brand::Accent }\nexport component Main() { row(skin: PaintIt) }",
+    ] {
+        expects_help(&app(source), "E202", "as brand");
+    }
+    let mut fs = app_fs(
+        r#"import "./accent.fret" as brand
+skin PaintIt { when .hover { bg: brand::solid_selection() } }
+export component Main() { row(skin: PaintIt) }"#,
+        "",
+    );
+    module(
+        &mut fs,
+        "app/src/accent.fret",
+        "export fn solid_selection() -> Color = #112233",
+    );
+    let output = compile_package(&fs, "app", None, &CompileOptions::default());
+    clean(&output);
+    assert!(output.fretb.is_some());
+}
+
+#[test]
+fn list_index_is_a_second_pattern() {
+    let source = r#"export component Main(items: List<String>) {
+        col { for (item, index) in items key item { text(item) } }
+    }"#;
+    expects_help(
+        &app(source),
+        "E205",
+        "remove the parentheses: for item, index in",
+    );
+    let output = app(&source.replace("(item, index)", "item, index"));
+    clean(&output);
+    assert!(output.fretb.is_some());
+}
+
+#[test]
+fn misplaced_fill_and_skin_spread_explain_the_allowed_structure() {
+    for (source, help) in [
+        (
+            "export component Main() { Card { text(\"body\"); fill prefix { row() } } }",
+            "fill { ... }",
+        ),
+        (
+            "skin Panel(on: Bool) { match on { true => { ...Accent }, false => { bg: #fff }, } }",
+            "skin: [cond ? SkinA : SkinB]",
+        ),
+    ] {
+        let mut fs = app_fs("", "");
+        fs.insert_text("app/src/main.fret", format!("@fret(1)\n{source}\n"));
+        let output = compile_package(&fs, "app", None, &CompileOptions::default());
+        expects_help(&output, "E101", help);
+    }
+}
+
+#[test]
+fn common_authoring_errors_explain_the_repair() {
+    expects_help(
+        &app(
+            "enum Tone { Plain, Shade(Bool) }\nskin Surface(tone: Tone = .Plain) { bg: #fff }\nexport component Main() { row(skin: Surface) }",
+        ),
+        "E416",
+        "without payloads",
+    );
+    expects_help(
+        &app("export component Main() { let edge: Length = true; row(w: edge) }"),
+        "E205",
+        "8dp",
+    );
+    expects_help(
+        &app("export component App() { row { col(...root) } }"),
+        "E411",
+        "sole flow root",
+    );
+    expects_help(
+        &app("component Child() { row }\nexport component App() { Child(w: 120dp) }"),
+        "E412",
+        "Props",
+    );
+    expects_help(
+        &app(
+            "export component Main() { row { row &peer; row { when &peer.hover { bg: #fff } } } }",
+        ),
+        "E310",
+        "state_scope",
+    );
+    expects_help(
+        &app(r#"export component Main(x: String) { text(t("msg", label: x)) }"#),
+        "E607",
+        "args: { label: x }",
+    );
+}
+
 #[test]
 fn wrapped_components_require_one_root_and_one_declared_spread_at_that_root() {
     for (params, body, code) in [

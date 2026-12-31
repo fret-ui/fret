@@ -1175,6 +1175,12 @@ impl UiTree {
         self.retire_pseudo_input(id, changed);
     }
 
+    /// Returns the locally authored pseudo-state bits without inherited or controller projections.
+    #[must_use]
+    pub fn authored_pseudo_state(&self, id: NodeId) -> P {
+        self.local_pseudo.get(id).copied().unwrap_or_default()
+    }
+
     /// Resolves a node's effective pseudo-state as if its locally authored bits in
     /// `authored_mask` were replaced by `authored_bits`, preserving inherited states,
     /// read-only text rules, open layer state, and controller state ownership without mutating the tree.

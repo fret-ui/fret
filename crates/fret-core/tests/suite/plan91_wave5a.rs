@@ -1705,18 +1705,17 @@ fn projected_outline_and_shadow_keep_the_leaf_theme() {
     let (mut tree, root, _, fill) = projection();
     assert!(tree.set_node_text_leaf_options(
         fill,
-        TextLeafPayload {
-            text_outline: Some(TextOutline {
+        TextLeafPayload::default().with(|payload| {
+            payload.text_outline = Some(TextOutline {
                 width: 2.,
-                color: token_ink()
-            }),
-            text_shadow: Some(TextShadow {
+                color: token_ink(),
+            });
+            payload.text_shadow = Some(TextShadow {
                 offset: [1., 1.],
                 blur: 0.,
-                color: token_ink()
-            }),
-            ..Default::default()
-        }
+                color: token_ink(),
+            });
+        })
     ));
     let mut text = TextLayoutCache::new();
     assert_eq!(text.register_font_bytes(font_test_data::AHEM), 1);

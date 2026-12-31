@@ -1367,6 +1367,7 @@ struct MountedImage {
     globals: FxHashMap<u16, UiValue>,
     record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
     tags: Vec<crate::patch::TagSpec>,
+    admitted_outputs: Arc<FxHashSet<(SmolStr, SmolStr, u16)>>,
     sandbox: Option<Sandbox>,
     sandbox_surface: Option<NodeId>,
     sandbox_gpu: GpuAdmissionBudget,
@@ -2041,6 +2042,14 @@ impl FretBundle {
                 globals: FxHashMap::default(),
                 record_fields,
                 tags: tags.to_vec(),
+                admitted_outputs: prior
+                    .filter(|(mount, reconcile)| {
+                        !reconcile.mode.replaces_image()
+                            && self.same_image(&mount.bundle.program)
+                            && std::ptr::eq(tags, mount.bundle.tags.as_slice())
+                    })
+                    .map(|(mount, _)| Arc::clone(&mount.bundle.admitted_outputs))
+                    .unwrap_or_default(),
                 sandbox,
                 sandbox_surface: None,
                 sandbox_gpu: GpuAdmissionBudget::default(),

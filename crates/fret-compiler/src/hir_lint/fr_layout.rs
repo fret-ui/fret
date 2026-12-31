@@ -1706,7 +1706,7 @@ pub(super) fn text_has_safe_overflow_policy(
                 matches!(
                     x.b.exprs().get(sema::unwrap_group(x.b, x.e)),
                     Some(HirExpr::Literal(Literal::Bool(true)))
-                ) || x.dot() == Some("ellipsis")
+                ) || matches!(x.dot(), Some("ellipsis" | "middle"))
             })
         {
             truncate_true_mask |= eff;

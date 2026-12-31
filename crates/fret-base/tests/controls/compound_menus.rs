@@ -309,6 +309,32 @@ fn flush_raw(
 }
 
 #[test]
+fn unkeyed_dropdown_item_forwards_a_nullable_selection() {
+    let mut scene = AppScene::new(
+        r#"@fret(1)
+import { DropdownMenuRoot, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "@fret_ui/app"
+action picked(RowKey?)
+export component Main() {
+    DropdownMenuRoot {
+        DropdownMenuTrigger(key: "trigger", label: "Actions")
+        DropdownMenuContent {
+            DropdownMenuItem(key: "entry", label: "Inspect") {
+                on select(next) => emit picked(next)
+            }
+        }
+    }
+}
+"#,
+    );
+    scene.click(scene.node("trigger"));
+    scene.click(scene.node("entry"));
+    assert_eq!(
+        scene.action_payloads(),
+        vec![("picked".into(), Some(UiValue::Null))]
+    );
+}
+
+#[test]
 fn compound_dropdown_menu_discovers_wrapped_child_controls_inherits_close_on_select_and_renders_arrow()
  {
     let source = r#"@fret(1)

@@ -38,8 +38,9 @@ fn authored_value(prop: BuiltinProp) -> String {
         BorderGradient | TextGradient => "linear_gradient(35deg, [(#369, 0%), (#fed, 100%)])",
         AriaValuemin => "1",
         AriaValuemax => "10",
-        GridCol | GridRow | ColSpan | RowSpan | ZIndex | AriaValuenow | TabIndex | MaxLines
-        | VisibleChars | DragHandle | DragKind | MinLines | Min | Max | StretchShrink => "2",
+        GridCol | GridRow | ColSpan | RowSpan | ZIndex | AriaValuenow | TabIndex | HeadingLevel
+        | MaxLines | VisibleChars | DragHandle | DragKind | MinLines | Min | Max
+        | StretchShrink => "2",
         Id => "7",
         Wrap
         | Dense

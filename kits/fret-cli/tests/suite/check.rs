@@ -397,7 +397,7 @@ fn sandbox_mod_uses_the_public_controls_facade_under_projected_limits() {
         ),
         (
             "mod/fret.toml",
-            "[package]\nname = 'demo_patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n[dependencies]\n'@fret_ui/app' = '1.0.0'\n[mod]\ntarget = 'demo_host'\ntarget_version = '>=1.0, <2.0'\n",
+            "[package]\nname = 'demo_patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n[dependencies]\n'@fret_ui/app' = '0.1.0'\n[mod]\ntarget = 'demo_host'\ntarget_version = '>=1.0, <2.0'\n",
         ),
         (
             "mod/src/main.fret",

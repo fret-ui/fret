@@ -42,19 +42,23 @@ fn compile_fixture(source: &str) -> fret_compiler::CompileOutput {
 fn cooked_regression_fixtures_match_the_compiler() {
     let rows = include_str!("fixtures/row_pool.fret").replace("\r\n", "\n");
     let gpu = include_str!("fixtures/gpu.fret");
-    for (name, source, bytes) in [
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/binary/fixtures");
+    for (name, file, source, bytes) in [
         (
             "rows",
+            "row_pool.fretb",
             rows.clone(),
             include_bytes!("fixtures/row_pool.fretb").as_slice(),
         ),
         (
             "row paint",
+            "row_pool_paint.fretb",
             rows.replace("opacity: 0.5", "opacity: 0.25"),
             include_bytes!("fixtures/row_pool_paint.fretb").as_slice(),
         ),
         (
             "row structure",
+            "row_pool_structure.fretb",
             rows.replace(
                 "    text(title, opacity: 0.5)",
                 "    button\n    text(title, opacity: 0.75)",
@@ -63,41 +67,52 @@ fn cooked_regression_fixtures_match_the_compiler() {
         ),
         (
             "GPU quotas",
+            "gpu.fretb",
             gpu.to_owned(),
             include_bytes!("fixtures/gpu.fretb").as_slice(),
         ),
         (
             "GPU release",
+            "gpu_without_blur.fretb",
             gpu.replace("(backdrop_blur: 6px)", ""),
             include_bytes!("fixtures/gpu_without_blur.fretb").as_slice(),
         ),
         (
             "submit",
+            "submit.fretb",
             include_str!("fixtures/submit.fret").to_owned(),
             include_bytes!("fixtures/submit.fretb").as_slice(),
         ),
         (
             "journal",
+            "journal.fretb",
             include_str!("fixtures/journal.fret").to_owned(),
             include_bytes!("fixtures/journal.fretb").as_slice(),
         ),
         (
             "computed",
+            "computed.fretb",
             include_str!("fixtures/computed.fret").to_owned(),
             include_bytes!("fixtures/computed.fretb").as_slice(),
         ),
         (
             "window",
+            "window.fretb",
             include_str!("fixtures/window.fret").to_owned(),
             include_bytes!("fixtures/window.fretb").as_slice(),
         ),
         (
             "anchored placement",
+            "anchored_placement.fretb",
             include_str!("fixtures/anchored_placement.fret").to_owned(),
             include_bytes!("fixtures/anchored_placement.fretb").as_slice(),
         ),
     ] {
         let output = compile_fixture(&source);
+        if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+            std::fs::write(fixtures.join(file), output.fretb.as_deref().unwrap()).unwrap();
+            continue;
+        }
         assert!(
             output.fretb.as_deref() == Some(bytes),
             "{name}: {:?}",

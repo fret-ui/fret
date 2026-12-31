@@ -27,7 +27,7 @@ pub use interactive::{
     inspect_interactive_preference_replay, inspect_long_overlay_scrollability,
     inspect_mixed_channel_scrub, inspect_mixed_channel_step, inspect_overlay_outside_press,
     inspect_overlay_tail_reachability, inspect_proportional_lock, inspect_stale_modal_backdrop,
-    inspect_text_scale_overlay_focus, inspect_validation_persistence,
+    inspect_text_scale_overlay_focus, inspect_validation_persistence, overlay_focus_restored,
 };
 pub use layout::{
     LayoutInput, LayoutInspection, LayoutIssue, LayoutIssueKind, LayoutNode, LayoutPolicy,

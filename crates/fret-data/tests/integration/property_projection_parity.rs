@@ -2647,3 +2647,135 @@ export component Main() {
         }
     }
 }
+
+#[test]
+fn truncate_middle_and_heading_level_project_through_source_and_fretb() {
+    use fret_core::text::TextOverflow;
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let source = r#"@fret(1)
+extern readonly middle_mode: Bool
+extern readonly active_level: Int?
+export component Main() {
+    col(w: 160px) {
+        text &path_label("assets/models/hero_character_lod0.glb", w: 120px, truncate: middle_mode ? .middle : .ellipsis)
+        text &static_middle("textures/albedo_4k_bc7.dds", w: 120px, truncate: .middle)
+        text &heading_title("Section", role: .heading, heading_level: active_level)
+        text &static_heading("Page", role: .heading, heading_level: 1)
+    }
+}"#;
+    let compiled = compile(&package(source, ""));
+    assert!(
+        compiled
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
+        "{:#?}",
+        compiled.diagnostics
+    );
+    let fretb_bytes = compiled.fretb.clone().expect("compiled .fretb");
+
+    for bundle in [
+        FretBundle::compile_single_module(source).unwrap(),
+        FretBundle::from_fretb(&fretb_bytes, &MountProfile::default()).unwrap(),
+    ] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let middle = store.path("middle_mode");
+        let level = store.path("active_level");
+        assert!(store.set(middle, true.into()));
+        assert!(store.set(level, 2_i64.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[middle, level]),
+            )
+            .unwrap();
+        let path_label = mount.named_node("path_label").unwrap();
+        let static_middle = mount.named_node("static_middle").unwrap();
+        let heading_title = mount.named_node("heading_title").unwrap();
+        let static_heading = mount.named_node("static_heading").unwrap();
+
+        let opts = tree.node_text_leaf_options(static_middle).unwrap();
+        assert!(opts.truncate);
+        assert_eq!(opts.text_overflow, TextOverflow::MiddleEllipsis);
+        assert_eq!(
+            tree.node_text_leaf_options(path_label)
+                .unwrap()
+                .text_overflow,
+            TextOverflow::MiddleEllipsis
+        );
+        assert_eq!(
+            tree.semantic_node(static_heading).and_then(|s| s.level),
+            Some(1)
+        );
+        assert_eq!(
+            tree.semantic_node(heading_title).and_then(|s| s.level),
+            Some(2)
+        );
+
+        assert!(store.set(middle, false.into()));
+        assert!(store.set(level, UiValue::Null));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            tree.node_text_leaf_options(path_label)
+                .unwrap()
+                .text_overflow,
+            TextOverflow::Ellipsis
+        );
+        assert_eq!(
+            tree.semantic_node(heading_title).and_then(|s| s.level),
+            None
+        );
+    }
+
+    for bad in [
+        "@fret(1)\nexport component Main() { text(\"Bad\", role: .heading, heading_level: 0) }\n",
+        "@fret(1)\nexport component Main() { text(\"Bad\", role: .heading, heading_level: 7) }\n",
+        "@fret(1)\nextern enabled: Bool\nexport component Main() { text(\"Bad\", role: .heading, heading_level: enabled ? 2 : 7) }\n",
+    ] {
+        let out = compile(&package(bad, ""));
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error && d.code == "E205"),
+            "expected E205 for {bad}, got {:#?}",
+            out.diagnostics
+        );
+    }
+
+    // Single-line truncate: .middle without max_lines defaults omitted width to ShrinkableFit
+    // and stays single-line inside a narrow stretched column.
+    let shrink_source = r#"@fret(1)
+export component Main() {
+    col(w: 120px, align_x: .stretch) {
+        text &short("Hi", truncate: .middle)
+        text &wrapped("alpha beta gamma delta epsilon zeta", truncate: .middle, overflow_wrap: .anywhere)
+    }
+}
+"#;
+    let compiled = compile(&package(shrink_source, ""));
+    let bundle = FretBundle::from_fretb(
+        compiled.fretb.as_deref().expect("compiled .fretb"),
+        &MountProfile::default(),
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    tree.layout(fret_core::layout::LayoutPass::new(
+        fret_core::layout::ViewportMetrics::new([200.0, 200.0]),
+    ));
+    let short_bounds = tree.bounds(mount.named_node("short").unwrap()).unwrap();
+    let wrapped_bounds = tree.bounds(mount.named_node("wrapped").unwrap()).unwrap();
+    assert!(
+        short_bounds.width < 100.0,
+        "short truncated text with omitted width should hug via ShrinkableFit, not stretch: {short_bounds:?}"
+    );
+    assert!(
+        wrapped_bounds.width <= 120.5 && (wrapped_bounds.height - short_bounds.height).abs() < 1.0,
+        "truncate: .middle without max_lines must stay single-line: short={short_bounds:?} wrapped={wrapped_bounds:?}"
+    );
+}

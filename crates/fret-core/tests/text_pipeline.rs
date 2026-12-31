@@ -31,6 +31,88 @@ fn checked_key(resolver: &dyn FontResolver, id: u32) -> FontInstanceKey {
 }
 
 #[test]
+fn optical_sizing_tracks_size_clamps_and_respects_explicit_settings() {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(include_bytes!(
+        "../../../registries/fret-ui-app/fonts/InterVariable.ttf"
+    ));
+    let mut coords = |size, opsz| {
+        let style = TextStyle::default().with(|s| {
+            s.font_size = Length::Px(size);
+            if let Some(value) = opsz {
+                s.font_variations.push((*b"opsz", value));
+            }
+        });
+        let id = shape(&mut cache, "23", style).glyphs()[0].key.font_id;
+        cache.font(id).unwrap().normalized_coords.clone()
+    };
+    let small = coords(14.0, None);
+    let large = coords(32.0, None);
+    assert_ne!(small, large);
+    assert_eq!(coords(8.0, None), small);
+    assert_eq!(coords(72.0, None), large);
+    assert_eq!(coords(14.0, Some(32.0)), large);
+    assert_eq!(coords(32.0, Some(14.0)), small);
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(NOTO);
+    let id = shape(&mut cache, "23", TextStyle::default()).glyphs()[0]
+        .key
+        .font_id;
+    assert!(cache.font(id).unwrap().normalized_coords.is_empty());
+}
+
+#[test]
+fn rich_size_and_variation_ranges_resolve_optical_size_independently() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::RichText(Arc::new(RichText {
+            text: "222".into(),
+            spans: vec![
+                TextSpan {
+                    range: 0..1,
+                    size: Some(14.0),
+                    ..Default::default()
+                },
+                TextSpan {
+                    range: 1..3,
+                    size: Some(32.0),
+                    ..Default::default()
+                },
+                TextSpan {
+                    range: 2..3,
+                    font_variations: Some([(*b"opsz", 14.0)].into_iter().collect()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })),
+        NodeStyle::default(),
+    );
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(include_bytes!(
+        "../../../registries/fret-ui-app/fonts/InterVariable.ttf"
+    ));
+    tree.layout(LayoutPass::new(ViewportMetrics::new([160.0, 96.0])).with_text(&mut cache, 1.0));
+    let mut draw = DrawList::new();
+    extract_draw_list(
+        &tree,
+        root,
+        &mut cache,
+        &mut PaintCache::new(),
+        1.0,
+        &mut draw,
+    );
+    let coords = |index: usize| {
+        &cache
+            .font(draw.glyphs()[index].key.font_id)
+            .unwrap()
+            .normalized_coords
+    };
+    assert_ne!(coords(0), coords(1));
+    assert_eq!(coords(0), coords(2));
+}
+
+#[test]
 fn instance_keys_follow_variations_across_independent_resolvers() {
     let mut cache = TextLayoutCache::new();
     assert!(cache.font_snapshot().is_empty());

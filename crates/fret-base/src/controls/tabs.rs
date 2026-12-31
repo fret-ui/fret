@@ -1247,15 +1247,16 @@ impl Indicator {
     fn position_marker(&self, tree: &mut UiTree, node: NodeId) -> Option<()> {
         let parent = tree.layout_box_model(tree.parent(node)?)?;
         let [start, end] = self.anchor?.projected;
-        let mut rect = tree.bounds(node)?;
-        if self.axis == 0 {
-            rect.x = parent.padding.x + start;
-            rect.width = end - start;
+        use fret_core::layout::LayoutAxis;
+        let (axis, origin) = if self.axis == 0 {
+            (LayoutAxis::X, parent.padding.x)
         } else {
-            rect.y = parent.padding.y + start;
-            rect.height = end - start;
-        }
-        tree.node_mut(node).ok()?.set_bounds(rect).ok()
+            (LayoutAxis::Y, parent.padding.y)
+        };
+        tree.node_mut(node)
+            .ok()?
+            .set_bounds_on_axis(axis, origin + start, end - start)
+            .ok()
     }
 
     pub fn advance(&mut self, elapsed: Duration) {
@@ -1281,6 +1282,38 @@ impl Indicator {
                 .publish(tree, node, indicator_box(self.axis, anchor.projected));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn indicator_retains_the_local_cross_axis_below_a_large_origin() {
+    use fret_core::{NodeKind, NodeStyle};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let node = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.node_mut(node)
+        .unwrap()
+        .set_bounds(Rect::new(0.0, 0.123, 3.0, 1.0))
+        .unwrap();
+    tree.node_mut(root)
+        .unwrap()
+        .set_bounds(Rect::new(5.0, 20_000.0, 100.0, 30.0))
+        .unwrap();
+    let indicator = Indicator {
+        anchor: Some(IndicatorAnchor {
+            header: tree.occupant_id(node).unwrap(),
+            layout: [0.0; 2],
+            projected: [2.0, 8.0],
+        }),
+        ..Default::default()
+    };
+    indicator.position_marker(&mut tree, node).unwrap();
+    assert_eq!(
+        tree.local_bounds(node),
+        Some(Rect::new(2.0, 0.123, 6.0, 1.0))
+    );
 }
 
 fn indicator_box(axis: usize, [start, end]: [f32; 2]) -> Rect {

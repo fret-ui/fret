@@ -912,3 +912,54 @@ fn controller_schema_matches_runtime() {
     }
     assert_eq!(WireRole::lookup("Tabs", "Panel"), WireRole::from_ids(26, 3));
 }
+
+#[test]
+fn command_palette_query_port_is_writable_in_explicit_catalog() {
+    let catalog = builtin_descriptor_catalog().unwrap();
+    let palette = catalog.get("fret-base", "command_palette").unwrap();
+    let query_prop = palette
+        .properties
+        .iter()
+        .find(|prop| prop.key == "query")
+        .expect("command_palette query property");
+    assert!(query_prop.modes.contains(&BindingMode::Write));
+    assert!(query_prop.forward);
+    let query_port = palette
+        .ports
+        .iter()
+        .find(|port| port.id == "query")
+        .expect("command_palette query port");
+    assert_eq!(query_port.request.as_deref(), Some("query_change"));
+    assert_eq!(
+        query_port.commit,
+        vec![
+            fret_data::schema::CommitPolicy::Change,
+            fret_data::schema::CommitPolicy::Blur,
+            fret_data::schema::CommitPolicy::Enter,
+        ]
+    );
+    for source in [
+        r#"@fret(1)
+export component Main() {
+    state q: String = ""
+    command_palette(query <=> q using .change) {
+        col @wire(headless::CommandPalette::Content) {
+            text_input @wire(headless::CommandPalette::Input)
+        }
+    }
+}
+"#,
+        r#"@fret(1)
+export component Main(inout? q: String) {
+    command_palette(query <=>? q using .enter) {
+        col @wire(headless::CommandPalette::Content) {
+            text_input @wire(headless::CommandPalette::Input)
+        }
+    }
+}
+"#,
+    ] {
+        compiler_catalog(source, [palette])
+            .unwrap_or_else(|error| panic!("catalog compile failed: {error:#?}"));
+    }
+}

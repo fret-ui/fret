@@ -1606,7 +1606,7 @@ struct Projection<'a> {
     scroll_bounce: Option<fret_core::behaviors::ScrollBounceConfig>,
     editor: Option<TextEditConfig>,
     max_lines: Option<std::num::NonZeroU16>,
-    truncate: bool,
+    truncate: fret_core::text::TextOverflow,
     projected_text_hash: Option<u64>,
     staged_text_hash: Option<u64>,
     text_reveal: TextReveal,

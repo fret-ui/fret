@@ -632,8 +632,11 @@ impl Collection {
                     config.clear_on_escape = false;
                 })),
             );
-            if !self.palette() {
-                tree.set_write_bindings(input, &[]);
+            if let Some(binding) = self.query_binding {
+                // Publish through the native editor so IME, commit policy and undo remain intact.
+                tree.set_write_binding(input, "value", Some(binding));
+            } else if !self.palette() {
+                tree.set_write_binding(input, "value", None);
             }
             let chip = self.active_chip(tree);
             let mut keys = self.keys();
@@ -641,7 +644,7 @@ impl Collection {
                 keys |= ControlKeys::HORIZONTAL | ControlKeys::DELETE;
             }
             activation(tree, input, FocusMode::All, keys);
-            if !tree.text_commit_is_ime(input) {
+            if !tree.text_commit_is_ime(input) && !(self.palette() && self.input_value_conflict) {
                 set_text(tree, input, self.inline_input_value.as_str());
             }
             self.project_opener(projector, tree, control, input, INPUT, chip.or(active));

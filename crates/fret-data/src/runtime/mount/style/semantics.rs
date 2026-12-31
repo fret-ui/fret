@@ -15,6 +15,7 @@ use super::super::{BundleError, Retained, tree_error};
 #[derive(Default)]
 pub(super) struct Projection {
     pub(super) role: Option<Option<SemanticsRole>>,
+    pub(super) level: Option<Option<usize>>,
     pub(super) label: Option<Option<SmolStr>>,
     pub(super) description: Option<Option<SmolStr>>,
     pub(super) placeholder: Option<Option<SmolStr>>,
@@ -42,6 +43,7 @@ pub(super) struct Projection {
 
 enum Field {
     Role,
+    Level,
     Label,
     Description,
     Placeholder,
@@ -105,6 +107,7 @@ impl Projection {
         let empty = SemanticsNode::default();
         let baseline = retained.defaults.semantics.as_ref().unwrap_or(&empty);
         let role = sample!(Role, self.role);
+        let level = sample!(Level, self.level);
         let pressed = sample!(Pressed, self.pressed);
         let label = sample!(Label, self.label);
         let description = sample!(Description, self.description);
@@ -131,6 +134,7 @@ impl Projection {
             sample!(Max, range_max),
         ];
         let any_field = role.is_some()
+            || level.is_some()
             || pressed.is_some()
             || label.is_some()
             || description.is_some()
@@ -197,6 +201,7 @@ impl Projection {
                             changed = true;
                         }
                     }
+                    assign!(level, level);
                     assign!(pressed, pressed);
                     assign!(label, label);
                     assign!(description, description);

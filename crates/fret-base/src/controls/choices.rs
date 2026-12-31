@@ -1276,26 +1276,41 @@ impl Choices {
                 let mut checked = 0;
                 let mut available = 0;
                 let mut checked_available = 0;
+                let mut total = 0;
+                let mut checked_all = 0;
+                let mut unblocked = 0;
+                let mut checked_unblocked = 0;
                 for (node, key) in self.items(tree, control) {
+                    let selected = usize::from(is_selected(key));
+                    total += 1;
+                    checked_all += selected;
+                    if unblocked_within_group(tree, node, control.root) {
+                        unblocked += 1;
+                        checked_unblocked += selected;
+                    }
                     let editable =
                         ControlAdmission::Semantic(surface).allows(tree, node, Interaction::Edit);
                     if editable {
                         members += 1;
-                        checked += usize::from(is_selected(key));
+                        checked += selected;
                     }
                     if editable || tree.is_available(node) {
                         available += 1;
-                        checked_available += usize::from(is_selected(key));
+                        checked_available += selected;
                     }
                 }
                 can_select_all = members != 0
                     && trigger.is_some_and(|target| {
                         ControlAdmission::Semantic(surface).allows(tree, target, Interaction::Edit)
                     });
-                let (checked, members) = if members == 0 {
-                    (checked_available, available)
-                } else {
+                let (checked, members) = if members != 0 {
                     (checked, members)
+                } else if available != 0 {
+                    (checked_available, available)
+                } else if unblocked != 0 {
+                    (checked_unblocked, unblocked)
+                } else {
+                    (checked_all, total)
                 };
                 if checked == 0 {
                     Some(false)
@@ -1684,6 +1699,25 @@ impl Choices {
             _ => {}
         }
     }
+}
+
+fn unblocked_within_group(tree: &UiTree, node: NodeId, group_root: NodeId) -> bool {
+    if tree.kind(node).is_none() || tree.is_exiting_subtree(node) {
+        return false;
+    }
+    std::iter::successors(Some(node), |&current| tree.parent(current))
+        .take_while(|&current| current != group_root)
+        .all(|current| {
+            !tree.authored_pseudo_state(current).contains(P::DISABLED)
+                && !tree.pseudo_state(current).contains(P::EXITING)
+                && !tree
+                    .authored_semantics(current)
+                    .is_some_and(|s| s.flags.contains(SemanticsFlags::DISABLED))
+                && !tree
+                    .semantic_flags(current)
+                    .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::AGENT_HIDDEN)
+                && tree.effective_layout_display(current) != Some(Display::None)
+        })
 }
 
 fn item_key<'a>(

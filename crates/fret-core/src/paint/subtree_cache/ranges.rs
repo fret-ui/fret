@@ -136,7 +136,7 @@ impl ClipChildBands {
         let [1., 0., 0., 1., _, dy] = ctx.space.world.affine()?.to_cols_array() else {
             return None;
         };
-        let y = clip.y - dy - ctx.layout_origin?[1];
+        let y = (f64::from(clip.y) - f64::from(dy) - ctx.layout_origin?[1]) as f32;
         let fringe = pad + y.abs() * f32::EPSILON * 4.;
         let visible = group.intervals.window(y - fringe, y + clip.height + fringe);
         Some(ClipCursor {
@@ -230,7 +230,7 @@ pub(super) struct ScrollStreamIndex {
     content: (u64, u64),
     stamp: Option<Stamp>,
     port: Option<Port>,
-    stack: Vec<(usize, [f32; 2])>,
+    stack: Vec<(usize, [f64; 2])>,
     bounds: Vec<Rect>,
     bands: Vec<Band>,
     stream: Option<Stream>,
@@ -388,9 +388,10 @@ impl ScrollStreamIndex {
             while stack.last().is_some_and(|&(end, _)| end == i) {
                 stack.pop();
             }
-            let rect = node.rect(tree, stack.last().map(|&(_, origin)| origin))?;
+            let (rect, origin) =
+                node.rect_with_origin(tree, stack.last().map(|&(_, origin)| origin))?;
             if node.end > i + 1 {
-                stack.push((node.end, [rect.x, rect.y]));
+                stack.push((node.end, origin));
             }
             self.bounds.push(rect);
             let style = PaintStyle::new(tree, id);

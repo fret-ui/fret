@@ -63,7 +63,13 @@ pub fn headless_symbol_docs(
         return Ok(Some(headless_role_docs(ctrl, role, tag)));
     }
     let Some(ctrl) = CONTROLLERS.iter().find(|c| c.name == rest) else {
-        return Ok(None);
+        let controller = match rest {
+            "SegmentedControl" => "RadioGroup",
+            _ => return Ok(None),
+        };
+        return Ok(Some(format!(
+            "`{rest}` is a component. For its controller and wire roles, see `fret docs headless::{controller}`.\n"
+        )));
     };
     let mut output = format!(
         "# `headless::{}`\n\nUse with `wraps headless::{}` (runtime tag `{}`).\n",

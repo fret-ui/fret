@@ -1296,11 +1296,10 @@ fn clipped_tab_labels_preserve_single_line_ink_and_the_horizontal_scissor() {
         let mut paint = PaintCache::new();
         assert!(tree.set_node_text_leaf_options(
             label,
-            TextLeafPayload {
-                truncate: true,
-                max_lines: std::num::NonZeroU16::new(1),
-                ..Default::default()
-            }
+            TextLeafPayload::default().with(|payload| {
+                payload.truncate = true;
+                payload.max_lines = std::num::NonZeroU16::new(1);
+            })
         ));
         assert!(
             tree.node_mut(label)

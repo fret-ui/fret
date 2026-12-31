@@ -1,5 +1,6 @@
 use super::*;
 
+#[derive(Clone, Copy)]
 pub(super) enum QueryUpdate {
     Preedit,
     Edited,
@@ -245,19 +246,48 @@ impl Collection {
         }
     }
 
-    pub(super) fn sync_bound_query(&mut self, tree: &UiTree) -> bool {
-        if !self.composing(tree)
-            && std::mem::take(&mut self.query_read_pending)
-            && (self.bound_query.is_some() || self.kind == ControlKind::Select)
+    pub(super) fn sync_bound_query(
+        &mut self,
+        tree: &mut UiTree,
+        store: Option<&DataStore>,
+    ) -> bool {
+        if self.composing(tree) || !self.query_read_pending {
+            return false;
+        }
+        if !(self.bound_query.is_some() || self.kind == ControlKind::Select) {
+            self.query_read_pending = false;
+            return false;
+        }
+        if self.palette() && self.input_value_conflict {
+            self.query_read_pending = false;
+            return false;
+        }
+        let mut query = self.bound_query.clone().unwrap_or_default();
+        if self.palette()
+            && let Some(input) = self.parts.input
+            && tree.text_value_binding(input).is_some()
         {
-            let query = self.bound_query.clone().unwrap_or_default();
-            if self.editable() {
-                self.inline_input_value = query.clone();
+            if let Some(origin) = store.and_then(|store| store.mounted_text_origin(tree, input)) {
+                self.query_read_pending = false;
+                let _ = tree.apply_bound_editor_text(input, query.as_str(), origin);
+                if let Some(edit) = tree.text_edit(input) {
+                    query = SmolStr::from(edit.draft());
+                }
+            } else if tree.pending_text_edits(input).next().is_some() {
+                // Keep the readback pending until a store-backed sync can settle it safely.
+                return false;
+            } else {
+                self.query_read_pending = false;
             }
-            if self.filter_query != query {
-                self.apply_query(tree, query);
-                return true;
-            }
+        } else {
+            self.query_read_pending = false;
+        }
+        if self.editable() {
+            self.inline_input_value = query.clone();
+        }
+        if self.filter_query != query {
+            self.apply_query(tree, query);
+            return true;
         }
         false
     }
@@ -377,16 +407,76 @@ impl BaseRuntime {
 
     pub(in crate::runtime) fn sync_collection_editor_text(
         &mut self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         id: ControlId,
         node: NodeId,
     ) {
+        let mut changed_palette = false;
         if let Some(collection) = self
             .collection_mut(id)
             .filter(|collection| collection.parts.input == Some(node))
             && let Some(edit) = tree.text_edit(node)
         {
-            collection.inline_input_value = edit.draft().into();
+            let draft = SmolStr::from(edit.draft());
+            collection.inline_input_value = draft.clone();
+            if collection.palette() && collection.filter_query != draft {
+                collection.apply_query(tree, draft);
+                changed_palette = true;
+            }
+        }
+        if changed_palette {
+            self.project(tree, id);
+        }
+    }
+
+    pub(in crate::runtime) fn settle_published_palette_editors(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &fret_data::runtime::MountedBundle,
+    ) {
+        let instance = mount.root_instance();
+        let Some(controls) = self.mount_controls.get(&instance) else {
+            return;
+        };
+        let ids: SmallVec<[ControlId; 4]> = controls
+            .ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.collection(id).is_some_and(|collection| {
+                    collection.palette()
+                        && !collection.input_value_conflict
+                        && collection.parts.input.is_some()
+                })
+            })
+            .collect();
+        for id in ids {
+            let Some((root, draft)) = self.state(id).and_then(|control| {
+                let Behavior::Collection(collection) = &control.behavior else {
+                    return None;
+                };
+                if collection.composing(tree) {
+                    return None;
+                }
+                let input = collection.parts.input?;
+                tree.text_value_binding(input)?;
+                let draft = SmolStr::from(tree.text_edit(input)?.draft());
+                (collection.inline_input_value != draft || collection.filter_query != draft)
+                    .then_some((control.root, draft))
+            }) else {
+                continue;
+            };
+            if let Some(collection) = self.collection_mut(id) {
+                collection.inline_input_value = draft.clone();
+                if collection.filter_query != draft {
+                    collection.apply_query(tree, draft.clone());
+                }
+            }
+            self.project(tree, id);
+            if mount.has_controller_output(root, "query") {
+                mount.publish_controller_output(store, root, "query", &UiValue::from(draft));
+            }
         }
     }
 
@@ -476,14 +566,29 @@ impl BaseRuntime {
         if !self.read_collection_editor(tree, id, target, update) {
             return false;
         }
+        let source = tree.active_input_device_for_seat(seat).source();
+        if !matches!(update, QueryUpdate::Preedit)
+            && let Some(control) = self.state(id)
+            && let Behavior::Collection(collection) = &control.behavior
+            && collection.palette()
+        {
+            let root = control.root;
+            let payload = UiValue::from(collection.filter_query());
+            let _ = self.emit_control_action(
+                tree,
+                id,
+                EditOrigin {
+                    target: root,
+                    surface,
+                    seat,
+                    source,
+                },
+                "query_change",
+                Some(payload),
+            );
+        }
         self.clear_pending_ime_announcement(id);
-        self.request_collection_open(
-            tree,
-            surface,
-            id,
-            seat,
-            tree.active_input_device_for_seat(seat).source(),
-        );
+        self.request_collection_open(tree, surface, id, seat, source);
         self.project(tree, id);
         true
     }

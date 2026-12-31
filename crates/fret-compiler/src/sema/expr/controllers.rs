@@ -54,6 +54,26 @@ impl ExprChecker<'_> {
     ) -> Option<TypeId> {
         let name = crate::model::nodes::controller_enum(key)?;
         let ty = self.resolver.types.prelude_enum(name)?;
+        let diagnostic = |checker: &Self, message: String| {
+            let mut d = CompilerDiagnostic::error(
+                "E205",
+                checker.universe.path(checker.owner.file),
+                checker.expr_span(e),
+                message,
+            );
+            if let TypeKind::Nominal(def) = checker.resolver.types.get(ty) {
+                let variants = def
+                    .members
+                    .iter()
+                    .map(|(variant, _)| format!("`.{variant}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                d.suggestion = Some(format!(
+                    "Use an unquoted {name} variant for `{key}`. Choose from {variants}."
+                ));
+            }
+            d
+        };
         if let Some(member) = dot_member_name(self.body, e)
             && (self.resolver.types.variant(ty, member).is_none()
                 || matches!(
@@ -64,15 +84,16 @@ impl ExprChecker<'_> {
                     })
                 ))
         {
-            self.push_error(
-                self.expr_span(e),
-                "E205",
+            self.resolver.diagnostics.push(diagnostic(
+                self,
                 format!("invalid {name} variant .{member}"),
-            );
+            ));
         }
         let actual = self.check_expr(e, env, Some(ty));
         if self.resolver.types.strip_option(actual) != ty {
-            self.push_error(self.expr_span(e), "E205", format!("{key} expects {name}"));
+            self.resolver
+                .diagnostics
+                .push(diagnostic(self, format!("{key} expects {name}")));
         }
         Some(actual)
     }

@@ -14,7 +14,7 @@ use crate::{
 pub(in super::super) struct InheritedPaint {
     anchor: [u32; 4],
     clip: Option<[u32; 4]>,
-    layout_origin: Option<[u32; 2]>,
+    layout_origin: Option<[u64; 2]>,
     world: [[u32; 4]; 4],
     projective: bool,
 }
@@ -35,7 +35,7 @@ impl InheritedPaint {
         Some(Self {
             anchor: rect_bits(node.rect(tree, parent.layout_origin)?),
             clip: parent.clip.map(rect_bits),
-            layout_origin: parent.layout_origin.map(|origin| origin.map(f32::to_bits)),
+            layout_origin: parent.layout_origin.map(|origin| origin.map(f64::to_bits)),
             world: parent.space.world.matrix().map(|col| col.map(f32::to_bits)),
             projective: matches!(parent.space.world, TransformSpace::Projective(_)),
         })
@@ -43,7 +43,7 @@ impl InheritedPaint {
 }
 
 pub(in super::super) struct ProbeContext {
-    pub(in super::super) parent_origin: Option<[f32; 2]>,
+    pub(in super::super) parent_origin: Option<[f64; 2]>,
     pub(in super::super) transforms: bool,
     pub(in super::super) root_font_size: f32,
 }
@@ -55,7 +55,7 @@ pub(in super::super) fn supports_rich(
     stats: &mut PaintExtractionStats,
 ) -> Option<()> {
     let start = nodes[0].end - nodes.len();
-    let mut ancestors = SmallVec::<[(usize, [f32; 2]); MAX_NODES]>::new();
+    let mut ancestors = SmallVec::<[(usize, [f64; 2]); MAX_NODES]>::new();
     for (index, &node) in nodes.iter().enumerate() {
         let index = index + start;
         while ancestors.last().is_some_and(|&(end, _)| end == index) {
@@ -73,9 +73,9 @@ pub(in super::super) fn supports_rich(
         {
             return None;
         }
-        let bounds = node.rect(tree, origin)?;
+        let (bounds, exact) = node.rect_with_origin(tree, origin)?;
         if node.end > index + 1 {
-            ancestors.push((node.end, [bounds.x, bounds.y]));
+            ancestors.push((node.end, exact));
         }
         if context.transforms
             && tree

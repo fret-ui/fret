@@ -374,7 +374,16 @@ impl ControlSpec {
                 .with_adapters(combobox_adapters)
                 .with_value_events(&[("create", "String")]),
             ControlKind::Autocomplete => tag.with_adapters(autocomplete_adapters),
-            ControlKind::CommandPalette => tag.with_adapters(command_palette_adapters),
+            ControlKind::CommandPalette => tag
+                .with_adapters(command_palette_adapters)
+                .with_port_commit_policies(&[(
+                    "query",
+                    &[
+                        fret_data::schema::CommitPolicy::Change,
+                        fret_data::schema::CommitPolicy::Blur,
+                        fret_data::schema::CommitPolicy::Enter,
+                    ],
+                )]),
             ControlKind::PinInput => tag.with_value_events(&[("complete", "String")]),
             ControlKind::Tabs => tag
                 .with_value_events(&[("close", "TabCloseRequest")])
@@ -409,6 +418,10 @@ impl ControlSpec {
     }
 
     pub(crate) fn value_port(&self) -> Option<ControlPortSpec> {
+        // The palette has no selection value. Its editor and overlay own separate ports.
+        if self.kind == ControlKind::CommandPalette {
+            return None;
+        }
         self.ports
             .iter()
             .find(|port| {

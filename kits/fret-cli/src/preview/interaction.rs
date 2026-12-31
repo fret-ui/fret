@@ -1153,11 +1153,14 @@ fn probe_overlays(
             warmup,
         )?;
         let select_exit_closed = !is_overlay_open(probe.runtime.tree, content);
-        let select_focus_restored = probe
-            .runtime
-            .tree
-            .focused_for_seat(seat)
-            .is_some_and(|focused| within_node(probe.runtime.tree, focused, trigger));
+        let focus_restored = |probe: &PreviewProbe<'_>| {
+            let input = probe
+                .base
+                .state(control_id)
+                .and_then(|state| state.part(PartId("input")));
+            oracle::overlay_focus_restored(probe.runtime.tree, seat, trigger, input, content)
+        };
+        let select_focus_restored = focus_restored(probe);
 
         let (reopened, _) = try_open_overlay(probe, kind, trigger, content, warmup)?;
         for _ in 0..3 {
@@ -1169,12 +1172,7 @@ fn probe_overlays(
         }
         let final_settled = probe.settle(warmup)?;
         let dismiss_exit_closed = reopened && !is_overlay_open(probe.runtime.tree, content);
-        let dismiss_focus_restored = reopened
-            && probe
-                .runtime
-                .tree
-                .focused_for_seat(seat)
-                .is_some_and(|focused| within_node(probe.runtime.tree, focused, trigger));
+        let dismiss_focus_restored = reopened && focus_restored(probe);
 
         let replay = InteractiveOverlayReplay {
             opened,

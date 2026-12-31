@@ -309,6 +309,20 @@ pub(super) fn focus_indicator_candidates(
                     .intersects(PseudoState::FOCUS_WITHIN | PseudoState::FOCUS_VISIBLE_WITHIN)
         })
         .collect();
+    // Composite widgets keep keyboard focus on the container while painting
+    // the current option. Only follow the explicit semantic relationship.
+    if let Some(active) = tree
+        .semantic_node(target)
+        .and_then(|node| node.active_descendant)
+        && tree.is_painted(active)
+        && tree.interaction_root(active) == root
+        && !tree
+            .semantic_flags(active)
+            .intersects(SemanticsFlags::AGENT_HIDDEN | SemanticsFlags::DEBUG_OVERLAY)
+        && !owners.contains(&active)
+    {
+        owners.push(active);
+    }
     // Transparent proxy inputs (such as hidden OTP/PIN overlays) may paint their
     // focus indicator on a visible descendant inside their immediate composite
     // parent whose bounds intersect the proxy's hit box.
@@ -341,7 +355,8 @@ pub(super) fn focus_indicator_candidates(
                 bounds.width > 0.0
                     && bounds.height > 0.0
                     && bounds.intersection(proxy_bounds).is_some()
-            }) {
+            }) && !owners.contains(&node)
+            {
                 owners.push(node);
             }
             stack.extend(tree.children(node));

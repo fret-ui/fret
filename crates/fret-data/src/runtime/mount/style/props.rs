@@ -498,6 +498,22 @@ impl Projection<'_> {
                         }),
                 );
             }
+            HeadingLevel => {
+                let owned_by_controller = node.captures_control_properties()
+                    && crate::schema::registered_tag(&input.mount.bundle.tags, &node.tag)
+                        .is_some_and(|spec| {
+                            spec.properties()
+                                .any(|prop| property_matches(&node.tag, prop.name, "heading_level"))
+                        });
+                if !owned_by_controller {
+                    self.semantics.level = Some(
+                        value
+                            .as_i64()
+                            .filter(|&level| (1..=6).contains(&level))
+                            .map(|level| level as usize),
+                    );
+                }
+            }
             A11yLabel | AriaLabel => {
                 self.semantics.label = Some(
                     value
@@ -906,7 +922,14 @@ impl Projection<'_> {
                     .and_then(std::num::NonZeroU16::new)
             }
             Truncate => {
-                self.truncate = value.as_bool().unwrap_or(false) || variant(value, "ellipsis")
+                use fret_core::text::TextOverflow;
+                self.truncate = if variant(value, "middle") {
+                    TextOverflow::MiddleEllipsis
+                } else if value.as_bool().unwrap_or(false) || variant(value, "ellipsis") {
+                    TextOverflow::Ellipsis
+                } else {
+                    TextOverflow::Clip
+                };
             }
             VisibleChars => self.text_reveal.project_chars(value),
             VisibleRatio => self.text_reveal.project_ratio(value),
@@ -1597,15 +1620,13 @@ impl Projection<'_> {
             Layer | DismissOnEscape | DismissOnBackdrop | DismissOnBlur | DismissOnWheel
             | SafeCorridor => (),
             Placeholder => {
-                if self.editor.is_some() {
-                    self.semantics.placeholder = Some(
-                        value
-                            .as_text()
-                            .and_then(|text| text.resolve(tree, bundle.text_bytes()))
-                            .filter(|text| !text.is_empty())
-                            .map(smol_str::SmolStr::new),
-                    );
-                }
+                self.semantics.placeholder = Some(
+                    value
+                        .as_text()
+                        .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+                        .filter(|text| !text.is_empty())
+                        .map(smol_str::SmolStr::new),
+                );
             }
             // The property bus forwards these values to the owning controller.
             Min | Max | Value | ItemKey | Label | InspectorRow | Open | Closable | Dirty

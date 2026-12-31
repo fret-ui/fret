@@ -351,12 +351,12 @@ impl UiTree {
         count_visit: &impl Fn(),
     ) -> Option<NodeId> {
         enum Visit<'a> {
-            Branch(NodeId, Rect, ProjectionSpace),
+            Branch(NodeId, Rect, [f64; 2], ProjectionSpace),
             Sibling(
                 &'a [NodeId],
                 std::ops::Range<usize>,
                 &'a [usize],
-                [f32; 2],
+                [f64; 2],
                 ProjectionSpace,
             ),
             Target(NodeId, [f32; 2], Rect, TransformSpace),
@@ -372,7 +372,7 @@ impl UiTree {
         let mut pending = SmallVec::<[Visit; 32]>::new();
         let mut siblings = SmallVec::<[(NodeId, usize); 16]>::new();
         let mut nearest: Option<(NodeId, f64)> = None;
-        let root_bounds = self.bounds(root)?;
+        let (root_bounds, root_origin) = self.bounds_with_origin(root)?;
         let has_clip_paths = !self.styles.clip_paths.is_empty();
         let grid = self.screen_snap(root);
         let domain = self
@@ -381,15 +381,29 @@ impl UiTree {
         let base = self
             .portal_space(root)
             .map_or(TransformSpace::IDENTITY, |(panel, _)| panel);
-        pending.push(Visit::Branch(root, root_bounds, ProjectionSpace::new(base)));
-        let child_branch = |child, origin, space| {
-            let bounds = self.local_bounds(child)?.translated(origin);
-            Some(Visit::Branch(child, bounds, space))
+        pending.push(Visit::Branch(
+            root,
+            root_bounds,
+            root_origin,
+            ProjectionSpace::new(base),
+        ));
+        let child_branch = |child, origin: [f64; 2], space| {
+            let local = self.local_bounds(child)?;
+            let exact = [
+                origin[0] + f64::from(local.x),
+                origin[1] + f64::from(local.y),
+            ];
+            let bounds = Rect {
+                x: exact[0] as f32,
+                y: exact[1] as f32,
+                ..local
+            };
+            Some(Visit::Branch(child, bounds, exact, space))
         };
         while let Some(visit) = pending.pop() {
             count_visit();
-            let (id, layout, parent) = match visit {
-                Visit::Branch(id, bounds, world) => (id, bounds, world),
+            let (id, layout, origin, parent) = match visit {
+                Visit::Branch(id, bounds, origin, world) => (id, bounds, origin, world),
                 Visit::Sibling(children, mut range, mut exceptions, origin, space) => {
                     let ordinary = (!range.is_empty()).then(|| range.end - 1);
                     let exceptional = exceptions.last().copied();
@@ -481,7 +495,6 @@ impl UiTree {
                 }
                 continue;
             }
-            let origin = [layout.x, layout.y];
             if TRACE
                 && self.styles.flags[id].pointer_filter == PointerFilter::IgnoreSelf
                 && !eligibility.is_pointer_hittable()
@@ -521,7 +534,7 @@ impl UiTree {
                 && let Some((bands, children)) = self.hit_bands(id)
                 && let Some([_, y]) = space.world.unproject(point)
             {
-                let local = y - origin[1];
+                let local = (f64::from(y) - origin[1]) as f32;
                 let fringe =
                     grid.map_or(0.0, |(scale, _)| 2.0 / scale) + y.abs() * f32::EPSILON * 4.0;
                 let range = bands.window(local - fringe, local + fringe);

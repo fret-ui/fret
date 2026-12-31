@@ -1656,6 +1656,14 @@ impl BaseRuntime {
                     mount.has_controller_output(root, carousel::CAN_NEXT),
                 );
             }
+            if let Behavior::Collection(collection) = &mut control.behavior
+                && collection.palette()
+            {
+                collection.set_palette_output_mask(
+                    mount.has_controller_output(root, "open"),
+                    mount.has_controller_output(root, "query"),
+                );
+            }
             if parts_dirty.contains(&id) {
                 control
                     .parts
@@ -2241,10 +2249,15 @@ impl BaseRuntime {
         if let (Some(projector), Some(control)) = (&self.projector, self.controls.get(id)) {
             control.behavior.project(projector, tree, control);
         }
+        let mut queue_palette = false;
         if let Some(control) = self.controls.get_mut(id)
             && let Behavior::Collection(collection) = &mut control.behavior
         {
             collection.sync_projected_described_by(tree, control.root);
+            queue_palette = collection.mark_palette_outputs_if_changed();
+        }
+        if queue_palette {
+            self.queue_value_output(id);
         }
         self.schedule_collection_reveal(tree, id);
         self.sync_form(tree, id);

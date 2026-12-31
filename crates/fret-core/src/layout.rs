@@ -4668,6 +4668,8 @@ fn publish_layout(
         if mark_provisional {
             tree.layout.provisional_layout_nodes.push(id);
         }
+        // Solver and virtual-slot updates publish natural boxes through one shared reveal transform.
+        let bounds = tree.natural_to_display_bounds(id, bounds);
         let geometry_changed = tree.write_local_bounds_in_layout(id, bounds, true);
         if geometry_changed {
             tree.refresh_relative_keyframes(id);

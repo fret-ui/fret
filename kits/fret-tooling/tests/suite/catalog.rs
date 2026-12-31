@@ -545,6 +545,29 @@ fn headless_docs_resolve_index_controller_and_role() {
     assert!(index.contains("`headless::ScrollArea` (runtime tag `scroll_area`)"));
     assert!(index.contains("`headless::Button` (runtime tag `base_button`)"));
 
+    let hint = fret_tooling::headless_symbol_docs(descriptors, "headless::SegmentedControl")
+        .unwrap()
+        .expect("SegmentedControl alias hint");
+    assert!(hint.contains("fret docs headless::RadioGroup"), "{hint}");
+
+    for (controller, expected_role) in [
+        ("AlertDialog", "`headless::AlertDialog::SafeAction`"),
+        ("Sheet", "`headless::Sheet::Handle`"),
+        ("Drawer", "`headless::Drawer::DrawerViewport`"),
+    ] {
+        let docs =
+            fret_tooling::headless_symbol_docs(descriptors, &format!("headless::{controller}"))
+                .unwrap()
+                .expect(controller);
+        assert!(
+            docs.contains(&format!("# `headless::{controller}`")),
+            "{docs}"
+        );
+        assert!(
+            docs.contains(expected_role),
+            "missing {expected_role} in:\n{docs}"
+        );
+    }
     let scroll = fret_tooling::headless_symbol_docs(descriptors, "headless::ScrollArea")
         .unwrap()
         .expect("ScrollArea docs");

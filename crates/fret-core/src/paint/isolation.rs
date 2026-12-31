@@ -38,7 +38,7 @@ impl Footprint {
 #[derive(Debug)]
 struct PendingFootprint {
     index: usize,
-    bounds: Rect,
+    origin: [f64; 2],
     sample: ProjectedBox,
     child_space: ProjectionSpace,
     children: Footprint,
@@ -63,7 +63,7 @@ impl Footprints {
         &mut self,
         tree: &UiTree,
         order: &[PaintNode],
-        (node, bounds, sample): (NodeId, Rect, ProjectedBox),
+        (node, origin, sample): (NodeId, [f64; 2], ProjectedBox),
         children: Range<usize>,
         spatial: SpatialPaint<'_>,
         (clip, child_clip, child_space): (Option<Rect>, Option<Rect>, ProjectionSpace),
@@ -86,7 +86,7 @@ impl Footprints {
         }
         let mut index = children.start;
         while index < children.end {
-            let footprint = self.subtree(tree, order, index, (bounds, child_space), spatial);
+            let footprint = self.subtree(tree, order, index, (origin, child_space), spatial);
             index = order[index].end;
             if let Some(rect) = footprint.visible_in(child_clip)
                 && self.insert(rect)
@@ -115,19 +115,19 @@ impl Footprints {
         tree: &UiTree,
         order: &[PaintNode],
         mut index: usize,
-        parent: (Rect, ProjectionSpace),
+        parent: ([f64; 2], ProjectionSpace),
         spatial: SpatialPaint<'_>,
     ) -> Footprint {
         loop {
             let node = order[index];
-            let (parent_bounds, parent_space) = self
+            let (parent_origin, parent_space) = self
                 .pending
                 .last()
-                .map_or(parent, |parent| (parent.bounds, parent.child_space));
+                .map_or(parent, |parent| (parent.origin, parent.child_space));
             let mut footprint = if let Some(&cached) = self.subtrees.get(&index) {
                 cached
             } else if paint_opacity(tree.styles.flags[node.id].opacity) > 0.0
-                && let Some(bounds) = node.rect(tree, Some([parent_bounds.x, parent_bounds.y]))
+                && let Some((bounds, origin)) = node.rect_with_origin(tree, Some(parent_origin))
             {
                 let sample =
                     project_paint_box(tree, node.id, bounds, parent_space, spatial.1, spatial.0);
@@ -136,7 +136,7 @@ impl Footprints {
                 } else {
                     self.pending.push(PendingFootprint {
                         index,
-                        bounds,
+                        origin,
                         sample,
                         child_space: tree.scroll_projection(node.id, sample.space),
                         children: Footprint::default(),

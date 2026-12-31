@@ -1307,6 +1307,253 @@ fn long_fuzzy_match_returns_exact_grapheme_spans_with_bounded_work() {
 }
 
 #[test]
+fn collection_value_labels_project_empty_trigger_placeholders() {
+    for (tag, kind, editor) in [
+        ("select", "Select", ""),
+        (
+            "combobox",
+            "Combobox",
+            "text_input() @wire(headless::Combobox::Input) as export part input",
+        ),
+    ] {
+        let mut ui = Fixture::new(&format!(
+            r#"
+            {tag}(key: "collection") {{
+                button(key: "trigger", placeholder: query) @wire(headless::{kind}::Trigger) as export part trigger {{
+                    text(key: "caption") @wire(headless::{kind}::ValueLabel) as export part value_label
+                }}
+                {editor}
+                col @wire(headless::{kind}::Content) as export part content {{}}
+            }}
+        "#
+        ));
+        let path = ui.store.path("query");
+        for hint in ["Pick an item", "Choose", ""] {
+            assert!(ui.store.set(path, UiValue::from(hint)));
+            ui.flush();
+            assert_eq!(
+                ui.tree.text_content(ui.node("caption")).unwrap().as_str(),
+                hint
+            );
+        }
+    }
+}
+
+fn palette_with_ports(ports: &str) -> Fixture {
+    Fixture::new(&format!(
+        r#"
+        command_palette(key: "collection", authored_results: true, {ports}) {{
+            button(key: "launcher", h: 24px) @wire(headless::CommandPalette::Trigger) as export part trigger
+            col @wire(headless::CommandPalette::Content) as export part content {{
+                text_input(key: "search", h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
+                text("Pine", item_key: "pine") @wire(headless::CommandPalette::Option) as export part option
+            }}
+        }}
+    "#
+    ))
+}
+
+#[test]
+fn palette_defaults_seed_local_state_once() {
+    let mut ui = palette_with_ports(r#"default_open: true, default_query: "pi""#);
+    ui.flush();
+    assert!(ui.collection().open_state(&ui.tree).presented);
+    assert_eq!(ui.collection().filter_query(), "pi");
+    ui.focus("search");
+    ui.event(InputEvent::TextCommit("n".into()));
+    ui.flush();
+    assert_ne!(ui.collection().filter_query(), "pi");
+    ui.key(KeyCode::Escape);
+    let attempts: Vec<_> = ui.tree.drain_dismiss_attempts().collect();
+    let [attempt] = attempts.as_slice() else {
+        panic!("expected one Escape dismissal, got {attempts:?}");
+    };
+    assert!(
+        ui.runtime
+            .dismiss_attempt(&mut ui.tree, &mut ui.store, *attempt)
+    );
+    ui.flush();
+    assert!(!ui.collection().open_state(&ui.tree).presented);
+    // Re-flushing must not re-apply default_open, and reopening must not re-seed default_query.
+    ui.flush();
+    assert!(!ui.collection().open_state(&ui.tree).presented);
+    let id = ui.id();
+    let root = ui.mount.root();
+    assert!(
+        ui.runtime
+            .open_collection(&mut ui.tree, root, id, SeatId::PRIMARY)
+    );
+    ui.flush();
+    assert!(ui.collection().open_state(&ui.tree).presented);
+    assert_eq!(ui.collection().filter_query(), "");
+}
+
+#[test]
+fn palette_root_query_writes_from_the_editor_and_tracks_external_updates() {
+    let mut ui = palette_with_ports("open <=> shown, query <=> query");
+    let shown = ui.store.path("shown");
+    let query = ui.store.path("query");
+    assert!(ui.store.set(shown, UiValue::Bool(true)));
+    assert!(ui.store.set(query, UiValue::from("")));
+    ui.flush();
+    assert!(ui.collection().open_state(&ui.tree).presented);
+    ui.focus("search");
+    ui.event(InputEvent::TextCommit("pi".into()));
+    let actions: Vec<_> = ui
+        .store
+        .publish_frame(&mut ui.tree, [])
+        .unwrap()
+        .into_actions()
+        .collect();
+    ui.flush();
+    assert_eq!(ui.collection().filter_query(), "pi");
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::SetPath {
+                path,
+                mode: fret_core::EditMode::Absolute(UiValue::Str(value)),
+                ..
+            } if *path == query && value.as_ref() == "pi"
+        )),
+        "expected SetPath for query=\"pi\", got {actions:?}"
+    );
+    assert!(ui.store.set(query, UiValue::from("pine")));
+    ui.flush();
+    assert_eq!(ui.collection().filter_query(), "pine");
+    assert_eq!(
+        ui.tree.text_content(ui.node("search")).unwrap().as_str(),
+        "pine"
+    );
+    assert!(ui.store.set(shown, UiValue::Bool(false)));
+    ui.flush();
+    assert!(!ui.collection().open_state(&ui.tree).presented);
+}
+
+#[test]
+fn palette_controlled_initial_closed_preserves_default_query_and_publishes_outputs() {
+    let mut ui = Fixture::new(
+        r#"
+        col {
+            command_palette &palette(key: "collection", authored_results: true, open <=> shown, default_query: "pi") {
+                button(key: "launcher", h: 24px) @wire(headless::CommandPalette::Trigger) as export part trigger
+                col @wire(headless::CommandPalette::Content) as export part content {
+                    text_input(key: "search", h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
+                    text("Pine", item_key: "pine") @wire(headless::CommandPalette::Option) as export part option
+                }
+            }
+            text(&palette.query, key: "mirror_query")
+            text(&palette.open ? "open" : "closed", key: "mirror_open")
+        }
+        "#,
+    );
+    let shown = ui.store.path("shown");
+    assert!(ui.store.set(shown, UiValue::Bool(false)));
+    ui.flush();
+    assert!(!ui.collection().open_state(&ui.tree).presented);
+    assert_eq!(ui.collection().filter_query(), "pi");
+    assert_eq!(
+        ui.tree
+            .text_content(ui.node("mirror_query"))
+            .unwrap()
+            .as_str(),
+        "pi"
+    );
+    assert_eq!(
+        ui.tree
+            .text_content(ui.node("mirror_open"))
+            .unwrap()
+            .as_str(),
+        "closed"
+    );
+
+    // First controlled open retains seeded default_query.
+    assert!(ui.store.set(shown, UiValue::Bool(true)));
+    ui.flush();
+    assert!(ui.collection().open_state(&ui.tree).presented);
+    assert_eq!(ui.collection().filter_query(), "pi");
+    assert_eq!(
+        ui.tree
+            .text_content(ui.node("mirror_open"))
+            .unwrap()
+            .as_str(),
+        "open"
+    );
+
+    // Local typing updates sibling &palette.query consumer.
+    ui.focus("search");
+    ui.event(InputEvent::TextCommit("n".into()));
+    ui.flush();
+    assert_eq!(ui.collection().filter_query(), "pin");
+    assert_eq!(
+        ui.tree
+            .text_content(ui.node("mirror_query"))
+            .unwrap()
+            .as_str(),
+        "pin"
+    );
+
+    // Genuine controlled close resets local search and publishes updated outputs.
+    assert!(ui.store.set(shown, UiValue::Bool(false)));
+    ui.flush();
+    assert!(!ui.collection().open_state(&ui.tree).presented);
+    assert_eq!(ui.collection().filter_query(), "");
+    assert_eq!(
+        ui.tree
+            .text_content(ui.node("mirror_query"))
+            .unwrap()
+            .as_str(),
+        ""
+    );
+    assert_eq!(
+        ui.tree
+            .text_content(ui.node("mirror_open"))
+            .unwrap()
+            .as_str(),
+        "closed"
+    );
+}
+
+#[test]
+fn palette_delayed_query_receipt_preserves_newer_typing() {
+    let mut ui = palette_with_ports("open <=> shown, query <=> query");
+    let shown = ui.store.path("shown");
+    let query = ui.store.path("query");
+    assert!(ui.store.set(shown, UiValue::Bool(true)));
+    assert!(ui.store.set(query, UiValue::from("")));
+    ui.flush();
+
+    let input = ui.node("search");
+    ui.focus("search");
+    ui.event(InputEvent::TextCommit("a".into()));
+    let first_tx = ui
+        .tree
+        .pending_text_edits(input)
+        .next()
+        .expect("first pending query edit")
+        .tx();
+    ui.event(InputEvent::TextCommit("b".into()));
+    assert_eq!(ui.collection().filter_query(), "ab");
+
+    // Host settles only the earlier "a" writeback while "b" is still in flight.
+    let occupant = ui.tree.occupant_id(input).unwrap();
+    assert!(ui.store.set(query, UiValue::from("a")));
+    let accepted_rev = ui
+        .store
+        .mounted_text_origin(&ui.tree, input)
+        .map_or(1, |origin| origin.revision());
+    assert!(ui.tree.settle_text_edit(fret_core::TextEditReceipt::new(
+        query,
+        occupant,
+        first_tx,
+        fret_core::TextSettlementStatus::Applied { accepted_rev },
+    )));
+    ui.flush();
+    assert_eq!(ui.collection().filter_query(), "ab");
+    assert_eq!(ui.tree.text_content(input).unwrap().as_str(), "ab");
+}
+
+#[test]
 fn controlled_palette_readback_reranks_results_and_aliases_without_false_label_spans() {
     let mut fixture = Fixture::new(
         r#"

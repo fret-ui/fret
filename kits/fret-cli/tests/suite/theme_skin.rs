@@ -190,7 +190,7 @@ fn studio_scaffold_extends_the_public_schema_and_its_named_themes() {
     fs::write(
         dir.join("fret.toml"),
         "[package]\nname = 'studio-preview'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/north.skin.fret'\n\
-         [dependencies]\n'@fret_ui/studio' = '1.0.0'\n",
+         [dependencies]\n'@fret_ui/studio' = '0.1.0'\n",
     )
     .unwrap();
     fret(

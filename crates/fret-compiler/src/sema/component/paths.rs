@@ -799,11 +799,11 @@ impl Check<'_, '_> {
                                 if !self.exclusive_roots.contains(&id)
                                     || self.grant.props.is_empty()
                                 {
-                                    self.r.error_at(
+                                    self.r.error_at_with_help(
                                         self.owner,
                                         id,
                                         "E411",
-                                        "whole root spread requires a declared unique root",
+                                        "whole root spread requires a declared unique root", Some("Declare `...root: Props<Layout, Paint>` and forward `...root` once on the sole flow root. For multiple targets use disjoint `...root<Layout>` and `...root<Paint>` partitions."),
                                     );
                                 }
                                 for k in self.grant.props.keys() {
@@ -812,11 +812,11 @@ impl Check<'_, '_> {
                                         && (bit & !c.root_capability_mask.unwrap_or_default() != 0
                                             || c.root_exclusions.contains(name))
                                     {
-                                        self.r.error_at(
+                                        self.r.error_at_with_help(
                                             self.owner,
                                             id,
                                             "E412",
-                                            "whole spread exceeds child root grant",
+                                            "whole spread exceeds child root grant", Some("Forward only the capabilities the child accepts, e.g. `...root<Paint>`, and route the remaining properties to another node."),
                                         );
                                     }
                                     counts.add(k.clone());
@@ -833,11 +833,11 @@ impl Check<'_, '_> {
                                         Site::Role(_, _) | Site::Slot(_) | Site::Fill(..) => false,
                                     })
                                 {
-                                    self.r.error_at(
+                                    self.r.error_at_with_help(
                                         self.owner,
                                         id,
                                         "E412",
-                                        "partition exceeds child root grant",
+                                        "partition exceeds child root grant", Some("Narrow this partition to the child's declared Props capabilities."),
                                     );
                                 }
                                 counts.merge(parts, false);
@@ -1291,14 +1291,14 @@ pub(super) fn validate<'a>(
             continue;
         }
         if target.is_none() {
-            check.r.error_at(owner, e, "E202", "unknown state handle");
+            check.r.error_at_with_help(owner, e, "E202", format!("unknown state handle `&{}`", b.text(s).unwrap_or_default()), Some("Declare the handle on an ancestor, e.g. `row &group { ... }`, before reading `&group.hover`."));
         } else if crate::sema::lut::pseudo::<u32>(k).is_some() {
             if !ancestor || target.is_some_and(|(p, _)| *p != portal) {
-                check.r.error_at(
+                check.r.error_at_with_help(
                     owner,
                     e,
                     "E310",
-                    "state handle requires an ancestor in the same portal",
+                    "state handle requires an ancestor in the same portal", Some("Sibling handles cannot supply pseudo states. Read an ancestor handle or declare `state_scope group` on a common ancestor and use `scope::group.hover` in the same portal."),
                 );
             }
         } else {

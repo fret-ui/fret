@@ -137,6 +137,32 @@ impl NodeMut<'_> {
         Ok(())
     }
 
+    /// Writes one surface layout interval, preserving the other axis in parent coordinates.
+    pub fn set_bounds_on_axis(
+        &mut self,
+        axis: crate::layout::LayoutAxis,
+        start: f32,
+        extent: f32,
+    ) -> Result<(), TreeError> {
+        use crate::layout::LayoutAxis;
+        if !start.is_finite() || !extent.is_finite() {
+            return Err(TreeError::InvalidGeometry);
+        }
+        let mut local = self
+            .tree
+            .local_bounds(self.id)
+            .ok_or(TreeError::MissingNode)?;
+        let position = self
+            .tree
+            .relative_bounds_preserving_round_trip(self.id, Rect::new(start, start, 0.0, 0.0));
+        match axis {
+            LayoutAxis::X => (local.x, local.width) = (position.x, extent),
+            LayoutAxis::Y => (local.y, local.height) = (position.y, extent),
+        }
+        self.tree.set_local_bounds(self.id, local);
+        Ok(())
+    }
+
     /// Replaces or clears the authored semantics while preserving controller overrides.
     pub fn set_semantics(&mut self, semantics: Option<SemanticsNode>) -> Result<(), TreeError> {
         self.tree.set_semantics(self.id, semantics);

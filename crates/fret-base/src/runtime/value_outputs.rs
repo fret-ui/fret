@@ -11,7 +11,9 @@ use fret_data::{
 use smallvec::SmallVec;
 
 use super::carousel::{CAN_NEXT, CAN_PREV, Carousel, PAGE_COUNT, SPEC as CAROUSEL};
-use super::collection::{COMBOBOX, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels};
+use super::collection::{
+    COMBOBOX, COMMAND_PALETTE, LOCAL_CHIP_ITEMS, SELECTED_LABELS, SelectedLabels,
+};
 use super::menus::{RADIAL_MENU, SELECTED_INDEX, SELECTED_ITEM};
 use super::toasts::{SLOT_TONES, TOAST_VIEWPORT};
 use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloads};
@@ -58,6 +60,9 @@ impl BaseRuntime {
         }
         if matches!(name, PAGE_COUNT | CAN_PREV | CAN_NEXT) && !control.secret {
             return self.carousel(id)?.scalar_output(control, name);
+        }
+        if control.spec.tag == COMMAND_PALETTE.tag && !control.secret {
+            return self.collection(id)?.palette_output_value(name);
         }
         (control.spec.value_port()?.name == name && !control.secret)
             .then(|| control.accepted_value().clone())
@@ -120,9 +125,9 @@ impl BaseRuntime {
                 || self
                     .toast_deck(id)
                     .is_some_and(|deck| deck.slot_tones_pending)
-                || self
-                    .collection(id)
-                    .is_some_and(|collection| collection.selected_labels.is_some())
+                || self.collection(id).is_some_and(|collection| {
+                    collection.selected_labels.is_some() || collection.has_palette_outputs()
+                })
                 || self
                     .carousel(id)
                     .is_some_and(|carousel| carousel.has_meta_outputs()))
@@ -152,6 +157,9 @@ impl BaseRuntime {
                         Behavior::Carousel(carousel) => {
                             carousel.meta_outputs_pending = false;
                         }
+                        Behavior::Collection(collection) => {
+                            collection.palette_outputs_pending = false;
+                        }
                         Behavior::Toggle(_)
                         | Behavior::Tabs(_)
                         | Behavior::DragNumber(_)
@@ -159,7 +167,6 @@ impl BaseRuntime {
                         | Behavior::Form(_)
                         | Behavior::Rating(_)
                         | Behavior::Range(_)
-                        | Behavior::Collection(_)
                         | Behavior::Disclosure(_)
                         | Behavior::Layers(_)
                         | Behavior::TreeView(_)
@@ -213,6 +220,9 @@ impl BaseRuntime {
                             && (mount.has_controller_output(node, PAGE_COUNT)
                                 || mount.has_controller_output(node, CAN_PREV)
                                 || mount.has_controller_output(node, CAN_NEXT))
+                        || self.controls[id].spec.tag == COMMAND_PALETTE.tag
+                            && (mount.has_controller_output(node, "open")
+                                || mount.has_controller_output(node, "query"))
                 })
             },
             |node| {
@@ -261,6 +271,71 @@ impl BaseRuntime {
                 && !control.port.is_secret(store)
             {
                 mount.publish_controller_output(store, control.root, SLOT_TONES, &deck.slot_tones);
+            }
+            if control.spec.tag == COMMAND_PALETTE.tag
+                && let Some(collection) = self.collection(id)
+            {
+                let want_open = mount.has_controller_output(control.root, "open");
+                let want_query = mount.has_controller_output(control.root, "query");
+                let authored_open = (want_open || want_query)
+                    .then(|| {
+                        mount
+                            .projected_property(tree, store, control.root, "open")
+                            .and_then(|value| value.as_bool())
+                    })
+                    .flatten();
+                if want_open {
+                    let open_secret = control.secret
+                        || collection
+                            .palette_open_port()
+                            .is_some_and(|port| port.is_secret(store));
+                    let open_value = if open_secret {
+                        UiValue::Null
+                    } else {
+                        let next = match authored_open {
+                            Some(value) if Some(value) != collection.palette_observed_open() => {
+                                value
+                            }
+                            _ => collection.palette_open(),
+                        };
+                        UiValue::Bool(next)
+                    };
+                    mount.publish_controller_output(store, control.root, "open", &open_value);
+                }
+                if want_query {
+                    let query_secret = control.secret
+                        || collection.palette_query_binding().is_some_and(|binding| {
+                            let base = store
+                                .vector_projection(binding.path)
+                                .map_or(binding.path, |(base, _)| base);
+                            store.privacy(base) == Some(PathPrivacy::Secret)
+                        });
+                    let query_value = if query_secret {
+                        UiValue::Null
+                    } else if collection.will_clear_palette_query_on_close(tree, authored_open) {
+                        UiValue::from("")
+                    } else {
+                        let has_in_flight = collection
+                            .palette_input()
+                            .is_some_and(|input| tree.pending_text_edits(input).next().is_some());
+                        let authored = mount
+                            .projected_property(tree, store, control.root, "query")
+                            .and_then(|value| value.as_str().map(smol_str::SmolStr::new));
+                        let next = match authored {
+                            Some(value)
+                                if !has_in_flight
+                                    && !collection.palette_input_value_conflict()
+                                    && collection.palette_bound_query() != Some(value.as_str()) =>
+                            {
+                                value
+                            }
+                            _ => smol_str::SmolStr::new(collection.filter_query()),
+                        };
+                        UiValue::from(next)
+                    };
+                    mount.publish_controller_output(store, control.root, "query", &query_value);
+                }
+                continue;
             }
             let selected_labels = control.spec.tag == COMBOBOX.tag
                 && mount.has_controller_output(control.root, SELECTED_LABELS);
@@ -474,6 +549,57 @@ impl BaseRuntime {
                 })
                 .collect();
             edits.value(SLOT_TONES, UiValue::List(tones));
+        }
+        if spec.tag == COMMAND_PALETTE.tag
+            && (candidate.has_output("open") || candidate.has_output("query"))
+        {
+            let previous_collection = candidate
+                .previous()
+                .filter(|_| !candidate.resets_session())
+                .and_then(|node| self.mount_control(instance, node))
+                .and_then(|id| self.collection(id));
+            if candidate.has_output("open") {
+                let open = candidate
+                    .property(store, "open")
+                    .and_then(|value| value.as_bool())
+                    .or_else(|| {
+                        previous_collection
+                            .filter(|collection| collection.palette_observed_open().is_none())
+                            .map(|collection| collection.palette_open())
+                    })
+                    .or_else(|| {
+                        candidate
+                            .property(store, "default-open")
+                            .and_then(|value| value.as_bool())
+                    })
+                    .unwrap_or(false);
+                edits.value("open", UiValue::Bool(open));
+            }
+            if candidate.has_output("query") {
+                let query = if let Some(authored) = candidate
+                    .property(store, "query")
+                    .and_then(|value| value.as_str().map(smol_str::SmolStr::new))
+                {
+                    previous_collection
+                        .filter(|collection| {
+                            collection.palette_bound_query() == Some(authored.as_str())
+                        })
+                        .map_or(authored, |collection| {
+                            smol_str::SmolStr::new(collection.filter_query())
+                        })
+                } else if let Some(collection) = previous_collection
+                    .filter(|collection| collection.palette_bound_query().is_none())
+                {
+                    smol_str::SmolStr::new(collection.filter_query())
+                } else {
+                    candidate
+                        .property(store, "default-query")
+                        .and_then(|value| value.as_str().map(smol_str::SmolStr::new))
+                        .unwrap_or_default()
+                };
+                edits.value("query", UiValue::from(query));
+            }
+            return;
         }
         let selected_labels = spec.tag == COMBOBOX.tag && candidate.has_output(SELECTED_LABELS);
         let carousel_meta = spec.tag == CAROUSEL.tag
@@ -766,8 +892,9 @@ impl<'a> BasePublication<'a> {
                     .settle_ime_announcements_for_mount(tree, instance);
             }
             if let Some(delta) = self.take_delta(mount) {
-                self.controls_for_mut(mount)
-                    .settle_published_tree_skins(tree, store, mount);
+                let controls = self.controls_for_mut(mount);
+                controls.settle_published_tree_skins(tree, store, mount);
+                controls.settle_published_palette_editors(tree, store, mount);
                 receive(tree, store, mount, &delta);
                 self.controls_for_mut(mount)
                     .recycle_mount_delta(instance, delta);

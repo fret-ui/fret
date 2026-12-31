@@ -386,6 +386,59 @@ fn directory_identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
+// Path dependencies inside a mounted library are relative to its original
+// checkout. Resolve explicitly mounted siblings in the virtual package tree.
+fn rewrite_mounted_manifest(
+    owner_id: &str,
+    bytes: Vec<u8>,
+    mounted: impl Fn(&str) -> bool,
+) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return bytes;
+    };
+    let Ok(mut manifest) = toml::from_str::<toml::Table>(text) else {
+        return bytes;
+    };
+    let mut changed = false;
+    if let Some(dependencies) = manifest
+        .get_mut("dependencies")
+        .and_then(toml::Value::as_table_mut)
+    {
+        for (id, dependency) in dependencies {
+            if id == owner_id {
+                continue;
+            }
+            if mounted(id)
+                && let Some(spec) = dependency.as_table_mut()
+                && spec
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|raw| {
+                        !raw.is_empty()
+                            && !Path::new(raw).is_absolute()
+                            && !raw.starts_with(['/', '\\'])
+                    })
+            {
+                let mut from = owner_id.split('/').peekable();
+                let mut to = id.split('/').peekable();
+                while from.peek().is_some() && from.peek() == to.peek() {
+                    from.next();
+                    to.next();
+                }
+                let relative = "../".repeat(from.count()) + &to.collect::<Vec<_>>().join("/");
+                spec.insert("path".into(), relative.into());
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return bytes;
+    }
+    toml::to_string(&manifest)
+        .map(String::into_bytes)
+        .unwrap_or(bytes)
+}
+
 impl Files {
     pub(super) fn set_lint_overrides(&mut self, flags: &[(String, LintLevel)]) {
         self.session = ProjectCompileSession::default().with_lint_overrides(flags.to_vec());
@@ -408,6 +461,10 @@ impl Files {
         self.build_inputs
             .map(RefCell::into_inner)
             .unwrap_or_default()
+    }
+
+    pub(super) fn enable_builtin_fallback(&mut self) {
+        self.builtin = true;
     }
 
     /// Standalone documents need a dependency table when other packages are mounted.
@@ -450,6 +507,12 @@ impl Files {
             .builtin
             .then(|| builtin::packages(Path::new("")))
             .transpose()?;
+        let mounted = |id: &str| {
+            self.packages.contains_key(id)
+                || embedded
+                    .as_ref()
+                    .is_some_and(|assets| assets.uri(&Path::new(id).join("fret.toml")).is_some())
+        };
         let provider = RefCell::new(provider);
         let read = |name: &str| -> Option<Vec<u8>> {
             let uri = AssetUri::new(name).ok()?;
@@ -466,7 +529,13 @@ impl Files {
             {
                 inputs.borrow_mut().insert(path);
             }
-            Some(bytes.as_ref().to_vec())
+            let bytes = bytes.as_ref().to_vec();
+            if let Some(id) = uri.package_id()
+                && uri.rel_path() == "fret.toml"
+            {
+                return Some(rewrite_mounted_manifest(id, bytes, mounted));
+            }
+            Some(bytes)
         };
         // A loose document has no authored dependency table. Discover package imports
         // across its local modules, keeping those exact bytes for the compiler.
@@ -499,10 +568,7 @@ impl Files {
                                 pending.push(next);
                             }
                         } else if let Some((package, _)) = package_import(&import.path)
-                            && (self.packages.contains_key(package)
-                                || embedded.as_ref().is_some_and(|assets| {
-                                    assets.uri(&Path::new(package).join("fret.toml")).is_some()
-                                }))
+                            && mounted(package)
                         {
                             dependencies.insert(package.to_owned(), "*".into());
                         }
@@ -695,57 +761,6 @@ impl Files {
                 })
                 .unwrap_or_else(|| (None, path.to_owned()))
         };
-        let rewrite_mounted_manifest = |owner_id: &str, bytes: Vec<u8>| -> Vec<u8> {
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                return bytes;
-            };
-            let Ok(mut manifest) = toml::from_str::<toml::Table>(text) else {
-                return bytes;
-            };
-            let mut changed = false;
-            if let Some(dependencies) = manifest
-                .get_mut("dependencies")
-                .and_then(toml::Value::as_table_mut)
-            {
-                for (id, dependency) in dependencies {
-                    if id == owner_id {
-                        continue;
-                    }
-                    let has_mount = self.packages.contains_key(id)
-                        || embedded.as_ref().is_some_and(|assets| {
-                            assets.uri(&parent.join(id).join("fret.toml")).is_some()
-                        });
-                    if has_mount
-                        && let Some(spec) = dependency.as_table_mut()
-                        && spec
-                            .get("path")
-                            .and_then(toml::Value::as_str)
-                            .is_some_and(|raw| {
-                                !raw.is_empty()
-                                    && !Path::new(raw).is_absolute()
-                                    && !raw.starts_with(['/', '\\'])
-                            })
-                    {
-                        let mut from = owner_id.split('/').peekable();
-                        let mut to = id.split('/').peekable();
-                        while from.peek().is_some() && from.peek() == to.peek() {
-                            from.next();
-                            to.next();
-                        }
-                        let relative =
-                            "../".repeat(from.count()) + &to.collect::<Vec<_>>().join("/");
-                        spec.insert("path".into(), relative.into());
-                        changed = true;
-                    }
-                }
-            }
-            if !changed {
-                return bytes;
-            }
-            toml::to_string(&manifest)
-                .map(String::into_bytes)
-                .unwrap_or(bytes)
-        };
         let inside = |path: &Path| !self.confined || path.starts_with(self.root());
         let escapes = |path: &Path| {
             if !inside(path) {
@@ -779,7 +794,12 @@ impl Files {
                         if let Some(owner_id) = mounted_id
                             && path == parent.join(owner_id).join("fret.toml")
                         {
-                            rewrite_mounted_manifest(owner_id, bytes)
+                            rewrite_mounted_manifest(owner_id, bytes, |id| {
+                                self.packages.contains_key(id)
+                                    || embedded.as_ref().is_some_and(|assets| {
+                                        assets.uri(&parent.join(id).join("fret.toml")).is_some()
+                                    })
+                            })
                         } else {
                             bytes
                         }

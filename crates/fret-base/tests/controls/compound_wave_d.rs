@@ -1953,8 +1953,11 @@ export component Main() {
 
     // Select t2 first -> fires `change("t2")` (click left side of tab well clear of TabsClose).
     let trig_t2 = node(&tree, &store, &mounted, "trig_t2");
-    let trig_t2_center = center(&tree, trig_t2);
-    let trig_t2_pt = [trig_t2_center[0] - 24.0, trig_t2_center[1]];
+    let trig_t2_bounds = tree.bounds(trig_t2).unwrap();
+    let trig_t2_pt = [
+        trig_t2_bounds.x + 8.0,
+        trig_t2_bounds.y + trig_t2_bounds.height * 0.5,
+    ];
     for event in click_events(trig_t2_pt) {
         base.dispatch(&mut tree, &mut store, root, event, Default::default());
     }

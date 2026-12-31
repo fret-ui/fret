@@ -2,6 +2,20 @@
 
 Recurring failure modes caught during adversarial audits of `@fret_ui/app`, `@fret_ui/studio`, `@fret_ui/game`, and `fret-base` compound primitives. Run this pre-flight checklist before declaring any compound primitive or controller seam complete.
 
+### Quick Symptom Index (`T1`–`T20`)
+| Symptom | Trap | Symptom | Trap |
+|---|---|---|---|
+| `default_open` / `default_selected` silently ignored | `T1` | Nested same-kind controller hijacks / leaks ownership | `T8` |
+| Compound sub-primitive (`TabsClose`, `DialogClose`) event dead | `T2` | `Display::Contents` wrapper stale focus/target | `T9` |
+| Wrapper slot erases inner default fallback | `T3` | Stale `INVALID`, pinned `DISABLED`, gesture key drift | `T10` |
+| Ancestor hover (`Carousel` pause) blocked by child | `T4` | `Escape` reopens `HoverCard` on same turn | `T11` |
+| `E205` typed `RowKey` or `E207` item name clash | `T5` | False `unprojected_control_pseudo` after new `fret-base` role | `T12` |
+| Sibling default consumer reads stale `provide` context | `T6` | Per-frame heap spill during drag/hold/scroll/paint | `T13` |
+| Invisible inverted ink or sliced outer joined corners | `T7` | Radians/degrees, wake order, or hollow pixel probes | `T14` |
+| Control loses `.pressed` on `PointerDown` after capture | `T15` | Trigger label/checked state freezes during popup exit | `T16` |
+| Dark segmented pill looks darker/sunken than tray | `T17` | `border_start` touches text or invisible resize handle | `T18` |
+| `fill viewport` loses `ScrollArea` wiring (`E205`) | `T19` | Outer-padded scroll shell slices borders at 125%/150% DPI | `T20` |
+
 ---
 
 ## A. `@fret(1)` Compound Root & Forwarding Traps

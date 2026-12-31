@@ -408,6 +408,53 @@ fn register_fonts(fonts: &mut Collection, data: &Blob<u8>) -> RegistrationInfo {
     }
 }
 
+const FONT_PAGE_SIZE: usize = 64;
+
+/// Paged immutable-prefix storage for interned glyph font instances.
+/// Full pages are frozen behind `Arc<[GlyphFont]>` so cloning snapshots across many
+/// font sizes (including automatic `opsz`) stays O(1) per intern instead of O(N).
+#[derive(Clone, Debug, Default)]
+pub(super) struct FontInstancePages {
+    full: smallvec::SmallVec<[Arc<[GlyphFont]>; 4]>,
+    tail: Arc<Vec<GlyphFont>>,
+    len: usize,
+}
+
+impl FontInstancePages {
+    pub(super) fn push(&mut self, font: GlyphFont) -> u32 {
+        assert!(self.len <= u32::MAX as usize, "font IDs exhausted");
+        let id = self.len as u32;
+        if self.tail.len() == FONT_PAGE_SIZE {
+            let page = std::mem::take(Arc::make_mut(&mut self.tail));
+            self.full.push(Arc::from(page));
+            self.tail = Arc::new(Vec::with_capacity(FONT_PAGE_SIZE));
+        }
+        Arc::make_mut(&mut self.tail).push(font);
+        self.len += 1;
+        id
+    }
+
+    pub(super) fn get(&self, id: usize) -> Option<&GlyphFont> {
+        let page = id / FONT_PAGE_SIZE;
+        let slot = id % FONT_PAGE_SIZE;
+        if let Some(frozen) = self.full.get(page) {
+            frozen.get(slot)
+        } else if page == self.full.len() {
+            self.tail.get(slot)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 /// Immutable, lock-free resolver for all IDs issued at capture time.
 /// Holding a snapshot pins those fonts even after the owning cache is dropped.
 /// Capture it after shaping or extracting all draw lists it will resolve.
@@ -415,14 +462,14 @@ fn register_fonts(fonts: &mut Collection, data: &Blob<u8>) -> RegistrationInfo {
 #[derive(Clone, Debug)]
 pub struct FontSnapshot {
     scope: FontScope,
-    instances: Arc<Vec<GlyphFont>>,
+    instances: FontInstancePages,
 }
 
 impl FontSnapshot {
-    pub(super) fn new(scope: FontScope, instances: &Arc<Vec<GlyphFont>>) -> Self {
+    pub(super) fn new(scope: FontScope, instances: &FontInstancePages) -> Self {
         Self {
             scope,
-            instances: Arc::clone(instances),
+            instances: instances.clone(),
         }
     }
 

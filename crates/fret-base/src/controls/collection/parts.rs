@@ -122,9 +122,14 @@ impl BaseRuntime {
         let open_port = self
             .collection(id)
             .filter(|collection| collection.popup())
-            .map(|_| {
+            .map(|collection| {
                 let root = self.controls[id].root;
-                let port = ValuePort::resolve_live(tree, store, mount, root, id, VISIBILITY);
+                let spec = if collection.palette() {
+                    PALETTE_OPEN
+                } else {
+                    VISIBILITY
+                };
+                let port = ValuePort::resolve_live(tree, store, mount, root, id, spec);
                 let writer = port.writer_authority(store);
                 (port, writer)
             });
@@ -259,11 +264,53 @@ impl BaseRuntime {
             collection.open_writer = writer;
         }
         if collection.palette() {
+            let root_query = mount.write_binding(control.root, QUERY.name);
+            let input_authored = collection
+                .parts
+                .input
+                .and_then(|input| mount.write_binding(input, "value"));
+            if let Some(previous) = collection.projected_query_input
+                && (Some(previous) != collection.parts.input
+                    || input_authored.is_some()
+                    || root_query.is_none())
+            {
+                if tree.occupant_id(previous).is_some()
+                    && mount.write_binding(previous, "value").is_none()
+                {
+                    tree.set_write_binding(previous, "value", None);
+                }
+                collection.projected_query_input = None;
+            }
+            if input_authored.is_none() {
+                collection.input_value_conflict = false;
+                collection.query_binding = root_query;
+                if let (Some(input), Some(binding)) = (collection.parts.input, root_query) {
+                    if tree.text_edit(input).is_none() {
+                        tree.set_text_input(
+                            input,
+                            Some(fret_core::text::TextEditConfig::default().with(|config| {
+                                config.multiline = false;
+                                config.clear_on_escape = false;
+                            })),
+                        );
+                    }
+                    tree.set_write_binding(input, "value", Some(binding));
+                    collection.projected_query_input = Some(input);
+                }
+            } else {
+                // Preserve the Input part's own authored value channel instead of clobbering it.
+                collection.query_binding = None;
+                collection.input_value_conflict =
+                    root_query.is_some() && root_query != input_authored;
+            }
             collection.palette_dismiss = collection.parts.content.is_some_and(|content| {
                 mount
                     .request_route(tree, store, content, &EventKind::Dismiss)
                     .is_some()
             });
+            if !collection.exiting {
+                collection.sync_bound_query(tree, Some(store));
+            }
         }
         if collection.editable() {
             let declarative = collection.remote.versioned && !collection.external
@@ -577,7 +624,7 @@ impl BaseRuntime {
             collection.wheel_remainder = 0.0;
             if collection.open.presented
                 && collection.content == collection.parts.content
-                && !collection.sync_bound_query(tree)
+                && !collection.sync_bound_query(tree, Some(store))
             {
                 collection.refresh_commands(tree);
             }
@@ -739,33 +786,46 @@ impl BaseRuntime {
             .content
             .and_then(|node| self.floating.opening(tree, node));
         collection.reconcile_select_press(tree, previous_opening);
-        if collection.content != content {
-            collection.clear_select_press(tree);
-            self.floating.select_presses.retain(|other| *other != id);
-            self.floating
-                .exiting_collections
-                .retain(|&other| other != id);
-            collection.open_request = None;
-            self.floating.collections.remove(&id);
-            if collection.popup() {
-                if let Some(previous) = collection.content {
-                    self.floating.unregister(tree, previous);
+        match (collection.content, content) {
+            (old, new) if old == new => {}
+            (None, Some(new)) => {
+                // Initial panel attach: park the floating surface without running exit teardown.
+                debug_assert!(!collection.exiting);
+                if collection.popup() && !collection.embedded {
+                    self.floating.park(tree, new);
                 }
-                collection.open.retire();
-                collection.remote.failure_pending = false;
-                self.active
-                    .pending_ime_announcements
-                    .retain(|(pending, _)| *pending != id);
-                collection.end_exit(tree, &mut self.owners);
-                if !collection.embedded
-                    && let Some(content) = content
-                {
-                    self.floating.park(tree, content);
-                }
+                collection.content = Some(new);
+                collection.focus.clear();
+                collection.focus.clear_cursors();
             }
-            collection.content = content;
-            collection.focus.clear();
-            collection.focus.clear_cursors();
+            (Some(previous), next) => {
+                // Detach or replace an existing panel: retire live presentation and run exit teardown.
+                collection.clear_select_press(tree);
+                self.floating.select_presses.retain(|other| *other != id);
+                self.floating
+                    .exiting_collections
+                    .retain(|&other| other != id);
+                collection.open_request = None;
+                self.floating.collections.remove(&id);
+                if collection.popup() {
+                    self.floating.unregister(tree, previous);
+                    collection.open.retire();
+                    collection.remote.failure_pending = false;
+                    self.active
+                        .pending_ime_announcements
+                        .retain(|(pending, _)| *pending != id);
+                    collection.end_exit(tree, &mut self.owners);
+                    if !collection.embedded
+                        && let Some(next) = next
+                    {
+                        self.floating.park(tree, next);
+                    }
+                }
+                collection.content = next;
+                collection.focus.clear();
+                collection.focus.clear_cursors();
+            }
+            (None, None) => unreachable!(),
         }
         let suspended = !collection.embedded
             && content.is_some_and(|content| self.floating.is_suspended(tree, content));
@@ -805,7 +865,8 @@ impl BaseRuntime {
                 .retain(|&other| other != id);
         }
         let open_changed = collection.observed_open != collection.authored_open;
-        let should_close = open_changed
+        let should_close = collection.observed_open.is_some()
+            && open_changed
             && collection.authored_open == Some(false)
             && collection.accepts_close_readback(tree, &mut self.menus);
         if open_changed {
@@ -851,12 +912,17 @@ impl BaseRuntime {
                 collection.editor_edited = false;
             }
         }
-        let open_requested =
-            collection.authored_open == Some(true) && !collection.open.presented && !suspended;
+        let open_requested = (collection.authored_open == Some(true)
+            || collection.wants_initial_open())
+            && !collection.open.presented
+            && !suspended;
+        if collection.authored_open.is_some() || collection.open.presented {
+            collection.settle_initial_open();
+        }
         if collection.exiting && !open_requested {
             return;
         }
-        collection.sync_bound_query(tree);
+        collection.sync_bound_query(tree, None);
         let mut focus = std::mem::take(&mut collection.focus);
         focus.retain(|request| {
             Some(request.owner()) == focus_owner && collection.reveal_index(tree, request).is_some()
@@ -1003,6 +1069,9 @@ impl BaseRuntime {
                     .collection(id)
                     .is_some_and(|collection| collection.open.presented)
             {
+                if let Some(collection) = self.collection_mut(id) {
+                    collection.settle_initial_open();
+                }
                 let intent = self
                     .collection_mut(id)
                     .and_then(|collection| collection.open_request.take())

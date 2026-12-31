@@ -780,7 +780,7 @@ fn states(
             {
                 if def.members.iter().any(|(_, payload)| payload.is_some()) {
                     return Err(format!(
-                        "skin parameter `{pname}` requires a unit enum or Bool"
+                        "skin parameter `{pname}` requires a unit enum or Bool because payloads cannot form a finite lookup axis"
                     ));
                 }
                 def.members
@@ -1194,7 +1194,7 @@ pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut<u32
                 u.path(owner.file),
                 super::owner_span(snap, owner),
                 msg,
-            )])
+            ).with_suggestion("Use Bool or an enum without payloads for each skin lookup axis. Split independent variants into separate skins to reduce the table size.")])
         };
         let mut s = StateTable::default();
         let mut styles = Vec::new();

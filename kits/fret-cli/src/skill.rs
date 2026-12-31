@@ -59,6 +59,14 @@ const SKILLS: &[Skill] = &[
                 include_str!("../skills/fret-component-craft/references/craft-checklist.md"),
             ),
             (
+                "references/dsl-patterns.md",
+                include_str!("../skills/fret-component-craft/references/dsl-patterns.md"),
+            ),
+            (
+                "references/infra-capabilities.md",
+                include_str!("../skills/fret-component-craft/references/infra-capabilities.md"),
+            ),
+            (
                 "references/studio-game-polish.md",
                 include_str!("../skills/fret-component-craft/references/studio-game-polish.md"),
             ),

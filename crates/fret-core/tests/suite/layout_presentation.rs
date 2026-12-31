@@ -593,6 +593,56 @@ fn a_collapsed_redraw_box_still_hits_visible_overflow() {
 }
 
 #[test]
+fn rtl_horizontal_reveal_accepts_surface_bounds_without_reapplying_the_shift() {
+    use fret_core::layout::LayoutDirection;
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, fixed(200.0, 80.0));
+    let panel = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            fixed(100.0, 40.0).with(|style| {
+                style.direction = LayoutDirection::Rtl;
+                style.reveal_width = Some(0.5);
+            }),
+        )
+        .unwrap();
+    let child = tree
+        .spawn_child(panel, NodeKind::Box, fixed(100.0, 40.0))
+        .unwrap();
+    tree.layout(pass());
+    let original = tree.bounds(child).unwrap();
+    assert_eq!(tree.local_bounds(child).unwrap().x, -50.0);
+    for _ in 0..3 {
+        let rect = tree.bounds(child).unwrap();
+        tree.node_mut(child).unwrap().set_bounds(rect).unwrap();
+        assert_eq!(tree.bounds(child), Some(original));
+    }
+}
+
+#[test]
+fn scroll_feedback_preserves_unrepresentable_offsets_per_axis() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed(100.0, 40.0).with(|s| {
+            s.overflow_x = Overflow::Scroll;
+            s.overflow_y = Overflow::Scroll;
+        }),
+    );
+    tree.spawn_child(root, NodeKind::Box, fixed(300.0, 200.0))
+        .unwrap();
+    tree.layout(pass());
+    let offset = [12.0000001, 23.0000001];
+    assert!(tree.set_scroll_offset_for_reveal_f64(root, offset));
+    assert!(!tree.set_scroll_offset(root, tree.scroll_offset(root)));
+    assert!(!tree.set_scroll_offset_for_reveal(root, tree.scroll_offset(root)));
+    assert_eq!(tree.scroll_offset_f64(root), offset);
+    assert!(tree.set_scroll_offset(root, [12.0, 24.0]));
+    assert_eq!(tree.scroll_offset_f64(root), [offset[0], 24.0]);
+}
+
+#[test]
 fn reveal_preserves_children_moves_siblings_and_clips_at_zero() {
     for display in [Display::Flex, Display::Grid] {
         let mut tree = UiTree::new();

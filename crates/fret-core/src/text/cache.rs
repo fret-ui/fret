@@ -171,6 +171,22 @@ pub(super) fn skrifa_coords(coords: &[i16]) -> SmallVec<[NormalizedCoord; 8]> {
         .collect()
 }
 
+fn shaping_variations(
+    variations: &FontVariationSettings,
+    size: f32,
+) -> SmallVec<[FontVariation; 4]> {
+    let mut settings: SmallVec<[_; 4]> = variations
+        .iter()
+        .filter(|(_, value)| value.is_finite())
+        .map(|(tag, value)| FontVariation::new(Tag::new(tag), *value))
+        .collect();
+    // Font normalization ignores unknown axes and clamps to the face's design space.
+    if size.is_finite() && size > 0.0 && !variations.iter().any(|(tag, _)| tag == b"opsz") {
+        settings.push(FontVariation::new(Tag::new(b"opsz"), size));
+    }
+    settings
+}
+
 fn cap_height_ratio(font: &FontRef<'_>, coords: LocationRef<'_>) -> Option<f32> {
     let height = font.metrics(Size::new(1.0), coords).cap_height?;
     (height.is_finite() && height > 0.0).then_some(height)
@@ -865,7 +881,7 @@ struct TextShaper {
     probe_layout: TextLayout,
     font_db_rev: u64,
     by_face: FxHashMap<u64, SmallVec<[u32; 1]>>,
-    instances: Arc<Vec<GlyphFont>>,
+    instances: super::font_db::FontInstancePages,
     numeric_profiles: NumericProfiles,
     short_layouts: ShortLayouts,
     ellipses: FxHashMap<FontStyleKey<'static>, Weak<TextLayout>>,
@@ -901,7 +917,7 @@ impl TextShaper {
             shapes: 0,
             reshapes: None,
             by_face: FxHashMap::default(),
-            instances: Arc::default(),
+            instances: super::font_db::FontInstancePages::default(),
             numeric_profiles: NumericProfiles::default(),
             short_layouts,
             ellipses: FxHashMap::default(),
@@ -963,19 +979,15 @@ impl TextShaper {
         }
         let ids = self.by_face.entry(hash.finish()).or_default();
         if let Some(id) = ids.iter().copied().find(|&id| {
-            let font = &self.instances[id as usize];
-            font.face.data.id() == face.data.id()
-                && font.face.index == face.index
-                && font.synthesis == synthesis
-                && font.normalized_coords.iter().copied().eq(coords.clone())
+            self.instances.get(id as usize).is_some_and(|font| {
+                font.face.data.id() == face.data.id()
+                    && font.face.index == face.index
+                    && font.synthesis == synthesis
+                    && font.normalized_coords.iter().copied().eq(coords.clone())
+            })
         }) {
             return id;
         }
-        assert!(
-            self.instances.len() <= u32::MAX as usize,
-            "font IDs exhausted"
-        );
-        let id = self.instances.len() as u32;
         let normalized_coords: Vec<_> = coords.collect();
         let cap_height_ratio = FontRef::from_index(face.data.as_ref(), face.index)
             .ok()
@@ -991,7 +1003,7 @@ impl TextShaper {
             synthesis.embolden(),
             synthesis.skew(),
         );
-        Arc::make_mut(&mut self.instances).push(GlyphFont {
+        let id = self.instances.push(GlyphFont {
             instance_key,
             face: face.clone(),
             normalized_coords,
@@ -1025,7 +1037,11 @@ impl TextShaper {
         });
         let height = anchor.map_or(0.0, |run| {
             let font = self.intern(&run);
-            run.font_size() * self.instances[font as usize].cap_height_ratio
+            run.font_size()
+                * self
+                    .instances
+                    .get(font as usize)
+                    .map_or(FALLBACK_CAP_HEIGHT_RATIO, |font| font.cap_height_ratio)
         });
         Some(CapTrim {
             height: positive_or(
@@ -1109,12 +1125,8 @@ impl TextShaper {
         builder.push_default(StyleProperty::WhiteSpaceCollapse(
             style.white_space.collapse(),
         ));
-        if !style.font_variations.is_empty() {
-            let settings: SmallVec<[FontVariation; 2]> = style
-                .font_variations
-                .iter()
-                .map(|(tag, value)| FontVariation::new(Tag::new(tag), *value))
-                .collect();
+        let settings = shaping_variations(style.font_variations, style.font_size);
+        if !settings.is_empty() {
             builder.push_default(StyleProperty::FontVariations(FontVariations::from(
                 settings.as_slice(),
             )));
@@ -1447,10 +1459,10 @@ impl TextShaper {
                 let primary = self.primary_family(style).map(|(font, _)| font);
                 let ratio = primary.and_then(|font| {
                     let face = FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-                    let settings = style
-                        .font_variations
+                    let settings = shaping_variations(style.font_variations, style.font_size);
+                    let settings = settings
                         .iter()
-                        .map(|(tag, value)| (skrifa::Tag::new(tag), *value));
+                        .map(|setting| (skrifa::Tag::new(&setting.tag.to_bytes()), setting.value));
                     let location = face.axes().location(settings);
                     cap_height_ratio(&face, (&location).into())
                 });
@@ -1463,7 +1475,7 @@ impl TextShaper {
             for features in &features {
                 features.apply(&mut builder, &mut budget);
             }
-            run_paint::push_span_metrics(&mut builder, spans, &mut budget);
+            run_paint::push_span_metrics(&mut builder, spans, style, &mut budget);
             Self::build_layout(builder, layout, source, (style, scale), optical_cap_height);
             if pass != 0
                 || !features::exclude_fallbacks(layout, &mut features, &mut self.fonts.source_cache)
@@ -2213,7 +2225,7 @@ impl TextLayoutCache {
         // Collection, source cache, layout scratch and issued IDs all pin blobs independently.
         self.shaper.fonts = self.database.context();
         self.shaper.scratch = LayoutContext::new();
-        self.shaper.instances = Arc::default();
+        self.shaper.instances = super::font_db::FontInstancePages::default();
         self.shaper.by_face = FxHashMap::default();
         self.clear_entries();
         self.bump_font_revision();

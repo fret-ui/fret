@@ -595,10 +595,9 @@ fn decorative_fixed_text_updates_glyphs_and_semantics_without_taffy() {
         .unwrap();
     tree.set_node_text_leaf_options(
         slot,
-        fret_core::runtime::TextLeafPayload {
-            max_lines: std::num::NonZeroU16::new(1),
-            ..Default::default()
-        },
+        fret_core::runtime::TextLeafPayload::default().with(|payload| {
+            payload.max_lines = std::num::NonZeroU16::new(1);
+        }),
     );
     let initial_text = tree.push_scratch_str("9").unwrap();
     assert!(tree.set_node_text_from_scratch(slot, initial_text));

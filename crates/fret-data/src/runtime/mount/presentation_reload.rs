@@ -422,7 +422,16 @@ impl MountedBundle {
             if !self.bundle.choreography.is_empty() {
                 return None;
             }
+            let contrast_guards = pools::collect_contrast_guards(bundle);
+            if contrast_guards != self.bundle.pools.contrast_guards {
+                return None;
+            }
             let rom = rom::Templates::read(bundle).ok()?;
+            if pools::collect_contrast_bodies(&rom, &contrast_guards)
+                != self.bundle.pools.contrast_bodies
+            {
+                return None;
+            }
             if !self.bundle.rom.same_style_sites(&rom) {
                 return None;
             }

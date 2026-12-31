@@ -924,16 +924,25 @@ impl<'a> HirResolver<'a> {
         code: &str,
         message: impl Into<String>,
     ) {
+        self.error_at_with_help(owner, handle, code, message, None);
+    }
+
+    pub(super) fn error_at_with_help<T: crate::hir::BodyRecord + crate::hir::Mapped>(
+        &mut self,
+        owner: OwnerId,
+        handle: Handle<T>,
+        code: &str,
+        message: impl Into<String>,
+        help: Option<&str>,
+    ) {
         let span = self
             .universe
             .snapshot(owner.file)
             .and_then(|snap| crate::sema::checked_span(snap, owner, handle));
-        self.diagnostics.push(CompilerDiagnostic::error(
-            code,
-            self.universe.path(owner.file),
-            span,
-            message,
-        ));
+        let mut diagnostic =
+            CompilerDiagnostic::error(code, self.universe.path(owner.file), span, message);
+        diagnostic.suggestion = help.map(str::to_owned);
+        self.diagnostics.push(diagnostic);
     }
 
     /// Records an error diagnostic at the declaration span of `owner`.

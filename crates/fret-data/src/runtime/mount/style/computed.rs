@@ -240,6 +240,10 @@ impl ComputedLengths {
         }
     }
 
+    pub(super) fn has_width(&self) -> bool {
+        self.axes[0].is_some()
+    }
+
     pub(super) fn project_axes(
         &mut self,
         style: &mut NodeStyle,

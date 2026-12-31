@@ -496,7 +496,7 @@ impl Walk<'_> {
                     b.exprs().get(e),
                     Some(HirExpr::Literal(Literal::Bool(true)))
                 )
-            }) || dot("truncate") == Some("ellipsis");
+            }) || matches!(dot("truncate"), Some("ellipsis" | "middle"));
             let multiline = props
                 .get("max_lines")
                 .and_then(|&(_, e)| {

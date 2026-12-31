@@ -2018,18 +2018,60 @@ fn absolute(tree: &mut UiTree, node: NodeId) {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn track_uses_the_viewport_box_through_contents_and_fill_retains_local_height_offset() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        layout::{DisplayMode, LayoutPass, Overflow, ViewportMetrics},
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let wrapper = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.display_mode = DisplayMode::Contents),
+        )
+        .unwrap();
+    let viewport = tree
+        .spawn_child(
+            wrapper,
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.overflow_y = Overflow::Scroll),
+        )
+        .unwrap();
+    let bar = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400.0, 300.0])));
+    set_bounds(&mut tree, root, Rect::new(0.0, 0.0, 400.0, 300.0));
+    set_bounds(&mut tree, viewport, Rect::new(20.0, 0.123, 120.0, 90.0));
+    set_bounds(&mut tree, bar, Rect::new(0.0, 0.123, 8.0, 4.0));
+    let before = tree.local_bounds(bar).unwrap();
+    set_bounds(&mut tree, root, Rect::new(40.0, 20_000.0, 400.0, 300.0));
+    let track = area_track_bounds(&tree, viewport, bar, Orientation::Vertical).unwrap();
+    let port = tree.bounds(viewport).unwrap();
+    assert_eq!(
+        track,
+        Rect::new(port.x + port.width - 8.0, port.y, 8.0, port.height)
+    );
+    place_fill(&mut tree, bar, Orientation::Horizontal, track, [52.0, 80.0]);
+    assert_eq!(
+        tree.local_bounds(bar),
+        Some(Rect::new(12.0, before.y, 28.0, 4.0))
+    );
+}
+
 fn area_track_bounds(
     tree: &UiTree,
     viewport_node: NodeId,
     bar: NodeId,
     axis: Orientation,
 ) -> Option<Rect> {
-    let parent = tree.parent(viewport_node)?;
-    let origin = tree.bounds(parent)?;
-    let affine = tree.parent_affine(viewport_node, Some(parent))?;
-    let viewport = affine
-        .bounds(tree.scroll_viewport_rect(viewport_node)?)
-        .translated([origin.x, origin.y]);
+    let viewport = tree
+        .parent_affine(viewport_node, None)?
+        .bounds(tree.scroll_viewport_rect(viewport_node)?);
     let cross = AXES[1 - axis_index(axis)];
     let [start, extent] = segment(viewport, cross);
     let style = tree.style(bar)?;
@@ -2115,11 +2157,22 @@ fn place_fill(
     let start = first.min(last);
     let extent = (last - first).abs();
     let cross = AXES[1 - axis_index(axis)];
-    let base = tree
-        .bounds(fill)
-        .filter(|rect| segment(*rect, cross)[1] > 0.0)
-        .unwrap_or(track);
-    set_bounds(tree, fill, with_segment(base, axis, start, extent));
+    if tree
+        .local_bounds(fill)
+        .is_some_and(|rect| segment(rect, cross)[1] > 0.0)
+    {
+        use fret_core::layout::LayoutAxis;
+        let axis = if axis == Orientation::Horizontal {
+            LayoutAxis::X
+        } else {
+            LayoutAxis::Y
+        };
+        let _ = tree
+            .node_mut(fill)
+            .and_then(|mut node| node.set_bounds_on_axis(axis, start, extent));
+    } else {
+        set_bounds(tree, fill, with_segment(track, axis, start, extent));
+    }
 }
 
 fn set_bounds(tree: &mut UiTree, node: NodeId, rect: Rect) {

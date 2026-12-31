@@ -947,11 +947,12 @@ impl ExprChecker<'_> {
                 .values()
                 .fold(unshared_variants, |acc, &axis| acc.saturating_mul(axis));
             if variants > 64 {
-                self.resolver.error_at(
+                self.resolver.error_at_with_help(
                     self.owner,
                     id,
                     "E416",
                     format!("skin combination requires {variants} variants (limit 64 variants)"),
+                    Some("Reduce the number of independent lookup axes. Pass the same Bool or unit enum to skins that share a variant."),
                 );
             }
         }

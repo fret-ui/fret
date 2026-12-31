@@ -1513,6 +1513,26 @@ pub fn inspect_validation_persistence(
     finding
 }
 
+/// Check the focus destination immediately after each selection or dismissal.
+/// A non-focusable inline toggle delegates keyboard ownership to the input.
+pub fn overlay_focus_restored(
+    tree: &UiTree,
+    seat: SeatId,
+    trigger: NodeId,
+    input: Option<NodeId>,
+    content: NodeId,
+) -> bool {
+    let owner = if tree.focus_mode(trigger) == fret_core::FocusMode::None
+        && let Some(editor) = input.filter(|&node| !within_node(tree, node, content))
+    {
+        editor
+    } else {
+        trigger
+    };
+    tree.focused_for_seat(seat)
+        .is_some_and(|focused| within_node(tree, focused, owner))
+}
+
 /// Live accessibility/appearance preference toggled while an overlay remains open (`FRT-RT-012`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferenceKind {
@@ -2246,6 +2266,116 @@ mod tests {
             motion_busy: false,
             pending_layout_feedback: false,
         }
+    }
+
+    #[test]
+    fn inline_toggle_restores_only_to_its_editor() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut child = |mode| {
+            tree.spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.focus_mode = mode),
+            )
+            .unwrap()
+        };
+        let trigger = child(FocusMode::None);
+        let editor = child(FocusMode::All);
+        let other = child(FocusMode::All);
+        let content = child(FocusMode::None);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
+        let seat = SeatId::PRIMARY;
+        assert!(tree.set_focus_for_seat(root, seat, editor));
+        assert!(overlay_focus_restored(
+            &tree,
+            seat,
+            trigger,
+            Some(editor),
+            content
+        ));
+        assert!(!overlay_focus_restored(
+            &tree,
+            seat,
+            other,
+            Some(editor),
+            content
+        ));
+        assert!(tree.set_focus_for_seat(root, seat, other));
+        assert!(!overlay_focus_restored(
+            &tree,
+            seat,
+            trigger,
+            Some(editor),
+            content
+        ));
+    }
+
+    #[test]
+    fn active_descendant_is_a_focus_indicator_owner() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let list = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(160.0);
+                    s.height = Length::Px(80.0);
+                    s.focus_mode = FocusMode::All;
+                }),
+            )
+            .unwrap();
+        let row = tree
+            .spawn_child(
+                list,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Px(80.0);
+                    s.height = Length::Px(32.0);
+                }),
+            )
+            .unwrap();
+        let semantics = fret_core::semantics::ControlSemantics {
+            role: SemanticsRole::ListBox,
+            active_descendant: Some(row),
+            ..Default::default()
+        };
+        tree.set_control_semantics(list, Some(semantics));
+        tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
+        let tab = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Tab, Modifiers::default()),
+            repeat: false,
+        };
+        assert!(tree.dispatch(root, tab, Default::default()).consumed);
+        assert_eq!(tree.focused(), Some(list));
+        let mut focused = DrawList::new();
+        focused.push_quad(
+            tree.visual_bounds(row).unwrap(),
+            Color::BLACK,
+            BorderWidths::all(2.0),
+            1.0,
+            QuadPaint::default().with(|p| p.border_color = Color::WHITE),
+        );
+        let inspect = |tree: &UiTree| {
+            inspect_drawlist_focus(
+                tree,
+                root,
+                Rect::new(0.0, 0.0, 200.0, 100.0),
+                &DrawList::new(),
+                &focused,
+                &PaintCache::new(),
+                Color::BLACK,
+            )
+            .unwrap()
+        };
+        let finding = inspect(&tree);
+        assert_eq!(finding.verdict, OracleVerdict::Pass, "{finding:?}");
+        assert!(
+            matches!(finding.measurements, Measurements::Focus { indicator_node_id: Some(owner), .. } if owner == row)
+        );
+        tree.set_control_semantics(list, None);
+        assert_eq!(inspect(&tree).verdict, OracleVerdict::Fail);
     }
 
     #[test]

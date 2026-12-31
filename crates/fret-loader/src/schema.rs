@@ -535,6 +535,7 @@ impl_builtin_props! {
         (A11yDescription, "a11y_description", String, true, CAP_A11Y, false, "Accessibility description (`a11y_description`)."),
         (A11yKeyshortcuts, "a11y_keyshortcuts", String, true, CAP_A11Y, false, "Keyboard shortcut hint (`a11y_keyshortcuts`)."),
         (Role, "role", Keyword, false, CAP_A11Y, false, "Accessibility role shorthand (`role`).", ROLE_CASES),
+        (HeadingLevel, "heading_level", Int, true, CAP_A11Y, false, "Semantic heading level 1..=6 (`heading_level`)."),
         (TabIndex, "tab_index", Int, false, CAP_A11Y, false, "Tab traversal index (`tab_index`)."),
         (LabelledBy, "labelled_by", References, false, CAP_A11Y, false, "Label target handle (`labelled_by`)."),
         (DescribedBy, "described_by", References, false, CAP_A11Y, false, "Description target handle (`described_by`)."),
@@ -1906,8 +1907,10 @@ define_keyword_enum! {
 define_keyword_enum! {
     /// Closed keyword domain for `truncate`.
     pub enum TruncateKeyword {
-        /// Truncate overflowing text with an ellipsis.
+        /// Truncate overflowing text with a trailing ellipsis.
         Ellipsis => "ellipsis",
+        /// Keep both ends of overflowing text around a middle ellipsis.
+        Middle => "middle",
     }
 }
 

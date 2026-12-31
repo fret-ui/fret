@@ -331,11 +331,16 @@ impl TextContrastPaint {
                             .map(|shadow| shadow.outer_outset())
                             .fold(ring, f32::max)
                     });
-                    let inset_shadow = decoration.is_some_and(|decoration| {
+                    let shadow_paints_interior = decoration.is_some_and(|decoration| {
                         decoration
                             .shadows
                             .iter()
-                            .any(|shadow| shadow.inset && shadow.color.a > 0.0)
+                            .any(|shadow| shadow.color.a > 0.0 && (shadow.inset || fill.a < 1.0))
+                    });
+                    let ring_paints_interior = decoration.is_some_and(|decoration| {
+                        decoration.ring_width > 0.0
+                            && decoration.ring_color.a > 0.0
+                            && decoration.ring_offset < 0.0
                     });
                     let gradient = paint.is_some_and(|id| draw.quad_gradient(id).is_some())
                         || decoration.is_some_and(|decoration| decoration.gradient.is_some());
@@ -354,11 +359,13 @@ impl TextContrastPaint {
                         .fold(0.0, f32::max)
                     });
                     let inset_widths = border_width.sanitized().0.map(|width| width.max(radius));
+                    // A border-only wrapper still has a known transparent interior only when
+                    // no shadow, gradient, or inward ring paints across that interior.
                     let solid = (axis_aligned
                         && !complex_layer
                         && !gradient
-                        && !inset_shadow
-                        && fill.a > 0.0)
+                        && !shadow_paints_interior
+                        && !ring_paints_interior)
                         .then(|| {
                             (
                                 project(inset(bounds, inset_widths)),
@@ -484,6 +491,48 @@ fn covers(rect: Rect, sample: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_wrapper_preserves_opaque_ancestor_only_inside_the_border() {
+        let node = UiTree::new().spawn(fret_core::NodeKind::Box, Default::default());
+        let viewport = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mut draw = DrawList::default();
+        let white = Color::from_srgb8(255, 255, 255, 255);
+        draw.push_quad(
+            viewport,
+            Color::BLACK,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        draw.push_quad(
+            viewport,
+            Color::TRANSPARENT,
+            fret_render::BorderWidths([2.0; 4]),
+            1.0,
+            fret_render::QuadPaint::default().with(|p| p.border_color = white),
+        );
+        draw.push(DrawCmd::GlyphRun {
+            source: GlyphRunSource::Text { start: 0, count: 1 },
+            color: white,
+            offset: [0.0, 0.0],
+            stroke_width: 0.0,
+            flags: Default::default(),
+            gradient: None,
+        });
+        let ratio = |x| {
+            TextContrastPaint::from_commands(
+                &draw,
+                viewport,
+                Color::TRANSPARENT,
+                1.0,
+                BTreeMap::from([(2, (node, Rect::new(x, 25.0, 20.0, 10.0), true))]),
+            )
+            .ratio(node, true)
+        };
+        assert!((ratio(5.0).unwrap() - 21.0).abs() < 0.0001);
+        assert_eq!(ratio(1.0), None);
+    }
 
     #[test]
     fn preceding_sibling_paint_is_composited_and_later_overlap_is_unproven() {

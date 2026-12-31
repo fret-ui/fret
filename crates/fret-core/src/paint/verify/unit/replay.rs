@@ -266,6 +266,7 @@ fn manual_ancestor_bounds_invalidate_icon_content_with_a_rounded_anchor() {
     let icon = Icon::new([IconPath::new("M0 0H24V24Z", IconStyle::Fill)]);
     let (branch, icon) = icon_branch(&mut tree, parent, icon);
     place(&mut tree, branch, Rect::new(1.0, 0.0, 32.0, 32.0));
+    place(&mut tree, icon, Rect::new(2.0, 0.0, 24.0, 24.0));
     for _ in 0..257 {
         tree.spawn_child(parent, NodeKind::Box, NodeStyle::default())
             .unwrap();
@@ -273,7 +274,7 @@ fn manual_ancestor_bounds_invalidate_icon_content_with_a_rounded_anchor() {
     place(
         &mut tree,
         parent,
-        Rect::new(16_777_216.0, 0.0, 100.0, 100.0),
+        Rect::new(33_554_432.0, 0.0, 100.0, 100.0),
     );
     let (mut text, mut cache, mut list) =
         (TextLayoutCache::new(), PaintCache::new(), DrawList::new());

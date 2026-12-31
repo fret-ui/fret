@@ -171,6 +171,7 @@ pub(super) fn initial_theme_scope(
 }
 
 struct Build<'a> {
+    attachments: super::attachments::Cursor,
     mount: &'a mut MountedBundle,
     tree: &'a mut UiTree,
     store: &'a DataStore,
@@ -839,6 +840,7 @@ impl<'a> Build<'a> {
             tree,
             store,
             input_roles,
+            attachments: Default::default(),
             defaults: BTreeMap::new(),
             branches: Vec::new(),
             loop_dags: Vec::new(),
@@ -863,7 +865,7 @@ impl<'a> Build<'a> {
         mount.bundle.scopes = self.scopes;
         mount.bundle.branches = self.branches;
         mount.bundle.loop_dags = self.loop_dags;
-        mount.bind_attachments()?;
+
         // Scoped builds link once, after their lexical context is joined to the live mount.
         if !self.scoped {
             mount.link_structure()?;
@@ -912,6 +914,7 @@ impl<'a> Build<'a> {
             }
         }
         self.mount.clear_staging();
+        self.attachments = Default::default();
         self.mount.bundle.nodes.clear();
         self.mount.bundle.instances.clear();
         self.mount.bundle.secret_targets.clear();
@@ -1635,9 +1638,6 @@ impl<'a> Build<'a> {
                 if node.parent != site.parent {
                     continue;
                 }
-                if let Some(part) = &part {
-                    node.part_name = Some(part.clone());
-                }
                 if let Some((tag, binding)) = &base_skin
                     && node.instance != site.instance
                     && node.tag == *tag
@@ -1653,7 +1653,9 @@ impl<'a> Build<'a> {
                     );
                     node.features = super::dirty::Features::read(&node.props);
                 }
-                self.mount.bind_attachments()?;
+                if let Some(part) = &part {
+                    self.mount.set_visual_part_name(index, part.clone())?;
+                }
                 if let Some(handle) = &handle
                     && style::gates_pass(
                         self.mount,
@@ -2173,8 +2175,8 @@ impl<'a> Build<'a> {
             })
             .map(|(name, _)| SmolStr::new(name));
         let mut writebacks = Vec::new();
-        let mut props = Vec::new();
         let actuals = self.projected_actuals(owner, index, site.instance);
+        let mut props = Vec::with_capacity(actuals.len());
         for (instance, actual) in actuals {
             if !self.has_actual(instance, actual) {
                 continue;
@@ -2464,6 +2466,7 @@ impl<'a> Build<'a> {
             motion: None,
             host_slot_style: None,
         });
+        self.mount.bind_attachment(parent, &mut self.attachments)?;
         if let Some(prior) = self.prior_layout {
             self.mount
                 .stage_container_extents(parent, self.tree, self.store, prior);
@@ -2475,19 +2478,20 @@ impl<'a> Build<'a> {
             &self.mount.bundle.rom.owners[&self.mount.bundle.instances[site.instance].owner];
         let record = &owner.records[index];
         if record.flags & rom::NODE_TEXT == 0 && !owner.payload(record).is_empty() {
-            let ports = owner.payload(record).to_vec();
+            let rom = Arc::clone(&self.mount.bundle.rom);
+            let owner = &rom.owners[&owner.id];
+            let ports = owner.payload(record);
             super::ports::link_native(
                 self.mount,
                 self.store,
                 self.tree,
                 parent,
-                &ports,
+                ports,
                 self.prior_state,
                 &mut self.ports,
             )?;
         }
         if theme_scope.is_some() {
-            self.mount.bind_attachments()?;
             self.mount.refresh_theme(parent, self.store, self.tree)?;
         }
         self.mount.refresh_hud_scale(parent, self.store, self.tree);
@@ -2600,13 +2604,13 @@ impl<'a> Build<'a> {
                         });
                 }
             } else {
-                self.mount.bind_attachments()?;
-                let name = self
-                    .mount
-                    .bundle
-                    .program
-                    .string(record.symbol)
-                    .ok_or(rom::INVALID)?;
+                let name = SmolStr::new(
+                    self.mount
+                        .bundle
+                        .program
+                        .string(record.symbol)
+                        .ok_or(rom::INVALID)?,
+                );
                 for &endpoint in &endpoints {
                     let local = record.tag == rom::PART
                         && (record.flags == 0 || owner.payload(record).is_empty());
@@ -2622,7 +2626,7 @@ impl<'a> Build<'a> {
                         && !self.root_owns_part(
                             self.mount.bundle.nodes[endpoint].parent,
                             site.instance,
-                            name,
+                            name.as_str(),
                         )
                         && style::gates_pass(
                             self.mount,
@@ -2632,7 +2636,7 @@ impl<'a> Build<'a> {
                             endpoint,
                         )
                     {
-                        self.mount.bundle.nodes[endpoint].part_name = Some(SmolStr::new(name));
+                        self.mount.set_visual_part_name(endpoint, name.clone())?;
                     }
                 }
                 if record.tag != rom::PART || record.flags != 0 {

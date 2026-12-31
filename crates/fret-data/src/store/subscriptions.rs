@@ -76,11 +76,8 @@ impl DataStore {
         Some(state.paths.get(state.interner.index(base)?)?.revision)
     }
 
-    pub(crate) fn mounted_text_origin(
-        &self,
-        tree: &UiTree,
-        node: NodeId,
-    ) -> Option<TextValueOrigin> {
+    /// Returns the revisioned text-read origin for a mounted native editor node.
+    pub fn mounted_text_origin(&self, tree: &UiTree, node: NodeId) -> Option<TextValueOrigin> {
         let path = tree.text_value_binding(node)?.path;
         TextOrigins {
             writes: &self.settled_text_writes,

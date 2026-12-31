@@ -108,9 +108,6 @@ impl Index {
     pub(super) fn radius(&self, owner: u16, binding: u32) -> Option<abi::RomCornerRadiusSpec> {
         self.radii.get(&(owner, binding)).copied()
     }
-    pub(super) fn has_wires(&self) -> bool {
-        self.wires
-    }
     pub(super) fn is_empty(&self) -> bool {
         self.sites.is_empty()
     }
@@ -320,6 +317,24 @@ impl Index {
     }
 }
 
+type ScopeKey = (bool, u64);
+type Anchor = (usize, Option<usize>);
+
+struct Frame {
+    index: usize,
+    boundary: Option<u8>,
+    mark: usize,
+    portal: Option<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Cursor {
+    stack: Vec<Frame>,
+    active: FxHashMap<ScopeKey, Anchor>,
+    undo: Vec<(ScopeKey, Option<Anchor>)>,
+    portal: Option<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct Mounted {
     pub(super) sites: FxHashMap<usize, Site>,
@@ -376,14 +391,40 @@ impl MountedBundle {
             .find(|w| w.scope == scope)?;
         Some(self.bundle.nodes.get(watch.anchor)?.node)
     }
-    pub(super) fn bind_attachments(&mut self) -> Result<(), BundleError> {
-        if self.bundle.lifecycle.attachments.sites.is_empty()
-            && !self.bundle.rom.attachments.has_wires()
-            && !self.bundle.nodes.iter().any(|n| n.part_name.is_some())
-        {
-            return Ok(());
+    /// Link a newly appended node while all its lexical ancestors are on the stack.
+    pub(super) fn bind_attachment(
+        &mut self,
+        index: usize,
+        cursor: &mut Cursor,
+    ) -> Result<(), BundleError> {
+        let node = &self.bundle.nodes[index];
+        let Cursor {
+            stack,
+            active,
+            undo,
+            portal,
+        } = cursor;
+        while stack.last().map(|frame| frame.index) != node.parent {
+            let frame = stack.pop().ok_or(INVALID)?;
+            *portal = frame.portal;
+            while undo.len() > frame.mark {
+                let (scope, old) = undo.pop().ok_or(INVALID)?;
+                if let Some(old) = old {
+                    active.insert(scope, old);
+                } else {
+                    active.remove(&scope);
+                }
+            }
         }
-        let mut stack = Vec::new();
+        let boundary = crate::schema::registered_tag(&self.bundle.tags, &node.tag)
+            .filter(|spec| spec.is_part_boundary())
+            .map(|spec| spec.wire_id());
+        stack.push(Frame {
+            index,
+            boundary,
+            mark: undo.len(),
+            portal: *portal,
+        });
         let key = |id: u16| -> Result<_, LoadError> {
             let desc = self
                 .bundle
@@ -408,142 +449,108 @@ impl MountedBundle {
                 },
             )
         };
-        let mut active = FxHashMap::default();
-        let mut undo = Vec::new();
-        let mut portal = None;
-        let mut boundaries: Vec<[Option<usize>; 51]> = Vec::with_capacity(self.bundle.nodes.len());
-        let mut boundary_specs = Vec::with_capacity(self.bundle.nodes.len());
-        for (index, node) in self.bundle.nodes.indexed() {
-            while stack.last().map(|&(i, _, _)| i) != node.parent {
-                let (_, mark, previous) = stack.pop().ok_or(INVALID)?;
-                portal = previous;
-                while undo.len() > mark {
-                    let (scope, old) = undo.pop().ok_or(INVALID)?;
-                    if let Some(old) = old {
-                        active.insert(scope, old);
-                    } else {
-                        active.remove(&scope);
-                    }
-                }
+        let site = self.bundle.lifecycle.attachments.sites.get_mut(&index);
+        if site.as_ref().is_some_and(|site| site.portal)
+            || self.bundle.lifecycle.structure.portal_sites.last() == Some(&index)
+        {
+            *portal = Some(index);
+        }
+        if let Some(site) = site {
+            for &scope in &site.providers {
+                let scope = key(scope)?;
+                undo.push((scope, active.insert(scope, (index, *portal))));
             }
-            stack.push((index, undo.len(), portal));
-            let mut active_boundaries = node.parent.map_or([None; 51], |p| boundaries[p]);
-            let spec = crate::schema::registered_tag(&self.bundle.tags, &node.tag)
-                .filter(|s| s.is_part_boundary());
-            boundary_specs.push(spec.copied());
-            if let Some(spec) = spec {
-                let controller = usize::from(spec.wire_id());
-                if controller < active_boundaries.len() {
-                    active_boundaries[controller] = Some(index);
+            for watch in &mut site.consumers {
+                let &(anchor, boundary) = active.get(&key(watch.scope)?).ok_or(INVALID)?;
+                if boundary != *portal {
+                    return Err(LoadError::ModPolicyOrBoundsViolation.into());
                 }
-            }
-            boundaries.push(active_boundaries);
-            if let Some(site) = self.bundle.lifecycle.attachments.sites.get_mut(&index) {
-                if site.portal
-                    || self
-                        .bundle
-                        .lifecycle
-                        .structure
-                        .portal_sites
-                        .binary_search(&index)
-                        .is_ok()
-                {
-                    portal = Some(index);
-                }
-                for &scope in &site.providers {
-                    let scope = key(scope)?;
-                    undo.push((scope, active.insert(scope, (index, portal))));
-                }
-                for watch in &mut site.consumers {
-                    let &(anchor, boundary) = active.get(&key(watch.scope)?).ok_or(INVALID)?;
-                    if boundary != portal {
-                        return Err(LoadError::ModPolicyOrBoundsViolation.into());
-                    }
-                    watch.anchor = anchor;
-                }
-            } else if self
-                .bundle
-                .lifecycle
-                .structure
-                .portal_sites
-                .binary_search(&index)
-                .is_ok()
-            {
-                portal = Some(index);
-            }
-            if node.wire.is_present() {
-                // A native tag may itself carry a role of an enclosing instance
-                // of the same kind. Only a wrapper root can wire itself.
-                let owners = if node.wrapped_symbol.is_none()
-                    && let Some(parent) = node.parent
-                {
-                    &boundaries[parent]
-                } else {
-                    &active_boundaries
-                };
-                let owner = owners
-                    .get(usize::from(node.wire.controller_id()))
-                    .and_then(|root| *root)
-                    .and_then(|root| boundary_specs[root].map(|spec| (root, spec)));
-                if let Some((root, spec)) = owner {
-                    spec.wire_role(node.wire).ok_or(INVALID)?;
-                    self.bundle.lifecycle.attachments.owners.insert(index, root);
-                } else if let Some(spec) = self
-                    .bundle
-                    .tags
-                    .iter()
-                    .find(|spec| spec.wire_id() == node.wire.controller_id())
-                {
-                    spec.wire_role(node.wire).ok_or(INVALID)?;
-                    self.bundle
-                        .lifecycle
-                        .attachments
-                        .owners
-                        .insert(index, index);
-                }
+                watch.anchor = anchor;
             }
         }
-        // Visual names are behavioral only inside custom tag boundaries. A nested
-        // custom tag keeps its own parts even when a built-in surrounds it.
-        for (i, node) in self.bundle.nodes.iter_mut().enumerate() {
-            let owner = self.bundle.lifecycle.attachments.owners.get(&i).copied();
-            let role = owner.and_then(|root| boundary_specs[root]?.wire_role(node.wire));
-            let builtin_parent = node.part_name.is_some()
-                && node.parent.is_some_and(|parent| {
-                    boundaries[parent]
-                        .iter()
-                        .flatten()
-                        .max()
-                        .is_some_and(|&root| {
-                            boundary_specs[root].is_some_and(|spec| spec.wire_id() != 0)
-                        })
-                });
-            if builtin_parent || owner.is_some() {
-                let next = role.filter(|_| owner != Some(i)).map(SmolStr::new);
-                if node.part_name != next {
-                    self.bundle
-                        .lifecycle
-                        .attachments
-                        .visual
-                        .insert(i, std::mem::replace(&mut node.part_name, next));
-                }
+        if node.wire.is_present() {
+            let controller = node.wire.controller_id();
+            // A native tag may carry a role of an enclosing instance of the
+            // same kind. Only a wrapper root can wire itself.
+            let owner = stack.iter().rev().find(|frame| {
+                frame.boundary == Some(controller)
+                    && (frame.index != index
+                        || node.wrapped_symbol.is_some()
+                        || node.parent.is_none())
+            });
+            let spec = if let Some(frame) = owner {
+                crate::schema::registered_tag(
+                    &self.bundle.tags,
+                    &self.bundle.nodes[frame.index].tag,
+                )
+            } else {
+                self.bundle
+                    .tags
+                    .iter()
+                    .find(|spec| spec.wire_id() == controller)
+            };
+            if let Some(spec) = spec {
+                spec.wire_role(node.wire).ok_or(INVALID)?;
+                self.bundle
+                    .lifecycle
+                    .attachments
+                    .owners
+                    .insert(index, owner.map_or(index, |frame| frame.index));
             }
-            if owner == Some(i) {
-                node.self_part = role.map(SmolStr::new);
+        }
+        self.bind_part_name(index)
+    }
+
+    // Slots and exports can supply a visual name after the node was linked.
+    // Clear any prior visual override before re-evaluating wire vs visual ownership.
+    pub(super) fn set_visual_part_name(
+        &mut self,
+        i: usize,
+        name: SmolStr,
+    ) -> Result<(), BundleError> {
+        self.bundle.lifecycle.attachments.visual.remove(&i);
+        self.bundle.nodes[i].part_name = Some(name);
+        self.bind_part_name(i)
+    }
+
+    pub(super) fn bind_part_name(&mut self, i: usize) -> Result<(), BundleError> {
+        let node = &self.bundle.nodes[i];
+        let owner = self.bundle.lifecycle.attachments.owners.get(&i).copied();
+        let boundary = |index: usize| {
+            crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[index].tag)
+                .filter(|spec| spec.is_part_boundary())
+        };
+        let role = owner.and_then(|root| boundary(root)?.wire_role(node.wire));
+        let builtin_parent = node.part_name.is_some()
+            && std::iter::successors(node.parent, |&index| self.bundle.nodes[index].parent)
+                .find_map(boundary)
+                .is_some_and(|spec| spec.wire_id() != 0);
+        let node = &mut self.bundle.nodes[i];
+        if builtin_parent || owner.is_some() {
+            let next = role.filter(|_| owner != Some(i)).map(SmolStr::new);
+            if node.part_name != next {
+                self.bundle
+                    .lifecycle
+                    .attachments
+                    .visual
+                    .insert(i, std::mem::replace(&mut node.part_name, next));
             }
-            if let Some(wire) = self
-                .bundle
-                .lifecycle
-                .attachments
-                .sites
-                .get(&i)
-                .and_then(|site| site.multi_role)
-            {
-                let spec = crate::schema::registered_tag(&self.bundle.tags, &node.tag)
-                    .filter(|spec| spec.wire_id() == wire.controller_id())
-                    .ok_or(INVALID)?;
-                node.self_part = Some(SmolStr::new(spec.wire_role(wire).ok_or(INVALID)?));
-            }
+        }
+        if owner == Some(i) {
+            node.self_part = role.map(SmolStr::new);
+        }
+        if let Some(wire) = self
+            .bundle
+            .lifecycle
+            .attachments
+            .sites
+            .get(&i)
+            .and_then(|site| site.multi_role)
+        {
+            let spec = crate::schema::registered_tag(&self.bundle.tags, &node.tag)
+                .filter(|spec| spec.wire_id() == wire.controller_id())
+                .ok_or(INVALID)?;
+            node.self_part = Some(SmolStr::new(spec.wire_role(wire).ok_or(INVALID)?));
         }
         Ok(())
     }

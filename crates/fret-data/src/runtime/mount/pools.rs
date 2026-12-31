@@ -111,6 +111,89 @@ impl Theme {
     }
 }
 
+pub(super) fn collect_contrast_guards(bundle: &FretBundle) -> rustc_hash::FxHashSet<u32> {
+    let mut guards = rustc_hash::FxHashSet::default();
+    for id in 0..bundle.dag_count() as u32 {
+        if let Some(dag) = bundle.dag(id)
+            && dag
+                .ops
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..6] == [0; 4])
+            && dag.sources().any(|source| {
+                source.opcode == fret_loader::OP_LOAD_TOKEN && (source.a, source.b) == (1, 3)
+            })
+        {
+            guards.insert(id);
+        }
+    }
+    guards
+}
+
+fn contrast_body_geometry(
+    guards: &rustc_hash::FxHashSet<u32>,
+    owner: &rom::Owner,
+    root: usize,
+) -> Option<bool> {
+    let body = owner.records.get(root)?;
+    let mut guarded_until = 0;
+    let mut geometry = false;
+    for (index, record) in owner
+        .records
+        .iter()
+        .enumerate()
+        .take(body.end)
+        .skip(root + 1)
+    {
+        if record.tag == rom::WHEN
+            && owner
+                .payload(record)
+                .first()
+                .is_some_and(|dag| guards.contains(dag))
+        {
+            guarded_until = guarded_until.max(record.end);
+        }
+        if index < guarded_until
+            && (record.tag == rom::SKIN_SPREAD
+                || owner
+                    .refs(record)
+                    .any(|binding| Pools::theme_geometry(binding.key)))
+        {
+            geometry = true;
+            break;
+        }
+    }
+    (guarded_until != 0).then_some(geometry)
+}
+
+pub(super) fn collect_contrast_bodies(
+    rom: &Templates,
+    guards: &rustc_hash::FxHashSet<u32>,
+) -> rustc_hash::FxHashMap<(u16, usize), bool> {
+    let mut bodies = rustc_hash::FxHashMap::default();
+    if guards.is_empty() {
+        return bodies;
+    }
+    for skin in rom.skins.values() {
+        if let Some(owner) = rom.owners.get(&skin.owner)
+            && let Some(geometry) = contrast_body_geometry(guards, owner, 0)
+        {
+            bodies.insert((owner.id, 0), geometry);
+        }
+    }
+    for owner in rom.owners.values() {
+        for (index, record) in owner.records.iter().enumerate() {
+            if record.tag == rom::OVERRIDE_PART
+                && let Some(geometry) = contrast_body_geometry(guards, owner, index)
+            {
+                bodies.insert((owner.id, index), geometry);
+            }
+        }
+    }
+    bodies
+}
+
 fn include_schema(diff: &mut ThemeScopeDiff, schema: u16, effects: u8) {
     let schema = usize::from(schema);
     let lane = schema / 64;
@@ -155,37 +238,7 @@ impl Pools {
     // Index the full body, including guards nested under an inactive parent.
     // The cascade then needs only one lookup per skin or caller override.
     pub(super) fn index_contrast_body(&mut self, owner: &rom::Owner, root: usize) {
-        let Some(body) = owner.records.get(root) else {
-            return;
-        };
-        let mut guarded_until = 0;
-        let mut geometry = false;
-        for (index, record) in owner
-            .records
-            .iter()
-            .enumerate()
-            .take(body.end)
-            .skip(root + 1)
-        {
-            if record.tag == rom::WHEN
-                && owner
-                    .payload(record)
-                    .first()
-                    .is_some_and(|dag| self.contrast_guards.contains(dag))
-            {
-                guarded_until = guarded_until.max(record.end);
-            }
-            if index < guarded_until
-                && (record.tag == rom::SKIN_SPREAD
-                    || owner
-                        .refs(record)
-                        .any(|binding| Self::theme_geometry(binding.key)))
-            {
-                geometry = true;
-                break;
-            }
-        }
-        if guarded_until != 0 {
+        if let Some(geometry) = contrast_body_geometry(&self.contrast_guards, owner, root) {
             self.contrast_bodies.insert((owner.id, root), geometry);
         }
     }
@@ -363,35 +416,8 @@ impl Pools {
         pools.read_schema(bundle, schema_names)?;
         // The compiler pairs a zero-mask pseudo read with the host preference.
         // Index the verified guards once, including bundles without token tables.
-        for id in 0..bundle.dag_count() as u32 {
-            if let Some(dag) = bundle.dag(id)
-                && dag
-                    .ops
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .any(|op| op[0] == fret_loader::OP_LOAD_PSEUDO_STATE && op[2..6] == [0; 4])
-                && dag.sources().any(|source| {
-                    source.opcode == fret_loader::OP_LOAD_TOKEN && (source.a, source.b) == (1, 3)
-                })
-            {
-                pools.contrast_guards.insert(id);
-            }
-        }
-        if !pools.contrast_guards.is_empty() {
-            for skin in rom.skins.values() {
-                if let Some(owner) = rom.owners.get(&skin.owner) {
-                    pools.index_contrast_body(owner, 0);
-                }
-            }
-            for owner in rom.owners.values() {
-                for (index, record) in owner.records.iter().enumerate() {
-                    if record.tag == rom::OVERRIDE_PART {
-                        pools.index_contrast_body(owner, index);
-                    }
-                }
-            }
-        }
+        pools.contrast_guards = collect_contrast_guards(bundle);
+        pools.contrast_bodies = collect_contrast_bodies(rom, &pools.contrast_guards);
         let Some(bytes) = bundle.section(SectionKind::RawTokenTables) else {
             pools.link_patches(bundle)?;
             return Ok(pools);

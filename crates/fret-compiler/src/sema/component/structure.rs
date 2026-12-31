@@ -524,6 +524,7 @@ impl StyleUse {
                 names(self.mask)
             ),
         );
+        d.suggestion = Some("Remove the unsupported styles or expose the required capabilities on the child via `...root: Props<...>` or `as export part ...: Skin<...>`.".into());
         if let Some(span) = grant(u, target, name) {
             d.related_spans = span.into();
         }

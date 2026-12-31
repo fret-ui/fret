@@ -2140,6 +2140,20 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
                 check_boundaries.check_public_structs({}, errors)
                 self.assertIn("allowlist grew", errors[0])
 
+    def test_fret_node_header_skips_state_scope_and_bare_directives(self):
+        source = (
+            '@fret(1)\n'
+            'export component DataTable() {\n'
+            '    button(key: "k") @item_group state_scope sort_head as export part column: Skin<Paint> {\n'
+            '        on click => emit self::sort()\n'
+            '    }\n'
+            '}\n'
+        )
+        path = check_boundaries.ROOT / "registries/fret-ui-app/src/components/data_table.fret"
+        errors = []
+        check_boundaries.check_official_registry_sources({path: source}, errors, require_all_allowances=False)
+        self.assertEqual(errors, [])
+
 
 def facade_package():
     manifest = tomllib.loads((check_boundaries.ROOT / "crates/fret/Cargo.toml").read_text())

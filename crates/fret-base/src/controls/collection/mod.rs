@@ -11,7 +11,7 @@ mod tag_labels;
 mod virtual_item;
 mod virtual_window;
 
-use crate::controls::props::{TypedProps, pixel_property, value_props};
+use crate::controls::props::{OPEN as PALETTE_OPEN, TypedProps, pixel_property, value_props};
 use std::{iter::successors, ops::Range, sync::Arc};
 
 use fret_core::{
@@ -219,7 +219,14 @@ const RESULTS_REVISION: PropSpec = PropSpec::new("results-revision", PropType::A
 const LOADING_PROP: PropSpec = PropSpec::new("loading", PropType::Bool);
 const ERROR_PROP: PropSpec = PropSpec::new("error", PropType::Bool);
 const LOCAL_FILTER_PROP: PropSpec = PropSpec::new("local-filter", PropType::Bool);
-const QUERY_PROP: PropSpec = PropSpec::new("query", PropType::Text);
+const QUERY: ControlPortSpec = ControlPortSpec {
+    name: "query",
+    kind: PortKind::String,
+    phase: fret_data::schema::PortPhase::Value,
+    default_prop: Some("default-query"),
+    request_action: Some("query_change"),
+};
+const QUERY_PROP: PropSpec = value_props(QUERY)[0];
 const RESULTS_HEIGHT: PropSpec = PropSpec::new("results-height", PropType::Scalar);
 const EDITOR_PROPERTIES: [PropSpec; 9] = [
     value_props(VALUE)[0],
@@ -256,8 +263,10 @@ const PALETTE_PROPERTIES: &[PropSpec] = &[
     LOADING_PROP,
     ERROR_PROP,
     LOCAL_FILTER_PROP,
-    PropSpec::new("open", PropType::Bool),
+    value_props(PALETTE_OPEN)[0],
+    value_props(PALETTE_OPEN)[1],
     QUERY_PROP,
+    value_props(QUERY)[1],
     PropSpec::new("presentation", PropType::Text),
     PropSpec::new("placement-inset", PropType::Scalar),
     RESULTS_HEIGHT,
@@ -453,7 +462,9 @@ pub(crate) const COMMAND_PALETTE: ControlSpec = ControlSpec {
     sandbox_tag: SandboxTags::BOX,
     parts: &PALETTE_PARTS,
     ports: &[
-        VISIBILITY,
+        PALETTE_OPEN,
+        QUERY,
+        action_port("query_change"),
         action_port("select"),
         action_port("dismiss"),
         action_port("back"),
@@ -536,6 +547,14 @@ pub struct CommandMatch {
     pub matched: FuzzyMatch,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum InitialSeed {
+    #[default]
+    Unseeded,
+    PendingOpen,
+    Applied,
+}
+
 /// Retained interaction and presentation state for a selection or command control.
 ///
 /// A catalog-authored remote editor binds integer `results_revision` (initially
@@ -604,8 +623,17 @@ pub struct Collection {
     embedded: bool,
     authored_open: Option<bool>,
     observed_open: Option<bool>,
+    initial_seed: InitialSeed,
+    query_binding: Option<fret_core::WriteBinding>,
+    projected_query_input: Option<NodeId>,
+    input_value_conflict: bool,
     bound_query: Option<SmolStr>,
     query_read_pending: bool,
+    palette_open_output: bool,
+    palette_query_output: bool,
+    pub(in crate::runtime) palette_outputs_pending: bool,
+    last_palette_open: Option<bool>,
+    last_palette_query: Option<SmolStr>,
     embedded_context: Option<Arc<fret_core::CommandContext>>,
     results_height: Option<f32>,
     applied_height:
@@ -707,8 +735,17 @@ impl Collection {
             embedded: false,
             authored_open: None,
             observed_open: None,
+            initial_seed: InitialSeed::Unseeded,
+            query_binding: None,
+            projected_query_input: None,
+            input_value_conflict: false,
             bound_query: None,
             query_read_pending: false,
+            palette_open_output: false,
+            palette_query_output: false,
+            palette_outputs_pending: false,
+            last_palette_open: None,
+            last_palette_query: None,
             embedded_context: None,
             results_height: None,
             applied_height: None,
@@ -792,6 +829,22 @@ impl Collection {
         self.placement_gap = prop.pixels("placement-gap").map_or(4.0, |gap| gap.max(0.0));
         if self.palette() || self.kind == ControlKind::Select {
             let query = prop.smol_str("query");
+            if self.palette() && self.initial_seed == InitialSeed::Unseeded {
+                self.initial_seed =
+                    if self.authored_open.is_none() && prop.bool("default-open", false) {
+                        InitialSeed::PendingOpen
+                    } else {
+                        InitialSeed::Applied
+                    };
+                if query.is_none()
+                    && let Some(default) = prop.smol_str("default-query")
+                {
+                    self.inline_input_value = default.clone();
+                    self.filter_query = default;
+                    self.querying = !self.filter_query.is_empty();
+                    self.filter_options();
+                }
+            }
             if query != self.bound_query {
                 self.query_read_pending = query.is_some() || self.kind == ControlKind::Select;
                 self.bound_query = query;
@@ -808,6 +861,110 @@ impl Collection {
                 self.filter_options();
             }
         }
+    }
+
+    pub(super) fn wants_initial_open(&self) -> bool {
+        self.authored_open.is_none() && self.initial_seed == InitialSeed::PendingOpen
+    }
+
+    pub(super) fn settle_initial_open(&mut self) {
+        if self.initial_seed == InitialSeed::PendingOpen {
+            self.initial_seed = InitialSeed::Applied;
+        }
+    }
+
+    pub(in crate::runtime) fn set_palette_output_mask(&mut self, open: bool, query: bool) {
+        let added = (open && !self.palette_open_output) || (query && !self.palette_query_output);
+        self.palette_open_output = open;
+        self.palette_query_output = query;
+        if added {
+            self.palette_outputs_pending = true;
+        }
+        if !open {
+            self.last_palette_open = None;
+        }
+        if !query {
+            self.last_palette_query = None;
+        }
+    }
+
+    pub(in crate::runtime) fn has_palette_outputs(&self) -> bool {
+        self.palette() && (self.palette_open_output || self.palette_query_output)
+    }
+
+    pub(in crate::runtime) fn mark_palette_outputs_if_changed(&mut self) -> bool {
+        if !self.has_palette_outputs() {
+            return false;
+        }
+        let open_changed =
+            self.palette_open_output && self.last_palette_open != Some(self.open.presented);
+        let query_changed = self.palette_query_output
+            && self.last_palette_query.as_deref() != Some(self.filter_query.as_str());
+        if open_changed || query_changed {
+            if self.palette_open_output {
+                self.last_palette_open = Some(self.open.presented);
+            }
+            if self.palette_query_output {
+                self.last_palette_query = Some(self.filter_query.clone());
+            }
+            self.palette_outputs_pending = true;
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::runtime) fn palette_output_value(&self, name: &str) -> Option<UiValue> {
+        if !self.palette() {
+            return None;
+        }
+        match name {
+            "open" => Some(UiValue::Bool(self.open.presented)),
+            "query" => Some(UiValue::from(self.filter_query.as_str())),
+            _ => None,
+        }
+    }
+
+    pub(in crate::runtime) fn palette_open(&self) -> bool {
+        self.open.presented
+    }
+
+    pub(in crate::runtime) fn palette_bound_query(&self) -> Option<&str> {
+        self.bound_query.as_deref()
+    }
+
+    pub(in crate::runtime) fn palette_open_port(&self) -> Option<&ValuePort> {
+        self.open_port.as_ref()
+    }
+
+    pub(in crate::runtime) fn palette_observed_open(&self) -> Option<bool> {
+        self.observed_open
+    }
+
+    pub(in crate::runtime) fn palette_input(&self) -> Option<NodeId> {
+        self.parts.input
+    }
+
+    pub(in crate::runtime) fn palette_query_binding(&self) -> Option<fret_core::WriteBinding> {
+        self.query_binding
+    }
+
+    pub(in crate::runtime) fn palette_input_value_conflict(&self) -> bool {
+        self.input_value_conflict
+    }
+
+    pub(in crate::runtime) fn will_clear_palette_query_on_close(
+        &self,
+        tree: &UiTree,
+        authored_open: Option<bool>,
+    ) -> bool {
+        self.palette()
+            && authored_open == Some(false)
+            && self.observed_open == Some(true)
+            && self.bound_query.is_none()
+            && self.open_request.is_none()
+            && !self
+                .content
+                .is_some_and(|content| !self.embedded && tree.can_retain_exit(content))
     }
 
     pub(crate) fn default_value(&self) -> UiValue {

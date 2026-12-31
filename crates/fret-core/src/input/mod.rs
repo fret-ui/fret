@@ -2029,13 +2029,16 @@ impl UiTree {
             || self.has_gamepad_work_on(root)
     }
 
+    pub(crate) fn committed_write_bindings(&self, id: NodeId) -> &[(SmolStr, WriteBinding)] {
+        self.input
+            .nodes
+            .get(id)
+            .map_or(&[], |node| node.bindings.as_slice())
+    }
+
     fn editor_bindings(&self, id: NodeId) -> &[(SmolStr, WriteBinding)] {
-        self.staged_editor_bindings(id).unwrap_or_else(|| {
-            self.input
-                .nodes
-                .get(id)
-                .map_or(&[], |node| node.bindings.as_slice())
-        })
+        self.staged_editor_bindings(id)
+            .unwrap_or_else(|| self.committed_write_bindings(id))
     }
 
     fn input_node(&mut self, id: NodeId, create: bool) -> Option<&mut NodeInput> {
@@ -2170,7 +2173,7 @@ impl UiTree {
             }
             let next = find_write_binding(bindings, "value");
             let changed = find_write_binding(current, "value") != next;
-            if self.stage_editor_bindings(id, bindings, changed) {
+            if self.stage_editor_bindings(id, bindings) {
                 return;
             }
             if changed {
@@ -2184,6 +2187,25 @@ impl UiTree {
                 node.bindings.extend(bindings.iter().cloned());
             }
             self.prune_input_node(id);
+        };
+        /// Inserts, replaces, or removes a single named two-way property binding,
+        /// preserving any unrelated bindings on the node.
+        pub fn set_write_binding(&mut self, id: NodeId, name: &str, binding: Option<WriteBinding>) -> () = {
+            let current = self.editor_bindings(id);
+            if find_write_binding(current, name) == binding
+                && current.iter().filter(|(k, _)| k == name).count() <= usize::from(binding.is_some())
+            {
+                return;
+            }
+            let mut next: SmallVec<[(SmolStr, WriteBinding); 2]> = current
+                .iter()
+                .filter(|(k, _)| k != name)
+                .cloned()
+                .collect();
+            if let Some(binding) = binding {
+                next.push((SmolStr::new(name), binding));
+            }
+            self.set_write_bindings(id, &next);
         };
         /// Supplies the value copied into events emitted by this node's authored actions.
         pub fn set_event_argument(&mut self, id: NodeId, payload: Option<UiValue>) -> () = {

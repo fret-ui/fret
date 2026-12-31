@@ -41,8 +41,11 @@ fn reload_fixtures_match_compiler_output() {
     let bindings =
         include_str!("../../src/runtime/binary_fixtures/bindings.fret").replace("\r\n", "\n");
     let original_state = "state label: String = \"\"";
-    for (source, image) in [
+    let binary_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/binary_fixtures");
+    for (file, source, image) in [
         (
+            "row-renamed.fretb",
             original
                 .replace("state label:", "state caption:")
                 .replace("text &label(label)", "text &label(caption)")
@@ -50,12 +53,14 @@ fn reload_fixtures_match_compiler_output() {
             RENAMED,
         ),
         (
+            "row-retyped.fretb",
             original
                 .replace(original_state, "state label: Int = 0")
                 .replace("text &label(label)", "text &label(f\"{label}\")"),
             RETYPED,
         ),
         (
+            "row-added-state.fretb",
             original.replace(
                 original_state,
                 &format!("{original_state}\n    state selected: Bool = false"),
@@ -63,11 +68,13 @@ fn reload_fixtures_match_compiler_output() {
             ADDED_STATE,
         ),
         (
+            "row-changed-default.fretb",
             original.replace(original_state, "state label: String = \"Different\""),
             CHANGED_DEFAULT,
         ),
-        (bindings.clone(), BINDINGS),
+        ("bindings.fretb", bindings.clone(), BINDINGS),
         (
+            "bindings-reload.fretb",
             bindings.replace("#102030", "#405060").replace(
                 "f\"{contact.name}: {contact.count}\"",
                 "f\"Updated {contact.name}: {contact.count}\"",
@@ -79,6 +86,10 @@ fn reload_fixtures_match_compiler_output() {
             .unwrap()
             .compile(&[DIALOG])
             .unwrap();
+        if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+            std::fs::write(binary_dir.join(file), module.fretb_bytes().unwrap()).unwrap();
+            continue;
+        }
         assert_eq!(module.fretb_bytes(), Some(image));
     }
 
@@ -104,6 +115,14 @@ fn reload_fixtures_match_compiler_output() {
         files.insert_text(name, contents.replace("\r\n", "\n"));
     }
     let result = fret_compiler::compile_package(&files, "", None, &Default::default());
+    if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+        std::fs::write(
+            binary_dir.join("scopes.fretb"),
+            result.fretb.as_deref().unwrap(),
+        )
+        .unwrap();
+        return;
+    }
     assert_eq!(
         result.fretb.as_deref(),
         Some(SCOPES),

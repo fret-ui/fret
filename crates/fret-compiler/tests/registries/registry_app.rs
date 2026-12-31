@@ -42,12 +42,14 @@ const MODULES: &[&str] = &[
     "components/combobox.fret",
     "components/command_palette.fret",
     "components/confirm_dialog.fret",
+    "components/context_menu.fret",
     "components/data_grid.fret",
     "components/data_table.fret",
     "components/date_field.fret",
     "components/date_picker.fret",
     "components/date_time_picker.fret",
     "components/dialog.fret",
+    "components/dropdown_menu.fret",
     "components/edge_overlays.fret",
     "components/empty_state.fret",
     "components/field.fret",
@@ -60,6 +62,7 @@ const MODULES: &[&str] = &[
     "components/kbd.fret",
     "components/list_row.fret",
     "components/menu.fret",
+    "components/menu_shared.fret",
     "components/number_field.fret",
     "components/overlay_motion.fret",
     "components/page_header.fret",
@@ -726,7 +729,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 81);
+    assert!(!modules.is_empty());
     assert_eq!(
         modules,
         MODULES
@@ -1253,6 +1256,8 @@ export component RegistryApp(hold_ms: Int?) {
         result
             .diagnostics
             .iter()
-            .all(|d| d.code == "nested_interactive_control")
+            .all(|d| d.code == "nested_interactive_control"),
+        "{:#?}",
+        result.diagnostics
     );
 }

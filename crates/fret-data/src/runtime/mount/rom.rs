@@ -1118,6 +1118,35 @@ impl Templates {
     }
 
     pub(super) fn same_style_sites(&self, other: &Self) -> bool {
+        fn same_skin_record(left: &Record, right: &Record) -> bool {
+            let Record {
+                tag,
+                end,
+                symbol,
+                handle,
+                flags,
+                site_ordinal,
+                streaming_site,
+                loop_ordinal,
+                duplicate_loop,
+                refs,
+                payload,
+            } = left;
+            // Skin `WhenBlock.flags` holds pure cascade/auto-disabled-gate metadata
+            // read live from the swapped ROM during presentation projection.
+            *tag == right.tag
+                && *end == right.end
+                && *symbol == right.symbol
+                && *handle == right.handle
+                && (*tag == RomRecordTag::WhenBlock || *flags == right.flags)
+                && *site_ordinal == right.site_ordinal
+                && *streaming_site == right.streaming_site
+                && *loop_ordinal == right.loop_ordinal
+                && *duplicate_loop == right.duplicate_loop
+                && *refs == right.refs
+                && *payload == right.payload
+        }
+
         self.skin_luts == other.skin_luts
             && self.keyframes == other.keyframes
             && self.tracks == other.tracks
@@ -1127,12 +1156,27 @@ impl Templates {
                 .iter()
                 .zip(&other.owners)
                 .all(|((id, left), (next_id, right))| {
+                    let same_records = match left.records[0].tag {
+                        RomRecordTag::Component => true,
+                        RomRecordTag::Skin => {
+                            left.records.len() == right.records.len()
+                                && left
+                                    .records
+                                    .iter()
+                                    .zip(&right.records)
+                                    .all(|(a, b)| same_skin_record(a, b))
+                                && left.words == right.words
+                                && left.bindings == right.bindings
+                        }
+                        _ => {
+                            left.records == right.records
+                                && left.words == right.words
+                                && left.bindings == right.bindings
+                        }
+                    };
                     id == next_id
                         && left.name == right.name
-                        && (left.records[0].tag == RomRecordTag::Component
-                            || (left.records == right.records
-                                && left.words == right.words
-                                && left.bindings == right.bindings))
+                        && same_records
                         && left.motion.len() == right.motion.len()
                         && left.motion.iter().zip(&right.motion).all(
                             |((site, before), (next, after))| {

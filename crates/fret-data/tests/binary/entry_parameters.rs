@@ -54,6 +54,12 @@ fn entry_parameter_fixture_matches_the_compiler() {
         fs.insert_text(path, source.replace("\r\n", "\n"));
     }
     let output = fret_compiler::compile_package(&fs, "", None, &Default::default());
+    if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/binary/fixtures/entry_parameters.fretb");
+        std::fs::write(path, output.fretb.as_deref().unwrap()).unwrap();
+        return;
+    }
     assert_eq!(
         output.fretb.as_deref(),
         Some(IMAGE),

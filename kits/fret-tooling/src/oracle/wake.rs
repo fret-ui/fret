@@ -82,6 +82,18 @@ impl WakeObservation {
         self.sources.iter().any(|entry| entry.source == source)
     }
 
+    /// True only when an intentional repeating animation accounts for the continuing redraw
+    /// without independent external frame requests.
+    pub fn only_repeating_motion(&self) -> bool {
+        use WakeSourceKind::*;
+        !self.pending_layout_feedback
+            && self.has(RepeatingAnimation)
+            && self
+                .sources
+                .iter()
+                .all(|entry| matches!(entry.source, RepeatingAnimation | CaretBlink))
+    }
+
     fn has_only_bounded_motion(&self) -> bool {
         use WakeSourceKind::*;
         let mut bounded = false;

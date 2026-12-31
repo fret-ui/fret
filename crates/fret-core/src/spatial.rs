@@ -1451,29 +1451,82 @@ impl UiTree {
             return Some(bounds);
         }
         let local = self.local_bounds(id)?;
-        Some(local.translated(self.layout_parent_origin(id)))
+        let [x, y] = self.layout_origin_f64(self.layout.parent(id), None);
+        Some(Rect {
+            x: (x + f64::from(local.x)) as f32,
+            y: (y + f64::from(local.y)) as f32,
+            ..local
+        })
     }
 
-    fn layout_parent_origin(&self, id: NodeId) -> [f32; 2] {
-        let mut parent = self.layout.parent(id);
-        let mut sum = [0.0_f64; 2];
-        while let Some(node) = parent {
-            if let Some(bounds) = self.exit_snapshot_bounds(node) {
-                sum[0] += f64::from(bounds.x);
-                sum[1] += f64::from(bounds.y);
-                break;
+    // Stop before a shared ancestor so its translation cannot swallow small offsets.
+    fn layout_origin_f64(&self, mut node: Option<NodeId>, relative_to: Option<NodeId>) -> [f64; 2] {
+        let mut sum = [0.0; 2];
+        while let Some(id) = node {
+            if node == relative_to {
+                return sum;
             }
-            let rect = self.spatial.bounds[node];
+            let snapshot = self.exit_snapshot_bounds(id);
+            let rect = snapshot.unwrap_or(self.spatial.bounds[id]);
             sum[0] += f64::from(rect.x);
             sum[1] += f64::from(rect.y);
-            parent = self.layout.parent(node);
+            if snapshot.is_some() {
+                break;
+            }
+            node = self.layout.parent(id);
         }
-        sum.map(|origin| origin as f32)
+        if let Some(other) = relative_to.filter(|id| self.links.contains_key(*id)) {
+            let [x, y] = self.layout_origin_f64(Some(other), None);
+            sum[0] -= x;
+            sum[1] -= y;
+        }
+        sum
+    }
+
+    pub(crate) fn bounds_with_origin(&self, id: NodeId) -> Option<(Rect, [f64; 2])> {
+        if let Some(bounds) = self.exit_snapshot_bounds(id) {
+            return Some((bounds, [f64::from(bounds.x), f64::from(bounds.y)]));
+        }
+        let local = self.local_bounds(id)?;
+        let [ox, oy] = self.layout_origin_f64(self.layout.parent(id), None);
+        let origin = [ox + f64::from(local.x), oy + f64::from(local.y)];
+        Some((
+            Rect {
+                x: origin[0] as f32,
+                y: origin[1] as f32,
+                ..local
+            },
+            origin,
+        ))
+    }
+
+    pub(crate) fn natural_to_display_bounds(&self, id: NodeId, natural: Rect) -> Rect {
+        natural.translated([self.reveal_child_offset_x(id), 0.0])
     }
 
     pub(crate) fn relative_bounds(&self, id: NodeId, bounds: Rect) -> Rect {
-        let origin = self.layout_parent_origin(id);
-        bounds.translated([-origin[0], -origin[1]])
+        let [x, y] = self.layout_origin_f64(self.layout.parent(id), None);
+        Rect {
+            x: (f64::from(bounds.x) - x) as f32,
+            y: (f64::from(bounds.y) - y) as f32,
+            ..bounds
+        }
+    }
+
+    /// Converts surface coordinates back to parent-local coordinates, preserving an axis's
+    /// exact local value when the supplied surface coordinate equals its f32 projection.
+    pub(crate) fn relative_bounds_preserving_round_trip(&self, id: NodeId, bounds: Rect) -> Rect {
+        let [ox, oy] = self.layout_origin_f64(self.layout.parent(id), None);
+        let current = self.local_bounds(id);
+        let x = match current {
+            Some(local) if (ox + f64::from(local.x)) as f32 == bounds.x => local.x,
+            _ => (f64::from(bounds.x) - ox) as f32,
+        };
+        let y = match current {
+            Some(local) if (oy + f64::from(local.y)) as f32 == bounds.y => local.y,
+            _ => (f64::from(bounds.y) - oy) as f32,
+        };
+        Rect { x, y, ..bounds }
     }
 
     pub(crate) fn write_local_bounds(&mut self, id: NodeId, local: Rect) -> bool {
@@ -1494,7 +1547,6 @@ impl UiTree {
         let Some(old) = self.local_bounds(id) else {
             return false;
         };
-        let local = local.translated([self.reveal_child_offset_x(id), 0.0]);
         if old != local {
             self.capture_collapsing_shared_element(id, local);
             if self.motion.flips.contains(id) {
@@ -1575,15 +1627,11 @@ impl UiTree {
         #[cfg(test)]
         tests::PARENT_SPACE_VISITS.set(tests::PARENT_SPACE_VISITS.get() + 1);
         let local = self.local_bounds(id)?;
-        let position = if parent == self.layout.parent(id) {
-            local
+        let origin = if parent == self.layout.parent(id) {
+            [local.x, local.y]
         } else {
-            let bounds = self.bounds(id)?;
-            parent
-                .and_then(|parent| self.bounds(parent))
-                .map_or(bounds, |parent| bounds.translated([-parent.x, -parent.y]))
+            self.layout_origin_f64(Some(id), parent).map(|v| v as f32)
         };
-        let origin = [position.x, position.y];
         let local = Rect::new(0.0, 0.0, local.width, local.height);
         Some(
             TransformSpace::Affine(Affine2d::translation(origin))

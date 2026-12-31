@@ -360,6 +360,7 @@ impl Controller {
                 "open",
             )
             | (ToastViewport, "expanded") => TY_BOOL_ID,
+            (CommandPalette, "query") => TY_STRING_ID,
             (Field | PinInput | InputCapture | RadialMenu, "value") => nullable(TY_STRING_ID),
             (Carousel, "page") => nullable(TY_INT_ID),
             (Rating | Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
@@ -454,6 +455,7 @@ impl Controller {
             | (DragNumber, "scrub_group" | "unit")
             | (Meter, "invalid_reading" | "value_text" | "unit" | "width")
             | (Select | CommandPalette, "query")
+            | (CommandPalette, "default_query")
             | (Combobox, "remove_prefix" | "create_label_template")
             | (Menu, "menu_group")
             | (MenuItemRadio, "group")
@@ -492,7 +494,7 @@ impl Controller {
                 | Collapsible,
                 "open",
             )
-            | (Menu | Overlay | EdgeOverlay | Collapsible, "default_open")
+            | (CommandPalette | Menu | Overlay | EdgeOverlay | Collapsible, "default_open")
             | (Menu, "safe_corridor")
             | (CommandPalette, "authored_results" | "wrap_navigation" | "has_parent_page")
             | (Collapsible, "atomic_change")

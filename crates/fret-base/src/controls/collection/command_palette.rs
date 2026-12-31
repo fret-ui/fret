@@ -6,7 +6,7 @@ impl Collection {
         &self.results
     }
 
-    pub(super) fn palette(&self) -> bool {
+    pub(in crate::runtime) fn palette(&self) -> bool {
         self.kind == ControlKind::CommandPalette
     }
 

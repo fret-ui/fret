@@ -1961,7 +1961,10 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             let mut text_payload = Vec::new();
             if matches!(tag.as_str(), "text" | "rich_text") {
                 flags |= ROM_NODE_TEXT;
-                if scalar("truncate") == Some(1) {
+                if matches!(scalar("truncate"), Some(1))
+                    || scalar("truncate") == Some(blake3_64(b"ellipsis"))
+                    || scalar("truncate") == Some(blake3_64(b"middle"))
+                {
                     flags |= ROM_NODE_TRUNCATE;
                 }
                 let content = [tag.as_str(), "text", "value", "content"]
@@ -4063,6 +4066,7 @@ impl Owner<'_, '_> {
                 | CommandPalette,
                 "open_change",
             ) => vec![("open", TY_BOOL_ID)],
+            (CommandPalette, "query_change") => vec![("query", TY_STRING_ID)],
             (EdgeOverlay, "active_snap_point_change") => {
                 vec![("active_snap_point", TY_NUMBER_ID)]
             }

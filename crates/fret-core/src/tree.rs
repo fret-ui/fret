@@ -1390,7 +1390,9 @@ impl UiTree {
             crate::paint::ConcentricFrame::deductions(border, self.resolved_padding_insets(id))
         };
         pub(crate) fn set_bounds(&mut self, id: NodeId, rect: Rect) -> () = {
-            let local = self.relative_bounds(id, rect);
+            self.set_local_bounds(id, self.relative_bounds_preserving_round_trip(id, rect));
+        };
+        pub(crate) fn set_local_bounds(&mut self, id: NodeId, local: Rect) -> () = {
             if self.write_local_bounds(id, local) {
                 self.layout.invalidate_text_envelope(id);
                 self.publish_manual_geometry(id);

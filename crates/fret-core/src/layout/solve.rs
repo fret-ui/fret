@@ -897,7 +897,8 @@ impl crate::UiTree {
         }
         let measured = &mut nodes[id].measured;
         measured.location = location;
-        let bounds = super::layout_rect(*measured);
+        let rect = super::layout_rect(*measured);
+        let bounds = self.natural_to_display_bounds(id, rect);
         if self.write_local_bounds(id, bounds) {
             self.virtual_geometry_changed(id);
         }

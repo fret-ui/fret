@@ -50,8 +50,8 @@ impl Template {
             "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nrole = \"app\"\nfret = \">=1.0\"\nentry = \"src/main.fret\"\n"
         );
         manifest.push_str(match self {
-            Self::App => "\n[dependencies]\n\"@fret_ui/app\" = \"1.0.0\"\n",
-            Self::Studio => "\n[dependencies]\n\"@fret_ui/studio\" = \"1.0.0\"\n",
+            Self::App => "\n[dependencies]\n\"@fret_ui/app\" = \"0.1.0\"\n",
+            Self::Studio => "\n[dependencies]\n\"@fret_ui/studio\" = \"0.1.0\"\n",
             Self::Hud => "",
         });
         manifest

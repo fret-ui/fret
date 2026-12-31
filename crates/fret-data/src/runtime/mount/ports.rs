@@ -190,6 +190,7 @@ impl Native {
             .and_then(|value| mount.native_output_value(ty, &value))
             .unwrap_or(match ty {
                 TY_BOOL_ID => UiValue::Bool(false),
+                TY_STRING_ID => UiValue::from(""),
                 _ => UiValue::Null,
             })
     }
@@ -810,6 +811,55 @@ pub(super) fn decode(
         .collect()
 }
 
+fn validate_native_output(
+    mount: &MountedBundle,
+    tag: &str,
+    name: &str,
+    ty: u16,
+) -> Result<(), BundleError> {
+    let output = crate::schema::value_output(tag, name, &mount.bundle.tags)
+        .filter(|output| output.owner == OutputOwner::Controller && output.source == "root")
+        .ok_or(rom::INVALID)?;
+    let (kind, is_nullable) = output
+        .kind
+        .strip_suffix('?')
+        .map_or((output.kind.as_str(), false), |base| (base, true));
+    let base = match kind {
+        "Bool" => TY_BOOL_ID,
+        "Int" => TY_INT_ID,
+        "Number" => TY_NUMBER_ID,
+        "String" => TY_STRING_ID,
+        "List<String>"
+            if mount.bundle.program.nominal_kind(ty)
+                == Some(fret_loader::NominalTypeKind::List)
+                && mount.bundle.program.child_type(ty, 0) == Some(TY_STRING_ID) =>
+        {
+            ty & !NULLABLE_TYPE_BIT
+        }
+        "List<String?>"
+            if mount.bundle.program.nominal_kind(ty)
+                == Some(fret_loader::NominalTypeKind::List)
+                && mount.bundle.program.child_type(ty, 0)
+                    == Some(TY_STRING_ID | NULLABLE_TYPE_BIT) =>
+        {
+            ty & !NULLABLE_TYPE_BIT
+        }
+        "Value"
+            if matches!(
+                ty & !NULLABLE_TYPE_BIT,
+                TY_BOOL_ID | TY_INT_ID | TY_NUMBER_ID | TY_STRING_ID
+            ) =>
+        {
+            ty & !NULLABLE_TYPE_BIT
+        }
+        _ => return Err(rom::INVALID.into()),
+    };
+    if ty & !NULLABLE_TYPE_BIT != base || is_nullable && ty & NULLABLE_TYPE_BIT == 0 {
+        return Err(rom::INVALID.into());
+    }
+    Ok(())
+}
+
 pub(super) fn link_native(
     mount: &mut MountedBundle,
     store: &DataStore,
@@ -832,45 +882,12 @@ pub(super) fn link_native(
         let name = mount.bundle.program.string(name).ok_or(rom::INVALID)?;
         let slot = u16::try_from(slot).map_err(|_| rom::INVALID)?;
         let ty = u16::try_from(ty).map_err(|_| rom::INVALID)?;
-        let output = crate::schema::value_output(&retained.tag, name, &mount.bundle.tags)
-            .filter(|output| output.owner == OutputOwner::Controller && output.source == "root")
-            .ok_or(rom::INVALID)?;
-        let (kind, is_nullable) = output
-            .kind
-            .strip_suffix('?')
-            .map_or((output.kind.as_str(), false), |base| (base, true));
-        let base = match kind {
-            "Bool" => TY_BOOL_ID,
-            "Int" => TY_INT_ID,
-            "Number" => TY_NUMBER_ID,
-            "String" => TY_STRING_ID,
-            "List<String>"
-                if mount.bundle.program.nominal_kind(ty)
-                    == Some(fret_loader::NominalTypeKind::List)
-                    && mount.bundle.program.child_type(ty, 0) == Some(TY_STRING_ID) =>
-            {
-                ty & !NULLABLE_TYPE_BIT
-            }
-            "List<String?>"
-                if mount.bundle.program.nominal_kind(ty)
-                    == Some(fret_loader::NominalTypeKind::List)
-                    && mount.bundle.program.child_type(ty, 0)
-                        == Some(TY_STRING_ID | NULLABLE_TYPE_BIT) =>
-            {
-                ty & !NULLABLE_TYPE_BIT
-            }
-            "Value"
-                if matches!(
-                    ty & !NULLABLE_TYPE_BIT,
-                    TY_BOOL_ID | TY_INT_ID | TY_NUMBER_ID | TY_STRING_ID
-                ) =>
-            {
-                ty & !NULLABLE_TYPE_BIT
-            }
-            _ => return Err(rom::INVALID.into()),
-        };
-        if ty & !NULLABLE_TYPE_BIT != base || is_nullable && ty & NULLABLE_TYPE_BIT == 0 {
-            return Err(rom::INVALID.into());
+        // A type ID is local to one verified image. Reuse admission only within
+        // that image and registration set, never the live value or its writer.
+        let signature = (retained.tag.clone(), SmolStr::new(name), ty);
+        if !mount.bundle.admitted_outputs.contains(&signature) {
+            validate_native_output(mount, &retained.tag, name, ty)?;
+            std::sync::Arc::make_mut(&mut mount.bundle.admitted_outputs).insert(signature);
         }
         let default = crate::schema::registered_tag(&mount.bundle.tags, &retained.tag)
             .and_then(|spec| spec.ports().iter().find(|port| port.name == name))

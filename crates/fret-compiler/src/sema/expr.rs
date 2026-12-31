@@ -238,6 +238,13 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
     checker.finish()
 }
 
+#[derive(Clone, Copy)]
+enum PatternSite {
+    Match,
+    LoopItem { has_index: bool },
+    LoopIndex,
+}
+
 #[derive(Debug, Clone)]
 struct LocalBinding {
     controller_payload: bool,
@@ -1047,6 +1054,43 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 }
 
 impl<'a> ExprChecker<'a> {
+    // A qualified path cannot fall back to a Prelude intrinsic. Resolve the
+    // prefix separately so a misspelled export does not suggest a second import.
+    fn unresolved_call(&mut self, callee: ExprId, name: &str) -> bool {
+        let Some((alias, _)) = name.split_once("::") else {
+            return false;
+        };
+        let imported = self
+            .universe
+            .scope(self.owner.file)
+            .and_then(|scope| scope.resolve_binding(alias))
+            .is_some();
+        let (message, help) = if imported {
+            (
+                format!("cannot resolve callable `{name}`"),
+                format!(
+                    "Check the spelling and visibility of the function, skin or enum variant exported by `{alias}`."
+                ),
+            )
+        } else {
+            (
+                format!("unknown module alias `{alias}` in call to `{name}`"),
+                format!(
+                    "Import the module before using it, e.g. `import \"./module.fret\" as {alias}`."
+                ),
+            )
+        };
+        let diagnostic = CompilerDiagnostic::error(
+            "E202",
+            self.universe.path(self.owner.file),
+            self.expr_span(callee),
+            message,
+        )
+        .with_suggestion(&help);
+        self.resolver.diagnostics.push(diagnostic);
+        true
+    }
+
     fn check_skin_spread(&mut self, block: Block, env: &LocalEnv) {
         let body = self.body;
         let Some(target) = body
@@ -1070,7 +1114,11 @@ impl<'a> ExprChecker<'a> {
                     .map(|(_, _, skin)| (sym.owner, skin))
             });
         let Some((owner, skin)) = skin else {
-            self.expr_error(target, "E416", "expected a skin spread target");
+            if !body_path_string(body, target)
+                .is_some_and(|name| self.unresolved_call(target, &name))
+            {
+                self.expr_error(target, "E416", "expected a skin spread target");
+            }
             for e in args
                 .get(body.args())
                 .unwrap_or_default()
@@ -1145,7 +1193,8 @@ impl<'a> ExprChecker<'a> {
         message: impl Into<String>,
     ) {
         let mut diagnostic =
-            CompilerDiagnostic::error("E416", self.universe.path(self.owner.file), site, message);
+            CompilerDiagnostic::error("E416", self.universe.path(self.owner.file), site, message)
+                .with_suggestion("Match the declared skin parameters by name and type. Use Bool or an enum without payloads for a variant axis.");
         if let Some((snapshot, _, _)) = self.universe.body(owner)
             && let Some(span) = owner_span(snapshot, owner)
         {
@@ -2622,7 +2671,14 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 
         let mut loop_env = env.clone();
         if let Some(&item_pat) = patterns.first() {
-            self.bind_pattern(item_pat, elem_ty, &mut loop_env);
+            self.bind_pattern_in(
+                item_pat,
+                elem_ty,
+                &mut loop_env,
+                PatternSite::LoopItem {
+                    has_index: patterns.len() > 1,
+                },
+            );
         }
         if let Some(&idx_pat) = patterns.get(1) {
             let int_ty = self.prim(PrimitiveType::Int);
@@ -2631,7 +2687,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             } else {
                 int_ty
             };
-            self.bind_pattern(idx_pat, idx_ty, &mut loop_env);
+            self.bind_pattern_in(idx_pat, idx_ty, &mut loop_env, PatternSite::LoopIndex);
         }
         if let Some(keid) = key_expr {
             let kty = self.check_expr(keid, &loop_env, None);
@@ -3410,15 +3466,31 @@ impl<'a> ExprChecker<'a> {
                 return slot;
             }
         }
-        self.push_error(
-            self.expr_span(expr_id),
+        let types = &self.resolver.types;
+        let expected = types.label(slot);
+        let help = if types.is_enum(dest_base) {
+            "Use a variant of the expected enum, e.g. `.horizontal` for an orientation, without quotes."
+        } else if types.is_option(source) && !types.is_option(slot) {
+            "Supply a non-null fallback with `value ?? fallback`."
+        } else if matches!(
+            types.as_primitive(dest_base),
+            Some(PrimitiveType::Length | PrimitiveType::NonPercentLength | PrimitiveType::Size)
+        ) {
+            "Use an explicit length such as `8dp` or `1rem`."
+        } else {
+            "Check the destination declaration and pass a value of the expected type."
+        };
+        let diagnostic = CompilerDiagnostic::error(
             "E205",
+            self.universe.path(self.owner.file),
+            self.expr_span(expr_id),
             format!(
-                "expression type does not match its destination: expected {}, found {}",
-                self.resolver.types.label(slot),
-                self.resolver.types.label(source)
+                "expression type does not match its destination: expected {expected}, found {}",
+                types.label(source)
             ),
-        );
+        )
+        .with_suggestion(help);
+        self.resolver.diagnostics.push(diagnostic);
         TypeId::ERROR
     }
 
@@ -5110,7 +5182,14 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
                         let ty = self.check_expr(e, env, None).await;
                         // Preserve lexical resolution, including shadowing and defaulted struct fields.
-                        if let HirArg::Named(..) = *arg {
+                        if let HirArg::Named(key, _) = *arg {
+                            let key = self.body.text(key).unwrap_or_default();
+                            if !matches!(key, "args" | "inline") {
+                                let diagnostic = CompilerDiagnostic::error("E607", self.universe.path(self.owner.file),
+                                    self.expr_span(expr_id), format!("unexpected localization argument `{key}`"))
+                                    .with_suggestion(&format!("Group message variables in `args`, e.g. `t(\"msg\", args: {{ {key}: x }})`."));
+                                self.resolver.diagnostics.push(diagnostic);
+                            }
                             use crate::sema::types::TypeKind;
                             let fields = match self.resolver.types.get(ty) {
                                 TypeKind::Nominal(def) => {
@@ -5206,6 +5285,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 .resolver
                 .resolve_named_type(file, owner_name, &[], &env.subst)
             && self.resolver.types.is_enum(ty)
+            && self.resolver.types.variant(ty, variant_name).is_some()
         {
             if arg_slice.is_empty()
                 && matches!(
@@ -5225,6 +5305,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 BindingTarget::EnumVariant(owner_name.to_owned(), variant_name.to_owned()),
             );
             return ty;
+        }
+
+        if self.unresolved_call(callee, &name) {
+            return TypeId::ERROR;
         }
 
         // Built-in prelude math/color/size/track functions.
@@ -6089,21 +6173,27 @@ impl<'a> ExprChecker<'a> {
         true
     }
 
-    fn bind_pattern(&mut self, pat_id: Handle<HirPattern>, ty: TypeId, env: &mut LocalEnv) {
+    fn bind_pattern(&mut self, pat: Handle<HirPattern>, ty: TypeId, env: &mut LocalEnv) {
         if matches!(
-            self.body.patterns().get(pat_id),
+            self.body.patterns().get(pat),
             Some(HirPattern::Bind(_) | HirPattern::Tuple(_))
         ) {
-            self.bind_match_pattern(pat_id, ty, env);
+            self.bind_match_pattern(pat, ty, env);
         }
     }
 
-    fn bind_match_pattern(
+    fn bind_match_pattern(&mut self, pat: Handle<HirPattern>, ty: TypeId, env: &mut LocalEnv) {
+        self.bind_pattern_in(pat, ty, env, PatternSite::Match);
+    }
+
+    fn bind_pattern_in(
         &mut self,
         pat_id: Handle<HirPattern>,
         scr_ty: TypeId,
         env: &mut LocalEnv,
+        site: PatternSite,
     ) {
+        let root = pat_id;
         struct PatternBindings<'r, 'a> {
             checker: &'r mut ExprChecker<'a>,
             bindings: BTreeMap<String, TypeId>,
@@ -6144,6 +6234,35 @@ impl<'a> ExprChecker<'a> {
                             }
                             _ => None,
                         };
+                        // A loop's first pattern destructures one element. Only
+                        // the second pattern binds its index (a pair for a 2D viewport).
+                        if pairs.is_none()
+                            && !types.is_indeterminate(scr_ty)
+                            && matches!(site, PatternSite::LoopItem { .. } | PatternSite::LoopIndex)
+                        {
+                            let help = if matches!(site, PatternSite::LoopItem { has_index: false })
+                                && pat_id == root
+                                && !matches!(
+                                    types.get(types.strip_option(scr_ty)),
+                                    TypeKind::Tuple(_)
+                                ) {
+                                "To bind an item and its index, remove the parentheses: for item, index in ..."
+                            } else {
+                                "Use a single name or a tuple pattern matching the value's arity."
+                            };
+                            let message = format!(
+                                "loop tuple pattern cannot destructure `{}`",
+                                types.label(scr_ty)
+                            );
+                            let owner = frame.checker.owner;
+                            frame.checker.resolver.error_at_with_help(
+                                owner,
+                                pat_id,
+                                "E205",
+                                message,
+                                Some(help),
+                            );
+                        }
                         let elems = pairs.unwrap_or_else(|| {
                             frame
                                 .checker

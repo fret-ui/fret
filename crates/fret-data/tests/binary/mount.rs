@@ -28,6 +28,12 @@ fn fixture_matches_its_source() {
         .unwrap()
         .compile(&[DIALOG])
         .unwrap();
+    if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/runtime/binary_runtime.fretb");
+        std::fs::write(path, module.fretb_bytes().unwrap()).unwrap();
+        return;
+    }
     assert_eq!(module.fretb_bytes(), Some(IMAGE));
 }
 

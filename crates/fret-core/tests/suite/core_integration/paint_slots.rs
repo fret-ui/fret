@@ -306,13 +306,12 @@ fn inherited_ink_and_font_size_are_projected_to_glyphs_and_frozen_during_exit() 
     ));
     assert!(tree.set_node_text_leaf_options(
         text_node,
-        TextLeafPayload {
-            text_outline: Some(TextOutline {
+        TextLeafPayload::default().with(|payload| {
+            payload.text_outline = Some(TextOutline {
                 width: 2.0,
-                color: foreground
-            }),
-            ..TextLeafPayload::default()
-        }
+                color: foreground,
+            });
+        })
     ));
 
     let mut text = TextLayoutCache::new();

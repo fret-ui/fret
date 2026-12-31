@@ -135,10 +135,12 @@ impl Walk<'_> {
         });
         if parent.parent
             && !parent.inline
-            && matches!(
-                get("truncate").and_then(|v| b.exprs().get(v)),
-                Some(HirExpr::Literal(Literal::Bool(true)))
-            )
+            && get("truncate").is_some_and(|v| {
+                matches!(
+                    b.exprs().get(v),
+                    Some(HirExpr::Literal(Literal::Bool(true)))
+                ) || matches!(sema::dot_member_name(b, v), Some("ellipsis" | "middle"))
+            })
             && margin
         {
             self.lint(
@@ -335,7 +337,7 @@ impl Walk<'_> {
                 matches!(
                     v.b.exprs().get(v.e),
                     Some(HirExpr::Literal(Literal::Bool(true)))
-                )
+                ) || matches!(v.dot(), Some("ellipsis" | "middle"))
             })
             && first_arg(b, node)
                 .or_else(|| get("text"))
@@ -1175,9 +1177,35 @@ pub(super) fn action_role(role: Option<&str>) -> bool {
             )
         )
 }
-fn component_action(u: &sema::SemaUniverse<'_>, owner: OwnerId, fallback: bool, depth: u8) -> bool {
+pub(super) fn component_action(
+    u: &sema::SemaUniverse<'_>,
+    owner: OwnerId,
+    fallback: bool,
+    depth: u8,
+) -> bool {
     if depth > 8 {
         return false;
+    }
+    // A facade can delegate interaction to a wrapped controller even when
+    // every primitive inside the controller is a layout node with @wire.
+    if let Some(controller) = u
+        .component_contract(owner)
+        .and_then(|contract| contract.wraps.as_ref())
+        .and_then(|wraps| Controller::for_tag(&wraps.path))
+        && matches!(
+            controller,
+            Controller::Button
+                | Controller::HoldButton
+                | Controller::Toggle
+                | Controller::Switch
+                | Controller::Checkbox
+                | Controller::RadioGroup
+                | Controller::CheckboxGroup
+                | Controller::ToggleGroup
+                | Controller::Rating
+        )
+    {
+        return true;
     }
     let Some((_, _, b)) = u.body(owner) else {
         return false;

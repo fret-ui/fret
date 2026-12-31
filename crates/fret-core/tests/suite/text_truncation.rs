@@ -61,11 +61,10 @@ fn single_line_ellipsis_reports_zero_min_content_and_truncates_definite_width() 
         .unwrap();
     assert!(tree.set_node_text_leaf_options(
         leaf,
-        TextLeafPayload {
-            truncate: true,
-            max_lines: NonZeroU16::new(1),
-            ..TextLeafPayload::default()
-        },
+        TextLeafPayload::default().with(|payload| {
+            payload.truncate = true;
+            payload.max_lines = NonZeroU16::new(1);
+        }),
     ));
     tree.layout(
         LayoutPass::new(ViewportMetrics::new([80.0, 100.0]))

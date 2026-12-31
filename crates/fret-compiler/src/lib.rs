@@ -124,6 +124,36 @@ pub enum ModuleSyntaxDiagnostic<'a> {
 }
 
 impl ModuleSyntaxDiagnostic<'_> {
+    /// Contextual parser guidance shared by package and loose-source checks.
+    pub fn guidance(&self, parsed: &fret_syntax::Parse) -> Option<(&'static str, &'static str)> {
+        use fret_syntax::{DiagnosticCode as D, SyntaxKind as K};
+        let Self::Parser(d) = self else { return None };
+        let tail = parsed.source().get(d.range.start as usize..)?;
+        if d.code == D::UnexpectedToken
+            && tail.starts_with("fill")
+            && d.message == "node head items must precede structural children"
+        {
+            return Some((
+                "a named fill cannot follow bare children",
+                "Wrap the default slot children in `fill { ... }` alongside `fill prefix { ... }`.",
+            ));
+        }
+        if tail.starts_with("...")
+            && parsed.root().descendants().any(|node| {
+                let range = node.range();
+                node.kind() == K::SkinMatch
+                    && range.start <= d.range.start
+                    && d.range.start < range.end
+            })
+        {
+            return Some((
+                "skin spreads are not allowed inside match arms",
+                "Move the spread to the top level of the skin or select a skin at the call site with `skin: [cond ? SkinA : SkinB]`.",
+            ));
+        }
+        None
+    }
+
     fn into_compiler(
         self,
         path: &str,
@@ -131,6 +161,7 @@ impl ModuleSyntaxDiagnostic<'_> {
         mod_source: bool,
     ) -> CompilerDiagnostic {
         use fret_syntax::{BuiltinDirective, DiagnosticCode as D};
+        let guidance = self.guidance(parsed);
         let (code, message, range, first) = match self {
             Self::Fill {
                 error,
@@ -167,6 +198,10 @@ impl ModuleSyntaxDiagnostic<'_> {
         };
         let mut diagnostic =
             CompilerDiagnostic::error(code, path, Some((range.start, range.end)), message);
+        if let Some((message, help)) = guidance {
+            diagnostic.message = message.into();
+            diagnostic.suggestion = Some(help.into());
+        }
         if let Some(first) = first {
             diagnostic.related_spans = RelatedSpan {
                 path: path.into(),
@@ -268,6 +303,14 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
     diagnostics.sort_by_key(|diagnostic| match diagnostic {
         ModuleSyntaxDiagnostic::Fill { range, .. } => range.start,
         ModuleSyntaxDiagnostic::Parser(diagnostic) => diagnostic.range.start,
+    });
+    // Recovery treats a spread as a malformed property (key, colon, value).
+    // Report the contextual repair once at the offending ellipsis.
+    diagnostics.dedup_by(|a, b| {
+        matches!((&*a, &*b),
+            (ModuleSyntaxDiagnostic::Parser(left), ModuleSyntaxDiagnostic::Parser(right))
+                if left.range.start == right.range.start && a.guidance(parsed).is_some()
+        )
     });
     diagnostics
 }

@@ -42,10 +42,17 @@ fn host_store() -> (DataStore, [fret_data::PathId; 2]) {
 fn host_abi_fixtures_match_the_compiler() {
     let source =
         include_str!("../../src/runtime/binary_fixtures/host_abi.fret").replace("\r\n", "\n");
-    for (text, bytes) in [
-        (source.clone(), INITIAL),
-        (source.replace("#102030", "#405060"), PAINT),
+    let binary_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime/binary_fixtures");
+    for (file, text, bytes) in [
+        ("host_abi.fretb", source.clone(), INITIAL),
         (
+            "host_abi_paint.fretb",
+            source.replace("#102030", "#405060"),
+            PAINT,
+        ),
+        (
+            "host_abi_structure.fretb",
             source
                 .replace("text &obsolete(\"Old\")", "frame &added(w: 12px)")
                 .replace(
@@ -62,6 +69,10 @@ fn host_abi_fixtures_match_the_compiler() {
         );
         fs.insert_text("src/main.fret", &text);
         let output = fret_compiler::compile_package(&fs, "", None, &Default::default());
+        if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+            std::fs::write(binary_dir.join(file), output.fretb.as_deref().unwrap()).unwrap();
+            continue;
+        }
         assert!(
             output.fretb.as_deref() == Some(bytes),
             "{:?}",
@@ -130,11 +141,17 @@ fn nullable_entry_ports_reflect_only_proven_declared_types() {
 #[test]
 fn nullable_entry_port_reflection_matches_the_compiler_abi() {
     let output = super::compile_fixture(include_str!("fixtures/nullable_ports.fret"));
-    assert!(
-        output.fretb.as_deref() == Some(NULLABLE_PORTS),
-        "{:?}",
-        output.diagnostics
-    );
+    if std::env::var_os("FRET_UPDATE_FIXTURES").is_some() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/binary/fixtures/nullable_ports.fretb");
+        std::fs::write(path, output.fretb.as_deref().unwrap()).unwrap();
+    } else {
+        assert!(
+            output.fretb.as_deref() == Some(NULLABLE_PORTS),
+            "{:?}",
+            output.diagnostics
+        );
+    }
     let compiled = load(output.fretb.as_deref().unwrap());
     check_nullable_ports(&compiled);
     let read = compiled.entry_ports("Main").unwrap();

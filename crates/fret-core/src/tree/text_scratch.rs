@@ -172,12 +172,19 @@ impl KindColumn {
         mut style: ResolvedTextStyle<'a>,
     ) -> ResolvedTextStyle<'a> {
         if let Some(leaf) = self.text_leaves.get(id).filter(|leaf| leaf.has_options) {
-            style.max_lines = leaf.payload.max_lines.map(NonZeroU32::from);
-            if leaf.payload.truncate {
-                style.text_overflow = TextOverflow::Ellipsis;
+            let text_overflow = if leaf.payload.text_overflow != TextOverflow::Clip {
+                leaf.payload.text_overflow
+            } else if leaf.payload.truncate {
+                TextOverflow::Ellipsis
             } else {
-                style.text_overflow = TextOverflow::Clip;
-            }
+                TextOverflow::Clip
+            };
+            style.text_overflow = text_overflow;
+            style.max_lines = leaf
+                .payload
+                .max_lines
+                .map(NonZeroU32::from)
+                .or_else(|| text_overflow.is_ellipsis().then_some(NonZeroU32::MIN));
         }
         style
     }
@@ -324,13 +331,23 @@ impl UiTree {
         else {
             return false;
         };
+        let effective_overflow = if payload.text_overflow != TextOverflow::Clip {
+            payload.text_overflow
+        } else if payload.truncate {
+            TextOverflow::Ellipsis
+        } else {
+            TextOverflow::Clip
+        };
+        let effective_truncate = effective_overflow != TextOverflow::Clip;
         let layout = !leaf.has_options
-            || leaf.payload.truncate != payload.truncate
+            || leaf.payload.truncate != effective_truncate
+            || leaf.payload.text_overflow != effective_overflow
             || leaf.payload.max_lines != payload.max_lines;
         let paint = leaf.payload.text_outline != payload.text_outline
             || leaf.payload.text_shadow != payload.text_shadow;
         leaf.has_options = true;
-        leaf.payload.truncate = payload.truncate;
+        leaf.payload.truncate = effective_truncate;
+        leaf.payload.text_overflow = effective_overflow;
         leaf.payload.max_lines = payload.max_lines;
         leaf.payload.text_outline = payload.text_outline;
         leaf.payload.text_shadow = payload.text_shadow;
@@ -359,6 +376,7 @@ impl UiTree {
         }
         leaf.has_options = false;
         leaf.payload.truncate = false;
+        leaf.payload.text_overflow = TextOverflow::Clip;
         leaf.payload.max_lines = None;
         leaf.payload.text_outline = None;
         leaf.payload.text_shadow = None;

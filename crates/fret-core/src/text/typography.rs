@@ -23,7 +23,7 @@ pub enum TextOverflow {
 }
 
 impl TextOverflow {
-    pub(super) fn is_ellipsis(self) -> bool {
+    pub(crate) fn is_ellipsis(self) -> bool {
         self != Self::Clip
     }
 }
@@ -260,17 +260,58 @@ impl ElidedLine {
         let end_index = edges.len() - 1;
         let (prefix, suffix) = match (overflow, rtl) {
             (TextOverflow::MiddleEllipsis, false) => {
-                let prefix = prefix_to(budget * 0.5, end_index);
-                let suffix = suffix_from(budget - (edges[prefix].x - start), prefix);
-                (prefix_to(budget - (end - edges[suffix].x), suffix), suffix)
+                // When both ends can show at least one full grapheme cluster alongside
+                // the ellipsis, guarantee both ends stay visible before balancing the rest.
+                let first_width = if end_index >= 2 {
+                    edges[1].x - start
+                } else {
+                    f32::INFINITY
+                };
+                let last_width = if end_index >= 2 {
+                    end - edges[end_index - 1].x
+                } else {
+                    f32::INFINITY
+                };
+                if first_width + last_width <= budget {
+                    let prefix = prefix_to(budget * 0.5, end_index - 1).max(1);
+                    let suffix =
+                        suffix_from(budget - (edges[prefix].x - start), prefix).min(end_index - 1);
+                    (
+                        prefix_to(budget - (end - edges[suffix].x), suffix).max(1),
+                        suffix,
+                    )
+                } else {
+                    let prefix = prefix_to(budget * 0.5, end_index);
+                    let suffix = suffix_from(budget - (edges[prefix].x - start), prefix);
+                    (prefix_to(budget - (end - edges[suffix].x), suffix), suffix)
+                }
             }
             (TextOverflow::MiddleEllipsis, true) => {
-                let suffix = suffix_from(budget * 0.5, 0);
-                let prefix = prefix_to(budget - (end - edges[suffix].x), suffix);
-                (
-                    prefix,
-                    suffix_from(budget - (edges[prefix].x - start), prefix),
-                )
+                let first_width = if end_index >= 2 {
+                    edges[1].x - start
+                } else {
+                    f32::INFINITY
+                };
+                let last_width = if end_index >= 2 {
+                    end - edges[end_index - 1].x
+                } else {
+                    f32::INFINITY
+                };
+                if first_width + last_width <= budget {
+                    let suffix = suffix_from(budget * 0.5, 1).min(end_index - 1);
+                    let prefix = prefix_to(budget - (end - edges[suffix].x), suffix).max(1);
+                    (
+                        prefix,
+                        suffix_from(budget - (edges[prefix].x - start), prefix).min(end_index - 1),
+                    )
+                } else {
+                    let suffix = suffix_from(budget * 0.5, 0);
+                    let prefix = prefix_to(budget - (end - edges[suffix].x), suffix);
+                    (
+                        prefix,
+                        suffix_from(budget - (edges[prefix].x - start), prefix),
+                    )
+                }
             }
             (_, false) => (prefix_to(budget, end_index), end_index),
             (_, true) => (0, suffix_from(budget, 0)),

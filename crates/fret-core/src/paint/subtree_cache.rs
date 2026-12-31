@@ -98,7 +98,7 @@ struct BoxSample {
 struct Slice {
     revision: u64,
     anchor: [u32; 4],
-    origin: Option<[u32; 2]>,
+    origin: Option<[u64; 2]>,
     offset: usize,
     len: usize,
     capacity: usize,
@@ -199,7 +199,7 @@ impl SubtreeCache {
         &mut self,
         tree: &UiTree,
         nodes: &[PaintNode],
-        origin: Option<[f32; 2]>,
+        origin: Option<[f64; 2]>,
         out: &mut DrawList,
         damage: Option<&mut PaintDamage>,
         stats: &mut PaintExtractionStats,
@@ -210,7 +210,7 @@ impl SubtreeCache {
         let Some(anchor) = root.rect(tree, origin).map(rect_bits) else {
             return Outcome::Unsupported;
         };
-        let origin_bits = origin.map(|origin| origin.map(f32::to_bits));
+        let origin_bits = origin.map(|origin| origin.map(f64::to_bits));
         // Compaction rewrites every following end index. Only the generational
         // root key identifies this allocation across filtered and full frames.
         let previous = self.slices.get(&root.id).copied().filter(|s| {
@@ -318,12 +318,12 @@ impl SubtreeCache {
 fn walk_shapes(
     tree: &UiTree,
     nodes: &[PaintNode],
-    mut origin: Option<[f32; 2]>,
+    mut origin: Option<[f64; 2]>,
     stats: &mut PaintExtractionStats,
     mut visit: impl FnMut(BoxSample, Rect),
 ) -> Option<()> {
     let order_start = nodes[0].end - nodes.len();
-    let mut ancestors = SmallVec::<[(usize, Option<[f32; 2]>); MAX_NODES]>::new();
+    let mut ancestors = SmallVec::<[(usize, Option<[f64; 2]>); MAX_NODES]>::new();
     for (index, &node) in nodes.iter().enumerate() {
         while let Some(&(_, parent)) = ancestors
             .last()
@@ -334,9 +334,9 @@ fn walk_shapes(
         }
         stats.probe_node();
         let sample = BoxSample::sample(tree, node)?;
-        let bounds = node.rect(tree, origin)?;
+        let (bounds, exact) = node.rect_with_origin(tree, origin)?;
         visit(sample, bounds);
-        let next = Some([bounds.x, bounds.y]);
+        let next = Some(exact);
         if index + order_start + 1 < node.end && next != origin {
             ancestors.push((node.end, origin));
             origin = next;

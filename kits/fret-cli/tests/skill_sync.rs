@@ -219,7 +219,7 @@ fn cookbook_fret_blocks_compile_with_the_builtin_packages() {
                 .is_some_and(|path| path == "@fret_ui/app" || path.starts_with("@fret_ui/app/"))
         });
         let dependencies = if imports_app {
-            "\n[dependencies]\n\"@fret_ui/app\" = \"1.0.0\"\n"
+            "\n[dependencies]\n\"@fret_ui/app\" = \"0.1.0\"\n"
         } else {
             ""
         };
@@ -493,7 +493,7 @@ fn skill_list_and_export_match_the_portable_sources() {
         rows,
         json!([
             {"name":"fret-authoring", "file_count":5},
-            {"name":"fret-component-craft", "file_count":5}
+            {"name":"fret-component-craft", "file_count":7}
         ])
     );
     let args = ["skill", "export", "--all", "--out", "installed"];

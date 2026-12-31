@@ -332,7 +332,7 @@ impl MountedBundle {
         if visible != node.visible {
             return Err(rom::INVALID.into());
         }
-        projection.complete_style();
+        projection.complete_style(matches!(node.defaults.kind, NodeKind::Text(_)));
         let gradient = projection.complete_motion(node)?;
         Ok(PreparedNode {
             faults: projection.faults,
@@ -494,14 +494,14 @@ impl MountedBundle {
                     node.projected_text_hash = Some(fret_loader::blake3_64(value.as_bytes()));
                 }
             }
-            if max_lines.is_some() || truncate {
+            if max_lines.is_some() || truncate != fret_core::text::TextOverflow::Clip {
                 tree.set_node_text_leaf_options(
                     id,
-                    fret_core::runtime::TextLeafPayload {
-                        max_lines,
-                        truncate,
-                        ..Default::default()
-                    },
+                    fret_core::runtime::TextLeafPayload::default().with(|payload| {
+                        payload.max_lines = max_lines;
+                        payload.truncate = truncate != fret_core::text::TextOverflow::Clip;
+                        payload.text_overflow = truncate;
+                    }),
                 );
             } else {
                 tree.clear_node_text_leaf_options(id);
@@ -2147,7 +2147,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
     motion: Option<Box<motion::Projection>>,
     origin: (fret_core::ChangeSource, fret_core::SeatId),
     max_lines: Option<std::num::NonZeroU16>,
-    truncate: bool,
+    truncate: fret_core::text::TextOverflow,
     text_reveal: TextReveal,
     media: Option<Box<MediaProjection>>,
     cursor_asset: Option<[u8; 16]>,
@@ -2289,7 +2289,7 @@ impl<'a> Projection<'a> {
             scroll_bounce: None,
             editor: node.defaults.editor,
             max_lines: None,
-            truncate: false,
+            truncate: fret_core::text::TextOverflow::Clip,
             projected_text_hash: node.projected_text_hash,
             staged_text_hash: None,
             text_reveal: TextReveal::default(),
@@ -3035,8 +3035,17 @@ impl<'a> Projection<'a> {
         input
     }
 
-    fn complete_style(&mut self) {
+    fn complete_style(&mut self, is_text_leaf: bool) {
         use fret_core::PointerFilter;
+        if is_text_leaf
+            && (self.max_lines.is_some() || self.truncate != fret_core::text::TextOverflow::Clip)
+            && self.style.w.is_none()
+            && !self.computed.has_width()
+        {
+            self.style.w = Some(fret_core::layout::AxisSizing::ShrinkableFit {
+                min: Length::Px(0.0),
+            });
+        }
         if let Some(hit) = self.hit {
             self.style.pointer_filter = hit;
         } else if self.style.pointer_filter == PointerFilter::IgnoreSelf
@@ -3094,7 +3103,7 @@ impl<'a> Projection<'a> {
         computed: &mut ComputedStyles,
         preserve_entrances: bool,
     ) -> Result<Published, BundleError> {
-        self.complete_style();
+        self.complete_style(matches!(retained.defaults.kind, NodeKind::Text(_)));
         let material = self.material.is_some();
         if let Some(material) = self.material.take() {
             material.publish(tree, retained.node)?;
@@ -3181,12 +3190,12 @@ impl<'a> Projection<'a> {
             }
         }
         let authored_semantics_mask = self.semantics.publish(tree, retained)?;
-        if self.max_lines.is_some() || self.truncate {
-            let text = fret_core::runtime::TextLeafPayload {
-                max_lines: self.max_lines,
-                truncate: self.truncate,
-                ..Default::default()
-            };
+        if self.max_lines.is_some() || self.truncate != fret_core::text::TextOverflow::Clip {
+            let text = fret_core::runtime::TextLeafPayload::default().with(|payload| {
+                payload.max_lines = self.max_lines;
+                payload.truncate = self.truncate != fret_core::text::TextOverflow::Clip;
+                payload.text_overflow = self.truncate;
+            });
             tree.set_node_text_leaf_options(node, text);
         } else {
             tree.clear_node_text_leaf_options(node);

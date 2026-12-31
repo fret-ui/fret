@@ -332,6 +332,7 @@ fn inspect_projection(
     let syntax = module_syntax_diagnostics(index.parse());
     let invalid = !syntax.is_empty();
     diagnostics.extend(syntax.into_iter().filter_map(|diagnostic| {
+        let guidance = diagnostic.guidance(index.parse());
         let syntax = match diagnostic {
             ModuleSyntaxDiagnostic::Parser(syntax) => syntax,
             ModuleSyntaxDiagnostic::Fill {
@@ -363,7 +364,10 @@ fn inspect_projection(
             .iter()
             .filter_map(|range| index.span(*range).map(|span| Location::new(index, span)))
             .collect();
-        if let Some(fix) = syntax_quick_fix(index, syntax) {
+        if let Some((message, help)) = guidance {
+            diagnostic.message = message.to_owned();
+            diagnostic.help = Some(help.to_owned());
+        } else if let Some(fix) = syntax_quick_fix(index, syntax) {
             diagnostic.fixes.push(fix);
         } else if index.parse().revision() == Some("1") {
             quotes::suggest(index, syntax, &mut diagnostic);

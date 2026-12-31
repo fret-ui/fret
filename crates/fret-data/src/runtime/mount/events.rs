@@ -2333,6 +2333,11 @@ impl<'a> Script<'a> {
         let fields = RecordFields(&self.image.fields);
         match (signature, payload) {
             ([], None) => Some(SmallVec::new()),
+            ([(_, ty)], None)
+                if vm::accepts_ui(&self.image.bundle, &fields, *ty, &UiValue::Null) =>
+            {
+                Some(smallvec::smallvec![UiValue::Null])
+            }
             ([(_, ty)], Some(value)) if vm::accepts_ui(&self.image.bundle, &fields, *ty, value) => {
                 Some(smallvec::smallvec![value.clone()])
             }

@@ -765,11 +765,10 @@ fn typography_projects_all_fields_and_reset_uses_the_host_baseline() {
     assert!(tree.set_node_typography_reset(reset, true));
     assert!(tree.set_node_text_leaf_options(
         reset,
-        TextLeafPayload {
-            truncate: true,
-            max_lines: NonZeroU16::new(2),
-            ..TextLeafPayload::default()
-        }
+        TextLeafPayload::default().with(|payload| {
+            payload.truncate = true;
+            payload.max_lines = NonZeroU16::new(2);
+        })
     ));
     assert_eq!(tree.node_typography_ink(inherit), Some(branch_ink));
     assert_eq!(tree.node_typography_ink(reset), Some(host_ink));

@@ -88,11 +88,10 @@ fn fractional_fit_labels_only_wrap_or_elide_when_constrained() {
                 if case == "truncate" {
                     tree.set_node_text_leaf_options(
                         leaf,
-                        TextLeafPayload {
-                            truncate: true,
-                            max_lines: std::num::NonZeroU16::new(1),
-                            ..Default::default()
-                        },
+                        TextLeafPayload::default().with(|payload| {
+                            payload.truncate = true;
+                            payload.max_lines = std::num::NonZeroU16::new(1);
+                        }),
                     );
                 }
                 tree.layout(
