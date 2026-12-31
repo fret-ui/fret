@@ -44,6 +44,7 @@ export component TransitionCurtain(
             size: .fill,
             hit: .opaque,
             layer: .modal,
+            typography_boundary: .reset,
             open: covered,
             focusable: true,
             autofocus: true,

@@ -8,10 +8,16 @@ import {
     hud_backing,
 } from "@fret_ui/game"
 
+skin MinimapPanelSkin {
+    ...HudPanelSkin
+    border_color: .transparent
+    when .high_contrast { border_color: $GameTokens.outline }
+}
+
 skin MinimapNorthSkin {
     bg: hud_backing($GameTokens.curtain)
     bg_clip: .padding_box
-    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    border: { width: $GameTokens.outline_width, color: .transparent }
     radius: $GameTokens.marker_radius
     corner_smoothing: 0.0
     when .high_contrast {
@@ -36,7 +42,7 @@ export component MinimapFrame(
     event zoom_out()
 
     col &minimap(
-        skin: HudPanelSkin,
+        skin: MinimapPanelSkin,
         w: clamp(0dp, 100%, 254dp * $GameViewportTokens.scale),
         pad: $GameTokens.space_sm * $GameViewportTokens.scale,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,

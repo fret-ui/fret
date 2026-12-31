@@ -10,6 +10,8 @@ import {
     hud_fade_out,
 } from "@fret_ui/game"
 
+import { click_ink } from "./cue_profiles.fret"
+
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
 export struct DialogChoice {
@@ -39,6 +41,7 @@ export component DialogBox(
 
     col &dialog_box(
         skin: HudPanelSkin,
+        typography_boundary: .reset,
         w: clamp(0dp, 100%, 560dp * $GameViewportTokens.scale),
         bg: $env.prefers_reduced_transparency || $GameTokens.high_contrast ? $GameTokens.curtain : hud_backing(
             $GameTokens.panel,
@@ -70,6 +73,8 @@ export component DialogBox(
             if speaker != "" {
                 HudLabel(
                     label: speaker,
+                    role: .heading,
+                    heading_level: 2,
                     color: $GameTokens.accent,
                     font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
                     font_weight: 700,
@@ -155,7 +160,7 @@ export component DialogBox(
                                 },
                                 cue_asset: feedback?.asset,
                                 cue_haptic: feedback?.haptic ?? .light,
-                                color: cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.ink,
+                                color: cue == HudCueProfile::Click ? click_ink() : $GameTokens.ink,
                             ) as export part advance = trigger: Skin<Paint, Typography, Motion> {
                                 on press => emit self::advance()
                             }

@@ -9,6 +9,8 @@ import {
     hud_fade_out,
 } from "@fret_ui/game"
 
+import { radial_ink } from "./cue_profiles.fret"
+
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
 const unavailable_key: String = ""
@@ -29,8 +31,8 @@ export skin RadialWedgeSkin(unavailable: Bool, cue: HudCueProfile? = null) {
     color: $GameTokens.ink
     when .high_contrast { bg_clip: .border_box }
     when .selected && !unavailable {
-        bg: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
-        border_color: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
+        bg: cue == HudCueProfile::Radial ? radial_ink() : $GameTokens.accent
+        border_color: cue == HudCueProfile::Radial ? radial_ink() : $GameTokens.accent
         color: $GameTokens.curtain
     }
     when unavailable {
@@ -95,7 +97,7 @@ component RadialMenuView(
     let show_hint = cancel_hint != "" && hub_height >= (2 * hub_line + 2 * hint_line + 1) * line_scale
     let needle_length = max(0.0, radius - chip_span / 2.0 - 2.0)
     let threshold = max(deadzone * 1.0, drag_through ? confirm_radius ?? 48.0 : 0.0)
-    let aim_ink = cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
+    let aim_ink = cue == HudCueProfile::Radial ? radial_ink() : $GameTokens.accent
 
     stack &wheel(
         w: diameter * 1dp,

@@ -16,20 +16,16 @@ export skin AuraBadgeSkin(
     let ink = expiring ? $GameTokens.signal.warning : expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.resource.health
     bg: expired ? $GameTokens.track : hud_backing($GameTokens.panel)
     bg_clip: .padding_box
-    border: { width: $GameTokens.outline_width, color: ink }
+    border: { width: $GameTokens.outline_width, color: .transparent }
+    color: expired ? $GameTokens.muted : polarity == .Debuff ? $GameTokens.signal.danger : $GameTokens.ink
     border_style: expired ? .dashed : .solid
     radius: $GameTokens.radius
     corner_smoothing: $GameTokens.radius_smoothing
     line_height: $GameTokens.leading_snug
-    when !expired {
-        border_gradient: linear_gradient(
-            135deg,
-            [(mix_color(ink, $GameTokens.ink, 0.45), 0%), (ink, 100%)],
-        )
-    }
+    when expired || expiring { border_color: ink }
     when .high_contrast {
         bg_clip: .border_box
-        border_gradient: null
+        border_color: ink
     }
 }
 
