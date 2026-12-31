@@ -444,7 +444,7 @@ async fn import_completion_uses_declared_exports_and_preserves_string_delimiters
     let main = "@fret(1)\nexport component Main() { row() }\n";
     package(
         &app,
-        &format!("{}\"@fret_ui/app\" = \"1.0.0\"\n", app_with_tile("../tile")),
+        &format!("{}\"@fret_ui/app\" = \"0.1.0\"\n", app_with_tile("../tile")),
         &[("main.fret", main)],
     );
     package(

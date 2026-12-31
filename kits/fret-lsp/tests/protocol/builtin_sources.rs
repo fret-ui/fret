@@ -1,4 +1,28 @@
 #[tokio::test]
+async fn incompatible_builtin_version_reports_a_dependency_error() {
+    let (_directory, root) = temp_workspace();
+    let entry = uri(&root.join("src/main.fret"));
+    let source = "@fret(1)\nimport \"@fret_ui/stories/app/pin_input.fret\" as demo\nexport component Main() { demo::Story() }\n";
+    package(
+        &root,
+        &format!("{APP_MANIFEST}[dependencies]\n\"@fret_ui/stories\" = \"1.0.0\"\n"),
+        &[("main.fret", source)],
+    );
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&entry, 1, source).await;
+    let diagnostics = lsp.diagnostics(&entry, Some(1)).await;
+    assert!(
+        diagnostics.iter().any(|issue| issue["code"] == "E603"
+            && issue["severity"] == 1
+            && issue["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot resolve a compatible package `@fret_ui/stories`")),
+        "{diagnostics:?}"
+    );
+}
+
+#[tokio::test]
 async fn canonical_story_resolves_to_its_exact_builtin_source() {
     let root = tempfile::tempdir().unwrap();
     let entry = uri(&root.path().join("src/main.fret"));
@@ -8,7 +32,7 @@ async fn canonical_story_resolves_to_its_exact_builtin_source() {
     );
     package(
         root.path(),
-        &format!("{APP_MANIFEST}[dependencies]\n\"@fret_ui/stories\" = \"1.0.0\"\n"),
+        &format!("{APP_MANIFEST}[dependencies]\n\"@fret_ui/stories\" = \"0.1.0\"\n"),
         &[("main.fret", &source)],
     );
     let mut provider = fret_ui_assets::BuiltinAssetProvider::new();
@@ -165,7 +189,7 @@ async fn bundled_themes_and_components_resolve_to_openable_sources() {
     package(
         directory.path(),
         &format!(
-            "{APP_MANIFEST}[dependencies]\n\"@fret_ui/icons\" = \"1.0.0\"\n\"@fret_ui/app\" = \"1.0.0\"\n"
+            "{APP_MANIFEST}[dependencies]\n\"@fret_ui/icons\" = \"0.1.0\"\n\"@fret_ui/app\" = \"0.1.0\"\n"
         ),
         &[("main.fret", text)],
     );

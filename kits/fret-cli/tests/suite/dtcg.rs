@@ -624,6 +624,7 @@ fn rejects_fret_that_cannot_export_a_standalone_token_document() {
         ("tokens Shape { a: Bool = 1 }", "literal or a bare token"),
         ("tokens Shape { a: Number = 1 2 }", "expected"),
         ("tokens Shape { a: Length = 50% }", "px or rem"),
+        ("tokens Shape { a: NonPercentLength = 50% }", "px or rem"),
         (
             "tokens Shape { a: Number = host.path }",
             "literal or a bare token",
@@ -649,6 +650,26 @@ tokens Shape { a: String = "[]" }"#,
     assert_eq!(
         assert_round_trip(&json!({})),
         "@fret(1)\n\nexport tokens DtcgTokens {\n}\n"
+    );
+}
+
+#[test]
+fn non_percent_lengths_export_as_dimensions_through_theme_overrides() {
+    let source = r#"@fret(1)
+        tokens Typography { tracking: NonPercentLength = 0dp }
+        theme tight for Typography { tracking = -0.015rem }
+    "#;
+    assert_eq!(
+        export(source, None)["tracking"],
+        json!({
+            "$type": "dimension",
+            "$value": { "value": 0, "unit": "px" },
+            "$extensions": { "fret": { "unit": "dp" } }
+        })
+    );
+    assert_eq!(
+        export(source, Some("tight"))["tracking"],
+        json!({ "$type": "dimension", "$value": { "value": -0.015, "unit": "rem" } })
     );
 }
 
