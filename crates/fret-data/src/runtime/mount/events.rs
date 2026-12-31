@@ -1908,6 +1908,7 @@ impl MountedBundle {
                 if event.node != index
                     || event.theme_parent != Some(index)
                     || event.native.is_some()
+                    || self.event_site_container_axes(event) != 0
                 {
                     return Ok(None);
                 }

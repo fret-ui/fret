@@ -421,7 +421,7 @@ impl MountedBundle {
             .invalidation
             .take()
             .ok_or(rom::INVALID)?;
-        dirty.unlink_nodes(self, tree, removed);
+        dirty.unlink_nodes(self, tree, store, removed);
         dirty.patch_values(self, tree, store, frames.clone(), false);
         self.bundle.lifecycle.invalidation = Some(dirty);
         let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);

@@ -483,7 +483,12 @@ impl MountedBundle {
         {
             return Ok(None);
         }
-        if candidate.has_container_readers() {
+        // Event-only reads tolerate a missing host during query installation.
+        // Resolve them with the full ancestry, including external containers.
+        if candidate.has_container_events() {
+            return Ok(None);
+        }
+        if candidate.has_container_projection_readers() {
             match candidate.install_queries(staging.tree_mut()?, store) {
                 // Resolve a reader of an external lexical host with its full ancestry.
                 Err(BundleError::Mount { code: "E306", .. }) => return Ok(None),
@@ -585,7 +590,7 @@ impl MountedBundle {
                 .scroll_queries
                 .unlink(&self.bundle.nodes, &old.nodes);
         }
-        dirty.unlink_nodes(self, tree, &old.nodes);
+        dirty.unlink_nodes(self, tree, store, &old.nodes);
         dirty.patch_structure(self, tree, store, old, false);
         dirty.patch_values(self, tree, store, old.frames.iter().copied(), false);
         let previous_queries = self

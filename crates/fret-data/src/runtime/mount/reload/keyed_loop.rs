@@ -588,13 +588,6 @@ impl MountedBundle {
                 || !candidate.isolated_candidate()
                 || self.scope_changes_external_links(selection, &candidate)
                 || candidate.has_container_readers()
-                || candidate
-                    .bundle
-                    .lifecycle
-                    .events
-                    .event_sites
-                    .iter()
-                    .any(|site| candidate.event_site_container_axes(site) != 0)
                 || !candidate.bundle.lifecycle.events.event_sites.is_empty()
                     && !self.has_event_handlers()
             {
