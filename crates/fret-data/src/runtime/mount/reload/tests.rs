@@ -2486,6 +2486,7 @@ export component Main() {
     assert!(tree.kind(spare).is_none());
 }
 
+mod display;
 mod row_regressions;
 
 #[test]

@@ -1,7 +1,9 @@
 //! Projection of verified expression results into the retained presentation.
 
 mod computed;
+mod direct;
 mod media;
+pub(in crate::runtime::mount) use direct::{Capture, DirectPlan};
 mod pass;
 mod props;
 pub(in crate::runtime::mount) use props::PropKey;
@@ -523,7 +525,8 @@ impl Inputs<'_> {
         let mut boundary = None;
         while let Some(parent_idx) = cursor {
             let parent = self.mount.bundle.nodes.get(parent_idx)?;
-            if let Some(spec) = crate::schema::registered_tag(&self.mount.bundle.tags, &parent.tag)
+            if let Some(spec) = parent
+                .tag_spec(self.mount)
                 .filter(|spec| spec.is_part_boundary())
             {
                 boundary = Some((parent, spec));
@@ -1582,6 +1585,7 @@ pub(super) fn plain_gates_pass(
 }
 
 struct ProjectedBinding<'a> {
+    capture: Capture,
     binding: Binding,
     name: &'a str,
     text: bool,

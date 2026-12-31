@@ -121,6 +121,77 @@ pub(super) fn virtual_sources(
     Ok(sources)
 }
 
+/// Immutable inputs to a display node. No live occupant or published state
+/// crosses from a verified row into a fresh one.
+#[derive(Clone)]
+pub(super) struct DisplayTemplate {
+    pub(super) record: u32,
+    pub(super) tag: SmolStr,
+    pub(super) defaults: Arc<NodeDefaults>,
+    pub(super) input_role: Option<SmolStr>,
+    pub(super) props: Vec<super::Property>,
+    pub(super) direct: style::DirectPlan,
+}
+
+impl DisplayTemplate {
+    pub(super) fn instantiate(
+        self,
+        node: NodeId,
+        identity: SiteIdentity,
+        instance: usize,
+        parent: Option<usize>,
+    ) -> Retained {
+        Retained {
+            record: self.record,
+            tag: self.tag,
+            defaults: self.defaults,
+            input_role: self.input_role,
+            features: super::dirty::Features::read(&self.props),
+            props: self.props,
+            direct: self.direct,
+            node,
+            identity,
+            instance,
+            parent,
+            theme_parent: parent,
+            wire: fret_loader::WireAttachment::ABSENT,
+            wrapped_symbol: None,
+            part_name: None,
+            self_part: None,
+            host_slot: None,
+            host_container: false,
+            registered_tag: None,
+            positional: true,
+            keyed_row: true,
+            structural_branch: false,
+            writebacks: Default::default(),
+            local_hud_scale: 1.0,
+            effective_hud_scale: 1.0,
+            visual_sources: Vec::new(),
+            gates: SmallVec::new(),
+            theme_scope: None,
+            themes: SmallVec::new(),
+            theme_context: 0,
+            parts: SmallVec::new(),
+            portal_host: false,
+            secret: false,
+            visible: false,
+            exiting: false,
+            transform: false,
+            gradient: false,
+            material: false,
+            text_reveal_mask: 0,
+            media_mask: 0,
+            authored_pseudo_mask: fret_core::PseudoState::empty(),
+            authored_semantics_mask: 0,
+            authored_display: None,
+            projected_text_hash: None,
+            motion: None,
+            host_slot_style: None,
+        }
+    }
+}
+
 impl NodeDefaults {
     // Reload may need the staged kind (for example a resolved material).
     // Reparent survivors only after all identities have been resolved.
@@ -276,6 +347,16 @@ pub(super) struct StructureScope {
 }
 
 impl StructureScope {
+    pub(super) fn flat_body(&self, owner: &Owner) -> Option<Range<usize>> {
+        let record = owner.records.get(self.record)?;
+        let &[_, _, body, ..] = owner.payload(record) else {
+            return None;
+        };
+        let start = body as usize;
+        let end = owner.records.get(start)?.end;
+        (record.tag == rom::FOR && start > self.record && end <= record.end).then_some(start..end)
+    }
+
     pub(super) fn enclosing(&self) -> Option<usize> {
         self.site.scope
     }
@@ -1650,6 +1731,7 @@ impl<'a> Build<'a> {
                     node.props.insert(
                         0,
                         super::Property {
+                            capture: Default::default(),
                             binding: *binding,
                             instance: site.instance,
                             guards: SmallVec::new(),
@@ -1657,6 +1739,7 @@ impl<'a> Build<'a> {
                         },
                     );
                     node.features = super::dirty::Features::read(&node.props);
+                    node.direct = style::DirectPlan::CASCADE;
                 }
                 self.mount.bind_attachments()?;
                 if let Some(handle) = &handle
@@ -2203,6 +2286,7 @@ impl<'a> Build<'a> {
                 }
             }
             props.push(super::Property {
+                capture: Default::default(),
                 binding: actual.value,
                 instance,
                 guards: SmallVec::new(),
@@ -2266,6 +2350,18 @@ impl<'a> Build<'a> {
             body.filter(|&body| owner.children(body).any(|(_, item)| item.tag == rom::ON));
         let tag = SmolStr::new(tag);
         let spec = crate::schema::registered_tag(&self.mount.bundle.tags, &tag);
+        let registered_tag = spec.and_then(|spec| {
+            let index = self
+                .mount
+                .bundle
+                .tags
+                .iter()
+                .position(|tag| std::ptr::eq(tag, spec))?;
+            std::num::NonZeroU32::new(u32::try_from(index + 1).ok()?)
+        });
+        for prop in &mut props {
+            prop.capture = style::Capture::link(spec, &tag, &bundle, prop.binding);
+        }
         let host_container = tag == "host_slot" || spec.is_some();
         let node_record = u32::try_from(index).map_err(|_| QUOTA)?;
         if let Some(spec) = spec {
@@ -2419,51 +2515,33 @@ impl<'a> Build<'a> {
                 .sites
                 .insert(parent, metadata);
         }
-        self.mount.bundle.nodes.push(Retained {
-            wire,
+        let template = DisplayTemplate {
             record: node_record,
             tag,
+            defaults: Arc::clone(defaults),
+            input_role,
+            direct: style::DirectPlan::link(&bundle, &props),
+            props,
+        };
+        self.mount.bundle.nodes.push(Retained {
+            wire,
             wrapped_symbol: site.wrapped_symbol,
             part_name,
             self_part,
-            input_role,
             host_slot,
             host_container,
+            registered_tag,
             positional: handle.is_none(),
             keyed_row: site.keyed_row,
             structural_branch: site.structural_branch,
-            defaults: Arc::clone(defaults),
             writebacks: writebacks.into_boxed_slice(),
-            node,
-            identity,
-            instance: site.instance,
-            parent: site.parent,
             theme_parent: site.theme_parent,
-            local_hud_scale: 1.0,
-            effective_hud_scale: 1.0,
-            features: super::dirty::Features::read(&props),
-            props,
             visual_sources,
             gates: site.gates.clone(),
             theme_scope,
-            themes: SmallVec::new(),
-            theme_context: 0,
-            parts: SmallVec::new(),
             portal_host,
             secret,
-            visible: false,
-            exiting: false,
-            transform: false,
-            gradient: false,
-            material: false,
-            text_reveal_mask: 0,
-            media_mask: 0,
-            authored_pseudo_mask: fret_core::PseudoState::empty(),
-            authored_semantics_mask: 0,
-            authored_display: None,
-            projected_text_hash: None,
-            motion: None,
-            host_slot_style: None,
+            ..template.instantiate(node, identity, site.instance, site.parent)
         });
         if let Some(prior) = self.prior_layout {
             self.mount
@@ -2569,6 +2647,7 @@ impl<'a> Build<'a> {
                         &mut node.props,
                     );
                     node.features = super::dirty::Features::read(&node.props);
+                    node.direct = style::DirectPlan::CASCADE;
                 }
                 continue;
             }
@@ -3876,6 +3955,7 @@ fn collect_directive(
         owner
             .directive_bindings(index)
             .map(|binding| super::Property {
+                capture: Default::default(),
                 binding,
                 instance,
                 guards: guards.clone(),
@@ -3901,6 +3981,7 @@ fn collect_body(
             match record.tag {
                 rom::PROPERTY | rom::BINDING => {
                     props.extend(owner.refs(record).map(|binding| super::Property {
+                        capture: Default::default(),
                         binding,
                         instance,
                         guards: guards.clone(),
@@ -3958,6 +4039,7 @@ fn collect_command_context(
             .filter(|(_, entry)| matches!(entry.tag, rom::CONTEXT_ENTRY | rom::CONTEXT_MASK))
             .flat_map(|(_, entry)| owner.refs(entry))
             .map(|binding| super::Property {
+                capture: Default::default(),
                 binding,
                 instance,
                 guards: guards.clone(),

@@ -238,7 +238,7 @@ pub(super) struct KeyedLoopPlan {
     items: Arc<[UiValue]>,
     scratch: super::super::ScratchLease<KeyedLoopScratch>,
     first: usize,
-    insertion: Option<Box<RowInsertion>>,
+    insertion: Option<Box<Insertion>>,
 }
 struct RowReuse {
     old: usize,
@@ -268,7 +268,10 @@ impl KeyedLoopPlan {
     pub(super) fn staged_nodes(&self) -> usize {
         self.insertion
             .as_ref()
-            .map_or(0, |insert| insert.image.nodes.len())
+            .map_or(0, |insert| match insert.as_ref() {
+                Insertion::Staged(insert) => insert.image.nodes.len(),
+                Insertion::Display(_) => 0,
+            })
     }
 
     pub(super) fn recycled_nodes(&self) -> impl Iterator<Item = usize> + '_ {
@@ -384,12 +387,14 @@ impl MountedBundle {
             && dag
                 .sources()
                 .any(|s| s.opcode == OP_LOAD_PARAM && Some(s.a) == item_slot);
+        let mut proven_keys = true;
         for (i, item) in items.iter().enumerate() {
             let mut row_key = None;
             let hash = if direct {
                 if let UiValue::U64(value) = item {
                     row_key = Some(*value);
                 }
+                proven_keys &= matches!(item, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
                 key_hash(item, i)
             } else {
                 let mut params = SmallVec::<[_; 2]>::new();
@@ -407,10 +412,13 @@ impl MountedBundle {
                 if let UiValue::U64(value) = value {
                     row_key = Some(value);
                 }
+                proven_keys &= matches!(value, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
                 key_hash(&value, i)
             };
             scratch.row_keys.push(row_key);
             let duplicate = scratch.counts.entry(hash).or_default();
+            // Duplicate ordinals belong to the general reconciliation path.
+            proven_keys &= *duplicate == 0;
             scratch.keys.push((hash, *duplicate));
             *duplicate += 1;
         }
@@ -502,6 +510,10 @@ impl MountedBundle {
         }
         let insertion = if scratch.entering.is_empty() {
             None
+        } else if proven_keys
+            && let Some(display) = self.prepare_display_rows(tree, scope, live, scratch)?
+        {
+            Some(Box::new(Insertion::Display(display)))
         } else {
             let Some(mut staging) = self
                 .scratch
@@ -554,29 +566,16 @@ impl MountedBundle {
             {
                 return Ok(None);
             }
-            if self.bundle.nodes.live_len() - removed.len() + candidate.bundle.nodes.len()
-                > MAX_MOUNT_NODES
-                || self.bundle.instances.live_len() - scratch.leaving.len() + scratch.entering.len()
-                    > MAX_MOUNT_NODES
-            {
-                return Err(rom::QUOTA.into());
-            }
-            // Compact through normal reconciliation if different loops have
-            // traded enough capacity to exhaust the bounded ordinal space.
-            if self.bundle.nodes.len() + candidate.bundle.nodes.len()
-                > MAX_MOUNT_NODES + removed.len() + live.vacant_nodes.len()
-                || self.bundle.instances.len() + scratch.entering.len()
-                    > MAX_MOUNT_NODES + scratch.leaving.len() + live.vacant_frames.len()
-            {
+            if !self.check_row_capacity(live, scratch, candidate.bundle.nodes.len())? {
                 return Ok(None);
             }
-            Some(Box::new(self.prepare_row_insertion(
+            Some(Box::new(Insertion::Staged(self.prepare_row_insertion(
                 tree,
                 live,
                 scratch,
                 selection.frames.to_vec(),
                 (candidate, staging),
-            )?))
+            )?)))
         };
         Ok(Some(Box::new(PreparedReload {
             payload: ReloadPayload::KeyedLoops(KeyedLoopPlan {
@@ -595,6 +594,30 @@ impl MountedBundle {
 }
 
 impl MountedBundle {
+    fn check_row_capacity(
+        &self,
+        live: &RetainedKeyedLoop,
+        scratch: &KeyedLoopScratch,
+        count: usize,
+    ) -> Result<bool, BundleError> {
+        if self.bundle.nodes.live_len() - scratch.removed.len() + count > MAX_MOUNT_NODES
+            || self.bundle.instances.live_len() - scratch.leaving.len() + scratch.entering.len()
+                > MAX_MOUNT_NODES
+        {
+            return Err(rom::QUOTA.into());
+        }
+        // Compact through normal reconciliation if different loops have
+        // traded enough capacity to exhaust the bounded ordinal space.
+        if self.bundle.nodes.len() + count
+            > MAX_MOUNT_NODES + scratch.removed.len() + live.vacant_nodes.len()
+            || self.bundle.instances.len() + scratch.entering.len()
+                > MAX_MOUNT_NODES + scratch.leaving.len() + live.vacant_frames.len()
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     fn keyed_template(&self, live: &RetainedKeyedLoop) -> Option<SiteIdentity> {
         let row = live.rows.first()?;
         let instance = &self.bundle.instances[row.frame];
@@ -778,6 +801,13 @@ impl MountedBundle {
         }
         false
     }
+}
+
+mod display;
+
+enum Insertion {
+    Staged(RowInsertion),
+    Display(display::DisplayRows),
 }
 
 struct RowInsertion {
@@ -1029,20 +1059,30 @@ impl MountedBundle {
                 }
             }
             let mut added = insertion
-                .map(|insert| self.insert_rows(*insert, &mut live, tree, store))
+                .map(|insert| match *insert {
+                    Insertion::Staged(insert) => self.insert_rows(insert, &mut live, tree, store),
+                    Insertion::Display(insert) => {
+                        self.insert_display_rows(insert, &mut live, tree, store, scratch, &items)
+                    }
+                })
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter();
             if !scratch.recycled.is_empty() {
-                tree.reset_interactive_subtrees(scratch.recycled.iter().flat_map(|pair| {
-                    live.rows[pair.old]
-                        .roots
-                        .iter()
-                        .map(|&index| self.bundle.nodes[index].node)
-                }));
+                scratch.retiring.clear();
+                scratch
+                    .retiring
+                    .extend(scratch.recycled.iter().flat_map(|pair| {
+                        live.rows[pair.old]
+                            .roots
+                            .iter()
+                            .map(|&index| self.bundle.nodes[index].node)
+                    }));
+                tree.reset_interactive_subtrees(scratch.retiring.iter().copied());
+                tree.retire_reset_occupants(&scratch.retiring);
                 for pair in &scratch.recycled {
                     let row = &mut live.rows[pair.old];
-                    self.prepare_row_recycle(row.frame);
+                    let table_reader = self.prepare_row_recycle(row.frame);
                     row.key = scratch.keys[pair.ordinal];
                     let instance = &mut self.bundle.instances[row.frame];
                     instance.identity = pair.identity;
@@ -1050,15 +1090,24 @@ impl MountedBundle {
                         inputs.row_key =
                             scratch.row_keys[pair.ordinal].map(|key| (live.dags[1], key));
                     }
-                    for &index in &row.roots {
-                        tree.retire_reset_occupant(self.bundle.nodes[index].node)
-                            .ok_or(rom::INVALID)?;
-                    }
                     for &(index, identity) in &scratch.identities[pair.nodes.clone()] {
                         self.bundle.nodes[index].identity = identity;
-                        self.bundle.nodes[index].projected_text_hash = None;
+                        // Host-projected transient bits need not have an input route
+                        // for reset_interactive_subtrees to retire.
+                        let id = self.bundle.nodes[index].node;
+                        let transient =
+                            fret_core::PseudoState::HOVERED | fret_core::PseudoState::ACTIVE;
+                        if tree.pseudo_state(id).intersects(transient) {
+                            tree.set_pseudo_state(id, transient, false);
+                        }
+                        let plan = self.display_plan(index, tree);
+                        if plan == style::DirectPlan::CASCADE {
+                            self.bundle.nodes[index].projected_text_hash = None;
+                        }
                         self.recycle_node(tree, store, index);
-                        if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
+                        if (table_reader || plan != style::DirectPlan::STATIC)
+                            && let Some(dirty) = &mut self.bundle.lifecycle.invalidation
+                        {
                             dirty.mark_node(index);
                         }
                     }

@@ -1754,6 +1754,53 @@ impl MountedBundle {
         }
     }
 
+    /// Link handlers from a verified template before any live slots change.
+    pub(super) fn prepare_display_events(
+        &self,
+        original: &[usize],
+        frame: usize,
+        nodes: &[usize],
+        frames: &[usize],
+    ) -> Result<RowEvents, BundleError> {
+        let mut result = RowEvents {
+            entering: Vec::new(),
+            sites: BTreeMap::new(),
+        };
+        let events = &self.bundle.lifecycle.events;
+        for (offset, &index) in original.iter().enumerate() {
+            let Some(positions) = events.event_positions.get(&index) else {
+                continue;
+            };
+            for &position in positions {
+                let event = &events.event_sites[position];
+                if event.frame != frame
+                    || event.node != index
+                    || event.theme_parent != Some(index)
+                    || event.native.is_some()
+                {
+                    return Err(rom::INVALID.into());
+                }
+                for (&target, row) in frames.iter().zip(nodes.chunks_exact(original.len())) {
+                    let node = row[offset];
+                    self.link_event_sites(
+                        std::slice::from_ref(event),
+                        &mut result.sites,
+                        |_| Some(node),
+                        |_| Some(target),
+                    )?;
+                    result.entering.push(Site {
+                        node,
+                        frame: target,
+                        theme_parent: Some(node),
+                        body: event.body,
+                        native: None,
+                    });
+                }
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn prepare_row_events(
         &mut self,
         nodes: &[usize],

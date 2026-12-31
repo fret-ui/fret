@@ -167,7 +167,17 @@ impl NodeLifecycle {
         let id = node.node;
         match mode {
             AttachMode::Recycled => {
-                if ctx.capture_properties {
+                if ctx.capture_properties
+                    && (node.captures_control_properties()
+                        || node.wire != fret_loader::WireAttachment::ABSENT
+                        || node.wrapped_symbol.is_some()
+                        || node.self_part.is_some()
+                        || !node.parts.is_empty()
+                        || tables
+                            .control_properties
+                            .get(&id)
+                            .is_some_and(|props| props.iter().any(|p| p.active)))
+                {
                     control_changes.pending().reset_sessions.insert(id);
                 }
                 if let Some(scope) = &events.event_scope {
@@ -519,10 +529,13 @@ impl MountedBundle {
 
     /// A recycled slot keeps its frame and target ordinals, but the previous
     /// occupant's key set must not participate in the next dirty collection.
-    pub(super) fn prepare_row_recycle(&mut self, frame: usize) {
-        if let Some(dirty) = &mut self.bundle.lifecycle.invalidation {
-            dirty.recycle_keyed_row(frame, true);
-        }
+    /// Returns whether this frame owns table watches requiring re-seeding.
+    pub(super) fn prepare_row_recycle(&mut self, frame: usize) -> bool {
+        self.bundle
+            .lifecycle
+            .invalidation
+            .as_mut()
+            .is_some_and(|dirty| dirty.recycle_keyed_row(frame, true))
     }
 
     pub(super) fn park_virtual_frame(&mut self, frame: usize) {

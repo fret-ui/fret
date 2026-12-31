@@ -3654,7 +3654,7 @@ impl Invalidation {
             .keyed
             .capture(mount, (self.steps.len() + index) as Target)
     }
-    pub(super) fn recycle_keyed_row(&mut self, frame: usize, active: bool) {
+    pub(super) fn recycle_keyed_row(&mut self, frame: usize, active: bool) -> bool {
         let keyed = &mut self.readers.keyed;
         if let Some(targets) = keyed.rows.get(&frame) {
             for &target in targets {
@@ -3666,7 +3666,9 @@ impl Invalidation {
                     self.work.mark(target);
                 }
             }
+            return !targets.is_empty();
         }
+        false
     }
 
     pub(super) fn mark_node(&mut self, index: usize) {

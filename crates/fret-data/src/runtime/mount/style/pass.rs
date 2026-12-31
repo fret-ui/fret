@@ -394,6 +394,7 @@ impl MountedBundle {
         {
             let node = &mut self.bundle.nodes[index];
             let id = node.node;
+            node.direct = super::DirectPlan::link(&self.bundle.program, &node.props);
             self.host.lower_faults.append(faults);
             self.bundle
                 .lifecycle
@@ -882,6 +883,10 @@ impl MountedBundle {
         let mut reads = PropertyReads::new();
         let mut next = 0;
         self.scratch.last_flush_nodes = 0;
+        #[cfg(test)]
+        {
+            self.scratch.direct_nodes = 0;
+        }
         self.host.motion_faults = [0; 2];
         while let Some(index) = match &mut dirty {
             Some(dirty) => dirty.next_node(next),
@@ -1118,6 +1123,17 @@ impl MountedBundle {
             tree.clear_completed_exit(node);
         }
         self.record_control_node(node, index, true);
+        if refresh == Refresh::Frame
+            && present
+            && !computed.contains_key(&node)
+            && self.publish_direct(index, tree, store)?
+        {
+            #[cfg(test)]
+            {
+                self.scratch.direct_nodes += 1;
+            }
+            return Ok(());
+        }
         self.refresh_theme(index, store, tree)?;
         self.refresh_hud_scale(index, store, tree);
         let previous_presence = self.published_presence(index);
@@ -1928,7 +1944,7 @@ impl MountedBundle {
                 projection.directive(owner, record, &input, node, tree)?;
             } else {
                 projection.capture_guards(&node.gates, &prop.guards);
-                projection.bind(bundle, prop.binding, &input, node, tree)?;
+                projection.bind(bundle, (prop.binding, prop.capture), &input, node, tree)?;
             }
         }
         if before.is_some_and(|before| before != selectors(projection)) {
@@ -2482,7 +2498,7 @@ impl<'a> Projection<'a> {
     fn bind(
         &mut self,
         bundle: &FretBundle,
-        binding: Binding,
+        (binding, capture): (Binding, super::Capture),
         input: &Inputs<'_>,
         node: &Retained,
         tree: &mut vm::Scratch<'_>,
@@ -2643,6 +2659,7 @@ impl<'a> Projection<'a> {
             self.apply_bound_value(
                 bundle,
                 ProjectedBinding {
+                    capture,
                     binding,
                     name,
                     text: text_binding,
@@ -2688,6 +2705,7 @@ impl<'a> Projection<'a> {
         &mut self,
         bundle: &FretBundle,
         ProjectedBinding {
+            capture,
             binding,
             name,
             text: text_binding,
@@ -2710,7 +2728,7 @@ impl<'a> Projection<'a> {
                 return Err(rom::INVALID.into());
             }
         }
-        self.capture_value(name, binding, input, node, value, tree);
+        self.capture_value(name, (binding, capture), input, node, value, tree);
         if self.inspect_only {
             if let Some(flag) = binding.key.builtin().and_then(authored_state) {
                 self.project_pseudo(flag, value.as_bool());
@@ -2798,7 +2816,7 @@ impl<'a> Projection<'a> {
     fn capture_value(
         &mut self,
         name: &str,
-        binding: Binding,
+        (binding, capture): (Binding, super::Capture),
         input: &Inputs<'_>,
         node: &Retained,
         value: vm::ValueRef<'_>,
@@ -2816,31 +2834,20 @@ impl<'a> Projection<'a> {
                     if self.reduced_transparency && binding.key == PropKey::ScrimBlur {
                         Some(UiValue::F64(0.0))
                     } else {
-                        let expect_vec2 =
-                            crate::schema::registered_tag(&input.mount.bundle.tags, &node.tag)
-                                .and_then(|spec| {
-                                    let key = property_key(&node.tag, name);
-                                    spec.properties()
-                                        .find(|prop| property_key(&node.tag, prop.name) == key)
-                                })
-                                .is_some_and(|prop| {
-                                    prop.kind
-                                        == crate::schema::PropType::Value(crate::ValueKind::Vec2)
-                                })
-                                || binding.key == PropKey::PlacementPoint;
-                        let degree_scalar =
-                            node.tag == "radial_menu" && binding.key == PropKey::StartAngle;
-                        control_keyword_value(binding.key, value).or_else(|| {
-                            super::super::events::controller_value(
-                                value,
-                                &input.mount.bundle.record_fields,
-                                tree,
-                                input.image().0,
-                                previous,
-                                expect_vec2,
-                                degree_scalar,
-                            )
-                        })
+                        (capture == super::Capture::Keyword)
+                            .then(|| control_keyword_value(binding.key, value))
+                            .flatten()
+                            .or_else(|| {
+                                super::super::events::controller_value(
+                                    value,
+                                    &input.mount.bundle.record_fields,
+                                    tree,
+                                    input.image().0,
+                                    previous,
+                                    capture == super::Capture::Vec2,
+                                    capture == super::Capture::Degrees,
+                                )
+                            })
                     }
                 })
                 .flatten();
@@ -3080,7 +3087,15 @@ impl<'a> Projection<'a> {
                     for binding in owner.refs(record) {
                         self.bind(
                             bundle,
-                            binding,
+                            (
+                                binding,
+                                super::Capture::link(
+                                    node.tag_spec(input.mount),
+                                    &node.tag,
+                                    bundle,
+                                    binding,
+                                ),
+                            ),
                             &self.projected_inputs(input, node, tree.tree()),
                             node,
                             tree,

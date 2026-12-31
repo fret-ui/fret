@@ -769,10 +769,8 @@ impl MountedBundle {
     pub(super) fn published_presence(&self, index: usize) -> Option<bool> {
         // The verified property sample is already projected when the replacement's
         // Store paths are still being assigned. Compare those two published samples.
-        let sample = self.active_sample(
-            self.bundle.nodes[index].node,
-            self.presence_property(index)?,
-        )?;
+        let node = &self.bundle.nodes[index];
+        let sample = self.active_sample(node.node, node.tag_spec(self)?.presence_property()?)?;
         sample
             .known
             .then_some(sample.value.as_ref()?.as_bool())

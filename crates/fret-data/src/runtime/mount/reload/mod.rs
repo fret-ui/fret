@@ -523,7 +523,10 @@ impl MountedBundle {
                 self.bundle.lifecycle.invalidation = Some(dirty);
             }
         }
-        self.flush_admitted(tree, store)
+        self.scratch.updating_theme = true;
+        let result = self.flush_admitted(tree, store);
+        self.scratch.updating_theme = false;
+        result
     }
 }
 
