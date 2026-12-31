@@ -539,7 +539,7 @@ fn paint_uniform_run(out: &mut DrawList, ctx: UniformRunCtx<'_>) {
                     if let (Some(cur), Some(other)) = (cur_dir, neighbor_dir)
                         && let Some(k) = bisector_miter_k(cur, other)
                     {
-                        let miter_reach = half_w * f64::from(k.abs().min(1.25));
+                        let miter_reach = half_w * f64::from(k.abs().min(WireCap::MAX_MITER_K));
                         if clearance >= miter_reach + 0.5 {
                             return WireCap::Miter(k);
                         }

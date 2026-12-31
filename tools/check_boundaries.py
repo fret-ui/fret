@@ -398,6 +398,7 @@ def production_cfg(tokens: list[str]) -> bool | None:
 
 
 HARDENED_SEAM_STRUCTS = {
+    "crates/fret-canvas/src/gpu/mod.rs": ("CanvasMaterials",),
     "crates/fret-core/src/input/mod.rs": ("DispatchOptions", "InputResponse"),
     "crates/fret-core/src/input/gamepad.rs": ("AxisSettings",),
     "crates/fret-render/src/visual.rs": ("QuadDecoration",),
@@ -2329,10 +2330,10 @@ EXISTING_LITERAL_SEAMS = {
     "crates/fret-canvas/src/lib.rs": {
         "EditTransaction": "before : Snapshot, after : Snapshot",
     },
-    "crates/fret-canvas/src/painter.rs": {
+    "crates/fret-canvas/src/painter/commands.rs": {
         "Stroke": "width : f32, color : Color",
     },
-    "crates/fret-canvas/src/panner.rs": {
+    "crates/fret-canvas/src/panner/grid.rs": {
         "ViewGrid": "minor_step : f64, major_step : f64, ticks : Vec < GridTick >",
     },
     "crates/fret-canvas/src/path/hit.rs": {

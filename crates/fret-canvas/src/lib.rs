@@ -8,6 +8,7 @@ use fret_core::{EditSession, TransactionId};
 pub mod curve;
 mod curve_sdf;
 mod geometry;
+pub mod gpu;
 pub mod gradient;
 pub mod painter;
 pub mod panner;
@@ -23,7 +24,11 @@ pub mod test_support;
 pub use curve::{
     BezierCurve, CurveKey, CurveKeyId, CurveSnapshot, CurveTransaction, TangentMode, TangentSide,
 };
-pub use curve_sdf::{CURVE_SDF_SHADER_WGSL, SdfCurveInstance};
+pub use gpu::{
+    CANVAS_CURVE_MATERIAL, CANVAS_DOT_GRID_MATERIAL, CANVAS_SEGMENT_MATERIAL,
+    CURVE_SDF_SHADER_WGSL, CanvasMaterials, DOT_GRID_SHADER_WGSL, DotGridInstance,
+    SEGMENT_SDF_SHADER_WGSL, SdfCurveInstance, SegmentCap, SegmentInstance,
+};
 pub use gradient::{
     GradientInterpolation, GradientRamp, GradientSnapshot, GradientStop, GradientStopId,
     GradientTransaction,

@@ -134,11 +134,31 @@ impl SdfCurveInstance {
 
     /// Appends a four-vertex material draw if the instance has representable surface bounds.
     pub fn emit(self, out: &mut DrawList, material: MaterialId, scale_factor: f32) -> bool {
+        self.emit_with_opacity(out, material, scale_factor, 1.0)
+    }
+
+    /// Emits a curve with an additional opacity multiplier, skipping invisible or invalid draws.
+    pub fn emit_with_opacity(
+        self,
+        out: &mut DrawList,
+        material: MaterialId,
+        scale_factor: f32,
+        opacity: f32,
+    ) -> bool {
+        if !opacity.is_finite() || opacity <= 0.0 {
+            return false;
+        }
         let Some(bounds) = self.bounds(scale_factor) else {
             return false;
         };
-        out.push_material(bounds, material, &self.material_payload(), 1.0, 4);
-        true
+        out.try_push_material(
+            bounds,
+            material,
+            &self.material_payload(),
+            opacity.min(1.0),
+            4,
+        )
+        .is_ok()
     }
 
     /// CPU oracle for the shader's piecewise analytic stroke. Each quadratic is evaluated at
