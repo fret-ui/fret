@@ -1,6 +1,6 @@
 # Plan 104: Measured WASM Optimization, Native Menu Foundations, Release Ratchets & Web Code Editor
 
-Status: **In Progress (Wave 1 Active)**
+Status: **Completed (Merged to `main`)**
 Base Commit: `main @ 2188176a9`
 Clean Room Policy: MIT / Apache-2.0 references & public engineering specs only (`#![forbid(unsafe_code)]` in `crates/` and `kits/`; audited OS FFI strictly isolated in `platform/*`).
 
@@ -33,4 +33,14 @@ Clean Room Policy: MIT / Apache-2.0 references & public engineering specs only (
 - **Wave 2 (2-Way Parallel, after Wave 1 merges)**:
   - `2A` (`feat/plan104-w2a-compiler-docs`): `sema/expr.rs` split + `text/cache.rs` test extraction + `#![warn(missing_docs)]` on `fret`, `fret-fluent`, `fret-bindgen` + publishable `Cargo.toml` metadata completion.
   - `2B` (`feat/plan104-w2b-macos-menu`): `platform/fret-platform-macos` `NSMenu` adapter + `fret-host` `MacOsMenuProvider` (single app-level owner, post-launch replay, Quit veto, non-reentrant deferred popup) + native macOS tests.
-- **Wave 3 (Integration, Real-Hardware A/B Verification & Audits)**: Adversarial Codex audits, exact before/after `wasm-opt` gzip A/B measurements, visual PNG inspection, full `--with-wasm --require-wasm` & boundary/doc/fuzz gates → merge to `main`.
+- **Wave 3 (Integration, Real-Hardware A/B Verification & Audits)**: Adversarial Codex audit (0 P0, 3 P1, 12 P2 — all 3 P1 and 11 actionable P2 closed in Waves 3A/3B), exact before/after `wasm-opt` gzip measurements, visual PNG inspection, full `--with-wasm --require-wasm` & boundary/doc/fuzz gates → merged to `main`.
+
+## Verified Outcomes
+
+- **Measured WASM & Binary Runtime (`1A` + `DirectPlan` fixes)**:
+  - Retained `layout_surface` de-monomorphization (`crates/fret-core/src/layout.rs`, −6,471 B isolated gzip, `table_web` 4,235,871 B → 4,230,565 B, 0 B steady-state allocs, 204,068-node geometry parity); dropped `pointer.rs` experiment after A/B showed +1,087 B gzip regression on top of the layout split.
+  - Added 6 source-free `.fretb` dynamic reconciliation regression tests under `fret-data --no-default-features`, fixed two baseline `DirectPlan` regressions (`Refresh::Full` reload bypass + zero-alloc `vm::Text::Shared` `Arc<str>` capture), and refreshed all 32 tracked `.fretb`/`.fretpak` ABI fixtures.
+- **Linux Wayland IME (`1B` + `3B`)**: Fixed zero-length `DeleteSurrounding(0, 0)` no-op handling across `fret-platform-linux` and `Driver::delete_ime_surrounding`, and unified physical pane/content clipping with inward min-1px clamping across fractional DPI edges.
+- **Pure-Rust Flagship Web Code IDE (`1C` + `3A`)**: Added `site/demos/code-ide/` (`code_ide_web` WebGPU/Canvas2D WASM, 6k+ line Rust editing, Sticky Scroll, Minimap, indexed cooperative regex search with zero synchronous prefix rescanning on scroll, multi-cursor atomic copy/cut in `EditorView`, Side-by-Side/Inline Diff, streaming AI Ghost Diff, Canvas2D recovery, 13 live demos total; final gzip **1,511,755 B** under tightened **1,660,000 B** ceiling, zero Tree-sitter / `UiTree` / `fret-data` / `fret-base`).
+- **Modularization, Docs & Metadata (`2A` + `3B`)**: Extracted 113 `ExprChecker` helpers into `crates/fret-compiler/src/sema/expr/*` (zero `#[inline(never)]`, `registry_corpus` ceiling tightened to 101 allocs/file), extracted 36 tests out of `crates/fret-core/src/text/cache.rs`, cleared `#![warn(missing_docs)]` (154 items → 0 across `fret`, `fret-fluent`, `fret-bindgen` with synced CLDR tables), filled validated crates.io `keywords`/`categories` on 32 publishable crates, and ratcheted `sync_registries.py --check --skip-bindings` into CI preflight.
+- **macOS Native `NSMenu` & ADR-0026 (`2B` + `3B`)**: Updated [ADR-0026](../adr/0026-platform-adapter-layer-and-windows-tsf-ime.md) for GPUI-parity IME scope (Windows IMM32; TSF explicit non-goal) and cross-platform MenuBar policy; implemented `platform/fret-platform-macos` `NSMenu` adapter (zero internal `fret-*` deps, standard `Cmd+H`/`Opt+Cmd+H`/`Cmd+Q` system shortcuts, deferred `Services` menu lifecycle restoration) and `fret-host` `MacOsMenuProvider` (single app-level owner, `HostApp::on_native_menu` hidden-pane/`OnDirty` delivery, `CloseDecision::Cancel` Quit veto, non-reentrant deferred popup tracking). Live WindowServer interactive modal tracking remains outside headless CI.
