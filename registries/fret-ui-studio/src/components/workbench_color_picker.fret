@@ -1,10 +1,9 @@
 @fret(1)
-import { ColorChip } from "./color_picker_popover.fret"
-
 import { StudioTokens } from "../themes/dark.fret"
 
 import {
     ColorChannel,
+    ColorChip,
     ColorPickerPopover,
     ColorPickerSwatches,
     ColorPickerView,
@@ -81,23 +80,13 @@ export component WorkbenchColorPicker(
                         t("fret-ui-studio-mixed-colors"),
                         w: 1fr,
                         truncate: true,
+                        line_height: $StudioTokens.font.leading_snug,
                         color: locked && !open ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                     )
                 }
             }
         }
-        fill plane {
-            slot plane
-        }
-        fill hue_track {
-            slot hue_track
-        }
-        fill alpha_track {
-            slot alpha_track
-        }
-        fill exposure_track {
-            slot exposure_track
-        }
+        export slot { plane, hue_track, alpha_track, exposure_track }
         fill tools(view: view) {
             flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                 PickerButton(label: "HSV", disabled: locked, selected: view.plane_mode == 0.0)

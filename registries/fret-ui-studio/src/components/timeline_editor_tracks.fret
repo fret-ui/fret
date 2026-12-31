@@ -16,6 +16,45 @@ import {
     TimelineMarker,
 } from "./timeline_editor_model.fret"
 
+export skin StudioTimelineTrackRowSkin(selected: Bool = false, group: Bool = false) {
+    bg: selected ? $StudioTokens.accent.subtle : group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_bottom_color: $StudioTokens.border.hairline
+    border_start: { width: 2px, color: selected ? $StudioTokens.accent.text : .transparent }
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .hover && !selected { bg: $StudioTokens.surface.hover }
+    when .high_contrast {
+        border_bottom_color: $StudioTokens.border.subtle
+        when selected { border_start_color: $StudioTokens.accent.primary }
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+skin TrackDisclosureSkin {
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    bg_clip: .padding_box
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover { bg: $StudioTokens.surface.hover }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: $StudioTokens.focus.offset,
+            color: $StudioTokens.focus.color,
+        }
+    }
+    when .pressed && !.focus_visible {
+        outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }
+    }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
 export(package) component TimelineHitTarget(
     focusable: Bool = false,
     selected: Bool = false,
@@ -148,6 +187,7 @@ export(package) component TimelineRuler(
                         offset_x: tick.x + 4dp,
                         font_family: $StudioTokens.font.mono,
                         font_size: $StudioTokens.font.size_sm,
+                        line_height: $StudioTokens.font.leading_none,
                         font_numeric: .tabular,
                         direction: .ltr,
                         color: $StudioTokens.text.muted,
@@ -164,7 +204,9 @@ export(package) component TimelineRuler(
                     anchor: .bottom_start,
                     offset_x: marker.x - 2dp,
                     offset_y: -3dp,
+                    radius_top: $StudioTokens.radius.xs,
                     bg: marker.dragging ? $StudioTokens.accent.text : $StudioTokens.status.warning,
+                    bg_clip: .padding_box,
                     a11y_role: .button,
                     a11y_label: marker.label,
                     focusable: true,
@@ -228,6 +270,7 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
     let target = studio_target($env.pointer_coarse, 12dp)
     row(
         size: target,
+        skin: TrackDisclosureSkin,
         align_x: .center,
         align_y: .center,
         anchor: .start,
@@ -236,22 +279,11 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
         a11y_label: label,
         ...root,
     ) @wire(headless::Button::Trigger) {
-        when .hover { bg: $StudioTokens.surface.hover }
-        when .pressed { bg: $StudioTokens.surface.pressed }
-        when .focus_visible {
-            outline: {
-                width: $StudioTokens.focus.width,
-                offset: $StudioTokens.focus.offset,
-                color: $StudioTokens.focus.color,
-            }
-        }
         on press => emit self::activate()
-        when .pressed && !.focus_visible {
-            outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }
-        }
         icon(
             collapsed ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size_small,
+            color: $StudioTokens.text.secondary,
             mirror_rtl: collapsed,
             a11y: .decorative,
         )
@@ -320,14 +352,11 @@ export component DopeSheet(
                         h: track.height,
                         anchor: .top_start,
                         offset_y: track.top,
-                        border_bottom_width: $StudioTokens.border.divider_width,
-                        border_bottom_color: $StudioTokens.border.hairline,
-                        border_start: {
-                            width: 2px,
-                            color: track.selected ? $StudioTokens.accent.text : #0000,
-                        },
-                        bg: row_bg,
-                    ) {
+                        skin: StudioTimelineTrackRowSkin(
+                            selected: track.selected,
+                            group: track.group,
+                        ),
+                    ) state_scope timeline_track_row {
                         TimelineHitTarget(
                             w: 1fr,
                             h: 1fr,
@@ -374,7 +403,7 @@ export component DopeSheet(
                             color: track.muted ? $StudioTokens.text.muted : $StudioTokens.text.primary,
                             font_weight: track.group ? 600 : 400,
                             max_lines: 1,
-                            truncate: true,
+                            truncate: .middle,
                             a11y_label: f"{track.label}{muted_suffix}{locked_suffix}{collapsed_suffix}",
                         )
                         row(
@@ -385,8 +414,11 @@ export component DopeSheet(
                             bg: row_bg,
                             opacity: show_actions ? 1.0 : 0.0,
                             hit: show_actions ? .passthrough : .none,
-                        ) @visual_from(&track_row, .hover, .focused) {
-                            when .hover || .focused {
+                        ) {
+                            when scope::timeline_track_row.hover && !track.selected {
+                                bg: $StudioTokens.surface.hover
+                            }
+                            when scope::timeline_track_row.hover || scope::timeline_track_row.focused || scope::timeline_track_row.focus_within {
                                 opacity: 1.0
                                 hit: .passthrough
                             }

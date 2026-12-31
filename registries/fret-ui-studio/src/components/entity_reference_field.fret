@@ -25,11 +25,6 @@ export component EntityReferenceField(
     can_clear: Bool = true,
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    event activate()
-    event pick()
-    event clear()
-    event locate()
-    event reveal()
     AssetReferenceField(
         label: label,
         reference: reference,
@@ -51,17 +46,13 @@ export component EntityReferenceField(
         export part badge = badge: Skin<Paint>
         export part detail = detail: Skin<Paint, Typography>
         export part locate = locate: Skin<Paint>
-        on activate => emit self::activate()
-        on pick => emit self::pick()
-        on clear => emit self::clear()
-        on locate => emit self::locate()
-        on reveal => emit self::reveal()
+        export on { activate, pick, clear, locate, reveal }
         fill thumbnail {
             slot thumbnail {
                 icon(
                     $Icons.prefab,
                     size: $StudioTokens.control.icon_size,
-                    color: $StudioTokens.text.primary,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                     a11y: .decorative,
                 )
             }

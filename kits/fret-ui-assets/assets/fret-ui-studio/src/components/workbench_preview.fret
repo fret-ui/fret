@@ -26,7 +26,9 @@ export component PreviewAssetRow(
     ...root: Props<Layout, Paint, A11y>,
 ) {
     AssetPickerRow(row_key: asset.id, label: asset.label, metadata: asset.asset_type, ...root)
-        as export part item = item: Skin<Paint>
+        as export part item = item: Skin<Paint> {
+        export on { choose }
+    }
 }
 
 export component PreviewInspector(
@@ -78,6 +80,7 @@ export component PreviewInspector(
                         w: 1fr,
                         font_family: $StudioTokens.font.mono,
                         font_numeric: .tabular,
+                        line_height: $StudioTokens.font.leading_snug,
                         overflow_wrap: .anywhere,
                         color: $StudioTokens.text.secondary,
                         selectable: true,

@@ -1,7 +1,7 @@
 @fret(1)
 import { Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "../themes/dark.fret"
+import { StudioPaneTypography, StudioTokens } from "../themes/dark.fret"
 
 import { ToggleButton } from "./toggle_button.fret"
 
@@ -9,11 +9,54 @@ import { InspectorSection } from "./inspector_section.fret"
 
 import { PropertyRow, studio_aligned_labels, studio_label_ratio } from "./property_row.fret"
 
+import { StudioScrollArea } from "./scroll_area.fret"
+
 import { StudioInputSkin } from "./scrub_number.fret"
 
 import { InspectorFieldEditor } from "./workbench_inspector_editors.fret"
 
 export import "./workbench_inspector_model.fret"
+
+export {
+    StudioInspectorChannelGroupSkin,
+    StudioInspectorCheckboxSkin,
+    StudioInspectorChoiceTriggerSkin,
+    StudioInspectorCollectionSkin,
+    StudioInspectorOptionSkin,
+    StudioInspectorSelectPopupSkin,
+    StudioInspectorTextSkin,
+} from "./workbench_inspector_editors.fret"
+
+export skin StudioWorkbenchInspectorSkin {
+    w: 1fr
+    h: 1fr
+    bg: $StudioTokens.surface.panel
+    color: $StudioTokens.text.primary
+    ...StudioPaneTypography
+    gap: $StudioTokens.space.sm
+}
+
+export skin StudioInspectorToolbarSkin {
+    w: 1fr
+    pad: $StudioTokens.space.sm
+    gap: $StudioTokens.space.sm
+    align_y: .center
+}
+
+export skin StudioInspectorEmptySkin {
+    w: 1fr
+    pad: $StudioTokens.space.md
+    color: $StudioTokens.text.secondary
+    line_height: $StudioTokens.font.leading_snug
+}
+
+export skin StudioInspectorFeedbackSkin {
+    w: 1fr
+    pad: $StudioTokens.space.sm
+    color: $StudioTokens.status.danger
+    line_height: $StudioTokens.font.leading_snug
+    overflow_wrap: .anywhere
+}
 
 export component WorkbenchInspector(
     inspector_label: String = t("fret-ui-studio-property-inspector"),
@@ -34,17 +77,9 @@ export component WorkbenchInspector(
     event keyframe(address: String)
     event copy(field: RowKey, path: String?)
 
-    col(
-        w: 1fr,
-        h: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        gap: $StudioTokens.space.sm,
-        ...root,
-        a11y_label: inspector_label,
-    ) as export part inspector: Skin<Paint> {
-        row(w: 1fr, pad: $StudioTokens.space.sm, gap: $StudioTokens.space.sm, align_y: .center) {
+    col(skin: StudioWorkbenchInspectorSkin, ...root, a11y_label: inspector_label)
+        as export part inspector: Skin<Paint> {
+        row(skin: StudioInspectorToolbarSkin) {
             text_input(
                 w: 1fr,
                 value <=>? query using .change,
@@ -67,95 +102,99 @@ export component WorkbenchInspector(
                 on change => emit self::pin()
             }
         }
-        scroll_view(w: 1fr, h: clamp(64dp, 1fr, .unbounded), axis: .y) {
-            col(
+        col(w: 1fr, h: clamp(64dp, 1fr, .unbounded)) as export part sections: Skin<Paint> {
+            StudioScrollArea(
                 w: 1fr,
-                h: .fit,
-                gap: $StudioTokens.space.sm,
-                pad_x: $StudioTokens.space.sm,
-                split_scope: {
-                    ratio: label_ratio,
-                    min: 72dp,
-                    max: 180dp,
-                    min_field: 112dp,
-                    leaf_min: 0dp,
-                },
-            ) as export part sections: Skin<Paint> {
-                provide studio_aligned_labels: true
-                provide studio_label_ratio: label_ratio
-                if len(model.groups) == 0 {
-                    text(
-                        len(model.targets) == 0 ? t("fret-ui-studio-no-selection") : t(
-                            "fret-ui-studio-no-matching-properties",
-                        ),
-                        w: 1fr,
-                        pad: $StudioTokens.space.md,
-                        color: $StudioTokens.text.secondary,
-                    )
-                }
-                for group in model.groups key group.id {
-                    InspectorSection(
-                        label: group.label,
-                        expanded: group.expanded,
-                        disabled: disabled,
-                    ) {
-                        on toggle(expanded) => emit self::toggle_section(group.id, expanded)
-                        fill actions {
-                            slot section_actions(group: group)
-                        }
-                        fill {
-                            for field in group.fields key field.id {
-                                PropertyRow(
-                                    key: "property",
-                                    channels: len(field.channels),
-                                    label: field.label,
-                                    label_indent: min(field.depth, 3) * 8dp,
-                                    overridden: field.status.overridden,
-                                    mixed: field.status.mixed,
-                                    can_reset: field.path != null,
-                                    can_keyframe: field.status.can_keyframe || field.status.keyframed || field.status.animated_unkeyed,
-                                    can_copy: can_copy || field.status.can_copy,
-                                    read_only: field.status.read_only || field.status.driven,
-                                    disabled: disabled,
-                                    reason: field.status.reason ?? "",
-                                    keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : field.status.animated_unkeyed ? .Animated : .None,
-                                ) {
-                                    fill override_marker {
-                                        slot override_marker(field: field)
-                                    }
-                                    on keyframe => emit self::keyframe(field.address)
-                                    on copy => emit self::copy(field.id, field.path)
-                                    on reset => {
-                                        if let path = field.path {
-                                            emit self::revert_override(path)
+                h: 1fr,
+                label: inspector_label,
+                visibility: .hover,
+                placement: .Overlay,
+            ) {
+                col(
+                    w: 100%,
+                    h: .fit,
+                    gap: $StudioTokens.space.sm,
+                    pad_x: $StudioTokens.space.sm,
+                    split_scope: {
+                        ratio: label_ratio,
+                        min: 72dp,
+                        max: 180dp,
+                        min_field: 112dp,
+                        leaf_min: 0dp,
+                    },
+                ) {
+                    provide studio_aligned_labels: true
+                    provide studio_label_ratio: label_ratio
+                    if len(model.groups) == 0 {
+                        text(
+                            len(model.targets) == 0 ? t("fret-ui-studio-no-selection") : t(
+                                "fret-ui-studio-no-matching-properties",
+                            ),
+                            skin: StudioInspectorEmptySkin,
+                        )
+                    }
+                    for group in model.groups key group.id {
+                        InspectorSection(
+                            label: group.label,
+                            expanded: group.expanded,
+                            disabled: disabled,
+                        ) {
+                            on toggle(expanded) => emit self::toggle_section(group.id, expanded)
+                            fill actions => slot section_actions(group: group)
+                            fill {
+                                for field in group.fields key field.id {
+                                    PropertyRow(
+                                        key: "property",
+                                        channels: len(field.channels),
+                                        label: field.label,
+                                        label_indent: min(field.depth, 3) * 8dp,
+                                        overridden: field.status.overridden,
+                                        mixed: field.status.mixed,
+                                        can_reset: field.path != null,
+                                        can_keyframe: field.status.can_keyframe || field.status.keyframed || field.status.animated_unkeyed,
+                                        can_copy: can_copy || field.status.can_copy,
+                                        read_only: field.status.read_only || field.status.driven,
+                                        disabled: disabled,
+                                        reason: field.status.reason ?? "",
+                                        keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : field.status.animated_unkeyed ? .Animated : .None,
+                                    ) {
+                                        fill override_marker => slot override_marker(field: field)
+                                        on keyframe => emit self::keyframe(field.address)
+                                        on copy => emit self::copy(field.id, field.path)
+                                        on reset => {
+                                            if let path = field.path {
+                                                emit self::revert_override(path)
+                                            }
                                         }
-                                    }
-                                    fill control {
-                                        slot editor(field: field) {
-                                            InspectorFieldEditor(field: field, disabled: disabled) {
-                                                fill asset => slot
-                                                fill collection => slot
-                                                export on {
-                                                    edit,
-                                                    color_preview,
-                                                    color_edit,
-                                                    color_cancel,
-                                                    color_choose,
-                                                    color_open,
-                                                    color_dismiss,
-                                                    color_save_swatch,
-                                                    color_eyedropper,
-                                                    color_cancel_eyedropper,
-                                                    color_channel_change,
-                                                    color_hex_change,
-                                                    color_plane_mode_change,
-                                                    color_readout_change,
-                                                    asset_choose,
-                                                    asset_clear,
-                                                    collection_add,
-                                                    collection_remove,
-                                                    collection_move,
-                                                    collection_set_present,
+                                        fill control {
+                                            slot editor(field: field) {
+                                                InspectorFieldEditor(
+                                                    field: field,
+                                                    disabled: disabled,
+                                                ) {
+                                                    export slot { asset, collection }
+                                                    export on {
+                                                        edit,
+                                                        color_preview,
+                                                        color_edit,
+                                                        color_cancel,
+                                                        color_choose,
+                                                        color_open,
+                                                        color_dismiss,
+                                                        color_save_swatch,
+                                                        color_eyedropper,
+                                                        color_cancel_eyedropper,
+                                                        color_channel_change,
+                                                        color_hex_change,
+                                                        color_plane_mode_change,
+                                                        color_readout_change,
+                                                        asset_choose,
+                                                        asset_clear,
+                                                        collection_add,
+                                                        collection_remove,
+                                                        collection_move,
+                                                        collection_set_present,
+                                                    }
                                                 }
                                             }
                                         }
@@ -168,15 +207,8 @@ export component WorkbenchInspector(
             }
         }
         if feedback != "" {
-            text(
-                feedback,
-                w: 1fr,
-                pad: $StudioTokens.space.sm,
-                color: $StudioTokens.status.danger,
-                overflow_wrap: .anywhere,
-                selectable: true,
-                a11y_role: .status,
-            ) as export part feedback: Skin<Paint, Typography>
+            text(feedback, skin: StudioInspectorFeedbackSkin, selectable: true, a11y_role: .status)
+                as export part feedback: Skin<Paint, Typography>
         }
     }
 }
@@ -234,10 +266,6 @@ export component PropertyInspector(
             keyframe,
             copy,
         }
-        fill section_actions => slot
-        fill override_marker => slot
-        fill editor => slot
-        fill asset => slot
-        fill collection => slot
+        export slot { section_actions, override_marker, editor, asset, collection }
     }
 }

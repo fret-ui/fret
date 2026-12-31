@@ -3,9 +3,11 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
+
+import { AssetReferenceField } from "./asset_reference_field.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
@@ -16,7 +18,7 @@ import {
     ColorReadout,
 } from "./color_picker_popover.fret"
 
-import { AssetReferenceField } from "./property_row.fret"
+import { StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
@@ -32,36 +34,142 @@ import {
     InspectorValue,
 } from "./workbench_inspector_model.fret"
 
+export skin StudioInspectorCheckboxSkin(marked: Bool = false) {
+    ...StudioSelectionSkin
+    w: $StudioDensityTokens.density.input
+    h: $StudioDensityTokens.density.input
+    pad_x: 0dp
+    align_x: .center
+    align_y: .center
+    bg: $StudioTokens.surface.input
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .hover && !.checked && !marked {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.border.strong
+    }
+    when .checked || marked {
+        bg: $StudioTokens.accent.primary
+        border_color: $StudioTokens.accent.primary
+        color: $StudioTokens.text.on_accent
+        when .pressed {
+            bg: $StudioTokens.accent.active
+            border_color: $StudioTokens.accent.active
+            @transition(prop: .bg, duration: 0ms, curve: .linear)
+        }
+    }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: marked ? $StudioTokens.text.on_accent : $StudioTokens.focus.color,
+        }
+    }
+    when .checked && .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: $StudioTokens.text.on_accent,
+        }
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioInspectorChoiceTriggerSkin {
+    ...StudioInputSkin
+    align_y: .center
+    gap: $StudioTokens.space.sm
+    cursor: .default
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.border.strong
+    }
+    when .high_contrast { bg_clip: .border_box }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+
+export skin StudioInspectorSelectPopupSkin {
+    ...StudioScrollViewportSkin
+    bg: $StudioTokens.surface.overlay
+    bg_clip: .padding_box
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.control }
+    box_shadow: { offset_y: 4dp, blur: 12dp, color: $StudioTokens.shadow.overlay }
+    pad: $StudioTokens.space.xs
+    when .high_contrast {
+        box_shadow: null
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioInspectorOptionSkin {
+    ...StudioSelectionSkin
+    radius: .concentric
+    border: { width: 0px, color: .transparent }
+    border_start_width: $StudioTokens.border.choice_focus_width
+    when .high_contrast { border_start_width: 4dp }
+    when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.text } }
+    when .active && !.pressed {
+        bg: $StudioTokens.surface.hover
+        border_color: $StudioTokens.focus.color
+    }
+}
+
+export skin StudioInspectorTextSkin {
+    ...StudioInputSkin
+    line_height: $StudioTokens.font.leading_snug
+}
+
+export skin StudioInspectorCollectionSkin {
+    w: 1fr
+    align_y: .center
+    gap: $StudioTokens.space.xs
+    color: $StudioTokens.text.primary
+    text_style: $StudioTokens.font.body
+    line_height: $StudioTokens.font.leading_snug
+    font_numeric: .tabular
+}
+
+export skin StudioInspectorChannelGroupSkin {
+    w: 100%
+    direction: .ltr
+    gap: $StudioTokens.space.xs
+    font_numeric: .tabular
+}
+
 component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason: String) wraps headless::Checkbox {
     event change(value: Bool?)
+
+    let extent = studio_target(
+        $env.pointer_coarse,
+        max($StudioDensityTokens.density.input, $StudioTokens.font.size_md * 1.4),
+    )
 
     row(w: 1fr, value: value, disabled: disabled) {
         on change(next) => emit self::change(next)
         row(
-            w: $StudioDensityTokens.density.input,
-            h: $StudioDensityTokens.density.input,
-            align_x: .center,
-            align_y: .center,
-            skin: StudioSelectionSkin,
+            skin: StudioInspectorCheckboxSkin(marked: value != false),
+            w: extent,
+            h: extent,
             a11y_label: label,
             a11y_description: reason,
-            border: {
-                width: $StudioTokens.border.control_width,
-                color: $StudioTokens.border.control,
-            },
         ) @wire(headless::Checkbox::Trigger) {
-            when .checked || value == true || value == null {
-                bg: $StudioTokens.accent.primary
-                color: $StudioTokens.text.on_accent
-                when .pressed { bg: $StudioTokens.accent.active }
-            }
-            when .focus_visible {
-                outline: {
-                    width: $StudioTokens.focus.width,
-                    offset: -$StudioTokens.focus.width,
-                    color: value != false ? $StudioTokens.text.on_accent : $StudioTokens.focus.color,
-                }
-            }
             if value == true {
                 icon($Icons.check, size: $StudioTokens.control.icon_size, a11y: .decorative)
                     @wire(headless::Checkbox::Glyph)
@@ -70,18 +178,6 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
                     @wire(headless::Checkbox::Glyph)
             }
         }
-    }
-}
-
-skin InspectorOptionSkin {
-    ...StudioSelectionSkin
-    border: { width: 0px, color: #0000 }
-    border_start_width: $StudioTokens.border.choice_focus_width
-    when .high_contrast { border_start_width: 4dp }
-    when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.text } }
-    when .active && !.pressed {
-        bg: $StudioTokens.surface.hover
-        border_color: $StudioTokens.focus.color
     }
 }
 
@@ -94,12 +190,14 @@ component InspectorChoiceField(
 ) wraps headless::Select {
     event change(value: RowKey?)
 
+    let enter_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_enter
+    let exit_duration = $env.prefers_reduced_motion ? 0ms : $StudioTokens.motion.popup_exit
+
     col(w: 1fr, value: value, disabled: disabled) {
         on change(next) => emit self::change(next)
         row(
             w: 1fr,
-            align_y: .center,
-            skin: StudioInputSkin,
+            skin: StudioInspectorChoiceTriggerSkin,
             a11y_label: label,
             a11y_description: reason,
         ) @wire(headless::Select::Trigger) {
@@ -107,36 +205,36 @@ component InspectorChoiceField(
                 t("fret-ui-studio-choose-value"),
                 w: 1fr,
                 truncate: true,
+                line_height: $StudioTokens.font.leading_snug,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             ) @wire(headless::Select::ValueLabel) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            icon($Icons.chevron_down, size: $StudioTokens.control.icon_size, a11y: .decorative)
+            icon(
+                $Icons.chevron_down,
+                size: $StudioTokens.control.icon_size,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                a11y: .decorative,
+            )
         }
         scroll_view(
             w: clamp(0dp, max(176dp, pct(100.0)), 100vw),
-            radius: $StudioTokens.radius.md,
             h: clamp($StudioTokens.control.minimum_hit_extent, .fit, 220dp),
             axis: .y,
             overscroll: .contain,
-            bg: $StudioTokens.surface.overlay,
-            border: {
-                width: $StudioTokens.border.control_width,
-                color: $StudioTokens.border.control,
-            },
-            pad: $StudioTokens.space.xs,
+            skin: StudioInspectorSelectPopupSkin,
         )
             @wire(headless::Select::Content)
             @animation(
                 frames: studio_popup_enter,
-                duration: $StudioTokens.motion.popup_enter,
+                duration: enter_duration,
                 track: "studio.choice.enter",
                 curve: .ease_out,
                 phase: .enter,
             )
             @animation(
                 frames: studio_popup_exit,
-                duration: $StudioTokens.motion.popup_exit,
+                duration: exit_duration,
                 track: "studio.choice.exit",
                 curve: .ease_out,
                 phase: .exit,
@@ -145,12 +243,17 @@ component InspectorChoiceField(
                 row(
                     w: 1fr,
                     align_y: .center,
-                    skin: InspectorOptionSkin,
+                    skin: StudioInspectorOptionSkin,
                     item_key: choice.id,
                     a11y_label: choice.label,
                 ) @wire(headless::Select::Option) {
-                    text(choice.label, w: 1fr, truncate: true, color: $StudioTokens.text.primary)
-                        @wire(headless::Select::OptionLabel) {
+                    text(
+                        choice.label,
+                        w: 1fr,
+                        truncate: true,
+                        line_height: $StudioTokens.font.leading_snug,
+                        color: $StudioTokens.text.primary,
+                    ) @wire(headless::Select::OptionLabel) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
@@ -173,7 +276,7 @@ component InspectorTextField(
         on change(next) => emit self::change(next)
         text_input(
             w: 1fr,
-            skin: StudioInputSkin,
+            skin: StudioInspectorTextSkin,
             readonly: read_only,
             disabled: disabled,
             a11y_label: label,
@@ -210,6 +313,8 @@ export(package) component InspectorFieldEditor(field: InspectorField, disabled: 
     let reason = field.status.reason ?? ""
     let is_integer = field.numeric.kind == .Int || field.kind == .Int
     let target_path = field.path ?? field.address
+    let em = 16.0 * $view.text_a11y_scale
+    let triple_min = (em + 2 + max(38.0, 2.25 * em)) * 3 + 4
 
     col(w: 1fr, gap: $StudioTokens.space.xs) {
         let uint_text = field.uint_value == null ? "" : f"{field.uint_value ?? 0u64}"
@@ -331,23 +436,16 @@ export(package) component InspectorFieldEditor(field: InspectorField, disabled: 
             }
             .Asset(reference) => {
                 slot asset(field: field, reference: reference) {
-                    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
-                        AssetReferenceField(
-                            label: field.label,
-                            reference: reference,
-                            disabled: locked,
-                            reason: reason,
-                        ) {
-                            on activate => emit self::asset_choose(field.id, field.path)
-                        }
-                        if reference != "" && !locked {
-                            IconButton(
-                                label: t("fret-ui-studio-clear-label", args: { label: field.label }),
-                                icon: $Icons.close,
-                            ) {
-                                on activate => emit self::asset_clear(field.id, field.path)
-                            }
-                        }
+                    AssetReferenceField(
+                        label: field.label,
+                        reference: reference,
+                        placeholder: t("fret-ui-studio-choose-asset"),
+                        read_only: read_only,
+                        disabled: disabled,
+                        mixed: field.status.mixed,
+                    ) {
+                        on pick => emit self::asset_choose(field.id, field.path)
+                        on clear => emit self::asset_clear(field.id, field.path)
                     }
                 }
             }
@@ -361,7 +459,7 @@ export(package) component InspectorFieldEditor(field: InspectorField, disabled: 
                         ),
                         _ => t("fret-ui-studio-record", args: { label: f"{field.count}" }),
                     }
-                    flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
+                    flow(wrap: true, skin: StudioInspectorCollectionSkin) {
                         text(
                             collection_caption,
                             w: clamp(3rem, 1fr, 100%),
@@ -485,21 +583,28 @@ export(package) component InspectorFieldEditor(field: InspectorField, disabled: 
             }
             .Unavailable => {
                 if len(field.channels) == 0 {
-                    text(t("fret-ui-studio-unavailable"), color: $StudioTokens.text.secondary)
+                    text(
+                        t("fret-ui-studio-unavailable"),
+                        color: $StudioTokens.text.secondary,
+                        line_height: $StudioTokens.font.leading_snug,
+                    )
                 }
             }
         }
         if len(field.channels) > 0 {
-            flow(
-                w: 100%,
-                wrap: len(field.channels) != 3,
-                direction: .ltr,
-                gap: $StudioTokens.space.xs,
-            ) {
+            let triple = len(field.channels) == 3
+            flow(skin: StudioInspectorChannelGroupSkin, dir: triple ? .col : .row, wrap: !triple) {
+                when triple && (
+                    (triple_min <= 216 && container.w >= 216dp) || (
+                        triple_min <= 240 && container.w >= 240dp
+                    ) || (triple_min <= 304 && container.w >= 304dp) || (
+                        triple_min <= 456 && container.w >= 456dp
+                    ) || (triple_min <= 600 && container.w >= 600dp)
+                ) { dir: .row }
                 for channel in field.channels key channel.id {
                     InspectorChannelField(
                         channel: channel,
-                        triple: len(field.channels) == 3,
+                        triple: triple,
                         field_label: field.label,
                         numeric: field.numeric,
                         group: field.address,

@@ -59,16 +59,16 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## 2. Inspector, Numeric Scrubbers & Reference Fields
 
-- [x] **`WorkbenchInspector` / `PropertyInspector`** *(Plan 71 RTX 4090 verified)* — Removed stray vertical hairline under Inspector header; crisp `38%/62%` column alignment; zero overflow at narrow dock widths.
+- [x] **`WorkbenchInspector` / `PropertyInspector`** — Adopted `StudioScrollArea` (`@scroll_scope` vertical fade, hover/HC scrollbars) cleanly inside direct `export part sections` (preserving `reflection_inspector` part-boundary contract), `fill actions => slot section_actions` relay, canonical `asset_reference_field.fret` import (removed obsolete duplicate from `property_row.fret`), 3-channel responsive breakpoints, 2× optical checkboxes, and HC `.selected` vs `.active` separation.
 - [x] **`InspectorSection`** — Converged facade + compound on `StudioInspectorSectionSkin` / `StudioInspectorSectionHeaderSkin`, optional `heading_level: 1..=6` projection, `has_slot` empty tools collapse, unified 14dp chevron, clean bottom hairline.
 - [x] **`PropertyGroup` / `PropertyRow`** — Exported `StudioPropertyRowSkin` / `StudioColorSwatchSkin`, `state_scope property_row` quiet progressive disclosure, container-scoped narrow 2× label stacking while keeping 1× `.split_lead` column-divider sync, override bar + diamond keyframe + read-only copy affordance.
 - [x] **`ScrubNumber`** — Exported `StudioInputSkin` / `StudioScrubNumberSkin` (`bg_clip: .padding_box`), desktop `.default` stepper cursor, `@item_group` joined steppers, full-height stretch 3dp axis bars with zero bottom notch, `Mixed` zero-width guard, `tabular-nums`, and range-bar HC/focus-inset parity.
 - [x] **`Vec2Row` / `Vec3Row` / `Vec4Row`** — Flat unified responsive breakpoints, `export on` forwarding, crisp 3dp X/Y/Z/W axis hairlines, proportional-link HC contrast, single-receipt multi-axis scrub.
 - [x] **`ColorField`** — Concentric `StudioColorSwatchSkin` over alpha checkerboard, elastic narrow-2× flow with concentric `HDR` badge, crisp Light/Dark/Slate/HC contrast.
-- [x] **`ColorPickerPopover` / `WorkbenchColorPicker` / `ColorPickerPalette`** *(Plan 71 RTX 4090 verified)* — Crisp SV square/hue/alpha handles, accurate RTL marker alignment, active mode never overridden by hover, unbounded HDR/EV numeric parity.
-- [x] **`AssetReferenceField` / `EntityReferenceField`** *(Plan 71 RTX 4090 verified)* — Dashed outline when unassigned, selectable diagnostic path, clean picker/clear triggers.
-- [x] **`AssetPickerPopover` / `AssetPickerRow`** *(Plan 71 RTX 4090 verified)* — Crisp search header, clear thumbnail + metadata hierarchy, explicit hover/selected contrast.
-- [x] **`PreviewInspector` / `PreviewAssetRow`** *(Plan 71 RTX 4090 verified)* — Clean asset preview card, LTR-isolated raw paths, aligned metadata rows.
+- [x] **`ColorPickerPopover` / `WorkbenchColorPicker` / `ColorPickerPalette`** — Converged facade + compound strips/markers, circular `corner_smoothing: 0.0` handles with dual-stroke focus cues, `hue_ramp`/`perceptual_hue_ramp`, 1px inset `AlphaRamp` hairline, `StudioColorContrastSkin`, HC dashed disabled border (zero opacity-only state), `export slot { plane, hue_track, alpha_track, exposure_track }`, and unbounded HDR/EV numeric parity.
+- [x] **`AssetReferenceField` / `EntityReferenceField`** — Exported `StudioReferenceFieldSkin`, unified canonical component (retired duplicate in `property_row.fret`), native `truncate: .middle` on assigned/missing paths with selectable full diagnostics, `export on` forwarding, non-color state icons, and `< 240dp` elastic action wrapping.
+- [x] **`AssetPickerPopover` / `AssetPickerRow`** — Converged facade + compound on `StudioPopupSkin`, `bg_clip: .padding_box`, concentric thumbnails, `truncate: .middle` references, delegated dismiss, and crisp hover/selected/HC contrast.
+- [x] **`PreviewInspector` / `PreviewAssetRow`** — Exported `StudioPreviewInspectorSkin`, `export on` forwarding, selectable LTR raw `Source Mesh` path, aligned metadata rows, and windowed empty-state parity.
 
 ---
 
@@ -76,7 +76,7 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 - [x] **`TreeOutliner` / `TreeOutlinerRow` / `OutlinerRow`** *(Plan 71 RTX 4090 verified)* — Quiet resting rows, focused vs unfocused selection border differentiation, progressive reveal for eye/lock toggles, crisp drag-and-drop insertion line & spring-load highlight.
 - [x] **`WorkbenchOutliner` / `WorkbenchOutlinerRow`** *(Plan 71 RTX 4090 verified)* — Unified outliner chrome matching `TreeOutliner` density and scrollbar sync.
-- [x] **`AssetGrid` / `AssetTile`** *(Plan 71 RTX 4090 verified)* — Clean tile proportion, single-line ellipsis captions without mid-word breaks, crisp drag/drop capture feedback.
+- [x] **`AssetGrid` / `AssetTile`** — Converged facade + compound on `StudioAssetTileSkin` / `StudioAssetPreviewSkin` / `StudioAssetCaptionSkin`, concentric preview chrome, descender-safe body `line_height` single-line ellipsis captions, `has_slot()` badges collapse, and crisp drag-lift/reject/drop-target feedback.
 - [x] **`DataTable`** *(Plan 71 RTX 4090 verified)* — Aligned sticky headers, crisp column resize divider, hairline rows, clear multi-select/sort/filter badges (`gridloom-core v0.3.0`).
 - [x] **`ReorderableList`** *(Plan 71 RTX 4090 verified)* — Crisp drag handle, clear drop indicator, smooth reorder feedback.
 - [x] **`LogConsole` / `LogRow`** *(Plan 71 RTX 4090 verified)* — Zero bottom clipping at compact workbench heights, 24dp header parity, selectable log body, crisp severity pills, compact single-row toolbar merge without overflow at `2×` text scale.
@@ -85,12 +85,12 @@ See also: [Component Craft Standards](./component-craft-standards.md) |
 
 ## 4. Command, Context Menus & Specialized Editors
 
-- [x] **`CommandPalette` (`CommandGroup` / `CommandOption` / `CommandSeparator`)** *(Plan 71 RTX 4090 verified)* — Neutral graphite monochrome modal matching Plan 65 `cmdk++` polish (live bold match highlights, leading icons, `Kbd` pills, breadcrumbs).
+- [x] **`CommandPalette` (`CommandGroup` / `CommandOption` / `CommandSeparator`)** — Converged facade + compound on `StudioCommandPaletteSkin` / `StudioCommandOptionSkin` / `StudioCommandSearchSkin`, native `default_open`/`default_query`/writable `inout? query` + `&palette.open`, preserved `@wire(headless::CommandPalette::OptionLabel)` & 0 B `@virtual` rows, and reserved scrollbar gutter preventing keycap overlap.
 - [x] **`ContextMenu` / `Submenu`** — Converged facade + compound on `StudioMenuSurfaceSkin` / `StudioMenuRowSkin` / `StudioMenuCheckSkin` / `StudioMenuHeadingSkin` / `StudioMenuShortcutSkin`, quiet resting checked/radio rows with crisp accent marks, flat borderless submenu triggers, concentric row radii, tabular LTR shortcuts, preserved mount-time `default_checked` ownership.
-- [x] **`DopesheetEditor`** *(Plan 71 RTX 4090 verified)* — Upgraded to `dopesheet v0.5.0` (`LayerRevisions` playhead-only fast path, 1-2-5 `ValueAxis` ticks, variable row heights, Retime Cage, clean Dark/Light/HC themes, zero clipping at `2×` text scale).
-- [x] **`TimelineEditor` / `DopeSheet` / `CurveEditor`** *(Plan 71 RTX 4090 verified)* — Clean ruler ticks, crisp keyframe diamonds, subtle grid hairlines, explicit drag/press feedback.
-- [x] **`CanvasEditors` / `BezierCurve` / `GradientRamp`** *(Plan 71 RTX 4090 verified)* — Crisp control handles, clear selected handle ring, accurate color stops.
-- [x] **`NodeGraph`** *(Plan 64 RTX 4090 Dark/Light/HC verified)* — Upgraded `kits/fret-graph` to `jellyflow 0.19.0` thin wrapper (`-7,263` LOC net), real retained `.fret` node cards with inline controls & `< 0.05px` measured sockets, 0 B warmed frames, `WakeDemand::Parked`, dot-matrix grid, smooth 1.9px arrowhead-free two-tone shader noodles, and colored minimap.
+- [x] **`DopesheetEditor`** — Exported dopesheet skins, `@item_group` 3-mode radio strip, fixed `ds_headers` 28px bottom clip (`clamp(0dp, sheet_height, 100% - ruler_height)`), semantic typography tokens + compact `< 300dp` 2× quaternion readout reflow, clean Dark/Slate/Light/HC themes.
+- [x] **`TimelineEditor` / `DopeSheet` / `CurveEditor`** — Exported transport/readout/track skins, `@item_group` 4-button transport & 3-mode radio, converged `TimelineSplitPanel` onto `SplitHandleSkin`, `state_scope timeline_track_row` `.focus_within` reveal for Mute/Lock, preserved all 6 `FocusMode::None` keys & part aliases.
+- [x] **`CanvasEditors` / `BezierCurve` / `GradientRamp`** — Exported `StudioCanvasSkin` / `CanvasFocusSkin` / `StudioCurveHandleSkin` / `StudioGradientStopSkin`, split clean single-branch `CurveHandleSlider` / `StopHandleSlider`, circular `corner_smoothing: 0.0` curve handles, and 4×4 tiled 8-stop alpha checkerboard behind `GradientRamp`.
+- [x] **`NodeGraph`** — Exported graph surface/status skins, elevated rejected-connection banner with 4dp inset & `has_slot(actions)` header collapse, preserving retained `.fret` cards (`jellyflow`), 0 B warmed frames, and `WakeDemand::Parked`.
 - [x] **`FrameHistoryBarChart` / `ProfilerFlameGraph`** *(Plan 71 RTX 4090 verified)* — High-contrast frame bars, readable non-hover baseline summary, clear selected span focus ring.
 - [x] **`DevTools` / `DevToolsElement`** *(Plan 71 RTX 4090 verified)* — Clean split inspector/elements/style/perf chrome, selectable properties, reliable reset.
 
