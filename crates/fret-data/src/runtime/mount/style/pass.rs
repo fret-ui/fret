@@ -768,6 +768,7 @@ impl MountedBundle {
             }
             Ok(())
         })();
+        self.scratch.updating_environment = false;
         self.bundle.lifecycle.invalidation = Some(dirty);
         if result.is_ok() {
             self.publish_computed_readbacks(store, false);

@@ -192,6 +192,18 @@ impl DisplayTemplate {
     }
 }
 
+impl super::Property {
+    fn linked(binding: Binding, instance: usize) -> Self {
+        Self {
+            capture: Default::default(),
+            binding,
+            instance,
+            guards: SmallVec::new(),
+            directive: None,
+        }
+    }
+}
+
 impl NodeDefaults {
     // Reload may need the staged kind (for example a resolved material).
     // Reparent survivors only after all identities have been resolved.
@@ -1728,16 +1740,8 @@ impl<'a> Build<'a> {
                     && node.instance != site.instance
                     && node.tag == *tag
                 {
-                    node.props.insert(
-                        0,
-                        super::Property {
-                            capture: Default::default(),
-                            binding: *binding,
-                            instance: site.instance,
-                            guards: SmallVec::new(),
-                            directive: None,
-                        },
-                    );
+                    node.props
+                        .insert(0, super::Property::linked(*binding, site.instance));
                     node.features = super::dirty::Features::read(&node.props);
                     node.direct = style::DirectPlan::CASCADE;
                 }
@@ -2285,13 +2289,7 @@ impl<'a> Build<'a> {
                     writebacks.push((property, binding));
                 }
             }
-            props.push(super::Property {
-                capture: Default::default(),
-                binding: actual.value,
-                instance,
-                guards: SmallVec::new(),
-                directive: None,
-            });
+            props.push(super::Property::linked(actual.value, instance));
         }
         let owner = self.owner(site)?;
         let mut portal_host = false;

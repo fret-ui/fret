@@ -3401,7 +3401,12 @@ impl Invalidation {
         }
     }
 
-    pub(super) fn collect(&mut self, mount: &MountedBundle, store: &DataStore, tree: &mut UiTree) {
+    pub(super) fn collect(
+        &mut self,
+        mount: &mut MountedBundle,
+        store: &DataStore,
+        tree: &mut UiTree,
+    ) {
         self.readers.keyed.collect(store, |target| {
             self.work.mark(target);
             // A virtual slot's bucket subscription is an independent invalidation
@@ -3451,6 +3456,8 @@ impl Invalidation {
                     self.work.extend(readers);
                 }
             });
+        // Scoped reconciliation may collect twice before publishing the work.
+        mount.scratch.updating_environment |= self.view.0 != view.0;
         self.readers
             .environment_changed(self.view.0, view.0, |edges| self.work.extend(edges));
         if self.view.3 != view.3

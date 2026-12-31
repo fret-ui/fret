@@ -1407,6 +1407,7 @@ struct MountedImage {
 #[derive(Default)]
 struct MountScratch {
     updating_theme: bool,
+    updating_environment: bool,
     children_dirty: bool,
     staged_text_hashes: SmallVec<[(NodeId, u64); 4]>,
     property_scratch: Vec<inspection::PropertySample>,

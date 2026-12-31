@@ -99,6 +99,12 @@ pub(super) struct RowEvents {
     sites: BTreeMap<usize, Vec<Handler>>,
 }
 
+impl RowEvents {
+    pub(super) fn can_attach(&self, mount: &MountedBundle) -> bool {
+        self.entering.is_empty() || mount.has_event_handlers()
+    }
+}
+
 pub(super) struct PreparedEvents {
     registration: super::MountRegistration,
     sites: BTreeMap<usize, Vec<Handler>>,
@@ -1761,7 +1767,7 @@ impl MountedBundle {
         frame: usize,
         nodes: &[usize],
         frames: &[usize],
-    ) -> Result<RowEvents, BundleError> {
+    ) -> Result<Option<RowEvents>, BundleError> {
         let mut result = RowEvents {
             entering: Vec::new(),
             sites: BTreeMap::new(),
@@ -1778,7 +1784,7 @@ impl MountedBundle {
                     || event.theme_parent != Some(index)
                     || event.native.is_some()
                 {
-                    return Err(rom::INVALID.into());
+                    return Ok(None);
                 }
                 for (&target, row) in frames.iter().zip(nodes.chunks_exact(original.len())) {
                     let node = row[offset];
@@ -1798,7 +1804,7 @@ impl MountedBundle {
                 }
             }
         }
-        Ok(result)
+        Ok(result.can_attach(self).then_some(result))
     }
 
     pub(super) fn prepare_row_events(

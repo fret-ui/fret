@@ -3,7 +3,7 @@
 use fret_core::{NodeKind, layout::Length, runtime::StrRef};
 use fret_loader::schema::BuiltinProp;
 
-use super::super::{Property, tree_error};
+use super::super::{Property, dirty::Features, tree_error};
 use super::*;
 use crate::patch::TagSpec;
 
@@ -98,6 +98,18 @@ impl DirectPlan {
     pub(in crate::runtime::mount) const STATIC: Self = Self(0);
 
     pub(in crate::runtime::mount) fn link(bundle: &FretBundle, props: &[Property]) -> Self {
+        Self::link_inline(bundle, props, false)
+    }
+
+    // Admission checks the skin separately. Never publish this mask on the node.
+    pub(in crate::runtime::mount) fn link_without_skin(
+        bundle: &FretBundle,
+        props: &[Property],
+    ) -> Self {
+        Self::link_inline(bundle, props, true)
+    }
+
+    fn link_inline(bundle: &FretBundle, props: &[Property], skip_skin: bool) -> Self {
         use BuiltinProp::*;
         if props.len() > 32 {
             return Self::CASCADE;
@@ -108,6 +120,9 @@ impl DirectPlan {
             let Some(key) = prop.binding.key.builtin() else {
                 return Self::CASCADE;
             };
+            if skip_skin && key == Skin {
+                continue;
+            }
             if prop.directive.is_some()
                 || !prop.guards.is_empty()
                 || props[..slot]
@@ -152,6 +167,12 @@ impl DirectPlan {
                 }
             } else {
                 if !matches!(key, Text | Content | W | H | Bg | Opacity)
+                    // Pseudo reads have no source entry. Inputs::base also lacks
+                    // the cascade's selector, theme and scroll samples.
+                    || dag.ops.as_chunks::<8>().0.iter().any(|op| matches!(op[0],
+                        OP_LOAD_PSEUDO_STATE | OP_LOAD_TOKEN | OP_LOAD_I18N | OP_LOAD_CONTAINER
+                            | OP_LOAD_SCROLL_PROGRESS | OP_LOAD_SCROLL_CAN_SCROLL | OP_HAS_SLOT | OP_IS_PROVIDED
+                    ))
                     || !dag.sources().all(|s| {
                         matches!(
                             s.opcode,
@@ -187,6 +208,7 @@ impl MountedBundle {
         let tables = &self.bundle.lifecycle.tables;
         let id = node.node;
         if node.direct == DirectPlan::CASCADE
+            || node.features.published() & Features::SPLIT != 0
             || node.authored_display.is_none()
             || !node.visible
             || !node.plain_display()
@@ -207,6 +229,7 @@ impl MountedBundle {
             // A removed grid placement must also restore authored flow and clip.
             || !self.bundle.virtual_windows.is_empty()
             || self.scratch.updating_theme
+            || self.scratch.updating_environment
             || tree.text_edit(id).is_some()
             || tree.animation_running(id)
             || node.effective_hud_scale != self.hud_factor(node.theme_parent)
@@ -238,13 +261,25 @@ impl MountedBundle {
         };
         let mut patch = DirectPatch::default();
         let mut input = Inputs::base(self, store, None, Some(index), Some(tree));
-        while mask != 0 {
-            let slot = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
+        // There is at most one text slot. Evaluate it last so a rejected
+        // numeric or paint patch never consumes the frame's text arena.
+        let mut deferred_text = None;
+        while mask != 0 || deferred_text.is_some() {
+            let slot = if mask == 0 {
+                deferred_text.take()?
+            } else {
+                let slot = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                slot
+            };
             let prop = &node.props[slot];
             input.instance = Some(prop.instance);
             let binding = prop.binding;
             let key = binding.key.builtin()?;
+            if mask != 0 && matches!(key, BuiltinProp::Text | BuiltinProp::Content) {
+                deferred_text = Some(slot);
+                continue;
+            }
             let previous = if let Some(samples) = samples {
                 let sample = &samples[slot];
                 if sample.published.reads.as_slice() != [(input.instance, binding.dag)]
@@ -303,6 +338,16 @@ impl MountedBundle {
                     }
                     BuiltinProp::Bg => {
                         let color = value.as_color()?;
+                        if node.defaults.style.pointer_filter
+                            == fret_core::PointerFilter::IgnoreSelf
+                            && (tree.style(id)?.background.a > 0.0) != (color.a > 0.0)
+                            && !node
+                                .props
+                                .iter()
+                                .any(|p| p.binding.key == PropKey::Builtin(BuiltinProp::Hit))
+                        {
+                            return None;
+                        }
                         if previous != Some(&UiValue::Color(color)) {
                             patch.background = Some((slot, color));
                         }

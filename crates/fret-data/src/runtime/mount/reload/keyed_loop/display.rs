@@ -5,6 +5,10 @@ use crate::runtime::mount::{
     build::{DisplayTemplate, LoopInputs},
     events::RowEvents,
 };
+use fret_loader::{
+    OP_BRANCH_FALSE, OP_CONST_COLOR, OP_CONST_SCALAR, OP_LOAD_PSEUDO_STATE, OP_PHI_MERGE,
+    OP_PURE_ARITH, OP_SELECT,
+};
 
 pub(super) struct DisplayRows {
     template: Vec<(Option<usize>, DisplayTemplate)>,
@@ -13,6 +17,78 @@ pub(super) struct DisplayRows {
     nodes: Vec<usize>,
     identities: Vec<SiteIdentity>,
     events: RowEvents,
+}
+
+impl DisplayRows {
+    pub(super) fn can_commit(&self, mount: &MountedBundle, scratch: &KeyedLoopScratch) -> bool {
+        scratch.leaving.is_empty()
+            && self.frames.len() == scratch.entering.len()
+            && !self.template.is_empty()
+            && self.frames.len().checked_mul(self.template.len()) == Some(self.nodes.len())
+            && self.identities.len() == self.frames.len() + self.nodes.len()
+            && self.events.can_attach(mount)
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+impl KeyedLoopPlan {
+    pub(in crate::runtime::mount::reload) fn display_slots_mut(
+        &mut self,
+    ) -> (&mut Vec<SiteIdentity>, &mut [usize], &mut [usize]) {
+        let Some(Insertion::Display(rows)) = self.insertion.as_deref_mut() else {
+            panic!("expected display admission")
+        };
+        (&mut rows.identities, &mut rows.frames, &mut rows.nodes)
+    }
+}
+
+impl rom::Owner {
+    // Only the listed constructs can be replayed. The wire format also emits
+    // a first-child metadata leaf for a value actual, event key or simple setter.
+    pub(in crate::runtime::mount::reload) fn supports_display_body(
+        &self,
+        body: Range<usize>,
+    ) -> bool {
+        use fret_loader::RomRecordTag::{EventKey, Writable};
+        let mut records = body.peekable();
+        while let Some(i) = records.next() {
+            let record = &self.records[i];
+            let metadata = match record.tag {
+                rom::ACTUAL => rom::BINDING,
+                rom::ON => EventKey,
+                rom::SET => Writable,
+                rom::NODE
+                    if record.flags & rom::NODE_COMPONENT == 0
+                        && (record.flags & rom::NODE_TEXT != 0
+                            || self.payload(record).is_empty()) =>
+                {
+                    continue;
+                }
+                rom::BODY
+                | rom::NODE_BODY
+                | rom::ACTUALS
+                | rom::PROPERTY
+                | rom::HANDLER
+                | rom::IF_HANDLER
+                | rom::ELSE_HANDLER
+                | rom::MATCH_HANDLER
+                | rom::HANDLER_ARM
+                | rom::EMIT => continue,
+                _ => return false,
+            };
+            if let Some(j) = records.next_if(|&j| j < record.end && self.records[j].tag == metadata)
+            {
+                let leaf = &self.records[j];
+                if leaf.end != j + 1
+                    || !self.payload(leaf).is_empty()
+                    || metadata == rom::BINDING && leaf.flags != 1
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 impl MountedBundle {
@@ -35,19 +111,32 @@ impl MountedBundle {
         skin.parameters.is_empty()
             && owner.records.iter().all(|record| match record.tag {
                 rom::SKIN | rom::SKIN_BODY => true,
-                rom::WHEN => owner.refs(record).all(|b| {
-                    self.bundle.program.dag(b.dag).is_some_and(|d| {
-                        d.sources()
-                            .all(|s| s.opcode == fret_loader::OP_LOAD_PSEUDO_STATE)
-                    })
-                }),
+                rom::WHEN => {
+                    let conditions = owner.payload(record);
+                    !conditions.is_empty()
+                        && conditions.iter().all(|&dag| {
+                            !self.bundle.pools.contrast_guards.contains(&dag)
+                                && self.bundle.program.dag(dag).is_some_and(|d| {
+                                    d.sources().len() == 0
+                                        && d.ops.as_chunks::<8>().0.iter().all(|op| match op[0] {
+                                            OP_LOAD_PSEUDO_STATE => op[2..6] != [0; 4],
+                                            OP_CONST_SCALAR | OP_PURE_ARITH | OP_BRANCH_FALSE
+                                            | OP_PHI_MERGE | OP_SELECT => true,
+                                            _ => false,
+                                        })
+                                })
+                        })
+                }
                 rom::PROPERTY => owner.refs(record).all(|b| {
                     b.key == PropKey::Builtin(BuiltinProp::Bg)
-                        && self
-                            .bundle
-                            .program
-                            .dag(b.dag)
-                            .is_some_and(|d| d.sources().len() == 0)
+                        && self.bundle.program.dag(b.dag).is_some_and(|d| {
+                            d.sources().len() == 0
+                                && d.ops
+                                    .as_chunks::<8>()
+                                    .0
+                                    .iter()
+                                    .all(|op| op[0] == OP_CONST_COLOR)
+                        })
                 }),
                 _ => false,
             })
@@ -67,26 +156,14 @@ impl MountedBundle {
         if row.nodes.is_empty()
             || row.roots.is_empty()
             || !frame.handles.is_empty()
+            || !frame.values.is_empty()
+            || !frame.contexts.is_empty()
+            || !frame.actuals.is_empty()
+            || !frame.provided.is_empty()
+            || !frame.host_parameters.is_empty()
             || !RecycleMode::KeyedSwap.accepts_frame(frame)
             || frame.theme_parent != anchor.parent
-            || owner.records[body.clone()].iter().any(|r| {
-                matches!(
-                    r.tag,
-                    rom::IF
-                        | rom::MATCH
-                        | rom::FOR
-                        | rom::SLOT
-                        | rom::FILL
-                        | rom::PART
-                        | rom::EXPORT_PART
-                        | rom::DIRECTIVE
-                        | rom::DIRECTIVE_ATTACHMENT
-                        | rom::COMMAND_CONTEXT
-                        | rom::ROOT_SPREAD
-                        | rom::PROVIDE
-                        | rom::WHEN
-                ) || r.tag == rom::NODE && r.flags & rom::NODE_COMPONENT != 0
-            })
+            || !owner.supports_display_body(body.clone())
         {
             return None;
         }
@@ -133,18 +210,17 @@ impl MountedBundle {
                 return None;
             }
             if node.direct == style::DirectPlan::CASCADE {
-                let mut inline = Vec::new();
+                let mut has_skin = false;
                 for p in &node.props {
                     if p.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
                         if !self.display_skin(p.binding.dag) {
                             return None;
                         }
-                    } else {
-                        inline.push(p.clone());
+                        has_skin = true;
                     }
                 }
-                if inline.len() == node.props.len()
-                    || style::DirectPlan::link(&self.bundle.program, &inline)
+                if !has_skin
+                    || style::DirectPlan::link_without_skin(&self.bundle.program, &node.props)
                         == style::DirectPlan::CASCADE
                 {
                     return None;
@@ -178,7 +254,10 @@ impl MountedBundle {
         live: &RetainedKeyedLoop,
         scratch: &KeyedLoopScratch,
     ) -> Result<Option<DisplayRows>, BundleError> {
-        if !self.host.mods.is_empty()
+        // Only append into free slots. A non-recyclable departure would have
+        // to retire a live occupant before admission can be rolled back.
+        if !scratch.leaving.is_empty()
+            || !self.host.mods.is_empty()
             || live.rebuild_routes
             || !live.flat
             || live.rows.iter().any(|r| r.key.1 != 0)
@@ -212,20 +291,14 @@ impl MountedBundle {
         let edits: Vec<_> = template.iter().map(|(p, _)| (None, *p)).collect();
         tree.check_mount_reparenting(live.parent, &edits, |_| false)
             .map_err(tree_error)?;
-        let leaving = scratch.leaving.iter().rev().map(|&old| &live.rows[old]);
         let frames = self.bundle.instances.upcoming(
-            leaving
-                .clone()
-                .map(|r| r.frame)
-                .chain(live.vacant_frames.iter().rev().copied()),
+            live.vacant_frames.iter().rev().copied(),
             scratch.entering.len(),
         );
-        let nodes = self.bundle.nodes.upcoming(
-            leaving
-                .flat_map(|r| r.nodes.iter().copied())
-                .chain(live.vacant_nodes.iter().rev().copied()),
-            count,
-        );
+        let nodes = self
+            .bundle
+            .nodes
+            .upcoming(live.vacant_nodes.iter().rev().copied(), count);
         let owner = &self.bundle.rom.owners[&frame.owner];
         let mut identities = Vec::with_capacity(count + frames.len());
         for (&(ordinal, _), slots) in scratch
@@ -251,7 +324,10 @@ impl MountedBundle {
                 )?);
             }
         }
-        let events = self.prepare_display_events(&row.nodes, row.frame, &nodes, &frames)?;
+        let Some(events) = self.prepare_display_events(&row.nodes, row.frame, &nodes, &frames)?
+        else {
+            return Ok(None);
+        };
         Ok(Some(DisplayRows {
             template,
             inputs,
@@ -282,72 +358,94 @@ impl MountedBundle {
         let mut rows = Vec::with_capacity(frames.len());
         let parent = self.node_index(live.parent);
         let mut identities = identities.into_iter();
-        for (i, &(ordinal, _)) in scratch.entering.iter().enumerate() {
-            let outer = &self.bundle.instances[live.outer];
-            let frame = frames[i];
-            let mut instance = Instance {
-                owner: outer.owner,
-                state_scope: outer.state_scope,
-                lexical_parent: Some(live.outer),
-                caller: outer.caller,
-                theme_parent: parent,
-                identity: identities.next().ok_or(rom::INVALID)?,
-                loop_inputs: Some(LoopInputs {
-                    frame,
-                    row_key: scratch.row_keys[ordinal].map(|key| (live.dags[1], key)),
-                    ..inputs
-                }),
-                ..Default::default()
-            };
-            if let Some(slot) = inputs.item {
-                instance.parameters.insert(slot, items[ordinal].clone());
-            }
-            if let Some(slot) = inputs.index {
-                instance
-                    .parameters
-                    .insert(slot, UiValue::I64(ordinal as i64));
-            }
-            let actual = self
-                .bundle
-                .instances
-                .insert(&mut live.vacant_frames, instance);
-            debug_assert_eq!(actual, frame);
-            let mut row = Row {
-                key: scratch.keys[ordinal],
-                frame,
-                ..Default::default()
-            };
-            for (offset, seed) in &template {
-                let parent_index = offset.map(|p| row.nodes[p]).or(parent);
-                let parent_id =
-                    parent_index.map_or(self.bundle.root, |p| self.bundle.nodes[p].node);
-                let mut seed = seed.clone();
-                for prop in &mut seed.props {
-                    prop.instance = frame;
+        // Record the actual slots as they are claimed, including a partial row.
+        // No lifecycle tables or routes are published until every slot matches.
+        let result = (|| -> Result<(), BundleError> {
+            for (i, &(ordinal, _)) in scratch.entering.iter().enumerate() {
+                let outer = &self.bundle.instances[live.outer];
+                let frame = frames[i];
+                let mut instance = Instance {
+                    owner: outer.owner,
+                    state_scope: outer.state_scope,
+                    lexical_parent: Some(live.outer),
+                    caller: outer.caller,
+                    theme_parent: parent,
+                    identity: identities.next().ok_or(rom::INVALID)?,
+                    loop_inputs: Some(LoopInputs {
+                        frame,
+                        row_key: scratch.row_keys[ordinal].map(|key| (live.dags[1], key)),
+                        ..inputs
+                    }),
+                    ..Default::default()
+                };
+                if let Some(slot) = inputs.item {
+                    instance.parameters.insert(slot, items[ordinal].clone());
                 }
-                let id = seed.defaults.admit_node(
-                    tree,
-                    None,
-                    &seed.defaults.kind,
-                    Some(parent_id),
-                    None,
-                )?;
-                let node = seed.instantiate(
-                    id,
-                    identities.next().ok_or(rom::INVALID)?,
-                    frame,
-                    parent_index,
-                );
-                let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
-                debug_assert_eq!(slot, nodes[i * template.len() + row.nodes.len()]);
-                if offset.is_none() {
-                    row.roots.push(slot);
+                if let Some(slot) = inputs.index {
+                    instance
+                        .parameters
+                        .insert(slot, UiValue::I64(ordinal as i64));
                 }
-                row.nodes.push(slot);
+                let actual = self
+                    .bundle
+                    .instances
+                    .insert(&mut live.vacant_frames, instance);
+                rows.push(Row {
+                    key: scratch.keys[ordinal],
+                    frame: actual,
+                    ..Default::default()
+                });
+                if actual != frame {
+                    return Err(rom::INVALID.into());
+                }
+                let row = &mut rows[i];
+                for (offset, seed) in &template {
+                    let parent_index = offset.map(|p| row.nodes[p]).or(parent);
+                    let parent_id =
+                        parent_index.map_or(self.bundle.root, |p| self.bundle.nodes[p].node);
+                    let mut seed = seed.clone();
+                    for prop in &mut seed.props {
+                        prop.instance = frame;
+                    }
+                    let identity = identities.next().ok_or(rom::INVALID)?;
+                    let id = seed.defaults.admit_node(
+                        tree,
+                        None,
+                        &seed.defaults.kind,
+                        Some(parent_id),
+                        None,
+                    )?;
+                    let node = seed.instantiate(id, identity, frame, parent_index);
+                    let slot = self.bundle.nodes.insert(&mut live.vacant_nodes, node);
+                    let expected = nodes[i * template.len() + row.nodes.len()];
+                    if offset.is_none() {
+                        row.roots.push(slot);
+                    }
+                    row.nodes.push(slot);
+                    if slot != expected {
+                        return Err(rom::INVALID.into());
+                    }
+                }
             }
-            rows.push(row);
+            self.attach_keyed_nodes(tree, store, &nodes, events)
+        })();
+        if let Err(error) = result {
+            for row in rows.iter().rev() {
+                for &root in &row.roots {
+                    let _ = tree.remove_subtree(self.bundle.nodes[root].node);
+                }
+                for &index in row.nodes.iter().rev() {
+                    self.bundle.nodes.remove(&mut live.vacant_nodes, index);
+                }
+                self.bundle
+                    .instances
+                    .remove(&mut live.vacant_frames, row.frame);
+            }
+            // Appended slots now belong to the free lists, so the old dense
+            // preorder ranges cannot be used by scoped reconciliation.
+            self.bundle.sparse_scopes |= !rows.is_empty();
+            return Err(error);
         }
-        self.attach_keyed_nodes(tree, store, &nodes, events)?;
         Ok(rows)
     }
 }

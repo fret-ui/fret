@@ -1007,6 +1007,7 @@ impl MountedBundle {
             return Err(rom::INVALID.into());
         }
         if generation != self.bundle.structure_generation
+            || matches!(insertion.as_deref(), Some(Insertion::Display(rows)) if !rows.can_commit(self, scratch))
             || live.rebuild_routes && !scratch.recycled.is_empty()
             || self.bundle.lifecycle.invalidation.is_none()
             || tree.kind(live.parent).is_none()

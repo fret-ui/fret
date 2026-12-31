@@ -167,17 +167,18 @@ impl NodeLifecycle {
         let id = node.node;
         match mode {
             AttachMode::Recycled => {
-                if ctx.capture_properties
-                    && (node.captures_control_properties()
-                        || node.wire != fret_loader::WireAttachment::ABSENT
-                        || node.wrapped_symbol.is_some()
-                        || node.self_part.is_some()
-                        || !node.parts.is_empty()
-                        || tables
-                            .control_properties
-                            .get(&id)
-                            .is_some_and(|props| props.iter().any(|p| p.active)))
-                {
+                let pure_display = node.plain_display()
+                    && node.input_role.is_none()
+                    && ctx.tree.text_edit(id).is_none()
+                    && ctx
+                        .tree
+                        .style(id)
+                        .is_none_or(|s| s.focus_mode == fret_core::FocusMode::None)
+                    && !tables
+                        .control_properties
+                        .get(&id)
+                        .is_some_and(|props| props.iter().any(|p| p.active));
+                if ctx.capture_properties && !pure_display {
                     control_changes.pending().reset_sessions.insert(id);
                 }
                 if let Some(scope) = &events.event_scope {
@@ -438,6 +439,17 @@ impl MountedBundle {
         nodes: &[usize],
         events: events::RowEvents,
     ) -> Result<(), BundleError> {
+        let mut dirty = self
+            .bundle
+            .lifecycle
+            .invalidation
+            .take()
+            .ok_or(rom::INVALID)?;
+        // Both failure points precede publication of node tracking and deltas.
+        if let Err(error) = self.add_row_events(events, tree, store) {
+            self.bundle.lifecycle.invalidation = Some(dirty);
+            return Err(error);
+        }
         for &index in nodes {
             let id = self.bundle.nodes[index].node;
             self.bundle
@@ -448,16 +460,9 @@ impl MountedBundle {
                 .record_parent(id, None, tree.parent(id));
             self.attach_node(tree, store, index, AttachMode::Fresh);
         }
-        self.add_row_events(events, tree, store)?;
         let mut sites = std::mem::take(&mut self.bundle.lifecycle.presentation_sites);
         sites.add_nodes(self, nodes.iter().copied());
         self.bundle.lifecycle.presentation_sites = sites;
-        let mut dirty = self
-            .bundle
-            .lifecycle
-            .invalidation
-            .take()
-            .ok_or(rom::INVALID)?;
         dirty.link_nodes(self, tree, store, nodes);
         self.bundle.lifecycle.invalidation = Some(dirty);
         Ok(())
