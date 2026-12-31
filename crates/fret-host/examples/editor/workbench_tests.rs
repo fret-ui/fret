@@ -3,6 +3,76 @@ use fret_core::{ActionId, UiValue};
 use fret_inspector::DocumentId;
 
 #[test]
+fn macos_menu_dispatches_while_scene_is_hidden_and_rejects_retired_bars() -> Result<()> {
+    use fret_host::services::{MenuActivation, RecordingMenuProvider};
+    let (mut editor, mut scene, mut console, mut preview) = HeadlessEditor::new()?;
+    let (mut session, items) = editor_workspace(None)?;
+    let (mut dock, _) = docking::read_document(&session.snapshot_workspace()?)?;
+    let menus = RecordingMenuProvider::default();
+    editor.app.dock_items = Some(items);
+    editor
+        .app
+        .workspace
+        .studio
+        .services
+        .menu()
+        .set_provider(menus.clone());
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let toggle = scene
+        .store
+        .action_interner()
+        .lookup("editor.toggle_snap")
+        .unwrap();
+    let wake = |editor: &mut HeadlessEditor, scene: &mut HostedSurface, revision| {
+        menus.activate(MenuActivation::new("bar", toggle, revision));
+        editor.app.on_native_menu(SCENE, scene);
+        if scene.store.has_pending_publication(&scene.tree) {
+            let mut response = InputResponse::default();
+            scene.settle_input_with_app(
+                editor.app.as_mut(),
+                &mut Default::default(),
+                (PRIMARY, SCENE),
+                None,
+                &mut response,
+                &mut editor.text,
+            );
+            assert!(!response.suppressed);
+        }
+    };
+    let bounds = LogicalRect::new(0., 0., SIZE[0].into(), SIZE[1].into())?;
+    for (id, item, ui) in [
+        (CONSOLE, items.console, &mut console),
+        (PREVIEW, items.preview, &mut preview),
+    ] {
+        dock.activate_item(item)?;
+        let solved = dock_frame(&dock, &mut DockChromeState::new(), bounds)?;
+        assert_eq!(docking::presented_floating(&solved, items.scene), None);
+        assert_eq!(docking::presented_floating(&solved, item), Some(false));
+        editor.app.dock_presented(PRIMARY, &solved);
+        editor.frame(id, ui, SIZE, Duration::ZERO)?;
+        let previous = menus.bars().last().unwrap().0;
+        editor.app.workspace.focus(panels::Focus::Panel(id));
+        editor.app.refresh_native_menu(SCENE, &mut scene);
+        let before = editor.app.workspace.snap(&scene);
+        let current = menus.bars().last().unwrap().0;
+        assert_ne!(previous, current);
+        wake(&mut editor, &mut scene, previous);
+        assert_eq!(editor.app.workspace.snap(&scene), before);
+        wake(&mut editor, &mut scene, current);
+        assert_ne!(editor.app.workspace.snap(&scene), before);
+        wake(&mut editor, &mut scene, current);
+        assert_ne!(editor.app.workspace.snap(&scene), before);
+    }
+    let retired = menus.bars().last().unwrap().0;
+    editor.app.workspace.activate(&mut scene, DocumentId(2))?;
+    assert!(menus.menu_bar_clears() > 0);
+    let before = editor.app.workspace.snap(&scene);
+    wake(&mut editor, &mut scene, retired);
+    assert_eq!(editor.app.workspace.snap(&scene), before);
+    Ok(())
+}
+
+#[test]
 fn native_menu_commands_route_to_the_scene_and_retire_document_dialogs() -> Result<()> {
     use fret_host::services::{
         FileDialogKind, FileDialogOutcome, MenuActivation, QueuedFileDialogProvider,

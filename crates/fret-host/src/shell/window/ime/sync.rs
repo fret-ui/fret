@@ -38,7 +38,7 @@ impl ImeCache {
         &mut self,
         target: Option<ImeTarget>,
         query: Option<ImeQuery>,
-        mapping: SurfaceMapping,
+        mapping: impl Into<dispatch::WinitGeometry>,
         mut send: impl FnMut(ImeUpdate) -> bool,
     ) {
         let target = target.filter(|_| {
@@ -66,13 +66,11 @@ impl ImeCache {
     pub(super) fn sync_for_window(
         &mut self,
         query: Option<ImeQuery>,
-        mapping: SurfaceMapping,
+        mapping: impl Into<dispatch::WinitGeometry>,
         send: impl FnMut(ImeUpdate) -> bool,
     ) {
-        let query = query.map(|mut query| {
-            query.cursor_area = mapping.physical_rect(query.ime_anchor_rect());
-            query
-        });
+        let dispatch::WinitGeometry { mapping, pane } = mapping.into();
+        let query = query.map(|query| dispatch::winit_cursor_query(query, mapping, pane));
         self.sync(query, mapping.dpi(), send);
     }
 
@@ -112,8 +110,10 @@ impl ImeCache {
             return;
         }
         let rect = query.ime_anchor_rect();
+        // Only a degenerate anchor needs a fallback. Preserve fractional clips.
+        let height = if rect.height == 0. { 1. } else { rect.height };
         let area = ImeArea {
-            physical: [rect.x, rect.y, rect.width, rect.height.max(1.0)],
+            physical: [rect.x, rect.y, rect.width, height],
             dpi,
         };
         if self.handoff.reenable_pending() || !self.handoff.is_enabled() {
@@ -337,7 +337,7 @@ impl ImeCache {
         &mut self,
         active: Option<(SurfaceId, &HostedSurface)>,
         query: Option<ImeQuery>,
-        mapping: SurfaceMapping,
+        mapping: impl Into<dispatch::WinitGeometry>,
         platform: &(impl PlatformWindowSeam + ?Sized),
     ) {
         if self.replacement_blocked() {

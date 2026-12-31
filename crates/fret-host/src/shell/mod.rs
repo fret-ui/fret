@@ -1968,6 +1968,14 @@ pub trait HostApp {
     /// Transfers session-owned platform providers into the application before startup.
     fn install_platform_services(&mut self, _services: crate::services::PlatformServices) {}
 
+    /// Refresh a native menu projection when an explicit redraw targets a hidden
+    /// owner. The owner may have a new command context without a paint pass.
+    fn refresh_native_menu(&mut self, _surface: SurfaceId, _ui: &mut HostedSurface) {}
+
+    /// Poll the owning surface's native menu bridge on a platform wake, including
+    /// inactive dock tabs. Pending actions settle immediately, outside painting.
+    fn on_native_menu(&mut self, _surface: SurfaceId, _ui: &mut HostedSurface) {}
+
     /// Observes window-level preferences before preparing the primary dock layout.
     fn dock_environment(&mut self, _preferences: &HostEnvironment) {}
 

@@ -10,7 +10,7 @@ impl ImeCache {
         active: Option<(SurfaceId, &HostedSurface)>,
         target: Option<ImeTarget>,
         query: Option<ImeQuery>,
-        mapping: SurfaceMapping,
+        mapping: impl Into<dispatch::WinitGeometry>,
         platform: &(impl PlatformWindowSeam + ?Sized),
     ) {
         let wayland = platform.supports_surrounding_text();

@@ -1,5 +1,5 @@
 use super::*;
-use dispatch::winit_cursor_query;
+use dispatch::{WinitGeometry, winit_cursor_query};
 use fret_dockspace::PanePlacement;
 use fret_render::Rect;
 
@@ -46,10 +46,17 @@ fn winit_cursor_intersects_pane_and_letterbox_before_dpi_conversion() {
         let expected = physical.map(|px| f64::from(px) / f64::from(dpi));
         let mut updates = Vec::new();
         for _ in 0..2 {
-            cache.sync_for_window(Some(clipped.clone()), map, |update| {
-                updates.push(update);
-                true
-            });
+            cache.sync_for_window(
+                Some(query.clone()),
+                WinitGeometry {
+                    mapping: map,
+                    pane: Some(pane()),
+                },
+                |update| {
+                    updates.push(update);
+                    true
+                },
+            );
         }
         assert_eq!(
             updates,
@@ -83,7 +90,7 @@ fn winit_cursor_matches_desktop_bounds_at_content_and_pane_edges() {
                     marked_range_utf16: None,
                 };
                 let clipped = winit_cursor_query(query, map, placement);
-                let visible = (!clipped.clipped).then(|| map.physical_rect(clipped.cursor_area));
+                let visible = (!clipped.clipped).then_some(clipped.cursor_area);
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 assert_eq!(
                     visible,
@@ -98,6 +105,50 @@ fn winit_cursor_matches_desktop_bounds_at_content_and_pane_edges() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn fractional_ime_updates_fit_inside_both_pane_and_content_edges() {
+    for dpi in [1.25, 1.5] {
+        let map = mapping(dpi, 2.);
+        for (clip, right, bottom, extent) in [
+            (Rect::new(48., 28., 24., 22.), 72., 50., 1.),
+            (pane().clip, 80., 60., 1.),
+            (Rect::new(71.75, 49.75, 0.25, 0.25), 72., 50., 0.5),
+        ] {
+            let mut cache = ImeCache::default();
+            let mut updates = Vec::new();
+            let geometry = || WinitGeometry {
+                mapping: map,
+                pane: Some(PanePlacement { clip, ..pane() }),
+            };
+            // Each corner leaves just a quarter of a physical pixel visible.
+            for (dx, dy) in [(0.125, 0.125), (2., 0.125), (0.125, 2.)] {
+                let query = ImeQuery {
+                    node: NodeId::default(),
+                    purpose: ImePurpose::Normal,
+                    cursor_area: Rect::new(right - 40. - dx, bottom - 20. - dy, 4., 4.),
+                    clipped: false,
+                    marked_range_utf16: None,
+                };
+                cache.sync_for_window(Some(query), geometry(), |update| {
+                    updates.push(update);
+                    true
+                });
+            }
+            let x = 8. + right * 2.;
+            let y = 12. + bottom * 2.;
+            let area = |w, h| [x - w, y - h, w, h].map(|v| f64::from(v) / f64::from(dpi));
+            let mut expected = vec![ImeUpdate::Enable(area(extent, extent))];
+            if extent == 1. {
+                expected.extend([
+                    ImeUpdate::CursorArea(area(4., 1.)),
+                    ImeUpdate::CursorArea(area(1., 4.)),
+                ]);
+            }
+            assert_eq!(updates, expected);
         }
     }
 }
@@ -134,8 +185,11 @@ fn winit_pane_occlusion_retains_preedit_and_republishes_on_reveal() {
         };
         cache.settle_target(
             Some((SURFACE, &ui)),
-            Some(winit_cursor_query(query, map, Some(pane()))),
-            map,
+            Some(query),
+            WinitGeometry {
+                mapping: map,
+                pane: Some(pane()),
+            },
             &platform,
         );
         assert_eq!(cache.stamp(SURFACE, &ui), Some(composing));
@@ -206,4 +260,108 @@ fn empty_surrounding_delete_does_not_revive_a_rejected_batch() {
     assert!(cache.linux_input(stamp, Ime::Commit("文".into())).is_none());
     assert_eq!(cache.linux.committed_surrounding(), Some(("😀a", [5; 2])));
     assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "😀a");
+}
+
+#[cfg(any(
+    all(feature = "backend-cpu", target_os = "linux"),
+    all(target_os = "macos", panic = "abort", feature = "native-ime-replay")
+))]
+impl crate::session::driver::Driver<()> {
+    pub(in crate::session) fn native_empty_delete_batches(
+        events: &dyn winit::event_loop::ActiveEventLoop,
+        proxy: &crate::session::HostEventProxy,
+    ) {
+        use crate::{HostWindowId, session::driver::Driver};
+        use winit::event::WindowEvent;
+
+        struct Commits(usize);
+        impl HostApp for Commits {
+            fn intercept_input(
+                &mut self,
+                _: SurfaceId,
+                _: &mut HostedSurface,
+                event: &InputEvent,
+            ) -> bool {
+                self.0 += usize::from(matches!(event, InputEvent::TextCommit(_)));
+                false
+            }
+        }
+
+        let id = HostWindowId::PRIMARY;
+        for (published, preedit, rejected) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            #[cfg(target_os = "linux")]
+            (false, false, true),
+        ] {
+            let (ui, _, [node, _]) = editors_with_text("😀a");
+            let session = Driver::<Commits>::native_test_session(ui);
+            let mut driver = Driver::open_native_test_window(session, Commits(0), events, proxy);
+            driver.native_test_event(events, id, WindowEvent::RedrawRequested);
+            driver.native_test_event(events, id, WindowEvent::Focused(true));
+            let (window, surface, ui, text) = driver.session.active_mut(id).unwrap();
+            // Feed the winit transport on macOS too. No AppKit packet may race it.
+            #[cfg(target_os = "macos")]
+            {
+                window.macos_ime = None;
+            }
+            window.ime = ImeCache::default();
+            ui.tree.set_focus(Some(node));
+            assert!(ui.tree.set_text_selection_utf16(node, [3; 2]));
+            ui.layout(window.input_mapping().render_surface(), text)
+                .unwrap();
+            let stamp = window.publish_test_ime(surface, ui, text).unwrap();
+            if !published {
+                window.ime.surrounding = None;
+            }
+            assert_eq!(window.surrounding_stamp(), published.then_some(stamp));
+            let send = |driver: &mut Driver<Commits>, ime| {
+                driver.native_test_event(events, id, WindowEvent::Ime(ime))
+            };
+            let delete = |before_bytes| Ime::DeleteSurrounding {
+                before_bytes,
+                after_bytes: 0,
+            };
+            if preedit {
+                send(&mut driver, Ime::Preedit("ni".into(), None));
+            }
+            if rejected {
+                // Four bytes back splits the emoji. The dependent commit must stay fenced.
+                send(&mut driver, delete(4));
+            }
+            let mark = |driver: &Driver<Commits>| {
+                driver
+                    .session
+                    .surface(SURFACE)
+                    .unwrap()
+                    .tree
+                    .marked_range_utf16(node)
+            };
+            let expected_mark = preedit.then_some(Utf16Range::new(3, 5));
+            assert_eq!(mark(&driver), expected_mark);
+            send(&mut driver, delete(0));
+            assert_eq!(mark(&driver), expected_mark);
+            send(&mut driver, Ime::Commit("文".into()));
+            let ui = driver.session.surface(SURFACE).unwrap();
+            assert_eq!(
+                ui.tree.text_edit(node).unwrap().draft(),
+                if rejected { "😀a" } else { "😀a文" }
+            );
+            assert_eq!(mark(&driver), None);
+            assert_eq!(driver.app.0, usize::from(!rejected));
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", panic = "abort", feature = "native-ime-replay"))]
+#[test]
+#[ignore = "requires WindowServer and the main-thread test harness"]
+fn winit_empty_delete_driver_batches() {
+    // The synthetic input batch needs a native window, but no running NSApplication.
+    let events = winit::platform::macos::EventLoop::new(&Default::default()).unwrap();
+    let target = events.window_target();
+    let (proxy, _receiver) = crate::session::HostEventProxy::channel(target.create_proxy());
+    crate::session::driver::Driver::<()>::native_empty_delete_batches(target, &proxy);
 }

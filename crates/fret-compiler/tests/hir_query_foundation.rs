@@ -129,9 +129,10 @@ fn registry_corpus() {
         "retained {retained} B exceeded 28,000 B/file budget across {} files",
         paths.len()
     );
+    // Studio Batch 1 measured 27,121 allocations across 270 registry files.
     assert!(
-        allocations <= file_count * 105,
-        "allocations {allocations} exceeded 105 allocs/file budget across {} files",
+        allocations <= file_count * 101,
+        "allocations {allocations} exceeded 101 allocs/file budget across {} files",
         paths.len()
     );
 }

@@ -152,6 +152,7 @@ impl AnchorSpace {
 
 #[derive(Default)]
 struct Slot {
+    owner: Cell<Option<SurfaceId>>,
     popup_surface: Cell<Option<SurfaceId>>,
     anchor_space: Cell<Option<AnchorSpace>>,
     desired: RefCell<Option<(NativeMenuRevision, ProjectedMenu)>>,
@@ -240,15 +241,13 @@ impl Application {
         self.focused.set(id);
         self.replay();
     }
-    fn route(&self, event: MacOsMenuEvent) -> bool {
+    fn route(&self, event: MacOsMenuEvent) -> Option<MenuWake> {
         if let MacOsMenuEvent::Activated(token) = event
             && self.quit.get() == Some(token)
         {
-            return true;
+            return Some(MenuWake::Quit);
         }
-        let Some(slot) = self.active() else {
-            return false;
-        };
+        let slot = self.active()?;
         let popup_event = slot
             .opening
             .borrow()
@@ -267,9 +266,16 @@ impl Application {
             && let Some(event) = self.bar.borrow().as_ref().and_then(|bar| bar.event(event))
         {
             slot.events.borrow_mut().push(event);
+        } else {
+            return None;
         }
-        false
+        Some(MenuWake::Provider(self.focused.get()?, slot.owner.get()))
     }
+}
+
+enum MenuWake {
+    Provider(HostWindowId, Option<SurfaceId>),
+    Quit,
 }
 
 /// Only the session keeps the application alive. A provider cannot outlive the
@@ -325,6 +331,9 @@ impl MacOsMenus {
         }
         self.0.slots.borrow_mut().remove(&id);
     }
+    pub(crate) fn active_owner(&self) -> Option<SurfaceId> {
+        self.0.active()?.owner.get()
+    }
     pub(crate) fn schedule(&self) {
         if let Some(slot) = self.0.active()
             && let Some(opening) = slot.opening.borrow_mut().as_mut()
@@ -332,16 +341,26 @@ impl MacOsMenus {
             opening.native.schedule();
         }
     }
-    pub(crate) fn pump(&self) -> (Option<HostWindowId>, Option<HostCommand>) {
-        let mut redraw = None;
-        let mut quit = false;
+    pub(crate) fn pump(
+        &self,
+    ) -> (
+        Option<(HostWindowId, Option<SurfaceId>)>,
+        Option<HostCommand>,
+    ) {
+        // Only the focused provider can accept events during this drain. Coalesce
+        // its wake, without letting a stale token or Quit overwrite the owner.
+        let mut target = None;
+        let mut command = None;
         if let Some(output) = self.0.output.get() {
             for event in output.drain() {
-                quit |= self.0.route(event);
-                redraw = self.0.focused.get();
+                match self.0.route(event) {
+                    Some(MenuWake::Provider(window, owner)) => target = Some((window, owner)),
+                    Some(MenuWake::Quit) => command = Some(HostCommand::Exit),
+                    None => {}
+                }
             }
         }
-        (redraw, quit.then_some(HostCommand::Exit))
+        (target, command)
     }
 }
 impl Drop for MacOsMenus {
@@ -366,12 +385,19 @@ impl fmt::Debug for MacOsMenuProvider {
     }
 }
 impl MacOsMenuProvider {
-    /// Interpret popup anchors relative to this pane's presented layout bounds.
+    /// Route bar and popup wakeups to this retained surface, even while hidden.
+    /// Without a binding the window's active surface receives the wake.
+    #[must_use]
+    pub fn with_owner_surface(self, surface: SurfaceId) -> Self {
+        self.slot.owner.set(Some(surface));
+        self
+    }
+    /// Bind the menu owner and interpret popup anchors relative to its pane bounds.
     /// The default coordinate space is the window's logical content area.
     #[must_use]
     pub fn with_popup_surface(self, surface: SurfaceId) -> Self {
         self.slot.popup_surface.set(Some(surface));
-        self
+        self.with_owner_surface(surface)
     }
     fn active(&self) -> Option<Rc<Application>> {
         let app = self.app.upgrade()?;
@@ -701,6 +727,7 @@ mod tests {
         let surface = SurfaceId::ROOT;
         let mut bridge = NativeMenuBridge::new(app.provider(A).with_popup_surface(surface));
         let _output = TestOutput::launch(&app);
+        assert_eq!(app.active_owner(), Some(surface));
         let context = projection(ContextMenu);
         let mapping =
             SurfaceMapping::new([200., 180.], Rect::new(4., 6., 180., 160.), 2., 3., [0.; 4]);
@@ -791,6 +818,35 @@ mod tests {
     }
 
     impl MacOsMenus {
+        #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+        pub(crate) fn queue_test_bar(&self, owner: SurfaceId) -> NativeMenuBridge {
+            let mut bridge = NativeMenuBridge::new(self.provider(A).with_owner_surface(owner));
+            bridge.sync_menu_bar(&projection(MenuBar));
+            let output = TestOutput::launch(self);
+            output.events.borrow_mut().push(Activated(output.bar()));
+            bridge
+        }
+
+        pub(crate) fn test_popup(
+            &self,
+            owner: SurfaceId,
+        ) -> (NativeMenuBridge, impl FnOnce(&mut dyn FnMut()) + use<>) {
+            let mut bridge = NativeMenuBridge::new(self.provider(A).with_owner_surface(owner));
+            let output = TestOutput::launch(self);
+            let revision = bridge
+                .show_context_menu([8., 12.], &projection(ContextMenu))
+                .unwrap();
+            (bridge, move |during_tracking| {
+                assert!(!MacOsPopup::tracking_deferred());
+                assert!(output.dispatch());
+                during_tracking();
+                output
+                    .events
+                    .borrow_mut()
+                    .extend([Dismissed(revision.0); 2]);
+            })
+        }
+
         pub(crate) fn with_queued_quit() -> Self {
             let app = Self::default();
             let output = TestOutput::launch(&app);

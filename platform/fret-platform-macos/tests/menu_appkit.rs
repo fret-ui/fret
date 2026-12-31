@@ -27,11 +27,41 @@ fn main_thread_menu() {
         MacOsMenuQueue, MacOsMenuToken,
     };
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSControlStateValueOn};
+    use objc2_app_kit::{
+        NSApplication, NSControlStateValueOn, NSEvent, NSEventModifierFlags as Flags, NSEventType,
+    };
+    use objc2_foundation::{NSPoint, ns_string};
     use std::rc::Rc;
 
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
+    assert!(app.servicesMenu().is_none());
+    let unused = MacOsMenuBar::attach().unwrap();
+    assert!(app.servicesMenu().is_none());
+    drop(unused);
+    assert!(app.servicesMenu().is_none());
+    let queue = Rc::new(MacOsMenuQueue::default());
+    let empty = || MacOsMenuBarDesc::new(MacOsMenuToken::allocate(), vec![]);
+    for replace in [false, true] {
+        let third_party = NSMenu::new(mtm);
+        // AppKit can keep returning the previous menu until the final retained
+        // and autoreleased references to it are gone.
+        objc2::rc::autoreleasepool(|_| {
+            let mut bar = MacOsMenuBar::attach().unwrap();
+            bar.install(empty(), queue.clone());
+            let created = app.servicesMenu().unwrap();
+            bar.install(empty(), queue.clone());
+            assert_eq!(app.servicesMenu().unwrap(), created);
+            if replace {
+                app.setMainMenu(Some(&third_party));
+            }
+            drop(bar);
+        });
+        assert!(app.servicesMenu().is_none());
+        if replace {
+            assert_eq!(app.mainMenu().unwrap(), third_party);
+        }
+    }
     // Match winit's existing menu. AppKit synthesizes a menu when passed nil.
     use objc2_app_kit::{NSMenu, NSMenuItem};
     let previous = NSMenu::new(mtm);
@@ -47,7 +77,7 @@ fn main_thread_menu() {
     app.setMainMenu(Some(&previous));
     let original = app.mainMenu();
     let services = app.servicesMenu();
-    let queue = Rc::new(MacOsMenuQueue::default());
+    let auto = previous_services.autoenablesItems();
     let token = MacOsMenuToken::allocate();
     let quit = MacOsMenuToken::allocate();
     let mut bar = MacOsMenuBar::attach().unwrap();
@@ -93,7 +123,21 @@ fn main_thread_menu() {
     child.cancelTracking();
     assert!(queue.drain().is_empty());
     child.performActionForItemAtIndex(0);
-    system.performActionForItemAtIndex(system.numberOfItems() - 1);
+    for (index, key, modifiers) in [
+        (4, "h", Flags::Command),
+        (5, "h", Flags::Command | Flags::Option),
+        (8, "q", Flags::Command),
+    ] {
+        let item = system.itemAtIndex(index).unwrap();
+        assert_eq!(item.keyEquivalent().to_string(), key);
+        assert_eq!(item.keyEquivalentModifierMask(), modifiers);
+    }
+    assert!(system.itemAtIndex(6).unwrap().keyEquivalent().is_empty());
+    let quit_key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, NSPoint::new(0., 0.), Flags::Command, 0., 0, None,
+        ns_string!("q"), ns_string!("q"), false, 12,
+    ).unwrap();
+    assert!(root.performKeyEquivalent(&quit_key));
     assert_eq!(queue.drain(), [Activated(token), Activated(quit)]);
     bar.install(MacOsMenuBarDesc::new(quit, vec![]), queue);
     assert!(entry.target().is_none());
@@ -102,6 +146,15 @@ fn main_thread_menu() {
     assert_eq!(app.mainMenu(), original);
     assert_eq!(app.servicesMenu(), services);
     assert_eq!(services_item.submenu(), services);
+    assert_eq!(previous_services.autoenablesItems(), auto);
+    let mut bar = MacOsMenuBar::attach().unwrap();
+    bar.install(empty(), Rc::default());
+    let replacement = NSMenu::new(mtm);
+    app.setMainMenu(Some(&replacement));
+    drop(bar);
+    assert_eq!(app.mainMenu().unwrap(), replacement);
+    assert_eq!(services_item.submenu(), services);
+    assert_eq!(previous_services.autoenablesItems(), auto);
     deferred_popup(mtm);
 }
 
@@ -111,8 +164,9 @@ fn deferred_popup(mtm: objc2::MainThreadMarker) {
         MacOsMenuDesc, MacOsMenuEvent::Dismissed, MacOsMenuItemDesc, MacOsMenuQueue,
         MacOsMenuToken, MacOsPopup,
     };
-    use objc2_app_kit::NSWindow;
-    use objc2_foundation::{NSDate, NSRunLoop};
+    use objc2::sel;
+    use objc2_app_kit::{NSMenuItem, NSWindow};
+    use objc2_foundation::{NSDate, NSObjectNSDelayedPerforming, NSRunLoop, ns_string};
     use raw_window_handle::{AppKitWindowHandle, WindowHandle};
     use std::{ptr::NonNull, rc::Rc};
     // SAFETY: This hidden window is owned by the test on the main thread.
@@ -126,7 +180,37 @@ fn deferred_popup(mtm: objc2::MainThreadMarker) {
     let handle = AppKitWindowHandle::new(NonNull::from(&*view).cast());
     // SAFETY: Both the view and its window remain retained through dispatch.
     let handle = unsafe { WindowHandle::borrow_raw(handle.into()) };
-    let queue = Rc::new(MacOsMenuQueue::default());
+    // Post a sentinel after the zero-delay popup dispatch. A timeout alone
+    // cannot prove that AppKit ran the guarded timer.
+    let run_posted = || {
+        let sentinel = NSMenuItem::new(mtm);
+        // SAFETY: setTitle: takes one NSString. The run loop retains its receiver.
+        unsafe {
+            sentinel.performSelector_withObject_afterDelay(
+                sel!(setTitle:),
+                Some(ns_string!("done")),
+                0.,
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while sentinel.title().to_string() != "done" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "popup dispatch timer stalled"
+            );
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.001));
+        }
+    };
+    // Measure the depth a proxy callback would observe if AppKit dispatched
+    // a timer during the handler's nested run loop. Keep all assertions outside
+    // the callback, since queue wakers cannot unwind into Objective-C.
+    let depth = Rc::new(std::cell::Cell::new(0));
+    let wake_depths = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let queue = Rc::new(MacOsMenuQueue::with_wake({
+        let depth = depth.clone();
+        let wake_depths = wake_depths.clone();
+        move || wake_depths.borrow_mut().push(depth.get() + 1)
+    }));
     let prepare = |revision| {
         let desc = MacOsMenuDesc::new(
             revision,
@@ -143,17 +227,30 @@ fn deferred_popup(mtm: objc2::MainThreadMarker) {
     cancelled.schedule();
     drop(cancelled);
     let mut pending = prepare(2);
+    depth.set(1);
     {
         let _handler = MacOsPopup::defer_tracking();
+        {
+            let _nested = MacOsPopup::defer_tracking();
+            pending.schedule();
+            run_posted();
+        }
         pending.schedule();
-        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
+        run_posted();
+        assert!(wake_depths.borrow().is_empty());
         assert!(queue.drain().is_empty());
     }
+    depth.set(0);
     pending.schedule();
     pending.schedule();
     assert!(queue.drain().is_empty());
     // A hidden window can never be key. The posted task must dismiss it once
     // without displaying a menu, and the cancelled task must stay silent.
-    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
+    run_posted();
     assert_eq!(queue.drain(), [Dismissed(2)]);
+    pending.schedule();
+    drop(pending);
+    run_posted();
+    assert!(queue.drain().is_empty());
+    assert_eq!(wake_depths.borrow().as_slice(), [1]);
 }

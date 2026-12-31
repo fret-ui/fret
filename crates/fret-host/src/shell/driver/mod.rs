@@ -1085,6 +1085,19 @@ impl<A: HostApp> Driver<A> {
             Redraw(surface) => {
                 if let Some((ui, _)) = host.surfaces.get_mut(&surface) {
                     ui.pane.redraw();
+                    #[cfg(target_os = "macos")]
+                    if host
+                        .macos_menus
+                        .as_ref()
+                        .and_then(|menus| menus.active_owner())
+                        == Some(surface)
+                        && host
+                            .dock
+                            .as_ref()
+                            .is_some_and(|dock| dock.placement(surface).is_none())
+                    {
+                        self.app.refresh_native_menu(surface, ui);
+                    }
                 }
                 if let Some(id) = host.window_for_surface(surface)
                     && let Some(window) = live_window(&mut host.windows, id)
@@ -1718,6 +1731,41 @@ impl<A: HostApp> Driver<A> {
 }
 
 impl<A: HostApp> Driver<A> {
+    #[cfg(target_os = "macos")]
+    fn deliver_native_menu(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        owner: Option<SurfaceId>,
+    ) {
+        let host = &mut self.session;
+        let active = host.windows.get(&id).and_then(|window| window.active);
+        let Some(surface) = owner.or(active) else {
+            return;
+        };
+        if host
+            .window_for_surface(surface)
+            .or_else(|| host.tab_owners.get(&surface).copied())
+            != Some(id)
+        {
+            return;
+        }
+        let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
+            return;
+        };
+        // A redraw admits a quiet visible pane, but cannot run an inactive tab.
+        // Deliver its command now without changing focus or acquiring a frame.
+        ui.pane.input();
+        self.app.on_native_menu(surface, ui);
+        let publish = ui.store.has_pending_publication(&ui.tree);
+        if let Some(window) = live_window(&mut host.windows, id) {
+            window.request_redraw();
+        }
+        if publish {
+            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+        }
+    }
+
     fn drain_host_events(&mut self, event_loop: &dyn ActiveEventLoop) {
         if let Some(mut events) = self.session.events.take() {
             events.drain(HOST_EVENT_BUDGET, |event| {
@@ -2160,11 +2208,9 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         self.drain_host_events(event_loop);
         #[cfg(target_os = "macos")]
         if let Some(menus) = &self.session.macos_menus {
-            let (redraw, command) = menus.pump();
-            if let Some(id) = redraw
-                && let Some(window) = self.session.windows.get(&id)
-            {
-                window.request_redraw();
+            let (target, command) = menus.pump();
+            if let Some((id, owner)) = target {
+                self.deliver_native_menu(event_loop, id, owner);
             }
             if let Some(command) = command {
                 self.commands(event_loop, vec![command]);

@@ -400,9 +400,15 @@ fn monitor_changes_republish_the_caret_without_retiring_preedit() {
                 let [ImeUpdate::CursorArea(area)] = updates.as_slice() else {
                     panic!("{updates:?}")
                 };
-                for (actual, logical) in area.iter().zip([rect.x, rect.y, rect.width, rect.height])
-                {
-                    assert!((actual - f64::from(logical) * zoom).abs() < 0.001);
+                let mut expected =
+                    [rect.x, rect.y, rect.width, rect.height].map(|v| f64::from(v) * zoom);
+                // A zero-width caret occupies one physical pixel on every monitor.
+                expected[2] = expected[2].max(1. / dpi);
+                for (actual, expected) in area.iter().zip(expected) {
+                    assert!(
+                        (actual - expected).abs() < 0.001,
+                        "{area:?} for {rect:?} at {dpi}, {zoom}"
+                    );
                 }
             }
             assert_eq!(cache.stamp(SURFACE, &ui), Some(composing));
@@ -498,7 +504,8 @@ pub(super) fn exercise_public_deletes(
         let platform = FakeWindow::default();
         let target = ImeTarget::current(SURFACE, &ui);
         let query = ime_query_for(&ui, &mut text);
-        let mapping = SurfaceCoordinates::new([240, 80], 1., 1.).mapping();
+        // Keep the caret after the 400-character prefix inside the window.
+        let mapping = SurfaceCoordinates::new([8192, 80], 1., 1.).mapping();
         #[cfg(target_os = "linux")]
         cache.settle_linux(Some((SURFACE, &ui)), target, query, mapping, &platform);
         #[cfg(not(target_os = "linux"))]

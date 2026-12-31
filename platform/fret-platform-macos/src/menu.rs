@@ -8,7 +8,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuItem, NSView,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEventModifierFlags as Flags,
+    NSMenu, NSMenuItem, NSView,
 };
 use objc2_foundation::{
     NSBundle, NSObject, NSObjectNSDelayedPerforming, NSObjectProtocol, NSPoint, NSProcessInfo,
@@ -236,7 +237,7 @@ impl MenuTree {
         token: MacOsMenuToken,
         enabled: bool,
         checked: Option<bool>,
-    ) {
+    ) -> Retained<NSMenuItem> {
         let mtm = parent.mtm();
         let target = MenuTarget::alloc(mtm).set_ivars(Action {
             callbacks: self.callbacks.clone(),
@@ -257,7 +258,8 @@ impl MenuTree {
         // Drop clears all weak targets, including those of nested items.
         unsafe { entry.setTarget(Some(&target)) };
         parent.addItem(&entry);
-        self.targets.push((entry, target));
+        self.targets.push((entry.clone(), target));
+        entry
     }
     fn populate(&mut self, parent: &NSMenu, items: Vec<MacOsMenuItemDesc>) {
         let mtm = parent.mtm();
@@ -269,7 +271,9 @@ impl MenuTree {
                     title,
                     enabled,
                     checked,
-                } => self.add_action(parent, &title, token, enabled, checked),
+                } => {
+                    self.add_action(parent, &title, token, enabled, checked);
+                }
                 MacOsMenuItemDesc::Submenu {
                     title,
                     enabled,
@@ -300,15 +304,19 @@ impl MenuTree {
         app.addItem(&NSMenuItem::separatorItem(mtm));
         app.addItem(&services);
         app.addItem(&NSMenuItem::separatorItem(mtm));
-        app.addItem(&item(mtm, &format!("Hide {name}"), Some(sel!(hide:))));
-        app.addItem(&item(
-            mtm,
-            "Hide Others",
-            Some(sel!(hideOtherApplications:)),
-        ));
+        let hide = item(mtm, &format!("Hide {name}"), Some(sel!(hide:)));
+        hide.setKeyEquivalent(ns_string!("h"));
+        hide.setKeyEquivalentModifierMask(Flags::Command);
+        app.addItem(&hide);
+        let others = item(mtm, "Hide Others", Some(sel!(hideOtherApplications:)));
+        others.setKeyEquivalent(ns_string!("h"));
+        others.setKeyEquivalentModifierMask(Flags::Command | Flags::Option);
+        app.addItem(&others);
         app.addItem(&item(mtm, "Show All", Some(sel!(unhideAllApplications:))));
         app.addItem(&NSMenuItem::separatorItem(mtm));
-        self.add_action(&app, &format!("Quit {name}"), quit, true, None);
+        let quit = self.add_action(&app, &format!("Quit {name}"), quit, true, None);
+        quit.setKeyEquivalent(ns_string!("q"));
+        quit.setKeyEquivalentModifierMask(Flags::Command);
         let entry = item(mtm, "", None);
         entry.setSubmenu(Some(&app));
         self.root.addItem(&entry);
@@ -328,15 +336,18 @@ impl Drop for MenuTree {
     }
 }
 
-/// One application-wide installation. Restore the preceding menus only while
-/// this installation still owns the main menu.
+struct Services {
+    menu: Retained<NSMenu>,
+    // None means this installation made the first registration.
+    previous: Option<(Option<Retained<NSMenuItem>>, bool)>,
+    parent: Retained<NSMenuItem>,
+}
+
+/// One application-wide installation. Main and Services menus have independent owners.
 pub struct MacOsMenuBar {
     app: Retained<NSApplication>,
     previous: Option<Retained<NSMenu>>,
-    services: Retained<NSMenu>,
-    previous_item: Option<Retained<NSMenuItem>>,
-    previous_autoenable: bool,
-    current_item: Option<Retained<NSMenuItem>>,
+    services: Option<Services>,
     tree: Option<MenuTree>,
 }
 impl fmt::Debug for MacOsMenuBar {
@@ -348,57 +359,89 @@ impl MacOsMenuBar {
     /// Call after the application has finished launching on the main thread.
     pub fn attach() -> Option<Self> {
         let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
-        let previous = app.mainMenu();
-        // AppKit can keep the first Services registration even after another
-        // setServicesMenu:. Move that very submenu between retained menu trees.
-        let services = app.servicesMenu().unwrap_or_else(|| {
-            let services = menu(app.mtm(), "Services");
-            app.setServicesMenu(Some(&services));
-            services
-        });
-        let previous_autoenable = services.autoenablesItems();
-        let previous_item = previous
-            .as_ref()
-            .and_then(|root| services_item(root, &services));
         Some(Self {
-            previous,
-            services,
-            previous_item,
-            previous_autoenable,
-            current_item: None,
             app,
+            previous: None,
+            services: None,
             tree: None,
         })
     }
     pub fn install(&mut self, desc: MacOsMenuBarDesc, queue: Rc<MacOsMenuQueue>) {
         let mut tree = MenuTree::new(self.app.mtm(), Callbacks::new(queue, None));
-        let services = tree.application_menu(desc.quit);
+        let parent = tree.application_menu(desc.quit);
         tree.populate(&tree.root.clone(), desc.items);
-        if let Some(old) = self.current_item.as_ref().or(self.previous_item.as_ref()) {
-            old.setSubmenu(None);
+        // Snapshot on first use. AppKit can keep the first Services registration,
+        // so move that same submenu between retained trees on every rebuild.
+        if let Some(services) = &mut self.services {
+            services.parent.setSubmenu(None);
+            services.parent = parent;
+            services.parent.setSubmenu(Some(&services.menu));
+        } else {
+            self.previous = self.app.mainMenu();
+            let (menu, previous) = if let Some(menu) = self.app.servicesMenu() {
+                let original = self
+                    .previous
+                    .as_ref()
+                    .and_then(|root| services_item(root, &menu));
+                if let Some(entry) = &original {
+                    entry.setSubmenu(None);
+                }
+                let auto = menu.autoenablesItems();
+                (menu, Some((original, auto)))
+            } else {
+                let menu = menu(self.app.mtm(), "Services");
+                self.app.setServicesMenu(Some(&menu));
+                (menu, None)
+            };
+            menu.setAutoenablesItems(false);
+            parent.setSubmenu(Some(&menu));
+            self.services = Some(Services {
+                menu,
+                previous,
+                parent,
+            });
         }
-        self.services.setAutoenablesItems(false);
-        services.setSubmenu(Some(&self.services));
-        self.current_item = Some(services);
         self.app.setMainMenu(Some(&tree.root));
         self.tree = Some(tree);
     }
 }
 impl Drop for MacOsMenuBar {
     fn drop(&mut self) {
+        let Some(services) = self.services.take() else {
+            return;
+        };
+        let owns_services = |menu: &NSMenu| std::ptr::eq(menu, &*services.menu);
+        if services
+            .parent
+            .submenu()
+            .as_deref()
+            .is_some_and(owns_services)
+        {
+            services.parent.setSubmenu(None);
+            if let Some((entry, auto)) = &services.previous {
+                services.menu.setAutoenablesItems(*auto);
+                if let Some(entry) = entry
+                    && entry.submenu().is_none()
+                {
+                    entry.setSubmenu(Some(&services.menu));
+                }
+            }
+        }
+        if services.previous.is_none()
+            && self
+                .app
+                .servicesMenu()
+                .as_deref()
+                .is_some_and(owns_services)
+        {
+            self.app.setServicesMenu(None);
+        }
         if let Some(tree) = &self.tree
             && self
                 .app
                 .mainMenu()
                 .is_some_and(|menu| std::ptr::eq(&*menu, &*tree.root))
         {
-            if let Some(entry) = &self.current_item {
-                entry.setSubmenu(None);
-            }
-            self.services.setAutoenablesItems(self.previous_autoenable);
-            if let Some(entry) = &self.previous_item {
-                entry.setSubmenu(Some(&self.services));
-            }
             self.app.setMainMenu(self.previous.as_deref());
         }
     }
@@ -435,7 +478,7 @@ impl Popup {
         }
         // A different handler might have started a nested default-mode loop
         // since posting. Retry at its next about_to_wait instead of tracking.
-        if IN_HANDLER.get() {
+        if MacOsPopup::tracking_deferred() {
             self.scheduled.set(false);
             return;
         }
@@ -490,6 +533,11 @@ impl fmt::Debug for MacOsPopup {
     }
 }
 impl MacOsPopup {
+    /// Whether the current thread is inside a handler that must not start tracking.
+    pub fn tracking_deferred() -> bool {
+        IN_HANDLER.get()
+    }
+
     /// Suppress popup tracking while the calling thread borrows an event
     /// handler, even if a nested run loop fires a previously posted timer.
     pub fn defer_tracking() -> impl Drop {

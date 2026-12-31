@@ -9,6 +9,28 @@ use super::*;
         any(feature = "backend-cpu", feature = "backend-wgpu")
     )
 ))]
+pub(super) struct WinitGeometry {
+    pub mapping: SurfaceMapping,
+    pub pane: Option<fret_dockspace::PanePlacement>,
+}
+
+#[cfg(test)]
+impl From<SurfaceMapping> for WinitGeometry {
+    fn from(mapping: SurfaceMapping) -> Self {
+        Self {
+            mapping,
+            pane: None,
+        }
+    }
+}
+
+#[cfg(any(
+    test,
+    all(
+        not(target_os = "windows"),
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    )
+))]
 pub(super) fn winit_cursor_query(
     mut query: ImeQuery,
     mapping: SurfaceMapping,
@@ -23,15 +45,22 @@ pub(super) fn winit_cursor_query(
     }
     let mut physical = mapping.physical_rect(anchor);
     physical.width = physical.width.max(1.);
-    if let Some(visible) = clip.and_then(|bounds| bounds.intersection(physical)) {
-        // sync_for_window consumes surface logical pixels, not window pixels.
-        let [x, y] = mapping.logical_point([visible.x, visible.y]);
-        query.cursor_area = fret_render::Rect::new(
-            x,
-            y,
-            visible.width / mapping.scale(),
-            visible.height / mapping.scale(),
-        );
+    if let Some(bounds) = clip
+        && let Some(mut visible) = bounds.intersection(physical)
+    {
+        // Grow a fractional intersection inward. A narrow viewport takes
+        // precedence over the platform's preferred one-pixel minimum.
+        visible.width = visible.width.max(1.).min(bounds.width);
+        visible.height = visible.height.max(1.).min(bounds.height);
+        visible.x = visible
+            .x
+            .min(bounds.x + bounds.width - visible.width)
+            .max(bounds.x);
+        visible.y = visible
+            .y
+            .min(bounds.y + bounds.height - visible.height)
+            .max(bounds.y);
+        query.cursor_area = visible;
     } else {
         // A hidden caret still owns its composition. Force a fresh area on reveal.
         query.clipped = true;
@@ -189,10 +218,16 @@ impl NativeWindow {
             let target = ImeTarget::current(surface, ui);
             ime_query_for(ui, text)
                 .filter(|query| target.is_some() || query.purpose == ImePurpose::Password)
-                .map(|query| winit_cursor_query(query, mapping, self.pane_placement))
         });
-        self.ime
-            .settle_target(active, query, mapping, self.window.as_ref());
+        self.ime.settle_target(
+            active,
+            query,
+            WinitGeometry {
+                mapping,
+                pane: self.pane_placement,
+            },
+            self.window.as_ref(),
+        );
     }
 
     pub(in crate::session) fn validate_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
