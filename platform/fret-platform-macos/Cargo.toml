@@ -11,7 +11,7 @@ readme = "README.md"
 documentation = "https://docs.rs/fret-platform-macos"
 keywords = ["ui", "macos", "ime"]
 categories = ["gui"]
-description = "macOS text input adapter for the Fret native host."
+description = "macOS text input and menu adapter for the Fret native host."
 exclude = ["/tests/"]
 
 [lints.rust]
@@ -23,6 +23,11 @@ all = { level = "warn", priority = -1 }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAttributedString", "NSEvent", "NSResponder", "NSTextInputContext", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSGeometry", "NSRange", "NSString", "NSValue"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSAttributedString", "NSCell", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSTextInputContext", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSBundle", "NSDate", "NSDictionary", "NSGeometry", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSString", "NSValue"] }
 raw-window-handle = { workspace = true }
+
+# AppKit construction requires the process main thread, not a libtest worker.
+[[test]]
+name = "menu_appkit"
+harness = false

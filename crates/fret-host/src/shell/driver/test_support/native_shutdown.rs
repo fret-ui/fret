@@ -341,6 +341,37 @@ fn undocked_close_covers_live_keep_release_and_pending_tabs_per_window() {
     assert!(session.surface_mut(unopened).is_some());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn native_menu_quit_honors_unsaved_document_veto() {
+    struct Unsaved(bool);
+    impl HostApp for Unsaved {
+        fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
+            assert_eq!(plan.window(), PRIMARY);
+            assert_eq!(reason, CloseReason::SessionExit);
+            assert!(plan.surfaces().contains(&DOCUMENT));
+            self.0 = true;
+            CloseDecision::Cancel
+        }
+    }
+    let mut session = HostSession::new_with_fonts(
+        HostConfig::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    layout(&mut session);
+    let mut driver = Driver::new(session, Unsaved(false));
+    let menus = crate::services::MacOsMenus::with_queued_quit();
+    let (_, Some(HostCommand::Exit)) = menus.pump() else {
+        panic!("missing native quit")
+    };
+    // Supply the live window list directly in this WindowServer-free fixture.
+    driver.begin_exit_vote(&NoWindows, vec![PRIMARY]);
+    assert!(driver.app.0);
+    assert!(!driver.session.exiting && driver.session.exit_pending.is_none());
+    assert!(driver.session.surface(DOCUMENT).is_some());
+}
+
 #[test]
 fn adopted_window_close_preserves_its_approval_across_exit_decisions() {
     struct App(CloseDecision);

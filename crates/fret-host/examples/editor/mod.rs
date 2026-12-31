@@ -3027,6 +3027,18 @@ pub(super) fn run() -> Result<()> {
     editor.dock_items = Some(items);
     let smoke = mode.map(|mode| SmokeRun::new(mode, console_root, popup_fallback));
     editor.smoke = smoke.clone();
+    #[cfg(target_os = "macos")]
+    let host = {
+        let mut session = host.into_session()?;
+        // Keep the projection prepared by the editor's first frame.
+        let mut services = std::mem::take(&mut *editor.workspace.studio.services);
+        services.menu().set_provider(
+            session
+                .macos_menu_provider(PRIMARY)
+                .with_popup_surface(SCENE),
+        );
+        session.with_platform_services(services)
+    };
     let host_result = host.run(*editor);
     if let Some(error) = smoke.as_ref().and_then(|smoke| smoke.timer_error.take()) {
         return Err(error.into());

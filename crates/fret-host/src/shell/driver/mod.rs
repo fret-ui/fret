@@ -1594,6 +1594,10 @@ impl<A: HostApp> Driver<A> {
             .filter_map(|(&id, window)| (!window.retiring && window.popup.is_none()).then_some(id))
             .collect();
         windows.sort_unstable();
+        self.begin_exit_vote(event_loop, windows);
+    }
+
+    fn begin_exit_vote(&mut self, event_loop: &dyn ActiveEventLoop, windows: Vec<HostWindowId>) {
         let pending = windows
             .into_iter()
             .map(|id| self.request_exit_close(id))
@@ -2117,6 +2121,16 @@ impl<A: HostApp> Driver<A> {
 
 impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, _cause: StartCause) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
+        #[cfg(target_os = "macos")]
+        if _cause == StartCause::Init
+            && let Some(menus) = &self.session.macos_menus
+        {
+            // winit has now installed its default main menu.
+            let proxy = event_loop.create_proxy();
+            menus.launch(move || proxy.wake_up());
+        }
         if self
             .session
             .events
@@ -2128,6 +2142,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         if self.session.fatal.is_some() || self.session.windows.contains_key(&HostWindowId::PRIMARY)
         {
             return;
@@ -2139,7 +2155,21 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         self.drain_host_events(event_loop);
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &self.session.macos_menus {
+            let (redraw, command) = menus.pump();
+            if let Some(id) = redraw
+                && let Some(window) = self.session.windows.get(&id)
+            {
+                window.request_redraw();
+            }
+            if let Some(command) = command {
+                self.commands(event_loop, vec![command]);
+            }
+        }
     }
 
     fn window_event(
@@ -2148,6 +2178,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         native: WindowId,
         event: WindowEvent,
     ) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         // A blur and refocus can both arrive before the next about_to_wait.
         if matches!(event, WindowEvent::Focused(false))
             && let Some((surface, backend)) = &mut self.session.gamepads
@@ -2169,6 +2201,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
         device: Option<DeviceId>,
         event: DeviceEvent,
     ) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         self.flush_wheel(event_loop);
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
@@ -2176,6 +2210,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         self.flush_continuous_input(event_loop);
         #[cfg(target_os = "macos")]
         {
@@ -2223,6 +2259,12 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
                 }
                 _ => {}
             }
+        }
+        // Last operation in the handler. AppKit tracks on a later default-mode
+        // run-loop turn, after winit has released its ApplicationHandler borrow.
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &self.session.macos_menus {
+            menus.schedule();
         }
     }
 }

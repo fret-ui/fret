@@ -342,6 +342,10 @@ impl<A: HostApp> Driver<A> {
         }
         if matches!(event, WindowEvent::Destroyed) {
             if let Some(&id) = self.session.native.get(&native) {
+                #[cfg(target_os = "macos")]
+                if let Some(menus) = &self.session.macos_menus {
+                    menus.retire(id);
+                }
                 self.window_destroyed(event_loop, id);
             }
             return;
@@ -363,6 +367,26 @@ impl<A: HostApp> Driver<A> {
         else {
             return;
         };
+        // Freeze the same presented mapping used by the incoming pointer before
+        // an action can request a native popup or mutate the dock layout.
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &self.session.macos_menus {
+            menus.input_geometry(id, window.input_mapping(), |surface| {
+                let pane = if id == HostWindowId::PRIMARY
+                    && let Some(dock) = &self.session.dock
+                {
+                    dock.placement(surface)?
+                } else if window.active == Some(surface) {
+                    let Some(pane) = window.pane_placement else {
+                        return Some([0., 0.]);
+                    };
+                    pane
+                } else {
+                    return None;
+                };
+                Some([pane.layout_bounds.x, pane.layout_bounds.y])
+            });
+        }
         let pointer = window.window.pointer_event(&event);
         #[cfg(feature = "external-driver")]
         if self.session.driver_denies_input(id)
@@ -616,6 +640,10 @@ impl<A: HostApp> Driver<A> {
             WindowEvent::CloseRequested => self.request_close(event_loop, id),
             WindowEvent::Focused(focused) => {
                 window.set_focused(focused);
+                #[cfg(target_os = "macos")]
+                if let Some(menus) = &self.session.macos_menus {
+                    menus.focus(id, &window.window, focused);
+                }
                 if focused {
                     self.sync_environment(id, None, true);
                 }

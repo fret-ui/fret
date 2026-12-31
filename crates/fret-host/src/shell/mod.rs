@@ -2304,6 +2304,8 @@ records! {
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
         platform_services: Option<Box<crate::services::PlatformServices>>,
+        #[cfg(target_os = "macos")]
+        macos_menus: Option<crate::services::MacOsMenus>,
         pointer_lock: window::PointerLock,
         monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
@@ -2353,6 +2355,16 @@ impl std::fmt::Debug for HostSession {
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
+    /// Opt this session into the global AppKit menu. Install the returned provider
+    /// on the window's menu bridge before `run`. Rebinding retires its old provider.
+    #[cfg(target_os = "macos")]
+    pub fn macos_menu_provider(
+        &mut self,
+        window: HostWindowId,
+    ) -> crate::services::MacOsMenuProvider {
+        self.macos_menus.get_or_insert_default().provider(window)
+    }
+
     /// Attaches application-supplied platform providers to this session.
     #[must_use]
     pub fn with_platform_services(mut self, services: crate::services::PlatformServices) -> Self {
@@ -2698,6 +2710,8 @@ impl HostSession {
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,
                 platform_services: None,
+                #[cfg(target_os = "macos")]
+                macos_menus: None,
                 pointer_lock: Default::default(),
                 documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
                 clipboard: ClipboardService::default(),
