@@ -259,47 +259,54 @@ impl Queries {
 
     pub(super) fn crosses_scope(
         &self,
-        affected: impl Fn(usize) -> bool,
-        host_index: impl Fn(NodeId) -> Option<usize>,
+        affected: &rustc_hash::FxHashSet<usize>,
+        mount: &MountedBundle,
     ) -> bool {
-        self.scopes.iter().any(|(&host, scope)| {
-            let host_affected = host_index(host).is_some_and(&affected);
-            scope
-                .subscribers
-                .iter()
-                .any(|reader| affected(reader.node) != host_affected)
-                || scope
-                    .exact_readers
-                    .iter()
-                    .any(|&(index, _)| affected(index) != host_affected)
+        affected.iter().any(|&index| {
+            self.hosts(index)
+                .into_iter()
+                .flatten()
+                .any(|id| !mount.node_index(id).is_some_and(|i| affected.contains(&i)))
+                || self
+                    .scopes
+                    .get(&mount.bundle.nodes[index].node)
+                    .is_some_and(|scope| {
+                        scope
+                            .subscribers
+                            .iter()
+                            .any(|s| !affected.contains(&s.node))
+                            || scope
+                                .exact_readers
+                                .iter()
+                                .any(|(i, _)| !affected.contains(i))
+                    })
         })
     }
-
     pub(super) fn extract_scope(
         &mut self,
-        affected: impl Fn(usize) -> bool,
-        host_affected: impl Fn(NodeId) -> bool,
+        indices: &[usize],
+        nodes: &super::Slots<super::Retained>,
     ) -> Self {
-        Self {
-            subscribers: self
-                .subscribers
-                .extract_if(.., |&index, _| affected(index))
-                .collect(),
-            scopes: self
-                .scopes
-                .extract_if(.., |&host, _| host_affected(host))
-                .collect(),
+        let mut old = Self {
             layout_revision: self.layout_revision,
-            ..Self::default()
+            ..Default::default()
+        };
+        for &i in indices {
+            if let Some(sub) = self.subscribers.remove(&i) {
+                old.subscribers.insert(i, sub);
+            }
+            let id = nodes[i].node;
+            if let Some(host) = self.scopes.remove(&id) {
+                old.scopes.insert(id, host);
+            }
         }
+        old
     }
-
-    pub(super) fn merge_scope(&mut self, mut scope: Self) {
-        self.scopes.append(&mut scope.scopes);
-        self.subscribers.append(&mut scope.subscribers);
+    pub(super) fn merge_scope(&mut self, scope: Self) {
+        self.scopes.extend(scope.scopes);
+        self.subscribers.extend(scope.subscribers);
         self.needs_refresh |= scope.needs_refresh;
     }
-
     pub(super) fn rebase(&mut self, live_index: impl Fn(usize) -> usize) {
         if self.scopes.is_empty() {
             return;
@@ -754,16 +761,31 @@ pub(super) fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {
 impl MountedBundle {
     pub(super) fn structure_reads_external_container(
         &self,
-        expansion: &super::build::Expansion,
+        expansion: &super::build::Members,
     ) -> bool {
         let reads = |dag| container_axes(&self.bundle.program, dag) != 0;
-        let contains = |index| expansion.nodes.contains(&index);
-        self.bundle.branches[expansion.branches.clone()]
+        let nodes = std::cell::OnceCell::new();
+        let contains = |index| {
+            nodes
+                .get_or_init(|| {
+                    expansion
+                        .nodes
+                        .iter()
+                        .copied()
+                        .collect::<rustc_hash::FxHashSet<_>>()
+                })
+                .contains(&index)
+        };
+        expansion
+            .branches
             .iter()
-            .any(|branch| !branch.parent.is_some_and(contains) && branch.dags(self).any(reads))
-            || self.bundle.loop_dags[expansion.loops.clone()]
+            .map(|&i| &self.bundle.branches[i])
+            .any(|branch| branch.dags(self).any(reads) && !branch.parent.is_some_and(contains))
+            || expansion
+                .loops
                 .iter()
-                .any(|read| !read.theme_parent.is_some_and(contains) && reads(read.dag))
+                .map(|&i| &self.bundle.loop_dags[i])
+                .any(|read| reads(read.dag) && !read.theme_parent.is_some_and(contains))
     }
 
     pub(super) fn has_container_readers(&self) -> bool {
@@ -869,7 +891,7 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let mut queries = Queries::default();
         let mut branch_axes = FxHashMap::<usize, u8>::default();
-        for branch in &self.bundle.branches {
+        for branch in self.bundle.branches.iter() {
             if let Some(parent) = branch.parent {
                 let axes = branch.dags(self).fold(0, |axes, dag| {
                     axes | container_axes(&self.bundle.program, dag)

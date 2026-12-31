@@ -544,6 +544,23 @@ impl MountedBundle {
     }
 }
 impl ControlChanges {
+    pub(super) fn record_scope_order(
+        &mut self,
+        parent: NodeId,
+        before: &[NodeId],
+        after: &[NodeId],
+    ) {
+        self.pending().structure.record_order(
+            parent,
+            before.iter().copied(),
+            after.iter().copied(),
+        );
+        for (rank, &id) in after.iter().enumerate() {
+            if let Some(i) = self.node_index(id) {
+                self.authored_ranks.insert(i, rank);
+            }
+        }
+    }
     pub(super) fn record_loop_reorder(
         &mut self,
         parent: NodeId,

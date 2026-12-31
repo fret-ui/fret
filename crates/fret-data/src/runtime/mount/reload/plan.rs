@@ -319,7 +319,7 @@ impl MountedBundle {
             selected_scopes
                 .into_iter()
                 .flat_map(|scopes| scopes.indices)
-                .flat_map(|&i| self.bundle.scopes[i].expansion.nodes.clone())
+                .flat_map(|&i| self.scope_members(i).nodes)
                 .chain(
                     selected_scopes
                         .is_none()

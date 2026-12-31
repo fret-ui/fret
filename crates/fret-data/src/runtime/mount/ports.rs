@@ -853,7 +853,9 @@ impl OutputProbe {
 #[derive(Default)]
 pub(super) struct Schedule {
     reads: BTreeMap<PortSlot, Read>,
-    ordered: Vec<(Slot, Value)>,
+    ordered: super::Slots<(Slot, Value)>,
+    positions: FxHashMap<Slot, usize>,
+    vacant: Vec<usize>,
     affected: FxHashSet<Slot>,
     native: FxHashMap<(u64, SmolStr), PortSlot>,
     structural_native: BTreeSet<PortSlot>,
@@ -1185,15 +1187,26 @@ impl Schedule {
         !self.native.is_empty()
     }
 
-    pub(super) fn remove_vacant_arguments(&mut self, instances: &super::Slots<super::Instance>) {
-        self.ordered
-            .retain(|&((frame, _, _), _)| instances.get(frame).is_some());
-    }
-
-    pub(super) fn append_argument(&mut self, frame: usize, actual: ParameterBinding) {
-        if !self.is_empty() {
-            self.ordered
-                .push(((frame, OP_LOAD_PARAM, actual.slot), Value::Actual(actual)));
+    pub(super) fn patch_steps(&mut self, steps: &[ValueStep], add: bool) {
+        if self.is_empty() {
+            return;
+        }
+        let first = self.vacant.len().saturating_sub(steps.len());
+        if add {
+            self.vacant[first..].sort_unstable_by(|a, b| b.cmp(a));
+        }
+        for step in steps {
+            let (Some(frame), op, slot) = step.target else {
+                continue;
+            };
+            let key = (frame, op, slot);
+            if add {
+                let i = self.ordered.insert(&mut self.vacant, (key, step.value));
+                self.positions.insert(key, i);
+            } else if let Some(i) = self.positions.remove(&key) {
+                self.ordered.remove(&mut self.vacant, i);
+                self.affected.remove(&key);
+            }
         }
     }
 
@@ -1237,17 +1250,14 @@ impl Schedule {
         )
     }
 
-    pub(super) fn intersects(
-        &self,
-        node: impl Fn(usize) -> bool,
-        frame: impl Fn(usize) -> bool,
-    ) -> bool {
-        self.reads.iter().any(|(&(reader, _), read)| {
-            frame(reader)
-                || frame(read.instance)
-                || read.guards.iter().any(|guard| frame(guard.instance))
-                || read.output.native().is_some_and(|native| node(native.node))
-        })
+    pub(super) fn index_links(&self, nodes: &mut FxHashSet<usize>, frames: &mut FxHashSet<usize>) {
+        for (&(reader, _), read) in &self.reads {
+            frames.extend([reader, read.instance]);
+            frames.extend(read.guards.iter().map(|guard| guard.instance));
+            if let Some(native) = read.output.native() {
+                nodes.insert(native.node);
+            }
+        }
     }
 
     pub(super) fn has_native_output_in(&self, nodes: std::ops::Range<usize>) -> bool {
@@ -1448,42 +1458,18 @@ impl Schedule {
                 return Err(rom::INVALID.into());
             }
         }
-        schedule.ordered = ordered;
+        schedule.positions = ordered
+            .iter()
+            .enumerate()
+            .map(|(i, (slot, _))| (*slot, i))
+            .collect();
+        schedule.ordered.extend(ordered);
         schedule.affected = affected;
         Ok(schedule)
     }
 }
 
 impl MountedBundle {
-    // The ordered DAG includes ordinary component arguments even when they
-    // have no port edges. Regenerate those steps from the joined instance image.
-    pub(super) fn relink_ports(
-        &mut self,
-        node: impl Fn(usize) -> usize,
-        frame: impl Fn(usize) -> usize,
-    ) -> Result<(), BundleError> {
-        if self.bundle.port_schedule.is_empty() {
-            return Ok(());
-        }
-        let old = std::mem::take(&mut self.bundle.port_schedule);
-        let reads = old
-            .reads
-            .into_iter()
-            .map(|((reader, slot), mut read)| {
-                read.instance = frame(read.instance);
-                for guard in &mut read.guards {
-                    guard.instance = frame(guard.instance);
-                }
-                if let Output::Native(native) = &mut read.output {
-                    native.node = node(native.node);
-                }
-                ((frame(reader), slot), read)
-            })
-            .collect();
-        self.bundle.port_schedule = Schedule::build(self, reads)?;
-        Ok(())
-    }
-
     pub(super) fn link_output_probe(&mut self) -> Result<(), BundleError> {
         if !self.bundle.port_schedule.is_empty() && self.supports_scoped_structure() {
             let probe = BranchProbe::build(self, &[], true)?;
@@ -1493,6 +1479,20 @@ impl MountedBundle {
         Ok(())
     }
 
+    pub(super) fn frame_steps(&self, frame: usize) -> impl Iterator<Item = ValueStep> + '_ {
+        let instance = &self.bundle.instances[frame];
+        instance
+            .actuals
+            .iter()
+            .map(move |&actual| ValueStep::argument(frame, actual))
+            .chain(instance.live_bindings.iter().filter_map(move |&binding| {
+                let (opcode, slot) = binding.target()?;
+                Some(ValueStep {
+                    target: (Some(frame), opcode, slot),
+                    value: Value::Live(binding),
+                })
+            }))
+    }
     pub(super) fn value_steps(&self) -> super::Slots<ValueStep> {
         let mut steps = super::Slots::default();
         steps.extend(self.bundle.rom.globals.iter().flat_map(|id| {
@@ -1509,20 +1509,8 @@ impl MountedBundle {
             })
         }));
         if self.bundle.port_schedule.is_empty() {
-            for (frame, instance) in self.bundle.instances.indexed() {
-                steps.extend(
-                    instance
-                        .actuals
-                        .iter()
-                        .map(|&actual| ValueStep::argument(frame, actual)),
-                );
-                steps.extend(instance.live_bindings.iter().filter_map(|&binding| {
-                    let (opcode, slot) = binding.target()?;
-                    Some(ValueStep {
-                        target: (Some(frame), opcode, slot),
-                        value: Value::Live(binding),
-                    })
-                }));
+            for (frame, _) in self.bundle.instances.indexed() {
+                steps.extend(self.frame_steps(frame));
             }
         } else {
             steps.extend(self.bundle.port_schedule.ordered.iter().map(
@@ -1657,7 +1645,10 @@ impl MountedBundle {
 
     pub(super) fn refresh_linked_outputs(&mut self, tree: &mut UiTree, store: &DataStore) {
         for position in 0..self.bundle.port_schedule.ordered.len() {
-            let ((index, _, slot), step) = self.bundle.port_schedule.ordered[position];
+            let Some(&((index, _, slot), step)) = self.bundle.port_schedule.ordered.get(position)
+            else {
+                continue;
+            };
             if let Value::Live(binding) = step {
                 self.evaluate_live(index, binding, store, tree);
             } else {

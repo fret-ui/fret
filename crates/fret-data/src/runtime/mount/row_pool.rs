@@ -193,7 +193,7 @@ impl FretBundle {
         if seed
             .defaults
             .iter()
-            .any(|(target, _)| mount.bundle.secret_targets.contains(target))
+            .any(|(target, _)| mount.bundle.secret_targets.contains_key(target))
         {
             return Err(mount_error(
                 "E410",
@@ -841,7 +841,7 @@ impl MountedBundle {
             if !next.bundle.program.is_valid_type(state.ty) {
                 return None;
             }
-            let next_secret = next.bundle.secret_targets.contains(&target);
+            let next_secret = next.bundle.secret_targets.contains_key(&target);
             if next_secret && store.privacy(path) != Some(crate::PathPrivacy::Secret) {
                 return None;
             }

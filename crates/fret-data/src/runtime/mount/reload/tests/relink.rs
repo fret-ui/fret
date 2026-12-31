@@ -264,6 +264,10 @@ export component Main() {
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
 
+    let host = mount.named_node("host").unwrap();
+    let original = tree.children(host).to_vec();
+    let generation = mount.structure_generation();
+    let owner = mount.publication_owner();
     // Switching to page 0 with show_btn=true must fail fast on WiredBtn before expanding 500 rows.
     assert!(store.set(paths[0], 0i64.into()));
     assert!(!mount.structure_is_current(&mut tree, &store, &VirtualAdapters::default(), None));
@@ -310,6 +314,10 @@ export component Main() {
     );
     drop(staging);
 
+    assert_eq!(tree.children(host), original);
+    assert_eq!(tree.text_content(original[0]).unwrap().as_str(), "other");
+    assert_eq!(mount.structure_generation(), generation);
+    assert_eq!(mount.publication_owner(), owner);
     // Full reconciliation fallback must still mount all 500 rows cleanly.
     mount.flush(&mut tree, &mut store).unwrap();
     let rows = mount.named_node("rows").unwrap();
@@ -447,4 +455,100 @@ export component Main() {
             );
         }
     }
+}
+
+#[test]
+fn keyed_permutations_between_adjacent_anchors_keep_routes_and_local_state() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly show: Bool
+extern readonly extra: Bool
+component Counter() {
+    state hits: Int = 0
+    text(f"[{hits}]") { on click => set hits = hits + 1 }
+}
+export component Main() {
+    col &root {
+        text("<")
+        if extra { text("a") }
+        if show { Counter &counter() }
+        for item in items key item { text(f"{item}") }
+        if show { text("!") }
+        if extra { text("b") }
+        text(">")
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["items", "show", "extra"].map(|name| store.path(name));
+    assert!(store.set(paths[0], int_items(&[1, 2, 3])));
+    assert!(store.set(paths[1], false.into()));
+    assert!(store.set(paths[2], false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&paths)
+                .with_max_mount_nodes(10),
+        )
+        .unwrap();
+    let token = mount.publication_owner().unwrap();
+    let parent = mount.named_node("root").unwrap();
+    let initial = tree.children(parent).to_vec();
+    let label = |tree: &UiTree| {
+        tree.children(parent)
+            .iter()
+            .map(|&n| tree.text_content(n).unwrap().as_str())
+            .collect::<String>()
+    };
+    assert!(store.set(paths[1], true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let counter = mount.named_node("counter").unwrap();
+    assert_eq!(label(&tree), "<[0]123!>");
+    assert!(tree.trigger(counter, &EventKind::Click, ChangeSource::Mouse));
+    let _ = store.drain_actions(&mut tree);
+    mount.flush(&mut tree, &mut store).unwrap();
+    let route = store.bundle_route_generations(tree.id(), counter);
+    let path = mount
+        .scoped_state_path(Some(counter), "hits", None)
+        .unwrap();
+    assert_eq!(label(&tree), "<[1]123!>");
+    assert!(store.set(paths[0], int_items(&[3, 1, 2])));
+    let plan = mount
+        .prepare_structure(&mut tree, &mut store, None, None, Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
+    mount
+        .publish_reconciliation(*plan, &mut tree, &mut store)
+        .unwrap();
+    assert!(store.set(paths[2], true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(label(&tree), "<a[1]312!b>");
+    assert_eq!(
+        &tree.children(parent)[3..6],
+        &[initial[3], initial[1], initial[2]]
+    );
+    let before = tree.children(parent).to_vec();
+    assert!(store.set(paths[0], int_items(&[3, 1, 2, 4])));
+    assert!(mount.flush(&mut tree, &mut store).is_err());
+    assert_eq!(tree.children(parent), before);
+    assert_eq!(store.bundle_route_generations(tree.id(), counter), route);
+    assert_eq!(
+        mount.scoped_state_path(Some(counter), "hits", None),
+        Some(path)
+    );
+    assert!(store.set(paths[0], int_items(&[3, 1, 2])));
+    assert!(store.set(paths[1], false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(label(&tree), "<a312b>");
+    assert!(store.get(path).is_none());
+    assert!(store.set(paths[1], true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(label(&tree), "<a[0]312!b>");
+    assert_eq!(mount.publication_owner(), Some(token));
 }

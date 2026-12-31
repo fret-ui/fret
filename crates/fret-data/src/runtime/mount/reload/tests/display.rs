@@ -651,7 +651,7 @@ fn incompatible_display_event_sites_stage_instead_of_failing_admission() {
     assert!(
         scene
             .mount
-            .prepare_display_events(&[node], frame, &[12], &[2])
+            .prepare_display_events(&[node], &[frame], &[12], &[2])
             .unwrap()
             .is_none()
     );
@@ -836,4 +836,173 @@ export component Main() {
     let mut expected = vec![ctrl_row, tab_row];
     expected.sort_unstable();
     assert_eq!(reset, expected);
+}
+
+const COMPONENTS: &str = r#"@fret(1)
+struct Item { id: Int, status: Int }
+extern readonly orders: List<Item>
+extern readonly suffix: String
+skin Card {
+    w: 240px
+    h: 48px
+    pad_x: 8px
+    align_y: .center
+    bg: #234567
+    border_bottom: { width: 1px, color: #fedcba }
+    box_shadow: { offset_y: 2px, blur: 4px, color: #112233 }
+    when .hover { bg: #456789 }
+}
+skin Pill { w: 100%
+    h: 24px
+    radius: 8px
+    pad_x: 4px
+    align_y: .center }
+component Badge(status: Int, tail: String) {
+    row(skin: Pill) { text(f"{status} {tail}") }
+}
+component CardRow(item: Item) {
+    row(skin: Card) {
+        text(f"{item.id}")
+        Badge(status: item.status, tail: suffix)
+    }
+}
+export component Main() { col &table { for item in orders key item.id { CardRow(item: item) } } }
+"#;
+
+fn orders(items: &[(i64, i64)]) -> UiValue {
+    items
+        .iter()
+        .map(|&(id, status)| UiValue::List([id.into(), status.into()].into()))
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn component_scene(bundle: &FretBundle, items: &[(i64, i64)], suffix: &str, limit: usize) -> Scene {
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("orders");
+    let tail = store.path("suffix");
+    assert!(store.set(path, orders(items)));
+    assert!(store.set(tail, suffix.into()));
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[path, tail])
+                .with_max_mount_nodes(limit)
+                .with(|o| o.capture_properties = true),
+        )
+        .unwrap();
+    Scene {
+        tree,
+        store,
+        mount,
+        path,
+    }
+}
+
+#[test]
+fn component_display_growth_recycle_and_argument_edges_match_cold() {
+    let bundle = FretBundle::compile_single_module(COMPONENTS).unwrap();
+    let mut scene = component_scene(&bundle, &[(1, 10)], "x", 16);
+    for (items, recycled) in [([(1, 10), (2, 20)], 0), ([(3, 30), (2, 21)], 4)] {
+        let parent = scene.table();
+        let first = scene.tree.children(parent)[0];
+        let stamp = scene.tree.occupant_id(first).unwrap();
+        assert!(scene.store.set(scene.path, orders(&items)));
+        let mut plan = scene
+            .mount
+            .prepare_structure(
+                &mut scene.tree,
+                &mut scene.store,
+                None,
+                None,
+                Default::default(),
+            )
+            .unwrap()
+            .unwrap();
+        let ReloadPayload::KeyedLoops(keyed) = &mut plan.payload else {
+            panic!("expected keyed plan")
+        };
+        assert_eq!(keyed.recycled_nodes().count(), recycled);
+        if recycled == 0 {
+            let (ids, frames, nodes) = keyed.display_slots_mut();
+            assert_eq!((ids.len(), frames.len(), nodes.len()), (7, 3, 4));
+        }
+        scene.publish(*plan);
+        assert_eq!(first, scene.tree.children(parent)[0]);
+        assert_eq!(stamp.is_live_in(&scene.tree), recycled == 0);
+        let mut fresh = component_scene(&bundle, &items, "x", 16);
+        scene.check(&mut fresh);
+        for (i, frame) in scene.mount.bundle.instances.indexed() {
+            let other = &fresh.mount.bundle.instances[i];
+            assert_eq!(frame.identity, other.identity);
+            assert_eq!(frame.parameters, other.parameters);
+        }
+        for (i, node) in scene.mount.bundle.nodes.indexed() {
+            assert_eq!(node.direct, fresh.mount.bundle.nodes[i].direct);
+        }
+        let target = usize::from(recycled == 0);
+        let hovered = scene.tree.children(parent)[target];
+        let idle = scene.tree.style(hovered).unwrap().background;
+        for s in [&mut scene, &mut fresh] {
+            let row = s.tree.children(s.table())[target];
+            s.tree.set_pseudo_state(row, PseudoState::HOVERED, true);
+            s.mount.flush(&mut s.tree, &mut s.store).unwrap();
+        }
+        scene.check(&mut fresh);
+        assert_ne!(scene.tree.style(hovered).unwrap().background, idle);
+        for s in [&mut scene, &mut fresh] {
+            let row = s.tree.children(s.table())[target];
+            s.tree.set_pseudo_state(row, PseudoState::HOVERED, false);
+            s.mount.flush(&mut s.tree, &mut s.store).unwrap();
+        }
+        scene.check(&mut fresh);
+        assert_eq!(scene.tree.style(hovered).unwrap().background, idle);
+    }
+    let tail = scene.store.path("suffix");
+    assert!(scene.store.set(tail, "updated".into()));
+    scene
+        .mount
+        .flush(&mut scene.tree, &mut scene.store)
+        .unwrap();
+    scene.check(&mut component_scene(
+        &bundle,
+        &[(3, 30), (2, 21)],
+        "updated",
+        16,
+    ));
+    scene.update(orders(&[(3, 31), (2, 22)]));
+    scene.check(&mut component_scene(
+        &bundle,
+        &[(3, 31), (2, 22)],
+        "updated",
+        16,
+    ));
+    let row = scene.tree.children(scene.table())[1];
+    let text = scene.tree.children(scene.tree.children(row)[1])[0];
+    assert_eq!(
+        scene.tree.text_content(text).unwrap().as_str(),
+        "22 updated"
+    );
+    let before = scene.tree.children(scene.table()).to_vec();
+    assert!(
+        scene
+            .store
+            .set(scene.path, orders(&[(3, 31), (2, 22), (4, 40), (5, 50)]))
+    );
+    assert!(
+        scene
+            .mount
+            .flush(&mut scene.tree, &mut scene.store)
+            .is_err()
+    );
+    assert_eq!(scene.tree.children(scene.table()), before);
+    assert_eq!(scene.mount.bundle.instances.live_len(), 7);
+    scene.update(orders(&[(3, 31), (2, 23)]));
+    assert_eq!(
+        scene.tree.text_content(text).unwrap().as_str(),
+        "23 updated"
+    );
 }

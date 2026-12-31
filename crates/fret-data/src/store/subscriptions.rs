@@ -391,6 +391,15 @@ impl DataStore {
             let Some(mount) = self.mounts.get_mut(&token) else { return; };
             replace_watches(&mut self.watches, token, &mut mount.watched, next);
         };
+        pub(crate) fn patch_watch(&mut self, token: MountToken, path: PathId, add: bool) -> () = {
+            let Some(mount) = self.mounts.get_mut(&token) else { return; };
+            if add {
+                if mount.watched.insert(path) { self.watches.entry(path).or_default().insert(token); }
+            } else if mount.watched.remove(&path) && let Some(readers) = self.watches.get_mut(&path) {
+                readers.remove(&token);
+                if readers.is_empty() { self.watches.remove(&path); }
+            }
+        };
         pub(crate) fn watch_rows(&mut self, token: MountToken, next: RowWatches) -> () = {
             let Some(mount) = self.mounts.get_mut(&token) else { return; };
             for &path in mount.watched_rows.keys().filter(|path| !next.contains_key(path)) {

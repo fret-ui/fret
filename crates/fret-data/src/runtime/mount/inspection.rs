@@ -268,42 +268,6 @@ pub(super) struct PublishedValue {
     pub(super) known: bool,
 }
 
-impl super::tables::MountNodeTables {
-    pub(super) fn rebase_property_reads(&mut self, id: NodeId, frames: &[Option<usize>]) -> bool {
-        let mut valid = true;
-        for samples in [&mut self.properties, &mut self.preview_properties] {
-            if let Some(samples) = samples.get_mut(&id) {
-                for sample in samples {
-                    valid &= sample.published.rebase_reads(frames);
-                }
-            }
-        }
-        if let Some(samples) = self.control_properties.get_mut(&id) {
-            for sample in samples {
-                valid &= sample.published.rebase_reads(frames);
-            }
-        }
-        valid
-    }
-}
-
-impl PublishedValue {
-    fn rebase_reads(&mut self, frames: &[Option<usize>]) -> bool {
-        for (frame, _) in &mut self.reads {
-            if let Some(old) = frame {
-                let Some(next) = frames[*old] else {
-                    self.reads.clear();
-                    self.known = false;
-                    self.value = None;
-                    return false;
-                };
-                *old = next;
-            }
-        }
-        true
-    }
-}
-
 pub(super) struct ControlProperty {
     pub(super) key: SmolStr,
     pub(super) active: bool,
@@ -476,18 +440,19 @@ impl MountedBundle {
         }
     }
 
-    pub(super) fn control_binding_readers(
-        &self,
-    ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
-        let mut readers = rustc_hash::FxHashMap::<_, Vec<_>>::default();
-        for node in self.bundle.nodes.iter() {
+    pub(super) fn control_binding_readers<'a>(
+        &'a self,
+        nodes: impl Iterator<Item = &'a Retained>,
+    ) -> rustc_hash::FxHashMap<PathId, BTreeSet<(NodeId, SmolStr)>> {
+        let mut readers = rustc_hash::FxHashMap::<_, BTreeSet<_>>::default();
+        for node in nodes {
             let controller = node.captures_control_properties();
             let mut register = |key: SmolStr, reads: PropertyReads| {
                 for path in self.property_reads(&reads).1 {
                     readers
                         .entry(path)
                         .or_default()
-                        .push((node.node, key.clone()));
+                        .insert((node.node, key.clone()));
                 }
             };
             for prop in &node.props {
@@ -521,10 +486,6 @@ impl MountedBundle {
             {
                 register(property.key.clone(), property.published.reads.clone());
             }
-        }
-        for properties in readers.values_mut() {
-            properties.sort_unstable();
-            properties.dedup();
         }
         readers
     }
