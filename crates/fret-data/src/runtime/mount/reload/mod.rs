@@ -35,7 +35,7 @@ pub(super) use prior::{
     PriorIndices, PriorOwnershipSnapshot, PriorSlots, PriorState, loop_identity,
     prior_diagnostic_path,
 };
-pub(super) use scoped::ScopeScratch;
+pub(super) use scoped::{ScopeScratch, isolated_node};
 pub(super) use window::SpareSlot;
 pub(crate) use window::{PreparedVirtualUpdate, VirtualUpdateScratch};
 

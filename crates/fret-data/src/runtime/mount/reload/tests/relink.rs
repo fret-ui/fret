@@ -221,3 +221,144 @@ export component Main() {
         assert_eq!(mount.active_property(&store, label, key), value);
     }
 }
+
+#[test]
+fn scoped_candidate_aborts_before_large_loop_on_first_wired_node() {
+    use crate::patch::TagSpec;
+    use crate::schema::PartSpec;
+    const SWITCH: [TagSpec; 1] = [TagSpec::new("switch", &[])
+        .with_wire_id(7)
+        .with_parts(&[PartSpec::required("trigger")])];
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly page: Int
+extern readonly show_btn: Bool
+extern readonly items: List<Int>
+component WiredBtn() wraps headless::Switch {
+    row @wire(headless::Switch::Trigger) { text("btn") }
+}
+export component Main() {
+    col &host {
+        if page == 0 {
+            col {
+                if show_btn { WiredBtn() }
+                col &rows { for item in items key item { text(f"{item}") } }
+            }
+        } else {
+            text("other")
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let paths = ["page", "show_btn", "items"].map(|name| store.path(name));
+    let many: Vec<i64> = (0..500).collect();
+    assert!(store.set(paths[0], 1i64.into()));
+    assert!(store.set(paths[1], true.into()));
+    assert!(store.set(paths[2], int_items(&many)));
+    let options = BundleMountOptions::default()
+        .with_tags(&SWITCH)
+        .with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+
+    // Switching to page 0 with show_btn=true must fail fast on WiredBtn before expanding 500 rows.
+    assert!(store.set(paths[0], 0i64.into()));
+    assert!(!mount.structure_is_current(&mut tree, &store, &VirtualAdapters::default(), None));
+    let indices = vec![0usize];
+    let frames = mount.scope_context_frames(&indices);
+    let selection = super::super::ScopeSelection {
+        indices: &indices,
+        frames: &frames,
+        entering: None,
+    };
+    let mut staging =
+        super::super::scoped::Staging::borrow(mount.scratch.scoped_tree.as_ref().unwrap());
+    let staged = staging.tree_mut().unwrap();
+    super::super::MountCommitPipeline::stage_for_root(&tree, &store, mount.bundle.root, staged);
+    let candidate = mount
+        .bundle
+        .program
+        .mount_candidate(
+            &mount.host.inputs.entry.name,
+            staged,
+            &mut store,
+            options,
+            Some((
+                &mount,
+                BundleReconcile {
+                    prior_tree: Some(&tree),
+                    scopes: Some(selection),
+                    ..Default::default()
+                },
+            )),
+        )
+        .unwrap();
+    assert!(
+        candidate.bundle.non_isolated_candidate,
+        "non_isolated={}, isolated={}, nodes={}, wires={}, scopes={}",
+        candidate.bundle.non_isolated_candidate,
+        candidate.isolated_candidate(),
+        candidate.bundle.nodes.len(),
+        candidate
+            .bundle
+            .nodes
+            .iter()
+            .filter(|n| n.wire.is_present())
+            .count(),
+        mount.bundle.scopes.len(),
+    );
+    assert!(!candidate.isolated_candidate());
+    assert!(
+        candidate.bundle.nodes.len() < 10,
+        "scoped staging should abort at WiredBtn instead of expanding 500 rows (staged {} nodes)",
+        candidate.bundle.nodes.len()
+    );
+    drop(candidate);
+    drop(staging);
+
+    // Full reconciliation fallback must still mount all 500 rows cleanly.
+    mount.flush(&mut tree, &mut store).unwrap();
+    let rows = mount.named_node("rows").unwrap();
+    assert_eq!(tree.children(rows).len(), 500);
+
+    // When show_btn=false, the exact same branch has no wired nodes and stays isolated (zero false positives).
+    assert!(store.set(paths[0], 1i64.into()));
+    assert!(store.set(paths[1], false.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert!(store.set(paths[0], 0i64.into()));
+    assert!(!mount.structure_is_current(&mut tree, &store, &VirtualAdapters::default(), None));
+    let frames = mount.scope_context_frames(&indices);
+    let selection = super::super::ScopeSelection {
+        indices: &indices,
+        frames: &frames,
+        entering: None,
+    };
+    let mut staging =
+        super::super::scoped::Staging::borrow(mount.scratch.scoped_tree.as_ref().unwrap());
+    let staged = staging.tree_mut().unwrap();
+    super::super::MountCommitPipeline::stage_for_root(&tree, &store, mount.bundle.root, staged);
+    let candidate = mount
+        .bundle
+        .program
+        .mount_candidate(
+            &mount.host.inputs.entry.name,
+            staged,
+            &mut store,
+            options,
+            Some((
+                &mount,
+                BundleReconcile {
+                    prior_tree: Some(&tree),
+                    scopes: Some(selection),
+                    ..Default::default()
+                },
+            )),
+        )
+        .unwrap();
+    assert!(!candidate.bundle.non_isolated_candidate);
+    assert!(candidate.isolated_candidate());
+    assert!(candidate.bundle.nodes.len() > 500);
+}

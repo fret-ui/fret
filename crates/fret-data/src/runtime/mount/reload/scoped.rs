@@ -347,17 +347,14 @@ impl MountedBundle {
     // ROM declarations are shared even by candidates that instantiate none of them.
     pub(super) fn isolated_candidate(&self) -> bool {
         let lifecycle = &self.bundle.lifecycle;
-        self.scoped_linkage()
+        !self.bundle.non_isolated_candidate
+            && self.scoped_linkage()
             && self.bundle.port_schedule.is_empty()
             && lifecycle.structure.portal_sites.is_empty()
             && lifecycle.structure.decorator_sites.is_empty()
             && lifecycle.attachments.sites.is_empty()
             && lifecycle.attachments.visual.is_empty()
-            && self.bundle.nodes.iter().all(|node| {
-                !node.wire.is_present()
-                    && node.visual_sources.is_empty()
-                    && !needs_full_projection(node)
-            })
+            && self.bundle.nodes.iter().all(isolated_node)
     }
 
     pub(super) fn links_touch_scope(&self, selection: ScopeSelection<'_>) -> bool {
@@ -492,6 +489,9 @@ impl MountedBundle {
             )),
         )?;
         staging.root = candidate.bundle.root;
+        if !candidate.isolated_candidate() {
+            return Ok(None);
+        }
         if candidate.has_container_readers() {
             match candidate.install_queries(staging.tree_mut()?, store) {
                 // Resolve a reader of an external lexical host with its full ancestry.
@@ -509,7 +509,6 @@ impl MountedBundle {
         };
         if scopes.len() != roots().count()
             || roots().any(|scope| candidate.structure_reads_external_container(&scope.expansion))
-            || !candidate.isolated_candidate()
         {
             return Ok(None);
         }
@@ -1075,6 +1074,10 @@ impl MountedBundle {
             },
         )
     }
+}
+
+pub(in crate::runtime::mount) fn isolated_node(node: &Retained) -> bool {
+    !node.wire.is_present() && node.visual_sources.is_empty() && !needs_full_projection(node)
 }
 
 pub(super) fn needs_full_projection(node: &Retained) -> bool {

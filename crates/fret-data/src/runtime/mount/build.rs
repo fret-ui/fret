@@ -279,6 +279,7 @@ struct Build<'a> {
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
     entering: Option<&'a [(usize, u32)]>,
     scoped: bool,
+    non_isolated: bool,
     seeded_entry: bool,
 }
 
@@ -852,8 +853,15 @@ impl MountedBundle {
             };
             site.rebase_frames(frame_index);
             build.walk(scope.record, &site)?;
+            if build.non_isolated {
+                break;
+            }
         }
         build.tree.set_root_language(staging_direction, locale);
+        if build.non_isolated {
+            build.mount.bundle.non_isolated_candidate = true;
+            return Ok(());
+        }
         build.mount.bundle.port_schedule =
             super::ports::Schedule::build(build.mount, std::mem::take(&mut build.ports))?;
         build.finish()
@@ -954,8 +962,30 @@ impl<'a> Build<'a> {
             prior_layout: prior.zip(prior_tree),
             entering: scopes.and_then(|s| s.entering),
             scoped: scopes.is_some(),
+            non_isolated: false,
             seeded_entry: scopes.is_some(),
         }
+    }
+
+    fn check_scoped_isolation(&mut self, node: Option<usize>) -> bool {
+        if !self.scoped {
+            return true;
+        }
+        let lifecycle = &self.mount.bundle.lifecycle;
+        let ok = !self.non_isolated
+            && self.ports.is_empty()
+            && self.mount.bundle.virtual_windows.is_empty()
+            && self.mount.bundle.choreography.is_empty()
+            && self.mount.bundle.dormant_children.is_empty()
+            && lifecycle.structure.portal_sites.is_empty()
+            && lifecycle.structure.decorator_sites.is_empty()
+            && lifecycle.attachments.sites.is_empty()
+            && lifecycle.attachments.visual.is_empty()
+            && node.is_none_or(|i| super::reload::isolated_node(&self.mount.bundle.nodes[i]));
+        if !ok {
+            self.non_isolated = true;
+        }
+        ok
     }
 
     fn finish(self) -> Result<(), BundleError> {
@@ -1315,6 +1345,9 @@ impl<'a> Build<'a> {
             site: site.clone(),
         }];
         while let Some(step) = stack.pop() {
+            if self.non_isolated {
+                break;
+            }
             match step {
                 Step::Record { index, site } => self.step_record(index, site, &mut stack)?,
                 Step::Items {
@@ -2570,6 +2603,9 @@ impl<'a> Build<'a> {
         if let Some(handle) = handle {
             self.mount.bundle.instances[site.instance].bind_handle(handle, node);
         }
+        if !self.check_scoped_isolation(Some(parent)) {
+            return Ok(None);
+        }
         Ok(body
             .filter(|_| {
                 !self
@@ -3079,6 +3115,10 @@ impl<'a> Build<'a> {
             return Err(rom::INVALID.into());
         };
         let virtualized = record.flags & 1 != 0;
+        if self.scoped && virtualized {
+            self.non_isolated = true;
+            return Ok(None);
+        }
         if body as usize <= index || body as usize >= record.end {
             return Err(rom::INVALID.into());
         }
