@@ -1,5 +1,15 @@
 @fret(1)
-import { GameTokens, GameViewportTokens, HudLabel, VitalBar } from "@fret_ui/game"
+import { GameTokens, GameViewportTokens, HudLabel, VitalBar, hud_backing } from "@fret_ui/game"
+
+skin NameplateCardSkin {
+    bg: hud_backing($GameTokens.panel)
+    bg_clip: .padding_box
+    radius: $GameTokens.radius
+    corner_smoothing: $GameTokens.radius_smoothing
+    font_family: $GameTokens.font
+    line_height: $GameTokens.leading_snug
+    when .high_contrast { bg_clip: .border_box }
+}
 
 export struct Nameplate {
     id: RowKey
@@ -39,28 +49,89 @@ export component NameplatePool(
     ) @container(axis: .inline) as export part root: Skin<Paint> {
         for plate in plates key plate.id {
             let ink = plate.hostile ? $GameTokens.faction.enemy : $GameTokens.faction.friendly
+            let accent = plate.elite ? $GameTokens.rarity.legendary : ink
             col &card(
+                skin: NameplateCardSkin,
                 direction: text_rtl ? .rtl : .ltr,
                 w: clamp(0dp, 100%, 176dp * $GameViewportTokens.scale),
                 anchor: .top_start,
                 offset_x: plate_left(plate.x, container.w / 1px / $view.hud_scale),
                 transform: { y: plate.y * 1dp },
-                pad: $GameTokens.space_xs,
-                gap: $GameTokens.space_xs,
-                bg: $GameTokens.panel,
+                pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
+                pad_y: 6dp * $GameViewportTokens.scale,
+                gap: $GameTokens.space_xs * $GameViewportTokens.scale,
                 border: {
                     width: $GameTokens.outline_width,
-                    color: plate.elite ? $GameTokens.rarity.legendary : ink,
+                    color: $GameTokens.high_contrast ? accent : mix_color(
+                        $GameTokens.outline,
+                        accent,
+                        0.5,
+                    ),
                 },
-                radius: $GameTokens.radius,
                 role: .listitem,
                 a11y_label: plate.name,
             ) as export part plate: Skin<Paint, Typography, Motion> {
-                HudLabel(label: plate.name, w: .fill, font_weight: 700, color: $GameTokens.ink)
-                row(w: .fill, align_y: .center, gap: $GameTokens.space_xs) {
-                    HudLabel(label: plate.hostile ? hostile_label : ally_label, color: ink)
+                HudLabel(
+                    label: plate.name,
+                    w: .fill,
+                    font_weight: 700,
+                    line_height: $GameTokens.leading_snug,
+                    truncate: false,
+                    max_lines: 2,
+                    color: $GameTokens.ink,
+                )
+                flow(
+                    dir: .row,
+                    wrap: true,
+                    w: .fill,
+                    align_y: .center,
+                    gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+                ) {
+                    row(align_y: .center, gap: 3dp) {
+                        text(
+                            plate.hostile ? "▲" : "◆",
+                            font_size: $GameTokens.font_size.radial_label * $GameViewportTokens.scale,
+                            line_height: $GameTokens.leading_none,
+                            color: ink,
+                            a11y: .decorative,
+                        )
+                        HudLabel(
+                            label: plate.hostile ? hostile_label : ally_label,
+                            font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                            line_height: $GameTokens.leading_snug,
+                            font_weight: 600,
+                            color: ink,
+                        )
+                    }
                     if plate.elite {
-                        HudLabel(label: elite_label, color: $GameTokens.rarity.legendary)
+                        row(
+                            align_y: .center,
+                            gap: 2dp,
+                            pad_x: $GameTokens.space_xs,
+                            pad_y: 1dp,
+                            bg: $GameTokens.curtain,
+                            border: {
+                                width: $GameTokens.outline_width,
+                                color: $GameTokens.rarity.legendary,
+                            },
+                            radius: $GameTokens.marker_radius,
+                            corner_smoothing: 0.0,
+                        ) {
+                            text(
+                                "★",
+                                font_size: $GameTokens.font_size.radial_label * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_none,
+                                color: $GameTokens.rarity.legendary,
+                                a11y: .decorative,
+                            )
+                            HudLabel(
+                                label: elite_label,
+                                font_size: $GameTokens.font_size.radial_label * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_snug,
+                                font_weight: 700,
+                                color: $GameTokens.rarity.legendary,
+                            )
+                        }
                     }
                 }
                 VitalBar(

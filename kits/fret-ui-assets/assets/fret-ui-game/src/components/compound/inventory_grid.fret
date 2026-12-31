@@ -1,6 +1,8 @@
 @fret(1)
 import { GameTokens } from "../../tokens.fret"
 
+import { GameViewportTokens } from "../../themes/desktop.fret"
+
 import { HudPanelSkin, HudTypography } from "../primitives.fret"
 
 export struct InventoryGridIntent {
@@ -19,8 +21,13 @@ export component InventoryGridRoot(
 }
 
 export component InventoryGridCells(...root: Props<Layout, Paint, A11y>) {
-    row(w: .fill, wrap: true, gap: $GameTokens.space_sm, ...root)
-        as export part game_inventory_grid_cells: Skin<Paint> {
+    row(
+        w: .fill,
+        wrap: true,
+        align_y: .stretch,
+        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+        ...root,
+    ) as export part game_inventory_grid_cells: Skin<Paint> {
         slot {}
     }
 }
@@ -29,9 +36,16 @@ export component InventoryGridDetails(
     label: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col(w: .fill, gap: $GameTokens.space_xs, ...root)
-        as export part game_inventory_grid_details: Skin<Paint, Typography> {
-        slot {
+    let visible = has_slot() || label != ""
+    col(
+        w: .fill,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
+        display: visible ? .auto : .none,
+        ...root,
+    ) as export part game_inventory_grid_details: Skin<Paint, Typography> {
+        if has_slot() {
+            slot {}
+        } else if label != "" {
             text(label, w: .fill, overflow_wrap: .anywhere)
         }
     }
@@ -56,7 +70,7 @@ export component InventoryGridTransfer(
         skin: HudTypography,
         dir: .row,
         w: .fill,
-        gap: $GameTokens.space_sm,
+        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
         enabled: enabled,
         wrap: wrap,
         preview_rejected: preview_rejected,

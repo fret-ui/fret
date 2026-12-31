@@ -6,6 +6,7 @@ import {
     HudLabel,
     HudReadoutSkin,
     ResourceKind,
+    hud_backing,
     resource_ink,
 } from "@fret_ui/game"
 
@@ -13,6 +14,18 @@ import {
 export struct DamageSpan {
     after: Number,
     before: Number
+}
+
+skin ResourceTrackSkin {
+    w: .fill
+    h: 14dp * $GameViewportTokens.scale
+    bg: hud_backing($GameTokens.track)
+    bg_clip: .padding_box
+    border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
+    radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
+    overflow: .clip
+    when .high_contrast { bg_clip: .border_box }
 }
 
 component ResourceTrack(
@@ -34,15 +47,11 @@ component ResourceTrack(
     let preview_hi = max(fraction, preview_end)
     let preview_span = preview_hi - preview_lo
     let full_width: Length = 100%
+    let flash = clamp(0.0, hit_flash, 1.0)
 
     stack &track(
         key: "hud-resource",
-        w: .fill,
-        h: 14dp * $GameViewportTokens.scale,
-        bg: $GameTokens.track,
-        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-        radius: $GameTokens.radius / 2,
-        overflow: .clip,
+        skin: ResourceTrackSkin,
         hit: .none,
         role: .progressbar,
         a11y_label: label,
@@ -84,10 +93,17 @@ component ResourceTrack(
         ) as export part shield: Skin<Paint> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
-        slot track_overlay(
-            hit_flash: clamp(0.0, hit_flash, 1.0),
-            last_damage_span: last_damage_span,
-        ) {}
+        slot track_overlay(hit_flash: flash, last_damage_span: last_damage_span) {
+            frame(
+                w: 100%,
+                h: .fill,
+                anchor: .top_start,
+                bg: $GameTokens.ink,
+                opacity: $GameTokens.high_contrast ? 0.0 : flash * 0.35,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
     }
 }
 
@@ -117,17 +133,24 @@ export component ResourceBar(
     col &resource(
         skin: HudReadoutSkin(backing: backing),
         w: clamp(0dp, 100%, 280dp * $GameViewportTokens.scale),
-        gap: $GameTokens.space_xs,
+        gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
-        row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_xs) {
-            HudLabel(label: name, font_weight: 700)
+        row(
+            w: .fill,
+            align_x: .space_between,
+            align_y: .baseline,
+            gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+        ) {
+            HudLabel(label: name, w: 1fr, font_weight: 700, line_height: $GameTokens.leading_snug)
             if readout != "" {
                 HudLabel(
                     label: readout,
                     font_numeric: .tabular,
+                    font_weight: 600,
+                    line_height: $GameTokens.leading_snug,
                     direction: .ltr,
-                    color: $GameTokens.muted,
+                    color: $GameTokens.ink,
                 ) as export part readout: Skin<Paint, Typography>
             }
         }
@@ -146,9 +169,7 @@ export component ResourceBar(
             export part current = current: Skin<Paint>
             export part preview = preview: Skin<Paint>
             export part shield = shield: Skin<Paint>
-            fill track_overlay(hit_flash: overlay_flash, last_damage_span: overlay_span) {
-                slot track_overlay(hit_flash: overlay_flash, last_damage_span: overlay_span) {}
-            }
+            export slot track_overlay
         }
     }
 }

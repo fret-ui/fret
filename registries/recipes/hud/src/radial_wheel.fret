@@ -4,6 +4,7 @@ import {
     GameViewportTokens,
     HudButton,
     HudFocusSkin,
+    hud_backing,
     hud_fade_in,
     hud_fade_out,
 } from "@fret_ui/game"
@@ -19,18 +20,21 @@ export struct RadialItem {
     disabled: Bool = false
 }
 
-skin RadialWedgeSkin(unavailable: Bool, cue: HudCueProfile? = null) {
-    bg: $GameTokens.band
+export skin RadialWedgeSkin(unavailable: Bool, cue: HudCueProfile? = null) {
+    bg: hud_backing($GameTokens.band)
+    bg_clip: .padding_box
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
+    corner_smoothing: $GameTokens.radius_smoothing
     color: $GameTokens.ink
+    when .high_contrast { bg_clip: .border_box }
     when .selected && !unavailable {
         bg: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
         border_color: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
         color: $GameTokens.curtain
     }
     when unavailable {
-        bg: $GameTokens.track
+        bg: hud_backing($GameTokens.track)
         border_color: $GameTokens.muted
         color: $GameTokens.muted
         when .high_contrast { border_style: .dashed }
@@ -97,9 +101,11 @@ component RadialMenuView(
         w: diameter * 1dp,
         h: diameter * 1dp,
         skin: HudFocusSkin,
-        bg: $GameTokens.panel,
+        bg: hud_backing($GameTokens.panel),
+        bg_clip: .padding_box,
         border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-        radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.round_radius,
+        radius: $GameTokens.round_radius,
+        corner_smoothing: 0.0,
         overflow: .clip,
         hit: .opaque,
         role: .menu,
@@ -129,6 +135,7 @@ component RadialMenuView(
             phase: .exit,
         )
         as export part wheel: Skin<Paint, Typography, Motion> {
+        when .high_contrast { bg_clip: .border_box }
         on change(id) => {
             // Keyboard confirmation can begin at the menu root, bypassing the sector's read-only flag.
             if id != unavailable_key {
@@ -145,6 +152,7 @@ component RadialMenuView(
                     border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
                     border_style: .dashed,
                     radius: $GameTokens.round_radius,
+                    corner_smoothing: 0.0,
                     hit: .none,
                     a11y: .decorative,
                 )
@@ -184,8 +192,9 @@ component RadialMenuView(
                             font_size: (
                                 size <= 180 ? $GameTokens.font_size.radial_compact : $GameTokens.font_size.radial_label
                             ) * $GameViewportTokens.scale,
+                            font_weight: 600,
                             direction: $view.is_rtl ? .rtl : .ltr,
-                            line_height: 1.15x,
+                            line_height: $GameTokens.leading_tight,
                             max_lines: 1,
                             truncate: true,
                             text_align: .center,
@@ -245,6 +254,9 @@ component RadialMenuView(
                     w: hub_width,
                     h: hub_height * 1dp,
                     anchor: .center,
+                    bg: hud_backing($GameTokens.panel),
+                    radius: $GameTokens.radius,
+                    corner_smoothing: 0.0,
                     color: $GameTokens.ink,
                     overflow: .clip,
                     hit: .none,
@@ -257,12 +269,14 @@ component RadialMenuView(
                         h: .fit,
                         anchor: .center,
                         offset_y: show_hint ? -(hint_line + 0.5) * line_scale * 1dp : 0dp,
-                        bg: $GameTokens.panel,
+                        bg: .transparent,
+                        color: unavailable ? $GameTokens.signal.warning : $GameTokens.ink,
+                        font_weight: 600,
                         direction: $view.is_rtl ? .rtl : .ltr,
                         font_size: (
                             size <= 180 ? $GameTokens.font_size.radial_label : $GameTokens.font_size.radial_value
                         ) * $GameViewportTokens.scale,
-                        line_height: 1.1x,
+                        line_height: $GameTokens.leading_tight,
                         max_lines: 2,
                         overflow_wrap: .anywhere,
                         text_align: .center,
@@ -277,11 +291,12 @@ component RadialMenuView(
                         h: .fit,
                         anchor: .center,
                         offset_y: (hub_line + 0.5) * line_scale * 1dp,
-                        bg: $GameTokens.panel,
+                        bg: .transparent,
                         color: $GameTokens.muted,
+                        font_weight: 500,
                         direction: $view.is_rtl ? .rtl : .ltr,
                         font_size: $GameTokens.font_size.radial_hint * $GameViewportTokens.scale,
-                        line_height: 1.1x,
+                        line_height: $GameTokens.leading_tight,
                         max_lines: 2,
                         overflow_wrap: .anywhere,
                         text_align: .center,
@@ -342,15 +357,13 @@ export component RadialWheel(
             cue: cue,
             feedback: feedback,
         ) as export part wheel = wheel: Skin<Paint, Typography, Motion> {
-            on cancel => emit self::cancel()
+            export on cancel
             on change(id) => {
                 if let selected = id {
                     emit self::select(selected)
                 }
             }
-            fill chip(item: item, dense: dense, relay: true) {
-                slot chip(item: item, dense: dense)
-            }
+            export slot chip
             export part item = item: Skin<Paint, Typography, Motion>
         }
         if show_cancel {

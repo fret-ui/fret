@@ -63,8 +63,6 @@ export component InventorySlotCard(
     cooldown_label: String = t("fret-ui-game-slot-cooldown"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    event activate()
-
     ItemSlotCardRoot(
         rarity: rarity,
         show_rarity: show_rarity,
@@ -90,16 +88,12 @@ export component InventorySlotCard(
         cooldown_label: cooldown_label,
         h: (details != "" ? 6.5rem + 48dp : 5rem + 44dp) * $GameViewportTokens.scale,
         pad: $GameTokens.space_sm * $GameViewportTokens.scale,
-        bg: hud_backing($GameTokens.panel),
-        radius: $GameTokens.radius,
         w: clamp(0dp, max(152dp, 9rem) * $GameViewportTokens.scale, 100%),
         align_y: details == "" ? .center : .start,
         ...root,
     ) as export part root = game_item_slot_root: Skin<Paint, Typography, Motion> {
-        on activate => emit self::activate()
-        fill face => slot face
-        fill content => slot content
-        fill overlay => slot overlay
+        export on activate
+        export slot { face, content, overlay }
         export part { art, label, rarity_badge, details, status, cooldown }
     }
 }
@@ -131,7 +125,9 @@ component InventoryGridCard(
         ) {
             on activate => emit self::activate(view.item.id)
             fill overlay(activation: activation, selected: card_selected) {
-                slot overlay(item: view, activation: activation, selected: card_selected) {}
+                if has_slot(overlay) {
+                    slot overlay(item: view, activation: activation, selected: card_selected) {}
+                }
             }
         }
     }
@@ -155,7 +151,7 @@ export component InventoryGrid(
         label: label,
         pad: 0dp,
         border_width: 0dp,
-        bg: null,
+        bg: .transparent,
         w: clamp(0dp, 6 * card_width + 5 * gap, 100%),
         gap: gap,
         ...root,
@@ -170,7 +166,7 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
-                        fill overlay => slot overlay
+                        export slot overlay
                     }
                 }
             } else {
@@ -182,20 +178,36 @@ export component InventoryGrid(
                         card_width: card_width,
                     ) {
                         on activate(id) => emit self::activate(id)
-                        fill overlay => slot overlay
+                        export slot overlay
                     }
                 }
             }
         }
         if let views = slot_views {
-            scroll_view(w: .fill, h: 2.5rem * $GameViewportTokens.scale, axis: .y) {
-                for view in views key view.item.id {
-                    if selected == view.item.id && view.details != "" {
-                        InventoryGridDetails(h: .fit, label: view.details, color: $GameTokens.muted)
-                            as export part details = game_inventory_grid_details: Skin<
-                                Paint,
-                                Typography,
-                            >
+            if selected != null && len(views) > 0 {
+                scroll_view(w: .fill, h: 2.5rem * $GameViewportTokens.scale, axis: .y) {
+                    for view in views key view.item.id {
+                        if selected == view.item.id && view.details != "" {
+                            InventoryGridDetails(
+                                h: .fit,
+                                label: view.details,
+                                pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
+                                pad_y: 2dp * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_snug,
+                                bg: hud_backing($GameTokens.panel),
+                                border: {
+                                    width: $GameTokens.outline_width,
+                                    color: $GameTokens.outline,
+                                },
+                                radius: $GameTokens.radius,
+                                corner_smoothing: $GameTokens.radius_smoothing,
+                                color: $GameTokens.muted,
+                            )
+                                as export part details = game_inventory_grid_details: Skin<
+                                    Paint,
+                                    Typography,
+                                >
+                        }
                     }
                 }
             }

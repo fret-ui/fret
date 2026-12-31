@@ -10,6 +10,7 @@ import {
     SlotActivation,
     activation_ink,
     slot_activation_with_labels,
+    hud_backing,
 } from "@fret_ui/game"
 
 export enum CrossTrigger { Left, Right }
@@ -53,6 +54,14 @@ struct CrossHotbarFace {
     row: Int
     col: Int
     activation: SlotActivation
+}
+
+skin CrossFaceSlotSkin {
+    ...HudActionSurfaceSkin
+    pad: $GameTokens.space_xs
+    gap: 2dp
+    align_x: .center
+    h: clamp(54dp * $GameViewportTokens.scale, .fit, .unbounded)
 }
 
 fn cross_activation(
@@ -100,15 +109,8 @@ component FaceSlotButton(
     let status = ability != null ? activation.badge : ""
     let description = activation.label == "" ? "" : f", {activation.label}"
     col &trigger(
-        skin: HudActionSurfaceSkin,
+        skin: CrossFaceSlotSkin,
         w: .fill,
-        h: clamp(54dp * $GameViewportTokens.scale, .fit, .unbounded),
-        pad: $GameTokens.space_xs,
-        gap: 2dp,
-        align_x: .center,
-        bg: $GameTokens.band,
-        border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-        radius: $GameTokens.radius / 2,
         a11y_label: f"{glyph}, {name}, {label}{description}",
         role: .button,
         disabled: !activation.enabled,
@@ -133,12 +135,27 @@ component FaceSlotButton(
                                 a11y: .decorative,
                             ) as export part art: Skin<Paint>
                         } else {
-                            HudLabel(
-                                label: glyph,
+                            row(
                                 key: "slot-glyph",
+                                w: clamp(1.1rem * $GameViewportTokens.scale, .fit, 100%),
+                                h: clamp(1.1rem * $GameViewportTokens.scale, .fit, .unbounded),
+                                pad_x: $GameTokens.space_xs,
+                                align_x: .center,
+                                align_y: .center,
+                                bg: hud_backing($GameTokens.curtain),
+                                border: {
+                                    width: $GameTokens.outline_width,
+                                    color: selected && activation.enabled ? $GameTokens.accent : $GameTokens.outline,
+                                },
+                                radius: $GameTokens.round_radius,
+                                corner_smoothing: 0.0,
+                                color: selected && activation.enabled ? $GameTokens.accent : activation.enabled ? $GameTokens.ink : $GameTokens.muted,
+                                font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_none,
                                 font_weight: 700,
-                                text_align: .center,
-                            ) as export part binding: Skin<Paint, Typography>
+                            ) as export part binding: Skin<Paint, Typography> {
+                                text(glyph, text_align: .center, truncate: true, a11y: .decorative)
+                            }
                         }
                     }
                     HudLabel(
@@ -146,14 +163,17 @@ component FaceSlotButton(
                         direction: $view.is_rtl ? .rtl : .ltr,
                         key: "slot-label",
                         text_align: .center,
+                        line_height: $GameTokens.leading_tight,
                         color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     ) as export part label: Skin<Paint, Typography>
-                    frame(w: .fill, h: clamp(1rem, .fit, .unbounded), align_y: .center) {
+                    frame(w: .fill, h: clamp(0.75rem, .fit, .unbounded), align_y: .center) {
                         text(
                             status,
                             key: "slot-status",
                             direction: $view.is_rtl ? .rtl : .ltr,
                             text_align: .center,
+                            font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                            line_height: $GameTokens.leading_tight,
                             color: activation.enabled ? activation_ink(activation.reason) : mix_color(
                                 activation_ink(activation.reason),
                                 $GameTokens.muted,
@@ -166,8 +186,15 @@ component FaceSlotButton(
                     }
                     if let charges = extra?.charges {
                         if let maximum = extra?.max_charges {
-                            text(f"{charges}/{maximum}", direction: .ltr, font_numeric: .tabular)
-                                as export part charges: Skin<Paint, Typography>
+                            text(
+                                f"{charges}/{maximum}",
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                pad_top: 2dp,
+                                font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
+                                line_height: $GameTokens.leading_tight,
+                                font_weight: 600,
+                            ) as export part charges: Skin<Paint, Typography>
                             if charges > 0 && charges < maximum && (extra?.recharge ?? 0.0) > 0.0 {
                                 HudProgress(
                                     label: label,
@@ -203,14 +230,9 @@ component FaceAction(
     activation: SlotActivation,
     selected: Bool,
 ) {
-    event activate(RowKey)
-
     col(w: .fill) {
         if let occupant = ability {
             for entry in [occupant] key entry.id {
-                let _face_item = entry
-                let _face_activation = activation
-                let _face_selected = selected
                 FaceSlotButton(
                     ability: entry,
                     extra: extra,
@@ -222,35 +244,12 @@ component FaceAction(
                     activation: activation,
                     selected: selected,
                 ) {
-                    export part binding = binding
-                    export part label = label
-                    export part status = status
-                    export part art = art
-                    export part cooldown = cooldown
-                    export part charges = charges
-                    export part recharge = recharge
-                    on activate(id) => emit self::activate(id)
-                    fill content(item: _face_item, relay: true) {
-                        slot content(item: _face_item)
-                    }
-                    fill face(
-                        item: _face_item,
-                        activation: _face_activation,
-                        selected: _face_selected,
-                        relay: true,
-                    ) {
-                        slot face(
-                            item: _face_item,
-                            activation: _face_activation,
-                            selected: _face_selected,
-                        )
-                    }
+                    export part { binding, label, status, art, cooldown, charges, recharge }
+                    export on activate
+                    export slot { content, face }
                 }
             }
         } else {
-            let _face_item: CrossHotbarAction? = null
-            let _face_activation = activation
-            let _face_selected = selected
             FaceSlotButton(
                 ability: null,
                 extra: extra,
@@ -262,29 +261,9 @@ component FaceAction(
                 activation: activation,
                 selected: selected,
             ) {
-                export part binding = binding
-                export part label = label
-                export part status = status
-                export part art = art
-                export part cooldown = cooldown
-                export part charges = charges
-                export part recharge = recharge
-                on activate(id) => emit self::activate(id)
-                fill content(item: _face_item, relay: true) {
-                    slot content(item: _face_item)
-                }
-                fill face(
-                    item: _face_item,
-                    activation: _face_activation,
-                    selected: _face_selected,
-                    relay: true,
-                ) {
-                    slot face(
-                        item: _face_item,
-                        activation: _face_activation,
-                        selected: _face_selected,
-                    )
-                }
+                export part { binding, label, status, art, cooldown, charges, recharge }
+                export on activate
+                export slot { content, face }
             }
         }
     }
@@ -444,16 +423,19 @@ export component CrossHotbar(
                 w: 190dp * $GameViewportTokens.scale,
                 pad: $GameTokens.space_sm,
                 gap: $GameTokens.space_xs,
-                bg: current ? $GameTokens.local_row : $GameTokens.panel,
+                bg: current ? $GameTokens.local_row : hud_backing($GameTokens.panel),
+                bg_clip: .padding_box,
                 border: {
                     width: $GameTokens.outline_width,
                     color: current ? $GameTokens.accent : $GameTokens.outline,
                 },
                 radius: $GameTokens.radius,
+                corner_smoothing: $GameTokens.radius_smoothing,
                 role: .group,
                 a11y_label: title,
                 aria_current: current,
             ) {
+                when .high_contrast { bg_clip: .border_box }
                 // Below the widest bank (TV), cap the preferred width to the local flow.
                 when container.w < 285dp { w: clamp(0dp, 190dp * $GameViewportTokens.scale, 100%) }
                 HudLabel(
@@ -480,9 +462,6 @@ export component CrossHotbar(
                         ]
                     }
                     for cell in faces key cell.key {
-                        let _face_item = cell.ability
-                        let _face_activation = cell.activation
-                        let _face_selected = current
                         // A scaled text face needs a whole bank row for its status and charges.
                         let large_text = $view.text_a11y_scale > 1.5
                         frame(
@@ -502,29 +481,17 @@ export component CrossHotbar(
                                 activation: cell.activation,
                                 selected: current,
                             ) {
-                                export part binding = binding
-                                export part label = label
-                                export part status = status
-                                export part art = art
-                                export part cooldown = cooldown
-                                export part charges = charges
-                                export part recharge = recharge
+                                export part {
+                                    binding,
+                                    label,
+                                    status,
+                                    art,
+                                    cooldown,
+                                    charges,
+                                    recharge,
+                                }
                                 on activate(id) => emit self::activate(trigger, id)
-                                fill content(item: _face_item, relay: true) {
-                                    slot content(item: _face_item)
-                                }
-                                fill face(
-                                    item: _face_item,
-                                    activation: _face_activation,
-                                    selected: _face_selected,
-                                    relay: true,
-                                ) {
-                                    slot face(
-                                        item: _face_item,
-                                        activation: _face_activation,
-                                        selected: _face_selected,
-                                    )
-                                }
+                                export slot { content, face }
                             }
                         }
                     }
