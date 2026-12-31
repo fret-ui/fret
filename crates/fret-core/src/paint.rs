@@ -1713,7 +1713,9 @@ fn extract_impl<const PUBLIC: bool>(
                 cursors.pop();
             }
             if ctx.clip.is_some()
-                && let Some(cursor) = bands.enter(index, ctx, 2.0 / scale_factor)
+                && index > 0
+                && let Some(cursor) =
+                    bands.enter(order[index - 1].id, index, ctx, 2.0 / scale_factor)
             {
                 cursors.push(cursor);
             }
@@ -1754,7 +1756,7 @@ fn extract_impl<const PUBLIC: bool>(
         if (node.cache_candidate
             || (end <= root_end
                 && SubtreeCache::lazy_candidate(root_end, end - index)
-                && !bands.indexed(index + 1)))
+                && !bands.indexed(id)))
             && !*bypass_subtrees
             && preview.is_none()
             && capture.is_none()

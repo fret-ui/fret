@@ -28,7 +28,7 @@ pub(in super::super) struct ClipChildBands {
     #[cfg(test)]
     evaluations: usize,
     stack: Vec<PaintFrame>,
-    groups: rustc_hash::FxHashMap<usize, ClipGroup>,
+    groups: rustc_hash::FxHashMap<NodeId, ClipGroup>,
 }
 
 // Group starts are absolute. Row offsets are relative to the group, so
@@ -65,6 +65,7 @@ struct PaintFrame {
     band: BandFrame<LocalKey>,
     index: usize,
     clipped: bool,
+    in_group: bool,
     indexed: bool,
 }
 
@@ -110,7 +111,7 @@ impl ClipChildBands {
             geometry: tree.surface_geometry_revision(root),
             layout: tree.surface_layout_revision(root),
             ink_extent: tree.surface_paint_revision(root).ink_extent,
-            global: tree.global_paint_revision(),
+            global: tree.global_ink_revision(),
             scale_bits: scale.to_bits(),
             root_font_size_bits: tree.layout_font_size(root).to_bits(),
             snapped: tree.screen_snap(root).is_some(),
@@ -150,9 +151,10 @@ impl ClipChildBands {
         let surface = tree.layout_surface_root(root);
         // Preorder gives us the end of each branch. Close frames bottom-up so
         // nested groups consume the same child envelope as their parent.
-        let mut indexed_nodes = nodes.len();
+        let mut indexed_nodes = 0;
         let mut i = 0;
         while let Some(node) = nodes.get(i) {
+            indexed_nodes += 1;
             let id = node.id;
             let clipped = self.stack.last().is_some_and(|p| p.clipped)
                 || tree.styles.clip_axes(id).contains(&true)
@@ -168,7 +170,7 @@ impl ClipChildBands {
                 size: [rect.width, rect.height],
                 nodes: node.end - i,
             });
-            let previous = key.and_then(|key| {
+            if let Some(key) = key {
                 let parent = self.stack.last().filter(|_| local);
                 self.spans.insert(
                     id,
@@ -177,36 +179,24 @@ impl ClipChildBands {
                         start: i - parent.map_or(0, |p| p.index),
                         revision: key.revision,
                     },
-                )
-            });
+                );
+            }
+            // Only descendants of an index contribute envelopes. A scroll
+            // clip alone does not consume any child intervals.
+            let in_group = self.stack.last().is_some_and(|p| p.in_group || p.indexed);
             let mut reuse = false;
             if indexed {
-                // Move an intact index with its viewport. A different group
-                // may already have claimed its old position in this pass.
-                if let Some(old) = previous
-                    && old.group.is_none()
-                    && old.start != i
-                    && self
-                        .groups
-                        .get(&(old.start + 1))
-                        .is_some_and(|g| !g.active && g.key == key)
-                    && let Some(group) = self.groups.remove(&(old.start + 1))
-                {
-                    self.groups.insert(i + 1, group);
-                }
-                let group = self.groups.entry(i + 1).or_default();
+                let group = self.groups.entry(id).or_default();
                 group.active = true;
                 // Nested groups must contribute their envelopes to the outer
                 // group. Only a standalone index can skip this bottom-up walk.
-                reuse = reuse_groups && group.key == key && !self.stack.iter().any(|p| p.indexed);
-                if reuse {
-                    indexed_nodes -= node.end - i - 1;
-                } else {
+                reuse = reuse_groups && group.key == key && !in_group;
+                if !reuse {
                     group.key = key;
                     group.starts.clear();
                     group.intervals.clear();
                     if let Some(parent) = self.stack.iter().rev().find(|p| p.indexed)
-                        && let Some(outer) = self.groups.get_mut(&(parent.index + 1))
+                        && let Some(outer) = self.groups.get_mut(&nodes[parent.index].id)
                     {
                         outer.key = None;
                     }
@@ -219,7 +209,7 @@ impl ClipChildBands {
                 key.filter(|_| local),
                 rect,
                 |rect| {
-                    if !clipped {
+                    if !in_group {
                         return None;
                     }
                     #[cfg(test)]
@@ -233,6 +223,7 @@ impl ClipChildBands {
                 band,
                 index: i,
                 clipped,
+                in_group,
                 indexed: indexed && !reuse,
             });
             i = if cached || reuse { node.end } else { i + 1 };
@@ -243,13 +234,13 @@ impl ClipChildBands {
                     self.stack.last_mut().map(|p| &mut p.band),
                 );
                 if frame.indexed {
-                    let group = self.groups.entry(frame.index + 1).or_default();
+                    let group = self.groups.entry(nodes[frame.index].id).or_default();
                     group.starts.push(i - (frame.index + 1));
                     crate::spatial::shrink_sparse(&mut group.starts);
                     group.intervals.finish();
                 }
                 if let Some(parent) = self.stack.last().filter(|p| p.indexed) {
-                    let group = self.groups.entry(parent.index + 1).or_default();
+                    let group = self.groups.entry(nodes[parent.index].id).or_default();
                     group.starts.push(frame.index - (parent.index + 1));
                     group.intervals.push(edges);
                 }
@@ -262,17 +253,18 @@ impl ClipChildBands {
         indexed_nodes
     }
 
-    pub(in super::super) fn indexed(&self, first_child: usize) -> bool {
-        self.groups.contains_key(&first_child)
+    pub(in super::super) fn indexed(&self, id: NodeId) -> bool {
+        self.groups.contains_key(&id)
     }
 
     pub(in super::super) fn enter(
         &self,
+        owner: NodeId,
         index: usize,
         ctx: super::super::PaintContext,
         pad: f32,
     ) -> Option<ClipCursor> {
-        let group = self.groups.get(&index)?;
+        let group = self.groups.get(&owner)?;
         let clip = ctx.clip?;
         let [1., 0., 0., 1., _, dy] = ctx.space.world.affine()?.to_cols_array() else {
             return None;
@@ -281,7 +273,8 @@ impl ClipChildBands {
         let fringe = pad + y.abs() * f32::EPSILON * 4.;
         let visible = group.intervals.window(y - fringe, y + clip.height + fringe);
         Some(ClipCursor {
-            key: index,
+            owner,
+            start: index,
             end: index + *group.starts.last()?,
             visible,
             child: 0,
@@ -291,7 +284,8 @@ impl ClipChildBands {
 
 #[derive(Debug)]
 pub(in super::super) struct ClipCursor {
-    key: usize,
+    owner: NodeId,
+    start: usize,
     pub(in super::super) end: usize,
     visible: Range<usize>,
     child: usize,
@@ -305,8 +299,8 @@ impl ClipCursor {
         bands: &ClipChildBands,
         index: usize,
     ) -> (usize, usize) {
-        let group = &bands.groups[&self.key];
-        if self.key + group.starts[self.child] != index {
+        let group = &bands.groups[&self.owner];
+        if self.start + group.starts[self.child] != index {
             return (index, 0);
         }
         let mut next = self.child;
@@ -325,7 +319,7 @@ impl ClipCursor {
         }
         let skipped = next - self.child;
         self.child = (next + 1).min(group.starts.len() - 1);
-        (self.key + group.starts[next], skipped)
+        (self.start + group.starts[next], skipped)
     }
 }
 
@@ -435,7 +429,7 @@ impl UiTree {
         (self.emits_paint_scope(id), self.band_decoration_outset(id))
     }
 
-    pub(crate) fn emits_paint_scope(&self, id: NodeId) -> bool {
+    fn emits_paint_scope(&self, id: NodeId) -> bool {
         let flags = self.styles.flags[id];
         flags.isolation == Isolation::Isolate
             || flags.opacity < 1.
@@ -444,10 +438,10 @@ impl UiTree {
             || self.layer_blend_mode(id) != BlendMode::SrcOver
             || self.layer_effect(id).is_some()
             || self.styles.backdrop_blur(id).is_some()
-            || self.styles.decoration(id).is_some_and(|d| {
-                d.shadows.iter().any(|s| !s.inset)
-                    || (d.ring_width > 0.0 && d.ring_color.a > 0.0 && d.ring_offset < 0.0)
-            })
+            || self
+                .styles
+                .decoration(id)
+                .is_some_and(|d| d.ring_width > 0.0 && d.ring_color.a > 0.0 && d.ring_offset < 0.0)
     }
 
     // Reserve the entire ring even when its current ink is transparent. Color
@@ -1023,8 +1017,8 @@ fn reordered_rows_reuse_local_bands_and_match_a_cold_walk() {
         let order = &cache.orders[&key];
         let mut cold = ClipChildBands::default();
         cold.refresh(tree, root, &order.nodes, 1., text.font_scope());
-        let actual = &order.bands.groups[&1];
-        let expected = &cold.groups[&1];
+        let actual = &order.bands.groups[&root];
+        let expected = &cold.groups[&root];
         assert_eq!(actual.starts, expected.starts);
         assert_eq!(actual.intervals, expected.intervals);
         if expect_hit {
@@ -1155,7 +1149,10 @@ mod local_band_tests {
                 .refresh(&self.tree, self.root, &order.nodes, 1., fonts);
             let mut cold = ClipChildBands::default();
             cold.refresh(&self.tree, self.root, &order.nodes, 1., fonts);
-            assert_eq!(order.bands.groups[&1].intervals, cold.groups[&1].intervals);
+            assert_eq!(
+                order.bands.groups[&self.root].intervals,
+                cold.groups[&self.root].intervals
+            );
         }
 
         fn warm(&mut self) {
@@ -1181,11 +1178,11 @@ mod local_band_tests {
             .unwrap();
         scene.warm();
         let bounds = scene.tree.bounds(scene.leaf);
-        let before = scene.order.bands.groups[&1].intervals.clone();
+        let before = scene.order.bands.groups[&scene.root].intervals.clone();
         scene.layout(100., 40.);
         assert_eq!(scene.tree.bounds(scene.leaf), bounds);
         scene.refresh();
-        assert_ne!(scene.order.bands.groups[&1].intervals, before);
+        assert_ne!(scene.order.bands.groups[&scene.root].intervals, before);
     }
 
     #[test]
@@ -1194,7 +1191,10 @@ mod local_band_tests {
         scene.warm();
         assert!(scene.tree.set_screen_pixel_grid(scene.root, 1., [0.; 2]));
         scene.refresh();
-        assert_eq!(scene.order.bands.groups[&1].intervals.exceptions(), &[2]);
+        assert_eq!(
+            scene.order.bands.groups[&scene.root].intervals.exceptions(),
+            &[2]
+        );
     }
 
     #[test]
@@ -1220,7 +1220,7 @@ mod local_band_tests {
             .unwrap();
         scene.warm();
         let bounds = scene.tree.bounds(scene.row);
-        let before = scene.order.bands.groups[&1].intervals.clone();
+        let before = scene.order.bands.groups[&scene.root].intervals.clone();
         let content = scene.tree.content_bounds(scene.row);
         let child = scene.tree.local_bounds(scene.leaf);
         scene.layout(150., 12.);
@@ -1228,7 +1228,7 @@ mod local_band_tests {
         assert_eq!(scene.tree.local_bounds(scene.leaf), child);
         assert_ne!(scene.tree.content_bounds(scene.row), content);
         scene.refresh();
-        assert_ne!(scene.order.bands.groups[&1].intervals, before);
+        assert_ne!(scene.order.bands.groups[&scene.root].intervals, before);
     }
 
     #[test]
@@ -1247,7 +1247,8 @@ mod local_band_tests {
             scene.refresh();
             scene.tree.ink_extent_changed(scene.root);
             scene.refresh();
-            assert_eq!(scene.order.bands.evaluations, BAND_THRESHOLD);
+            // The one cached row and the index owner require no evaluation.
+            assert_eq!(scene.order.bands.evaluations, BAND_THRESHOLD - 1);
         }
     }
 }

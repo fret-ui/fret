@@ -750,6 +750,12 @@ pub(super) struct LayoutCaches {
     pub(super) reference_flex: bool,
     #[cfg(test)]
     pub(super) fast_flex: usize,
+    #[cfg(test)]
+    probes: usize,
+    #[cfg(test)]
+    text_misses: usize,
+    #[cfg(test)]
+    misses: usize,
     flex_lines: Vec<Vec<single_line::Item>>,
     fixed: SecondaryMap<NodeId, FixedResults>,
     results: Interned<LeafResult>,
@@ -1648,6 +1654,11 @@ impl Solve<'_> {
     }
 
     fn layout_node(&mut self, id: TaffyId, node: NodeId, input: LayoutInput) -> LayoutOutput {
+        #[cfg(test)]
+        {
+            self.caches.misses += 1;
+            self.caches.text_misses += usize::from(matches!(self.kinds[node], NodeKind::Text(_)));
+        }
         // A flex/grid parent consults the child style before compute_child_layout.
         // Install handles before that first read, also for fixed-size leaves.
         if !self.layout_calcs.is_empty() {
@@ -1960,8 +1971,15 @@ impl Solve<'_> {
             return false;
         };
         let style = self.outer_style(node);
+        let fixed = fixed_size(style);
+        // A non-fixed leaf cannot contain descendant edits. Reject it before
+        // walking the ancestor chain for forwarded baseline dependencies.
+        let leaf = self.children(taffy_id(node)).is_empty();
+        if !fixed && leaf {
+            return false;
+        }
         let parent_style = self.container_style(parent);
-        if style.contain == Contain::LAYOUT && fixed_size(style) {
+        if style.contain == Contain::LAYOUT && fixed {
             // Layout containment suppresses overflow and baselines, not the
             // min-content contribution of an in-flow flex item.
             return flex_minimum_is_independent(style, parent_style);
@@ -1974,7 +1992,7 @@ impl Solve<'_> {
         {
             return false;
         }
-        if fixed_size(style)
+        if fixed
             && (style.position.is_out_of_flow()
                 || self.flags[parent].display() == Display::Flex
                     && style.flex_shrink == 0.0
@@ -1986,20 +2004,17 @@ impl Solve<'_> {
         // A final flex allocation alone is not proof: both the basis and
         // automatic minimum can depend on descendants. Use the same supply
         // proof as container queries and exclude intrinsic minimums.
-        if axes != [true; 2]
-            || self.authored.layout_aspect_ratio(node).is_some()
-            || self.children(taffy_id(node)).is_empty()
-        {
+        if axes != [true; 2] || self.authored.layout_aspect_ratio(node).is_some() || leaf {
             return false;
         }
         let clipped = self.flags[node].clip_axes() == [true; 2];
         match parent_style.display {
             TaffyDisplay::Flex => {
                 flex_minimum_is_independent(style, parent_style)
-                    && (clipped || style.flex_basis.into_option().is_some() || fixed_size(style))
+                    && (clipped || style.flex_basis.into_option().is_some() || fixed)
             }
             TaffyDisplay::Grid => {
-                fixed_size(style)
+                fixed
                     || matches!(
                         self.flags[parent].topology,
                         Some(
@@ -2354,7 +2369,21 @@ mod single_line {
             let base = basis
                 .unwrap_or_else(|| probe(natural, cross_space, parent))
                 .max(pb);
+            // The automatic minimum is capped by the specified main size.
+            // An inflexible item whose basis already covers that cap cannot
+            // be raised by its contents or participate in redistribution.
+            // Intrinsic contributions with margins still need the exact clamp
+            // after the add/subtract round trip in the flex fraction below.
+            let fixed_basis = grow == 0.
+                && shrink == 0.
+                && (self.inner.width.is_some()
+                    || self.available.width.is_definite()
+                    || margin.width == 0.)
+                && size.width.is_some_and(|preferred| preferred <= base);
             let minimum = min.width.or(scroll_main.then_some(0.)).unwrap_or_else(|| {
+                if fixed_basis {
+                    return floor;
+                }
                 probe(AvailableSpace::MinContent, cross_space, parent)
                     .maybe_min(size.width)
                     .maybe_min(max.width)
@@ -3127,6 +3156,10 @@ impl Solve<'_> {
     }
 
     fn compute_node(&mut self, id: TaffyId, node: NodeId, mut input: LayoutInput) -> LayoutOutput {
+        #[cfg(test)]
+        {
+            self.caches.probes += 1;
+        }
         if node == self.root && !self.layout_calcs.is_empty() {
             self.project_border_lengths(node);
         }
@@ -3744,5 +3777,111 @@ and here"
         });
         assert!(tree.layout.caches.fast_flex >= 16 * 201);
         assert_eq!(report.count_total, 0, "{report:?}");
+    }
+
+    #[test]
+    fn fixed_flex_cells_reuse_layout_across_resize() {
+        use crate::layout::AxisSizing;
+        const ROWS: usize = 64;
+        let build = || {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Percent(100.);
+                    s.flex_direction = FlexDirection::Column;
+                    s.overflow_y = Overflow::Scroll;
+                }),
+            );
+            for _ in 0..ROWS {
+                let row = tree
+                    .spawn_child(
+                        root,
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| {
+                            s.width = Length::Percent(100.);
+                            s.height = Length::Px(52.);
+                            s.flex_direction = FlexDirection::Row;
+                            s.flex_shrink = 0.;
+                        }),
+                    )
+                    .unwrap();
+                for w in [116., 300., 160., 0., 120.] {
+                    let kind = if w == 0. || w == 300. {
+                        NodeKind::Box
+                    } else {
+                        NodeKind::Text("Pending".into())
+                    };
+                    let cell = tree
+                        .spawn_child(
+                            row,
+                            kind,
+                            NodeStyle::default().with(|s| {
+                                s.w = Some(if w == 0. {
+                                    AxisSizing::Fr(1.)
+                                } else {
+                                    AxisSizing::Length(Length::Px(w))
+                                });
+                            }),
+                        )
+                        .unwrap();
+                    if w == 300. {
+                        tree.spawn_child(
+                            cell,
+                            NodeKind::Box,
+                            NodeStyle::default().with(|s| {
+                                s.width = Length::Px(28.);
+                                s.height = Length::Px(28.);
+                            }),
+                        )
+                        .unwrap();
+                        tree.spawn_child(
+                            cell,
+                            NodeKind::Text("Account".into()),
+                            NodeStyle::default(),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            tree
+        };
+        let mut tree = build();
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(ttf_noto_sans::REGULAR);
+        for (pass, size) in [[1280., 800.], [1200., 720.], [1250., 720.], [1280., 800.]]
+            .into_iter()
+            .enumerate()
+        {
+            let before = text.shape_count();
+            let metrics = ViewportMetrics::new(size);
+            tree.layout(LayoutPass::new(metrics).with_text(&mut text, 1.));
+            let c = &mut tree.layout.caches;
+            if pass == 0 {
+                assert!(c.probes <= 1 + ROWS * 11, "{} cold probes", c.probes);
+            } else {
+                // Only the root, rows and fractional cells need new layouts.
+                assert!(c.probes <= 1 + ROWS * 6, "{} resize probes", c.probes);
+                assert!(c.misses <= 1 + ROWS * 2, "{} cache misses", c.misses);
+                assert_eq!(c.text_misses, 0);
+                assert_eq!(text.shape_count(), before);
+            }
+            c.probes = 0;
+            c.misses = 0;
+            c.text_misses = 0;
+            let mut reference = build();
+            reference.layout.caches.reference_flex = true;
+            let mut cold = TextLayoutCache::new();
+            cold.register_font_bytes(ttf_noto_sans::REGULAR);
+            reference.layout(LayoutPass::new(metrics).with_text(&mut cold, 1.));
+            for id in tree.node_ids() {
+                assert_eq!(
+                    tree.layout.nodes[id].measured, reference.layout.nodes[id].measured,
+                    "{size:?} {id:?}"
+                );
+                assert_eq!(tree.bounds(id), reference.bounds(id));
+            }
+        }
     }
 }

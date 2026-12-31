@@ -892,6 +892,7 @@ tree_columns! {
         paint_mutation_rev: u64,
         paint_rev_observed: std::sync::atomic::AtomicBool,
         global_paint_rev: u64,
+        global_ink_rev: u64,
         pub(crate) state_attr_names: crate::state::StateAttrNames,
         pub(crate) visual_links: crate::state::VisualLinks,
         paint_order_revision: u64,
@@ -2942,7 +2943,18 @@ impl UiTree {
 
     /// Shared inputs such as lexical theme tables can affect disjoint paint branches.
     pub(crate) fn invalidate_global_paint(&mut self) {
+        self.invalidate_paint_content();
+        self.global_ink_rev = self.global_paint_rev;
+    }
+
+    /// Invalidate shared command inputs when ink is unchanged or all affected
+    /// geometry readers have already invalidated their own paths.
+    fn invalidate_paint_content(&mut self) {
         self.global_paint_rev = next_identity();
+    }
+
+    pub(crate) fn global_ink_revision(&self) -> u64 {
+        self.global_ink_rev
     }
 
     /// Retained paint stamps advance independently of the transient dirty queue.

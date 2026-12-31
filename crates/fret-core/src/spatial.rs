@@ -987,15 +987,31 @@ impl<K: Default + PartialEq> BandFrame<K> {
         evaluate: impl FnOnce(Rect) -> Option<[f32; 2]>,
     ) -> (Self, bool) {
         let local = key.map(|key| (key, std::mem::take(&mut rect.y)));
-        let cached = local.as_ref().and_then(|(key, _)| cache.get(&id)?.get(key));
-        let edges = cached.or_else(|| evaluate(rect));
+        // A hit is already complete. Translate it once and avoid looking up
+        // the same row again to remember it when the frame closes.
+        if let Some((key, y)) = &local
+            && let Some(edges) = cache.get(&id).and_then(|bands| bands.get(key))
+        {
+            return (
+                Self {
+                    local: None,
+                    nested: indexed,
+                    envelope: Envelope {
+                        y: *y,
+                        edges: Some(edges.map(|edge| edge + y)),
+                    },
+                },
+                true,
+            );
+        }
+        let edges = evaluate(rect);
         (
             Self {
                 local,
                 nested: indexed,
                 envelope: Envelope { y: rect.y, edges },
             },
-            cached.is_some(),
+            false,
         )
     }
 

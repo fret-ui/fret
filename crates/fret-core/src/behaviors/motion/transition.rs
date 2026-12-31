@@ -725,8 +725,12 @@ impl UiTree {
     }
 
     pub(super) fn remove_shadow_entry(&mut self, id: NodeId, inset: bool) -> bool {
+        let ink = self.band_ink_key(id);
         let removed = self.styles.remove_primary_shadow(id, inset);
         if removed {
+            if ink != self.band_ink_key(id) {
+                self.ink_extent_changed(id);
+            }
             self.mark_dirty(id, DirtyFlags::PAINT);
         }
         removed
