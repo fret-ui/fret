@@ -146,10 +146,8 @@ export(package) skin StudioAssetGridHeaderSkin {
     gap: $StudioTokens.space.sm
     align_y: .center
     bg: $StudioTokens.surface.section
-    border_bottom: {
-        width: $StudioTokens.border.divider_width,
-        color: $StudioTokens.border.separator,
-    }
+    border_bottom_width: $StudioTokens.border.divider_width
+    border_color: $StudioTokens.border.default
 }
 
 component AssetTileBody(

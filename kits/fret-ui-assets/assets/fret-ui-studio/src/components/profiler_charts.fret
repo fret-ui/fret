@@ -24,13 +24,67 @@ export struct FrameHistoryView {
     lines: List<FrameBudget> = []
 }
 
-skin ChartSurface {
+export skin StudioChartSurfaceSkin {
     w: 1fr
     pad: $StudioTokens.space.md
     gap: $StudioTokens.space.sm
     text_style: $StudioTokens.font.body
     color: $StudioTokens.text.primary
     bg: $StudioTokens.surface.panel
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.md
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.default }
+    when .high_contrast { bg_clip: .border_box }
+}
+
+export skin StudioChartPlotSkin {
+    bg: $StudioTokens.surface.viewport
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.sm
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: { width: $StudioTokens.border.hairline_width, color: $StudioTokens.border.subtle }
+    overflow: .clip
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: $StudioTokens.border.strong
+    }
+}
+
+export skin StudioChartMetricSkin {
+    font_numeric: .tabular
+    direction: .ltr
+    font_size: $StudioTokens.font.size_sm
+    color: $StudioTokens.text.secondary
+}
+
+export skin StudioFlameSpanSkin(selected: Bool = false, alternate: Bool = false) {
+    bg: selected ? $StudioTokens.accent.primary : alternate ? $StudioTokens.surface.panel : $StudioTokens.surface.control
+    bg_clip: .padding_box
+    radius: $StudioTokens.radius.xs
+    corner_smoothing: $StudioTokens.radius.smoothing
+    border: {
+        width: $StudioTokens.border.hairline_width,
+        color: selected ? $StudioTokens.accent.primary : $StudioTokens.border.default,
+    }
+    @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+    when .pressed && !selected {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    else when .hover && !selected { bg: $StudioTokens.surface.hover }
+    when .focus_visible {
+        outline: {
+            width: $StudioTokens.focus.width,
+            offset: -$StudioTokens.focus.width,
+            color: selected ? $StudioTokens.text.on_accent : $StudioTokens.focus.color,
+        }
+    }
+    when .high_contrast {
+        bg_clip: .border_box
+        border_color: selected ? $StudioTokens.text.on_accent : $StudioTokens.border.strong
+    }
+    when .reduced_motion || .high_contrast { @transition(prop: .bg, duration: 0ms, curve: .linear) }
 }
 
 component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, selected: Bool) wraps headless::Button {
@@ -47,13 +101,25 @@ component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, se
         tab_index: -1,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        when selected { border_top: { width: 2px, color: $StudioTokens.accent.text } }
-        when .pressed { bg: $StudioTokens.surface.pressed }
-        when .hover && !.pressed { bg: $StudioTokens.surface.hover }
+        @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
+        when selected {
+            bg: with_alpha($StudioTokens.accent.primary, 0.14)
+            border_top: { width: 2px, color: $StudioTokens.accent.text }
+        }
+        when .pressed {
+            bg: $StudioTokens.surface.pressed
+            @transition(prop: .bg, duration: 0ms, curve: .linear)
+        }
+        else when .hover { bg: $StudioTokens.surface.hover }
+        when .reduced_motion || .high_contrast {
+            @transition(prop: .bg, duration: 0ms, curve: .linear)
+        }
         frame(
             w: 92%,
             h: plot_height * bar.height,
             bg: bar.over ? $StudioTokens.status.warning : $StudioTokens.accent.primary,
+            radius_top: $StudioTokens.radius.xs,
+            corner_smoothing: 0.0,
             anchor: .bottom_center,
             hit: .none,
             a11y: .decorative,
@@ -72,25 +138,33 @@ export component FrameHistoryBarChart(
 ) {
     state sample_index: Int = 0
     let active = clamp(0, sample_index, max(0, len(view.bars) - 1))
-    col(skin: ChartSurface, ...root, a11y_label: label) as export part chart: Skin<Paint> {
-        flow(w: 1fr, wrap: true, gap: $StudioTokens.space.md, align_y: .center) {
+    col(skin: StudioChartSurfaceSkin, ...root, a11y_label: label)
+        as export part chart: Skin<Paint> {
+        flow(
+            w: 1fr,
+            wrap: true,
+            gap_x: $StudioTokens.space.lg,
+            gap_y: $StudioTokens.space.xs,
+            align_y: .center,
+        ) {
             text(label, font_weight: 600)
             for line, index in view.lines key index {
-                text(
-                    f"{line.ms:.2} ms",
-                    color: $StudioTokens.text.secondary,
-                    direction: .ltr,
-                    font_numeric: .tabular,
-                )
+                row(gap: $StudioTokens.space.sm, align_y: .center, direction: .ltr) {
+                    frame(
+                        w: 8dp,
+                        h: 2px,
+                        radius: $StudioTokens.radius.xs,
+                        corner_smoothing: 0.0,
+                        bg: index == 0 ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
+                        hit: .none,
+                        a11y: .decorative,
+                    ) {}
+                    text(f"{line.ms:.2} ms", skin: StudioChartMetricSkin)
+                }
             }
         }
-        stack(
-            w: 1fr,
-            h: plot_height + 1.5rem,
-            direction: .ltr,
-            bg: $StudioTokens.surface.input,
-            overflow: .clip,
-        ) as export part plot: Skin<Paint> {
+        stack(w: 1fr, h: plot_height + 1.5rem, direction: .ltr, skin: StudioChartPlotSkin)
+            as export part plot: Skin<Paint> {
             for bar, index in view.bars key bar.frame {
                 let summary = f"#{bar.frame}   {bar.ms:.2} ms"
                 FrameSample &sample(
@@ -105,18 +179,33 @@ export component FrameHistoryBarChart(
                     summary,
                     key: "frame_sample_tooltip",
                     w: clamp(0dp, .fit, 100%),
+                    direction: .ltr,
                     text_align: .center,
                     overflow_wrap: .anywhere,
                     anchor: .top_center,
+                    offset_y: 2dp,
                     pad_x: $StudioTokens.space.sm,
+                    pad_y: $StudioTokens.space.xs,
+                    radius: $StudioTokens.radius.sm,
+                    corner_smoothing: $StudioTokens.radius.smoothing,
                     bg: $StudioTokens.accent.subtle,
+                    bg_clip: .padding_box,
+                    border: {
+                        width: $StudioTokens.border.hairline_width,
+                        color: $StudioTokens.accent.primary,
+                    },
                     color: $StudioTokens.accent.text,
+                    font_size: $StudioTokens.font.size_sm,
                     font_numeric: .tabular,
                     hit: .none,
                     opacity: 0,
                     a11y: .decorative,
                 ) @visual_from(&sample, .hover) {
                     when .hover { opacity: 1 }
+                    when .high_contrast {
+                        bg_clip: .border_box
+                        border_color: $StudioTokens.accent.text
+                    }
                 }
             }
             for line, index in view.lines key index {
@@ -125,7 +214,7 @@ export component FrameHistoryBarChart(
                     h: 1px,
                     anchor: .bottom_start,
                     offset_y: -plot_height * line.height,
-                    bg: $StudioTokens.text.secondary,
+                    bg: index == 0 ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                     a11y: .decorative,
                     hit: .none,
                 ) as export part threshold: Skin<Paint> {}
@@ -133,7 +222,24 @@ export component FrameHistoryBarChart(
         }
         if len(view.bars) > 0 {
             let sample = view.bars[active]
-            row(w: 1fr, gap: $StudioTokens.space.xs, align_y: .center) {
+            row(
+                w: 1fr,
+                gap: $StudioTokens.space.xs,
+                pad: $StudioTokens.space.xs,
+                align_y: .center,
+                bg: $StudioTokens.surface.section,
+                bg_clip: .padding_box,
+                radius: $StudioTokens.radius.sm,
+                corner_smoothing: $StudioTokens.radius.smoothing,
+                border: {
+                    width: $StudioTokens.border.hairline_width,
+                    color: $StudioTokens.border.hairline,
+                },
+            ) {
+                when .high_contrast {
+                    bg_clip: .border_box
+                    border_color: $StudioTokens.border.strong
+                }
                 IconButton(
                     label: t("fret-ui-studio-previous-sample"),
                     icon: $Icons.chevron_left,
@@ -148,6 +254,8 @@ export component FrameHistoryBarChart(
                     w: 1fr,
                     direction: .ltr,
                     font_numeric: .tabular,
+                    line_height: $StudioTokens.font.line_height,
+                    overflow_wrap: .anywhere,
                     selectable: true,
                 )
                 IconButton(
@@ -215,17 +323,40 @@ export component ProfilerFlameGraph(
     event select(id: String)
     event zoom(factor: Number)
     let lane = max(24dp, 1.5rem)
-    col(skin: ChartSurface, ...root, a11y_label: label) as export part chart: Skin<Paint> {
-        flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
+    col(skin: StudioChartSurfaceSkin, ...root, a11y_label: label)
+        as export part chart: Skin<Paint> {
+        flow(
+            w: 1fr,
+            wrap: true,
+            align_y: .center,
+            gap_x: $StudioTokens.space.md,
+            gap_y: $StudioTokens.space.xs,
+        ) {
             text(label, font_weight: 600)
             text(
                 f"{view.start_ms:.2} – {view.end_ms:.2} ms",
-                direction: .ltr,
-                font_numeric: .tabular,
-                color: $StudioTokens.text.secondary,
+                skin: StudioChartMetricSkin,
+                overflow_wrap: .anywhere,
                 selectable: true,
             )
-            row(w: .fit, align_y: .center) {
+            row(
+                w: .fit,
+                align_y: .center,
+                gap: $StudioTokens.space.xs,
+                pad: $StudioTokens.space.xs,
+                bg: $StudioTokens.surface.section,
+                bg_clip: .padding_box,
+                radius: $StudioTokens.radius.md,
+                corner_smoothing: $StudioTokens.radius.smoothing,
+                border: {
+                    width: $StudioTokens.border.hairline_width,
+                    color: $StudioTokens.border.subtle,
+                },
+            ) {
+                when .high_contrast {
+                    bg_clip: .border_box
+                    border_color: $StudioTokens.border.strong
+                }
                 IconButton(label: zoom_out_label, icon: $Icons.minus) {
                     on activate => emit self::zoom(0.5)
                 }
@@ -243,7 +374,7 @@ export component ProfilerFlameGraph(
             axis: .y,
             overscroll: .contain,
             direction: .ltr,
-            bg: $StudioTokens.surface.input,
+            skin: StudioChartPlotSkin,
             a11y_label: label,
         ) {
             stack(w: 1fr, h: .fit) as export part plot: Skin<Paint> {
@@ -260,29 +391,24 @@ export component ProfilerFlameGraph(
                         overflow: .clip,
                         align_x: .center,
                         align_y: .center,
-                        bg: bar.selected ? $StudioTokens.accent.primary : bar.row % 2 == 0 ? $StudioTokens.surface.input : $StudioTokens.surface.section,
-                        border_end_width: 1px,
-                        border_end_color: $StudioTokens.surface.input,
+                        skin: StudioFlameSpanSkin(
+                            selected: bar.selected,
+                            alternate: bar.row % 2 != 0,
+                        ),
                         selected: bar.selected,
                         a11y_label: f"{caption} {bar.ms:.2} ms",
                     ) as export part span: Skin<Paint> {
-                        when .hover && !bar.selected { bg: $StudioTokens.surface.hover }
-                        when .pressed && !bar.selected { bg: $StudioTokens.surface.pressed }
-                        when .focus_visible {
-                            outline: {
-                                width: $StudioTokens.focus.width,
-                                offset: -$StudioTokens.focus.width,
-                                color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.focus.color,
-                            }
-                        }
                         on click => emit self::select(bar.id)
                         slot span_content(bar: bar, caption: caption) {
                             text(
                                 f"{caption}  {bar.ms:.2} ms",
                                 w: 1fr,
                                 pad_x: $StudioTokens.space.sm,
+                                direction: .ltr,
                                 color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.text.primary,
+                                font_size: $StudioTokens.font.size_sm,
                                 font_numeric: .tabular,
+                                line_height: $StudioTokens.font.line_height,
                                 truncate: true,
                                 hit: .none,
                             ) {

@@ -3,17 +3,17 @@ import { Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioScrollArea } from "./scroll_area.fret"
+import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
 
 import { StudioDensityTokens, stream_height } from "../themes/density.fret"
 
-import { IconButton, StudioAction } from "./icon_button.fret"
+import { StudioAction } from "./icon_button.fret"
 
 import { ToggleButton } from "./toggle_button.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
-import { LogDetails, LogSelection, LogTimeSkin } from "./log_console_rows.fret"
+import { LogDetails, LogSelection, StudioLogTimeSkin } from "./log_console_rows.fret"
 
 import {
     LogPage,
@@ -28,6 +28,12 @@ import {
 import { LogToolbar, LogFilter, LogPanes, LogDetailsToggle } from "./log_console_chrome.fret"
 
 export {
+    StudioLogHeaderSkin,
+    StudioLogFiltersSkin,
+    StudioLogFilterSkin,
+} from "./log_console_chrome.fret"
+
+export {
     LogSeverity,
     LogSeverityCount,
     LogSeverityCounts,
@@ -35,6 +41,12 @@ export {
     VirtualLogEntry,
     LogMetadata,
     LogRow,
+    StudioLogTimeSkin,
+    StudioLogSeveritySkin,
+    StudioLogRepeatSkin,
+    StudioLogSelectionSkin,
+    StudioLogDetailsSkin,
+    StudioLogStackTraceSkin,
 } from "./log_console_rows.fret"
 
 /// For fixed-height streams (`wrap_rows: false`) the host publishes filtered, collapsed entries
@@ -149,7 +161,7 @@ export component LogConsole(
                 if let summary = count {
                     text(
                         summary,
-                        skin: LogTimeSkin,
+                        skin: StudioLogTimeSkin,
                         color: $StudioTokens.text.secondary,
                         selectable: true,
                     )
@@ -174,6 +186,7 @@ export component LogConsole(
                     checked <=>? info,
                     counts: severity_counts.info,
                     collapse: collapse,
+                    level: .Info,
                 ) {
                     on change => emit self::filters_change()
                 }
@@ -183,6 +196,7 @@ export component LogConsole(
                     checked <=>? warning,
                     counts: severity_counts.warning,
                     collapse: collapse,
+                    level: .Warning,
                 ) {
                     on change => emit self::filters_change()
                 }
@@ -192,6 +206,7 @@ export component LogConsole(
                     checked <=>? error,
                     counts: severity_counts.error,
                     collapse: collapse,
+                    level: .Error,
                 ) {
                     on change => emit self::filters_change()
                 }
@@ -201,6 +216,7 @@ export component LogConsole(
                     checked <=>? success,
                     counts: severity_counts.success,
                     collapse: collapse,
+                    level: .Success,
                 ) {
                     on change => emit self::filters_change()
                 }
@@ -211,6 +227,7 @@ export component LogConsole(
                         checked: collapse,
                         w: .fit,
                         h: compact ? header_action_height : $StudioDensityTokens.density.row,
+                        pad_x: $StudioTokens.space.sm,
                     ) {
                         on change(value) => {
                             emit write_intent(collapse, value)
@@ -269,14 +286,12 @@ export component LogConsole(
                         }
                     }
                     if virtualized || rows == null {
-                        IconButton(
+                        LogDetailsToggle(
+                            open: details_open,
                             label: details_open ? hide_details_label : details_label,
-                            icon: details_open ? $Icons.chevron_down : $Icons.chevron_up,
-                            w: header_action_height,
-                            h: header_action_height,
+                            height: header_action_height,
                         ) {
-                            on activate => {
-                                let next = !details_open
+                            on toggle(next) => {
                                 emit write_intent(details_open, next)
                                 emit self::details_change(next)
                             }
@@ -302,6 +317,7 @@ export component LogConsole(
                     fill viewport(bounce: bounce) {
                         scroll_view(
                             scroll_bounce: bounce,
+                            skin: StudioScrollViewportSkin,
                             w: 1fr,
                             h: 100%,
                             axis: .y,
@@ -311,6 +327,7 @@ export component LogConsole(
                         )
                             @wire(headless::ScrollArea::Viewport)
                             as export part viewport: Skin<Layout, Paint> {
+                            when .high_contrast { pad_end: $StudioTokens.scrollbar.track_width }
                             if let window = virtual_rows {
                                 if !show_empty {
                                     for item in @virtual(
@@ -363,7 +380,14 @@ export component LogConsole(
                                     }
                                 } else {
                                     slot empty {
-                                        text(empty_label, role: .status, a11y_live: .polite)
+                                        text(
+                                            empty_label,
+                                            w: 1fr,
+                                            pad: $StudioTokens.space.lg,
+                                            color: $StudioTokens.text.secondary,
+                                            role: .status,
+                                            a11y_live: .polite,
+                                        )
                                     }
                                 }
                             } else if let window = adapter {
@@ -413,7 +437,14 @@ export component LogConsole(
                                     }
                                 } else {
                                     slot empty {
-                                        text(empty_label, role: .status, a11y_live: .polite)
+                                        text(
+                                            empty_label,
+                                            w: 1fr,
+                                            pad: $StudioTokens.space.lg,
+                                            color: $StudioTokens.text.secondary,
+                                            role: .status,
+                                            a11y_live: .polite,
+                                        )
                                     }
                                 }
                             } else {
