@@ -548,22 +548,37 @@ export component Test() {
     assert!(ui.reshaped_nodes().is_empty());
     assert!(!ui.reshape_tracking_overflowed());
 
+    let ids = ["first", "second"].map(|label| ui.tree.find_by_key(ui.root(), label).unwrap());
+    let update = |ui: &mut FretTester, values: [&str; 2]| {
+        for (id, value) in ids.into_iter().zip(values) {
+            assert!(
+                ui.tree
+                    .node_mut(id)
+                    .unwrap()
+                    .apply_property("value", &value.into())
+            );
+        }
+        ui.pump(Duration::ZERO).unwrap();
+    };
     ui.track_text_reshapes(1);
-    for (label, value) in [("first", "Different 1"), ("second", "Different 2")] {
-        let id = ui.tree.find_by_key(ui.root(), label).unwrap();
-        assert!(
-            ui.tree
-                .node_mut(id)
-                .unwrap()
-                .apply_property("value", &value.into())
-        );
-    }
-    ui.pump(Duration::ZERO).unwrap();
+    // Equivalent digits share one shaping probe, even though both labels change.
+    update(&mut ui, ["Different 1", "Different 2"]);
+    assert_eq!(ui.reshaped_nodes(), &ids[..1]);
+    assert!(!ui.reshape_tracking_overflowed());
+
+    // Distinct accented labels require two independent Parley shapes.
+    update(&mut ui, ["Café", "Résumé"]);
     assert_eq!(ui.reshaped_nodes().len(), 1);
+    assert_eq!(ui.reshaped_nodes(), &ids[..1]);
     assert!(ui.reshape_tracking_overflowed());
 
     ui.pump(Duration::ZERO).unwrap();
     assert!(ui.reshaped_nodes().is_empty());
+    assert!(!ui.reshape_tracking_overflowed());
+
+    ui.track_text_reshapes(2);
+    update(&mut ui, ["Été", "Noël"]);
+    assert_eq!(ui.reshaped_nodes(), ids);
     assert!(!ui.reshape_tracking_overflowed());
 }
 

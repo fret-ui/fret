@@ -217,8 +217,8 @@ fn utf8_clusters_unbroken_words_and_wrapped_labels_follow_paint() {
         text("Office café 02", w: 98dp, truncate: true, max_lines: 1)
         text("PowerCellA", w: 65dp, truncate: true)
         text("PowerCellB", w: 65dp, truncate: true)
-        text("Power cell A", w: 65dp, truncate: true)
-        text("Power cell B", w: 65dp, truncate: true)
+        text("Power cell A", w: 65dp, truncate: true, max_lines: 2)
+        text("Power cell B", w: 65dp, truncate: true, max_lines: 2)
     "#,
     );
     let visible: Vec<_> = findings
@@ -229,6 +229,29 @@ fn utf8_clusters_unbroken_words_and_wrapped_labels_follow_paint() {
         })
         .collect();
     assert_eq!(visible, [("Office café…", 2), ("Power…", 2)]);
+    assert_eq!(
+        findings[1].truncation_collision().unwrap().originals,
+        ["PowerCellA", "PowerCellB"]
+    );
+}
+
+#[test]
+fn truncate_defaults_to_one_line_even_at_word_boundaries() {
+    let findings = collisions(
+        r#"
+        text("PowerCellA", w: 65dp, truncate: true)
+        text("PowerCellB", w: 65dp, truncate: true)
+        text("Power cell A", w: 65dp, truncate: true)
+        text("Power cell B", w: 65dp, truncate: true)
+    "#,
+    );
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let collision = findings[0].truncation_collision().unwrap();
+    assert_eq!(collision.visible, "Power…");
+    assert_eq!(
+        collision.originals,
+        ["Power cell A", "Power cell B", "PowerCellA", "PowerCellB"]
+    );
 }
 
 #[test]
