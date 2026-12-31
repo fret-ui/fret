@@ -76,6 +76,7 @@ DEMOS = (
     ("Pixel Art Water Tracker", "demos/water-tracker/"),
     ("Move Planner — Streaming UI", "demos/streaming-ui/"),
     ("Rich Document Editor", "demos/rich-editor/"),
+    ("Node Graph", "demos/node-graph/"),
     ("Hot-reload playground", "demos/playground/"),
     ("Interactive component gallery", "demos/gallery/"),
     ("3D embedded sandbox", "demos/sandbox/"),
@@ -87,6 +88,7 @@ PLAYER_BUNDLES = (
     ("water-tracker", "water_tracker_web"),
     ("streaming-ui", "streaming_ui_web"),
     ("rich-editor", "rich_editor_web"),
+    ("node-graph", "node_graph_web"),
     ("playground", "fret_web_player"),
     ("phantom-hud", "phantom_hud_web"),
     ("three-kingdoms", "three_kingdoms_web"),
@@ -260,6 +262,8 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
     env["CARGO_INCREMENTAL"] = "0"
     release = target_dir / WASM_TARGET / "release"
     cargo = ["cargo", "build", "--locked", "--release", "--target", WASM_TARGET]
+    player = ("--manifest-path", "site/wasm-demos/Cargo.toml")
+    bins = [name for _, name in PLAYER_BUNDLES if name not in {"fret_web_player", "node_graph_web"}]
     for args in (
         (
             "--config", 'profile.release.opt-level="z"',
@@ -268,7 +272,9 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
             "--config", 'profile.release.panic="abort"',
             "-p", "fret-wgpu", "--example", "embedded_3d_sandbox",
         ),
-        ("--manifest-path", "site/wasm-demos/Cargo.toml", "--lib", "--bins"),
+        (*player, "--lib", *(arg for name in bins for arg in ("--bin", name))),
+        # Keep the runtime compiler and hot-reload features out of Shader Studio.
+        (*player, "--no-default-features", "--bin", "node_graph_web"),
     ):
         subprocess.run([*cargo, *args], cwd=ROOT, env=env, check=True)
     bundles = [("sandbox", "embedded_3d_sandbox", release / "examples")]

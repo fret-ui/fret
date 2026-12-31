@@ -30,7 +30,7 @@ pub struct DrawStats {
 pub struct CpuPresenter {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
-    frame: CpuFrame,
+    pub(crate) frame: CpuFrame,
     rect_pixels: Vec<u8>,
 }
 
@@ -215,6 +215,26 @@ impl GpuPresenter {
 }
 
 impl GpuPresenter {
+    // Setup can span async texture validation, before any secondary surface shares the device.
+    #[allow(dead_code)]
+    pub(crate) fn setup_resources(
+        &mut self,
+    ) -> Result<(&wgpu::Device, &mut WgpuUiRenderer), JsError> {
+        let shared =
+            Rc::get_mut(&mut self.shared).ok_or_else(|| error("GPU presenter already shared"))?;
+        Ok((&shared.device, shared.renderer.get_mut()))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn update_texture(
+        &self,
+        id: fret_render::TextureId,
+        write: impl FnOnce(&wgpu::Queue),
+    ) {
+        write(&self.shared.queue);
+        self.shared.renderer.borrow().mark_texture_updated(id);
+    }
+
     fn bind(shared: Rc<SharedGpuState>, surface: wgpu::Surface<'static>) -> Result<Self, JsError> {
         let adapter = &shared.adapter;
         let capabilities = surface.get_capabilities(adapter);

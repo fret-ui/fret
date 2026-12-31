@@ -1,0 +1,28 @@
+.node-graph.wrap { max-width: 1504px; }
+.node-graph .flagship-head p { max-width: 85ch; }
+.node-graph .flagship-frame { container-type: inline-size; }
+.node-graph .flagship-toolbar { border-top: 0; border-bottom: 1px solid var(--border); }
+.node-graph .flagship-hint { background: var(--demo-panel); }
+.node-graph #backend-toggle, .node-graph #telemetry { margin-inline-start: auto; }
+.node-graph #viewport { overflow-x: auto; overscroll-behavior-inline: contain; }
+.node-graph #surface { min-width: 1040px; height: clamp(860px, 76vh, 1080px); user-select: none; }
+.node-graph #surface:focus-visible { outline: 2px solid var(--accent); }
+.node-graph .example-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 14px;
+}
+@container (min-width: 1040px) {
+  .node-graph #inspect { display: none; }
+}
+@container (max-width: 620px) {
+  .node-graph #backend-toggle, .node-graph #telemetry { margin-inline-start: 0; }
+  .node-graph .control-group { gap: 8px; }
+}
+
+@media (pointer: coarse) {
+  .node-graph #surface { touch-action: pan-y; }
+}
