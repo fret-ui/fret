@@ -5,7 +5,7 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
-import { AppTextSkin, FocusSkin } from "./chrome.fret"
+import { AppTextSkin, FocusSkin, SolidFocusSkin, selection_wash } from "./chrome.fret"
 
 import { FieldLabelSkin, FieldSkin } from "./field.fret"
 
@@ -34,7 +34,7 @@ export struct TimePickerView {
     invalid: Bool = false
 }
 
-export skin DateTimeSegmentSkin {
+export skin DateTimeSegmentSkin(in_field: Bool = false) {
     h: clamp(22dp, .fit, 78dp)
     pad_x: $AppTokens.space.xs
     radius: radii::radius_xs()
@@ -44,25 +44,22 @@ export skin DateTimeSegmentSkin {
     align_y: .center
     font_numeric: .tabular
     text_align: .center
-    @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out)
     when .hover { bg: $AppTokens.surface.hover }
     when .focused {
-        bg: $AppTokens.accent.selection_subtle
-        outline: { width: 2px, offset: -2px, color: $AppTokens.focus.edge_color }
+        bg: selection_wash()
+        color: $AppTokens.text.primary
+        when !in_field { outline: { width: 2px, offset: -2px, color: $AppTokens.focus.edge_color } }
         when .high_contrast {
             outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
             when .invalid { outline: { width: 2px, offset: -2px, color: $AppTokens.status.danger } }
         }
-    }
-    when .focused || .high_contrast || .reduced_motion {
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .invalid { color: $AppTokens.status.danger_ink }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
 skin TimeDigitSkin {
-    ...DateTimeSegmentSkin
+    ...DateTimeSegmentSkin(in_field: true)
     w: clamp(0dp, .fit, 1fr)
 }
 
@@ -73,17 +70,22 @@ export skin TimeSlotListSkin {
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.ring }
     pad: $AppTokens.space.xs
-    when .high_contrast { border_color: $AppTokens.border.strong }
+    when .high_contrast && !.focus_visible { border_color: $AppTokens.border.strong }
 }
 
-component TimeSlotList(slots: List<TimePickerSlot>, selected: String, label: String) wraps headless::Listbox {
+component TimeSlotList(
+    slots: List<TimePickerSlot>,
+    selected: String,
+    label: String,
+    embedded: Bool = false,
+) wraps headless::Listbox {
     event change(String)
     scroll_view(
         w: 100%,
         h: clamp(0dp, .fit, 200dp),
         axis: .y,
         overscroll: .contain,
-        skin: TimeSlotListSkin,
+        skin: embedded ? SolidFocusSkin(inset: true) : TimeSlotListSkin,
         value: selected,
         a11y_label: label,
     ) @wire(headless::Listbox::Content) as export part content: Skin<Paint> {
@@ -118,6 +120,7 @@ export component TimePicker(
     meridiem_label: String = t("fret-ui-app-meridiem"),
     slots_label: String = t("fret-ui-app-suggested-times"),
     show_slots: Bool = false,
+    embedded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::TimePicker {
     event select_slot(String)
@@ -148,7 +151,12 @@ export component TimePicker(
             export part { hour, minute, second, meridiem }
         }
         if show_slots && len(view.slots) > 0 {
-            TimeSlotList(slots: view.slots, selected: view.value, label: slots_label) {
+            TimeSlotList(
+                slots: view.slots,
+                selected: view.value,
+                label: slots_label,
+                embedded: embedded,
+            ) {
                 on change(time) => emit self::select_slot(time)
             }
         }
@@ -224,7 +232,7 @@ export component TimeSegments(
             for segment in view.segments key segment.key {
                 if segment.key == "meridiem" {
                     frame(
-                        skin: DateTimeSegmentSkin,
+                        skin: DateTimeSegmentSkin(in_field: true),
                         a11y_label: meridiem_label,
                         aria_invalid: is_invalid,
                     ) as export part meridiem: Skin<Paint, Typography> {

@@ -3,19 +3,21 @@ import "../themes/radius.fret" as radii
 
 import { AppTokens } from "../themes/light.fret"
 
-import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./chrome.fret"
+import { AppTextSkin, FocusSkin, SolidFocusSkin, selection_wash } from "./chrome.fret"
 
 import { ScrollOrientation } from "./scroll_area.fret"
 
-export skin DataGridSkin {
+export skin DataGridSkin(embedded: Bool = false) {
     ...AppTextSkin
     text_style: $AppTokens.font.body
-    bg: $AppTokens.surface.base
-    border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: radii::radius_lg()
-    corner_smoothing: radii::radius_smoothing()
-    overflow: .clip
-    when .high_contrast { border_color: $AppTokens.border.strong }
+    when !embedded {
+        bg: $AppTokens.surface.base
+        border: { width: 1px, color: $AppTokens.border.subtle }
+        radius: radii::radius_lg()
+        corner_smoothing: radii::radius_smoothing()
+        overflow: .clip
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
 }
 
 export skin DataGridHeaderSkin {
@@ -37,8 +39,8 @@ export skin GridTileSkin {
     pad: $AppTokens.space.xs
     radius: radii::radius_sm()
     corner_smoothing: radii::radius_smoothing()
-    bg: $AppTokens.surface.raised
-    border: { width: 1px, color: $AppTokens.border.subtle }
+    bg: $AppTokens.surface.muted_subtle
+    border: { width: 1px, color: .transparent }
     when !.selected {
         when .pressed { bg: $AppTokens.surface.pressed }
         else when .hover {
@@ -46,24 +48,31 @@ export skin GridTileSkin {
             border_color: $AppTokens.border.strong
         }
     }
-    ...FocusSkin
     when .selected {
-        bg: $AppTokens.accent.selection_subtle
-        border_color: $AppTokens.surface.dark && !$AppTokens.contrast.high ? $AppTokens.border.choice : $AppTokens.accent.selection_mark
+        bg: selection_wash()
+        when !.focus_visible && !.drop_target {
+            border_color: $AppTokens.surface.dark && !$AppTokens.contrast.high ? $AppTokens.border.choice : $AppTokens.accent.selection_mark
+        }
     }
-    when .drop_target { border_color: $AppTokens.status.info }
+    // Keep the drop cue inside the focus edge when both states are present.
+    when .drop_target {
+        when .focus_visible {
+            box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.info }
+        }
+        else { border_color: $AppTokens.status.info }
+    }
+    ...FocusSkin
     when .active && !.focus_visible && !.drop_target {
         outline: { width: 1px, offset: -2px, color: $AppTokens.border.strong }
     }
     when .disabled {
         color: $AppTokens.text.disabled
+        border_color: $AppTokens.border.subtle
         border_style: .dashed
         when .focus_visible { outline: { width: 2px, color: $AppTokens.border.focus } }
     }
-    when .high_contrast && !.selected {
-        when .disabled || (!.drop_target && !.focus_visible) {
-            border_color: $AppTokens.border.strong
-        }
+    when .high_contrast && (.disabled || (!.selected && !.drop_target && !.focus_visible)) {
+        border_color: $AppTokens.border.strong
     }
 }
 
@@ -159,19 +168,21 @@ export component DataGrid(
     empty: Bool = false,
     show_header: Bool = true,
     empty_label: String = t("fret-ui-app-no-items"),
+    embedded: Bool = false,
     inout? selection: RowKey?,
     inout? selected_keys: List<RowKey>,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(value: RowKey?)
     event select_multiple(keys: List<RowKey>)
-    col(w: 100%, skin: DataGridSkin, ...root, a11y_label: label) as export part root: Skin<Paint> {
+    col(w: 100%, skin: DataGridSkin(embedded: embedded), ...root, a11y_label: label)
+        as export part root: Skin<Paint> {
         if show_header && has_slot(header) {
             row(w: 100%, skin: DataGridHeaderSkin) as export part header: Skin<Paint> {
                 slot header
             }
         }
-        col(w: 100%, pad: $AppTokens.space.sm) {
+        col(w: 100%, pad: embedded ? 0dp : $AppTokens.space.sm) {
             if multiple {
                 GridViewport(
                     label: label,

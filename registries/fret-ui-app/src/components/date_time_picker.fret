@@ -23,12 +23,15 @@ export struct DateTimePickerView {
     error: String?
 }
 
-export skin DateTimeCalendarSkin {
-    bg: $AppTokens.surface.raised
-    border: { width: 1px, color: $AppTokens.border.ring }
-    radius: radii::radius_xl()
-    corner_smoothing: radii::radius_smoothing()
-    pad: $AppTokens.space.sm
+export skin DateTimeCalendarSkin(embedded: Bool = false) {
+    when !embedded {
+        bg: $AppTokens.surface.raised
+        border: { width: 1px, color: $AppTokens.border.ring }
+        radius: radii::radius_xl()
+        corner_smoothing: radii::radius_smoothing()
+        pad: $AppTokens.space.sm
+        when .high_contrast { border_color: $AppTokens.border.strong }
+    }
     when .readonly { bg: $AppTokens.surface.muted_subtle }
     when .disabled {
         bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.elevated, 0.7)
@@ -38,7 +41,6 @@ export skin DateTimeCalendarSkin {
             border_style: .dashed
         }
     }
-    when .high_contrast { border_color: $AppTokens.border.strong }
 }
 
 export component DateTimePicker(
@@ -46,6 +48,7 @@ export component DateTimePicker(
     disabled: Bool = false,
     read_only: Bool = false,
     label: String = t("fret-ui-app-date-time"),
+    embedded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DateTimePicker {
     let has_error = view.invalid && view.error != null
@@ -96,11 +99,13 @@ export component DateTimePicker(
             }
         }
         col(
-            skin: DateTimeCalendarSkin,
+            skin: DateTimeCalendarSkin(embedded: embedded),
             w: clamp(
                 0dp,
                 100%,
-                calendar_page_width(view.calendar.visible_months) + 2 * $AppTokens.space.sm,
+                calendar_page_width(view.calendar.visible_months) + (
+                    embedded ? 0dp : 2 * $AppTokens.space.sm
+                ),
             ),
             disabled: disabled,
             read_only: read_only,

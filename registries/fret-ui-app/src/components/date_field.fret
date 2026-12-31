@@ -96,7 +96,7 @@ export component DateField(
 }
 
 skin DateSegmentSkin {
-    ...DateTimeSegmentSkin
+    ...DateTimeSegmentSkin(in_field: true)
     w: clamp(0dp, .fit, 1fr)
     h: clamp(22dp, .fit, .unbounded)
 }
