@@ -7,12 +7,14 @@ use crate::{
 
 /// Read-only reflection and host-owned transactions for an inspector session.
 pub trait InspectorDocument {
+    /// Borrows the resolver used to read the selected objects.
     fn targets(&self) -> &dyn InspectorTargets;
 
     /// Apply atomically, record any undo history from the canonical nonempty edit,
     /// and expose accepted values through [`Self::targets`] before returning.
     fn apply_edit(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection>;
 
+    /// Supplies project assets for reference checks when a catalog is available.
     fn asset_catalog(&self) -> Option<&AssetCatalog> {
         None
     }
@@ -31,6 +33,7 @@ pub struct ReflectedDocument<'a, T = DocumentEdit> {
 }
 
 impl<'a, T> ReflectedDocument<'a, T> {
+    /// Binds reflected objects and their undo history for the lifetime of the adapter.
     pub fn new(targets: &'a mut dyn InspectorTargets, history: &'a mut EditHistory<T>) -> Self {
         Self {
             targets,
@@ -39,6 +42,7 @@ impl<'a, T> ReflectedDocument<'a, T> {
         }
     }
 
+    /// Uses the supplied catalog to resolve asset references in this document.
     pub fn with_catalog(mut self, catalog: &'a AssetCatalog) -> Self {
         self.catalog = Some(catalog);
         self

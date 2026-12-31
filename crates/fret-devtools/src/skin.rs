@@ -73,13 +73,21 @@ const PALETTE: &[PropSpec] = &[
 /// Semantic part bindings for a caller-owned panel and its element rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DevToolsParts {
+    /// Root node of the diagnostic panel.
     pub panel: NodeId,
+    /// Pane containing the inspected hierarchy and selection details.
     pub elements: NodeId,
+    /// Host slot receiving the virtualized element rows.
     pub element_rows: NodeId,
+    /// Pane presenting style diagnostics for the current selection.
     pub style: NodeId,
+    /// Pane presenting reactive paths and the store editor.
     pub store: NodeId,
+    /// Pane presenting event history and routing diagnostics.
     pub events: NodeId,
+    /// Pane presenting frame measurements and renderer statistics.
     pub perf: NodeId,
+    /// Canvas node used to draw the performance plot.
     pub perf_plot: NodeId,
 }
 
@@ -130,6 +138,7 @@ impl DevToolsParts {
             .ok_or(DevToolsError::ElementsHostSlot)
     }
 
+    /// Resolves a view to its mounted pane root.
     pub fn pane(self, view: DevToolsView) -> NodeId {
         match view {
             DevToolsView::Elements => self.elements,
@@ -198,6 +207,7 @@ pub struct DevToolsSkin {
 }
 
 impl DevToolsSkin {
+    /// Pairs the panel and row entries with a row height in logical pixels and a slot limit.
     pub fn new(
         module: Arc<CompiledModule>,
         panel: impl Into<SmolStr>,

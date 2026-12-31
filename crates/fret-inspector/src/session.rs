@@ -45,6 +45,7 @@ impl InspectorSession {
         })
     }
 
+    /// Borrows the live bundle backing the inspector skin.
     pub fn mount(&self) -> &MountedBundle {
         &self.mount
     }
@@ -54,14 +55,17 @@ impl InspectorSession {
         &mut self.mount
     }
 
+    /// Borrows the validated part and port bindings for this session.
     pub fn parts(&self) -> &InspectorParts {
         &self.parts
     }
 
+    /// Borrows the selection, draft, and view state for this inspector.
     pub fn controller(&self) -> &InspectorController {
         &self.controller
     }
 
+    /// Grants exclusive access to update controller state before projecting the skin.
     pub fn controller_mut(&mut self) -> &mut InspectorController {
         &mut self.controller
     }

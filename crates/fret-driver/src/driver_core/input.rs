@@ -8,21 +8,31 @@ use fret_data::DataStore;
 
 use super::{NativeScroll, PhysicalPress};
 
+/// Exclusive runtime state borrowed for one surface input dispatch.
 #[derive(Debug)]
 pub struct InputTarget<'a> {
+    /// Retained tree used for hit testing and event routing.
     pub tree: &'a mut UiTree,
+    /// Reactive values shared with the controls during dispatch.
     pub store: &'a mut DataStore,
+    /// Headless controllers attached to the target tree.
     pub controls: &'a mut BaseRuntime,
+    /// Root delimiting the receiving surface.
     pub root: NodeId,
+    /// Host-maintained list updated as touch contacts begin and end.
     pub active_touches: &'a mut Vec<PointerId>,
 }
 
 /// An input sample with the physical ownership captured by the platform adapter.
 #[derive(Debug)]
 pub struct DriverInput<'a> {
+    /// Normalized event to deliver to the surface.
     pub event: &'a InputEvent,
+    /// Input provenance used when routing and tracking contacts.
     pub origin: InputOrigin,
+    /// Native scroll sequence metadata accompanying a wheel or trackpad event.
     pub scroll: Option<NativeScroll>,
+    /// Device and active physical press when known to the adapter.
     pub pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
 }
 
@@ -147,6 +157,7 @@ fn note_touch(touches: &mut Vec<PointerId>, event: &InputEvent, origin: InputOri
     }
 }
 
+/// Routes input through the tree and controls without external file observations.
 pub fn dispatch_input(
     target: InputTarget<'_>,
     input: DriverInput<'_>,

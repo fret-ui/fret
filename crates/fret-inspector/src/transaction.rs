@@ -25,25 +25,35 @@ impl DocumentId {
     }
 }
 
+/// Document-qualified identity retained across selection changes and history replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TargetRef {
+    /// Document that owns the object.
     pub document: DocumentId,
+    /// Object identity within that document.
     pub target: TargetId,
 }
 
 /// Resolves stable handles independently of the selection. Closing a document retires its handles.
 pub trait InspectorTargets {
+    /// Borrows the reflected object if its document and identity are still live.
     fn resolve(&self, target: TargetRef) -> Option<&dyn UiReflect>;
+    /// Borrows the target exclusively for a reflected write, if available.
     fn resolve_mut(&mut self, target: TargetRef) -> Option<&mut dyn UiReflect>;
 }
 
 /// The part of a reflected field owned by an edit. `Override(None)` inherits the live base value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditValue {
+    /// A direct replacement of the reflected field value.
     Field(UiValue),
+    /// A local override, with `None` restoring inheritance.
     Override(Option<UiValue>),
+    /// A key at a captured animation address independent of subsequent playhead movement.
     Keyframe {
+        /// Track and time captured for this edit.
         address: KeyframeAddress,
+        /// Keyed value, or `None` to remove the key.
         value: Option<UiValue>,
     },
 }
@@ -108,10 +118,14 @@ impl EditValue {
     }
 }
 
+/// Expected and replacement state for one object in a document edit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TargetEdit {
+    /// Object whose reflected field will change.
     pub target: TargetRef,
+    /// Baseline checked before applying the edit.
     pub before: EditValue,
+    /// Requested state at the same field or animation address.
     pub after: EditValue,
 }
 
@@ -119,12 +133,16 @@ pub struct TargetEdit {
 /// its captured address through commit and history replay.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocumentEdit {
+    /// Human-readable name for the history entry.
     pub label: SmolStr,
+    /// Reflected field path shared by all target changes.
     pub path: SmolStr,
+    /// Per-object transitions submitted as one transaction.
     pub changes: Vec<TargetEdit>,
 }
 
 impl DocumentEdit {
+    /// Builds an undo edit by reversing change order and swapping each pair of values.
     pub fn reversed(&self) -> Self {
         Self {
             label: self.label.clone(),
@@ -200,6 +218,7 @@ impl<S: ?Sized> std::fmt::Debug for GestureEditCoalescer<'_, S> {
 }
 
 impl<'a> GestureEditCoalescer<'a> {
+    /// Collects contiguous gesture updates into the supplied document history.
     pub fn new(history: &'a mut EditHistory<DocumentEdit>) -> Self {
         Self {
             sink: history,
@@ -326,6 +345,7 @@ impl DocumentEdit {
 /// The canonical applied edit. An empty change list represents a successful no-op.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditReceipt {
+    /// Canonical changes accepted by the sink, excluding no-op writes.
     pub applied: DocumentEdit,
 }
 

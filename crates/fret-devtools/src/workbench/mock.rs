@@ -132,10 +132,12 @@ impl AutoMock {
         })
     }
 
+    /// Returns the presenting surface of the preview mount.
     pub fn root(&self) -> NodeId {
         self.mount.presenting_surface()
     }
 
+    /// Borrows the isolated preview tree for inspection.
     pub fn tree(&self) -> &UiTree {
         &self.tree
     }
@@ -145,6 +147,7 @@ impl AutoMock {
         self.mount.named_node(handle)
     }
 
+    /// Borrows the commands produced by the latest preview paint.
     pub fn draw_list(&self) -> &DrawList {
         &self.draw_list
     }
@@ -159,18 +162,22 @@ impl AutoMock {
         &mut self.text
     }
 
+    /// Lists extern declarations and their preview binding status.
     pub fn externs(&self) -> &[MockExtern] {
         &self.externs
     }
 
+    /// Lists declared actions and the editors available for their payloads.
     pub fn actions(&self) -> &[MockAction] {
         &self.actions
     }
 
+    /// Borrows the preview's retained event history.
     pub fn events(&self) -> &EventTap {
         &self.events
     }
 
+    /// Resolves an action identifier in the preview store's interner.
     pub fn action_name(&self, action: ActionId) -> Option<&str> {
         self.store.action_interner().resolve(action)
     }
@@ -200,6 +207,7 @@ impl AutoMock {
             .filter(|&path| is_public_host(&self.store, path))
     }
 
+    /// Returns the active fault settings for the preview.
     pub fn chaos(&self) -> ChaosBench {
         self.chaos
     }

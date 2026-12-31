@@ -6,25 +6,33 @@ use smol_str::SmolStr;
 
 use crate::{DraftId, FieldWidget, TargetRef, WriteRejection, collections::payload_kind};
 
+/// Identity of a reflected schema used to scope editor preferences.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SchemaId(pub SmolStr);
 
+/// Section identity within a reflected schema.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GroupId(pub SmolStr);
 
+/// Machine-readable explanation for an unavailable selection value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasonId(pub SmolStr);
 
 /// Agreement over every selected target. Uniform null is represented by `SameNull`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Consensus<T> {
+    /// All sampled targets agree on this value.
     Same(T),
+    /// All reflected values are explicitly null.
     SameNull,
+    /// At least two targets have different values.
     Mixed,
+    /// A required sample is unavailable or the selection is empty.
     Unavailable(ReasonId),
 }
 
 impl<T: PartialEq> Consensus<T> {
+    /// Compares all samples, giving the first read failure precedence over disagreement.
     pub fn agree(values: impl IntoIterator<Item = Result<T, ReasonId>>) -> Self {
         let mut values = values.into_iter();
         let first = match values.next() {
@@ -56,18 +64,27 @@ impl Consensus<UiValue> {
     }
 }
 
+/// Animation state of a reflected field at the current playhead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyframeMark {
+    /// The field cannot be animated through reflection.
     Unsupported,
+    /// The field has no active animation.
     Unanimated,
+    /// The field is animated but has no key at the current time.
     AnimatedUnkeyed,
+    /// A key exists at the current playhead position.
     KeyedAtPlayhead,
 }
 
+/// Origin of a field value in a document with inheritance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverrideState {
+    /// The field has no override mechanism.
     Unsupported,
+    /// The field uses the inherited value.
     Inherited,
+    /// A local value takes precedence over the inherited one.
     Overridden,
 }
 
@@ -76,10 +93,12 @@ pub enum OverrideState {
 pub struct SectionFolds(BTreeSet<(SchemaId, GroupId)>);
 
 impl SectionFolds {
+    /// Checks the saved fold preference for a section within one schema.
     pub fn is_folded(&self, schema: &SchemaId, group: &GroupId) -> bool {
         self.0.contains(&(schema.clone(), group.clone()))
     }
 
+    /// Records or removes a collapsed-section preference.
     pub fn set(&mut self, schema: SchemaId, group: GroupId, folded: bool) {
         if folded {
             self.0.insert((schema, group));
@@ -88,61 +107,95 @@ impl SectionFolds {
         }
     }
 
+    /// Iterates saved schema and group pairs for persistence.
     pub fn folded(&self) -> impl Iterator<Item = (&SchemaId, &GroupId)> {
         self.0.iter().map(|(schema, group)| (schema, group))
     }
 }
 
+/// Pending field input retained independently of the last accepted value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldDraft {
+    /// Operation to apply to the captured field values.
     pub mode: EditMode,
+    /// Last write failure available to the field editor.
     pub issue: Option<WriteRejection>,
 }
 
+/// Projection of one independently editable vector component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelView {
+    /// Component addressed by edits from this row.
     pub channel: VectorChannel,
+    /// Display label for the component.
     pub label: &'static str,
+    /// Agreement on this component across the selection.
     pub value: Consensus<UiValue>,
+    /// Pending component edit, independent of a whole-vector draft.
     pub draft: Option<FieldDraft>,
 }
 
+/// Reflected field row with selection state and nested editors for a skin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldView {
+    /// Schema descriptor used for labels, validation, and editor selection.
     pub meta: FieldMeta,
+    /// Agreement on the entire field across the selected objects.
     pub value: Consensus<UiValue>,
+    /// Independently editable components for vector fields.
     pub channels: Vec<ChannelView>,
+    /// Whether optional values are present across targets, when applicable.
     pub presence: Option<Consensus<bool>>,
+    /// Agreement on animation status at the playhead.
     pub keyframe: Consensus<KeyframeMark>,
+    /// Agreement on local versus inherited values.
     pub override_state: Consensus<OverrideState>,
+    /// Whether writes from this row are disabled.
     pub read_only: bool,
+    /// Explanation to show when the field cannot be edited.
     pub read_only_reason: Option<SmolStr>,
+    /// Whether a driver controls the field's value.
     pub driven: bool,
+    /// Whether the host marked this path as a favorite.
     pub favorite: bool,
+    /// Pending whole-field edit and its validation feedback.
     pub draft: Option<FieldDraft>,
+    /// Specialized editor chosen by the widget registry, if any.
     pub widget: Option<FieldWidget>,
+    /// Nested rows for structured or collection values.
     pub children: Vec<FieldView>,
+    /// Stable key draft identity for a map entry.
     pub map_key: Option<DraftId>,
+    /// Zero-based position for a list element.
     pub list_index: Option<usize>,
 }
 
+/// Group of matching fields with its effective expansion state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SectionView {
+    /// Schema-local key used for fold preferences.
     pub id: GroupId,
+    /// Whether the skin should display the matching rows.
     pub expanded: bool,
+    /// Field rows retained by the current filter.
     pub fields: Vec<FieldView>,
 }
 
+/// Snapshot of the inspector projection for a skin to render.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InspectorView {
+    /// Reflected schema in effect, if one is available.
     pub schema: Option<SchemaId>,
+    /// Search text used to compute the visible field groups.
     pub filter: SmolStr,
     /// Matching fields in host preference order, independent of section folds.
     pub favorites: Vec<FieldView>,
+    /// Nonempty groups of matching fields in presentation order.
     pub sections: Vec<SectionView>,
 }
 
 impl InspectorView {
+    /// Borrows matching favorites in host preference order.
     pub fn favorites(&self) -> &[FieldView] {
         &self.favorites
     }

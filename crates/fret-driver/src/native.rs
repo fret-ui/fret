@@ -7,10 +7,13 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct NativeInputFocusState<M, P> {
+    /// Last modifier state observed while the window was focused.
     pub modifiers: M,
+    /// Cursor and capture baselines scoped to the current focus lifetime.
     pub cursor: P,
 }
 impl<M: Default, P: Default> NativeInputFocusState<M, P> {
+    /// Resets modifiers and cursor state on focus loss.
     pub fn focus(&mut self, focused: bool) {
         if !focused {
             *self = Self::default();
@@ -18,14 +21,17 @@ impl<M: Default, P: Default> NativeInputFocusState<M, P> {
     }
 }
 
+/// Combines window occlusion with minimization and pixel extent for redraw decisions.
 #[derive(Debug, Default)]
 pub struct VisibilityScheduler {
     occluded: bool,
 }
 impl VisibilityScheduler {
+    /// Records the latest occlusion notification from the window system.
     pub fn set_occluded(&mut self, value: bool) {
         self.occluded = value;
     }
+    /// Requires a visible, nonminimized window with nonzero physical width and height.
     pub fn drawable(&self, pixels: [u32; 2], minimized: bool) -> bool {
         !self.occluded && !minimized && !pixels.contains(&0)
     }
@@ -65,12 +71,15 @@ impl ImeFocusStamp {
 /// Native callbacks that affect the input context or carry composition text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImeWindowEvent {
+    /// The platform acknowledged activation of its input context.
     Enabled,
+    /// The platform disabled its current input context.
     Disabled,
     /// A preedit callback carrying nonempty composition text.
     Preedit,
     /// A preedit callback clearing composition text.
     EmptyPreedit,
+    /// The platform delivered committed composition text.
     Commit,
 }
 
@@ -250,6 +259,7 @@ pub struct ImeWindowAdapter {
 }
 
 impl ImeWindowAdapter {
+    /// Checks whether the native context belongs to the queried primary-seat editor.
     pub fn owns(&self, tree: &UiTree, query: Option<&ImeQuery>) -> bool {
         self.handoff.owns(ImeFocusStamp::for_query(tree, query))
     }
@@ -278,9 +288,11 @@ impl ImeWindowAdapter {
         self.handoff.finish_event_batch()
     }
 
+    /// Returns the next permitted retry instant after a failed native update.
     pub fn retry(&self) -> Option<Instant> {
         self.retry
     }
+    /// Synchronizes IME ownership and candidate area, sending `None` to disable the native context.
     pub fn sync(
         &mut self,
         now: Instant,

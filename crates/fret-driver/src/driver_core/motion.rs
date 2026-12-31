@@ -2,20 +2,29 @@ use fret_core::{LockOwner, input::InputDeviceId};
 
 use crate::HostWindowId;
 
+/// Accumulated relative motion for a single window, device, and pointer lock lifetime.
 #[derive(Debug)]
 pub struct MouseMotion {
+    /// Native window receiving this motion.
     pub window: HostWindowId,
+    /// Input device that supplied all samples in the batch.
     pub device: InputDeviceId,
+    /// Pointer lock owner when the samples were collected.
     pub owner: LockOwner,
+    /// Generation distinguishing successive locks held by the same owner.
     pub lock_generation: u64,
+    /// Summed horizontal and vertical displacement in the source's coordinate units.
     pub delta: [f64; 2],
+    /// Saturating count of contributions to the summed displacement.
     pub samples: u32,
 }
 
+/// Coalesces mouse displacement until the host drains it at an event boundary.
 #[derive(Debug, Default)]
 pub struct MouseMotionBatch(Option<MouseMotion>);
 
 impl MouseMotionBatch {
+    /// Reports whether pending motion belongs to another window or device and must flush first.
     pub fn precedes_window_event(
         &self,
         window: HostWindowId,
@@ -26,6 +35,7 @@ impl MouseMotionBatch {
             .is_some_and(|motion| motion.window != window || Some(motion.device) != device)
     }
 
+    /// Detects unlocked cursor motion back toward the press position while a batch is pending.
     pub fn cursor_retracts<P: Copy + Into<[f64; 2]>>(
         &self,
         press: Option<P>,
@@ -45,6 +55,7 @@ impl MouseMotionBatch {
             })
     }
 
+    /// Updates the cursor baseline and accumulates unlocked displacement using generation zero.
     pub fn cursor_moved<P: Copy + Into<[f64; 2]>>(
         &mut self,
         window: HostWindowId,
@@ -56,6 +67,7 @@ impl MouseMotionBatch {
         self.cursor_moved_with_generation(window, device, (owner, 0), cursor, position);
     }
 
+    /// Updates the cursor and batches unlocked deltas under the supplied lock generation.
     pub fn cursor_moved_with_generation<P: Copy + Into<[f64; 2]>>(
         &mut self,
         window: HostWindowId,
@@ -77,6 +89,7 @@ impl MouseMotionBatch {
         }
     }
 
+    /// Adds a relative sample using lock generation zero.
     pub fn push(
         &mut self,
         window: HostWindowId,
@@ -87,6 +100,7 @@ impl MouseMotionBatch {
         self.push_with_generation(window, device, (owner, 0), delta);
     }
 
+    /// Accumulates a sample, discarding stale lock data. Drain before changing windows or devices.
     pub fn push_with_generation(
         &mut self,
         window: HostWindowId,
@@ -122,6 +136,7 @@ impl MouseMotionBatch {
         }
     }
 
+    /// Transfers the accumulated motion to the caller and clears the batch.
     pub fn take(&mut self) -> Option<MouseMotion> {
         self.0.take()
     }

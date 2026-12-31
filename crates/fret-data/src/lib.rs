@@ -7,7 +7,6 @@
 )]
 #![warn(missing_docs)]
 
-#[allow(missing_docs, reason = "owned by the action wire API track")]
 mod action_wire;
 pub mod asset;
 #[cfg(feature = "atlas")]
@@ -30,7 +29,6 @@ pub use fret_loader::{CONTROLLER_ROLE_COUNTS, WireAttachment};
 pub mod reflect;
 pub mod runtime;
 /// Admission policies and resource quotas for mounted UI.
-#[allow(missing_docs, reason = "owned by the mount profile API track")]
 pub mod sandbox;
 pub mod schema;
 pub mod settle;

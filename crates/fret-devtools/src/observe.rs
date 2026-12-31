@@ -23,14 +23,23 @@ struct TreeObservers {
 /// The latest structural work counts. Fingerprints are left with the host observer.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FrameCounters {
+    /// Nodes still present at the frame sample.
     pub live_nodes: usize,
+    /// Nodes created during the sampled frame.
     pub spawned: usize,
+    /// Nodes retired during the sampled frame.
     pub removed: usize,
+    /// Dirty notifications recorded during the frame.
     pub invalidations: usize,
+    /// Layout passes performed by the tree.
     pub layout_passes: usize,
+    /// Affine transform refreshes performed by the tree.
     pub affine_refreshes: usize,
+    /// Input events processed in the sampled frame.
     pub input_events: usize,
+    /// Commands emitted to the frame's draw list.
     pub draw_commands: usize,
+    /// Glyphs counted in the frame's paint output.
     pub glyphs: usize,
 }
 
@@ -150,11 +159,16 @@ impl DevTools {
     }
 }
 
+/// Dirty notification attributed to a specific retained node lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidation {
+    /// Tree node marked dirty.
     pub node: NodeId,
+    /// Occupant at the time of the notification, guarding against slot reuse.
     pub occupant: OccupantId,
+    /// Categories of work invalidated by this change.
     pub flags: DirtyFlags,
+    /// Operation that triggered the dirty notification.
     pub cause: InvalidationCause,
 }
 

@@ -23,7 +23,9 @@ pub const fn render_slot_id(name: &str) -> u32 {
 /// Geometry and renderer resources supplied when recording one slot.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderSlotContext<'a> {
+    /// Retained surface owning the render slot.
     pub surface: SurfaceId,
+    /// Slot identifier matched against the registered name hash.
     pub id: u32,
     /// Local logical bounds from the draw command.
     pub bounds: Rect,
@@ -37,6 +39,7 @@ pub struct RenderSlotContext<'a> {
     pub backdrop_prefix: bool,
     /// The current device, including after device recovery.
     pub device: &'a wgpu::Device,
+    /// Submission queue associated with the current device.
     pub queue: &'a wgpu::Queue,
 }
 
@@ -45,7 +48,9 @@ type SlotCallback = dyn for<'pass> FnMut(RenderSlotContext<'_>, &mut wgpu::Rende
 /// Window placement for content presented by a host compositor plane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CompositorLayerPlacement {
+    /// Surface whose draw list requested this compositor layer.
     pub surface: SurfaceId,
+    /// Render slot identifier used to locate the host plane.
     pub id: u32,
     /// Original slot bounds in draw-list coordinates.
     pub bounds: Rect,
@@ -53,13 +58,16 @@ pub struct CompositorLayerPlacement {
     pub visible_bounds_px: [u32; 4],
 }
 
+/// Collects visible plane placements and remembers when the compositor needs clearing.
 #[derive(Debug, Default)]
 pub struct CompositorFrame {
+    /// Visible host planes to deliver for this frame.
     pub placements: Vec<CompositorLayerPlacement>,
     live: bool,
 }
 
 impl CompositorFrame {
+    /// Delivers visible placements and sends one empty update when the last plane disappears.
     pub fn publish(&mut self, deliver: impl FnOnce(&[CompositorLayerPlacement])) {
         let has_placements = !self.placements.is_empty();
         if self.live || has_placements {

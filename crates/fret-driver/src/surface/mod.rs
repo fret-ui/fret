@@ -51,29 +51,39 @@ use std::collections::HashMap;
 /// Device-scoped resources for a session. The tree, store and draw lists stay with the host.
 #[derive(Debug, Default)]
 pub struct SurfaceRuntime {
+    /// Retained texture data available for replay after renderer changes.
     pub uploads: TextureUploads,
+    /// Host draw callbacks and compositor bindings for retained render slots.
     #[cfg(feature = "backend-wgpu")]
     pub slots: RenderSlots,
+    /// Whether GPU frame submission is paused for this session.
     #[cfg(feature = "backend-wgpu")]
     pub gpu_suspended: bool,
+    /// Instance available for surface creation and device requests.
     #[cfg(feature = "backend-wgpu")]
     pub instance: Option<wgpu::Instance>,
+    /// Installed rendering context shared by the session's surfaces.
     #[cfg(feature = "backend-wgpu")]
     pub gpu: Option<SharedGpuContext>,
+    /// Policy for acquiring or reusing a device across lifecycle changes.
     #[cfg(feature = "backend-wgpu")]
     pub gpu_ownership: GpuOwnership,
+    /// Error state kept available while the session replaces a lost device.
     #[cfg(feature = "backend-wgpu")]
     pub recovery_observer: Option<std::sync::Arc<DeviceErrorState>>,
     #[cfg(feature = "backend-wgpu")]
     attachments: HashMap<SurfaceId, WindowGpu>,
+    /// Optional Vello layer cache scoped to the current device.
     #[cfg(feature = "vello")]
     pub vectors: Option<fret_wgpu::VelloLayerRenderer>,
+    /// Software renderer shared by windows using CPU presentation.
     #[cfg(feature = "backend-cpu")]
     pub cpu: Option<SharedCpuContext>,
 }
 
 #[cfg(feature = "backend-wgpu")]
 impl SurfaceRuntime {
+    /// Initializes instance ownership and any external texture limits before device installation.
     pub fn with_gpu(gpu_ownership: GpuOwnership) -> Self {
         let mut runtime = Self {
             instance: gpu_ownership.initial_instance(),
@@ -99,6 +109,7 @@ impl SurfaceRuntime {
         self.gpu = Some(gpu);
     }
 
+    /// Installs a context when eligible and reports whether this call installed one.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn ensure_gpu(
         &mut self,
@@ -130,6 +141,7 @@ impl SurfaceRuntime {
         Ok(true)
     }
 
+    /// Borrows the active, recovering, or startup device observer if it reports termination.
     pub fn lost_gpu(&self) -> Option<&std::sync::Arc<DeviceErrorState>> {
         self.gpu
             .as_ref()
@@ -144,6 +156,7 @@ impl SurfaceRuntime {
         self.lost_gpu().filter(|errors| errors.needs_recovery())
     }
 
+    /// Drops attachments and device resources, optionally retaining external handles for resume.
     pub fn release_gpu(&mut self, preserve_external_device: bool) {
         self.attachments.clear();
         if preserve_external_device && let (Some(instance), Some(gpu)) = (&self.instance, &self.gpu)
@@ -271,6 +284,7 @@ impl SurfaceRuntime {
             .ok_or_else(|| gpu_error("GPU presentation is suspended or unavailable"))
     }
 
+    /// Drops the surface's swapchain and reports whether it was attached.
     pub fn detach_gpu_surface(&mut self, id: SurfaceId) -> bool {
         self.attachments.remove(&id).is_some()
     }
@@ -343,6 +357,7 @@ pub fn mobile_tbdr_limits() -> fret_wgpu::GpuAdmissionLimits {
     limits
 }
 
+/// Diagnostic from GPU setup, validation, presentation, or recovery.
 #[cfg(feature = "backend-wgpu")]
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -353,6 +368,7 @@ fn gpu_error(error: impl std::fmt::Display) -> GpuError {
     GpuError(error.to_string())
 }
 
+/// Creates a native presentation surface that retains the supplied window target.
 #[cfg(feature = "backend-wgpu")]
 #[cfg(not(target_arch = "wasm32"))]
 pub fn create_surface(

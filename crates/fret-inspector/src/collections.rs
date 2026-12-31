@@ -10,12 +10,18 @@ use crate::{WriteRejection, transaction::rejection};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DraftId(pub u64);
 
+/// Pending insertion or rename retained while a map key is being edited.
 #[derive(Debug)]
 pub struct MapKeyDraft {
+    /// Stable handle for this draft across row rebuilds.
     pub id: DraftId,
+    /// Reflected path of the containing map.
     pub path: SmolStr,
+    /// Existing key for a rename, or `None` for an insertion.
     pub original: Option<SmolStr>,
+    /// Editable spelling before key validation.
     pub text: SmolStr,
+    /// Last rejection available for inline feedback.
     pub issue: Option<WriteRejection>,
     pub(crate) editing: bool,
 }
@@ -48,10 +54,19 @@ impl MapDrafts {
 /// The structural controls operated on one reflected list field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ListEdit {
+    /// Appends the supplied element to each selected list.
     Add(UiValue),
+    /// Appends an initial value derived from the element kind.
     AddDefault,
+    /// Deletes the element at the given zero-based index.
     Remove(usize),
-    Move { from: usize, to: usize },
+    /// Reorders one element within each list.
+    Move {
+        /// Zero-based index before removal.
+        from: usize,
+        /// Final zero-based index after reinsertion.
+        to: usize,
+    },
 }
 
 pub(crate) fn payload_kind(mut kind: &FieldKind) -> &FieldKind {

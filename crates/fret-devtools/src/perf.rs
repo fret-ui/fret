@@ -17,13 +17,21 @@ pub use latency::LatencyHistogram;
 /// Stages use fixed identifiers so they can be shared across CPU and GPU samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TimingStage {
+    /// Routing and processing input events.
     Input,
+    /// Evaluating reactive bindings and propagating values.
     Bindings,
+    /// Resolving layout constraints and geometry.
     Layout,
+    /// Generating paint commands for the frame.
     Paint,
+    /// Transferring resources to the rendering device.
     Upload,
+    /// Executing rendering work for the frame.
     Render,
+    /// Presenting the completed frame to the surface.
     Present,
+    /// Host-defined stage keyed by a stable numeric identifier.
     Custom(u16),
 }
 
@@ -52,21 +60,30 @@ impl TimingStage {
     }
 }
 
+/// Execution domain of a stage measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TimingDevice {
+    /// Host processor timing.
     Cpu,
+    /// Graphics device timing, potentially reported after presentation.
     Gpu,
 }
 
+/// Key identifying one stage and execution domain across frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimingSeries {
+    /// Frame operation being measured.
     pub stage: TimingStage,
+    /// Processor supplying the measurements.
     pub device: TimingDevice,
 }
 
+/// Independent measurements for one frame stage, with absent samples left unset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StageTiming {
+    /// Elapsed host time when instrumented.
     pub cpu: Option<Duration>,
+    /// Elapsed graphics device time when available.
     pub gpu: Option<Duration>,
 }
 
@@ -84,10 +101,12 @@ impl StageTiming {
     }
 }
 
+/// Stage measurements keyed to one host frame for merging late samples.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameTiming {
     /// Host frame ordinal. Subsequent samples for the same frame can fill in GPU timings.
     pub frame: u64,
+    /// Measured stages, each with optional host and device durations.
     pub stages: BTreeMap<TimingStage, StageTiming>,
 }
 
@@ -325,6 +344,7 @@ impl PerfHistory {
         &mut self.attribution
     }
 
+    /// Reports whether any retained stage has a CPU or GPU measurement.
     pub fn is_available(&self) -> bool {
         self.frames
             .iter()
@@ -332,6 +352,7 @@ impl PerfHistory {
             .any(|(_, stage)| stage.cpu.is_some() || stage.gpu.is_some())
     }
 
+    /// Collects distinct stage and device pairs with at least one retained sample.
     pub fn series(&self) -> BTreeSet<TimingSeries> {
         self.frames
             .iter()
@@ -348,6 +369,7 @@ impl PerfHistory {
             .collect()
     }
 
+    /// Finds the newest duration for this series, skipping frames with missing measurements.
     pub fn latest(&self, series: TimingSeries) -> Option<Duration> {
         self.frames
             .iter()

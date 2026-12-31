@@ -14,26 +14,44 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FieldKindId {
+    /// Boolean toggle.
     Bool,
+    /// Signed integer with optional inclusive bounds.
     Int,
+    /// Unsigned integer with optional inclusive bounds.
     UInt,
+    /// Floating-point scalar with configurable drag sensitivity.
     Float,
+    /// Editable UTF-8 text.
     String,
+    /// Choice among declared enum cases.
     Enum,
+    /// Two-component vector editor.
     Vec2,
+    /// Three-component vector editor.
     Vec3,
+    /// Four-component vector editor.
     Vec4,
+    /// Linear color with editable alpha.
     Color,
+    /// Linear RGB edit preserving each target's alpha.
     Rgb,
+    /// Project asset reference picker.
     Asset,
+    /// Presence control with an inner value editor.
     Optional,
+    /// Ordered collection with indexed elements.
     List,
+    /// Collection addressed by editable keys.
     Map,
+    /// Structured value with named fields.
     Record,
+    /// Fallback category for remaining reflected kinds.
     Other,
 }
 
 impl FieldKindId {
+    /// Classifies a reflected kind independently of its per-field metadata.
     pub fn of(kind: &FieldKind) -> Self {
         match kind {
             FieldKind::Bool => Self::Bool,
@@ -56,6 +74,7 @@ impl FieldKindId {
         }
     }
 
+    /// Returns the stable spelling exposed to authored skins.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Bool => "bool",
@@ -79,22 +98,31 @@ impl FieldKindId {
     }
 }
 
+/// Specialized interaction offered by a registered field editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldWidgetKind {
+    /// Angular value control.
     Angle,
+    /// Bit selection over named layers.
     LayerMask,
+    /// One-dimensional curve editor.
     Curve1D,
+    /// Color gradient editor with editable stops.
     Gradient,
+    /// Interaction defined by the host.
     Custom,
 }
 
+/// Skin part and interaction used to present a specialized field editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldWidget {
     /// Identifier projected into the skin's `widget` field.
     pub part: SmolStr,
+    /// Interaction protocol implemented by this part.
     pub kind: FieldWidgetKind,
 }
 
+/// Resolves schema-specific field tags before falling back to reflected kinds.
 #[derive(Debug, Default)]
 pub struct FieldWidgetRegistry {
     kinds: HashMap<FieldKindId, FieldWidget>,
@@ -103,10 +131,12 @@ pub struct FieldWidgetRegistry {
 }
 
 impl FieldWidgetRegistry {
+    /// Sets the default editor for a kind and returns its previous mapping.
     pub fn register_kind(&mut self, kind: FieldKindId, widget: FieldWidget) -> Option<FieldWidget> {
         self.kinds.insert(kind, widget)
     }
 
+    /// Associates an editor with a tag and returns the previous mapping.
     pub fn register_tag(
         &mut self,
         tag: impl Into<SmolStr>,
@@ -115,6 +145,7 @@ impl FieldWidgetRegistry {
         self.tags.insert(tag.into(), widget)
     }
 
+    /// Assigns an editor tag to one field in a specific schema.
     pub fn tag_field(
         &mut self,
         schema: SchemaId,
@@ -127,6 +158,7 @@ impl FieldWidgetRegistry {
             .insert(field.into(), tag.into());
     }
 
+    /// Looks up a registered field tag first, then the default editor for the kind.
     pub fn resolve(
         &self,
         schema: &SchemaId,

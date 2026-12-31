@@ -45,6 +45,8 @@ pub fn admit_publication<A>(
 pub struct EditLeases(HashMap<TransactionId, Vec<PublishedAction>>);
 
 impl EditLeases {
+    /// Tracks delivered edit starts and filters stale actions. A stale terminal action
+    /// generates a cancellation for each outstanding start in its transaction.
     pub fn authorize(&mut self, actions: &mut Vec<PublishedAction>, tree: &UiTree) {
         let mut retired = Vec::new();
         actions.retain(|item| {
@@ -76,10 +78,12 @@ impl EditLeases {
         }
     }
 
+    /// Reports whether all delivered edits have received a terminal phase.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Drains outstanding begins as cancellation actions in transaction order.
     pub fn cancel_all(&mut self) -> Vec<PublishedAction> {
         let mut leases: Vec<_> = self.0.drain().collect();
         leases.sort_unstable_by_key(|(tx, _)| tx.0);
@@ -90,6 +94,7 @@ impl EditLeases {
             .collect()
     }
 
+    /// Cancels live control drafts and tree edits associated with delivered begins.
     pub fn cancel_input(
         &self,
         tree: &mut UiTree,
@@ -136,13 +141,17 @@ impl EditLeases {
     }
 }
 
+/// Keyboard intent that can interrupt an outstanding edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditInterrupt {
+    /// Cancel the current interaction with the Escape key.
     Escape,
+    /// Request undo with Control-Z or Command-Z.
     Undo,
 }
 
 impl EditInterrupt {
+    /// Recognizes Escape and undo on key down, ignoring repeats and Shift- or Alt-modified undo.
     pub fn from_event(event: &InputEvent) -> Option<Self> {
         let InputEvent::KeyDown {
             stroke,
@@ -167,6 +176,7 @@ impl EditInterrupt {
     }
 }
 
+/// Reads the published edit transaction, falling back to the path write's transaction.
 pub fn edit_transaction(item: &PublishedAction) -> Option<TransactionId> {
     item.edit
         .as_ref()

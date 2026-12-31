@@ -6,6 +6,7 @@ use super::{GpuError, SharedGpuContext, gpu::checked_surface_configuration, gpu_
 /// Output color policy for a native presentation.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub enum DisplayColor {
+    /// Use standard dynamic range with the surface's SDR transfer behavior.
     #[default]
     Sdr,
     /// Prefer a linear extended-sRGB attachment with unit SDR white, preserving sRGB
@@ -14,15 +15,23 @@ pub enum DisplayColor {
     /// Prefer an extended-linear surface when the adapter and display support it.
     /// `None` uses the platform's SDR white point. `Some` supplies white in nits
     /// on platforms that report absolute luminance.
-    Hdr { paper_white_nits: Option<f32> },
+    Hdr {
+        /// Optional reference luminance in nits for displays with absolute calibration.
+        paper_white_nits: Option<f32>,
+    },
 }
 
+/// Window presentation preferences resolved against surface and display capabilities.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GpuOptions {
+    /// Linear background color before target encoding and alpha premultiplication.
     pub clear_color: Color,
+    /// Requested swapchain presentation mode.
     pub present_mode: wgpu::PresentMode,
+    /// Whether to request a surface alpha mode supporting window transparency.
     pub transparent: bool,
+    /// Requested display gamut and dynamic range.
     pub color: DisplayColor,
 }
 
@@ -58,6 +67,7 @@ impl Default for GpuOptions {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct SwapchainPolicy {
+    /// Color, transparency, clearing, and presentation preferences for this swapchain.
     pub options: GpuOptions,
     /// The desired frame latency, clamped to 1–3 during configuration.
     pub max_frame_latency: u32,
@@ -191,6 +201,7 @@ fn presentation_color(
     Some((format, Space::Auto, SurfaceCalibration::SDR))
 }
 
+/// Selects a configuration and paper-white scale for a physical pixel extent with default latency.
 pub fn config_from_capabilities(
     caps: &wgpu::SurfaceCapabilities,
     size: [u32; 2],
@@ -540,6 +551,7 @@ mod tests {
     }
 }
 
+/// Encodes and premultiplies the clear color, scaling extended-linear RGB by paper white.
 pub fn window_clear(
     color: Color,
     format: wgpu::TextureFormat,
@@ -570,6 +582,7 @@ pub fn window_clear(
     }
 }
 
+/// Creates UI pass state with glyph transfer and output encoding for a native target.
 pub fn native_pass(
     renderer: &WgpuUiRenderer,
     format: wgpu::TextureFormat,
@@ -621,12 +634,18 @@ fn presentation_clear(
     window_clear(color, format, extended_linear, white)
 }
 
+/// Configured swapchain and rendering state retained for one window.
 #[derive(Debug)]
 pub struct WindowGpu {
+    /// UI pass calibrated to the current presentation target.
     pub pass: UiPassState,
+    /// Owned presentation surface from which frame textures are acquired.
     pub surface: wgpu::Surface<'static>,
+    /// Active swapchain dimensions, format, and presentation settings.
     pub config: wgpu::SurfaceConfiguration,
+    /// Premultiplied clear value encoded for the configured target.
     pub clear_color: wgpu::Color,
+    /// Linear scale applied to SDR reference white on this target.
     pub paper_white: f32,
 }
 
@@ -725,6 +744,7 @@ impl WindowGpu {
         )
     }
 
+    /// Configures the given pixel extent with default latency. Device loss returns `Ok(None)`.
     pub fn new(
         surface: wgpu::Surface<'static>,
         gpu: &SharedGpuContext,
@@ -734,9 +754,8 @@ impl WindowGpu {
         Self::new_with_policy(surface, gpu, size, SwapchainPolicy::new(options))
     }
 
-    /// Configures a swapchain with a caller-provided policy. On the web this uses
-    /// the host's uncaptured-error observer. Use [`Self::new_with_policy_async`]
-    /// to await browser validation before returning the swapchain.
+    /// Configures a native swapchain synchronously. If validation cannot finish on the
+    /// first poll, this returns an error directing the caller to [`Self::new_with_policy_async`].
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_with_policy(
         surface: wgpu::Surface<'static>,
@@ -758,6 +777,9 @@ impl WindowGpu {
         }
     }
 
+    /// Configures the browser surface without waiting for validation. The host's
+    /// uncaptured-error observer receives asynchronous errors. Use [`Self::new_with_policy_async`]
+    /// to await validation before acquiring a texture. Device loss returns `Ok(None)`.
     #[cfg(target_arch = "wasm32")]
     pub fn new_with_policy(
         surface: wgpu::Surface<'static>,

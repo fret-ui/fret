@@ -86,6 +86,7 @@ impl Default for InspectorSession {
 }
 
 impl InspectorSession {
+    /// Creates a closed, unmounted inspector with its own tree, store, and render caches.
     pub fn new() -> Self {
         Self {
             open: false,
@@ -132,16 +133,20 @@ impl InspectorSession {
         Ok(session)
     }
 
+    /// Registers font data in the panel's text cache and returns the number of accepted faces.
     pub fn register_font_bytes(&mut self, bytes: &[u8]) -> usize {
         self.text.register_font_bytes(bytes)
     }
 
+    /// Identifies the inspector's private tree independently of the subject tree.
     pub fn tree_id(&self) -> TreeId {
         self.tree.id()
     }
+    /// Reports whether the inspector is enabled for display.
     pub fn is_open(&self) -> bool {
         self.open
     }
+    /// Changes visibility, clearing the panel's input bounds when closing.
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
         if !open {
@@ -260,10 +265,12 @@ impl InspectorSession {
     pub fn record_rollback(&mut self, message: &str) {
         self.rollback = Some(message.to_owned());
     }
+    /// Dismisses the retained reload error after the host accepts a new revision.
     pub fn clear_rollback(&mut self) {
         self.rollback = None;
     }
 
+    /// Borrows visible marks from the latest snapshot, returning an empty slice while closed.
     pub fn overlay_primitives(&self) -> &[FrameOverlay] {
         self.snapshot
             .as_ref()
@@ -400,19 +407,27 @@ impl InspectorSession {
     }
 }
 
+/// Borrowed draw streams and diagnostics for one independent inspector presentation.
 #[derive(Debug)]
 pub struct InspectorPass<'a> {
+    /// Ordinal of the subject snapshot used to render this pass, if available.
     pub frame: Option<u64>,
+    /// Reload failure to display over the retained subject frame, if present.
     pub rollback: Option<RollbackBanner<'a>>,
+    /// Diagnostic geometry drawn over the inspected surface before the panel.
     pub geometry: &'a DrawList,
+    /// Inspector UI commands whose glyphs resolve through this pass's font cache.
     pub panel: &'a DrawList,
     /// Font resolver for the panel stream.
     pub fonts: &'a TextLayoutCache,
 }
 
+/// Host-visible reload failure with a placement on the inspected surface.
 #[derive(Debug)]
 pub struct RollbackBanner<'a> {
+    /// Logical rectangle reserved for the error banner.
     pub bounds: Rect,
+    /// Public diagnostic retained from the rejected reload.
     pub message: &'a str,
 }
 

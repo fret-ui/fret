@@ -32,10 +32,15 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AssetResolution {
+    /// The field holds an empty asset reference.
     Empty,
+    /// The catalog contains a compatible asset.
     Resolved,
+    /// The reference names an asset absent from the catalog.
     Missing,
+    /// The asset exists but fails the field's type requirements.
     Incompatible,
+    /// No resolution result is available for this target.
     Unavailable,
 }
 
@@ -45,20 +50,25 @@ pub struct AssetSummary {
     samples: Vec<(TargetRef, Option<SmolStr>, AssetResolution)>,
 }
 impl AssetSummary {
+    /// Yields target identity, original reference text, and resolution for each sample.
     pub fn samples(&self) -> impl Iterator<Item = (TargetRef, Option<&str>, AssetResolution)> {
         self.samples
             .iter()
             .map(|(id, raw, status)| (*id, raw.as_deref(), *status))
     }
+    /// Counts selected targets with the requested resolution status.
     pub fn count(&self, status: AssetResolution) -> usize {
         self.samples.iter().filter(|s| s.2 == status).count()
     }
 }
 
+/// Determines which objects supply the inspector's reflected values.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InspectorPin {
+    /// Track the host's current selection.
     #[default]
     FollowSelection,
+    /// Keep inspecting one target in its captured document.
     Pinned(TargetId),
 }
 
@@ -74,6 +84,7 @@ pub struct ColorEditTarget {
 }
 
 impl ColorEditTarget {
+    /// Returns the reflected field path captured when the picker opened.
     pub fn path(&self) -> &str {
         &self.path
     }
@@ -127,7 +138,9 @@ pub struct InspectorController {
     generation: u64,
     structure_revision: u64,
     list_revisions: BTreeMap<SmolStr, u64>,
+    /// Section expansion preferences keyed by schema and group.
     pub folds: SectionFolds,
+    /// Editor mappings used when projecting reflected fields.
     pub widgets: FieldWidgetRegistry,
     query: SmolStr,
     pub(crate) soft_bounds: HashMap<SmolStr, [f64; 2]>,
@@ -200,6 +213,7 @@ struct DraftSample {
 }
 
 impl InspectorController {
+    /// Records unique targets in selection order, leaving an active pin in place.
     pub fn set_selection(
         &mut self,
         document: DocumentId,
@@ -218,6 +232,7 @@ impl InspectorController {
         self.selection = next;
     }
 
+    /// Forgets the host selection without releasing a pinned target.
     pub fn clear_selection(&mut self) {
         if self.pin == InspectorPin::FollowSelection && !self.selection.is_empty() {
             self.retire_selection();
@@ -226,6 +241,7 @@ impl InspectorController {
         self.selected_document = None;
     }
 
+    /// Returns the current selection-following or pinning policy.
     pub fn pin(&self) -> InspectorPin {
         self.pin
     }
@@ -246,6 +262,7 @@ impl InspectorController {
         }
     }
 
+    /// Pins an explicit document and target independently of the current selection.
     pub fn pin_target(&mut self, target: TargetRef) {
         self.change_pin(InspectorPin::Pinned(target.target), Some(target));
     }
@@ -272,6 +289,7 @@ impl InspectorController {
         self.active_color_picker = None;
     }
 
+    /// Borrows the effective targets after applying the pin policy.
     pub fn targets(&self) -> &[TargetRef] {
         match self.pin {
             InspectorPin::FollowSelection => &self.selection,
@@ -377,10 +395,12 @@ impl InspectorController {
         bounds
     }
 
+    /// Sets the query used to match fields and section names on the next projection.
     pub fn set_filter(&mut self, query: impl Into<SmolStr>) {
         self.query = query.into();
     }
 
+    /// Returns the unmodified search text supplied by the host.
     pub fn filter(&self) -> &str {
         &self.query
     }
@@ -414,6 +434,7 @@ impl InspectorController {
         self.favorites.get(&schema).map_or(&[], Vec::as_slice)
     }
 
+    /// Checks whether the schema's saved preferences include this field path.
     pub fn is_favorite(&self, schema: SchemaId, path: &str) -> bool {
         self.favorites(schema)
             .iter()
@@ -437,6 +458,7 @@ impl InspectorController {
         }
     }
 
+    /// Forgets all favorite paths for one schema.
     pub fn clear_favorites(&mut self, schema: SchemaId) {
         if self.favorites.remove(&schema).is_some() {
             self.favorites_changed(&schema);
@@ -488,6 +510,7 @@ impl InspectorController {
         }
     }
 
+    /// Returns per-target resolution details for a reflected asset field, if available.
     pub fn asset_summary(&self, path: &str) -> Option<&AssetSummary> {
         self.assets
             .get(path)
@@ -530,6 +553,7 @@ impl InspectorController {
         self.asset_refresh = Some(self.refresh_revision);
     }
 
+    /// Builds a filtered snapshot, expanding matching sections while a query is active.
     pub fn view(&self) -> InspectorView {
         let query = self.query.trim().to_lowercase();
         let favorite_paths = self
@@ -621,16 +645,19 @@ impl InspectorController {
         })
     }
 
+    /// Borrows the pending edit for a whole field or one vector component.
     pub fn draft(&self, path: &str, channel: Option<VectorChannel>) -> Option<&FieldDraft> {
         self.drafts
             .get(&(path.into(), channel))
             .map(|draft| &draft.draft)
     }
 
+    /// Discards the specified draft and reports whether it existed.
     pub fn cancel_field_draft(&mut self, path: &str, channel: Option<VectorChannel>) -> bool {
         self.drafts.remove(&(path.into(), channel)).is_some()
     }
 
+    /// Submits an absolute replacement for the selected field or component.
     pub fn write_field(
         &mut self,
         path: &str,
@@ -641,6 +668,7 @@ impl InspectorController {
         self.apply_field_mode(path, channel, EditMode::Absolute(value), sink)
     }
 
+    /// Stages the requested edit mode and immediately attempts to commit it.
     pub fn apply_field_mode(
         &mut self,
         path: &str,
@@ -676,6 +704,7 @@ impl InspectorController {
         self.write_field(path, None, UiValue::Color(picker.linear()), sink)
     }
 
+    /// Captures a writable color row and its live picker, mount, and surface identities.
     pub fn capture_color_target(
         &self,
         path: &str,
@@ -700,6 +729,7 @@ impl InspectorController {
         })
     }
 
+    /// Checks the captured row generation and attachment before accepting a picker edit.
     pub fn color_target_is_current(
         &self,
         target: &ColorEditTarget,
@@ -916,6 +946,7 @@ impl InspectorController {
         result
     }
 
+    /// Submits the draft against its captured baseline and retains rejection details on failure.
     pub fn commit_field_draft(
         &mut self,
         path: &str,
@@ -1332,6 +1363,7 @@ impl InspectorController {
         true
     }
 
+    /// Clears local overrides on all selected targets in a single document edit.
     pub fn revert_override(
         &self,
         path: &str,
@@ -1355,6 +1387,7 @@ impl InspectorController {
         sink.apply(document_edit(field, changes))
     }
 
+    /// Removes keys if every target is keyed, otherwise fills missing keys at the playhead.
     pub fn toggle_keyframe(
         &self,
         path: &str,

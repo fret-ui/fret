@@ -17,8 +17,11 @@ const DISCOVERY_LIMIT: usize = 4096;
 /// Value-free metadata for a path. Private and retired paths have opaque IDs only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactivePath {
+    /// Opaque identity in the inspected store's path table.
     pub id: PathId,
+    /// Resolved path spelling when available and safe to expose.
     pub name: Option<SmolStr>,
+    /// Whether diagnostic privacy rules suppress the path name.
     pub redacted: bool,
 }
 
@@ -51,7 +54,9 @@ impl ReactivePath {
 /// An immediate reactive edge, directed from the read path to its dependent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReactiveEdge {
+    /// Path read as an input to the computation.
     pub source: PathId,
+    /// Path whose computation depends on that input.
     pub dependent: PathId,
 }
 
@@ -67,9 +72,13 @@ impl ReactiveEdge {
 /// A direct subscription to a retained node property in the owning tree.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReactiveBinding {
+    /// Store path observed by the subscription.
     pub path: PathId,
+    /// Tree in which the subscriber's node identity is valid.
     pub tree: TreeId,
+    /// Retained node receiving the binding update.
     pub node: NodeId,
+    /// Name of the subscribed node property.
     pub property: SmolStr,
 }
 
@@ -98,9 +107,13 @@ impl ReactiveBinding {
 /// where propagation can stop when a derived value stays equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactiveEdgeDiagnostic {
+    /// Store paths from which dependency traversal began.
     pub roots: Vec<PathId>,
+    /// Value-free metadata for paths reached within the traversal budget.
     pub paths: Vec<ReactivePath>,
+    /// Read edges followed toward inputs, including initialization reads.
     pub upstream: Vec<ReactiveEdge>,
+    /// Invalidation edges followed toward dependent computations.
     pub downstream: Vec<ReactiveEdge>,
     /// Subscriptions to the roots and their downstream dependents.
     pub subscribers: Vec<ReactiveBinding>,
@@ -109,6 +122,7 @@ pub struct ReactiveEdgeDiagnostic {
 }
 
 impl ReactiveEdgeDiagnostic {
+    /// Traces a path's bounded dependency graph if the store knows its origin.
     pub fn inspect(store: &DataStore, path: PathId) -> Option<Self> {
         store.origin(path)?;
         Some(Self::from_roots(store, vec![path]))
@@ -215,8 +229,11 @@ impl GraphWalk {
 /// Direct subscriptions of the picked node and their transitive source and dependent paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeDependencyTrace {
+    /// Inspected node within the queried tree.
     pub node: NodeId,
+    /// Direct subscriptions found for this node's properties.
     pub bindings: Vec<ReactiveBinding>,
+    /// Bounded graph rooted at the node's subscribed paths.
     pub graph: ReactiveEdgeDiagnostic,
 }
 

@@ -236,11 +236,14 @@ fn record<const N: usize, const M: usize>(
 /// Supply the pinned selection here when presenting a pinned inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectorModel {
+    /// Document in which the target identifiers are resolved.
     pub document: DocumentId,
+    /// Ordered target identities supplied to the inspector.
     pub targets: Vec<TargetId>,
 }
 
 impl InspectorModel {
+    /// Encodes the selection as a model record with unsigned 64-bit identifiers.
     pub fn to_value(&self) -> UiValue {
         object([
             ("document", UiValue::U64(self.document.0)),
@@ -314,6 +317,7 @@ impl ModelInspectorParts {
     /// Register alongside the controls used by the model-driven skin.
     pub const TAG_SPEC: CustomTagSpec = MODEL_TAG;
 
+    /// Validates the mounted inspector root and resolves its model and projection ports.
     pub fn attach(
         tree: &UiTree,
         store: &DataStore,
@@ -361,6 +365,7 @@ impl ModelInspectorParts {
         })
     }
 
+    /// Returns the node that owns the model bindings.
     pub fn root(&self) -> NodeId {
         self.root
     }
