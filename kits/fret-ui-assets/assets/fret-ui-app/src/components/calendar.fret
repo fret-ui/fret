@@ -80,19 +80,20 @@ export(package) fn calendar_page_width(months: Int) -> Length = months > 1 ? 2 *
 
 export(package) fn calendar_presets_extent() -> Length = presets_extent
 
-skin CalendarDaySkin {
+export skin CalendarDaySkin {
     ...InstantPressMotionSkin
-    h: max($AppDensityTokens.control.height, 1.25rem + 10dp)
+    h: max($AppDensityTokens.control.height, 1.4rem + 12dp)
     align_x: .center
     align_y: .center
-    radius: radii::radius_sm()
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.primary
     when .hover && !.selected { bg: $AppTokens.surface.hover }
     when .pressed { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
-skin CalendarNavSkin {
+export skin CalendarNavSkin {
     ...InteractiveSurfaceMotionSkin
     h: clamp(action_button_height(false), .fit, 80dp)
     align_x: .center
@@ -103,15 +104,15 @@ skin CalendarNavSkin {
     corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
-    bg: #00000000
-    border: { width: 1px, color: #00000000 }
+    bg: .transparent
+    border: { width: 1px, color: .transparent }
     when .high_contrast { border_color: $AppTokens.border.default }
     when .hover { bg: $AppTokens.surface.hover }
     when .pressed { bg: $AppTokens.surface.pressed }
     when .disabled {
         opacity: 0.6
         color: $AppTokens.text.disabled
-        cursor: .auto
+        cursor: .default
         when .high_contrast {
             opacity: 1.0
             border_style: .dashed
@@ -120,16 +121,18 @@ skin CalendarNavSkin {
     ...NeutralFocusSkin
 }
 
-skin CalendarPaneSkin(jumping: Bool) {
+export skin CalendarPaneSkin(jumping: Bool) {
     when jumping {
         bg: $AppTokens.surface.elevated
         border: { width: 1px, color: $AppTokens.border.default }
         radius: radii::radius_md()
+        corner_smoothing: radii::radius_smoothing()
         pad: $AppTokens.space.xs
+        when .high_contrast { border_color: $AppTokens.border.strong }
     }
 }
 
-skin PresetSkin {
+export skin PresetSkin {
     ...CalendarNavSkin
     pad_x: $AppTokens.space.sm
     align_x: .start
@@ -167,8 +170,10 @@ export component Calendar(
         ...root,
         a11y_label: view.label,
     ) as export part root: Skin<Paint, Typography> {
-        row(gap: $AppTokens.space.xs, align_y: .center) as export part presets: Skin<Paint> {
-            slot presets
+        if has_slot(presets) {
+            row(gap: $AppTokens.space.xs, align_y: .center) as export part presets: Skin<Paint> {
+                slot presets
+            }
         }
         flow(dir: .col, w: 100%, gap: calendar_gap) @container(axis: .inline) {
             // The query thresholds include the month panes, gaps and preset column.
@@ -210,6 +215,7 @@ export component Calendar(
                         a11y: .decorative,
                         hit: .none,
                     ) {
+                        when .high_contrast { bg: $AppTokens.border.strong }
                         when multiple_months && container.w >= 45.5rem { display: .auto }
                         when !multiple_months && container.w >= 27.25rem { display: .auto }
                     }
@@ -241,8 +247,10 @@ export component Calendar(
                 }
             }
         }
-        row(gap: $AppTokens.space.xs, align_y: .center) as export part footer: Skin<Paint> {
-            slot footer
+        if has_slot(footer) {
+            row(gap: $AppTokens.space.xs, align_y: .center) as export part footer: Skin<Paint> {
+                slot footer
+            }
         }
     }
 }
@@ -259,6 +267,8 @@ export component CalendarBody(
     drill_up_label: String = t("fret-ui-app-calendar-drill-up"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    // At large text sizes the icons already fill the navigation targets.
+    let large_text = $view.text_a11y_scale > 1.5
     let days = view.mode == "day"
     let months = view.mode == "month"
     let years = view.mode == "year"
@@ -267,25 +277,30 @@ export component CalendarBody(
     ]
     let panes = days && len(view.months) > 0 ? view.months : fallback
     col(w: 100%, gap: $AppTokens.space.sm, ...root) {
-        row(w: 100%, gap: 3dp, align_y: .center) {
-            row(skin: CalendarNavSkin, pad_x: 3dp, gap: 0dp, a11y_label: previous_year_label)
-                as export part previous_year: Skin<Paint> {
-                icon($Icons.chevron_left, size: 9dp, mirror_rtl: true, a11y: .decorative)
-                icon($Icons.chevron_left, size: 9dp, mirror_rtl: true, a11y: .decorative)
+        row(w: 100%, gap: large_text ? 1dp : 2dp, align_y: .center) {
+            row(
+                skin: CalendarNavSkin,
+                pad_x: large_text ? 0dp : 2dp,
+                gap: 0dp,
+                a11y_label: previous_year_label,
+            ) as export part previous_year: Skin<Paint> {
+                icon($Icons.chevron_left, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_left, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
             }
             frame(
                 skin: CalendarNavSkin,
-                pad_x: 4dp,
+                pad_x: large_text ? 0dp : 3dp,
                 a11y_label: years ? previous_decade_label : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
-                icon($Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_left, size: 0.875rem, mirror_rtl: true, a11y: .decorative)
             }
-            flow(dir: .row, w: 1fr, wrap: true, gap: 3dp, align_x: .center, align_y: .center) {
+            flow(dir: .row, w: 1fr, wrap: true, gap: 2dp, align_x: .center, align_y: .center) {
                 if (days && view.month_name != "") || view.jump != null {
                     row(
                         w: clamp(0dp, .fit, 100%),
                         skin: CalendarNavSkin,
-                        pad_x: 6dp,
+                        pad_x: large_text ? 2dp : 3dp,
+                        gap: 2dp,
                         a11y_label: t(
                             "fret-ui-app-calendar-choose-month",
                             args: { month: view.month_name },
@@ -293,26 +308,27 @@ export component CalendarBody(
                         aria_expanded: view.jump == "month",
                     ) as export part month_jump: Skin<Paint, Typography> {
                         text(view.month_name, font_weight: 500)
-                        icon($Icons.chevron_down, size: 12dp, a11y: .decorative)
+                        icon($Icons.chevron_down, size: 0.75rem, a11y: .decorative)
                     }
                     row(
                         w: clamp(0dp, .fit, 100%),
                         skin: CalendarNavSkin,
-                        pad_x: 6dp,
+                        pad_x: large_text ? 2dp : 3dp,
+                        gap: 2dp,
                         a11y_label: t("fret-ui-app-calendar-choose-year", args: { year: view.year }),
                         aria_expanded: view.jump == "year",
                     ) as export part year_jump: Skin<Paint, Typography> {
                         text(view.year, font_weight: 500)
-                        icon($Icons.chevron_down, size: 12dp, a11y: .decorative)
+                        icon($Icons.chevron_down, size: 0.75rem, a11y: .decorative)
                     }
                 }
                 frame(
                     skin: CalendarNavSkin,
-                    pad_x: 4dp,
+                    pad_x: large_text ? 0dp : 3dp,
                     a11y_label: years ? view.label : f"{view.label}, {drill_up_label}",
                 ) as export part drill_up: Skin<Paint, Typography> {
                     if days && view.month_name != "" || view.jump != null {
-                        icon($Icons.chevron_up, size: 12dp, a11y: .decorative)
+                        icon($Icons.chevron_up, size: 0.75rem, a11y: .decorative)
                     } else {
                         text(view.label, font_weight: 600, text_align: .center)
                     }
@@ -320,15 +336,19 @@ export component CalendarBody(
             }
             frame(
                 skin: CalendarNavSkin,
-                pad_x: 4dp,
+                pad_x: large_text ? 0dp : 3dp,
                 a11y_label: years ? next_decade_label : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
-                icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_right, size: 0.875rem, mirror_rtl: true, a11y: .decorative)
             }
-            row(skin: CalendarNavSkin, pad_x: 3dp, gap: 0dp, a11y_label: next_year_label)
-                as export part next_year: Skin<Paint> {
-                icon($Icons.chevron_right, size: 9dp, mirror_rtl: true, a11y: .decorative)
-                icon($Icons.chevron_right, size: 9dp, mirror_rtl: true, a11y: .decorative)
+            row(
+                skin: CalendarNavSkin,
+                pad_x: large_text ? 0dp : 2dp,
+                gap: 0dp,
+                a11y_label: next_year_label,
+            ) as export part next_year: Skin<Paint> {
+                icon($Icons.chevron_right, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
+                icon($Icons.chevron_right, size: 0.625rem, mirror_rtl: true, a11y: .decorative)
             }
         }
         flow &grid(
@@ -337,12 +357,12 @@ export component CalendarBody(
             w: 100%,
             h: .fit,
             gap: calendar_gap,
+            align_x: .center,
             skin: FocusOutlineSkin,
             a11y_label: view.label,
             autofocus: embedded,
             focusable: true,
         ) as export part grid: Skin<Paint> {
-            when view.jump != null { align_x: .center }
             for pane in panes key pane.month {
                 col(
                     key: "calendar_month",
@@ -423,11 +443,22 @@ export component CalendarBody(
                                         frame(
                                             key: "calendar_cap",
                                             anchor: .fill,
-                                            radius: radii::radius_sm(),
+                                            radius: radii::radius_md(),
+                                            corner_smoothing: radii::radius_smoothing(),
                                             bg: brand::solid_primary(),
+                                            border: { width: 1px, color: .transparent },
                                             hit: .none,
                                             a11y: .decorative,
-                                        ) {
+                                        ) @visual_from(&cell, .disabled) {
+                                            when .disabled {
+                                                bg: $AppTokens.surface.elevated
+                                                border_color: $AppTokens.border.default
+                                                when .high_contrast {
+                                                    bg: $AppTokens.surface.base
+                                                    border_color: $AppTokens.border.strong
+                                                    border_style: .dashed
+                                                }
+                                            }
                                             when day.is_focused && &grid.focus_visible {
                                                 outline: { width: 2px, offset: -2px, color: ink }
                                             }
@@ -444,10 +475,13 @@ export component CalendarBody(
                                             offset_y: -3dp,
                                             size: 4dp,
                                             radius: radii::radius_xs(),
+                                            corner_smoothing: 0.0,
                                             bg: solid ? ink : $AppTokens.text.primary,
                                             a11y: .decorative,
                                             hit: .none,
-                                        )
+                                        ) @visual_from(&cell, .disabled) {
+                                            when .disabled { bg: $AppTokens.text.disabled }
+                                        }
                                     }
                                 }
                             }

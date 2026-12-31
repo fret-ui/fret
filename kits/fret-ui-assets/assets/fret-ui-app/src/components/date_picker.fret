@@ -5,9 +5,9 @@ import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppControl } from "./chrome.fret"
+import { AppControl, AppTextSkin, action_button_height } from "./chrome.fret"
 
-import { FieldSkin } from "./field.fret"
+import { FieldLabelSkin, FieldSkin } from "./field.fret"
 
 import {
     Calendar,
@@ -29,6 +29,16 @@ export struct DatePickerView {
     range_presets: Bool = false,
 }
 
+export skin DatePickerTriggerSkin(coarse: Bool = false) {
+    ...AppControl
+    size: max(action_button_height(coarse), 1.75rem)
+    pad_x: 0dp
+    pad_y: 0dp
+    color: $AppTokens.text.secondary
+    when .high_contrast && !.focus_visible { border_color: $AppTokens.border.strong }
+    when .disabled { cursor: .default }
+}
+
 export component DatePicker(
     view: DatePickerView,
     calendar_view: CalendarView,
@@ -44,6 +54,7 @@ export component DatePicker(
     let popup_inset = $AppTokens.space.sm + 3px
     let popup_width = calendar_page_width(calendar_view.visible_months) + preset_width + 2 * popup_inset
     col &host(
+        skin: AppTextSkin,
         w: clamp(0dp, max(352dp, 22rem), 100%),
         gap: $AppTokens.space.xs,
         ...root,
@@ -51,7 +62,13 @@ export component DatePicker(
     )
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        text &field_label(label, font_weight: 500)
+        if label != "" {
+            text &field_label(
+                label,
+                skin: FieldLabelSkin(invalid: view.invalid, disabled: disabled),
+                overflow_wrap: .anywhere,
+            )
+        }
         row &anchor(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
             text_input &input(
                 w: 1fr,
@@ -59,26 +76,20 @@ export component DatePicker(
                 value: view.draft,
                 disabled: disabled,
                 placeholder: placeholder,
-                labelled_by: &field_label,
+                a11y_label: label == "" ? t("fret-ui-app-date") : null,
+                labelled_by: label != "" ? &field_label : null,
                 aria_invalid: view.invalid,
                 aria_errormessage: view.invalid && view.error != null ? &date_error : null,
                 font_numeric: .tabular,
                 direction: .ltr,
             ) as export part input: Skin<Paint, Typography>
             frame &picker_trigger(
-                skin: AppControl,
+                skin: DatePickerTriggerSkin(coarse: $env.pointer_coarse),
                 a11y_label: trigger_label,
                 disabled: disabled,
                 aria_expanded: view.open && !disabled,
             ) as export part trigger: Skin<Paint> {
-                icon(
-                    $Icons.chevron_down,
-                    size: 16dp,
-                    color: $AppTokens.text.secondary,
-                    a11y: .decorative,
-                ) @visual_from(&picker_trigger, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
-                }
+                icon($Icons.chevron_down, size: 1rem, color: .inherit, a11y: .decorative)
             }
         }
         if view.invalid && view.error != null {
@@ -115,9 +126,11 @@ export component DatePicker(
                 focusable: false,
             ) {
                 when 100vh < 944dp { h: clamp(0dp, 1fr, max(0dp, 100vh - 24dp)) }
-                row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
-                    as export part presets: Skin<Paint> {
-                    slot presets
+                if has_slot(presets) {
+                    row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
+                        as export part presets: Skin<Paint> {
+                        slot presets
+                    }
                 }
                 Calendar(
                     view: calendar_view,
@@ -125,9 +138,11 @@ export component DatePicker(
                     quick_presets: view.presets,
                     range_presets: view.range_presets,
                 )
-                row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
-                    as export part footer: Skin<Paint> {
-                    slot footer
+                if has_slot(footer) {
+                    row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
+                        as export part footer: Skin<Paint> {
+                        slot footer
+                    }
                 }
             }
         }

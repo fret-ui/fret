@@ -1,7 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { FieldSkin } from "./field.fret"
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
+import { FieldSkin, FieldLabelSkin, FieldErrorSkin } from "./field.fret"
 
 import { DateTimeSegmentSkin } from "./time_picker.fret"
 
@@ -31,8 +33,9 @@ export(package) component DateValidationMessage(
     }
     text(
         localized,
+        w: 100%,
+        skin: FieldErrorSkin,
         ...root,
-        color: $AppTokens.status.danger_ink,
         role: .alert,
         overflow_wrap: .anywhere,
         selectable: true,
@@ -70,17 +73,32 @@ export component DateField(
         ...root,
         disabled: disabled,
         read_only: read_only,
-        labelled_by: &field_label,
+        labelled_by: label != "" ? &field_label : null,
+        aria_invalid: view.invalid,
+        aria_errormessage: view.invalid && view.error != null ? &date_error : null,
     ) as export part root: Skin<Paint> {
-        text &field_label(label, color: $AppTokens.text.primary, font_weight: 500)
+        if label != "" {
+            text &field_label(
+                label,
+                w: 100%,
+                skin: FieldLabelSkin(invalid: view.invalid, disabled: disabled),
+                overflow_wrap: .anywhere,
+            )
+        }
         DateSegments(view: view) {
             export part { year, month, date_day }
         }
         if view.invalid && view.error != null {
-            DateValidationMessage(message: view.error ?? "")
+            DateValidationMessage &date_error(message: view.error ?? "")
                 as export part error = feedback: Skin<Paint, Typography>
         }
     }
+}
+
+skin DateSegmentSkin {
+    ...DateTimeSegmentSkin
+    w: clamp(0dp, .fit, 1fr)
+    h: clamp(22dp, .fit, .unbounded)
 }
 
 export component DateSegments(
@@ -91,44 +109,56 @@ export component DateSegments(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     row(
-        w: .fit,
+        w: clamp(0dp, .fit, 100%),
         skin: FieldSkin(invalid: view.invalid),
+        h: clamp(max($AppDensityTokens.control.height, 1.75rem), .fit, .unbounded),
         direction: .ltr,
         align_y: .center,
         ...root,
         aria_invalid: view.invalid,
     ) as export part frame: Skin<Paint> @visual_from(&segments, .focused) {
-        row &segments(gap: 2dp, align_y: .center) {
+        flow &segments(
+            dir: .row,
+            wrap: true,
+            w: clamp(0dp, .fit, 1fr),
+            gap: 2dp,
+            align_y: .center,
+        ) {
             for segment, index in view.segments key segment.key {
-                if index > 0 {
-                    text(view.separator, color: $AppTokens.text.muted, a11y: .decorative)
-                }
-                match segment.key {
-                    "year" => {
-                        frame(
-                            skin: DateTimeSegmentSkin,
-                            a11y_label: year_label,
-                            aria_invalid: view.invalid,
-                        ) as export part year: Skin<Paint, Typography> {
-                            text(segment.text)
+                // Keep each separator with its segment when a narrow field wraps.
+                row(w: clamp(0dp, .fit, 100%), gap: 2dp, align_y: .center) {
+                    if index > 0 {
+                        text(view.separator, color: $AppTokens.text.muted, a11y: .decorative) {
+                            when .disabled { color: $AppTokens.text.disabled }
                         }
                     }
-                    "month" => {
-                        frame(
-                            skin: DateTimeSegmentSkin,
-                            a11y_label: month_label,
-                            aria_invalid: view.invalid,
-                        ) as export part month: Skin<Paint, Typography> {
-                            text(segment.text)
+                    match segment.key {
+                        "year" => {
+                            frame(
+                                skin: DateSegmentSkin,
+                                a11y_label: year_label,
+                                aria_invalid: view.invalid,
+                            ) as export part year: Skin<Paint, Typography> {
+                                text(segment.text, overflow_wrap: .anywhere)
+                            }
                         }
-                    }
-                    _ => {
-                        frame(
-                            skin: DateTimeSegmentSkin,
-                            a11y_label: day_label,
-                            aria_invalid: view.invalid,
-                        ) as export part date_day: Skin<Paint, Typography> {
-                            text(segment.text)
+                        "month" => {
+                            frame(
+                                skin: DateSegmentSkin,
+                                a11y_label: month_label,
+                                aria_invalid: view.invalid,
+                            ) as export part month: Skin<Paint, Typography> {
+                                text(segment.text, overflow_wrap: .anywhere)
+                            }
+                        }
+                        _ => {
+                            frame(
+                                skin: DateSegmentSkin,
+                                a11y_label: day_label,
+                                aria_invalid: view.invalid,
+                            ) as export part date_day: Skin<Paint, Typography> {
+                                text(segment.text, overflow_wrap: .anywhere)
+                            }
                         }
                     }
                 }

@@ -1,9 +1,15 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { CalendarView, CalendarBody, calendar_page_width } from "./calendar.fret"
 
+import { AppTextSkin } from "./chrome.fret"
+
 import { DateFieldView, DateSegments, DateValidationMessage } from "./date_field.fret"
+
+import { FieldLabelSkin } from "./field.fret"
 
 import { TimePickerView, TimeSegments } from "./time_picker.fret"
 
@@ -17,6 +23,24 @@ export struct DateTimePickerView {
     error: String?
 }
 
+export skin DateTimeCalendarSkin {
+    bg: $AppTokens.surface.raised
+    border: { width: 1px, color: $AppTokens.border.ring }
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
+    pad: $AppTokens.space.sm
+    when .readonly { bg: $AppTokens.surface.muted_subtle }
+    when .disabled {
+        bg: mix_color($AppTokens.surface.raised, $AppTokens.surface.elevated, 0.7)
+        opacity: 0.65
+        when .high_contrast {
+            opacity: 1.0
+            border_style: .dashed
+        }
+    }
+    when .high_contrast { border_color: $AppTokens.border.strong }
+}
+
 export component DateTimePicker(
     view: DateTimePickerView,
     disabled: Bool = false,
@@ -24,47 +48,76 @@ export component DateTimePicker(
     label: String = t("fret-ui-app-date-time"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DateTimePicker {
+    let has_error = view.invalid && view.error != null
     col(
         w: 100%,
         gap: $AppTokens.space.sm,
+        skin: AppTextSkin,
         ...root,
         disabled: disabled,
         read_only: read_only,
-        labelled_by: &field_label,
+        labelled_by: label != "" ? &field_label : null,
+        aria_invalid: view.invalid,
+        aria_errormessage: has_error ? (view.date.invalid ? &date_error : &time_error) : null,
     ) as export part root: Skin<Paint> {
-        text &field_label(label, font_weight: 500)
-        flow(dir: .row, wrap: true, gap: $AppTokens.space.sm) {
-            DateSegments(view: view.date) {
+        if label != "" {
+            text &field_label(
+                label,
+                skin: FieldLabelSkin(invalid: view.invalid, disabled: disabled),
+                overflow_wrap: .anywhere,
+            )
+        }
+        flow(dir: .row, w: 100%, wrap: true, gap: $AppTokens.space.sm) {
+            DateSegments(
+                view: view.date,
+                w: clamp(0dp, .fit, 100%),
+                disabled: disabled,
+                read_only: read_only,
+            ) {
                 export part { year, month, date_day }
             }
-            TimeSegments(view: view.time, invalid: view.time.invalid) {
+            TimeSegments(
+                view: view.time,
+                invalid: view.time.invalid,
+                w: clamp(0dp, .fit, 100%),
+                disabled: disabled,
+                read_only: read_only,
+            ) {
                 export part { hour, minute, second, meridiem }
             }
         }
-        if view.invalid && view.error != null {
+        if has_error {
             if view.date.invalid {
-                DateValidationMessage(message: view.error ?? "")
+                DateValidationMessage &date_error(message: view.error ?? "")
                     as export part date_error = feedback: Skin<Paint, Typography>
             } else {
-                DateValidationMessage(message: view.error ?? "")
+                DateValidationMessage &time_error(message: view.error ?? "")
                     as export part time_error = feedback: Skin<Paint, Typography>
             }
         }
-        CalendarBody(
-            view: view.calendar,
-            w: clamp(0dp, 100%, calendar_page_width(view.calendar.visible_months)),
+        col(
+            skin: DateTimeCalendarSkin,
+            w: clamp(
+                0dp,
+                100%,
+                calendar_page_width(view.calendar.visible_months) + 2 * $AppTokens.space.sm,
+            ),
+            disabled: disabled,
+            read_only: read_only,
         ) {
-            export part {
-                grid,
-                week,
-                day,
-                previous_year,
-                previous_month,
-                next_year,
-                next_month,
-                drill_up,
-                month_jump,
-                year_jump,
+            CalendarBody(view: view.calendar) {
+                export part {
+                    grid,
+                    week,
+                    day,
+                    previous_year,
+                    previous_month,
+                    next_year,
+                    next_month,
+                    drill_up,
+                    month_jump,
+                    year_jump,
+                }
             }
         }
     }
