@@ -3578,3 +3578,145 @@ Forwarding requires explicit names
 component Bad() { Child { export on { * } } }
 
 ---
+
+==================
+Theme patch directives with token paths, nested groups and record values
+==================
+@fret(1)
+component Patched() {
+    col()
+        @theme(apply: light, patch: {
+            $pkg::Ui.bg: .transparent,
+            $Ui.scale["2xl"]: { ...$Ui.text.body, size: 16rem },
+            nested { fg: #fff, "2xl" { size: 4dp + 2dp } },
+            on: #fff,
+            in: #000,
+            "labels"["50"].on["2xl"]: #abc,
+            pkg::Ui.in: .inherit,
+        })
+    {
+        @theme(patch: { $AppTokens.motion.popup_enter: $AppTokens.motion.tooltip_enter })
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters)
+    (component_body
+      (node
+        tag: (path
+          (identifier))
+        (actuals)
+        (directive_attachment
+          (arguments
+            (named_argument
+              name: (identifier)
+              value: (path_expression
+                (path
+                  (identifier))))
+            (named_argument
+              name: (identifier)
+              value: (theme_patch
+                (theme_patch_entry
+                  target: (token_query
+                    (token_path
+                      namespace: (identifier)
+                      schema: (type_identifier)
+                      key: (identifier)))
+                  value: (dot_variant
+                    name: (identifier)))
+                (theme_patch_entry
+                  target: (token_query
+                    (token_path
+                      schema: (type_identifier)
+                      key: (identifier)
+                      key: (string)))
+                  value: (record_expression
+                    (spread
+                      (token_query
+                        (token_path
+                          schema: (type_identifier)
+                          key: (identifier)
+                          key: (identifier))))
+                    (record_field
+                      name: (identifier)
+                      value: (dimension))))
+                (theme_patch_entry
+                  target: (token_path
+                    key: (identifier))
+                  group: (theme_patch
+                    (theme_patch_entry
+                      target: (token_path
+                        key: (identifier))
+                      value: (color))
+                    (theme_patch_entry
+                      target: (token_path
+                        key: (string))
+                      group: (theme_patch
+                        (theme_patch_entry
+                          target: (token_path
+                            key: (identifier))
+                          value: (binary_expression
+                            left: (dimension)
+                            right: (dimension)))))))
+                (theme_patch_entry
+                  target: (token_path
+                    key: (identifier))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_path
+                    key: (identifier))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_path
+                    key: (string)
+                    key: (string)
+                    key: (identifier)
+                    key: (string))
+                  value: (color))
+                (theme_patch_entry
+                  target: (token_path
+                    namespace: (identifier)
+                    schema: (type_identifier)
+                    key: (identifier))
+                  value: (dot_variant
+                    name: (identifier)))))))
+        (node_body
+          (directive
+            (arguments
+              (named_argument
+                name: (identifier)
+                value: (theme_patch
+                  (theme_patch_entry
+                    target: (token_query
+                      (token_path
+                        schema: (type_identifier)
+                        key: (identifier)
+                        key: (identifier)))
+                    value: (token_query
+                      (token_path
+                        schema: (type_identifier)
+                        key: (identifier)
+                        key: (identifier)))))))))))))
+
+==================
+Empty theme directive is invalid
+:error
+==================
+@fret(1)
+component Bad() { row @theme() }
+
+---
+
+==================
+Theme patch requires inline brace map
+:error
+==================
+@fret(1)
+component Bad() { row @theme(patch: ref) }
+
+---
