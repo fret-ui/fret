@@ -579,7 +579,7 @@ export component PropertyInspector() {
                     key: "inspector-pin",
                     label: pinned ? "Follow selection" : "Pin inspector",
                     icon: $Icons.pin,
-                    checked: pinned,
+                    checked <=> pinned,
                     disabled: !pinned && len(studio_model.targets) == 0,
                 ) {
                     on change => emit inspector_pin()
