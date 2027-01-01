@@ -85,7 +85,7 @@ fn nested_tabs_and_visual_mod() {
     let tags = CONTROL_TAGS.iter().map(|s| s.tag).collect::<Vec<_>>();
     let options = CompileOptions::default().with_pack_mod(true);
     let fs = packages(
-        "@mod override Card {part content {bg:#0000ff;when .high_contrast {opacity:0.9} when .disabled {opacity:0.7} when .first_item {opacity:0.45}}}",
+        "@mod override Card {part content {bg:#0000ff;when .high_contrast {radius:6px;opacity:0.9} when .disabled {opacity:0.7} when .first_item {opacity:0.45}}}",
     );
     let result = compile_package_with_host_tags(&fs, "host", None, &Default::default(), &tags);
     let bundle = FretBundle::from_fretb(
@@ -183,7 +183,8 @@ fn nested_tabs_and_visual_mod() {
     mount.set_surface_environment(environment);
     base.flush_bundle(&mut tree, &mut store, &mut mount)
         .unwrap();
-    assert_eq!(tree.style(visual).unwrap().opacity, 0.9);
+    assert_eq!(tree.style(visual).unwrap().corners.top_left, 6.0);
+    assert_eq!(tree.style(visual).unwrap().opacity, 1.0);
     base.handle(
         &mut tree,
         &mut store,
