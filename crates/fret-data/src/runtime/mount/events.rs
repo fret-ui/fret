@@ -1660,15 +1660,8 @@ impl MountedBundle {
         }
         let has_handlers = !sites.is_empty() || self.dynamic_handlers();
         self.bundle.lifecycle.events.event_positions.clear();
-        for (index, site) in self.bundle.lifecycle.events.event_sites.iter().enumerate() {
-            self.bundle
-                .lifecycle
-                .events
-                .event_positions
-                .entry(site.node)
-                .or_default()
-                .push(index);
-        }
+        self.bundle.lifecycle.events.registered.clear();
+        self.bundle.lifecycle.events.index_from(0);
         let mut frames = Frames::default();
         let mut roots = HandlerRoots::default();
         let routes = capture_handlers(self, sites, &mut roots, &mut frames);
@@ -1808,7 +1801,9 @@ impl MountedBundle {
         nodes: &[usize],
     ) -> Vec<(PathId, SmallVec<[ValueField; 2]>)> {
         let mut unused = Vec::new();
-        if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope {
+        if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope
+            && !scope.lenses.is_empty()
+        {
             for &i in nodes {
                 for (_, channel) in &self.bundle.nodes[i].writebacks {
                     if !channel.fields.is_empty()
@@ -1919,19 +1914,41 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        let Some(scope) = &mut self.bundle.lifecycle.events.event_scope else {
+        let events = &mut self.bundle.lifecycle.events;
+        let Some(scope) = &mut events.event_scope else {
             return;
         };
-        if self.bundle.lifecycle.events.event_positions.is_empty() {
+        if events.event_positions.is_empty() {
             return;
         }
-        // Avoid copying a pinned snapshot for a display-only removal.
+        // Retire only actual sites. A swap can move another site of the
+        // same node, so keep its position list indexed until the last pop.
         let mut pending = SmallVec::<[usize; 8]>::new();
         for &id in removed {
+            if !events.registered.get_mut(id).is_some_and(std::mem::take) {
+                continue;
+            }
             if let Some(roots) = scope.roots.remove(&id) {
                 pending.extend(roots);
             }
+            while let Some(index) = events
+                .event_positions
+                .get_mut(&id)
+                .and_then(|slots| slots.pop())
+            {
+                let last = events.event_sites.len() - 1;
+                events.event_sites.swap_remove(index);
+                if let Some(moved) = events.event_sites.get(index)
+                    && let Some(slots) = events.event_positions.get_mut(&moved.node)
+                    && let Some(slot) = slots.iter_mut().find(|slot| **slot == last)
+                {
+                    *slot = index;
+                }
+            }
+            events.event_positions.remove(&id);
+            store.retire_node_events(tree, self.bundle.nodes[id].node);
         }
+        // Avoid copying a pinned snapshot for a display-only removal.
         if !pending.is_empty() {
             scope.image.update_snapshot(|snapshot| {
                 for index in pending {
@@ -1945,37 +1962,12 @@ impl MountedBundle {
                 }
             });
         }
-        for &id in removed {
-            while let Some(index) = self
-                .bundle
-                .lifecycle
-                .events
-                .event_positions
-                .get_mut(&id)
-                .and_then(|slots| slots.pop())
-            {
-                let last = self.bundle.lifecycle.events.event_sites.len() - 1;
-                self.bundle.lifecycle.events.event_sites.swap_remove(index);
-                if let Some(moved) = self.bundle.lifecycle.events.event_sites.get(index)
-                    && let Some(slots) = self
-                        .bundle
-                        .lifecycle
-                        .events
-                        .event_positions
-                        .get_mut(&moved.node)
-                    && let Some(slot) = slots.iter_mut().find(|slot| **slot == last)
-                {
-                    *slot = index;
-                }
-                store.retire_node_events(tree, self.bundle.nodes[id].node);
-            }
-            self.bundle.lifecycle.events.event_positions.remove(&id);
-        }
     }
 
     pub(super) fn has_row_events(&self, nodes: &[usize]) -> bool {
-        let positions = &self.bundle.lifecycle.events.event_positions;
-        nodes.iter().any(|i| positions.contains_key(i))
+        nodes
+            .iter()
+            .any(|&i| self.bundle.lifecycle.events.has_site(i))
     }
 
     /// Link handlers from a verified template before any live slots change.
@@ -2089,6 +2081,7 @@ impl MountedBundle {
             (&scope.image, &scope._lifetime, scope.registration.token),
             preserved,
         );
+        let first = self.bundle.lifecycle.events.event_sites.len();
         for site in entering {
             if let Some(input) = self.host.binding_mount {
                 let node = &self.bundle.nodes[site.node];
@@ -2100,15 +2093,9 @@ impl MountedBundle {
                     &scope._lifetime,
                 );
             }
-            self.bundle
-                .lifecycle
-                .events
-                .event_positions
-                .entry(site.node)
-                .or_default()
-                .push(self.bundle.lifecycle.events.event_sites.len());
             self.bundle.lifecycle.events.event_sites.push(site);
         }
+        self.bundle.lifecycle.events.index_from(first);
         if let Some(scope) = &mut self.bundle.lifecycle.events.event_scope {
             scope.roots.extend(roots);
         }

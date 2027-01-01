@@ -1314,6 +1314,25 @@ export component Main() {
 }
 
 #[test]
+fn direct_string_parameter_matches_the_interpreter() {
+    use crate::runtime::mount::style::LOCAL_LOADS;
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+component Label(title: String) { text(title, font_size: 12px) }
+export component Main() { col &table { for n in items key n { Label(title: f"Row {n}") } } }
+"#,
+    )
+    .unwrap();
+    LOCAL_LOADS.set([0; 2]);
+    let mut fast = View::new(&bundle, &[7, 9], true);
+    assert_eq!(LOCAL_LOADS.take(), [2, 0]);
+    let (mut full, _) = traced(true, || View::new(&bundle, &[7, 9], true));
+    assert_eq!(LOCAL_LOADS.take(), [0, 0]);
+    fast.check(&mut full);
+}
+
+#[test]
 fn direct_record_arguments_share_storage_through_cold_and_inserted_rows() {
     use crate::runtime::mount::style;
     let bundle = FretBundle::compile_single_module(r#"@fret(1)
@@ -1344,12 +1363,15 @@ export component Main() { col &table { for order in orders key order.id { OrderI
         ),
     ];
     assert!(store.set(path, rows.clone().into()));
+    style::LOCAL_LOADS.set([0; 2]);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
+    assert_eq!(style::LOCAL_LOADS.take(), [0, 2]);
     rows.push(UiValue::from(vec![UiValue::I64(3), "Three".into()]));
     assert!(store.set(path, rows.clone().into()));
     mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(style::LOCAL_LOADS.take(), [0, 1]);
     let mut count = 0;
     for (i, frame) in mount.bundle.instances.indexed() {
         for arg in &frame.actuals {

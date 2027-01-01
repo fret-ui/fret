@@ -357,6 +357,78 @@ impl<'a> Inputs<'a> {
         self.store
     }
 
+    fn evaluate_display<R>(
+        &self,
+        dag: u32,
+        local: Option<display::LocalLoad>,
+        tree: &mut UiTree,
+        mut apply: impl FnMut(vm::ValueRef<'_>, &mut UiTree) -> R,
+    ) -> vm::VmResult<R> {
+        if let Some(load) = local
+            && load.source.dag_id == dag
+            && let Some(result) = self.local_value(load, |value| apply(value, tree))
+        {
+            return Ok(result);
+        }
+        vm::evaluate_with(self.image.bundle, dag, self, tree, |view, tree| {
+            apply(view.value(), tree)
+        })
+    }
+
+    // Keep lexical lookup, backing channels and privacy in the VM adapter.
+    // Object fields use host decoding even in a stored parameter.
+    fn local_value<R>(
+        &self,
+        load: display::LocalLoad,
+        apply: impl FnOnce(vm::ValueRef<'_>) -> R,
+    ) -> Option<R> {
+        use vm::VmInputs;
+        if self.sandbox_limits().is_some()
+            || !self.mount.host.mods.is_empty()
+            || self.layer.is_some()
+            || self.allow_secret
+            || self.scroll_values.is_some()
+        {
+            return None;
+        }
+        let input = self.load(load.source)?;
+        if input.ty != load.source.ty {
+            return None;
+        }
+        let (mut stored, mut value) = match input.value {
+            vm::Input::Stored(value) => (true, value),
+            vm::Input::Ui(value) => (false, value),
+            _ => return None,
+        };
+        if let Some((ordinal, count)) = load.field {
+            let index = usize::from(ordinal);
+            value = match value {
+                UiValue::List(items) if items.len() == usize::from(count) => items.get(index)?,
+                UiValue::Object(_) => {
+                    stored = false;
+                    self.record_field(input.ty, value, index)?
+                }
+                _ => return None,
+            };
+        }
+        if matches!(value, UiValue::Null) {
+            return None;
+        }
+        #[cfg(all(test, feature = "source"))]
+        let apply = |value: vm::ValueRef<'_>| {
+            LOCAL_LOADS.update(|mut counts| {
+                counts[usize::from(load.field.is_some())] += 1;
+                counts
+            });
+            apply(value)
+        };
+        if stored {
+            vm::with_stored_value(self.image.bundle, self, load.result, value, apply).ok()
+        } else {
+            vm::with_ui_value(self.image.bundle, self, load.result, value, apply)
+        }
+    }
+
     /// Replays previously evaluated public values in scroll-only publication.
     pub(super) fn evaluate_style<R>(
         &self,
@@ -1670,6 +1742,7 @@ pub(super) fn plain_gates_pass(
     query_gates_pass(gates, inputs, &mut vm::Scratch::Live(tree), Some(true))
 }
 
+#[derive(Clone, Copy)]
 struct ProjectedBinding<'a> {
     linked: Option<&'a display::Declaration>,
     capture: Capture,
@@ -1773,6 +1846,7 @@ mod fault_tests {
 
 #[cfg(all(test, feature = "source"))]
 thread_local! {
+    pub(in crate::runtime::mount) static LOCAL_LOADS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
     pub(in crate::runtime::mount) static FORCE_CASCADE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(in crate::runtime::mount) static FUSED_PUBLICATIONS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
     pub(in crate::runtime::mount) static TRACE_PROJECTIONS: std::cell::RefCell<Option<Vec<(u64,bool)>>> = const { std::cell::RefCell::new(None) };

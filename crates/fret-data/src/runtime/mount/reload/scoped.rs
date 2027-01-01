@@ -600,7 +600,7 @@ impl MountedBundle {
             store,
             old.nodes
                 .iter()
-                .filter(|i| self.bundle.lifecycle.events.event_positions.contains_key(i))
+                .filter(|&&i| self.bundle.lifecycle.events.has_site(i))
                 .map(|&i| self.bundle.nodes[i].node),
         );
         let detached = self.detach_scoped_nodes(tree, store, old, routes)?;
@@ -685,11 +685,22 @@ impl MountedBundle {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
             }
         }
+        // Count actual child edges after survivors have been reparented.
+        // Every removed-to-removed edge is counted once at each end. Any
+        // excess child can own a foreign mount, requiring the full walk.
+        let mut children = 0;
+        let mut internal = 0;
         for &node in &removed {
+            children += tree.children(node).len();
             let parent = tree.parent(node);
+
             structure.record_parent(node, parent, None);
-            if let Some(parent) = parent.filter(|parent| !removed.contains(parent)) {
-                record_order(tree, parent);
+            if let Some(parent) = parent {
+                if removed.contains(&parent) {
+                    internal += 1;
+                } else {
+                    record_order(tree, parent);
+                }
             }
         }
         for node in candidate.bundle.nodes.iter() {
@@ -714,31 +725,38 @@ impl MountedBundle {
                 closing: &plan.closing,
             },
         );
+        let owned =
+            children == internal && plan.closing.is_empty() && plan.exit_removals.is_empty();
         for root in plan.retiring_roots {
-            retire_subtree(tree, store, root);
+            if owned && removed.contains(&root) {
+                let _ = tree.remove_subtree(root);
+            } else {
+                retire_subtree(tree, store, root);
+            }
         }
         self.scratch.exit_removals.extend(plan.exit_removals);
-        let old_by_id: FxHashMap<_, _> = old
-            .nodes
-            .iter()
-            .copied()
-            .map(|index| (self.bundle.nodes[index].node, index))
-            .collect();
-        for mut exit in plan.closing {
-            for node in &exit.nodes {
-                if let Some(&index) = old_by_id.get(&node.node)
-                    && let Some(motion) = self.bundle.nodes[index].motion.take()
-                {
-                    exit.motion.insert(node.node, motion);
+        if !plan.closing.is_empty() {
+            let old_by_id: FxHashMap<_, _> = old
+                .nodes
+                .iter()
+                .copied()
+                .map(|index| (self.bundle.nodes[index].node, index))
+                .collect();
+            for mut exit in plan.closing {
+                for node in &exit.nodes {
+                    if let Some(&index) = old_by_id.get(&node.node)
+                        && let Some(motion) = self.bundle.nodes[index].motion.take()
+                    {
+                        exit.motion.insert(node.node, motion);
+                    }
+                }
+                if exit.start(tree, false) {
+                    self.scratch.row_exits.push(exit);
+                } else {
+                    self.finish_exit(tree, store, &exit);
                 }
             }
-            if exit.start(tree, false) {
-                self.scratch.row_exits.push(exit);
-            } else {
-                self.finish_exit(tree, store, &exit);
-            }
         }
-
         if !deferred.is_empty() {
             let pending = self.bundle.lifecycle.control_changes.pending();
             for &scope in scoped.edits.iter().flat_map(|edit| &edit.next.scopes) {
@@ -798,7 +816,9 @@ impl MountedBundle {
         {
             let handles = &mut live.instances[index].handles;
             let before = handles.len();
-            handles.retain(|_, (_, id)| !old_by_id.contains_key(id));
+            // A live handle into the old scope either retired or survived in
+            // the candidate. Newly spawned IDs cannot occur in live handles.
+            handles.retain(|_, (_, id)| !removed.contains(id) && !saved.contains(id));
             handles_changed |= handles.len() != before || !frame.handles.is_empty();
             handles.extend(std::mem::take(&mut frame.handles));
         }

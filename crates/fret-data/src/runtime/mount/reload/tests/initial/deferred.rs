@@ -126,6 +126,56 @@ fn switch(v: &mut View, page: bool, force: bool, eager: bool) -> [Vec<u64>; 7] {
 }
 
 #[test]
+fn row_call_and_primitive_identities_match_full_walk_after_switch_and_restore() {
+    let bundle = FretBundle::compile_single_module(&format!("{ROWS}{PAGES}")).unwrap();
+    let all: Vec<_> = (0..500).collect();
+    let make = |page| View::with_flags(&bundle, &all, false, &[("overview", page)]);
+    let identities = |v: &View| {
+        let b = &v.mount.bundle;
+        // Slot reuse changes arena order. Each page has one loop whose
+        // members list the row frame before its component calls.
+        let table = v.mount.named_node("table").unwrap();
+        let entry = b.nodes[v.mount.node_index(table).unwrap()].instance;
+        let scope = b.scopes.iter().find(|s| s.keyed.is_some()).unwrap();
+        let frames: Vec<_> = std::iter::once(entry)
+            .chain(scope.members.frames.iter().copied())
+            .map(|i| (b.instances[i].owner, b.instances[i].identity))
+            .collect();
+        assert_eq!(frames.len(), b.instances.live_len());
+
+        // Compare each primitive and its owning frame in live tree preorder.
+        let mut nodes = Vec::new();
+        let mut pending = vec![table];
+        while let Some(id) = pending.pop() {
+            let node = &b.nodes[v.mount.node_index(id).unwrap()];
+            nodes.push((
+                node.record,
+                node.identity,
+                b.instances[node.instance].identity,
+            ));
+            pending.extend(v.tree.children(id).iter().rev().copied());
+        }
+        assert_eq!(nodes.len(), b.nodes.live_len());
+        (frames, nodes)
+    };
+    let mut fast = make(false);
+    for page in [false, true] {
+        if page {
+            switch(&mut fast, page, false, false);
+        }
+        // Disabling the cold batch forces Build::walk for every row.
+        let (full, _) = traced(true, || make(page));
+        let expected = identities(&full);
+        assert_eq!(identities(&fast), expected);
+        for items in [&all[470..], &all[..]] {
+            assert!(fast.store.set(fast.path, int_items(items)));
+            fast.flush();
+        }
+        assert_eq!(identities(&fast), expected);
+    }
+}
+
+#[test]
 fn mixed_page_deltas_reactivity_and_presentation_match_eager_rows() {
     let source = format!("{ROWS}{PAGES}");
     let bundle = FretBundle::compile_single_module(&source).unwrap();

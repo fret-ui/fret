@@ -276,6 +276,46 @@ fn seven_node_recycle_rotates_static_nodes_and_clears_hover() {
 }
 
 #[test]
+fn retirement_probes_only_registered_events_and_motion() {
+    use super::keyed_loop::MOTION_PROBES;
+    let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
+    let mut scene = Scene::new(&bundle, "orders", int_items(&[1, 2, 3]));
+    MOTION_PROBES.set(0);
+    for _ in 0..4 {
+        for ids in [&[2][..], &[2, 4, 5], &[], &[1, 2, 3]] {
+            scene.update(int_items(ids));
+            let events = &scene.mount.bundle.lifecycle.events;
+            assert_eq!(events.event_sites.len(), ids.len());
+            assert_eq!(events.event_positions.len(), ids.len());
+            assert_eq!(events.registered.iter().filter(|&&b| b).count(), ids.len());
+            for (i, site) in events.event_sites.iter().enumerate() {
+                assert!(events.has_site(site.node));
+                assert_eq!(&events.event_positions[&site.node][..], &[i]);
+            }
+        }
+    }
+    assert_eq!(MOTION_PROBES.take(), 0);
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+extern readonly items: List<Int>
+keyframes leave { from { opacity: 1.0 } to { opacity: 0.0 } }
+export component Main() { col &table { for n in items key n {
+    row { frame(w: 10px, h: 10px, bg: #123456) @animation(frames: leave, track: "leave", duration: 200ms, curve: .linear, phase: .exit) }
+} } }
+"#).unwrap();
+    let mut scene = Scene::new(&bundle, "items", int_items(&[1, 2]));
+    scene
+        .tree
+        .layout(LayoutPass::new(ViewportMetrics::new([200., 100.])));
+    let row = scene.tree.children(scene.table())[0];
+    let plan = scene.prepare(&[2]);
+    assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
+    scene.publish(*plan);
+    assert!(MOTION_PROBES.take() > 0);
+    assert!(scene.tree.is_exiting_snapshot(row));
+    assert!(scene.mount.node_index(row).is_none());
+}
+
+#[test]
 fn display_growth_matches_staged_events_and_rejects_invalid_preparations() {
     let bundle = FretBundle::compile_single_module(ORDERS).unwrap();
     let new = || Scene::new(&bundle, "orders", int_items(&(0..100).collect::<Vec<_>>()));

@@ -229,12 +229,72 @@ const _: () = assert!(size_of::<InitialPlan>() <= 112);
 
 #[derive(Debug)]
 pub(super) struct Declaration {
+    pub(super) local: Option<LocalLoad>,
     pub(super) binding: Binding,
     pub(super) capture: Capture,
     pub(super) key: SmolStr,
     pub(super) name: SmolStr,
     pub(super) slot: usize,
     pub(super) constant: Option<Constant>,
+}
+
+/// Exact register contract for a component parameter and optional field.
+/// Relinking rebuilds this proof against the new image's type table.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LocalLoad {
+    pub(super) source: vm::Source,
+    pub(super) field: Option<(u16, u16)>,
+    pub(super) result: u16,
+}
+
+impl LocalLoad {
+    fn link(bundle: &FretBundle, id: u32) -> Option<Self> {
+        use fret_loader::{DagOwnerKind, OP_FIELD_OR_TUPLE_GET, builtin_coarse_ty};
+        let dag = bundle.dag(id)?;
+        let &[OP_LOAD_PARAM, flags, lo, hi, 0, 0, 0, 0, ref tail @ ..] = dag.ops else {
+            return None;
+        };
+        let slot = u16::from_le_bytes([lo, hi]);
+        let ty = *dag.reg_types.first()?;
+        let result = dag.result_ty;
+        if dag.kind != DagOwnerKind::AppComponent
+            || (ty | result) & NULLABLE_TYPE_BIT != 0
+            || dag.source_type(OP_LOAD_PARAM, slot, 0)? != ty
+        {
+            return None;
+        }
+        let output = builtin_coarse_ty(result)? << 3;
+        let field = match (tail, dag.reg_types) {
+            ([], [_]) if ty == result && flags == output => None,
+            ([OP_FIELD_OR_TUPLE_GET, mode, 0, 0, lo, hi, 0, 0], [_, out])
+                if flags == 14 << 3
+                    && *mode == output | 1
+                    && *out == result
+                    && bundle.nominal_kind(ty) == Some(NominalTypeKind::Struct) =>
+            {
+                let ordinal = u16::from_le_bytes([*lo, *hi]);
+                let count = bundle.child_count(ty)?;
+                if ordinal >= count || bundle.child_type(ty, ordinal)? != result {
+                    return None;
+                }
+                Some((ordinal, count))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            source: vm::Source {
+                dag_id: id,
+                kind: dag.kind,
+                owner: dag.owner,
+                opcode: OP_LOAD_PARAM,
+                a: slot,
+                b: 0,
+                ty,
+            },
+            field,
+            result,
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -609,6 +669,7 @@ impl InitialPlan {
                 return None;
             }
             Some(Declaration {
+                local: LocalLoad::link(bundle, binding.dag),
                 binding,
                 capture,
                 key: property_key(tag, name),
@@ -815,5 +876,75 @@ impl MountedBundle {
             }
         }
         Some(plan)
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn local_field_matches_vm_faults_and_borrows_valid_values_without_allocating() {
+    use crate::runtime::mount::BundleMountOptions;
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+struct Entry { id: Int, title: String }
+extern readonly items: List<Entry>
+component Label(entry: Entry) { text(entry.title) }
+export component Main() { col { for n in items key n.id { Label(entry: n) } } }
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("items");
+    let valid = UiValue::from(vec![UiValue::I64(1), "ok".into()]);
+    assert!(store.set(path, UiValue::from(vec![valid])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[path]),
+        )
+        .unwrap();
+    let (index, node) = mount
+        .bundle
+        .nodes
+        .indexed()
+        .find(|(_, n)| n.tag == "text")
+        .unwrap();
+    let frame = node.instance;
+    let plan = node.initial.as_ref().unwrap();
+    assert!(plan.uses_dynamic_slots());
+    let load = plan.declarations[0].local.unwrap();
+    let dag = load.source.dag_id;
+    let input = Inputs::base(&mount, &store, Some(frame), Some(index), Some(&tree));
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            assert_eq!(
+                input.local_value(
+                    load,
+                    |v| matches!(v.as_text(), Some(vm::Text::Shared(t)) if t.as_ref() == "ok")
+                ),
+                Some(true)
+            );
+        }
+    });
+    assert_eq!(measured.count_total, 0);
+    for invalid in [
+        UiValue::Null,
+        UiValue::from(vec![UiValue::I64(1)]),
+        UiValue::from(vec![UiValue::I64(1), UiValue::Null]),
+        UiValue::from(vec![UiValue::I64(1), UiValue::Bool(true)]),
+        UiValue::from(vec![UiValue::I64(1), "ok".into(), UiValue::Null]),
+    ] {
+        mount.bundle.instances[frame]
+            .parameters
+            .insert(load.source.a, invalid);
+        let input = Inputs::base(&mount, &store, Some(frame), Some(index), Some(&tree));
+        assert!(input.local_value(load, |_| ()).is_none());
+        let expected = vm::evaluate_with(&bundle, dag, &input, &mut tree, |_, _| ());
+        assert!(expected.is_err());
+        assert_eq!(
+            input.evaluate_display(dag, Some(load), &mut tree, |_, _| ()),
+            expected
+        );
     }
 }

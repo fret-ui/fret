@@ -13,6 +13,11 @@ use fret_loader::{OP_LOAD_PARAM, blake3_64};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::runtime::mount) static MOTION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 type Key = (u64, u32);
 #[derive(Clone, Default)]
 struct Row {
@@ -472,16 +477,13 @@ impl MountedBundle {
         if membership
             && (!live.flat
                 || nested
+                // Event-only reads can subscribe without a matching container.
                 || self.bundle.lifecycle.queries.has_subscribers()
                     && scratch.leaving.iter().any(|&old| {
-                        live.rows[old].nodes.iter().any(|&node| {
-                            self.bundle
-                                .lifecycle
-                                .queries
-                                .hosts(node)
-                                .iter()
-                                .any(Option::is_some)
-                        })
+                        live.rows[old]
+                            .nodes
+                            .iter()
+                            .any(|&node| self.bundle.lifecycle.queries.has_subscriber(node))
                     })
                 || self.nearest_theme_index(anchor.parent).is_some())
         {
@@ -1124,10 +1126,13 @@ impl MountedBundle {
                 for &old in &scratch.leaving {
                     let row = &live.rows[old];
                     // A descendant may own the exit even if the root has no motion.
-                    let motion = row.nodes.iter().any(|&i| {
-                        let node = &self.bundle.nodes[i];
-                        node.features.has(Features::MOTION) || node.motion.is_some()
-                    });
+                    let motion = self.bundle.lifecycle.structure.may_have_motion
+                        && row.nodes.iter().any(|&i| {
+                            #[cfg(test)]
+                            MOTION_PROBES.set(MOTION_PROBES.get() + 1);
+                            let node = &self.bundle.nodes[i];
+                            node.features.has(Features::MOTION) || node.motion.is_some()
+                        });
                     for &index in &row.roots {
                         if !motion || !self.start_row_exit(tree, index) {
                             scratch.retiring.push(self.bundle.nodes[index].node);

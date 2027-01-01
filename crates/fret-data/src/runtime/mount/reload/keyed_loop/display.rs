@@ -4,7 +4,7 @@ use super::*;
 mod deferred;
 use crate::runtime::mount::{
     Binding, ParameterBinding,
-    build::{DisplayTemplate, LoopInputs},
+    build::{DisplayTemplate, IdentitySite, LoopInputs},
     dirty,
     events::RowEvents,
 };
@@ -33,6 +33,7 @@ pub(super) struct Shape {
     group: u64,
     pub(super) calls: Vec<FrameTemplate>,
     nodes: Vec<(Option<usize>, usize, DisplayTemplate)>,
+    sites: Vec<(usize, IdentitySite)>,
 }
 
 impl Shape {
@@ -44,6 +45,21 @@ impl Shape {
         }
     }
 
+    fn link_sites(mut self, mount: &MountedBundle) -> Option<Arc<Self>> {
+        let records = self.calls.iter().map(|c| (c.caller, c.record)).chain(
+            self.nodes
+                .iter()
+                .map(|(_, frame, node)| (*frame, node.record as usize)),
+        );
+        self.sites
+            .reserve_exact(self.calls.len() + self.nodes.len());
+        for (frame, record) in records {
+            let site = IdentitySite::link(mount, self.owner(frame), record)?;
+            self.sites.push((frame, site));
+        }
+        Some(Arc::new(self))
+    }
+
     fn append_identities(
         &self,
         mount: &MountedBundle,
@@ -52,23 +68,8 @@ impl Shape {
     ) -> Result<(), BundleError> {
         let base = identities.len();
         identities.push(id);
-        for call in &self.calls {
-            let owner = &mount.bundle.rom.owners[&self.owner(call.caller)];
-            identities.push(site_identity(
-                &mount.bundle.program,
-                identities[base + call.caller],
-                owner,
-                call.record,
-            )?);
-        }
-        for (_, source, node) in &self.nodes {
-            let owner = &mount.bundle.rom.owners[&self.owner(*source)];
-            identities.push(site_identity(
-                &mount.bundle.program,
-                identities[base + *source],
-                owner,
-                node.record as usize,
-            )?);
+        for &(frame, site) in &self.sites {
+            identities.push(site.identity(mount, identities[base + frame])?);
         }
         Ok(())
     }
@@ -94,13 +95,15 @@ impl Shape {
                 }
             }
         }
-        Some(Arc::new(Self {
+        Self {
             image: mount.bundle.program.image_ref(),
             owner: self.owner,
             group: self.group,
             calls,
             nodes,
-        }))
+            sites: Vec::new(),
+        }
+        .link_sites(mount)
     }
 }
 
@@ -451,13 +454,15 @@ impl MountedBundle {
                 },
             ));
         }
-        Some(Arc::new(Shape {
+        Shape {
             image: self.bundle.program.image_ref(),
             owner: frame.owner,
             group,
             calls,
             nodes: template,
-        }))
+            sites: Vec::new(),
+        }
+        .link_sites(self)
     }
 
     fn live_display_shape(
