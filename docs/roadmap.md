@@ -240,9 +240,9 @@ High-leverage, hostless-compatible UI protocols benchmarked against mature open-
   - `NavigationStack<R>` supports guarded navigation and per-entry restoration. `RouteHost<R>` and `RouteBranches<K, R>` publish routes transactionally through existing keyed loops and `match`. Settings and game menus exercise Back, Cancel and draft recovery. [Plan 40](plans/40-shared-flip-navigation-mtsdf-and-curved-hud.md) · [Plan 60](plans/60-typed-route-stack-and-native-desktop-services.md)
 - **`[DONE]` Code and Rich Document Editor Geometry**
   - `TextShaper`, `ShapedParagraph` and the input and accessibility adapters let editors project visible text without bringing a rope or document model into `fret-core`. The editor kits cover diff, LSP, streaming edits and virtualized rich documents. [Plan 95](plans/95-editor-ecosystem-fearless-refactor.md) · [Plan 98](plans/98-editor-ide-ecosystem-and-ai-primitives.md) · [Plan 99](plans/99-wysiwyg-block-document-engine.md) · [Plan 101](plans/101-unified-text-pipeline-and-shared-glyph-cache.md)
-- **`[IN PROGRESS]` Shared Viewport Helpers**
+- **`[DONE]` Shared Viewport Helpers**
   - `[DONE]` Canvas, graph and dopesheet share GPU segment or dot-grid primitives. [Plan 103](plans/103-canvas-dopesheet-table-grid-refactor.md)
-  - `[PLANNED]` Identify remaining common pan, zoom, snapping and selection behavior across canvas, graph, timeline and editor views. Preserve timeline-specific time mapping and editor text geometry.
+  - `[DONE]` Consolidated shared viewport gesture decoding (`decode_viewport_gesture`, `ViewportGesturePolicy`, device-aware `ViewPanner::apply_viewport_gesture_for_device`), disjoint pane geometry (`pane_contains`/`pane_local_point`), interval & order-independent magnetic snapping (`SnapGrid::snap_interval`, `MagneticSnap1D`), and 2D framing (`ViewPanner::fit_rect`) in `fret-canvas`, adopted by `fret-timeline`, `fret-dopesheet`, and `fret-graph` while preserving timeline time mapping and editor text geometry. [Plan 108](plans/108-kits-semver-zero-shared-viewport-and-live-hud-apphost.md)
 
 ---
 
@@ -271,8 +271,8 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
 - **`[DONE]` Unified Mount & Reload Reconciler (`fret-data` Slimming)**
   - *Reference benchmarks*: Flutter `Element.updateChild`, React Fiber, Dioxus `DiffState`.
   - `MountCommitPipeline` shares ordered reconciliation publication across cold mount, full reload, and scoped reload. Reloads preserve surviving identities and eligible editor sessions. [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md)
-- **`[IN PROGRESS]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
-  - `[DONE]` Dock routing and surface dispatch use focused input stages and an explicit dispatch clock. `editor`, `gallery`, `table_showcase`, `water_tracker`, `enterprise_dashboard`, and `node_graph` run on `AppHost`, and `phantom_hud` + `three_kingdoms_menu` share [`support/custom_pass_host.rs`](../crates/fret-host/examples/support/custom_pass_host.rs) (retiring the legacy per-example `winit`/swapchain loops). [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md) · [Plan 63](plans/63-tiered-examples-flagship-showcases-and-apphost-migration.md)
-  - `[PLANNED]` Optionally migrate [`live_hud`](../crates/fret-host/examples/live_hud/window.rs) to `AppHost` while preserving its isolated [16 ms reload gate](../crates/fret-host/examples/live_hud/acceptance.rs).
+- **`[DONE]` Staged Host Input Pipeline & `AppHost` Shell Consolidation (`fret-host` & Examples)**
+  - `[DONE]` Dock routing and surface dispatch use focused input stages and an explicit dispatch clock. `editor`, `gallery`, `table_showcase`, `water_tracker`, `enterprise_dashboard`, `node_graph`, and `live_hud` run on `AppHost`, and `phantom_hud` + `three_kingdoms_menu` share [`support/custom_pass_host.rs`](../crates/fret-host/examples/support/custom_pass_host.rs) (retiring all legacy per-example `winit`/swapchain loops). [Plan 37](plans/37-core-slimming-reconciler-and-external-driver.md) · [Plan 63](plans/63-tiered-examples-flagship-showcases-and-apphost-migration.md) · [Plan 108](plans/108-kits-semver-zero-shared-viewport-and-live-hud-apphost.md)
+  - `[DONE]` Migrated [`live_hud`](../crates/fret-host/examples/live_hud/window.rs) onto `AppHost` (zero `crates/fret-host/src/` edits) while keeping its isolated [16 ms reload gate](../crates/fret-host/examples/live_hud/acceptance.rs) intact (`12.64 ms` commit / `12.78 ms` GPU submit on Apple M4 Pro Metal).
 
 
