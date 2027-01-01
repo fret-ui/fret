@@ -159,11 +159,11 @@ export component Main() {
     assert_eq!(short(dags, ops + 2), abi::PseudoStateMask::HOVERED as u16);
     assert_eq!(short(dags, ops + 6), 0);
     dags[ops + 6..ops + 8].copy_from_slice(&1u16.to_le_bytes());
-    let mut wires = vec![0; 24];
-    wires[0] = 1;
-    wires[16..18].copy_from_slice(&owner.to_le_bytes());
-    wires[18..20].copy_from_slice(&wire.to_u16().to_le_bytes());
-    put(&mut wires, 20, first + 2);
+    let mut wires = vec![0; abi::WIRE_TABLE_HEADER_LEN];
+    put(&mut wires, 0, 1);
+    wires.extend(owner.to_le_bytes());
+    wires.extend(wire.to_le_bytes());
+    wires.extend(((first + 2) as u32).to_le_bytes());
     sections.push((K::ControllerWireTable, 1, wires));
     let mut scopes = vec![0; 48];
     scopes[0] = 1;
@@ -216,7 +216,21 @@ export component Main() {
         let at = p + 40;
         rom[at..at + 2].copy_from_slice(&T::Actuals.to_le_bytes());
     }
+    assemble(
+        &bytes,
+        sections,
+        abi::ABI_FEAT_CONTROLLER_WIRE_TABLE
+            | abi::ABI_FEAT_STATE_SCOPE_TABLE
+            | abi::ABI_FEAT_THEME_PATCH_TABLE,
+    )
+}
+
+fn assemble(bytes: &[u8], sections: Vec<(K, u32, Vec<u8>)>, features: u64) -> FretBundle {
     let mut result = bytes[..abi::FRETB_HEADER_LEN].to_vec();
+    let contract = &mut result[abi::FRETB_ABI_CONTRACT_OFFSET..abi::FRETB_DIGEST_OFFSET];
+    let mut header = abi::AbiContract::from_le_bytes(contract.try_into().unwrap());
+    header.required_features |= features;
+    contract.copy_from_slice(&header.to_le_bytes());
     result[10..12].copy_from_slice(&(sections.len() as u16).to_le_bytes());
     result.resize(
         abi::FRETB_HEADER_LEN + abi::SECTION_ENTRY_LEN * sections.len(),
@@ -242,6 +256,158 @@ export component Main() {
     );
     result[abi::FRETB_DIGEST_OFFSET..abi::FRETB_HEADER_LEN].copy_from_slice(&digest);
     FretBundle::from_fretb(&result, &Default::default()).unwrap()
+}
+
+#[test]
+fn custom_wire_roles_and_protocols_diff_by_resolved_identity() {
+    let image = |protocol: u16, role: u16, reverse: bool| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "fret.toml",
+            "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+        );
+        fs.insert_text(
+            "main.fret",
+            r#"@fret(1)
+export component Main() { col &widgets { frame &slider; frame &track; frame &thumb } }
+"#,
+        );
+        let out = compile_package(&fs, "", None, &Default::default());
+        let bytes = out.fretb.unwrap();
+        let base = FretBundle::from_fretb(&bytes, &Default::default()).unwrap();
+        let symbol = |name: &str| {
+            (0..base.section_entry(K::StringAndSymPool).unwrap().elem_count)
+                .find(|&i| base.string(i) == Some(name))
+                .unwrap()
+        };
+        let mut sections: Vec<_> = (1..=14)
+            .filter_map(|n| {
+                let k = K::from_u16(n)?;
+                Some((
+                    k,
+                    base.section_entry(k)?.elem_count,
+                    base.section(k)?.to_vec(),
+                ))
+            })
+            .collect();
+        // Both protocols intentionally use identical names and share a role.
+        let mut wires = [0u32, 0, 2, 3, 3, 0].map(u32::to_le_bytes).concat();
+        for (hash, start, count) in [(42u64, 0u32, 2u32), (43, 2, 1)] {
+            wires.extend(symbol("widgets").to_le_bytes());
+            wires.extend(symbol("slider").to_le_bytes());
+            wires.extend(hash.to_le_bytes());
+            wires.extend(start.to_le_bytes());
+            wires.extend(count.to_le_bytes());
+        }
+        let mut roles = ["track", "thumb", "track"];
+        if reverse {
+            roles.swap(0, 1);
+        }
+        for role in roles {
+            wires.extend(symbol(role).to_le_bytes());
+            wires.extend(0u32.to_le_bytes());
+        }
+        let endpoints = [(protocol, role), (0, 1), (1, 0)];
+        let nodes = ["slider", "track", "thumb"].map(|name| {
+            out.node_sources
+                .iter()
+                .find(|n| n.handle.as_deref() == Some(name))
+                .unwrap()
+                .record as usize
+        });
+        let rom = &mut sections
+            .iter_mut()
+            .find(|s| s.0 == K::TemplateRom)
+            .unwrap()
+            .2;
+        let owner = short(rom, 16);
+        let count = word(rom, 28);
+        let mut cursor = 32;
+        let mut body = Vec::new();
+        for i in 0..count {
+            let size = 20
+                + 4 * (usize::from(short(rom, cursor + 2)) + usize::from(short(rom, cursor + 18)));
+            let span = word(rom, cursor + 4);
+            let extra = nodes
+                .iter()
+                .filter(|&&n| (i..i + span).contains(&n))
+                .count();
+            put(rom, cursor + 4, span + extra);
+            body.extend_from_slice(&rom[cursor..cursor + size]);
+            cursor += size;
+            if let Some(idx) = nodes.iter().position(|&n| n == i) {
+                let (p, r) = endpoints[idx];
+                let mut record = leaf(T::WireAttach, 0, abi::WireAttachment::CUSTOM.to_u16());
+                record[18] = 1;
+                body.extend(record);
+                body.extend((idx as u32).to_le_bytes());
+                wires.extend(owner.to_le_bytes());
+                wires.extend(p.to_le_bytes());
+                wires.extend((r ^ u16::from(reverse && p == 0)).to_le_bytes());
+                wires.extend(0u16.to_le_bytes());
+                wires.extend(((i + idx + 1) as u32).to_le_bytes());
+            }
+        }
+        rom.splice(32..cursor, body);
+        put(rom, 28, count + nodes.len());
+        sections.push((K::ControllerWireTable, 3, wires));
+        assemble(
+            &bytes,
+            sections,
+            abi::ABI_FEAT_CONTROLLER_WIRE_TABLE | abi::ABI_FEAT_CUSTOM_WIRE_PROTOCOLS,
+        )
+    };
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = image(0, 0, false)
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let [slider, track, thumb] =
+        ["slider", "track", "thumb"].map(|name| mount.named_node(name).unwrap());
+    assert_eq!(
+        mount.wire_attachment(slider),
+        Some(abi::WireAttachment::CUSTOM)
+    );
+    let endpoint = mount.custom_wire_endpoint(slider).unwrap();
+    assert_eq!(
+        (
+            endpoint.namespace(),
+            endpoint.controller(),
+            endpoint.protocol_hash(),
+            endpoint.role()
+        ),
+        ("widgets", "slider", 42, "track")
+    );
+    assert_eq!(mount.custom_wire_endpoint(track).unwrap().role(), "thumb");
+    assert_eq!(
+        mount.custom_wire_endpoint(thumb).unwrap().protocol_hash(),
+        43
+    );
+    assert_ne!(mount.custom_wire_endpoint(thumb), Some(endpoint));
+    for (protocol, role, keep, expected) in [
+        (0, 0, true, "track"),
+        (0, 1, false, "thumb"),
+        (0, 0, false, "track"),
+        (1, 0, false, "track"),
+    ] {
+        let old = mount.named_node("slider").unwrap();
+        mount
+            .reload(
+                &image(protocol, role, true),
+                "Main",
+                &mut tree,
+                &mut store,
+                Default::default(),
+            )
+            .unwrap();
+        let new = mount.named_node("slider").unwrap();
+        assert_eq!(old == new, keep);
+        assert_eq!(mount.custom_wire_endpoint(old).is_some(), keep);
+        let endpoint = mount.custom_wire_endpoint(new).unwrap();
+        assert_eq!(endpoint.role(), expected);
+        assert_eq!(endpoint.protocol_hash(), 42 + u64::from(protocol));
+        assert_eq!(mount.named_node("track"), Some(track));
+        assert_eq!(mount.named_node("thumb"), Some(thumb));
+    }
 }
 
 #[test]

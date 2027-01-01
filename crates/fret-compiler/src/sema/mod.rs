@@ -32,8 +32,8 @@ use crate::hir::{
     Nominal, OwnerId, Slice, wire_table::CONTROLLERS,
 };
 use fret_loader::schema::{
-    BuiltinProp, CAP_A11Y, CAP_COMPOSITE, CAP_CONTROL, CAP_HIT, CAP_LAYOUT, CAP_MOTION, CAP_PAINT,
-    CAP_SURFACE, CAP_TRANSFORM, CAP_TYPOGRAPHY,
+    BuiltinProp, CAP_A11Y, CAP_BOX_LAYOUT, CAP_COMPOSITE, CAP_CONTROL, CAP_HIT, CAP_LAYOUT,
+    CAP_MOTION, CAP_PAINT, CAP_PLACEMENT, CAP_SURFACE, CAP_TRANSFORM, CAP_TYPOGRAPHY,
 };
 
 /// Pair each explicit tuple pattern with its field. A rest consumes exactly
@@ -268,11 +268,13 @@ pub(crate) fn parse_color_literal(raw: &str) -> Option<[u32; 4]> {
 }
 
 /// Maps a style capability identifier to its ABI bitmask.
-pub(crate) fn cap_bit(name: &str) -> Option<u8> {
+pub(crate) fn cap_bit(name: &str) -> Option<u16> {
     Some(match name {
         "Surface" => CAP_SURFACE,
         "Control" => CAP_CONTROL,
         "Layout" => CAP_LAYOUT,
+        "Placement" => CAP_PLACEMENT,
+        "BoxLayout" => CAP_BOX_LAYOUT,
         "Paint" => CAP_PAINT,
         "Composite" => CAP_COMPOSITE,
         "Typography" => CAP_TYPOGRAPHY,
@@ -288,8 +290,8 @@ pub(crate) fn cap_bit(name: &str) -> Option<u8> {
 pub(crate) fn resolve_caps(
     body: &BodyHir,
     caps: Slice<CapRef>,
-) -> (u8, Vec<(Handle<CapRef>, String)>) {
-    let mut mask = 0u8;
+) -> (u16, Vec<(Handle<CapRef>, String)>) {
+    let mut mask = 0u16;
     let mut unknown = Vec::new();
     let values = caps.get(body.caps().values()).unwrap_or_default();
     for (offset, cap) in values.iter().enumerate() {
@@ -308,20 +310,40 @@ pub(crate) fn resolve_caps(
     (mask, unknown)
 }
 
-pub(crate) fn root_caps(key: &str) -> u8 {
+pub(crate) fn root_caps(key: &str) -> u16 {
     if crate::model::nodes::radius(key) {
         CAP_PAINT
     } else {
         BuiltinProp::from_name(key).map_or(0, BuiltinProp::root_caps)
     }
 }
-pub(crate) fn root_keys(key: &str) -> &[&str] {
-    match key {
+/// Authored border fields and the atomic root properties they write.
+pub(crate) fn border_fields(key: &str) -> Option<[(&'static str, &'static str); 3]> {
+    let (width, color) = match key {
+        "border" => ("border_width", "border_color"),
+        "border_start" => ("border_start_width", "border_start_color"),
+        "border_end" => ("border_end_width", "border_end_color"),
+        "border_top" => ("border_top_width", "border_top_color"),
+        "border_bottom" => ("border_bottom_width", "border_bottom_color"),
+        _ => return None,
+    };
+    Some([
+        ("color", color),
+        ("style", "border_style"),
+        ("width", width),
+    ])
+}
+
+pub(crate) fn root_exclusion_keys(name: &str, mask: u16) -> impl Iterator<Item = &str> {
+    root_keys(name).filter(move |key| root_caps(key) & mask != 0)
+}
+
+pub(crate) fn root_keys(key: &str) -> impl Iterator<Item = &str> {
+    let aliases: &[&str] = match key {
         "radius_start" => &["radius_top_start", "radius_bottom_start"],
         "radius_end" => &["radius_top_end", "radius_bottom_end"],
         "radius_top" => &["radius_top_start", "radius_top_end"],
         "radius_bottom" => &["radius_bottom_start", "radius_bottom_end"],
-        "border" => &["border", "border_width", "border_color", "border_style"],
         "pad" | "padding" => &[
             "pad",
             "padding",
@@ -333,28 +355,25 @@ pub(crate) fn root_keys(key: &str) -> &[&str] {
             "pad_end",
         ],
         _ => &[],
-    }
+    };
+    aliases
+        .iter()
+        .copied()
+        .chain(aliases.is_empty().then_some(key))
+        .chain(
+            border_fields(key)
+                .into_iter()
+                .flatten()
+                .map(|(_, atom)| atom),
+        )
 }
 /// Computes the capability mask required by a property assignment over HIR.
-pub(crate) fn property_caps_hir(body: &BodyHir, prop_name: &str, expr: Option<ExprId>) -> u8 {
-    property_caps(body, prop_name, expr, BuiltinProp::mod_caps)
-}
-
-pub(crate) fn root_property_caps(body: &BodyHir, prop_name: &str, expr: ExprId) -> u8 {
-    property_caps(body, prop_name, Some(expr), BuiltinProp::root_caps)
-}
-
-fn property_caps(
-    body: &BodyHir,
-    prop_name: &str,
-    expr: Option<ExprId>,
-    caps_of: fn(BuiltinProp) -> u8,
-) -> u8 {
+pub(crate) fn property_caps_hir(body: &BodyHir, prop_name: &str, expr: Option<ExprId>) -> u16 {
     if crate::model::nodes::radius(prop_name) {
         return CAP_PAINT;
     }
     let prop = BuiltinProp::from_name(prop_name);
-    let caps = prop.map_or(0, caps_of);
+    let caps = prop.map_or(0, BuiltinProp::mod_caps);
     if matches!(
         prop,
         Some(
@@ -370,11 +389,11 @@ fn property_caps(
         args.get(body.args())
             .unwrap_or_default()
             .iter()
-            .fold(0u8, |mask, arg| {
+            .fold(0u16, |mask, arg| {
                 mask | match arg {
                     HirArg::Named(key, _) => match body.text(*key) {
                         Some("color" | "style") => CAP_PAINT,
-                        Some("width") => CAP_LAYOUT,
+                        Some("width") => CAP_BOX_LAYOUT,
                         _ => caps,
                     },
                     HirArg::Spread(_) => caps,

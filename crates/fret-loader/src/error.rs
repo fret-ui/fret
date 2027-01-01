@@ -48,7 +48,7 @@ impl fmt::Display for LoadError {
             }
             Self::BindingOrVersionMismatch => "host binding hash or SemVer range mismatch",
             Self::IncompatibleAbiFingerprint => {
-                "incompatible `.fretb` ABI fingerprint; recompile from canonical `.fret` source"
+                "incompatible `.fretb` ABI contract. Recompile from canonical `.fret` source"
             }
             Self::ModForbiddenBinarySection => {
                 "mod bundle uses forbidden binary section, type, or opcode"

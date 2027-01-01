@@ -909,14 +909,15 @@ pub(super) fn spread_layout_attr_index(
                     Some(HirAttr::Spread(SpreadCaps::Whole)) => {
                         u.component_contract(owner).is_none_or(|c| {
                             c.root_capability_mask
-                                .is_none_or(|m| m & fret_loader::schema::CAP_LAYOUT != 0)
+                                .is_none_or(|m| m & fret_loader::schema::CAP_PLACEMENT != 0)
                         })
                     }
                     Some(HirAttr::Spread(SpreadCaps::Explicit(slice))) => slice
                         .get(b.caps().values())
                         .unwrap_or_default()
                         .iter()
-                        .any(|cap| b.text(cap.name) == Some("Layout")),
+                        .filter_map(|cap| b.text(cap.name).and_then(sema::cap_bit))
+                        .any(|mask| mask & fret_loader::schema::CAP_PLACEMENT != 0),
                     _ => false,
                 };
                 carries_layout.then_some(h.index())

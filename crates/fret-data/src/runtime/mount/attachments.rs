@@ -13,6 +13,7 @@ pub(super) struct Site {
     pub(super) patches: smallvec::SmallVec<[abi::ThemeContextId; 1]>,
     portal: bool,
     pub(super) wire: WireAttachment,
+    custom: Option<u32>,
     multi_role: Option<WireAttachment>,
     providers: Vec<u16>,
     consumers: Vec<Watch>,
@@ -29,6 +30,7 @@ struct Watch {
 impl Site {
     pub(super) fn has_bindings(&self) -> bool {
         self.portal
+            || self.custom.is_some()
             || self.multi_role.is_some()
             || !self.patches.is_empty()
             || !self.providers.is_empty()
@@ -46,6 +48,9 @@ impl Site {
             self.attach_multi_role(multi)?;
         }
         self.merge_wire(other.wire, own_controller)?;
+        if let Some(index) = other.custom {
+            self.attach_custom(index)?;
+        }
         self.providers.extend_from_slice(&other.providers);
         self.consumers.extend_from_slice(&other.consumers);
         Ok(())
@@ -86,6 +91,13 @@ impl Site {
             return self.attach_multi_role(wire);
         }
         Err(INVALID)
+    }
+    fn attach_custom(&mut self, index: u32) -> Result<(), LoadError> {
+        if !self.wire.is_custom() || self.custom.is_some_and(|old| old != index) {
+            return Err(INVALID);
+        }
+        self.custom = Some(index);
+        Ok(())
     }
     fn attach(&mut self, wire: WireAttachment) -> Result<(), LoadError> {
         if wire.is_present() {
@@ -159,7 +171,15 @@ impl Index {
                 match r.tag {
                     Tag::WireAttach => {
                         let wire = WireAttachment::from_present_u16(r.flags)?;
-                        if let Some(&edge) = owner.payload(r).first() {
+                        let site = result.sites.entry(key).or_default();
+                        site.attach(wire)?;
+                        if wire.is_custom() {
+                            let &[index] = owner.payload(r) else {
+                                return Err(INVALID);
+                            };
+                            bundle.custom_endpoint(index).ok_or(INVALID)?;
+                            site.attach_custom(index)?;
+                        } else if let Some(&edge) = owner.payload(r).first() {
                             let edge = bundle.wire_edges().get(edge as usize).ok_or(INVALID)?;
                             if edge.owner_id != owner.id
                                 || edge.source_wire != wire
@@ -168,7 +188,6 @@ impl Index {
                                 return Err(INVALID);
                             }
                         }
-                        result.sites.entry(key).or_default().attach(wire)?;
                         aliases.insert((owner.id, i), key);
                         result.wires = true;
                     }
@@ -351,7 +370,16 @@ impl Mounted {
 }
 
 impl MountedBundle {
-    /// Returns the nominal endpoint on this live node, independently of its visual part.
+    /// Resolves a live custom attachment. Built-in and unwired nodes return None.
+    pub fn custom_wire_endpoint(
+        &self,
+        node: NodeId,
+    ) -> Option<crate::runtime::CustomWireEndpoint<'_>> {
+        let index = self.live_node_index(node)?;
+        let site = self.bundle.lifecycle.attachments.sites.get(&index)?;
+        self.bundle.program.custom_endpoint(site.custom?)
+    }
+    /// Returns the compact wire pair or custom sentinel independently of the visual part.
     pub fn wire_attachment(&self, node: NodeId) -> Option<WireAttachment> {
         let wire = self.bundle.nodes[self.live_node_index(node)?].wire;
         wire.is_present().then_some(wire)
@@ -465,7 +493,7 @@ impl MountedBundle {
                 watch.anchor = anchor;
             }
         }
-        if node.wire.is_present() {
+        if node.wire.is_builtin_present() {
             let controller = node.wire.controller_id();
             // A native tag may carry a role of an enclosing instance of the
             // same kind. Only a wrapper root can wire itself.
@@ -572,6 +600,13 @@ impl MountedBundle {
             return false;
         }
         if left.and_then(|s| s.multi_role) != right.and_then(|s| s.multi_role) {
+            return false;
+        }
+        if self.bundle.nodes[old].wire.is_custom()
+            && next.bundle.nodes[new].wire.is_custom()
+            && left.and_then(|s| self.bundle.program.custom_endpoint(s.custom?))
+                != right.and_then(|s| next.bundle.program.custom_endpoint(s.custom?))
+        {
             return false;
         }
         if left.is_none() && right.is_none() && self.bundle.nodes[old].wire.is_absent() {

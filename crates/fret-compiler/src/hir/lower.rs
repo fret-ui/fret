@@ -62,7 +62,6 @@ pub(crate) fn lower_incremental(
     b.cols.reserve(n, count);
     b.map.reserve(n, count);
     b.tree.imports.reserve(count.min(16));
-    scratch.default_text.reserve(256);
     scratch.stack.reserve(64);
     scratch.references.reserve(32);
     scratch.ancestors.reserve(8);
@@ -588,6 +587,7 @@ impl<'a> LowerScratch<'a> {
         ) && expression(k);
         if default {
             self.default_text.clear();
+            self.default_text.reserve(256);
             self.default_depth = self.depth + 1;
         }
         // Retain framed tokens only while a frozen site or ancestor needs them.

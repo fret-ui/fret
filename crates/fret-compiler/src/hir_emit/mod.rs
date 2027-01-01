@@ -256,7 +256,7 @@ pub(crate) struct Product {
     pub host_schema_hash: [u8; 16],
     pub presentation_hash: [u8; 16],
     pub admission: StaticAdmissionSummary,
-    pub export_parts: BTreeMap<(String, String), u8>,
+    pub export_parts: BTreeMap<(String, String), u16>,
     pub exported_tokens: BTreeMap<String, crate::ExportedTokenAbi>,
     pub materials: BTreeMap<String, crate::MaterialAbi>,
     pub material_shaders: Vec<MaterialShaderMeta>,
@@ -1440,8 +1440,8 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             for ((name, part), caps) in parts {
                 template.extend(blake3_64(name.as_bytes()).to_le_bytes());
                 template.extend(blake3_64(part.as_bytes()).to_le_bytes());
-                template.push(caps);
-                template.extend([0; 7]);
+                template.extend(caps.to_le_bytes());
+                template.extend([0; 6]);
             }
             template
                 .get_mut(8..12)

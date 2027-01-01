@@ -8,6 +8,14 @@ use fret_syntax::{
 };
 
 #[test]
+fn expanded_style_records_and_conditions_retain_their_breaks() {
+    let source = "@fret(1)\nskin Card {\n    border: {\n        width: 1px,\n        color: #fff,\n    }\n    when .hover {\n        bg: #fff\n    }\n}\n";
+    assert_eq!(format_source(source).unwrap(), source);
+    let compact = "@fret(1)\nskin Card {\n    border: { width: 1px, color: #fff }\n    when .hover { bg: #fff }\n}\n";
+    assert_eq!(format_source(compact).unwrap(), compact);
+}
+
+#[test]
 fn canonical_spacing_and_layout() {
     let source = "\u{feff} \t@fret(1)\r\nimport{A,b as c}from\"./a.fret\"\r\nconst n:Int=1+2\r\ncomponent Demo(inout  value : Number){\r\n    text(f\"λ { value +  1.0 :.2}\",w:24dp)\r\n}\r\n\r\n";
     let expected = "\u{feff}@fret(1)\nimport { A, b as c } from \"./a.fret\"\n\nconst n: Int = 1 + 2\n\ncomponent Demo(inout value: Number) {\n    text(f\"λ {value + 1.0:.2}\", w: 24dp)\n}\n";

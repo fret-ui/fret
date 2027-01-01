@@ -33,7 +33,11 @@ async fn actual_property_completion_uses_canonical_authoring_properties() {
             assert!(!labels.contains(&illegal), "{prefix}: {labels:?}");
         }
         if let Some(expected) = expected {
-            assert_eq!(labels.iter().filter(|&&label| label == expected).count(), 1, "{prefix}: {labels:?}");
+            assert_eq!(
+                labels.iter().filter(|&&label| label == expected).count(),
+                1,
+                "{prefix}: {labels:?}"
+            );
         }
     }
 }
@@ -89,6 +93,84 @@ component Narrowed(...root: Props<Layout, Paint, Typography>) { PaintField(...ro
                 .unwrap()
                 .compile(&[])
                 .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn root_completions_respect_semantics_and_mixed_border_grants() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("root_props.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (version, grant, paint) in [
+        (2, "BoxLayout - border, Paint, A11y, Hit, Typography", true),
+        (3, "BoxLayout, Paint - border", false),
+    ] {
+        let marked = format!(
+            "@fret(1)\ncomponent Panel(...root: Props<{grant}>) {{ row(...root<{grant}>) }}\nexport component Main() {{ Panel(|) }}\n"
+        );
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        lsp.replace_text(&file, version, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = result.as_array().unwrap();
+        let offered = |key: &str| items.iter().any(|item| item["label"] == key);
+        for key in [
+            "border_color",
+            "border_style",
+            "test_id",
+            "focusable",
+            "focus_mode",
+            "autofocus",
+            "stop_propagation",
+            "typography_boundary",
+        ] {
+            assert_eq!(offered(key), paint, "{grant}: {key}");
+        }
+        assert_eq!(offered("border_width"), !paint);
+        assert!(offered("border"));
+    }
+}
+
+#[tokio::test]
+async fn partial_border_completion_projects_only_forwarded_fields() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("border.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    let mut version = 1;
+    for (grant, expected) in [
+        ("BoxLayout", &["width"][..]),
+        ("Paint", &["color", "style"][..]),
+        ("BoxLayout - border, Paint", &["color", "style"][..]),
+        ("BoxLayout, Paint - border", &["width"][..]),
+    ] {
+        for actual in ["|", "border: { | }"] {
+            let marked = format!(
+                "@fret(1)\ncomponent Panel(...root: Props<{grant}>) {{ row(...root) }}\nexport component Main() {{ Panel({actual}) }}\n"
+            );
+            let cursor = marked.find('|').unwrap();
+            let source = marked.replacen('|', "", 1);
+            version += 1;
+            lsp.replace_text(&file, version, &source).await;
+            let result = lsp
+                .request_at("textDocument/completion", &file, &source, cursor)
+                .await;
+            let mut labels: Vec<_> = result
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["label"].as_str().unwrap())
+                .collect();
+            if actual == "|" {
+                assert!(labels.contains(&"border"), "{marked}: {labels:?}");
+            } else {
+                labels.sort_unstable();
+                assert_eq!(labels, expected, "{marked}");
+            }
         }
     }
 }
@@ -1177,17 +1259,28 @@ async fn sema_poison_has_one_precise_range_and_recovers_on_edit() {
 
 #[tokio::test]
 async fn layout_bounds_never_recover_controller_docs() {
-    let (_directory,root)=temp_workspace();
-    let mut lsp=Session::new(&root).await;
-    for (name,extra) in [("valid",""),("partial",",gap: 1dp + ")] {
-        let file=uri(&root.join(format!("{name}.fret")));
-        let source=format!("@fret(1)\nexport component Main() {{ row(min: 1{extra}) }}\n");
-        lsp.open(&file,1,&source).await;
-        let at=source.find("min:").unwrap()+2;
-        let hover=lsp.request_at("textDocument/hover",&file,&source,at).await;
-        assert!(!hover.to_string().contains("Numeric controller"),"{hover}");
-        let items=lsp.request_at("textDocument/completion",&file,&source,at).await;
-        assert!(items.as_array().unwrap().iter().all(|item| item["label"]!="min"),"{items}");
+    let (_directory, root) = temp_workspace();
+    let mut lsp = Session::new(&root).await;
+    for (name, extra) in [("valid", ""), ("partial", ",gap: 1dp + ")] {
+        let file = uri(&root.join(format!("{name}.fret")));
+        let source = format!("@fret(1)\nexport component Main() {{ row(min: 1{extra}) }}\n");
+        lsp.open(&file, 1, &source).await;
+        let at = source.find("min:").unwrap() + 2;
+        let hover = lsp
+            .request_at("textDocument/hover", &file, &source, at)
+            .await;
+        assert!(!hover.to_string().contains("Numeric controller"), "{hover}");
+        let items = lsp
+            .request_at("textDocument/completion", &file, &source, at)
+            .await;
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["label"] != "min"),
+            "{items}"
+        );
     }
 }
 
@@ -1198,22 +1291,75 @@ async fn scalar_math_completion_and_hover_respect_call_scope() {
     let mut lsp = Session::new(&root).await;
     lsp.open(&file, 1, "").await;
     for (i, (body, label, signature, offered)) in [
-        ("export component App() { row(opacity: sqrt(4)) }", "sqrt", "sqrt(x: Number) -> Number", true),
-        ("export component App() { let n = hypot(3, 4)\n row() }", "hypot", "hypot(x: Number, y: Number) -> Number", true),
-        ("fn sqrt(x: Bool) -> Number = 1.0\nexport component App() { row(opacity: sqrt(true)) }", "sqrt", "sqrt(x: Number) -> Number", false),
-        ("export component App() { row(opacity: lib::sqrt(4)) }", "sqrt", "sqrt(x: Number) -> Number", false),
-        ("export component App() { row(sqrt: 1) }", "sqrt", "sqrt(x: Number) -> Number", false),
-        ("export component App(n: sqrt) { row() }", "sqrt", "sqrt(x: Number) -> Number", false),
-    ].into_iter().enumerate() {
+        (
+            "export component App() { row(opacity: sqrt(4)) }",
+            "sqrt",
+            "sqrt(x: Number) -> Number",
+            true,
+        ),
+        (
+            "export component App() { let n = hypot(3, 4)\n row() }",
+            "hypot",
+            "hypot(x: Number, y: Number) -> Number",
+            true,
+        ),
+        (
+            "fn sqrt(x: Bool) -> Number = 1.0\nexport component App() { row(opacity: sqrt(true)) }",
+            "sqrt",
+            "sqrt(x: Number) -> Number",
+            false,
+        ),
+        (
+            "export component App() { row(opacity: lib::sqrt(4)) }",
+            "sqrt",
+            "sqrt(x: Number) -> Number",
+            false,
+        ),
+        (
+            "export component App() { row(sqrt: 1) }",
+            "sqrt",
+            "sqrt(x: Number) -> Number",
+            false,
+        ),
+        (
+            "export component App(n: sqrt) { row() }",
+            "sqrt",
+            "sqrt(x: Number) -> Number",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let source = format!("@fret(1)\n{body}\n");
         let cursor = source.rfind(label).unwrap() + 2;
         lsp.replace_text(&file, i as i32 + 2, &source).await;
-        let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
         let items = result.as_array().unwrap();
-        assert_eq!(items.iter().any(|item| item["label"] == label && item["detail"] == signature), offered, "{source}: {result}");
-        if offered { assert!(items.iter().all(|item| item["label"].as_str().unwrap().starts_with(&label[..2]))); }
-        let hover = lsp.request_at("textDocument/hover", &file, &source, cursor).await;
-        assert_eq!(hover.to_string().contains(signature), offered, "{source}: {hover}");
+        assert_eq!(
+            items
+                .iter()
+                .any(|item| item["label"] == label && item["detail"] == signature),
+            offered,
+            "{source}: {result}"
+        );
+        if offered {
+            assert!(
+                items
+                    .iter()
+                    .all(|item| item["label"].as_str().unwrap().starts_with(&label[..2]))
+            );
+        }
+        let hover = lsp
+            .request_at("textDocument/hover", &file, &source, cursor)
+            .await;
+        assert_eq!(
+            hover.to_string().contains(signature),
+            offered,
+            "{source}: {hover}"
+        );
     }
 }
 
@@ -1227,7 +1373,10 @@ async fn prelude_completion_in_empty_arguments_respects_dag_owner() {
     for (body, component) in [
         ("export component App() { row(opacity: candidate) }", true),
         ("skin Tone { opacity: candidate }", false),
-        ("@mod override App { part panel { opacity: candidate } }", false),
+        (
+            "@mod override App { part panel { opacity: candidate } }",
+            false,
+        ),
     ] {
         for expression in ["hypot(3, |)", "sqrt(|)", "hypot(3, sq|)", "inp|"] {
             let marked = format!("@fret(1)\n{body}\n").replace("candidate", expression);
@@ -1235,15 +1384,28 @@ async fn prelude_completion_in_empty_arguments_respects_dag_owner() {
             let source = marked.replace('|', "");
             version += 1;
             lsp.replace_text(&file, version, &source).await;
-            let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+            let result = lsp
+                .request_at("textDocument/completion", &file, &source, cursor)
+                .await;
             let items = result.as_array().unwrap();
             let offered = |name: &str| items.iter().any(|item| item["label"] == name);
-            let prefix = marked[..cursor].rsplit(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap();
+            let prefix = marked[..cursor]
+                .rsplit(|ch: char| !ch.is_ascii_alphanumeric())
+                .next()
+                .unwrap();
             for name in ["sqrt", "hypot", "sin", "cos", "atan2"] {
-                assert_eq!(offered(name), name.starts_with(prefix), "{name} in {marked}: {result}");
+                assert_eq!(
+                    offered(name),
+                    name.starts_with(prefix),
+                    "{name} in {marked}: {result}"
+                );
             }
             for name in ["t", "is_provided", "input_prompt", "rich", "span"] {
-                assert_eq!(offered(name), component && name.starts_with(prefix), "{name} in {marked}: {result}");
+                assert_eq!(
+                    offered(name),
+                    component && name.starts_with(prefix),
+                    "{name} in {marked}: {result}"
+                );
             }
         }
     }
@@ -1259,15 +1421,24 @@ async fn keyed_lookup_completion_respects_dag_owner() {
     for (body, scans) in [
         ("export component App() { row(opacity: candidate) }", true),
         ("skin Tone { opacity: candidate }", false),
-        ("@mod override App { part panel { opacity: candidate } }", false),
+        (
+            "@mod override App { part panel { opacity: candidate } }",
+            false,
+        ),
     ] {
         for label in ["lookup", "find_key", "contains"] {
             let source = format!("@fret(1)\n{body}\n").replace("candidate", label);
             let cursor = source.find(label).unwrap() + 3;
             version += 1;
             lsp.replace_text(&file, version, &source).await;
-            let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
-            let offered = result.as_array().unwrap().iter().any(|item| item["label"] == label);
+            let result = lsp
+                .request_at("textDocument/completion", &file, &source, cursor)
+                .await;
+            let offered = result
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == label);
             assert_eq!(offered, scans || label == "lookup", "{source}: {result}");
         }
     }

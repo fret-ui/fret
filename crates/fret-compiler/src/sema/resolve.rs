@@ -283,9 +283,9 @@ pub struct SkinSummary {
     /// Parameters in declaration order.
     pub parameters: Vec<FnParamSummary>,
     /// Capability mask used on the skin root.
-    pub root_caps: u8,
+    pub root_caps: u16,
     /// Capability masks used on named parts inside the skin.
-    pub part_caps: BTreeMap<String, u8>,
+    pub part_caps: BTreeMap<String, u16>,
     /// Referenced spread skins.
     pub spreads: Vec<OwnerId>,
 }
@@ -357,7 +357,7 @@ pub struct ModuleItemTable {
     /// Type and initializer fingerprint for module values.
     pub values: BTreeMap<OwnerId, (String, u64)>,
     /// Capability mask and body fingerprint for motion attachments.
-    pub keyframe_caps: BTreeMap<OwnerId, (u8, u64)>,
+    pub keyframe_caps: BTreeMap<OwnerId, (u16, u64)>,
     /// Keyframe declaration names keyed by `OwnerId`.
     pub keyframes: BTreeMap<OwnerId, String>,
     /// Keymap declaration names keyed by `OwnerId`.

@@ -11,30 +11,36 @@ pub use math::{MathIntrinsic, MathSignature};
 
 use crate::blake3::blake3_64;
 
-/// Style capability bit for layout and box geometry (`Props<Layout>`).
-pub const CAP_LAYOUT: u8 = 1 << 0;
+/// Placement within a parent.
+pub const CAP_PLACEMENT: u16 = 1 << 0;
+/// Sizing and arrangement of a container's contents.
+pub const CAP_BOX_LAYOUT: u16 = 1 << 8;
+/// Layout properties reserved for the full layout grant.
+pub const CAP_LAYOUT_SHARED: u16 = 1 << 9;
+/// All placement, box layout and shared layout properties.
+pub const CAP_LAYOUT: u16 = CAP_PLACEMENT | CAP_BOX_LAYOUT | CAP_LAYOUT_SHARED;
 /// Style capability bit for surface paint, colors, borders, and radii (`Props<Paint>`).
-pub const CAP_PAINT: u8 = 1 << 1;
+pub const CAP_PAINT: u16 = 1 << 1;
 /// Style capability bit for compositing, blur, blend modes, and shadows (`Props<Composite>`).
-pub const CAP_COMPOSITE: u8 = 1 << 2;
+pub const CAP_COMPOSITE: u16 = 1 << 2;
 /// Style capability bit for typography and text rendering (`Props<Typography>`).
-pub const CAP_TYPOGRAPHY: u8 = 1 << 3;
+pub const CAP_TYPOGRAPHY: u16 = 1 << 3;
 /// Style capability bit for visual transforms and RTL mirroring (`Props<Transform>`).
-pub const CAP_TRANSFORM: u8 = 1 << 4;
+pub const CAP_TRANSFORM: u16 = 1 << 4;
 /// Style capability bit for motion directives (`Props<Motion>`).
-pub const CAP_MOTION: u8 = 1 << 5;
+pub const CAP_MOTION: u16 = 1 << 5;
 /// Style capability bit for accessibility metadata (`Props<A11y>`).
-pub const CAP_A11Y: u8 = 1 << 6;
+pub const CAP_A11Y: u16 = 1 << 6;
 /// Style capability bit for pointer hit-testing and focus policies (`Props<Hit>`).
-pub const CAP_HIT: u8 = 1 << 7;
+pub const CAP_HIT: u16 = 1 << 7;
 /// Visual surface capabilities shared by root props and spread filters.
-pub const CAP_SURFACE: u8 =
+pub const CAP_SURFACE: u16 =
     CAP_LAYOUT | CAP_PAINT | CAP_COMPOSITE | CAP_TYPOGRAPHY | CAP_TRANSFORM | CAP_MOTION;
 /// Full interactive control surface.
-pub const CAP_CONTROL: u8 = CAP_SURFACE | CAP_A11Y | CAP_HIT;
+pub const CAP_CONTROL: u16 = CAP_SURFACE | CAP_A11Y | CAP_HIT;
 
 /// Maximum capability mask permitted for `@mod override part` styling.
-pub const MOD_ALLOWED_CAPS: u8 =
+pub const MOD_ALLOWED_CAPS: u16 =
     CAP_PAINT | CAP_COMPOSITE | CAP_TYPOGRAPHY | CAP_TRANSFORM | CAP_MOTION;
 
 /// Source domain with an optional default ABI scalar. Composite expressions
@@ -299,7 +305,7 @@ macro_rules! impl_builtin_props {
                 }
             }
             /// Capabilities required by a skin or Mod override.
-            pub const fn mod_caps(self) -> u8 {
+            pub const fn mod_caps(self) -> u16 {
                 match self {
                     $(Self::$c_var => $c_cap,)*
                     $(Self::$e_var => $e_cap,)*
@@ -382,64 +388,64 @@ macro_rules! impl_builtin_props {
 // Identity, spelling, domain, nullable, capabilities, in-place reload, summary, optional keywords.
 impl_builtin_props! {
     common: [
-        (W, "w", Size, false, CAP_LAYOUT, true, "Width (`w`)."),
-        (H, "h", Size, false, CAP_LAYOUT, true, "Height (`h`)."),
-        (Size, "size", Size, false, CAP_LAYOUT, true, "Shorthand for equal width and height (`size`)."),
+        (W, "w", Size, false, CAP_PLACEMENT, true, "Width (`w`)."),
+        (H, "h", Size, false, CAP_PLACEMENT, true, "Height (`h`)."),
+        (Size, "size", Size, false, CAP_PLACEMENT, true, "Shorthand for equal width and height (`size`)."),
         (Min, "min", Number, true, 0, true, "Numeric controller minimum."),
         (Max, "max", Number, true, 0, true, "Numeric controller maximum."),
-        (Display, "display", Keyword, false, CAP_LAYOUT, false, "Layout participation mode (`display`).", DisplayKeyword::NAMES),
-        (HudScale, "hud_scale", Number, false, CAP_LAYOUT, true, "Multiplier for logical density and rem in this subtree."),
-        (AspectRatio, "aspect_ratio", Number, true, CAP_LAYOUT, true, "Preferred aspect ratio (`aspect_ratio`)."),
-        (Overflow, "overflow", Keyword, false, CAP_LAYOUT, true, "Overflow behavior on both axes (`overflow`).", OverflowKeyword::NAMES),
-        (OverflowX, "overflow_x", Keyword, false, CAP_LAYOUT, true, "Horizontal overflow behavior (`overflow_x`).", OverflowKeyword::NAMES),
-        (OverflowY, "overflow_y", Keyword, false, CAP_LAYOUT, true, "Vertical overflow behavior (`overflow_y`).", OverflowKeyword::NAMES),
-        (Overscroll, "overscroll", Keyword, false, CAP_LAYOUT, true, "Scroll overscroll chaining policy (`overscroll`).", OverscrollKeyword::NAMES),
-        (ScrollBounce, "scroll_bounce", Record, true, CAP_LAYOUT, true, "Nullable scroll overshoot and rebound settings (`scroll_bounce`)."),
-        (Direction, "direction", Keyword, false, CAP_LAYOUT, true, "Text and logical layout direction (`direction`).", DirectionKeyword::NAMES),
-        (Wrap, "wrap", Toggle, false, CAP_LAYOUT, true, "Flex line wrapping (`wrap`).", FlexWrapKeyword::NAMES),
-        (ZIndex, "z_index", Int, false, CAP_LAYOUT, true, "Sibling stacking order (`z_index`)."),
-        (Align, "align", Keyword, false, CAP_LAYOUT, true, "Cross-axis alignment (`align`).", AlignItemsKeyword::NAMES),
-        (AlignX, "align_x", Keyword, false, CAP_LAYOUT, true, "Horizontal alignment (`align_x`).", AlignAxisKeyword::NAMES),
-        (AlignY, "align_y", Keyword, false, CAP_LAYOUT, true, "Vertical alignment (`align_y`).", AlignAxisKeyword::NAMES),
-        (Distribute, "distribute", Keyword, false, CAP_LAYOUT, true, "Main-axis distribution (`distribute`).", DistributeKeyword::NAMES),
-        (CrossStretch, "cross_stretch", Bool, false, CAP_LAYOUT, true, "Cross-axis stretch toggle (`cross_stretch`)."),
-        (SelfAlign, "self_align", Keyword, false, CAP_LAYOUT, true, "Self cross-axis alignment (`self_align`).", SelfAlignKeyword::NAMES),
-        (SelfAlignX, "self_align_x", Keyword, false, CAP_LAYOUT, true, "Self horizontal alignment (`self_align_x`).", SelfAlignKeyword::NAMES),
-        (SelfAlignY, "self_align_y", Keyword, false, CAP_LAYOUT, true, "Self vertical alignment (`self_align_y`).", SelfAlignKeyword::NAMES),
-        (SelfCrossAlign, "self_cross_align", Keyword, false, CAP_LAYOUT, true, "Self cross-axis alignment alias (`self_cross_align`).", SelfAlignKeyword::NAMES),
-        (Anchor, "anchor", Keyword, false, CAP_LAYOUT, true, "Stack/frame anchor placement (`anchor`).", AnchorKeyword::NAMES),
-        (OffsetX, "offset_x", Length, false, CAP_LAYOUT, true, "Inline offset inside stack/frame (`offset_x`)."),
-        (OffsetY, "offset_y", Length, false, CAP_LAYOUT, true, "Block offset inside stack/frame (`offset_y`)."),
-        (GridCol, "grid_col", Int, false, CAP_LAYOUT, true, "Grid column placement (`grid_col`)."),
-        (GridRow, "grid_row", Int, false, CAP_LAYOUT, true, "Grid row placement (`grid_row`)."),
-        (ColSpan, "col_span", Int, false, CAP_LAYOUT, true, "Grid column span (`col_span`)."),
-        (RowSpan, "row_span", Int, false, CAP_LAYOUT, true, "Grid row span (`row_span`)."),
-        (SplitScope, "split_scope", Record, false, CAP_LAYOUT, true, "Split-pane layout configuration (`split_scope`)."),
-        (Pad, "pad", Insets, false, CAP_LAYOUT, true, "Padding shorthand (`pad`)."),
-        (Padding, "padding", Insets, false, CAP_LAYOUT, true, "Padding shorthand alias (`padding`)."),
-        (PadX, "pad_x", Length, false, CAP_LAYOUT, true, "Horizontal padding (`pad_x`)."),
-        (PadY, "pad_y", Length, false, CAP_LAYOUT, true, "Vertical padding (`pad_y`)."),
-        (PadStart, "pad_start", Length, false, CAP_LAYOUT, true, "Logical inline-start padding (`pad_start`)."),
-        (PadEnd, "pad_end", Length, false, CAP_LAYOUT, true, "Logical inline-end padding (`pad_end`)."),
-        (PadTop, "pad_top", Length, false, CAP_LAYOUT, true, "Top padding (`pad_top`)."),
-        (PadBottom, "pad_bottom", Length, false, CAP_LAYOUT, true, "Bottom padding (`pad_bottom`)."),
-        (Margin, "margin", Insets, false, CAP_LAYOUT, true, "Margin shorthand (`margin`)."),
-        (MarginX, "margin_x", Length, false, CAP_LAYOUT, true, "Horizontal margin (`margin_x`)."),
-        (MarginY, "margin_y", Length, false, CAP_LAYOUT, true, "Vertical margin (`margin_y`)."),
-        (MarginStart, "margin_start", Length, false, CAP_LAYOUT, true, "Logical inline-start margin (`margin_start`)."),
-        (MarginEnd, "margin_end", Length, false, CAP_LAYOUT, true, "Logical inline-end margin (`margin_end`)."),
-        (MarginTop, "margin_top", Length, false, CAP_LAYOUT, true, "Top margin (`margin_top`)."),
-        (MarginBottom, "margin_bottom", Length, false, CAP_LAYOUT, true, "Bottom margin (`margin_bottom`)."),
-        (Inset, "inset", Insets, false, CAP_LAYOUT, true, "Positioned inset shorthand (`inset`)."),
-        (InsetStart, "inset_start", Length, false, CAP_LAYOUT, true, "Logical inline-start inset (`inset_start`)."),
-        (InsetEnd, "inset_end", Length, false, CAP_LAYOUT, true, "Logical inline-end inset (`inset_end`)."),
-        (InsetTop, "inset_top", Length, false, CAP_LAYOUT, true, "Top inset (`inset_top`)."),
-        (InsetBottom, "inset_bottom", Length, false, CAP_LAYOUT, true, "Bottom inset (`inset_bottom`)."),
-        (Gap, "gap", Length, false, CAP_LAYOUT, true, "Gap shorthand (`gap`)."),
-        (GapX, "gap_x", Length, false, CAP_LAYOUT, true, "Horizontal gap (`gap_x`)."),
-        (GapY, "gap_y", Length, false, CAP_LAYOUT, true, "Vertical gap (`gap_y`)."),
-        (RowGap, "row_gap", Length, false, CAP_LAYOUT, true, "Grid/flex row gap (`row_gap`)."),
-        (ColumnGap, "column_gap", Length, false, CAP_LAYOUT, true, "Grid/flex column gap (`column_gap`)."),
+        (Display, "display", Keyword, false, CAP_PLACEMENT, false, "Layout participation mode (`display`).", DisplayKeyword::NAMES),
+        (HudScale, "hud_scale", Number, false, CAP_LAYOUT_SHARED, true, "Multiplier for logical density and rem in this subtree."),
+        (AspectRatio, "aspect_ratio", Number, true, CAP_PLACEMENT, true, "Preferred aspect ratio (`aspect_ratio`)."),
+        (Overflow, "overflow", Keyword, false, CAP_LAYOUT_SHARED, true, "Overflow behavior on both axes (`overflow`).", OverflowKeyword::NAMES),
+        (OverflowX, "overflow_x", Keyword, false, CAP_LAYOUT_SHARED, true, "Horizontal overflow behavior (`overflow_x`).", OverflowKeyword::NAMES),
+        (OverflowY, "overflow_y", Keyword, false, CAP_LAYOUT_SHARED, true, "Vertical overflow behavior (`overflow_y`).", OverflowKeyword::NAMES),
+        (Overscroll, "overscroll", Keyword, false, CAP_LAYOUT_SHARED, true, "Scroll overscroll chaining policy (`overscroll`).", OverscrollKeyword::NAMES),
+        (ScrollBounce, "scroll_bounce", Record, true, CAP_LAYOUT_SHARED, true, "Nullable scroll overshoot and rebound settings (`scroll_bounce`)."),
+        (Direction, "direction", Keyword, false, CAP_LAYOUT_SHARED, true, "Text and logical layout direction (`direction`).", DirectionKeyword::NAMES),
+        (Wrap, "wrap", Toggle, false, CAP_BOX_LAYOUT, true, "Flex line wrapping (`wrap`).", FlexWrapKeyword::NAMES),
+        (ZIndex, "z_index", Int, false, CAP_PLACEMENT, true, "Sibling stacking order (`z_index`)."),
+        (Align, "align", Keyword, false, CAP_BOX_LAYOUT, true, "Cross-axis alignment (`align`).", AlignItemsKeyword::NAMES),
+        (AlignX, "align_x", Keyword, false, CAP_BOX_LAYOUT, true, "Horizontal alignment (`align_x`).", AlignAxisKeyword::NAMES),
+        (AlignY, "align_y", Keyword, false, CAP_BOX_LAYOUT, true, "Vertical alignment (`align_y`).", AlignAxisKeyword::NAMES),
+        (Distribute, "distribute", Keyword, false, CAP_BOX_LAYOUT, true, "Main-axis distribution (`distribute`).", DistributeKeyword::NAMES),
+        (CrossStretch, "cross_stretch", Bool, false, CAP_BOX_LAYOUT, true, "Cross-axis stretch toggle (`cross_stretch`)."),
+        (SelfAlign, "self_align", Keyword, false, CAP_PLACEMENT, true, "Self cross-axis alignment (`self_align`).", SelfAlignKeyword::NAMES),
+        (SelfAlignX, "self_align_x", Keyword, false, CAP_PLACEMENT, true, "Self horizontal alignment (`self_align_x`).", SelfAlignKeyword::NAMES),
+        (SelfAlignY, "self_align_y", Keyword, false, CAP_PLACEMENT, true, "Self vertical alignment (`self_align_y`).", SelfAlignKeyword::NAMES),
+        (SelfCrossAlign, "self_cross_align", Keyword, false, CAP_PLACEMENT, true, "Self cross-axis alignment alias (`self_cross_align`).", SelfAlignKeyword::NAMES),
+        (Anchor, "anchor", Keyword, false, CAP_PLACEMENT, true, "Stack/frame anchor placement (`anchor`).", AnchorKeyword::NAMES),
+        (OffsetX, "offset_x", Length, false, CAP_PLACEMENT, true, "Inline offset inside stack/frame (`offset_x`)."),
+        (OffsetY, "offset_y", Length, false, CAP_PLACEMENT, true, "Block offset inside stack/frame (`offset_y`)."),
+        (GridCol, "grid_col", Int, false, CAP_PLACEMENT, true, "Grid column placement (`grid_col`)."),
+        (GridRow, "grid_row", Int, false, CAP_PLACEMENT, true, "Grid row placement (`grid_row`)."),
+        (ColSpan, "col_span", Int, false, CAP_PLACEMENT, true, "Grid column span (`col_span`)."),
+        (RowSpan, "row_span", Int, false, CAP_PLACEMENT, true, "Grid row span (`row_span`)."),
+        (SplitScope, "split_scope", Record, false, CAP_LAYOUT_SHARED, true, "Split-pane layout configuration (`split_scope`)."),
+        (Pad, "pad", Insets, false, CAP_BOX_LAYOUT, true, "Padding shorthand (`pad`)."),
+        (Padding, "padding", Insets, false, CAP_BOX_LAYOUT, true, "Padding shorthand alias (`padding`)."),
+        (PadX, "pad_x", Length, false, CAP_BOX_LAYOUT, true, "Horizontal padding (`pad_x`)."),
+        (PadY, "pad_y", Length, false, CAP_BOX_LAYOUT, true, "Vertical padding (`pad_y`)."),
+        (PadStart, "pad_start", Length, false, CAP_BOX_LAYOUT, true, "Logical inline-start padding (`pad_start`)."),
+        (PadEnd, "pad_end", Length, false, CAP_BOX_LAYOUT, true, "Logical inline-end padding (`pad_end`)."),
+        (PadTop, "pad_top", Length, false, CAP_BOX_LAYOUT, true, "Top padding (`pad_top`)."),
+        (PadBottom, "pad_bottom", Length, false, CAP_BOX_LAYOUT, true, "Bottom padding (`pad_bottom`)."),
+        (Margin, "margin", Insets, false, CAP_PLACEMENT, true, "Margin shorthand (`margin`)."),
+        (MarginX, "margin_x", Length, false, CAP_PLACEMENT, true, "Horizontal margin (`margin_x`)."),
+        (MarginY, "margin_y", Length, false, CAP_PLACEMENT, true, "Vertical margin (`margin_y`)."),
+        (MarginStart, "margin_start", Length, false, CAP_PLACEMENT, true, "Logical inline-start margin (`margin_start`)."),
+        (MarginEnd, "margin_end", Length, false, CAP_PLACEMENT, true, "Logical inline-end margin (`margin_end`)."),
+        (MarginTop, "margin_top", Length, false, CAP_PLACEMENT, true, "Top margin (`margin_top`)."),
+        (MarginBottom, "margin_bottom", Length, false, CAP_PLACEMENT, true, "Bottom margin (`margin_bottom`)."),
+        (Inset, "inset", Insets, false, CAP_PLACEMENT, true, "Positioned inset shorthand (`inset`)."),
+        (InsetStart, "inset_start", Length, false, CAP_PLACEMENT, true, "Logical inline-start inset (`inset_start`)."),
+        (InsetEnd, "inset_end", Length, false, CAP_PLACEMENT, true, "Logical inline-end inset (`inset_end`)."),
+        (InsetTop, "inset_top", Length, false, CAP_PLACEMENT, true, "Top inset (`inset_top`)."),
+        (InsetBottom, "inset_bottom", Length, false, CAP_PLACEMENT, true, "Bottom inset (`inset_bottom`)."),
+        (Gap, "gap", Length, false, CAP_BOX_LAYOUT, true, "Gap shorthand (`gap`)."),
+        (GapX, "gap_x", Length, false, CAP_BOX_LAYOUT, true, "Horizontal gap (`gap_x`)."),
+        (GapY, "gap_y", Length, false, CAP_BOX_LAYOUT, true, "Vertical gap (`gap_y`)."),
+        (RowGap, "row_gap", Length, false, CAP_BOX_LAYOUT, true, "Grid/flex row gap (`row_gap`)."),
+        (ColumnGap, "column_gap", Length, false, CAP_BOX_LAYOUT, true, "Grid/flex column gap (`column_gap`)."),
         (Skin, "skin", Skin, false, 0, false, "Static skin attachment (`skin`)."),
         (Bg, "bg", Paint, false, CAP_PAINT, true, "Background color or gradient (`bg`)."),
         (BgClip, "bg_clip", Keyword, false, CAP_PAINT, true, "Background clip box (`bg_clip`).", BgClipKeyword::NAMES),
@@ -449,23 +455,23 @@ impl_builtin_props! {
         (PixelSnap, "pixel_snap", Keyword, false, CAP_PAINT, true, "Per-node pixel snapping toggle (`pixel_snap`).", PixelSnapKeyword::NAMES),
         (Tint, "tint", Color, false, CAP_PAINT, true, "Texture tint multiplier (`tint`)."),
         (Visible, "visible", Bool, false, CAP_PAINT, true, "Paint visibility toggle (`visible`)."),
-        (Border, "border", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Uniform border shorthand (`border`)."),
-        (BorderStart, "border_start", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Logical inline-start border shorthand (`border_start`)."),
-        (BorderEnd, "border_end", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Logical inline-end border shorthand (`border_end`)."),
-        (BorderTop, "border_top", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Top border shorthand (`border_top`)."),
-        (BorderBottom, "border_bottom", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Bottom border shorthand (`border_bottom`)."),
+        (Border, "border", Record, false, CAP_BOX_LAYOUT | CAP_PAINT, true, "Uniform border shorthand (`border`)."),
+        (BorderStart, "border_start", Record, false, CAP_BOX_LAYOUT | CAP_PAINT, true, "Logical inline-start border shorthand (`border_start`)."),
+        (BorderEnd, "border_end", Record, false, CAP_BOX_LAYOUT | CAP_PAINT, true, "Logical inline-end border shorthand (`border_end`)."),
+        (BorderTop, "border_top", Record, false, CAP_BOX_LAYOUT | CAP_PAINT, true, "Top border shorthand (`border_top`)."),
+        (BorderBottom, "border_bottom", Record, false, CAP_BOX_LAYOUT | CAP_PAINT, true, "Bottom border shorthand (`border_bottom`)."),
         (BorderColor, "border_color", Color, false, CAP_PAINT, true, "Uniform border color (`border_color`)."),
         (BorderGradient, "border_gradient", Gradient, true, CAP_PAINT, true, "Gradient filling the painted border (`border_gradient`)."),
         (BorderStyle, "border_style", Keyword, false, CAP_PAINT, true, "Border stroke style (`border_style`).", BorderStyleKeyword::NAMES),
-        (BorderWidth, "border_width", Length, false, CAP_LAYOUT, true, "Uniform border width (`border_width`)."),
-        (BorderXWidth, "border_x_width", Length, false, CAP_LAYOUT, true, "Horizontal border width (`border_x_width`)."),
-        (BorderYWidth, "border_y_width", Length, false, CAP_LAYOUT, true, "Vertical border width (`border_y_width`)."),
-        (BorderStartWidth, "border_start_width", Length, false, CAP_LAYOUT, true, "Logical inline-start border width (`border_start_width`)."),
-        (BorderEndWidth, "border_end_width", Length, false, CAP_LAYOUT, true, "Logical inline-end border width (`border_end_width`)."),
-        (BorderLeftWidth, "border_left_width", Length, false, CAP_LAYOUT, true, "Physical left border width (`border_left_width`)."),
-        (BorderRightWidth, "border_right_width", Length, false, CAP_LAYOUT, true, "Physical right border width (`border_right_width`)."),
-        (BorderTopWidth, "border_top_width", Length, false, CAP_LAYOUT, true, "Top border width (`border_top_width`)."),
-        (BorderBottomWidth, "border_bottom_width", Length, false, CAP_LAYOUT, true, "Bottom border width (`border_bottom_width`)."),
+        (BorderWidth, "border_width", Length, false, CAP_BOX_LAYOUT, true, "Uniform border width (`border_width`)."),
+        (BorderXWidth, "border_x_width", Length, false, CAP_BOX_LAYOUT, true, "Horizontal border width (`border_x_width`)."),
+        (BorderYWidth, "border_y_width", Length, false, CAP_BOX_LAYOUT, true, "Vertical border width (`border_y_width`)."),
+        (BorderStartWidth, "border_start_width", Length, false, CAP_BOX_LAYOUT, true, "Logical inline-start border width (`border_start_width`)."),
+        (BorderEndWidth, "border_end_width", Length, false, CAP_BOX_LAYOUT, true, "Logical inline-end border width (`border_end_width`)."),
+        (BorderLeftWidth, "border_left_width", Length, false, CAP_BOX_LAYOUT, true, "Physical left border width (`border_left_width`)."),
+        (BorderRightWidth, "border_right_width", Length, false, CAP_BOX_LAYOUT, true, "Physical right border width (`border_right_width`)."),
+        (BorderTopWidth, "border_top_width", Length, false, CAP_BOX_LAYOUT, true, "Top border width (`border_top_width`)."),
+        (BorderBottomWidth, "border_bottom_width", Length, false, CAP_BOX_LAYOUT, true, "Bottom border width (`border_bottom_width`)."),
         (BorderStartColor, "border_start_color", Color, false, CAP_PAINT, true, "Logical inline-start border color (`border_start_color`)."),
         (BorderEndColor, "border_end_color", Color, false, CAP_PAINT, true, "Logical inline-end border color (`border_end_color`)."),
         (BorderLeftColor, "border_left_color", Color, false, CAP_PAINT, true, "Physical left border color (`border_left_color`)."),
@@ -603,17 +609,17 @@ impl_builtin_props! {
         (DropAllowUiDescendant, "drop_allow_ui_descendant", Bool, false, 0, false, "Allow dropping onto UI descendant (`drop_allow_ui_descendant`)."),
     ],
     element: [
-        (Dir, "dir", Keyword, false, CAP_LAYOUT, true, "Flow container direction (`dir`).", FlowDirKeyword::NAMES),
-        (Axis, "axis", Keyword, false, CAP_LAYOUT, false, "Flow or scroll axis (`axis`).", ScrollAxisKeyword::NAMES),
-        (Reverse, "reverse", Bool, false, CAP_LAYOUT, true, "Flow reverse direction flag (`reverse`)."),
-        (SafeArea, "safe_area", Keyword, false, CAP_LAYOUT, true, "HUD layer safe-area preset (`safe_area`).", SafeAreaKeyword::NAMES),
-        (Cols, "cols", Tracks, false, CAP_LAYOUT, true, "Grid/virtual column tracks (`cols`)."),
-        (Rows, "rows", Tracks, false, CAP_LAYOUT, true, "Grid/virtual row tracks (`rows`)."),
-        (Dense, "dense", Bool, false, CAP_LAYOUT, true, "Backfill holes in masonry lanes."),
-        (FitTolerance, "fit_tolerance", Tolerance, false, CAP_LAYOUT, true, "Threshold for tied lanes.", &["infinite"]),
-        (MinLines, "min_lines", Int, false, CAP_LAYOUT, true, "Minimum number of wrapped flex lines."),
-        (Len, "len", Size, false, CAP_LAYOUT, true, "Spacer length (`len`)."),
-        (EnsureVisibleKey, "ensure_visible_key", Key, false, CAP_LAYOUT, false, "Scroll view target key to reveal (`ensure_visible_key`)."),
+        (Dir, "dir", Keyword, false, CAP_BOX_LAYOUT, true, "Flow container direction (`dir`).", FlowDirKeyword::NAMES),
+        (Axis, "axis", Keyword, false, CAP_BOX_LAYOUT, false, "Flow or scroll axis (`axis`).", ScrollAxisKeyword::NAMES),
+        (Reverse, "reverse", Bool, false, CAP_BOX_LAYOUT, true, "Flow reverse direction flag (`reverse`)."),
+        (SafeArea, "safe_area", Keyword, false, CAP_LAYOUT_SHARED, true, "HUD layer safe-area preset (`safe_area`).", SafeAreaKeyword::NAMES),
+        (Cols, "cols", Tracks, false, CAP_BOX_LAYOUT, true, "Grid/virtual column tracks (`cols`)."),
+        (Rows, "rows", Tracks, false, CAP_BOX_LAYOUT, true, "Grid/virtual row tracks (`rows`)."),
+        (Dense, "dense", Bool, false, CAP_BOX_LAYOUT, true, "Backfill holes in masonry lanes."),
+        (FitTolerance, "fit_tolerance", Tolerance, false, CAP_BOX_LAYOUT, true, "Threshold for tied lanes.", &["infinite"]),
+        (MinLines, "min_lines", Int, false, CAP_BOX_LAYOUT, true, "Minimum number of wrapped flex lines."),
+        (Len, "len", Size, false, CAP_PLACEMENT, true, "Spacer length (`len`)."),
+        (EnsureVisibleKey, "ensure_visible_key", Key, false, CAP_LAYOUT_SHARED, false, "Scroll view target key to reveal (`ensure_visible_key`)."),
         (Text, "text", String, false, 0, false, "Text leaf content (`text`)."),
         (Value, "value", Contextual, false, 0, false, "Text/control value (`value`)."),
         (Content, "content", Contextual, false, 0, false, "Text content alias (`content`)."),
@@ -1039,7 +1045,7 @@ impl BuiltinProp {
 
     /// Capabilities that own this property during component root forwarding.
     #[must_use]
-    pub const fn root_caps(self) -> u8 {
+    pub const fn root_caps(self) -> u16 {
         use BuiltinProp::*;
         match self {
             TestId | Focusable | FocusMode | Autofocus => CAP_A11Y,
@@ -1060,6 +1066,8 @@ impl BuiltinProp {
     pub fn in_capability(self, name: &str) -> bool {
         let bit = match name {
             "Layout" => CAP_LAYOUT,
+            "Placement" => CAP_PLACEMENT,
+            "BoxLayout" => CAP_BOX_LAYOUT,
             "Paint" => CAP_PAINT,
             "Composite" => CAP_COMPOSITE,
             "Typography" => CAP_TYPOGRAPHY,
@@ -1222,7 +1230,7 @@ impl AnimProp {
 
     /// Required style capability bit for animating this property in a skin or `@mod`.
     #[must_use]
-    pub const fn mod_cap(self) -> u8 {
+    pub const fn mod_cap(self) -> u16 {
         match self {
             Self::Opacity | Self::Bg | Self::BorderColor | Self::Tint => CAP_PAINT,
             Self::BoxShadow => CAP_COMPOSITE,
@@ -3337,7 +3345,7 @@ pub mod scroll_bounce_record {
     pub const FIELDS: [(&str, u16); 5] = [
         ("damping", TY_NUMBER_ID),
         ("enabled", TY_BOOL_ID),
-        ("max_overscroll", MAX_OVERSCROLL_DOMAIN.abi_type().unwrap()),
+        ("max_overscroll", crate::TY_LENGTH_ID),
         ("resistance", TY_RATIO_ID),
         ("response", TY_NUMBER_ID),
     ];
@@ -3516,6 +3524,24 @@ pub const VIRTUAL_CELL_FIELDS: [(&str, VirtualCellFieldKind); 6] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_bits_are_stable_on_the_wire() {
+        assert_eq!(CAP_PLACEMENT, 0x0001);
+        assert_eq!(CAP_PAINT, 0x0002);
+        assert_eq!(CAP_COMPOSITE, 0x0004);
+        assert_eq!(CAP_TYPOGRAPHY, 0x0008);
+        assert_eq!(CAP_TRANSFORM, 0x0010);
+        assert_eq!(CAP_MOTION, 0x0020);
+        assert_eq!(CAP_A11Y, 0x0040);
+        assert_eq!(CAP_HIT, 0x0080);
+        assert_eq!(CAP_BOX_LAYOUT, 0x0100);
+        assert_eq!(CAP_LAYOUT_SHARED, 0x0200);
+        assert_eq!(CAP_LAYOUT, 0x0301);
+        assert_eq!(CAP_SURFACE, 0x033F);
+        assert_eq!(CAP_CONTROL, 0x03FF);
+        assert_eq!(MOD_ALLOWED_CAPS, 0x003E);
+    }
 
     #[test]
     fn virtual_cell_fields_are_strictly_sorted() {
@@ -3794,8 +3820,55 @@ mod tests {
         assert!(BuiltinProp::PixelSnap.is_presentation_only());
         assert!(BuiltinProp::Sampling.is_presentation_only());
         assert!(!BuiltinProp::W.is_mod_allowed());
-        assert_eq!(BuiltinProp::Inset.mod_caps(), CAP_LAYOUT);
-        assert_eq!(BuiltinProp::RowGap.mod_caps(), CAP_LAYOUT);
-        assert_eq!(BuiltinProp::ColumnGap.mod_caps(), CAP_LAYOUT);
+        assert_eq!(BuiltinProp::Inset.mod_caps(), CAP_PLACEMENT);
+        assert_eq!(BuiltinProp::RowGap.mod_caps(), CAP_BOX_LAYOUT);
+        assert_eq!(BuiltinProp::ColumnGap.mod_caps(), CAP_BOX_LAYOUT);
+    }
+}
+
+#[cfg(test)]
+mod layout_capabilities {
+    use super::*;
+    #[test]
+    fn exact_layout_partition() {
+        let groups = [
+            (
+                CAP_PLACEMENT,
+                "w h size aspect_ratio display z_index self_align self_align_x self_align_y self_cross_align anchor offset_x offset_y grid_col grid_row col_span row_span margin margin_x margin_y margin_start margin_end margin_top margin_bottom inset inset_start inset_end inset_top inset_bottom len",
+            ),
+            (
+                CAP_BOX_LAYOUT,
+                "wrap align align_x align_y distribute cross_stretch pad padding pad_x pad_y pad_start pad_end pad_top pad_bottom gap gap_x gap_y row_gap column_gap border_width border_x_width border_y_width border_start_width border_end_width border_left_width border_right_width border_top_width border_bottom_width dir axis reverse cols rows dense fit_tolerance min_lines",
+            ),
+            (
+                CAP_LAYOUT_SHARED,
+                "hud_scale overflow overflow_x overflow_y overscroll scroll_bounce direction split_scope safe_area ensure_visible_key",
+            ),
+            (
+                CAP_BOX_LAYOUT | CAP_PAINT,
+                "border border_start border_end border_top border_bottom",
+            ),
+        ];
+        let expected: std::collections::BTreeMap<_, _> = groups
+            .into_iter()
+            .flat_map(|(bits, names)| names.split_whitespace().map(move |key| (key, bits)))
+            .collect();
+        let actual: std::collections::BTreeMap<_, _> = BuiltinProp::ALL
+            .iter()
+            .filter(|prop| prop.mod_caps() & CAP_LAYOUT != 0)
+            .map(|prop| (prop.as_str(), prop.mod_caps()))
+            .collect();
+        assert_eq!(expected.len(), 81);
+        assert_eq!(expected, actual);
+        for prop in BuiltinProp::ALL {
+            assert_eq!(
+                prop.in_capability("Placement"),
+                prop.root_caps() & CAP_PLACEMENT != 0
+            );
+            assert_eq!(
+                prop.in_capability("BoxLayout"),
+                prop.root_caps() & CAP_BOX_LAYOUT != 0
+            );
+        }
     }
 }

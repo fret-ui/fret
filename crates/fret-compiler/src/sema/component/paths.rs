@@ -37,7 +37,7 @@ pub(crate) fn state_receiver(b: &BodyHir, id: ExprId) -> Option<StateReceiver> {
 // property. This keeps coverage independent of the size of the property catalog.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Site {
-    Prop(u8, String),
+    Prop(u16, String),
     Role(u8, u8),
     Slot(String),
     Fill(String, Option<Box<Site>>),
@@ -274,7 +274,7 @@ struct Check<'a, 'b> {
     root: Option<NodeId>,
     exclusive_roots: &'a BTreeSet<NodeId>,
     root_wire: Option<WireRole>,
-    atoms: BTreeMap<String, u8>,
+    atoms: BTreeMap<String, u16>,
     body_exclusions: BTreeSet<String>,
     grant: Counts,
     scopes: ScopeContract,
@@ -303,9 +303,12 @@ impl Check<'_, '_> {
                         format!("invalid exclusion {name} - {k}"),
                     );
                 }
-                excluded.extend(crate::sema::root_keys(k).iter().copied());
+                excluded.extend(crate::sema::root_keys(k));
             }
-            for bit in (0..8).map(|i| 1u8 << i).filter(|bit| bit & mask != 0) {
+            for bit in (0..u16::BITS)
+                .map(|i| 1u16 << i)
+                .filter(|bit| bit & mask != 0)
+            {
                 result.add(Site::Prop(bit, String::new()));
                 for (k, m) in &self.atoms {
                     if bit & m != 0 && !excluded.contains(k.as_str()) {
@@ -1167,7 +1170,7 @@ pub(super) fn validate<'a>(
                 .filter_map(|s| r.universe.component_contract(s.owner))
                 .flat_map(|c| c.root_exclusions.iter().map(String::as_str)),
         )
-        .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k).iter().copied()))
+        .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k)))
         .filter_map(|k| {
             let caps = crate::sema::root_caps(k);
             (caps != 0).then(|| (k.into(), caps))
@@ -1184,7 +1187,7 @@ pub(super) fn validate<'a>(
         .flat_map(|slice| slice.get(b.caps().values()).unwrap_or_default())
         .flat_map(|cap| cap.exclusions.get(b.names()).unwrap_or_default())
         .filter_map(|s| b.text(*s))
-        .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k).iter().copied()))
+        .flat_map(|k| std::iter::once(k).chain(crate::sema::root_keys(k)))
         .filter(|k| crate::sema::root_caps(k) != 0)
         .map(str::to_owned)
         .collect();

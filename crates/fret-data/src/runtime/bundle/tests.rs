@@ -681,13 +681,13 @@ fn asset_and_font_table_rejects_unknown_flags_reserved_and_truncated_face_indice
         );
     }
 
-    // P1-1: Stale/old ABI fingerprint triggers IncompatibleAbiFingerprint (`E609`) for PsoCache recompile.
-    let mut stale_fp = bundle.as_fretb().ok_or(INVALID)?.to_vec();
-    *stale_fp
-        .get_mut(fret_loader::FRETB_ABI_FINGERPRINT_OFFSET)
+    // An unsupported ABI major must trigger cache recompilation.
+    let mut incompatible = bundle.as_fretb().ok_or(INVALID)?.to_vec();
+    *incompatible
+        .get_mut(fret_loader::FRETB_ABI_CONTRACT_OFFSET)
         .ok_or(INVALID)? ^= 0x01;
-    reseal(&mut stale_fp)?;
-    let err = FretBundle::from_fretb(&stale_fp, &MountProfile::default()).unwrap_err();
+    reseal(&mut incompatible)?;
+    let err = FretBundle::from_fretb(&incompatible, &MountProfile::default()).unwrap_err();
     assert!(matches!(
         err,
         BundleError::Load(LoadError::IncompatibleAbiFingerprint)

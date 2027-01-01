@@ -65,10 +65,10 @@ impl Owner<'_, '_> {
         Ok(())
     }
     pub(super) fn wire(&mut self, w: WireRole) -> Result<()> {
-        let wire = WireAttachment::from_present(w.controller.0, w.role.0)?;
+        let wire = WireAttachment::from_builtin_present(w.controller.0, w.role.0)?;
         let spec = w.spec().ok_or(INVALID)?;
         let edge = if let Some(pair) = spec.paired_role {
-            let target = WireAttachment::from_present(w.controller.0, pair.0)?;
+            let target = WireAttachment::from_builtin_present(w.controller.0, pair.0)?;
             Some((WireEdgeKind::PairedRole, target.to_u16()))
         } else if spec.name == "trigger"
             && self
@@ -457,6 +457,8 @@ impl Tables {
                 [
                     n,
                     count(wires.values().filter(|row| row.3.is_some()).count())?,
+                    0,
+                    0,
                     0,
                     0,
                 ],

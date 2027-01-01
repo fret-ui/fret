@@ -336,9 +336,10 @@ pub mod contract {
         native_property_allowed, property_keywords,
     };
     pub use fret_loader::schema::{
-        AnchorSizeKeyword, AuthoringSchema, CONTROLLER_KEYWORDS, ContainerAxisKeyword,
-        DirectiveArgument, DirectiveSchema, DirectiveTarget, MathIntrinsic, MathSignature,
-        PRELUDE_ENUMS, QueryField, QueryRoot,
+        AnchorSizeKeyword, AuthoringSchema, CAP_A11Y, CAP_LAYOUT, CAP_MOTION, CAP_PAINT,
+        CAP_TYPOGRAPHY, CONTROLLER_KEYWORDS, ContainerAxisKeyword, DirectiveArgument,
+        DirectiveSchema, DirectiveTarget, MathIntrinsic, MathSignature, PRELUDE_ENUMS, QueryField,
+        QueryRoot,
     };
 }
 

@@ -220,7 +220,7 @@ mod tests {
     use super::*;
     use fret_compiler::DOMAIN_PKGID;
     use loader::{
-        DOMAIN_CONTENT, FRETB_ABI_FINGERPRINT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN,
+        DOMAIN_CONTENT, FRETB_ABI_CONTRACT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN,
         blake3_128_domain,
     };
     use std::cell::Cell;
@@ -274,7 +274,7 @@ mod tests {
         fn stale_image(&self) -> Vec<u8> {
             let cache = self.cache();
             let mut stale = self.prebuilt.clone();
-            stale[FRETB_ABI_FINGERPRINT_OFFSET] ^= 1;
+            stale[FRETB_ABI_CONTRACT_OFFSET] ^= 1;
             reseal(&mut stale);
             assert_eq!(
                 loader::verify_fretb_envelope(

@@ -7,7 +7,7 @@ pub(in crate::hir_emit) struct BuiltOverride {
     pub part: String,
     pub id: u16,
     pub origin: OwnerId,
-    pub caps: u8,
+    pub caps: u16,
     pub peak: u8,
     pub guards: Vec<u32>,
     pub tracks: Vec<u8>,
@@ -405,7 +405,7 @@ impl Image {
             let track_count = count(part.tracks.len() / ROM_MOTION_TRACK_LEN)?;
             bytes.extend(blake3_64(part.name.as_bytes()).to_le_bytes());
             bytes.extend(blake3_64(part.part.as_bytes()).to_le_bytes());
-            bytes.extend([part.caps, part.peak]);
+            bytes.extend([u8::try_from(part.caps).map_err(|_| INVALID)?, part.peak]);
             halves(&mut bytes, [part.id]);
             words(
                 &mut bytes,
