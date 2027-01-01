@@ -192,8 +192,8 @@ fn project_root(
             .all(|&(_, _, c)| matches!(c, SpreadCaps::Whole));
     let mut targets = Vec::new();
     for &(_, node, caps) in &spreads {
-        let mut exclusions = BTreeMap::<String, u8>::new();
-        let mask = match caps {
+        let mut exclusions = BTreeMap::<String, u16>::new();
+        let slices = match caps {
             SpreadCaps::Whole
                 if (spreads.len() == 1
                     && (contract.forwarded_root.is_some()
@@ -215,31 +215,29 @@ fn project_root(
                             }))))
                     || whole_root_spreads =>
             {
-                grant
+                // A whole spread inherits exclusions from the Props declaration.
+                let Some(slices) = body.params().values().iter().find_map(|p| p.caps) else {
+                    return;
+                };
+                slices
             }
             SpreadCaps::Whole => return,
-            SpreadCaps::Explicit(caps) => {
-                let mut mask = 0;
-                for cap in caps.get(body.caps().values()).unwrap_or_default() {
-                    let Some(bits) = body.text(cap.name).and_then(sema::cap_bit) else {
-                        return;
-                    };
-                    mask |= bits;
-                    for &key in cap.exclusions.get(body.names()).unwrap_or_default() {
-                        let Some(name) = body.text(key) else { continue };
-                        let aliases = sema::root_keys(name);
-                        for key in aliases
-                            .iter()
-                            .copied()
-                            .chain(aliases.is_empty().then_some(name))
-                        {
-                            *exclusions.entry(key.to_owned()).or_default() |= bits;
-                        }
-                    }
-                }
-                mask & grant
-            }
+            SpreadCaps::Explicit(slices) => slices,
         };
+        let mut mask = 0;
+        for cap in slices.get(body.caps().values()).unwrap_or_default() {
+            let Some(bits) = body.text(cap.name).and_then(sema::cap_bit) else {
+                return;
+            };
+            mask |= bits;
+            for &key in cap.exclusions.get(body.names()).unwrap_or_default() {
+                let Some(name) = body.text(key) else { continue };
+                for key in sema::root_exclusion_keys(name, bits) {
+                    *exclusions.entry(key.to_owned()).or_default() |= bits;
+                }
+            }
+        }
+        mask &= grant;
         // Path validation already rejects overlapping grants on the same branch.
         let Some(tag) = sema::nominal_name(body, node.tag) else {
             continue;
@@ -1998,6 +1996,52 @@ export component Outer(...root: Props<Surface>) { Parent(...root) }"#,
             assert_eq!(target.capability_mask, CAP_LAYOUT | CAP_PAINT);
             assert!(!target.allows_property("pad") && !target.allows_property("gap"));
             assert!(target.allows_property("w") && target.allows_property("bg"));
+        }
+    }
+
+    #[test]
+    fn forwarded_properties_use_root_grants_and_scoped_border_exclusions() {
+        let model = adr0029_model(
+            r#"@fret(1)
+export component ControlRoot(...root: Props<Control>) { row(...root) }
+export component Whole(...root: Props<BoxLayout - border, Paint>) { row(...root) }
+export component Ink(...root: Props<BoxLayout - border, Paint>) { row(...root<BoxLayout - border, Paint>) }
+export component Stroke(...root: Props<BoxLayout, Paint - border>) { row(...root<BoxLayout, Paint - border>) }"#,
+        );
+        let target = |name| {
+            model
+                .entry(".", name)
+                .unwrap()
+                .root_targets()
+                .next()
+                .unwrap()
+        };
+        for key in [
+            "test_id",
+            "focusable",
+            "focus_mode",
+            "autofocus",
+            "stop_propagation",
+            "typography_boundary",
+        ] {
+            assert!(target("ControlRoot").allows_property(key), "{key}");
+            assert!(!target("Ink").allows_property(key), "{key}");
+        }
+        for (name, paint) in [("Ink", true), ("Stroke", false), ("Whole", true)] {
+            let root = target(name);
+            assert_eq!(root.allows_property("border_color"), paint);
+            assert_eq!(root.allows_property("border_style"), paint);
+            assert_eq!(root.allows_property("border_width"), !paint);
+            assert!(!root.allows_property("border"));
+            let expected: &[&str] = if paint {
+                &["color", "style"]
+            } else {
+                &["width"]
+            };
+            assert_eq!(
+                root.allowed_record_fields("border").collect::<Vec<_>>(),
+                expected
+            );
         }
     }
 

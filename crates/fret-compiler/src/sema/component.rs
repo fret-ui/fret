@@ -34,7 +34,7 @@ mod paths;
 pub(crate) mod structure;
 pub(crate) use paths::state_receiver;
 
-const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
+const NATIVE_PART_CAPS: u16 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 const MAX_RECURSION_CLONES: usize = 32;
 
 /// Bounded flow-root cardinality (`0`, `1`, or `>= 2` / dynamic).
@@ -176,7 +176,7 @@ pub struct SlotContractSummary {
     /// All parts attached across declaration and delegation sites.
     pub parts: BTreeSet<String>,
     /// Style capability mask required on the fill root.
-    pub capability_mask: u8,
+    pub capability_mask: u16,
     /// Body-fingerprint-independent host projection summary.
     pub host_semantics: SlotHostSemantics,
 }
@@ -236,7 +236,7 @@ pub struct ForwardedRootSummary {
     /// Terminal native tag spelling.
     pub tag: String,
     /// Intersection of `...root` capability grants along the chain.
-    pub capability_mask: u8,
+    pub capability_mask: u16,
 }
 
 /// Controller binding declared via `wraps headless::*`.
@@ -278,9 +278,9 @@ pub struct ComponentContract {
     /// Declared and forwarded (`export on`) events keyed by outer name.
     pub events: BTreeMap<String, Vec<EventFieldSummary>>,
     /// Declared and forwarded (`export part`) visual parts and their capability masks.
-    pub parts: BTreeMap<String, u8>,
+    pub parts: BTreeMap<String, u16>,
     /// Declared `...root: Props<...>` capability mask, if present.
-    pub root_capability_mask: Option<u8>,
+    pub root_capability_mask: Option<u16>,
     /// Individual properties withheld from the root grant.
     pub root_exclusions: BTreeSet<String>,
     /// Nominal providers and requirements passed through the rendered tree.
@@ -686,7 +686,7 @@ pub fn compute_component_summary(
     // 4. Component body: outputs, declared events, forwarded events, parts, slots, flow roots, host projections
     let mut outputs = BTreeMap::new();
     let mut events = BTreeMap::<String, Vec<EventFieldSummary>>::new();
-    let mut parts = BTreeMap::<String, u8>::new();
+    let mut parts = BTreeMap::<String, u16>::new();
     let mut slots_acc = BTreeMap::<String, SlotAcc>::new();
     let mut host_branches =
         BTreeMap::<String, Vec<(Vec<BranchCondition>, Option<RenderedHost>)>>::new();
@@ -874,7 +874,7 @@ pub fn compute_component_summary(
                     crate::hir::SpreadCaps::Whole if on_root => Some(root_caps),
                     crate::hir::SpreadCaps::Whole => None,
                     crate::hir::SpreadCaps::Explicit(caps) => {
-                        let mut bits = 0u8;
+                        let mut bits = 0u16;
                         let mut valid = true;
                         for cap in caps.get(body.caps().values()).unwrap_or_default() {
                             if let Some(bit) = body.text(cap.name).and_then(super::cap_bit) {
@@ -1135,12 +1135,12 @@ fn digest_component_summary(
         bytes.push(0);
     }
     bytes.extend(format!("{:?}{:?}", contract.root_exclusions, contract.state_scopes).as_bytes());
-    bytes.push(contract.root_capability_mask.unwrap_or(0));
+    bytes.extend(contract.root_capability_mask.unwrap_or(0).to_le_bytes());
     bytes.push(u8::from(contract.root_capability_mask.is_some()));
     if let Some(fr) = &contract.forwarded_root {
         bytes.push(1);
         bytes.extend_from_slice(fr.tag.as_bytes());
-        bytes.push(fr.capability_mask);
+        bytes.extend(fr.capability_mask.to_le_bytes());
         if let Some((tag, events)) = &fr.controller {
             bytes.extend_from_slice(tag.as_bytes());
             for event in events {
@@ -1192,7 +1192,7 @@ fn digest_component_summary(
     }
     for (k, &caps) in &contract.parts {
         bytes.extend_from_slice(k.as_bytes());
-        bytes.push(caps);
+        bytes.extend(caps.to_le_bytes());
     }
     for (k, s) in &contract.slots {
         bytes.extend_from_slice(k.as_bytes());
@@ -1210,7 +1210,7 @@ fn digest_component_summary(
         bytes.push(s.fallback_cardinality.max);
         bytes.push(u8::from(s.anchored));
         bytes.push(u8::from(s.repeatable));
-        bytes.push(s.capability_mask);
+        bytes.extend(s.capability_mask.to_le_bytes());
         for (fnm, fty) in &s.fields {
             bytes.extend_from_slice(fnm.as_bytes());
             bytes.extend_from_slice(fty.as_bytes());
@@ -1383,7 +1383,7 @@ struct SlotAcc {
     can_omit: bool,
     has_fallback: bool,
     parts: BTreeSet<String>,
-    capability_mask: u8,
+    capability_mask: u16,
     fallback_cardinality: FlowCardinality,
     fallback_seen: bool,
 }
@@ -1425,7 +1425,7 @@ struct SlotWalkCtx<'a, 'b> {
     callee_summaries: &'a BTreeMap<OwnerId, Arc<ComponentSummary>>,
     event_sites: BTreeMap<String, Vec<Vec<BranchCondition>>>,
     events: &'b mut BTreeMap<String, Vec<EventFieldSummary>>,
-    parts: &'b mut BTreeMap<String, u8>,
+    parts: &'b mut BTreeMap<String, u16>,
     slots: &'b mut BTreeMap<String, SlotAcc>,
     host_branches: &'b mut HostBranchesMap,
     forwarded_surfaces: &'b mut BTreeMap<String, crate::hir::OwnerQualified<crate::hir::Slot>>,
@@ -2108,8 +2108,8 @@ impl<'a> SlotWalkCtx<'a, '_> {
         }
     }
 
-    fn ancestor_part_cap_mask(&self, part: &str) -> u8 {
-        let mut mask = 0u8;
+    fn ancestor_part_cap_mask(&self, part: &str) -> u16 {
+        let mut mask = 0u16;
         for skins in &self.ancestor_skins {
             for skin in skins {
                 if let Some(&caps) = skin.part_caps.get(part) {

@@ -218,7 +218,7 @@ pub struct AbiSnapshot {
     pub presentation_hash: [u8; 16],
     /// Capability masks keyed by `(component name, part name)`.
     #[serde(with = "pair_entries")]
-    pub export_parts: BTreeMap<(String, String), u8>,
+    pub export_parts: BTreeMap<(String, String), u16>,
     /// ABI descriptors keyed by canonical schema name and slot path.
     #[serde(deserialize_with = "deserialize_unique_map")]
     pub exported_tokens: BTreeMap<String, ExportedTokenAbi>,

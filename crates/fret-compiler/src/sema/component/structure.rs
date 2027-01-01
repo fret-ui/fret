@@ -2,7 +2,7 @@
 use super::*;
 use crate::hir::{Forward, Handle, wire_table::CONTROLLERS};
 use crate::model::nodes::Controller;
-use fret_loader::schema::{CAP_A11Y, CAP_COMPOSITE, CAP_HIT, CAP_LAYOUT, CAP_TRANSFORM};
+use fret_loader::schema::CAP_LAYOUT;
 
 pub(super) fn exclusive(a: &[BranchCondition], b: &[BranchCondition]) -> bool {
     use BranchCondition::*;
@@ -442,21 +442,10 @@ pub(crate) fn event_keys(b: &BodyHir, node: &HirNode) -> [Option<ExprId>; 2] {
     [primary, node_prop_expr(b, node, "key")]
 }
 
-fn names(mask: u8) -> String {
-    [
-        (CAP_LAYOUT, "Layout"),
-        (CAP_PAINT, "Paint"),
-        (CAP_TYPOGRAPHY, "Typography"),
-        (CAP_MOTION, "Motion"),
-        (CAP_A11Y, "A11y"),
-        (CAP_HIT, "Hit"),
-        (CAP_COMPOSITE, "Composite"),
-        (CAP_TRANSFORM, "Transform"),
-    ]
-    .into_iter()
-    .filter_map(|(bit, n)| (mask & bit != 0).then_some(n))
-    .collect::<Vec<_>>()
-    .join(", ")
+fn names(mask: u16) -> String {
+    crate::public_interface::capability_names(mask)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn grant(u: &SemaUniverse<'_>, owner: OwnerId, name: &str) -> Option<crate::RelatedSpan> {
@@ -487,11 +476,11 @@ fn grant(u: &SemaUniverse<'_>, owner: OwnerId, name: &str) -> Option<crate::Rela
 #[derive(Default)]
 struct StyleUse {
     excluded: BTreeSet<String>,
-    mask: u8,
-    labels: Vec<(String, u8)>,
+    mask: u16,
+    labels: Vec<(String, u16)>,
 }
 impl StyleUse {
-    fn push(&mut self, name: String, bits: u8) {
+    fn push(&mut self, name: String, bits: u16) {
         if bits != 0 {
             self.mask |= bits;
             self.labels.push((name, bits));
@@ -522,17 +511,23 @@ impl StyleUse {
                         && let Some(k) = b.text(*k)
                         && params.is_none_or(|c| !c.parameters.contains_key(k))
                     {
+                        // The expression checker has the inferred field types needed
+                        // to validate partial border records, including named values.
+                        if params.is_some_and(|c| c.root_capability_mask.is_some())
+                            && crate::sema::border_fields(k).is_some()
+                        {
+                            continue;
+                        }
                         if params.is_some_and(|c| {
                             c.root_exclusions.contains(k)
                                 || crate::sema::root_keys(k)
-                                    .iter()
-                                    .any(|key| c.root_exclusions.contains(*key))
+                                    .any(|key| c.root_exclusions.contains(key))
                         }) {
                             self.excluded.insert(k.into());
                         }
                         self.push(
                             format!("property `{k}`"),
-                            if params.is_some() && crate::sema::root_caps(k).count_ones() == 1 {
+                            if params.is_some() {
                                 crate::sema::root_caps(k)
                             } else {
                                 crate::sema::property_caps_hir(b, k, Some(*e))
@@ -582,7 +577,7 @@ impl StyleUse {
         owner: OwnerId,
         target: OwnerId,
         name: &str,
-        allowed: Option<u8>,
+        allowed: Option<u16>,
     ) -> CompilerDiagnostic {
         let mask = allowed.unwrap_or_default();
         let violations = self
@@ -611,7 +606,7 @@ impl StyleUse {
 }
 
 impl SlotWalkCtx<'_, '_> {
-    fn check_ancestor(&mut self, name: &str, allowed: Option<u8>) {
+    fn check_ancestor(&mut self, name: &str, allowed: Option<u16>) {
         let mut used = StyleUse::default();
         let mut count = 0;
         for level in &self.ancestor_skins {
@@ -672,7 +667,7 @@ impl SlotWalkCtx<'_, '_> {
         id: Handle<Forward>,
         outer: &str,
         inner: &str,
-        requested: Option<u8>,
+        requested: Option<u16>,
         callee: Option<&ComponentContract>,
     ) {
         let Some(c) = callee else {
@@ -720,7 +715,7 @@ impl SlotWalkCtx<'_, '_> {
                             (Some(c), Some(n)) => c.parts.get(n).copied(),
                             (Some(c), None) => c.root_capability_mask,
                             (None, Some(_)) => None,
-                            (None, None) => Some(u8::MAX),
+                            (None, None) => Some(u16::MAX),
                         };
                         if allowed.is_none()
                             || requested.is_some_and(|m| m & !allowed.unwrap_or_default() != 0)

@@ -15,7 +15,7 @@ impl<'a> HirResolver<'a> {
         body: &BodyHir,
     ) -> SkinSummary {
         let mut parameters = Vec::new();
-        let mut root_caps = 0u8;
+        let mut root_caps = 0u16;
         let mut part_caps = BTreeMap::new();
         let mut spreads = Vec::new();
 
@@ -102,8 +102,8 @@ fn collect_skin_caps(
     file: FileId,
     body: &BodyHir,
     block: crate::hir::Block,
-    root_caps: &mut u8,
-    part_caps: &mut BTreeMap<String, u8>,
+    root_caps: &mut u16,
+    part_caps: &mut BTreeMap<String, u16>,
     spreads: &mut Vec<OwnerId>,
 ) {
     for stmt in style_statements(body, block) {
@@ -125,7 +125,7 @@ fn collect_skin_caps(
                     _ => None,
                 });
                 if let Some(pname) = pname {
-                    let mut pcaps = 0u8;
+                    let mut pcaps = 0u16;
                     for ps in pstmts {
                         if let HirStmt::Control(Control::Scope, sblock) = *ps {
                             collect_style_block_caps(universe, file, body, sblock, &mut pcaps);
@@ -150,7 +150,7 @@ fn collect_skin_caps(
     }
 }
 
-pub(super) fn collect_keyframes_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u8) {
+pub(super) fn collect_keyframes_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u16) {
     let mut items = body.block(block).unwrap_or_default().iter();
     let mut parents = Vec::new();
     loop {
@@ -182,7 +182,7 @@ pub(in crate::sema) fn attachment_caps(
     file: FileId,
     body: &BodyHir,
     aid: Handle<crate::hir::Attachment>,
-) -> u8 {
+) -> u16 {
     use crate::hir::AttachmentKind;
     use fret_syntax::BuiltinDirective as D;
     let Some(att) = body.attachments().get(aid) else {
@@ -229,7 +229,7 @@ pub(crate) fn collect_style_block_caps(
     file: FileId,
     body: &BodyHir,
     block: crate::hir::Block,
-    mask: &mut u8,
+    mask: &mut u16,
 ) {
     for stmt in style_statements(body, block) {
         match stmt {

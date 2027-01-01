@@ -50,16 +50,12 @@ impl Owner<'_, '_> {
             let idx = self.start(Tag::RootSpread, None);
             if let SpreadCaps::Explicit(caps) = caps {
                 let r = self.rec_mut(idx)?;
-                r.flags = sema::resolve_caps(b, caps).0.into();
+                r.flags = sema::resolve_caps(b, caps).0;
                 for cap in caps.get(b.caps().values()).ok_or(INVALID)? {
+                    let mask = b.text(cap.name).and_then(sema::cap_bit).ok_or(INVALID)?;
                     for &k in cap.exclusions.get(b.names()).ok_or(INVALID)? {
                         let name = b.text(k).ok_or(INVALID)?;
-                        let aliases = sema::root_keys(name);
-                        for key in aliases
-                            .iter()
-                            .copied()
-                            .chain(aliases.is_empty().then_some(name))
-                        {
+                        for key in sema::root_exclusion_keys(name, mask) {
                             r.symbols.push((r.payload.len(), key.to_owned()));
                             r.payload.push(0);
                         }
@@ -370,37 +366,29 @@ impl Owner<'_, '_> {
         }
         if actual
             && !is_param
-            && matches!(
-                label,
-                "border" | "border_start" | "border_end" | "border_top" | "border_bottom"
-            )
+            && let Some(fields) = sema::border_fields(label)
             && node.as_ref().is_some_and(|(tag, _, _, _)| {
                 self.resolver
                     .universe
                     .resolve(self.origin.file, tag)
                     .is_some_and(|s| s.kind == ItemKind::Component)
             })
-            && let E::Composite { slots } = &expr.kind
         {
             // Width and ink travel through different root capabilities. Keep each
             // authored atomic field on exactly one forwarding path.
-            for (i, (_, field)) in slots
-                .iter()
-                .filter(|(_, v)| v.ty != TY_NULL_LITERAL)
-                .enumerate()
-            {
-                let key = match field.ty & !NULLABLE_TYPE_BIT {
-                    TY_LENGTH_ID => format!("{label}_width"),
-                    TY_COLOR_ID => format!("{label}_color"),
-                    _ => "border_style".to_owned(),
-                };
-                let idx = if i == 0 {
-                    self.rec_mut(r)?.name = Some(key.clone());
-                    r
+            let mut first = Some(r);
+            for (name, key) in fields {
+                let field = self.border_field(&expr, name)?;
+                if field.ty == TY_NULL_LITERAL {
+                    continue;
+                }
+                let idx = if let Some(idx) = first.take() {
+                    self.rec_mut(idx)?.name = Some(key.to_owned());
+                    idx
                 } else {
-                    self.start(Tag::Actual, Some(&key))
+                    self.start(Tag::Actual, Some(key))
                 };
-                self.bind_ex(idx, &key, field.clone(), None, Some(key.clone()))?;
+                self.bind_ex(idx, key, field, None, Some(key.to_owned()))?;
             }
             return Ok(());
         }

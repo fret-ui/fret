@@ -219,49 +219,61 @@ fn encode_pattern(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use fret_loader::SafeBytes;
 
     use super::*;
     use crate::model::i18n::{ParsedMessage, parse_catalog};
 
-    fn message(key: &str, value: &str) -> ParsedMessage {
+    fn message(key: &str, value: &str) -> Result<ParsedMessage, LoadError> {
         parse_catalog("en.ftl", &format!("{key} = {value}"))
-            .unwrap()
+            .map_err(|_| INVALID)?
             .remove(key)
-            .unwrap()
+            .ok_or(INVALID)
     }
 
-    fn group(key: &str, value: &str) -> MessageGroup {
-        MessageGroup::new(key.to_owned(), "en".to_owned(), message(key, value))
+    fn group(key: &str, value: &str) -> Result<MessageGroup, LoadError> {
+        Ok(MessageGroup::new(
+            key.to_owned(),
+            "en".to_owned(),
+            message(key, value)?,
+        ))
     }
 
-    fn string_at<'a>(strings: &'a Strings, bytes: &SafeBytes<'_>, offset: usize) -> &'a str {
-        &strings.values[bytes.u32_le(offset).unwrap() as usize]
+    fn string_at<'a>(
+        strings: &'a Strings,
+        bytes: &SafeBytes<'_>,
+        offset: usize,
+    ) -> Result<&'a str, LoadError> {
+        let index = bytes.u32_le(offset).ok_or(INVALID)? as usize;
+        let text = strings.values.get(index).ok_or(INVALID)?;
+        Ok(text)
     }
 
-    fn locale_at<'a>(bytes: &SafeBytes<'a>, offset: usize) -> (SafeBytes<'a>, usize) {
-        let len = bytes.u32_le(offset + 4).unwrap() as usize;
-        (
-            SafeBytes::new(bytes.slice(offset + 8, len).unwrap()),
+    fn locale_at<'a>(
+        bytes: &SafeBytes<'a>,
+        offset: usize,
+    ) -> Result<(SafeBytes<'a>, usize), LoadError> {
+        let len = bytes.u32_le(offset + 4).ok_or(INVALID)? as usize;
+        Ok((
+            SafeBytes::new(bytes.slice(offset + 8, len).ok_or(INVALID)?),
             offset + 8 + len,
-        )
+        ))
     }
 
     #[test]
-    fn keeps_each_groups_translations_with_its_canonical_ordinal() {
+    fn keeps_each_groups_translations_with_its_canonical_ordinal() -> Result<(), LoadError> {
         let key = "hud.hold";
-        let mut app = group(key, "Hold { $key } to charge { $ability }.");
+        let mut app = group(key, "Hold { $key } to charge { $ability }.")?;
         app.translations
-            .insert("fr".into(), message(key, "{ $ability } : { $key }"));
+            .insert("fr".into(), message(key, "{ $ability } : { $key }")?);
         app.translations
-            .insert("de".into(), message(key, "{ $key } halten: { $ability }"));
+            .insert("de".into(), message(key, "{ $key } halten: { $ability }")?);
         assert!(app.bind_arguments(&["ability".to_owned()].into(), &["key".to_owned()].into()));
-        let dependency = group(key, "Library text");
+        let dependency = group(key, "Library text")?;
         let groups = [app, dependency];
         let mut strings = Strings::default();
-        let section = encode(&groups, &mut strings).unwrap();
+        let section = encode(&groups, &mut strings)?;
         assert_eq!(section.kind, SectionKind::I18nCatalog);
         assert_eq!(section.count, 2);
         let bytes = SafeBytes::new(&section.bytes);
@@ -270,54 +282,55 @@ mod tests {
 
         assert_eq!(bytes.u32_le(16), Some(0));
         let first = 24;
-        let second = first + bytes.u32_le(20).unwrap() as usize;
-        assert_eq!(string_at(&strings, &bytes, first), key);
-        assert_eq!(string_at(&strings, &bytes, second), key);
+        let second = first + bytes.u32_le(20).ok_or(INVALID)? as usize;
+        assert_eq!(string_at(&strings, &bytes, first)?, key);
+        assert_eq!(string_at(&strings, &bytes, second)?, key);
         assert_eq!(bytes.u16_le(first + 4), Some(3));
         assert_eq!(bytes.u16_le(second + 4), Some(1));
         assert_eq!(bytes.u16_le(first + 6), Some(1));
         assert_eq!(bytes.u16_le(first + 8), Some(1));
         assert_eq!(bytes.u32_le(first + 12), Some(u32::MAX));
-        assert_eq!(string_at(&strings, &bytes, first + 16), "ability");
-        assert_eq!(string_at(&strings, &bytes, first + 20), "key");
+        assert_eq!(string_at(&strings, &bytes, first + 16)?, "ability");
+        assert_eq!(string_at(&strings, &bytes, first + 20)?, "key");
 
         let canonical = first + 24;
-        assert_eq!(string_at(&strings, &bytes, canonical), "en");
-        let (program, translation) = locale_at(&bytes, canonical);
+        assert_eq!(string_at(&strings, &bytes, canonical)?, "en");
+        let (program, translation) = locale_at(&bytes, canonical)?;
         assert_eq!(program.u16_le(0), Some(5));
         assert_eq!(program.u8_at(2), Some(TEXT));
-        assert_eq!(string_at(&strings, &program, 3), "Hold ");
+        assert_eq!(string_at(&strings, &program, 3)?, "Hold ");
         assert_eq!(program.u8_at(7), Some(INLINE));
         assert_eq!(program.u16_le(8), Some(0));
         assert_eq!(program.u32_le(10), Some(0));
         assert_eq!(program.u8_at(19), Some(ARGUMENT));
 
-        assert_eq!(string_at(&strings, &bytes, translation), "de");
-        let (_, translation) = locale_at(&bytes, translation);
-        assert_eq!(string_at(&strings, &bytes, translation), "fr");
-        let (_, next_group) = locale_at(&bytes, translation);
+        assert_eq!(string_at(&strings, &bytes, translation)?, "de");
+        let (_, translation) = locale_at(&bytes, translation)?;
+        assert_eq!(string_at(&strings, &bytes, translation)?, "fr");
+        let (_, next_group) = locale_at(&bytes, translation)?;
         assert_eq!(next_group, second);
-        let (program, end) = locale_at(&bytes, second + 16);
+        let (program, end) = locale_at(&bytes, second + 16)?;
         assert_eq!(end, section.bytes.len());
         assert_eq!(program.u16_le(0), Some(1));
-        assert_eq!(string_at(&strings, &program, 3), "Library text");
+        assert_eq!(string_at(&strings, &program, 3)?, "Library text");
 
         assert!(strings.values.iter().all(|value| !value.contains("{ $")));
         let mut next_strings = Strings::default();
-        let next = encode(&groups, &mut next_strings).unwrap();
+        let next = encode(&groups, &mut next_strings)?;
         assert_eq!(next.bytes, section.bytes);
         assert_eq!(next_strings.values, strings.values);
+        Ok(())
     }
 
     #[test]
-    fn encodes_select_keys_and_patterns_without_source_syntax() {
+    fn encodes_select_keys_and_patterns_without_source_syntax() -> Result<(), LoadError> {
         let group = group(
             "amount",
             "{ $n ->\n    [-1.5] Negative\n   *[other] { $n } units\n}",
-        );
+        )?;
         let mut strings = Strings::default();
-        let section = encode(&[group], &mut strings).unwrap();
-        let (program, end) = locale_at(&SafeBytes::new(&section.bytes), 40);
+        let section = encode(&[group], &mut strings)?;
+        let (program, end) = locale_at(&SafeBytes::new(&section.bytes), 40)?;
         assert_eq!(end, section.bytes.len());
         assert_eq!(program.u16_le(0), Some(1));
         assert_eq!(program.u8_at(2), Some(SELECT));
@@ -327,10 +340,11 @@ mod tests {
         assert_eq!(program.u8_at(9), Some(SELECT_NUMBER));
         assert_eq!(program.u64_le(10), Some((-1.5f64).to_bits()));
         assert_eq!(program.u32_le(18), Some(7));
-        assert_eq!(string_at(&strings, &program, 25), "Negative");
+        assert_eq!(string_at(&strings, &program, 25)?, "Negative");
         assert_eq!(program.u8_at(29), Some(SELECT_NAME));
-        assert_eq!(string_at(&strings, &program, 30), "other");
+        assert_eq!(string_at(&strings, &program, 30)?, "other");
         assert_eq!(program.u8_at(40), Some(ARGUMENT));
         assert!(strings.values.iter().all(|value| !value.contains("->")));
+        Ok(())
     }
 }

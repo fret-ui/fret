@@ -1,17 +1,24 @@
 #![forbid(unsafe_code)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use fret_loader::*;
 
 mod support;
 
-use support::{build_fretb, fake_digest_parts};
+use support::{build_fretb, fake_digest_parts, put};
+const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 
 fn fake_digest_payload(payload: &[u8]) -> [u8; 16] {
     fake_digest_parts(b"payload-digest\0\0", payload, &[])
 }
 
 #[test]
-fn fretb_envelope_valid_signed_and_tamper_rejected() {
+fn fretb_envelope_valid_signed_and_tamper_rejected() -> Result<(), LoadError> {
     let profile = MountProfile::default();
     let host_hash = [0x42; 16];
     let admission = [0u8; STATIC_ADMISSION_LEN];
@@ -35,13 +42,23 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         &profile,
         fake_digest_parts,
         |_, _| true,
-    )
-    .expect("valid app bundle should pass");
+    )?;
     assert_eq!(hdr.role, BundleRole::App);
-    assert_eq!(hdr.abi_fingerprint, current_abi_fingerprint());
+    assert_eq!(
+        hdr.abi_contract,
+        AbiContract::with_features(SUPPORTED_ABI_FEATURES)
+    );
     assert!(!hdr.signature_verified);
     assert_eq!(hdr.section_count, 4);
-    assert_eq!(entries[1].unwrap().slice(&valid_app), Some(&b"hello"[..]));
+    assert_eq!(
+        entries
+            .get(1)
+            .copied()
+            .flatten()
+            .ok_or(INVALID)?
+            .slice(&valid_app),
+        Some(b"hello".as_slice())
+    );
 
     // Binding hash mismatch -> E609
     assert_eq!(
@@ -57,16 +74,16 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
 
     // Padding smuggling (non-zero byte in alignment gap after "hello") -> E608
     let mut padded_tamper = valid_app.clone();
-    let str_ent = entries[1].unwrap();
+    let str_ent = entries.get(1).copied().flatten().ok_or(INVALID)?;
     let pad_pos = (str_ent.byte_offset + str_ent.byte_len) as usize;
-    padded_tamper[pad_pos] = 0x01;
+    *padded_tamper.get_mut(pad_pos).ok_or(INVALID)? = 0x01;
     // Recompute content digest so only the zero-padding invariant catches it
     let new_digest = fake_digest_parts(
         DOMAIN_CONTENT,
-        &padded_tamper[..FRETB_DIGEST_OFFSET],
-        &padded_tamper[FRETB_HEADER_LEN..],
+        padded_tamper.get(..FRETB_DIGEST_OFFSET).ok_or(INVALID)?,
+        padded_tamper.get(FRETB_HEADER_LEN..).ok_or(INVALID)?,
     );
-    padded_tamper[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&new_digest);
+    put(&mut padded_tamper, FRETB_DIGEST_OFFSET, &new_digest);
     assert_eq!(
         verify_fretb_envelope(
             &padded_tamper,
@@ -145,12 +162,11 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         &strict_profile,
         fake_digest_parts,
         |msg, s| {
-            &msg[..16] == DOMAIN_ED25519
-                && msg[16..FRETB_ED25519_MSG_LEN] == signed_mod[..FRETB_HEADER_LEN]
+            msg.starts_with(DOMAIN_ED25519)
+                && msg.get(16..FRETB_ED25519_MSG_LEN) == signed_mod.get(..FRETB_HEADER_LEN)
                 && s == &sig
         },
-    )
-    .expect("valid signed mod should pass");
+    )?;
     assert!(shdr.signature_verified);
     assert_eq!(
         verify_fretb_envelope(
@@ -162,10 +178,12 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         ),
         Err(LoadError::SignatureRequiredOrInvalid)
     );
+
+    Ok(())
 }
 
 #[test]
-fn integrity_precedes_compatibility_and_compatibility_precedes_sections() {
+fn integrity_precedes_compatibility_and_compatibility_precedes_sections() -> Result<(), LoadError> {
     let mut stale = build_fretb(
         BundleRole::Mod,
         1,
@@ -183,26 +201,27 @@ fn integrity_precedes_compatibility_and_compatibility_precedes_sections() {
             |_, _| signature_valid,
         )
     };
-    let total = SafeBytes::new(&stale).u32_le(12).unwrap() as usize;
+    let total = SafeBytes::new(&stale).u32_le(12).ok_or(INVALID)? as usize;
     let seal = |bytes: &mut [u8]| {
         let digest = blake3_128_domain(
             DOMAIN_CONTENT,
-            &bytes[..FRETB_DIGEST_OFFSET],
-            &bytes[FRETB_HEADER_LEN..total],
+            bytes.get(..FRETB_DIGEST_OFFSET).ok_or(INVALID)?,
+            bytes.get(FRETB_HEADER_LEN..total).ok_or(INVALID)?,
         );
-        bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
+        put(bytes, FRETB_DIGEST_OFFSET, &digest);
+        Ok::<_, LoadError>(())
     };
-    seal(&mut stale);
+    seal(&mut stale)?;
     assert_eq!(
         verify(&stale, BundleRole::Mod, true),
         Err(LoadError::ModForbiddenBinarySection)
     );
-    stale[FRETB_ABI_FINGERPRINT_OFFSET] ^= 1;
+    *stale.get_mut(FRETB_ABI_CONTRACT_OFFSET).ok_or(INVALID)? ^= 1;
     assert_eq!(
         verify(&stale, BundleRole::App, true),
         Err(LoadError::InvalidHeaderOrDigest)
     );
-    seal(&mut stale);
+    seal(&mut stale)?;
     assert_eq!(
         verify(&stale, BundleRole::App, false),
         Err(LoadError::SignatureRequiredOrInvalid)
@@ -211,64 +230,65 @@ fn integrity_precedes_compatibility_and_compatibility_precedes_sections() {
         verify(&stale, BundleRole::App, true),
         Err(LoadError::ModForbiddenBinarySection)
     );
-    let error = verify(&stale, BundleRole::Mod, true).unwrap_err();
-    assert_eq!(error, LoadError::IncompatibleAbiFingerprint);
+    let error = LoadError::IncompatibleAbiFingerprint;
+    assert_eq!(verify(&stale, BundleRole::Mod, true), Err(error));
     assert_eq!(error.diagnostic_code(), "E609");
+
+    Ok(())
 }
 
 #[test]
-fn fretpak_envelope_valid_and_anti_poisoning() {
+fn fretpak_envelope_valid_and_anti_poisoning() -> Result<(), LoadError> {
     let payload0 = b"FRETB_BUNDLE_BYTES_1234";
     let payload1 = b"PNG_ASSET";
     let d0 = fake_digest_payload(payload0);
     let d1 = fake_digest_payload(payload1);
 
     let dir_end = FRETPAK_HEADER_LEN + 2 * FRETPAK_ENTRY_LEN;
-    let off0 = align16(dir_end).unwrap();
-    let off1 = align16(off0 + payload0.len()).unwrap();
-    let total = align16(off1 + payload1.len()).unwrap();
+    let off0 = align16(dir_end).ok_or(INVALID)?;
+    let off1 = align16(off0 + payload0.len()).ok_or(INVALID)?;
+    let total = align16(off1 + payload1.len()).ok_or(INVALID)?;
 
     let mut pak = vec![0u8; total];
-    pak[0..8].copy_from_slice(&FRETPAK_MAGIC);
-    pak[8..10].copy_from_slice(&1u16.to_le_bytes());
-    pak[12..16].copy_from_slice(&2u32.to_le_bytes());
-    pak[16..24].copy_from_slice(&(total as u64).to_le_bytes());
+    put(&mut pak, 0, &FRETPAK_MAGIC);
+    put(&mut pak, 8, &1u16.to_le_bytes());
+    put(&mut pak, 12, &2u32.to_le_bytes());
+    put(&mut pak, 16, &(total as u64).to_le_bytes());
 
     // Entry 0: bundle (kind 0)
     let e0 = FRETPAK_HEADER_LEN;
-    pak[e0..e0 + 16].copy_from_slice(&d0);
-    pak[e0 + 16..e0 + 24].copy_from_slice(&(off0 as u64).to_le_bytes());
-    pak[e0 + 24..e0 + 28].copy_from_slice(&(payload0.len() as u32).to_le_bytes());
-    pak[e0 + 28] = 0;
+    put(&mut pak, e0, &d0);
+    put(&mut pak, e0 + 16, &(off0 as u64).to_le_bytes());
+    put(&mut pak, e0 + 24, &(payload0.len() as u32).to_le_bytes());
+    *pak.get_mut(e0 + 28).ok_or(INVALID)? = 0;
 
     // Entry 1: asset (kind 1)
     let e1 = FRETPAK_HEADER_LEN + FRETPAK_ENTRY_LEN;
-    pak[e1..e1 + 16].copy_from_slice(&d1);
-    pak[e1 + 16..e1 + 24].copy_from_slice(&(off1 as u64).to_le_bytes());
-    pak[e1 + 24..e1 + 28].copy_from_slice(&(payload1.len() as u32).to_le_bytes());
-    pak[e1 + 28] = 1;
+    put(&mut pak, e1, &d1);
+    put(&mut pak, e1 + 16, &(off1 as u64).to_le_bytes());
+    put(&mut pak, e1 + 24, &(payload1.len() as u32).to_le_bytes());
+    *pak.get_mut(e1 + 28).ok_or(INVALID)? = 1;
 
     let dir_digest = fake_digest_parts(
         DOMAIN_FRETPAK,
-        &pak[0..32],
-        &pak[FRETPAK_HEADER_LEN..dir_end],
+        pak.get(0..32).ok_or(INVALID)?,
+        pak.get(FRETPAK_HEADER_LEN..dir_end).ok_or(INVALID)?,
     );
-    pak[32..FRETPAK_HEADER_LEN].copy_from_slice(&dir_digest);
-    pak[off0..off0 + payload0.len()].copy_from_slice(payload0);
-    pak[off1..off1 + payload1.len()].copy_from_slice(payload1);
+    put(&mut pak, 32, &dir_digest);
+    put(&mut pak, off0, payload0);
+    put(&mut pak, off1, payload1);
 
     let span = verify_fretpak_envelope(
         &pak,
         MountProfile::default().max_mod_pak_bytes,
         fake_digest_parts,
         fake_digest_payload,
-    )
-    .expect("valid fretpak should pass");
+    )?;
     assert_eq!(span, (off0, payload0.len()));
 
     // Tampered bundle payload fails entry 0 digest check
     let mut bad = pak.clone();
-    bad[off0] ^= 0xFF;
+    *bad.get_mut(off0).ok_or(INVALID)? ^= 0xFF;
     assert_eq!(
         verify_fretpak_envelope(
             &bad,
@@ -278,54 +298,59 @@ fn fretpak_envelope_valid_and_anti_poisoning() {
         ),
         Err(LoadError::InvalidHeaderOrDigest)
     );
+
+    Ok(())
 }
 
 #[test]
-fn host_bus_bindings_five_tables_including_entry_ports() {
+fn host_bus_bindings_five_tables_including_entry_ports() -> Result<(), LoadError> {
     let mut sec = vec![0u8; HOST_BUS_HEADER_LEN + 5 * HOST_BUS_RECORD_LEN];
     // 1 entry in each of the 5 tables
     for i in 0..5 {
-        sec[i * 4..i * 4 + 4].copy_from_slice(&1u32.to_le_bytes());
+        put(&mut sec, i * 4, &1u32.to_le_bytes());
     }
     let mut off = HOST_BUS_HEADER_LEN;
     // 1) ExternSlotDesc
-    sec[off..off + 8].copy_from_slice(&0x11u64.to_le_bytes());
-    sec[off + 24..off + 26].copy_from_slice(&8u16.to_le_bytes()); // byte_align = 8
-    sec[off + 26..off + 28].copy_from_slice(&EXTERN_FLAG_READONLY.to_le_bytes());
+    put(&mut sec, off, &0x11u64.to_le_bytes());
+    put(&mut sec, off + 24, &8u16.to_le_bytes()); // byte_align = 8
+    put(&mut sec, off + 26, &EXTERN_FLAG_READONLY.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 2) ActionDesc
-    sec[off..off + 8].copy_from_slice(&0x22u64.to_le_bytes());
+    put(&mut sec, off, &0x22u64.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 3) ControlWrapDesc
-    sec[off..off + 8].copy_from_slice(&0x33u64.to_le_bytes());
+    put(&mut sec, off, &0x33u64.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 4) MaterialParamLayout (32 B, 16 B aligned)
-    sec[off..off + 8].copy_from_slice(&0x44u64.to_le_bytes());
-    sec[off + 16..off + 20].copy_from_slice(&32u32.to_le_bytes());
+    put(&mut sec, off, &0x44u64.to_le_bytes());
+    put(&mut sec, off + 16, &32u32.to_le_bytes());
     off += HOST_BUS_RECORD_LEN;
     // 5) EntryPortDesc (CompParam, REQUIRED | INOUT)
-    sec[off..off + 8].copy_from_slice(&0x55u64.to_le_bytes());
-    sec[off + 8..off + 16].copy_from_slice(&0x66u64.to_le_bytes());
-    sec[off + 16..off + 24].copy_from_slice(&0x77u64.to_le_bytes());
-    sec[off + 24] = EntryPortKind::CompParam as u8;
-    sec[off + 25] = ENTRY_PORT_FLAG_REQUIRED | ENTRY_PORT_FLAG_INOUT;
-    sec[off + 26..off + 28].copy_from_slice(&7u16.to_le_bytes());
+    put(&mut sec, off, &0x55u64.to_le_bytes());
+    put(&mut sec, off + 8, &0x66u64.to_le_bytes());
+    put(&mut sec, off + 16, &0x77u64.to_le_bytes());
+    *sec.get_mut(off + 24).ok_or(INVALID)? = EntryPortKind::CompParam as u8;
+    *sec.get_mut(off + 25).ok_or(INVALID)? = ENTRY_PORT_FLAG_REQUIRED | ENTRY_PORT_FLAG_INOUT;
+    put(&mut sec, off + 26, &7u16.to_le_bytes());
 
-    let verified = verify_host_bus_bindings(&sec).expect("valid 5-table host bus");
-    assert_eq!(verified.extern_slot(0).unwrap().key_hash(), 0x11);
-    assert_eq!(verified.action(0).unwrap().key_hash(), 0x22);
+    let verified = verify_host_bus_bindings(&sec)?;
+    assert_eq!(verified.extern_slot(0).ok_or(INVALID)?.key_hash(), 0x11);
+    assert_eq!(verified.action(0).ok_or(INVALID)?.key_hash(), 0x22);
     assert_eq!(
-        verified.control_wrap(0).unwrap().controller_tag_hash(),
+        verified
+            .control_wrap(0)
+            .ok_or(INVALID)?
+            .controller_tag_hash(),
         0x33
     );
-    assert_eq!(verified.material(0).unwrap().byte_size, 32);
-    let port = verified.entry_port(0).unwrap();
+    assert_eq!(verified.material(0).ok_or(INVALID)?.byte_size, 32);
+    let port = verified.entry_port(0).ok_or(INVALID)?;
     assert_eq!(port.port_kind(), EntryPortKind::CompParam);
     assert_eq!(port.port_id(), 7);
 
     // Event port with INOUT flag -> rejected
     let mut bad_port = sec.clone();
-    bad_port[off + 24] = EntryPortKind::Event as u8;
+    *bad_port.get_mut(off + 24).ok_or(INVALID)? = EntryPortKind::Event as u8;
     assert_eq!(
         verify_host_bus_bindings(&bad_port),
         Err(LoadError::InvalidHeaderOrDigest)
@@ -333,9 +358,11 @@ fn host_bus_bindings_five_tables_including_entry_ports() {
 
     // Material > 64 B -> rejected
     let mut bad_mat = sec.clone();
-    bad_mat[HOST_BUS_HEADER_LEN + 3 * HOST_BUS_RECORD_LEN + 16
-        ..HOST_BUS_HEADER_LEN + 3 * HOST_BUS_RECORD_LEN + 20]
-        .copy_from_slice(&80u32.to_le_bytes());
+    put(
+        &mut bad_mat,
+        HOST_BUS_HEADER_LEN + 3 * HOST_BUS_RECORD_LEN + 16,
+        &80u32.to_le_bytes(),
+    );
     assert_eq!(
         verify_host_bus_bindings(&bad_mat),
         Err(LoadError::InvalidHeaderOrDigest)
@@ -343,40 +370,52 @@ fn host_bus_bindings_five_tables_including_entry_ports() {
 
     // Non-zero reserved Extern flags or reserved offset +28 -> rejected
     let mut bad_ext = sec.clone();
-    bad_ext[HOST_BUS_HEADER_LEN + 26..HOST_BUS_HEADER_LEN + 28]
-        .copy_from_slice(&(1u16 << 1).to_le_bytes());
+    put(
+        &mut bad_ext,
+        HOST_BUS_HEADER_LEN + 26,
+        &(1u16 << 1).to_le_bytes(),
+    );
     assert_eq!(
         verify_host_bus_bindings(&bad_ext),
         Err(LoadError::InvalidHeaderOrDigest)
     );
     let mut bad_ext_reserved = sec.clone();
-    bad_ext_reserved[HOST_BUS_HEADER_LEN + 28..HOST_BUS_HEADER_LEN + 32]
-        .copy_from_slice(&1u32.to_le_bytes());
+    put(
+        &mut bad_ext_reserved,
+        HOST_BUS_HEADER_LEN + 28,
+        &1u32.to_le_bytes(),
+    );
     assert_eq!(
         verify_host_bus_bindings(&bad_ext_reserved),
         Err(LoadError::InvalidHeaderOrDigest)
     );
     // Non-zero ActionDesc.flags or ControlWrapDesc.flags -> rejected
     let mut bad_action = sec.clone();
-    bad_action[HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN + 24
-        ..HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN + 28]
-        .copy_from_slice(&1u32.to_le_bytes());
+    put(
+        &mut bad_action,
+        HOST_BUS_HEADER_LEN + HOST_BUS_RECORD_LEN + 24,
+        &1u32.to_le_bytes(),
+    );
     assert_eq!(
         verify_host_bus_bindings(&bad_action),
         Err(LoadError::InvalidHeaderOrDigest)
     );
     let mut bad_wrap = sec;
-    bad_wrap[HOST_BUS_HEADER_LEN + 2 * HOST_BUS_RECORD_LEN + 20
-        ..HOST_BUS_HEADER_LEN + 2 * HOST_BUS_RECORD_LEN + 24]
-        .copy_from_slice(&1u32.to_le_bytes());
+    put(
+        &mut bad_wrap,
+        HOST_BUS_HEADER_LEN + 2 * HOST_BUS_RECORD_LEN + 20,
+        &1u32.to_le_bytes(),
+    );
     assert_eq!(
         verify_host_bus_bindings(&bad_wrap),
         Err(LoadError::InvalidHeaderOrDigest)
     );
+
+    Ok(())
 }
 
 #[test]
-fn gradient_bg_image_and_text_style_verify_and_relocate() {
+fn gradient_bg_image_and_text_style_verify_and_relocate() -> Result<(), LoadError> {
     let reloc = {
         let mut bases = PoolRelocationBase::default();
         bases.static_ink_base = 10;
@@ -392,20 +431,23 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
     let mut g = [0u8; GRADIENT_TEMPLATE_LEN];
     g[0] = 0; // linear
     g[1] = 2; // 2 stops
-    g[2..4].copy_from_slice(&1u16.to_le_bytes()); // OKLAB_INTERP
-    g[16..20].copy_from_slice(&InkSlotId::from_static_rgba(2).0.to_le_bytes());
-    g[20..24].copy_from_slice(&InkSlotId::from_token(2, 3).0.to_le_bytes());
-    g[48..52].copy_from_slice(&0.0f32.to_bits().to_le_bytes());
-    g[52..56].copy_from_slice(&1.0f32.to_bits().to_le_bytes());
+    put(&mut g, 2, &1u16.to_le_bytes()); // OKLAB_INTERP
+    put(&mut g, 16, &InkSlotId::from_static_rgba(2).0.to_le_bytes());
+    put(&mut g, 20, &InkSlotId::from_token(2, 3).0.to_le_bytes());
+    put(&mut g, 48, &0.0f32.to_bits().to_le_bytes());
+    put(&mut g, 52, &1.0f32.to_bits().to_le_bytes());
 
-    let decoded_g =
-        GradientTemplateDesc::decode_verify_and_relocate(&g, 8, &reloc, resolve_tok).unwrap();
+    let decoded_g = GradientTemplateDesc::decode_verify_and_relocate(&g, 8, &reloc, resolve_tok)?;
     assert_eq!(decoded_g.stops_ink()[0], InkSlotId::from_static_rgba(12));
     assert_eq!(decoded_g.stops_ink()[1], InkSlotId::from_token(7, 103));
 
     // Nested gradient stop forbidden
     let mut bad_g = g;
-    bad_g[16..20].copy_from_slice(&InkSlotId::from_gradient(0, false).0.to_le_bytes());
+    put(
+        &mut bad_g,
+        16,
+        &InkSlotId::from_gradient(0, false).0.to_le_bytes(),
+    );
     assert_eq!(
         GradientTemplateDesc::decode_verify_and_relocate(&bad_g, 8, &reloc, resolve_tok),
         Err(LoadError::ModPolicyOrBoundsViolation)
@@ -413,14 +455,14 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
 
     // Valid BgImageTemplateDesc
     let mut bg = [0u8; BG_IMAGE_TEMPLATE_LEN];
-    bg[0..4].copy_from_slice(&2u32.to_le_bytes());
-    bg[4..8].copy_from_slice(&InkSlotId::from_static_rgba(1).0.to_le_bytes());
+    put(&mut bg, 0, &2u32.to_le_bytes());
+    put(&mut bg, 4, &InkSlotId::from_static_rgba(1).0.to_le_bytes());
     bg[8] = 1; // fit
     bg[9] = 2; // repeat
     bg[10] = 1; // sampling
-    bg[16..20].copy_from_slice(&4.0f32.to_bits().to_le_bytes());
+    put(&mut bg, 16, &4.0f32.to_bits().to_le_bytes());
     let decoded_bg =
-        BgImageTemplateDesc::decode_verify_and_relocate(&bg, 5, 8, &reloc, resolve_tok).unwrap();
+        BgImageTemplateDesc::decode_verify_and_relocate(&bg, 5, 8, &reloc, resolve_tok)?;
     assert_eq!(decoded_bg.asset_id(), 32);
     assert_eq!(decoded_bg.tint(), InkSlotId::from_static_rgba(11));
 
@@ -440,8 +482,7 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
         BundleRole::Mod,
         Some,
         |_| Some((false, false)),
-    )
-    .unwrap();
+    )?;
     assert_eq!(ts.font_family_id(), 41);
 
     slots[1][1] = 0.01f32.to_bits();
@@ -457,18 +498,20 @@ fn gradient_bg_image_and_text_style_verify_and_relocate() {
         ),
         Err(LoadError::ModPolicyOrBoundsViolation)
     );
+
+    Ok(())
 }
 
 #[test]
-fn flat_expr_dag_directory_and_imported_slot_decode() {
+fn flat_expr_dag_directory_and_imported_slot_decode() -> Result<(), LoadError> {
     // 1 DAG with 2 ops: 16 B header + 16 B desc + 16 B ops = 48 B
-    let mut sec = vec![0u8; 48];
-    sec[0..4].copy_from_slice(&1u32.to_le_bytes()); // dag_count = 1
-    sec[4..8].copy_from_slice(&2u32.to_le_bytes()); // total_ops = 2
+    let mut sec = [0u8; 48];
+    put(&mut sec, 0, &1u32.to_le_bytes()); // dag_count = 1
+    put(&mut sec, 4, &2u32.to_le_bytes()); // total_ops = 2
     // DagDesc[0]: op_offset = 0, op_len = 2, exp_ty = TY_BOOL_ID, reserved = 0, owner = ModSkin (3)
-    sec[16..20].copy_from_slice(&0u32.to_le_bytes());
-    sec[20..22].copy_from_slice(&2u16.to_le_bytes());
-    sec[22..24].copy_from_slice(&TY_BOOL_ID.to_le_bytes());
+    put(&mut sec, 16, &0u32.to_le_bytes());
+    put(&mut sec, 20, &2u16.to_le_bytes());
+    put(&mut sec, 22, &TY_BOOL_ID.to_le_bytes());
     sec[24] = 0;
     sec[25] = DagOwnerKind::ModSkin as u8;
 
@@ -477,7 +520,7 @@ fn flat_expr_dag_directory_and_imported_slot_decode() {
         Ok((1, 32))
     );
     // Non-zero reserved byte 8 in DagDesc -> E611
-    let mut bad_reserved = sec.clone();
+    let mut bad_reserved = sec;
     bad_reserved[24] = 1;
     assert_eq!(
         verify_flat_expr_dag_directory(&bad_reserved, BundleRole::Mod),
@@ -489,9 +532,9 @@ fn flat_expr_dag_directory_and_imported_slot_decode() {
         Err(LoadError::ModForbiddenBinarySection)
     );
     // Orphan op (total_ops = 3 while desc only uses 2) -> E611
-    let mut orphan = vec![0u8; 56];
-    orphan[..48].copy_from_slice(&sec);
-    orphan[4..8].copy_from_slice(&3u32.to_le_bytes());
+    let mut orphan = [0u8; 56];
+    put(&mut orphan, 0, &sec);
+    put(&mut orphan, 4, &3u32.to_le_bytes());
     assert_eq!(
         verify_flat_expr_dag_directory(&orphan, BundleRole::Mod),
         Err(LoadError::InvalidExprDagTopology)
@@ -499,12 +542,12 @@ fn flat_expr_dag_directory_and_imported_slot_decode() {
 
     // ImportedTokenSlotDesc::decode_24b round-trip
     let mut raw_imp = [0u8; IMPORTED_TOKEN_SLOT_DESC_LEN];
-    raw_imp[0..8].copy_from_slice(&0x1234_5678u64.to_le_bytes());
-    raw_imp[8..16].copy_from_slice(&0xABCD_EF01u64.to_le_bytes());
-    raw_imp[16..18].copy_from_slice(&4u16.to_le_bytes());
+    put(&mut raw_imp, 0, &0x1234_5678u64.to_le_bytes());
+    put(&mut raw_imp, 8, &0xABCD_EF01u64.to_le_bytes());
+    put(&mut raw_imp, 16, &4u16.to_le_bytes());
     raw_imp[18] = SLOT_TYPE_TAG_DISCRETE_ENUM;
-    raw_imp[20..22].copy_from_slice(&35u16.to_le_bytes());
-    let dec = ImportedTokenSlotDesc::decode_24b(&raw_imp).unwrap();
+    put(&mut raw_imp, 20, &35u16.to_le_bytes());
+    let dec = ImportedTokenSlotDesc::decode_24b(&raw_imp)?;
     assert_eq!(dec.slot_path_hash, 0x1234_5678);
     assert_eq!(dec.type_abi_hash, 0xABCD_EF01);
     assert_eq!(dec.local_slot, 4);
@@ -515,6 +558,8 @@ fn flat_expr_dag_directory_and_imported_slot_decode() {
         }),
         Ok(())
     );
+
+    Ok(())
 }
 
 #[test]
@@ -547,13 +592,12 @@ fn load_error_diagnostic_codes_match_spec() {
 }
 
 #[test]
-fn tracked_bundles_match_the_current_abi() {
+fn tracked_bundles_match_the_current_abi() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let tracked = std::process::Command::new("git")
         .current_dir(&root)
         .args(["ls-files", "-z", "--", "*.fretb", "*.fretpak"])
-        .output()
-        .expect("list the tracked binary fixtures");
+        .output()?;
     assert!(
         tracked.status.success(),
         "{}",
@@ -561,11 +605,8 @@ fn tracked_bundles_match_the_current_abi() {
     );
     assert!(!tracked.stdout.is_empty(), "no binary fixtures found");
     let profile = MountProfile::default();
-    for path in std::str::from_utf8(&tracked.stdout)
-        .unwrap()
-        .split_terminator('\0')
-    {
-        let raw = std::fs::read(root.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"));
+    for path in std::str::from_utf8(&tracked.stdout)?.split_terminator('\0') {
+        let raw = std::fs::read(root.join(path)).map_err(|err| format!("{path}: {err}"))?;
         let header = if path.ends_with(".fretpak") {
             verify_mod_fretpak_bundle(
                 &raw,
@@ -580,7 +621,34 @@ fn tracked_bundles_match_the_current_abi() {
             verify_fretb_envelope(&raw, None, &profile, blake3_128_domain, |_, _| false)
                 .map(|(header, _)| header)
         }
-        .unwrap_or_else(|err| panic!("{path}: {err:?}"));
-        assert_eq!(header.abi_fingerprint, current_abi_fingerprint(), "{path}");
+        .map_err(|err| format!("{path}: {err:?}"))?;
+        // Pin the fixtures independently of the reader's supported feature set.
+        let required_features = match path {
+            "crates/fret-base/tests/fixtures/bundle_reload.fretb"
+            | "crates/fret-base/tests/fixtures/bundle_reload_layer.fretb"
+            | "crates/fret-base/tests/fixtures/bundle_reload_layer_closed.fretb"
+            | "crates/fret-base/tests/fixtures/bundle_reload_paint.fretb"
+            | "crates/fret-base/tests/fixtures/bundle_reload_reparent.fretb"
+            | "crates/fret-base/tests/fixtures/bundle_reload_structure.fretb"
+            | "crates/fret-data/src/runtime/binary_fixtures/row-added-state.fretb"
+            | "crates/fret-data/src/runtime/binary_fixtures/row-changed-default.fretb"
+            | "crates/fret-data/src/runtime/binary_fixtures/row-renamed.fretb"
+            | "crates/fret-data/src/runtime/binary_fixtures/row-retyped.fretb"
+            | "crates/fret-data/src/runtime/binary_fixtures/scopes.fretb"
+            | "crates/fret-data/src/runtime/binary_runtime.fretb" => ABI_FEAT_CONTROLLER_WIRE_TABLE,
+            _ => 0,
+        };
+        assert_eq!(
+            header.abi_contract,
+            AbiContract {
+                abi_major: 1,
+                min_reader_minor: 0,
+                required_features,
+                semantic_epoch: 0,
+            },
+            "{path}"
+        );
     }
+
+    Ok(())
 }

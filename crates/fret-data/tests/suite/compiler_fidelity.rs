@@ -399,3 +399,149 @@ export component Main() {
     );
     assert_eq!(tree.children(root), [volume]);
 }
+
+#[test]
+fn nested_root_partitions_forward_both_orders_at_one_call_site() {
+    use fret_core::layout::Length;
+    for (first, second) in [("Placement", "BoxLayout"), ("BoxLayout", "Placement")] {
+        let bundle = FretBundle::compile_single_module(&format!(r#"@fret(1)
+component Child(...root: Props<Placement, BoxLayout>) {{ row(...root) }}
+component Panel(...root: Props<Placement, BoxLayout>) {{ Child(...root<{first}>, ...root<{second}>) }}
+export component Main() {{ Panel &outer(w: 75px, pad: 12px) }}
+"#)).unwrap();
+        let mut tree = UiTree::new();
+        let mount = bundle
+            .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
+            .unwrap();
+        let style = tree.style(mount.named_node("outer").unwrap()).unwrap();
+        assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(75.0))));
+        assert_eq!(style.padding.start, Length::Px(12.0));
+    }
+}
+
+#[test]
+fn conditional_border_fields_follow_separate_root_partitions() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+state flag: Bool = true
+component Panel(...root: Props<BoxLayout, Paint>) {
+    col(...root<BoxLayout>) { row(...root<Paint>) }
+}
+export component Main() {
+    Panel &panel(border: flag ? { width: 2px, color: #fff } : { width: 4px, color: #aaa })
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let flag = mount.public_global_path("flag").unwrap();
+    let outer = mount.named_node("panel").unwrap();
+    let inner = *tree.children(outer).first().unwrap();
+    let outer_ink = tree.style(outer).unwrap().border_color;
+    for (step, active) in [true, false, true].into_iter().enumerate() {
+        if step != 0 {
+            assert!(store.set(flag, active.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+        let outer = tree.style(outer).unwrap();
+        let inner = tree.style(inner).unwrap();
+        assert_eq!(outer.border_width, if active { 2.0 } else { 4.0 });
+        assert_eq!(outer.border_color, outer_ink);
+        assert_eq!(inner.border_width, 0.0);
+        let gray = if active { 0xff } else { 0xaa };
+        assert_eq!(
+            inner.border_color,
+            Color::from_srgb8(gray, gray, gray, 0xff)
+        );
+    }
+}
+
+#[test]
+fn matched_and_named_border_records_project_by_field_name() {
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+struct Stroke { width: Length, color: Color }
+state stroke: Stroke = { width: 3px, color: #ff0000 }
+state flag: Bool = true
+component Panel(...root: Props<BoxLayout, Paint>) {
+    col(...root<BoxLayout>) { row(...root<Paint>) }
+}
+export component Main() { col {
+    Panel &named(border: stroke)
+    Panel &matched(border: match flag { true => { width: 5px, color: #ff0000, style: .dashed }, false => { width: 1px, color: #fff, style: .solid } })
+} }
+"#).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    for (name, width) in [("named", 3.0), ("matched", 5.0)] {
+        let outer = mount.named_node(name).unwrap();
+        let inner = tree.style(*tree.children(outer).first().unwrap()).unwrap();
+        assert_eq!(tree.style(outer).unwrap().border_width, width);
+        assert_eq!(inner.border_color, Color::from_srgb8(255, 0, 0, 255));
+        if name == "matched" {
+            assert_eq!(
+                inner.decoration.as_ref().unwrap().border_style,
+                fret_render::BorderStyle::Dashed
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_border_exclusions_preserve_the_other_capability() {
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+component Ink(...root: Props<BoxLayout - border, Paint>) { row(...root<BoxLayout - border, Paint>) }
+component Stroke(...root: Props<BoxLayout, Paint - border>) { row(...root<BoxLayout, Paint - border>) }
+export component Main() { col {
+    Ink &ink(border_color: #ff0000, border_style: .dashed)
+    Stroke &stroke(border_width: 3px)
+} }
+"#).unwrap();
+    let mut tree = UiTree::new();
+    let mount = bundle
+        .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
+        .unwrap();
+    let ink = tree.style(mount.named_node("ink").unwrap()).unwrap();
+    assert_eq!(ink.border_color.r, 1.0);
+    assert_eq!(
+        ink.decoration.as_ref().unwrap().border_style,
+        fret_render::BorderStyle::Dashed
+    );
+    let stroke = tree.style(mount.named_node("stroke").unwrap()).unwrap();
+    assert_eq!(stroke.border_width, 3.0);
+}
+
+#[test]
+fn split_layout_spreads_preserve_high_capability_bits() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+component Panel(...root: Props<Placement, BoxLayout>) {
+    col(...root<Placement>) { row(...root<BoxLayout>) }
+}
+export component Main() { Panel &outer(w: 75px, pad: 12px) }
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        bundle.header().abi_contract.required_features,
+        fret_loader::ABI_FEAT_SPLIT_LAYOUT_CAPS
+    );
+    let mut tree = UiTree::new();
+    let mount = bundle
+        .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
+        .unwrap();
+    let root = mount.named_node("outer").unwrap();
+    let outer = tree.style(root).unwrap();
+    assert_eq!(
+        outer.w,
+        Some(AxisSizing::Length(fret_core::layout::Length::Px(75.0)))
+    );
+    assert_ne!(outer.padding.start, fret_core::layout::Length::Px(12.0));
+    let inner = tree.style(*tree.children(root).first().unwrap()).unwrap();
+    assert_eq!(inner.padding.start, fret_core::layout::Length::Px(12.0));
+    assert_ne!(inner.w, outer.w);
+}

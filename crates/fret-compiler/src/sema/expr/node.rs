@@ -3,6 +3,40 @@
 use super::*;
 
 impl<'a> ExprChecker<'a> {
+    fn border_exceeds_grant(
+        &self,
+        value: ExprId,
+        fields: [(&str, &str); 3],
+        mask: u16,
+        excluded: &BTreeSet<String>,
+    ) -> bool {
+        let denied =
+            |atom: &str| crate::sema::root_caps(atom) & !mask != 0 || excluded.contains(atom);
+        let record_denied = |id: ExprId| {
+            let ty = self.expr_types.get(id.index()).copied().flatten();
+            fields.iter().any(|&(field, atom)| {
+                denied(atom) && ty.is_none_or(|ty| self.resolver.types.field(ty, field).is_some())
+            })
+        };
+        // Literal records are widened to the canonical layout, so only their
+        // authored fields count. Other receivers expose their inferred shape.
+        domains::branches(self.body, value).into_iter().any(|leaf| {
+            let Some(HirExpr::Record(args)) = self.body.exprs().get(leaf) else {
+                return record_denied(leaf);
+            };
+            args.get(self.body.args())
+                .unwrap_or_default()
+                .iter()
+                .any(|arg| match *arg {
+                    HirArg::Named(key, _) => fields
+                        .iter()
+                        .any(|&(name, atom)| self.body.text(key) == Some(name) && denied(atom)),
+                    HirArg::Spread(source) => record_denied(source),
+                    _ => false,
+                })
+        })
+    }
+
     pub(super) fn check_attr(&mut self, aid: Handle<HirAttr>, env: &LocalEnv, in_style: bool) {
         if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
             let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
@@ -157,6 +191,7 @@ impl<'a> ExprChecker<'a> {
             .unwrap_or_else(|| tag.clone());
         let target = PropertyTarget {
             tag: native_tag,
+            component_call: callee_owner.is_some(),
             element: if crate::sema::component::node_prop_expr(self.body, node, "role")
                 .and_then(|e| dot_member_name(self.body, e))
                 == Some("scroll_view")
@@ -446,13 +481,20 @@ impl<'a> ExprChecker<'a> {
                                 && !callee_params.contains_key(&k)
                                 && !matches!(k.as_str(), "key" | "skin")
                                 && {
-                                    let caps = crate::sema::root_property_caps(self.body, &k, eid);
-                                    if caps != 0 {
-                                        caps & !root
-                                            .forwarded_root
-                                            .as_ref()
-                                            .map_or(mask, |r| r.capability_mask & mask)
-                                            != 0
+                                    let mask = root
+                                        .forwarded_root
+                                        .as_ref()
+                                        .map_or(mask, |r| r.capability_mask & mask);
+                                    let caps = crate::sema::root_caps(&k);
+                                    if let Some(fields) = crate::sema::border_fields(&k) {
+                                        self.border_exceeds_grant(
+                                            eid,
+                                            fields,
+                                            mask,
+                                            &root.root_exclusions,
+                                        )
+                                    } else if caps != 0 {
+                                        caps & !mask != 0
                                     } else {
                                         !target.accepts_non_visual(
                                             &k,

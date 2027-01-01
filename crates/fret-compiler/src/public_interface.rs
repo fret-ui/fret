@@ -364,9 +364,9 @@ pub struct PublicEntryInterface {
     /// Checked fills and their capabilities, keyed by slot name.
     pub slots: BTreeMap<String, SlotContract>,
     /// Capability masks keyed by exported part name.
-    pub parts: BTreeMap<String, u8>,
+    pub parts: BTreeMap<String, u16>,
     /// The capability mask declared on this component's root props parameter.
-    pub root_capability_mask: Option<u8>,
+    pub root_capability_mask: Option<u16>,
     /// Whether the component supplies exactly one flow root.
     pub single_flow_root: bool,
     /// Terminal node reached by forwarding `...root` through component calls.
@@ -407,42 +407,72 @@ pub struct ForwardedRoot {
     /// Terminal tag spelling in its declaring module.
     pub tag: String,
     /// The intersection of all `Props` grants in the chain.
-    pub capability_mask: u8,
+    pub capability_mask: u16,
     /// Capabilities from which each named property has been subtracted.
-    pub exclusions: BTreeMap<String, u8>,
+    pub exclusions: BTreeMap<String, u16>,
 }
 
 impl ForwardedRoot {
+    /// Border shorthand fields that can be forwarded independently at this target.
+    /// Other properties have no independently forwardable fields.
+    pub fn allowed_record_fields(&self, name: &str) -> impl Iterator<Item = &'static str> {
+        let excluded = self.exclusions.get(name).copied().unwrap_or_default();
+        crate::sema::border_fields(name)
+            .into_iter()
+            .flatten()
+            .filter_map(move |(field, atom)| {
+                (crate::sema::root_caps(atom) & excluded == 0 && self.allows_property(atom))
+                    .then_some(field)
+            })
+    }
+
     /// Whether a property has all of its required capabilities at this target.
     pub fn allows_property(&self, name: &str) -> bool {
         let Some(prop) = fret_loader::schema::BuiltinProp::from_name(name) else {
             return false;
         };
-        let required = prop.mod_caps();
+        let required = prop.root_caps();
         let excluded = self
             .exclusions
             .get(prop.as_str())
             .copied()
             .unwrap_or_default();
-        required != 0 && required & (self.capability_mask & !excluded) == required
+        required != 0
+            && required & (self.capability_mask & !excluded) == required
+            && crate::sema::border_fields(name).is_none_or(|fields| {
+                fields
+                    .iter()
+                    .all(|(_, atom)| !self.exclusions.contains_key(*atom))
+            })
     }
 
     /// Iterates the authored names of the capabilities that reach this node.
     pub fn capabilities(&self) -> impl Iterator<Item = &'static str> {
-        use fret_loader::schema::*;
-        [
-            (CAP_LAYOUT, "Layout"),
-            (CAP_PAINT, "Paint"),
-            (CAP_COMPOSITE, "Composite"),
-            (CAP_TYPOGRAPHY, "Typography"),
-            (CAP_TRANSFORM, "Transform"),
-            (CAP_MOTION, "Motion"),
-            (CAP_A11Y, "A11y"),
-            (CAP_HIT, "Hit"),
-        ]
-        .into_iter()
-        .filter_map(|(bit, name)| (self.capability_mask & bit != 0).then_some(name))
+        capability_names(self.capability_mask)
     }
+}
+
+pub(crate) fn capability_names(mask: u16) -> impl Iterator<Item = &'static str> {
+    use fret_loader::schema::*;
+    let split = if mask & CAP_LAYOUT == CAP_LAYOUT {
+        0
+    } else {
+        CAP_LAYOUT
+    };
+    [
+        (CAP_LAYOUT_SHARED, "Layout"),
+        (CAP_PLACEMENT & split, "Placement"),
+        (CAP_BOX_LAYOUT & split, "BoxLayout"),
+        (CAP_PAINT, "Paint"),
+        (CAP_COMPOSITE, "Composite"),
+        (CAP_TYPOGRAPHY, "Typography"),
+        (CAP_TRANSFORM, "Transform"),
+        (CAP_MOTION, "Motion"),
+        (CAP_A11Y, "A11y"),
+        (CAP_HIT, "Hit"),
+    ]
+    .into_iter()
+    .filter_map(move |(bit, name)| (mask & bit != 0).then_some(name))
 }
 
 /// A flat type graph. Composite edges refer to other nodes by ID, and nominal

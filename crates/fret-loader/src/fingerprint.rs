@@ -1,4 +1,4 @@
-//! Stable little-endian encoding shared by the emitter and the verifier.
+//! Local cache identity for compiler and runtime builds.
 use std::sync::OnceLock;
 
 use crate::{blake3::Blake3Hasher, container::*, schema::*, wire::*};
@@ -31,7 +31,7 @@ macro_rules! tags {
     }};
 }
 
-/// The compatibility key for cooked `.fretb` images on all targets.
+/// Local build and PSO cache key. Distribution compatibility uses AbiContract.
 pub fn current_abi_fingerprint() -> [u8; 16] {
     static ABI: OnceLock<[u8; 16]> = OnceLock::new();
     *ABI.get_or_init(|| Inputs::current().fingerprint())
@@ -181,7 +181,7 @@ fn container_digest() -> Digest {
         &mut hash,
         &[
             FRETB_HEADER_LEN as u32,
-            FRETB_ABI_FINGERPRINT_OFFSET as u32,
+            FRETB_ABI_CONTRACT_OFFSET as u32,
             FRETB_DIGEST_OFFSET as u32,
             FRETB_ED25519_MSG_LEN as u32,
             FRETB_SIGNATURE_LEN as u32,
@@ -197,10 +197,23 @@ fn container_digest() -> Digest {
             CALC_POOL_INDEX_MASK,
             ASSET_TABLE_FLAG_FACE_INDICES,
             MAX_TTC_FONTS,
-            REQUIRED_APP_SECTIONS,
-            REQUIRED_MOD_SECTIONS,
         ],
     );
+    hash.update(&AbiContract::with_features(SUPPORTED_ABI_FEATURES).to_le_bytes());
+    for value in [
+        REQUIRED_APP_SECTIONS,
+        REQUIRED_MOD_SECTIONS,
+        ABI_FEAT_HDR_COLOR,
+        ABI_FEAT_CONTROLLER_WIRE_TABLE,
+        ABI_FEAT_STATE_SCOPE_TABLE,
+        ABI_FEAT_THEME_PATCH_TABLE,
+        ABI_FEAT_CUSTOM_WIRE_PROTOCOLS,
+        ABI_FEAT_SPLIT_LAYOUT_CAPS,
+        ABI_FEAT_BOUNDED_LOOKUP_OP,
+        ABI_FEAT_HAS_SLOT_OP,
+    ] {
+        hash.update(&value.to_le_bytes());
+    }
     words(&mut hash, tags!(BundleRole: App, Mod));
     for &kind in SectionKind::ALL {
         hash.update(&(kind as u16).to_le_bytes());
@@ -235,7 +248,7 @@ fn rom_digest(dot_key: impl Fn(AnimProp) -> &'static [u8]) -> Digest {
     for &channel in AnimProp::ALL {
         text(&mut hash, channel.as_str());
         bytes(&mut hash, dot_key(channel));
-        hash.update(&[channel.mod_cap()]);
+        hash.update(&channel.mod_cap().to_le_bytes());
     }
     hash.finalize()
 }
@@ -264,7 +277,10 @@ fn schema_digest(
 ) -> Digest {
     use scroll_bounce_record as bounce;
     let mut hash = Blake3Hasher::new();
-    hash.update(&[
+    for cap in [
+        CAP_PLACEMENT,
+        CAP_BOX_LAYOUT,
+        CAP_LAYOUT_SHARED,
         CAP_LAYOUT,
         CAP_PAINT,
         CAP_COMPOSITE,
@@ -276,7 +292,9 @@ fn schema_digest(
         CAP_SURFACE,
         CAP_CONTROL,
         MOD_ALLOWED_CAPS,
-    ]);
+    ] {
+        hash.update(&cap.to_le_bytes());
+    }
     hash.update(&(math.len() as u32).to_le_bytes());
     for &MathIntrinsic {
         name,
@@ -298,10 +316,10 @@ fn schema_digest(
     for &prop in props {
         text(&mut hash, prop.as_str());
         text(&mut hash, prop.domain_name());
+        hash.update(&prop.root_caps().to_le_bytes());
+        hash.update(&prop.mod_caps().to_le_bytes());
         hash.update(&[
             prop.domain() as u8,
-            prop.root_caps(),
-            prop.mod_caps(),
             prop.is_common() as u8,
             prop.nullable() as u8,
             prop.source_nullable() as u8,

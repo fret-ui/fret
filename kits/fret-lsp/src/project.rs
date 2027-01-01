@@ -22,8 +22,8 @@ use fret_tooling::{
     check_blueprint, check_error,
     diagnostics::{deprecation_diagnostics, distinct_compiler_diagnostics, projection_diagnostics},
     project::{
-        MANIFEST_FILENAME, MemoryPackageFs, ProjectCompilation, ProjectCompileSession,
-        ProjectFiles, package_import, parse_manifest,
+        ForwardedRoot, MANIFEST_FILENAME, MemoryPackageFs, ProjectCompilation,
+        ProjectCompileSession, ProjectFiles, package_import, parse_manifest,
     },
     registry_lock::FRET_LOCK_FILE,
     semantic::Location,
@@ -61,42 +61,24 @@ struct EditorSources {
     uris: BTreeMap<String, AssetUri>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct RootProperties {
     pub(crate) uri: AssetUri,
-    pub(crate) tag: String,
-    pub(crate) capability_mask: u8,
-    pub(crate) exclusions: BTreeMap<String, u8>,
-    allows: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-}
-
-impl std::fmt::Debug for RootProperties {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RootProperties")
-            .field("uri", &self.uri)
-            .field("tag", &self.tag)
-            .field("capability_mask", &self.capability_mask)
-            .field("exclusions", &self.exclusions)
-            .finish()
-    }
+    pub(crate) target: Arc<ForwardedRoot>,
 }
 
 impl RootProperties {
-    pub(crate) fn allows_property(&self, name: &str) -> bool {
-        (self.allows)(name)
-    }
-
     pub(crate) fn style_groups(&self) -> Vec<StyleGroup> {
-        // Exact mapping of capability mask bits (CAP_LAYOUT..CAP_A11Y) for custom non-builtin tags.
+        use fret_tooling::catalog::{CAP_A11Y, CAP_LAYOUT, CAP_MOTION, CAP_PAINT, CAP_TYPOGRAPHY};
         let mut groups = Vec::new();
         for (bit, group) in [
-            (1u8 << 0, StyleGroup::Layout),
-            (1u8 << 1, StyleGroup::Paint),
-            (1u8 << 3, StyleGroup::Typography),
-            (1u8 << 5, StyleGroup::Motion),
-            (1u8 << 6, StyleGroup::A11y),
+            (CAP_LAYOUT, StyleGroup::Layout),
+            (CAP_PAINT, StyleGroup::Paint),
+            (CAP_TYPOGRAPHY, StyleGroup::Typography),
+            (CAP_MOTION, StyleGroup::Motion),
+            (CAP_A11Y, StyleGroup::A11y),
         ] {
-            if self.capability_mask & bit != 0 {
+            if self.target.capability_mask & bit != 0 {
                 groups.push(group);
             }
         }
@@ -191,13 +173,9 @@ fn root_interfaces(
         let Some(target_uri) = uris.get(&root.path) else {
             continue;
         };
-        let owned = root.clone();
         let props = RootProperties {
             uri: target_uri.clone(),
-            tag: root.tag.clone(),
-            capability_mask: root.capability_mask,
-            exclusions: root.exclusions.clone(),
-            allows: Arc::new(move |name: &str| owned.allows_property(name)),
+            target: Arc::new(root.clone()),
         };
         map.entry((file_uri.clone(), start))
             .or_default()

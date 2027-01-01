@@ -45,9 +45,9 @@ pub enum PublicExportSymbol {
         /// Effective slot contracts.
         slots: BTreeMap<String, SlotContract>,
         /// Declared and forwarded parts with capability masks.
-        parts: BTreeMap<String, u8>,
+        parts: BTreeMap<String, u16>,
         /// Optional `...root` capability mask.
-        root_capability_mask: Option<u8>,
+        root_capability_mask: Option<u16>,
         /// Whether the component produces exactly one flow root.
         single_flow_root: bool,
         /// Root slot name if the single flow root is a slot.
@@ -125,9 +125,9 @@ pub enum PublicExportSymbol {
         /// Ordered skin parameters.
         parameters: Vec<FnParamSummary>,
         /// Root style capability mask.
-        root_caps: u8,
+        root_caps: u16,
         /// Named part style capability masks.
-        part_caps: BTreeMap<String, u8>,
+        part_caps: BTreeMap<String, u16>,
     },
     /// Other exported item (`keyframes`, `keymap`, `state`, `computed`, etc.).
     Other {
@@ -1453,10 +1453,8 @@ fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol
             h.update(&owner.file.raw().to_le_bytes());
             h.update(&owner.local.canonical_name.to_le_bytes());
             h.update(&(*type_parameters as u64).to_le_bytes());
-            h.update(&[
-                u8::from(*single_flow_root),
-                root_capability_mask.unwrap_or(0),
-            ]);
+            h.update(&[u8::from(*single_flow_root)]);
+            h.update(&root_capability_mask.unwrap_or(0).to_le_bytes());
             if let Some(r) = root_slot {
                 h.update(r.as_bytes());
             }
@@ -1531,14 +1529,15 @@ fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol
             parameters,
             part_caps,
         } => {
-            h.update(&[9, *root_caps]);
+            h.update(&[9]);
+            h.update(&root_caps.to_le_bytes());
             h.update(&owner.local.canonical_name.to_le_bytes());
             hash_parameters(h, parameters);
             h.update(&(part_caps.len() as u64).to_le_bytes());
             for (part, caps) in part_caps {
                 h.update(&(part.len() as u64).to_le_bytes());
                 h.update(part.as_bytes());
-                h.update(&[*caps]);
+                h.update(&caps.to_le_bytes());
             }
             h.update(&owner.file.raw().to_le_bytes());
         }

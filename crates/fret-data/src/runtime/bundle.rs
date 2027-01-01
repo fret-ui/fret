@@ -28,6 +28,7 @@ use fret_loader::{
 };
 
 pub use archive::ModArchive;
+pub use attachments::CustomWireEndpoint;
 pub use dag::Dag;
 pub use pools::{AssetDescriptor, FontAssetRef};
 pub use symbols::{Constant, ConstantValue};
