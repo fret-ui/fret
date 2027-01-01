@@ -492,9 +492,23 @@ pub struct SharedGpuContext {
     textures: GpuTextureCache,
 }
 
+/// Optional synchronous notifications for measuring native GPU startup in the host.
+/// Callbacks run on the calling thread and must not re-enter the runtime.
+pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync {
+    /// The device is available and renderer construction is about to begin.
+    fn renderer_started(&self);
+    /// The first window command buffer is ready for queue submission.
+    fn submit_started(&self);
+    /// The first window queue submission has returned.
+    fn submit_finished(&self);
+}
+
 /// Submission state shared by the windows using one context.
 #[derive(Debug, Default)]
-pub struct WindowSubmissions(u64);
+pub struct WindowSubmissions {
+    count: u64,
+    pub(super) startup: Option<Arc<dyn GpuStartupObserver>>,
+}
 
 impl WindowSubmissions {
     /// Submits a completed frame to the device's queue and returns its submission index.
@@ -503,8 +517,15 @@ impl WindowSubmissions {
         queue: &wgpu::Queue,
         frame: wgpu::CommandBuffer,
     ) -> wgpu::SubmissionIndex {
+        let observer = self.startup.take();
+        if let Some(observer) = &observer {
+            observer.submit_started();
+        }
         let index = queue.submit([frame]);
-        self.0 += 1;
+        if let Some(observer) = observer {
+            observer.submit_finished();
+        }
+        self.count += 1;
         index
     }
 }
@@ -564,6 +585,17 @@ impl SharedGpuContext {
         requirements: &GpuRequirements,
         prefer_hardware: bool,
     ) -> Result<Self, GpuError> {
+        Self::request_observed(instance, surface, requirements, prefer_hardware, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn request_observed(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        requirements: &GpuRequirements,
+        prefer_hardware: bool,
+        observer: Option<&dyn GpuStartupObserver>,
+    ) -> Result<Self, GpuError> {
         #[cfg(target_os = "windows")]
         {
             // Probe each backend at most once, stopping at the first usable device.
@@ -587,7 +619,7 @@ impl SharedGpuContext {
                     if surface.is_some_and(|surface| !adapter.is_surface_supported(surface)) {
                         continue;
                     }
-                    match Self::request_device(adapter, info.backend, requirements) {
+                    match Self::request_device(adapter, info.backend, requirements, observer) {
                         Ok(gpu) => return Ok(gpu),
                         Err(failed) => error = failed,
                     }
@@ -597,7 +629,7 @@ impl SharedGpuContext {
                 if surface.is_some_and(|surface| !adapter.is_surface_supported(surface)) {
                     continue;
                 }
-                match Self::request_device(adapter, backend, requirements) {
+                match Self::request_device(adapter, backend, requirements, observer) {
                     Ok(gpu) => return Ok(gpu),
                     Err(failed) => error = failed,
                 }
@@ -621,7 +653,7 @@ impl SharedGpuContext {
             if prefer_hardware && is_software_adapter(&info) {
                 return Err(gpu_error("no compatible hardware adapter"));
             }
-            Self::request_device(adapter, info.backend, requirements)
+            Self::request_device(adapter, info.backend, requirements, observer)
         }
     }
 
@@ -630,12 +662,16 @@ impl SharedGpuContext {
         adapter: wgpu::Adapter,
         backend: wgpu::Backend,
         requirements: &GpuRequirements,
+        observer: Option<&dyn GpuStartupObserver>,
     ) -> Result<Self, GpuError> {
         let descriptor = requirements.descriptor(backend, &adapter.limits(), adapter.features());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&descriptor)).map_err(gpu_error)?;
         let errors = Arc::new(DeviceErrorState::default());
         errors.install(&device);
+        if let Some(observer) = observer {
+            observer.renderer_started();
+        }
         Self::from_device(adapter, device, queue, errors)?
             .ok_or_else(|| gpu_error("device lost before renderer initialization"))
     }
@@ -684,7 +720,7 @@ impl SharedGpuContext {
 
     /// Number of native window submissions made by the host on this device.
     pub fn window_submissions(&self) -> u64 {
-        self.submissions.0
+        self.submissions.count
     }
 }
 

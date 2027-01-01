@@ -854,7 +854,10 @@ impl MountedBundle {
         }
         self.publish_event_values();
         for order in scratch.orders.iter().rev() {
-            tree.reorder_children(order.parent, &order.before)
+            self.bundle
+                .lifecycle
+                .scroll_queries
+                .reorder_virtual_rows(tree, order.parent, &order.before)
                 .map_err(tree_error)?;
         }
         let _ = self.refresh(tree, store);
@@ -918,10 +921,17 @@ impl MountedBundle {
         }
         for index in 0..scratch.orders.len() {
             let parent = scratch.orders[index].parent;
-            if let Err(error) = tree.reorder_children(parent, &scratch.orders[index].after) {
+            if let Err(error) = self.bundle.lifecycle.scroll_queries.reorder_virtual_rows(
+                tree,
+                parent,
+                &scratch.orders[index].after,
+            ) {
                 for prev in (0..index).rev() {
                     let prev_parent = scratch.orders[prev].parent;
-                    tree.reorder_children(prev_parent, &scratch.orders[prev].before)
+                    self.bundle
+                        .lifecycle
+                        .scroll_queries
+                        .reorder_virtual_rows(tree, prev_parent, &scratch.orders[prev].before)
                         .map_err(tree_error)?;
                 }
                 return Err(tree_error(error));

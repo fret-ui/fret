@@ -152,25 +152,25 @@ impl VirtualAxisWindow {
 
     fn select(
         &self,
-        capacity: usize,
-        frozen: usize,
+        visible: &Range<usize>,
+        limits: (usize, usize),
         overscan: usize,
         persisted: &[usize],
     ) -> Result<Vec<usize>, VirtualAdapterError> {
         select_axis(
             self.count,
-            &self.visible,
+            visible,
             [self.sticky.as_slice(), self.pinned.as_slice(), persisted],
-            capacity,
-            frozen,
+            limits.0,
+            limits.1,
             overscan,
         )
     }
 
     fn select_into(
         &self,
-        capacity: usize,
-        frozen: usize,
+        visible: &Range<usize>,
+        limits: (usize, usize),
         overscan: usize,
         persisted: &[usize],
         scratch: &mut AxisSelectScratch,
@@ -178,10 +178,10 @@ impl VirtualAxisWindow {
     ) -> Result<(), VirtualAdapterError> {
         select_axis_into(
             self.count,
-            &self.visible,
+            visible,
             [self.sticky.as_slice(), self.pinned.as_slice(), persisted],
-            capacity,
-            frozen,
+            limits.0,
+            limits.1,
             overscan,
             scratch,
             out,
@@ -398,13 +398,14 @@ pub struct VirtualWindowItem {
 }
 
 #[derive(Debug)]
-struct WindowData {
+struct WindowAxes {
     rows: VirtualAxisWindow,
     columns: Option<VirtualAxisWindow>,
     row_offsets: AxisOffsets,
     column_offsets: Option<AxisOffsets>,
-    items: FxHashMap<(usize, Option<usize>), VirtualWindowItem>,
 }
+
+type WindowItems = FxHashMap<(usize, Option<usize>), VirtualWindowItem>;
 
 /// A window-sized immutable data snapshot. Global dimensions are metadata. Off-window keys are
 /// resolved lazily by the provider's oracle and off-window values are unavailable.
@@ -414,7 +415,9 @@ pub struct VirtualWindowSnapshot {
     order_revision: Option<u64>,
     live_remeasure: bool,
     oracle: Arc<dyn VirtualKeyOracle>,
-    data: Arc<WindowData>,
+    data: Arc<WindowAxes>,
+    visible: [Range<usize>; 2],
+    items: Option<Arc<WindowItems>>,
     geometry: Option<Arc<GridGeometry>>,
     persisted: Option<Arc<PersistedKeys>>,
 }
@@ -758,6 +761,8 @@ impl VirtualWindowSnapshot {
             && self.live_remeasure == other.live_remeasure
             && Arc::ptr_eq(&self.oracle, &other.oracle)
             && Arc::ptr_eq(&self.data, &other.data)
+            && self.visible == other.visible
+            && self.items.as_ref().map(Arc::as_ptr) == other.items.as_ref().map(Arc::as_ptr)
             && self.geometry.as_ref().map(Arc::as_ptr) == other.geometry.as_ref().map(Arc::as_ptr)
             && self.persisted.as_ref().map(Arc::as_ptr) == other.persisted.as_ref().map(Arc::as_ptr)
             && self.check_revision().is_ok()
@@ -768,7 +773,11 @@ impl VirtualWindowSnapshot {
             && self.order_revision.is_some()
             && self.order_revision == other.order_revision
             && self.live_remeasure == other.live_remeasure
-            && self.data.rows.count == other.data.rows.count
+            && (Arc::ptr_eq(&self.data, &other.data) || self.provider_sizes_equal(other))
+    }
+
+    fn provider_sizes_equal(&self, other: &Self) -> bool {
+        self.data.rows.count == other.data.rows.count
             && axis_sizes_equal(&self.data.rows.sizes, &other.data.rows.sizes)
             && match (&self.data.columns, &other.data.columns) {
                 (None, None) => true,
@@ -778,6 +787,9 @@ impl VirtualWindowSnapshot {
     }
 
     pub(super) fn same_sticky_bands(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.data, &other.data) {
+            return true;
+        }
         self.data.rows.sticky == other.data.rows.sticky
             && match (&self.data.columns, &other.data.columns) {
                 (None, None) => true,
@@ -832,14 +844,76 @@ impl VirtualWindowSnapshot {
         }
         let row_offsets = AxisOffsets::new(&rows)?;
         let column_offsets = columns.as_ref().map(AxisOffsets::new).transpose()?;
+        let visible = [
+            rows.visible.clone(),
+            columns.as_ref().map_or(0..0, |axis| axis.visible.clone()),
+        ];
+        let data = Arc::new(WindowAxes {
+            rows,
+            columns,
+            row_offsets,
+            column_offsets,
+        });
+        Self::publish(revision, oracle, data, visible, items)
+    }
+
+    /// Publishes a scroll-only revision using the same order, measurements, sticky and
+    /// pinned bands. The oracle must serve the new revision in the same generation.
+    /// Pass a column range only for grids. Supply fresh payloads and reapply any
+    /// revision-specific grid placement and key leases. Use [Self::new] for axis changes.
+    ///
+    /// Sharing both axes costs O(1), independently of the number of measurements.
+    /// An unknown order revision stays unknown, so retained keys are still checked.
+    pub fn with_viewport(
+        &self,
+        revision: VirtualRevision,
+        oracle: Arc<dyn VirtualKeyOracle>,
+        rows: Range<usize>,
+        columns: Option<Range<usize>>,
+        items: impl IntoIterator<Item = VirtualWindowItem>,
+    ) -> Result<Self, VirtualAdapterError> {
+        if revision.generation != self.revision.generation
+            || revision.revision <= self.revision.revision
+            || oracle.revision() != revision
+        {
+            return Err(VirtualAdapterError::StaleRevision);
+        }
+        let valid = |range: &Range<usize>, count| range.start <= range.end && range.end <= count;
+        let columns = match (columns, &self.data.columns) {
+            (None, None) => 0..0,
+            (Some(range), Some(axis)) if valid(&range, axis.count) => range,
+            _ => return Err(VirtualAdapterError::InvalidWindow),
+        };
+        if !valid(&rows, self.data.rows.count) {
+            return Err(VirtualAdapterError::InvalidWindow);
+        }
+        let mut next = Self::publish(
+            revision,
+            oracle,
+            Arc::clone(&self.data),
+            [rows, columns],
+            items,
+        )?;
+        next.order_revision = self.order_revision;
+        next.live_remeasure = self.live_remeasure;
+        Ok(next)
+    }
+
+    fn publish(
+        revision: VirtualRevision,
+        oracle: Arc<dyn VirtualKeyOracle>,
+        data: Arc<WindowAxes>,
+        visible: [Range<usize>; 2],
+        items: impl IntoIterator<Item = VirtualWindowItem>,
+    ) -> Result<Self, VirtualAdapterError> {
         let items = items.into_iter();
         let mut values =
             FxHashMap::with_capacity_and_hasher(items.size_hint().0.min(4096), Default::default());
         let mut targets = super::VirtualWriteTargets::default();
         for mut item in items {
             let coord = (item.row, item.column);
-            if item.row >= rows.count
-                || match (&columns, item.column) {
+            if item.row >= data.rows.count
+                || match (&data.columns, item.column) {
                     (None, None) => false,
                     (Some(axis), Some(index)) => index >= axis.count,
                     _ => true,
@@ -858,13 +932,9 @@ impl VirtualWindowSnapshot {
             order_revision: None,
             live_remeasure: false,
             oracle,
-            data: Arc::new(WindowData {
-                rows,
-                columns,
-                row_offsets,
-                column_offsets,
-                items: values,
-            }),
+            data,
+            visible,
+            items: (!values.is_empty()).then(|| Arc::new(values)),
             geometry: None,
             persisted: None,
         })
@@ -906,17 +976,23 @@ impl VirtualWindowSnapshot {
 
     pub(super) fn resolve_persisted_keys(
         &mut self,
-        mut resolve: impl FnMut(&VirtualKeyLease) -> Option<(usize, Option<usize>)>,
-    ) {
-        let Some(pins) = &self.persisted else { return };
+        mut resolve: impl FnMut(
+            &Self,
+            &VirtualKeyLease,
+        ) -> Result<Option<(usize, Option<usize>)>, VirtualAdapterError>,
+    ) -> Result<(), VirtualAdapterError> {
+        let Some(pins) = &self.persisted else {
+            return Ok(());
+        };
         let mut keys = Vec::new();
         let mut rows = Vec::new();
         let mut columns = Vec::new();
         let mut seen = FxHashSet::default();
         for lease in &pins.keys {
-            if let Some((row, column)) = resolve(lease)
-                && seen.insert(lease.key())
+            if !seen.contains(lease.key())
+                && let Some((row, column)) = resolve(self, lease)?
             {
+                seen.insert(lease.key());
                 keys.push(lease.clone());
                 rows.push(row);
                 columns.extend(column);
@@ -933,6 +1009,7 @@ impl VirtualWindowSnapshot {
                 columns,
             })
         });
+        Ok(())
     }
 
     /// Enables provider-positioned layout and clipping for a two-dimensional viewport.
@@ -982,7 +1059,16 @@ impl VirtualWindowSnapshot {
         self.revision
     }
 
-    /// Returns the requested axis if present in the snapshot.
+    /// Returns the active viewport range, including changes made by [Self::with_viewport].
+    pub fn visible_range(&self, axis: VirtualAxis) -> Option<Range<usize>> {
+        match axis {
+            VirtualAxis::Row => Some(self.visible[0].clone()),
+            VirtualAxis::Column => self.data.columns.as_ref().map(|_| self.visible[1].clone()),
+        }
+    }
+
+    /// Returns the immutable provider axis. Its original visible band is the initial
+    /// viewport. Use [Self::visible_range] for the current scroll position.
     pub fn axis(&self, axis: VirtualAxis) -> Option<&VirtualAxisWindow> {
         match axis {
             VirtualAxis::Row => Some(&self.data.rows),
@@ -1014,7 +1100,7 @@ impl VirtualWindowSnapshot {
 
     /// Returns a supplied row or cell by its logical indices.
     pub fn item(&self, row: usize, column: Option<usize>) -> Option<&VirtualWindowItem> {
-        self.data.items.get(&(row, column))
+        self.items.as_ref()?.get(&(row, column))
     }
 
     /// Finds the stable key at a logical index using the snapshot or its oracle.
@@ -1134,8 +1220,8 @@ impl VirtualWindowSnapshot {
         verified: &mut VerifiedKeys,
     ) -> Result<AdmittedWindow, VirtualAdapterError> {
         let rows = self.data.rows.select(
-            budget.rows,
-            budget.frozen_rows,
+            &self.visible[0],
+            (budget.rows, budget.frozen_rows),
             budget.overscan,
             self.persisted
                 .as_ref()
@@ -1145,8 +1231,8 @@ impl VirtualWindowSnapshot {
             (None, None) => None,
             (Some(axis), Some(capacity)) => Some(
                 axis.select(
-                    capacity,
-                    budget.frozen_columns,
+                    &self.visible[1],
+                    (capacity, budget.frozen_columns),
                     budget.overscan,
                     self.persisted
                         .as_ref()
@@ -1211,8 +1297,8 @@ impl VirtualWindowSnapshot {
         out: &mut AdmittedWindow,
     ) -> Result<(), VirtualAdapterError> {
         self.data.rows.select_into(
-            budget.rows,
-            budget.frozen_rows,
+            &self.visible[0],
+            (budget.rows, budget.frozen_rows),
             budget.overscan,
             self.persisted
                 .as_ref()
@@ -1224,8 +1310,8 @@ impl VirtualWindowSnapshot {
             (None, None) => false,
             (Some(axis), Some(capacity)) => {
                 axis.select_into(
-                    capacity,
-                    budget.frozen_columns,
+                    &self.visible[1],
+                    (capacity, budget.frozen_columns),
                     budget.overscan,
                     self.persisted
                         .as_ref()
@@ -1354,6 +1440,159 @@ mod tests {
                 _ => None,
             })
         }
+    }
+
+    #[test]
+    fn scroll_shares_large_measurement_index_and_only_trusts_known_order() {
+        let oracle = Arc::new(FormulaOracle {
+            revision: 1.into(),
+            calls: 0.into(),
+        });
+        let axis = VirtualAxisWindow {
+            count: 1_000_000,
+            visible: 0..2,
+            sticky: vec![],
+            pinned: vec![],
+            sizes: VirtualAxisSize::Estimated {
+                estimate: 18.0,
+                measured: (0..20_000).map(|row| (row, 20.0)).collect(),
+            },
+        };
+        let base =
+            VirtualWindowSnapshot::new(oracle.revision(), oracle.clone(), axis, None, []).unwrap();
+        for known in [false, true] {
+            let mut adapters = super::super::VirtualAdapters::default();
+            let mut current = base.clone();
+            if known {
+                current = current.with_order_revision(42);
+            }
+            oracle.revision.store(1, Relaxed);
+            adapters.insert("list", current.clone()).unwrap();
+            let lease = adapters
+                .lease_key("list", VirtualItemKey::Row(ValueKey::U64(0)))
+                .unwrap()
+                .unwrap();
+            oracle.calls.store(0, Relaxed);
+            let alloc = allocation_counter::measure(|| {
+                for i in 2..66 {
+                    oracle.revision.store(i as u64, Relaxed);
+                    let next = current
+                        .with_viewport(oracle.revision(), oracle.clone(), i..i + 2, None, [])
+                        .unwrap();
+                    assert!(Arc::ptr_eq(&base.data, &next.data));
+                    assert_eq!(current.same_order_and_provider_sizes(&next), known);
+                    assert_eq!(
+                        next.axis_offset(VirtualAxis::Row, 20_001, true),
+                        Some(400_018.0)
+                    );
+                    adapters.insert("list", next.clone()).unwrap();
+                    assert_eq!(adapters.get("list").unwrap().visible(), i..i + 2);
+                    assert!(adapters.contains_key_lease("list", &lease));
+                    current = next;
+                }
+            });
+            assert_eq!(oracle.calls.load(Relaxed) == 0, known);
+            if known {
+                assert_eq!(alloc.bytes_total, 0, "{alloc:?}");
+                let others: Vec<_> = (1..100)
+                    .map(|i| {
+                        adapters
+                            .lease_key("list", VirtualItemKey::Row(ValueKey::U64(i)))
+                            .unwrap()
+                            .unwrap()
+                    })
+                    .collect();
+                oracle.revision.store(66, Relaxed);
+                let pinned = current
+                    .with_viewport(oracle.revision(), oracle.clone(), 66..68, None, [])
+                    .unwrap()
+                    .with_persisted_keys([lease.clone(), lease.clone()]);
+                oracle.calls.store(0, Relaxed);
+                adapters.insert("list", pinned).unwrap();
+                assert_eq!(
+                    adapters
+                        .get("list")
+                        .unwrap()
+                        .as_window()
+                        .unwrap()
+                        .persisted_keys()
+                        .count(),
+                    1
+                );
+                assert_eq!(oracle.calls.load(Relaxed), 3);
+                assert!(
+                    others
+                        .iter()
+                        .all(|other| adapters.contains_key_lease("list", other))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shared_grid_validates_new_ranges_and_admits_only_fresh_items() {
+        let oracle = Arc::new(FormulaOracle {
+            revision: 1.into(),
+            calls: 0.into(),
+        });
+        let axis = VirtualAxisWindow {
+            count: 100,
+            visible: 0..1,
+            sticky: vec![],
+            pinned: vec![],
+            sizes: VirtualAxisSize::Fixed(20.0),
+        };
+        let cell = |row, column| VirtualWindowItem {
+            row,
+            column: Some(column),
+            value: UiValue::Null,
+            fields: vec![],
+        };
+        let base = VirtualWindowSnapshot::new(
+            oracle.revision(),
+            oracle.clone(),
+            axis.clone(),
+            Some(axis),
+            [cell(0, 0)],
+        )
+        .unwrap();
+        assert!(matches!(
+            base.with_viewport(oracle.revision(), oracle.clone(), 2..3, Some(4..5), []),
+            Err(VirtualAdapterError::StaleRevision)
+        ));
+        oracle.revision.store(2, Relaxed);
+        for (rows, columns) in [(2..3, None), (2..3, Some(99..101)), (99..101, Some(4..5))] {
+            assert!(matches!(
+                base.with_viewport(oracle.revision(), oracle.clone(), rows, columns, []),
+                Err(VirtualAdapterError::InvalidWindow)
+            ));
+        }
+        let next = base
+            .with_viewport(
+                oracle.revision(),
+                oracle.clone(),
+                2..3,
+                Some(4..5),
+                [cell(2, 4)],
+            )
+            .unwrap();
+        assert!(next.item(0, Some(0)).is_none());
+        assert_eq!(next.visible_range(VirtualAxis::Column), Some(4..5));
+        let budget = WindowBudget {
+            rows: 1,
+            columns: Some(1),
+            cells: 1,
+            frozen_rows: 0,
+            frozen_columns: 0,
+            overscan: 0,
+        };
+        let expected = next.admit(budget, &mut VerifiedKeys::default()).unwrap();
+        let mut actual = AdmittedWindow::default();
+        next.admit_into(budget, &mut AdmissionScratch::default(), &mut actual)
+            .unwrap();
+        assert_eq!(actual.rows, expected.rows);
+        assert_eq!(actual.columns, expected.columns);
+        assert_eq!(actual.ordinal(2, Some(4)), Some(0));
     }
 
     #[test]

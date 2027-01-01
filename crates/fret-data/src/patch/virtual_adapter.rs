@@ -319,9 +319,7 @@ impl VirtualAdapterSnapshot {
     pub fn visible(&self) -> Range<usize> {
         match &self.data {
             SnapshotData::Eager(_) => self.eager_visible.clone(),
-            SnapshotData::Window(data) => data
-                .axis(VirtualAxis::Row)
-                .map_or(0..0, |axis| axis.visible.clone()),
+            SnapshotData::Window(data) => data.visible_range(VirtualAxis::Row).unwrap_or_default(),
         }
     }
 
@@ -578,12 +576,25 @@ impl VirtualAdapters {
                 .snapshot
                 .as_ref()
                 .is_some_and(|prior| prior.same_order_and_provider_sizes(&snapshot))
-                && snapshot
-                    .as_window()
-                    .is_none_or(|window| window.persisted_keys().next().is_none())
             {
-                if let SnapshotData::Window(window) = &snapshot.data {
+                if let SnapshotData::Window(window) = &mut snapshot.data {
                     window.check_revision()?;
+                    // Only requested pins need coordinates. Keep the lease pool and
+                    // release its lock before calling the revisioned oracle.
+                    window.resolve_persisted_keys(|window, lease| {
+                        let valid = old
+                            .leases
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .active
+                            .get(lease.key())
+                            .is_some_and(|proof| lease.matches(revision.generation, proof));
+                        if valid {
+                            window.item_indices(lease.key())
+                        } else {
+                            Ok(None)
+                        }
+                    })?;
                 }
                 old.revision = revision;
                 old.snapshot = Some(snapshot);
@@ -620,11 +631,12 @@ impl VirtualAdapters {
         }
         if let SnapshotData::Window(window) = &mut snapshot.data {
             window.check_revision()?;
-            window.resolve_persisted_keys(|lease| {
-                lease
-                    .matches(revision.generation, leases.get(lease.key())?)
-                    .then(|| positions[lease.key()])
-            });
+            window.resolve_persisted_keys(|_, lease| {
+                Ok(leases
+                    .get(lease.key())
+                    .is_some_and(|proof| lease.matches(revision.generation, proof))
+                    .then(|| positions[lease.key()]))
+            })?;
         }
         self.entries.insert(
             id,

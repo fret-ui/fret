@@ -164,6 +164,7 @@ impl HostSession {
         } else {
             attributes
         };
+        let start = self.driver.startup.as_ref().map(|_| Instant::now());
         let window: Arc<dyn Window> = event_loop
             .create_window(attributes.with_theme(options.theme))?
             .into();
@@ -176,7 +177,16 @@ impl HostSession {
             .ok_or(HostError::BackendUnavailable)?
             .clone();
         let accesskit = accessibility::attach(event_loop, window.as_ref(), proxy)?;
-        Ok(NativeWindow::new(window, accesskit, options))
+        let window = NativeWindow::new(window, accesskit, options);
+        if let (Some(trace), Some(start)) = (&self.driver.startup, start) {
+            trace.phases().window += start.elapsed();
+        }
+        #[cfg(feature = "system-fonts")]
+        if self.windows.is_empty() {
+            self.text
+                .select_initial_density(window.coordinates.dpi() as f32);
+        }
+        Ok(window)
     }
 
     #[cfg(feature = "backend-wgpu")]
@@ -189,8 +199,22 @@ impl HostSession {
         if let Some(instance) = &self.rendering.instance
             && self.lost_gpu().is_none()
         {
+            let trace = self.driver.startup.clone();
+            let start = trace.as_ref().map(|_| Instant::now());
             let surface = crate::surface::create_surface(instance, Arc::clone(&window.window))?;
+            let device_start = trace.as_ref().zip(start).map(|(trace, start)| {
+                trace.phases().surface += start.elapsed();
+                self.rendering.observe_gpu_startup(trace.clone());
+                Instant::now()
+            });
             self.ensure_gpu(Some(&surface))?;
+            let configure_start = trace.as_ref().zip(device_start).map(|(trace, start)| {
+                let mut phases = trace.phases();
+                let renderer = phases.renderer_start.take().unwrap_or_else(Instant::now);
+                phases.adapter_device += renderer.saturating_duration_since(start);
+                phases.renderer += renderer.elapsed();
+                Instant::now()
+            });
             let size = window.inner_size;
             if let Some(gpu) = &self.rendering.gpu {
                 let result = WindowGpu::new_with_policy(
@@ -206,6 +230,9 @@ impl HostSession {
                 )? {
                     window.install_gpu(graphics, size);
                 }
+            }
+            if let (Some(trace), Some(start)) = (trace, configure_start) {
+                trace.phases().surface += start.elapsed();
             }
             if self.windows.is_empty() && self.prefers_hardware_gpu() && self.lost_gpu().is_some() {
                 return Err(gpu_error("device lost during startup"));

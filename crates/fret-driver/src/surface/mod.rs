@@ -24,8 +24,8 @@ pub use cpu::SharedCpuContext;
 pub use gpu::VectorFrame;
 #[cfg(feature = "backend-wgpu")]
 pub use gpu::{
-    DeviceErrorState, DeviceWakeSubscription, GpuErrorScopes, SharedGpuConfig, SharedGpuContext,
-    WindowSubmissions,
+    DeviceErrorState, DeviceWakeSubscription, GpuErrorScopes, GpuStartupObserver, SharedGpuConfig,
+    SharedGpuContext, WindowSubmissions,
 };
 #[cfg(feature = "backend-wgpu")]
 pub use swapchain::DisplayColor;
@@ -73,6 +73,8 @@ pub struct SurfaceRuntime {
     pub recovery_observer: Option<std::sync::Arc<DeviceErrorState>>,
     #[cfg(feature = "backend-wgpu")]
     attachments: HashMap<SurfaceId, WindowGpu>,
+    #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
+    startup: Option<std::sync::Arc<dyn GpuStartupObserver>>,
     /// Optional Vello layer cache scoped to the current device.
     #[cfg(feature = "vello")]
     pub vectors: Option<fret_wgpu::VelloLayerRenderer>,
@@ -109,6 +111,12 @@ impl SurfaceRuntime {
         self.gpu = Some(gpu);
     }
 
+    /// Observes the next eligible native device installation and its first window submit.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn observe_gpu_startup(&mut self, observer: std::sync::Arc<dyn GpuStartupObserver>) {
+        self.startup = Some(observer);
+    }
+
     /// Installs a context when eligible and reports whether this call installed one.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn ensure_gpu(
@@ -122,14 +130,22 @@ impl SurfaceRuntime {
         if self.gpu_suspended || self.gpu.is_some() || self.lost_gpu().is_some() {
             return Ok(false);
         }
-        let gpu = match &mut self.gpu_ownership {
-            GpuOwnership::Owned(requirements) => {
-                SharedGpuContext::request(instance, surface, requirements, prefer_hardware)?
-            }
+        let observer = self.startup.take();
+        let mut gpu = match &mut self.gpu_ownership {
+            GpuOwnership::Owned(requirements) => SharedGpuContext::request_observed(
+                instance,
+                surface,
+                requirements,
+                prefer_hardware,
+                observer.as_deref(),
+            )?,
             GpuOwnership::External { startup, .. } => {
                 let config = startup
                     .as_ref()
                     .ok_or_else(|| gpu_error("engine startup GPU is unavailable"))?;
+                if let Some(observer) = &observer {
+                    observer.renderer_started();
+                }
                 let Some(gpu) = SharedGpuContext::from_shared(config)? else {
                     return Ok(false);
                 };
@@ -137,6 +153,7 @@ impl SurfaceRuntime {
                 gpu
             }
         };
+        gpu.submissions.startup = observer;
         self.install_gpu(gpu);
         Ok(true)
     }
