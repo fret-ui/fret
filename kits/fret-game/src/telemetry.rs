@@ -17,14 +17,42 @@ struct Threat {
 /// Camera-relative direction and fading intensity of one threat slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThreatProjection {
+    bearing_rad: f32,
+    strength: f32,
+    hits: u32,
+    alpha: f32,
+}
+
+impl ThreatProjection {
+    /// Creates a threat indicator.
+    pub const fn new(bearing_rad: f32, strength: f32, hits: u32, alpha: f32) -> Self {
+        Self {
+            bearing_rad,
+            strength,
+            hits,
+            alpha,
+        }
+    }
+
     /// Clockwise from the camera's horizontal forward direction, in radians.
-    pub bearing_rad: f32,
+    pub const fn bearing_rad(&self) -> f32 {
+        self.bearing_rad
+    }
+
     /// Highest normalized strength among hits merged into the slot.
-    pub strength: f32,
+    pub const fn strength(&self) -> f32 {
+        self.strength
+    }
+
     /// Saturating count of hits accumulated in this direction.
-    pub hits: u32,
+    pub const fn hits(&self) -> u32 {
+        self.hits
+    }
+
     /// Fraction of the refreshed lifetime still remaining.
-    pub alpha: f32,
+    pub const fn alpha(&self) -> f32 {
+        self.alpha
+    }
 }
 
 /// Fixed slots with stable indices until expiry or replacement. Space is allocated at creation.
@@ -165,10 +193,25 @@ pub enum HitmarkerKind {
 /// Visual treatment and remaining opacity of an active hit marker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HitmarkerProjection {
+    kind: HitmarkerKind,
+    alpha: f32,
+}
+
+impl HitmarkerProjection {
+    /// Creates a hit indicator with its remaining opacity.
+    pub const fn new(kind: HitmarkerKind, alpha: f32) -> Self {
+        Self { kind, alpha }
+    }
+
     /// Combat result selecting the marker artwork.
-    pub kind: HitmarkerKind,
+    pub const fn kind(&self) -> HitmarkerKind {
+        self.kind
+    }
+
     /// Fraction of the marker's original lifetime remaining.
-    pub alpha: f32,
+    pub const fn alpha(&self) -> f32 {
+        self.alpha
+    }
 }
 
 /// Timed hit confirmation that fades linearly until expiry.
@@ -207,21 +250,66 @@ impl Hitmarker {
 /// Camera-space muzzle displacement and depth for correcting aim parallax.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MuzzleParallax {
+    lateral_offset: [f32; 2],
+    forward_depth: f32,
+}
+
+impl MuzzleParallax {
+    /// Creates a parallax correction from camera-space distances.
+    pub const fn new(lateral_offset: [f32; 2], forward_depth: f32) -> Self {
+        Self {
+            lateral_offset,
+            forward_depth,
+        }
+    }
+
     /// Camera-space offset from the center ray, in +X right and +Y up coordinates.
-    pub lateral_offset: [f32; 2],
+    pub const fn lateral_offset(&self) -> [f32; 2] {
+        self.lateral_offset
+    }
+
     /// Positive forward distance, in the same units as the lateral offset.
-    pub forward_depth: f32,
+    pub const fn forward_depth(&self) -> f32 {
+        self.forward_depth
+    }
 }
 
 /// Screen geometry and optional hit feedback for a reticle skin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReticleProjection {
+    spread_radius: f32,
+    center_offset: [f32; 2],
+    hitmarker: Option<HitmarkerProjection>,
+}
+
+impl ReticleProjection {
+    /// Creates a reticle with optional hit feedback.
+    pub const fn new(
+        spread_radius: f32,
+        center_offset: [f32; 2],
+        hitmarker: Option<HitmarkerProjection>,
+    ) -> Self {
+        Self {
+            spread_radius,
+            center_offset,
+            hitmarker,
+        }
+    }
+
     /// Radius in logical pixels for the supplied angular half-spread.
-    pub spread_radius: f32,
+    pub const fn spread_radius(&self) -> f32 {
+        self.spread_radius
+    }
+
     /// Logical pixel offset from viewport center, with +Y down.
-    pub center_offset: [f32; 2],
+    pub const fn center_offset(&self) -> [f32; 2] {
+        self.center_offset
+    }
+
     /// Active hit confirmation, omitted after its fade completes.
-    pub hitmarker: Option<HitmarkerProjection>,
+    pub const fn hitmarker(&self) -> Option<HitmarkerProjection> {
+        self.hitmarker
+    }
 }
 
 /// Projects weapon spread and muzzle offset while retaining transient hit feedback.

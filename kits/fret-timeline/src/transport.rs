@@ -75,15 +75,36 @@ impl TimeRangeBar {
 /// Navigator projection of a viewport into a bounded time domain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeRangeBarView {
-    /// Full time span represented by the bar.
-    pub domain: TimeRange,
-    /// Visible interval constrained to the domain and minimum duration.
-    pub window: TimeRange,
-    /// The two handle positions on the bar's physical left-to-right axis, from 0 to 1.
-    pub fractions: [f64; 2],
+    pub(crate) domain: TimeRange,
+    pub(crate) window: TimeRange,
+    pub(crate) fractions: [f64; 2],
 }
 
 impl TimeRangeBarView {
+    /// Creates a navigator view of a bounded time window.
+    pub const fn new(domain: TimeRange, window: TimeRange, fractions: [f64; 2]) -> Self {
+        Self {
+            domain,
+            window,
+            fractions,
+        }
+    }
+
+    /// Full time span represented by the bar.
+    pub const fn domain(&self) -> TimeRange {
+        self.domain
+    }
+
+    /// Visible interval constrained to the domain and minimum duration.
+    pub const fn window(&self) -> TimeRange {
+        self.window
+    }
+
+    /// The two handle positions on the bar's physical left-to-right axis, from 0 to 1.
+    pub const fn fractions(&self) -> [f64; 2] {
+        self.fractions
+    }
+
     /// Picks the nearest handle within the pixel radius, then the window interior.
     pub fn hit_test(self, bar: Range<f64>, x: f64, radius: f64) -> Option<TimeRangePart> {
         let width = bar.end - bar.start;
@@ -156,12 +177,35 @@ impl LoopRegion {
 /// Pane projection of a loop and its draggable edges.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopRegionView {
+    pub(crate) region: LoopRegion,
+    pub(crate) screen: [f64; 2],
+    pub(crate) handles: [bool; 2],
+}
+
+impl LoopRegionView {
+    /// Creates a projection of a loop and its visible handles.
+    pub const fn new(region: LoopRegion, screen: [f64; 2], handles: [bool; 2]) -> Self {
+        Self {
+            region,
+            screen,
+            handles,
+        }
+    }
+
     /// Original loop bounds and playback state before clipping.
-    pub region: LoopRegion,
+    pub const fn region(&self) -> LoopRegion {
+        self.region
+    }
+
     /// Band edges clipped to the pane, in surface coordinates.
-    pub screen: [f64; 2],
+    pub const fn screen(&self) -> [f64; 2] {
+        self.screen
+    }
+
     /// Whether each original handle is in view.
-    pub handles: [bool; 2],
+    pub const fn handles(&self) -> [bool; 2] {
+        self.handles
+    }
 }
 
 /// Stable marker identity independent of its position on the ruler.
@@ -174,23 +218,65 @@ pub struct MarkerId(
 /// Named point on the timeline ruler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineMarker {
+    pub(crate) id: MarkerId,
+    pub(crate) time: f64,
+    pub(crate) label: SmolStr,
+}
+
+impl TimelineMarker {
+    /// Creates a named marker at the supplied time in seconds.
+    pub const fn new(id: MarkerId, time: f64, label: SmolStr) -> Self {
+        Self { id, time, label }
+    }
+
     /// Identifier unique among the snapshot's markers.
-    pub id: MarkerId,
+    pub const fn id(&self) -> MarkerId {
+        self.id
+    }
+
     /// Finite position in timeline seconds.
-    pub time: f64,
+    pub const fn time(&self) -> f64 {
+        self.time
+    }
+
     /// Text displayed at the marker.
-    pub label: SmolStr,
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
 }
 
 /// Borrowed marker and its current horizontal projection.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimelineMarkerView<'a> {
+    pub(crate) marker: &'a TimelineMarker,
+    pub(crate) screen_x: f64,
+    pub(crate) dragging: bool,
+}
+
+impl<'a> TimelineMarkerView<'a> {
+    /// Creates a marker projection in surface coordinates.
+    pub const fn new(marker: &'a TimelineMarker, screen_x: f64, dragging: bool) -> Self {
+        Self {
+            marker,
+            screen_x,
+            dragging,
+        }
+    }
+
     /// Underlying marker with its identity and label.
-    pub marker: &'a TimelineMarker,
+    pub const fn marker(&self) -> &'a TimelineMarker {
+        self.marker
+    }
+
     /// Horizontal marker position in surface pixels.
-    pub screen_x: f64,
+    pub const fn screen_x(&self) -> f64 {
+        self.screen_x
+    }
+
     /// Whether the marker is the current drag target.
-    pub dragging: bool,
+    pub const fn dragging(&self) -> bool {
+        self.dragging
+    }
 }
 
 /// Transport element affected by a gesture.
@@ -207,21 +293,67 @@ pub enum TransportTarget {
 /// Lifecycle notification for a navigator, loop or marker interaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportGesture {
+    pub(crate) target: TransportTarget,
+    pub(crate) id: TransactionId,
+    pub(crate) phase: EditPhase,
+}
+
+impl TransportGesture {
+    /// Creates a transport notification for one transaction phase.
+    pub const fn new(target: TransportTarget, id: TransactionId, phase: EditPhase) -> Self {
+        Self { target, id, phase }
+    }
+
     /// Transport element receiving the edit.
-    pub target: TransportTarget,
+    pub const fn target(&self) -> TransportTarget {
+        self.target
+    }
+
     /// Transaction shared by successive phases of this gesture.
-    pub id: TransactionId,
+    pub const fn id(&self) -> TransactionId {
+        self.id
+    }
+
     /// Current stage of the transport interaction.
-    pub phase: EditPhase,
+    pub const fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
+    /// Advances the phase while preserving the target and transaction identity.
+    #[must_use]
+    pub const fn with_phase(mut self, phase: EditPhase) -> Self {
+        self.phase = phase;
+        self
+    }
 }
 
 /// Completed transport interaction and any host acknowledgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportCommit<Receipt> {
+    pub(crate) gesture: TransportGesture,
+    pub(crate) receipt: Option<Receipt>,
+}
+
+impl<Receipt> TransportCommit<Receipt> {
+    /// Creates a completed interaction with its optional host receipt.
+    pub const fn new(gesture: TransportGesture, receipt: Option<Receipt>) -> Self {
+        Self { gesture, receipt }
+    }
+
     /// Final gesture state for the completed interaction.
-    pub gesture: TransportGesture,
+    pub const fn gesture(&self) -> TransportGesture {
+        self.gesture
+    }
+
     /// Host receipt when the gesture produced an accepted document change.
-    pub receipt: Option<Receipt>,
+    pub const fn receipt(&self) -> Option<&Receipt> {
+        self.receipt.as_ref()
+    }
+
+    /// Takes ownership of the host acknowledgement, if present.
+    pub fn into_receipt(self) -> Option<Receipt> {
+        self.receipt
+    }
 }
 
 #[derive(Debug)]

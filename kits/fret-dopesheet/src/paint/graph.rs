@@ -218,10 +218,10 @@ pub(super) fn curves(
             if spans.is_empty() {
                 envelope(out, points, style.modifier_fill, 0.0);
             }
-            let stroke = Stroke {
-                width: style.curve_width * 0.5,
-                color: faded(style.curves[strip.color_token as usize % 4], 0.55),
-            };
+            let stroke = Stroke::new(
+                style.curve_width * 0.5,
+                faded(style.curves[strip.color_token as usize % 4], 0.55),
+            );
             if !gpu.polyline(out, points, stroke) {
                 Painter2D::emit_segments(out, points.windows(2).map(|p| [p[0], p[1]]), stroke);
             }
@@ -301,7 +301,7 @@ impl CurveBrush<'_> {
         if segment.origin().contains(SegmentOriginFlags::EXTRAPOLATED) {
             color = faded(color, 0.55);
         }
-        let stroke = Stroke { color, width };
+        let stroke = Stroke::new(width, color);
         path.clear();
         let points: &[[f32; 2]] = match segment {
             CubicBezier { p0, p1, p2, p3, .. } => {
@@ -567,10 +567,7 @@ mod tests {
             assert!(renderer.gpu.cubic(
                 &mut list,
                 points,
-                Stroke {
-                    width: 2.,
-                    color: Color::WHITE
-                },
+                Stroke::new(2., Color::WHITE),
                 Rect::new(0., 0., 200., 200.),
                 SegmentEndpoints { start, end }
             ));
@@ -634,10 +631,7 @@ mod tests {
             gpu.polyline(
                 &mut out,
                 &[[1., 1.], [9., 1.], [9., 1.], [9., 8.]],
-                Stroke {
-                    width,
-                    color: faded(Color::WHITE, alpha),
-                },
+                Stroke::new(width, faded(Color::WHITE, alpha)),
             );
             assert_eq!(out.commands().len(), 2);
             for (cmd, expected) in out.commands().iter().zip([[0., seam[0]], [seam[1], 0.]]) {
@@ -671,10 +665,7 @@ mod tests {
         assert!(gpu.cubic(
             &mut out,
             points,
-            Stroke {
-                width: 2.0,
-                color: Color::WHITE,
-            },
+            Stroke::new(2.0, Color::WHITE),
             pane,
             SegmentEndpoints::default(),
         ));
@@ -687,14 +678,8 @@ mod tests {
 
         // Translucent or sub-pixel (< 1 physical px) cubics decline round-capped SDF emission.
         for stroke in [
-            Stroke {
-                width: 2.0,
-                color: faded(Color::WHITE, 0.5),
-            },
-            Stroke {
-                width: 0.25,
-                color: Color::WHITE,
-            },
+            Stroke::new(2.0, faded(Color::WHITE, 0.5)),
+            Stroke::new(0.25, Color::WHITE),
         ] {
             out.clear();
             assert!(!gpu.cubic(&mut out, points, stroke, pane, SegmentEndpoints::default()));

@@ -369,11 +369,7 @@ impl Collection {
                 let table = tables.get_mut(root).unwrap();
                 let window = table.window_at(
                     &ui.tree,
-                    WindowRequest {
-                        viewport: [216.0, 40.0],
-                        scroll: [0.0, f64::from(y)],
-                        ..Default::default()
-                    },
+                    WindowRequest::new([216.0, 40.0]).with_scroll([0.0, f64::from(y)]),
                 );
                 table
                     .reconcile_nodes(&mut ui.tree, &window, |_, _| {})

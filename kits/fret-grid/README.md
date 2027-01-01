@@ -47,7 +47,7 @@ template AssetGrid {
 
 Configure the viewport size on the skin's box. Use `GridMounts::get_mut` with its `NodeId`, then call
 `Grid::set_sections` with `GridSection` values for the asset list. Each section
-can carry a `GridCategory { key, label }`. Use `Grid::insert_cell` for matrix items.
+can carry a `GridCategory::new(key, label)`. Use `Grid::insert_cell` for matrix items.
 Items and categories use the shared `RowKey`; for example, use `"oak".into()`
 as the key and `grid.node(&GridSlot::Item("oak".into()))` for its resident node.
 

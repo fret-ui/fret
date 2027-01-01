@@ -141,22 +141,22 @@ fn asset_schema(large: bool) -> Result<Table> {
     let mut columns = FIELDS
         .map(|(name, width)| ColumnDef::new(name, width))
         .to_vec();
-    columns[0].pin = ColumnPin::Left;
-    columns[0].max_size = 140.;
+    columns[0].set_pin(ColumnPin::Left);
+    columns[0].set_max_size(140.);
     if large {
         // Sparse build samples. Only one of the 989 builds authored each asset.
         columns.extend((1..=989).map(|i| ColumnDef::new(format!("Build {i:03}"), BUILD_WIDTH)));
     }
     let mut status = ColumnDef::new("Status", STATUS_WIDTH);
-    status.pin = ColumnPin::Right;
-    status.max_size = 180.;
+    status.set_pin(ColumnPin::Right);
+    status.set_max_size(180.);
     columns.push(status);
     for column in &mut columns {
-        column.min_size = if column.pin == ColumnPin::Right {
+        column.set_min_size(if column.pin() == ColumnPin::Right {
             110.
         } else {
             78.
-        };
+        });
     }
     let mut table = Table::new(columns)?;
     table.set_row_height(ROW);
@@ -176,7 +176,7 @@ fn populate_assets(table: &mut Table, large: bool) -> Result<()> {
             } else if group {
                 pack.into()
             } else {
-                row.parent = Some(format!("A{:05}", i / 7 * 7 + 1).into());
+                row.set_parent(Some(format!("A{:05}", i / 7 * 7 + 1).into()));
                 names[i % 7 - 1].into()
             };
             let seed = (i * 7919 + 131) % 9973;
@@ -187,25 +187,27 @@ fn populate_assets(table: &mut Table, large: bool) -> Result<()> {
             };
             let state = STATUSES[[0, 1, 0, 2, 1, 0, 3, 0, 2][i % 9]];
             let bytes = 24 + seed % 1467;
-            row.cells = [
-                ("ID", row.key.as_str().into()),
-                ("Asset", UiValue::from(label)),
-                ("Type", kind.into()),
-                ("Owner", OWNERS[(i * 5 + i / 7) % 7].into()),
-                ("Version", ((seed % 26 + 1) as i64).into()),
-                ("Size", (bytes as i64).into()),
-                ("Triangles", ((seed * 17 + 402) as i64).into()),
-                ("Budget", ((seed % 87 + 12) as i64).into()),
-                ("Updated", ((seed % 28 + 1) as i64).into()),
-                ("Collection", pack.into()),
-                ("Status", state.into()),
-            ]
-            .into_iter()
-            .map(|(k, v)| (k.into(), v))
-            .collect();
+            row.set_cells(
+                [
+                    ("ID", row.key().as_str().into()),
+                    ("Asset", UiValue::from(label)),
+                    ("Type", kind.into()),
+                    ("Owner", OWNERS[(i * 5 + i / 7) % 7].into()),
+                    ("Version", ((seed % 26 + 1) as i64).into()),
+                    ("Size", (bytes as i64).into()),
+                    ("Triangles", ((seed * 17 + 402) as i64).into()),
+                    ("Budget", ((seed % 87 + 12) as i64).into()),
+                    ("Updated", ((seed % 28 + 1) as i64).into()),
+                    ("Collection", pack.into()),
+                    ("Status", state.into()),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+            );
             if large {
-                row.cells.insert(
-                    table.columns()[FIELDS.len() + i % 989].key.clone(),
+                row.set_cell(
+                    table.columns()[FIELDS.len() + i % 989].key().clone(),
                     (bytes as i64).into(),
                 );
             }
@@ -254,15 +256,15 @@ impl Sheet {
         for i in 0..table.columns().len() {
             let c = &table.columns()[i];
             let size = FIELDS.get(i).map_or(
-                if c.pin == ColumnPin::Right {
+                if c.pin() == ColumnPin::Right {
                     STATUS_WIDTH
                 } else {
                     BUILD_WIDTH
                 },
                 |f| f.1,
             );
-            if c.size != size {
-                table.set_column_size(&c.key.clone(), size.into());
+            if c.size() != size {
+                table.set_column_size(&c.key().clone(), size.into());
             }
         }
         if !large {
@@ -284,7 +286,7 @@ impl Sheet {
         // on a wider display. Split spare space between the two resize handles.
         let columns = self.table.columns();
         let pins = [0, columns.len() - 1];
-        let minimum = pins.map(|i| f64::from(columns[i].min_size));
+        let minimum = pins.map(|i| f64::from(columns[i].min_size()));
         let spare = (viewport[0] - CENTER_MIN - minimum.iter().sum::<f64>()).max(0.);
         let extra = (spare / 2.).floor();
         for (i, cap) in pins
@@ -292,41 +294,38 @@ impl Sheet {
             .zip([minimum[0] + extra, minimum[1] + spare - extra])
         {
             let column = &self.table.columns()[i];
-            if f64::from(column.size) > cap {
-                self.table.set_column_size(&column.key.clone(), cap.floor());
+            if f64::from(column.size()) > cap {
+                self.table
+                    .set_column_size(&column.key().clone(), cap.floor());
             }
         }
         self.table
             .window_at_into(
-                WindowRequest {
-                    viewport,
-                    scroll,
-                    ..Default::default()
-                },
+                WindowRequest::new(viewport).with_scroll(scroll),
                 &mut self.buffers,
             )
             .scroll
     }
     pub fn selected_at(&self, cell: Cell, row: &str, column: &str) -> bool {
         if let Some(preview) = &self.preview {
-            return preview.rows.contains(&cell.row)
+            return preview.rows.contains(&cell.row())
                 && (preview.target == MarqueeTarget::Rows
-                    || preview.columns.iter().any(|c| c.contains(&cell.column)));
+                    || preview.columns.iter().any(|c| c.contains(&cell.column())));
         }
         self.table.is_row_selected(row) || self.table.cell_selected(row, column)
     }
     pub fn handle(c: &fret_table::VisibleColumn) -> f32 {
-        if c.pin == ColumnPin::Right {
-            c.x as f32
+        if c.pin() == ColumnPin::Right {
+            c.x() as f32
         } else {
-            (c.x + c.width) as f32 - 2.
+            (c.x() + c.width()) as f32 - 2.
         }
     }
     pub fn column_at(&self, x: f32) -> Option<&fret_table::VisibleColumn> {
         self.window().columns.iter().find(|c| {
-            c.visible
-                && self.window().column_clip(c.pin).contains(&f64::from(x))
-                && (c.x..c.x + c.width).contains(&f64::from(x))
+            c.visible()
+                && self.window().column_clip(c.pin()).contains(&f64::from(x))
+                && (c.x()..c.x() + c.width()).contains(&f64::from(x))
         })
     }
     pub fn divider(&self, x: f32) -> Option<&fret_table::VisibleColumn> {
@@ -337,15 +336,18 @@ impl Sheet {
             .iter()
             .filter(|c| {
                 let start = Self::handle(c);
-                let clip = self.window().column_clip(c.pin);
-                c.visible
+                let clip = self.window().column_clip(c.pin());
+                c.visible()
                     && start < clip.end as f32
                     && start + 2. > clip.start as f32
                     && (x - start - 1.).abs() <= 5.
             })
             .min_by_key(|c| {
                 let start = Self::handle(c);
-                (!(start..start + 2.).contains(&x), c.pin == ColumnPin::None)
+                (
+                    !(start..start + 2.).contains(&x),
+                    c.pin() == ColumnPin::None,
+                )
             })
     }
     pub fn hit(&self, [x, y]: [f32; 2]) -> Option<Cell> {
@@ -354,23 +356,23 @@ impl Sheet {
             .window()
             .rows
             .iter()
-            .find(|r| (r.y..r.y + r.height).contains(&f64::from(y - HEADER)))?;
-        Some(Cell::new(row.index, column.index))
+            .find(|r| (r.y()..r.y() + r.height()).contains(&f64::from(y - HEADER)))?;
+        Some(Cell::new(row.index(), column.index()))
     }
     fn activate(&mut self, cell: Cell, mods: Modifiers, keyboard: bool) {
-        let Some(row) = self.table.row_order().get(cell.row).cloned() else {
+        let Some(row) = self.table.row_order().get(cell.row()).cloned() else {
             return;
         };
-        let TableRowKey::Data(key) = &row.key else {
+        let TableRowKey::Data(key) = row.key() else {
             return;
         };
         self.focus = Some(cell);
-        if (keyboard || cell.column == 1) && row.has_children {
-            self.table.set_expanded(row.key, !row.expanded);
+        if (keyboard || cell.column() == 1) && row.has_children() {
+            self.table.set_expanded(row.key().clone(), !row.expanded());
             return;
         }
         let toggle = keyboard || mods.ctrl || mods.meta;
-        if cell.column == 0 {
+        if cell.column() == 0 {
             if self.table.selected_cell_count() != 0 {
                 self.table.clear_selection();
             }
@@ -379,53 +381,55 @@ impl Sheet {
             if self.table.selected_row_count() != 0 {
                 self.table.clear_selection();
             }
-            let field = self.table.columns()[cell.column].key.clone();
+            let field = self.table.columns()[cell.column()].key().clone();
             self.table.select_cell(key, &field, mods.shift, toggle);
         }
     }
     fn cursor(&self) -> Option<Cell> {
         self.focus.or_else(|| {
             let w = self.window();
-            let row = w.rows.iter().find(|r| r.visible)?;
+            let row = w.rows.iter().find(|r| r.visible())?;
             let column = w
                 .columns
                 .iter()
-                .find(|c| c.visible && c.pin == ColumnPin::None)?;
-            Some(Cell::new(row.index, column.index))
+                .find(|c| c.visible() && c.pin() == ColumnPin::None)?;
+            Some(Cell::new(row.index(), column.index()))
         })
     }
     fn navigate(&mut self, dir: NavDirection, scroll: &mut [f64; 2]) {
-        let Some(mut cell) = self.cursor() else {
+        let Some(cell) = self.cursor() else {
             return;
         };
-        match dir {
-            NavDirection::Left => cell.column = cell.column.saturating_sub(1),
+        let (row, column) = (cell.row(), cell.column());
+        let cell = match dir {
+            NavDirection::Left => Cell::new(row, column.saturating_sub(1)),
             NavDirection::Right => {
-                cell.column = (cell.column + 1).min(self.window().column_count() - 1)
+                Cell::new(row, (column + 1).min(self.window().column_count() - 1))
             }
-            NavDirection::Up => cell.row = cell.row.saturating_sub(1),
-            NavDirection::Down => {
-                cell.row = (cell.row + 1).min(self.window().row_count().saturating_sub(1))
-            }
+            NavDirection::Up => Cell::new(row.saturating_sub(1), column),
+            NavDirection::Down => Cell::new(
+                (row + 1).min(self.window().row_count().saturating_sub(1)),
+                column,
+            ),
             _ => return,
-        }
+        };
         self.focus = Some(cell);
         self.reveal(cell, scroll);
     }
     fn reveal(&self, cell: Cell, scroll: &mut [f64; 2]) {
-        let top = cell.row as f64 * f64::from(ROW);
+        let top = cell.row() as f64 * f64::from(ROW);
         scroll[1] = scroll[1]
             .min(top)
             .max(top + f64::from(ROW) - self.window().viewport[1]);
         let cols = self.table.columns();
-        if cols[cell.column].pin == ColumnPin::None {
-            let left = cols[1..cell.column]
+        if cols[cell.column()].pin() == ColumnPin::None {
+            let left = cols[1..cell.column()]
                 .iter()
-                .map(|c| f64::from(c.size))
+                .map(|c| f64::from(c.size()))
                 .sum::<f64>();
             let clip = self.window().column_clip(ColumnPin::None);
             scroll[0] = scroll[0]
-                .max(left + f64::from(cols[cell.column].size) - (clip.end - clip.start))
+                .max(left + f64::from(cols[cell.column()].size()) - (clip.end - clip.start))
                 .min(left);
         }
     }
@@ -469,10 +473,8 @@ impl Catalog {
         })
     }
     fn populate(&mut self) -> Result<()> {
-        let item = |i: usize| GridItem {
-            key: fret_grid::RowKey::Uint(i as u64),
-            value: UiValue::from(i as u64),
-        };
+        let item =
+            |i: usize| GridItem::new(fret_grid::RowKey::Uint(i as u64), UiValue::from(i as u64));
         let mut count = 0;
         if self.matrix {
             for i in 0..96 {
@@ -483,21 +485,23 @@ impl Catalog {
             }
         } else {
             let sections = (0..100)
-                .map(|i| GridSection {
-                    category: Some(GridCategory {
-                        key: fret_grid::RowKey::Uint(i),
-                        label: format!(
+                .map(|i| {
+                    GridSection::new(
+                        (0..500)
+                            .map(|_| {
+                                count += 1;
+                                item(count - 1)
+                            })
+                            .collect(),
+                    )
+                    .with_category(Some(GridCategory::new(
+                        fret_grid::RowKey::Uint(i),
+                        format!(
                             "{}   /   Volume {:02}     ·     500 assets",
                             PACKS[i as usize % 8].0,
                             i / 8 + 1
                         ),
-                    }),
-                    items: (0..500)
-                        .map(|_| {
-                            count += 1;
-                            item(count - 1)
-                        })
-                        .collect(),
+                    )))
                 })
                 .collect();
             self.grid.set_sections(sections)?;
@@ -513,7 +517,7 @@ impl Catalog {
                 .filter_map(|i| self.grid.remove_cell(Cell::new(i / 12, i % 12)))
                 .collect();
             for item in items {
-                let i = item.value.as_u64().expect("matrix source index") as usize;
+                let i = item.value().as_u64().expect("matrix source index") as usize;
                 self.grid.insert_cell(Cell::new(i / 12, i % 12), item)?;
             }
         }
@@ -521,18 +525,18 @@ impl Catalog {
     }
     pub fn inset(&self) -> f64 {
         self.plan
-            .sticky
+            .sticky()
             .as_ref()
-            .and_then(|_| self.plan.tiles.last())
-            .map_or(0., |t| (t.rect.y + t.rect.height).max(0.))
+            .and_then(|_| self.plan.tiles().last())
+            .map_or(0., |t| (t.rect().y + t.rect().height).max(0.))
     }
     fn first_visible(&self) -> Option<fret_grid::RowKey> {
         let top = self.inset();
-        self.plan.tiles.iter().find_map(|t| match &t.slot {
+        self.plan.tiles().iter().find_map(|t| match t.slot() {
             GridSlot::Item(key)
-                if self.plan.visible_rows.contains(&t.cell.row)
-                    && self.plan.visible_columns.contains(&t.cell.column)
-                    && t.rect.y + t.rect.height > top =>
+                if self.plan.visible_rows().contains(&t.cell().row())
+                    && self.plan.visible_columns().contains(&t.cell().column())
+                    && t.rect().y + t.rect().height > top =>
             {
                 Some(key.clone())
             }
@@ -543,8 +547,8 @@ impl Catalog {
         if f64::from(y) < self.inset() {
             return None;
         }
-        self.plan.tiles.iter().rev().find(|t| {
-            let r = t.rect;
+        self.plan.tiles().iter().rev().find(|t| {
+            let r = t.rect();
             (r.x..r.x + r.width).contains(&f64::from(x))
                 && (r.y..r.y + r.height).contains(&f64::from(y))
         })
@@ -689,7 +693,7 @@ impl Scene {
             View::Grid(g) => {
                 // The previous plan records the last resolved position. Only a
                 // subsequent input may override the anchor restored by reflow.
-                let pending = self.scroll != g.plan.scroll_offset;
+                let pending = self.scroll != g.plan.scroll_offset();
                 g.grid.set_viewport(viewport)?;
                 if pending {
                     g.grid.scroll_to(self.scroll);
@@ -699,7 +703,7 @@ impl Scene {
                 } else {
                     g.grid.plan(&[])
                 };
-                self.scroll = g.plan.scroll_offset;
+                self.scroll = g.plan.scroll_offset();
             }
         }
         self.update_summary();
@@ -742,36 +746,36 @@ impl Scene {
         match &mut self.view {
             View::Table(s) => {
                 let cell = s.focus?;
-                let row = s.table.row_order().get(cell.row)?.clone();
-                let TableRowKey::Data(key) = &row.key else {
+                let row = s.table.row_order().get(cell.row())?.clone();
+                let TableRowKey::Data(key) = row.key() else {
                     return None;
                 };
                 let name = s.table.row(key)?.cell("Asset")?.as_str()?;
-                let column = &s.table.columns()[cell.column].key;
-                let expanded = if !row.has_children {
+                let column = s.table.columns()[cell.column()].key();
+                let expanded = if !row.has_children() {
                     ""
-                } else if row.expanded {
+                } else if row.expanded() {
                     ", expanded"
                 } else {
                     ", collapsed"
                 };
                 Some(format!(
                     "{name}, {column}, Row {}, Col {}, {}{expanded}",
-                    cell.row + 1,
-                    cell.column + 1,
+                    cell.row() + 1,
+                    cell.column() + 1,
                     state(s.selected_at(cell, key, column))
                 ))
             }
             View::Grid(g) => {
                 let key = g.grid.selection_cursor()?;
                 let cell = g.grid.cell_of(key)?;
-                let id = g.grid.item(key)?.value.as_u64()? as usize;
+                let id = g.grid.item(key)?.value().as_u64()? as usize;
                 Some(format!(
                     "{} {}, R{} C{}, {}",
                     TYPES[item_type(id)],
                     id + 1,
-                    cell.row + 1,
-                    cell.column + 1,
+                    cell.row() + 1,
+                    cell.column() + 1,
                     state(g.grid.selected_view().contains(key))
                 ))
             }
@@ -786,8 +790,8 @@ impl Scene {
                 write!(
                     msg,
                     "Rows {}–{} of {}   ·   {} columns   ·   ",
-                    w.rows.first().map_or(0, |r| r.index + 1),
-                    w.rows.last().map_or(0, |r| r.index + 1),
+                    w.rows.first().map_or(0, |r| r.index() + 1),
+                    w.rows.last().map_or(0, |r| r.index() + 1),
                     w.row_count(),
                     w.column_count()
                 )
@@ -799,12 +803,12 @@ impl Scene {
                     if i != 0 {
                         msg.push_str(", ");
                     }
-                    let arrow = if k.direction == SortDirection::Ascending {
+                    let arrow = if k.direction() == SortDirection::Ascending {
                         "↑"
                     } else {
                         "↓"
                     };
-                    write!(msg, "{} {arrow}", k.column).unwrap();
+                    write!(msg, "{} {arrow}", k.column()).unwrap();
                 }
                 msg.push_str("   ·   ");
                 msg.push_str(if s.filter == "All" {
@@ -814,7 +818,7 @@ impl Scene {
                 });
             }
             View::Grid(g) => {
-                let r = &g.plan.visible_rows;
+                let r = &g.plan.visible_rows();
                 write!(
                     msg,
                     "{} items   ·   {} columns   ·   Rows {}–{} of {}",
@@ -829,8 +833,8 @@ impl Scene {
                     write!(
                         msg,
                         "   ·   Moved to R{} C{}",
-                        cell.row + 1,
-                        cell.column + 1
+                        cell.row() + 1,
+                        cell.column() + 1
                     )
                     .unwrap();
                 }
@@ -866,11 +870,7 @@ impl Scene {
             View::Table(s) => {
                 self.scroll = s.project(viewport, self.scroll);
                 s.table.select_marquee(
-                    TableMarquee {
-                        target: MarqueeTarget::Cells,
-                        start: [0.; 2],
-                        end: s.window().content_size,
-                    },
+                    TableMarquee::new(MarqueeTarget::Cells, [0.; 2], s.window().content_size),
                     false,
                 );
             }
@@ -908,7 +908,7 @@ impl Scene {
     pub fn content(&self) -> [f64; 2] {
         match &self.view {
             View::Table(s) => s.window().content_size,
-            View::Grid(g) => g.plan.content_size,
+            View::Grid(g) => g.plan.content_size(),
         }
     }
     pub fn thumb(&self, axis: usize) -> Option<(f32, f32)> {
@@ -941,18 +941,18 @@ impl Scene {
             View::Table(s)
                 if y < HEADER
                     || s.hit([x, y]).is_some_and(|c| {
-                        c.column == 1
+                        c.column() == 1
                             && s.window()
                                 .rows
                                 .iter()
-                                .any(|r| r.index == c.row && r.row.has_children)
+                                .any(|r| r.index() == c.row() && r.row().has_children())
                     }) =>
             {
                 "pointer"
             }
             View::Grid(g)
                 if g.hit([x, y])
-                    .is_some_and(|t| matches!(t.slot, GridSlot::Item(_))) =>
+                    .is_some_and(|t| matches!(*t.slot(), GridSlot::Item(_))) =>
             {
                 "pointer"
             }
@@ -978,11 +978,11 @@ impl Scene {
             View::Table(s) if p[1] < HEADER => {
                 if let Some(c) = s.divider(p[0]) {
                     Some(Gesture::Resize {
-                        column: c.index,
-                        width: c.width,
+                        column: c.index(),
+                        width: c.width(),
                     })
                 } else {
-                    Some(Gesture::Sort(s.column_at(p[0])?.index))
+                    Some(Gesture::Sort(s.column_at(p[0])?.index()))
                 }
             }
             View::Table(s) => Some(Gesture::Select {
@@ -993,14 +993,14 @@ impl Scene {
             }),
             View::Grid(g) => {
                 let tile = g.hit(p)?;
-                if matches!(tile.slot, GridSlot::Header(_)) {
+                if matches!(*tile.slot(), GridSlot::Header(_)) {
                     return None;
                 }
                 if g.matrix {
-                    Some(Gesture::Transfer(tile.cell))
+                    Some(Gesture::Transfer(tile.cell()))
                 } else {
                     Some(Gesture::Select {
-                        cell: tile.cell,
+                        cell: tile.cell(),
                         content: [
                             f64::from(p[0]) + self.scroll[0],
                             f64::from(p[1]) + self.scroll[1],
@@ -1048,8 +1048,8 @@ impl Scene {
             Gesture::Resize { column, width } => {
                 if let View::Table(s) = &mut self.view {
                     let c = &s.table.columns()[column];
-                    let key = c.key.clone();
-                    let sign = if c.pin == ColumnPin::Right { -1. } else { 1. };
+                    let key = c.key().clone();
+                    let sign = if c.pin() == ColumnPin::Right { -1. } else { 1. };
                     s.table
                         .set_column_size(&key, width + sign * f64::from(delta[0]));
                 }
@@ -1059,7 +1059,7 @@ impl Scene {
                     && !d.moved
                     && let View::Table(s) = &mut self.view
                 {
-                    let key = s.table.columns()[index].key.clone();
+                    let key = s.table.columns()[index].key().clone();
                     s.table.toggle_sort_column(&key, mods.shift);
                     s.focus = None;
                     self.scroll[1] = 0.;
@@ -1075,11 +1075,7 @@ impl Scene {
                             end[i] += 0.01;
                         }
                     }
-                    let marquee = TableMarquee {
-                        target: target(cell),
-                        start: content,
-                        end,
-                    };
+                    let marquee = TableMarquee::new(target(cell), content, end);
                     if up {
                         s.preview = None;
                         s.focus = None;
@@ -1090,7 +1086,7 @@ impl Scene {
                             s.table
                                 .marquee_ranges(marquee)
                                 .map(|(rows, columns)| Preview {
-                                    target: marquee.target,
+                                    target: marquee.target(),
                                     rows,
                                     columns,
                                 });
@@ -1123,7 +1119,7 @@ impl Scene {
                         View::Table(s) => s.activate(cell, mods, false),
                         View::Grid(g) => {
                             if let Some(item) = g.grid.item_at(cell) {
-                                let key = item.key.clone();
+                                let key = item.key().clone();
                                 g.grid.select_item(&key, mods);
                             }
                         }
@@ -1192,7 +1188,7 @@ impl Scene {
     }
 }
 fn target(cell: Cell) -> MarqueeTarget {
-    if cell.column == 0 {
+    if cell.column() == 0 {
         MarqueeTarget::Rows
     } else {
         MarqueeTarget::Cells

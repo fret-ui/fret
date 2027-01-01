@@ -9,22 +9,50 @@ use crate::valid_rect;
 /// Host-supplied world point to project into a HUD viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldMarker {
+    id: u64,
+    position: [f32; 3],
+}
+
+impl WorldMarker {
+    /// Creates a marker in world coordinates.
+    pub const fn new(id: u64, position: [f32; 3]) -> Self {
+        Self { id, position }
+    }
+
     /// Stable identity preserved by projection and clustering.
-    pub id: u64,
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Three-dimensional point in the host's world coordinates.
-    pub position: [f32; 3],
+    pub const fn position(&self) -> [f32; 3] {
+        self.position
+    }
 }
 
 /// Parameters along the same host ray, using its original direction and scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarkerRayDepth {
-    /// Ray parameter at the marker using the host's direction scale.
-    pub marker_t: f32,
-    /// Parameter of the scene hit, or `None` for an unobstructed ray.
-    pub scene_t: Option<f32>,
+    marker_t: f32,
+    scene_t: Option<f32>,
 }
 
 impl MarkerRayDepth {
+    /// Creates a depth comparison on a single ray.
+    pub const fn new(marker_t: f32, scene_t: Option<f32>) -> Self {
+        Self { marker_t, scene_t }
+    }
+
+    /// Ray parameter at the marker using the host's direction scale.
+    pub const fn marker_t(&self) -> f32 {
+        self.marker_t
+    }
+
+    /// Parameter of the scene hit, or `None` for an unobstructed ray.
+    pub const fn scene_t(&self) -> Option<f32> {
+        self.scene_t
+    }
+
     fn occluded(self) -> bool {
         ray_depth_occluded(self.marker_t, self.scene_t)
     }
@@ -33,15 +61,36 @@ impl MarkerRayDepth {
 /// Directional cue pinned to the safe rectangle for a point outside the view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffscreenIndicator {
-    /// Edge anchor in logical screen pixels.
-    pub position: [f32; 2],
-    /// Screen-space bearing in radians, clockwise from +X (right).
-    pub angle_rad: f32,
-    /// True at or behind the camera plane (`w <= 0`).
-    pub behind_camera: bool,
+    position: [f32; 2],
+    angle_rad: f32,
+    behind_camera: bool,
 }
 
 impl OffscreenIndicator {
+    /// Creates a directional cue at the viewport edge.
+    pub const fn new(position: [f32; 2], angle_rad: f32, behind_camera: bool) -> Self {
+        Self {
+            position,
+            angle_rad,
+            behind_camera,
+        }
+    }
+
+    /// Edge anchor in logical screen pixels.
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
+
+    /// Screen-space bearing in radians, clockwise from +X (right).
+    pub const fn angle_rad(&self) -> f32 {
+        self.angle_rad
+    }
+
+    /// True at or behind the camera plane (`w <= 0`).
+    pub const fn behind_camera(&self) -> bool {
+        self.behind_camera
+    }
+
     fn pin(safe_rect: Rect, direction: [f64; 2], behind_camera: bool) -> Self {
         // An axial point outside the clip volume has no lateral bearing.
         let [dx, dy] = if direction == [0.0; 2] {
@@ -74,15 +123,36 @@ pub enum WorldMarkerPlacement {
 /// Projected position, visibility cue and depth result for one world point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldMarkerProjection {
-    /// Identity copied from the source world marker.
-    pub id: u64,
-    /// Direct screen point or pinned directional indicator.
-    pub placement: WorldMarkerPlacement,
-    /// True when a valid scene hit is nearer than or tied with the marker.
-    pub occluded: bool,
+    id: u64,
+    placement: WorldMarkerPlacement,
+    occluded: bool,
 }
 
 impl WorldMarkerProjection {
+    /// Creates a projection of a world marker.
+    pub const fn new(id: u64, placement: WorldMarkerPlacement, occluded: bool) -> Self {
+        Self {
+            id,
+            placement,
+            occluded,
+        }
+    }
+
+    /// Identity copied from the source world marker.
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Direct screen point or pinned directional indicator.
+    pub const fn placement(&self) -> WorldMarkerPlacement {
+        self.placement
+    }
+
+    /// True when a valid scene hit is nearer than or tied with the marker.
+    pub const fn occluded(&self) -> bool {
+        self.occluded
+    }
+
     /// Returns the logical icon anchor for either placement.
     pub fn position(self) -> [f32; 2] {
         match self.placement {
@@ -167,15 +237,29 @@ fn half_extent(rect: Rect) -> [f64; 2] {
     [f64::from(rect.width) * 0.5, f64::from(rect.height) * 0.5]
 }
 
-/// Connected group of projected markers within the clustering radius.
+/// Connected group of projected markers returned by [`cluster_markers`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerCluster {
+    id: u64,
+    position: [f32; 2],
+    members: SmallVec<[u64; 4]>,
+}
+
+impl MarkerCluster {
     /// The smallest member ID, independent of input order and position.
-    pub id: u64,
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Arithmetic mean of member positions in logical screen pixels.
-    pub position: [f32; 2],
+    pub const fn position(&self) -> [f32; 2] {
+        self.position
+    }
+
     /// Stable marker identities sorted in ascending order.
-    pub members: SmallVec<[u64; 4]>,
+    pub fn members(&self) -> &[u64] {
+        &self.members
+    }
 }
 
 /// Groups connected markers at most `radius` logical pixels apart. The caller

@@ -114,11 +114,9 @@ fn stack_projects_top_intent_through_core_and_preserves_studio_routing() {
         .unwrap();
 
     let base = InputRoutePolicy::GAME_ONLY;
-    let inventory = InputRoutePolicy {
-        cursor_lock: Some(CursorLock::Confined),
-        camera_look: CameraLookMask::YAW,
-        ..InputRoutePolicy::GAME_AND_UI
-    };
+    let inventory = InputRoutePolicy::GAME_AND_UI
+        .with_cursor_lock(Some(CursorLock::Confined))
+        .with_camera_look(CameraLookMask::YAW);
     assert_eq!(base.mode, InputMode::GameOnly);
     assert_eq!(
         base.camera_look,
@@ -302,17 +300,8 @@ fn stack_refresh_retires_reused_seat_routes_and_shared_chat() {
     let primary = SeatId::PRIMARY;
     let secondary = SeatId(7);
     let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
-    let mut chat = ChatOverlay::new(
-        &mut tree,
-        &stack,
-        chat_root,
-        ChatTiming {
-            hold_seconds: 0.0,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 0.0,
-        },
-    )
-    .unwrap();
+    let mut chat =
+        ChatOverlay::new(&mut tree, &stack, chat_root, ChatTiming::new(0.0, 0.0, 0.0)).unwrap();
     stack
         .set_base_policy_for_seat(&mut tree, secondary, InputRoutePolicy::GAME_AND_UI)
         .unwrap();
@@ -351,8 +340,8 @@ fn stack_refresh_retires_reused_seat_routes_and_shared_chat() {
         stack.handle_cancel(&mut tree, secondary),
         Ok(CancelOutcome::Popped(None))
     );
-    assert!(!chat.project_for_seat(&stack, secondary).open);
-    assert!(chat.project(&stack).open);
+    assert!(!chat.project_for_seat(&stack, secondary).open());
+    assert!(chat.project(&stack).open());
     assert_eq!(stack.input_route_policy(), InputRoutePolicy::UI_ONLY);
     assert_eq!(
         tree.style(chat_root).unwrap().pointer_filter,
@@ -1246,10 +1235,7 @@ fn shared_actions_retire_on_last_seat_exit_recycling_and_removal() {
 }
 
 fn prompt(visual_id: &str, accessible_id: &str) -> InputPrompt {
-    InputPrompt {
-        visual_id: visual_id.into(),
-        accessible_id: accessible_id.into(),
-    }
+    InputPrompt::new(visual_id.into(), accessible_id.into())
 }
 
 #[test]
@@ -1578,31 +1564,24 @@ fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
     let chat_message = node(&mut tree, Some(chat_root), bounds);
     let modal = node(&mut tree, None, Rect::new(50.0, 50.0, 40.0, 40.0));
     let dialog = Layer::new(modal, LayerKind::Modal);
-    let modal_policy = InputRoutePolicy {
-        cursor_lock: Some(CursorLock::Unlocked),
-        ..InputRoutePolicy::UI_ONLY
-    };
+    let modal_policy = InputRoutePolicy::UI_ONLY.with_cursor_lock(Some(CursorLock::Unlocked));
     let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
     let mut chat = ChatOverlay::new(
         &mut tree,
         &stack,
         chat_root,
-        ChatTiming {
-            hold_seconds: 0.5,
-            fade_in_seconds: 0.25,
-            fade_out_seconds: 0.5,
-        },
+        ChatTiming::new(0.5, 0.25, 0.5),
     )
     .unwrap();
     let point = [10.0; 2];
     assert_eq!(tree.hit_test(hud, point), Some(gameplay));
     chat.notify_message();
     chat.tick(&stack, 0.125);
-    assert_eq!(chat.project(&stack).opacity, 0.5);
+    assert_eq!(chat.project(&stack).opacity(), 0.5);
     chat.tick(&stack, 0.625);
-    assert_eq!(chat.project(&stack).opacity, 0.5);
+    assert_eq!(chat.project(&stack).opacity(), 0.5);
     assert_eq!(
-        chat.project(&stack).pointer_filter,
+        chat.project(&stack).pointer_filter(),
         PointerFilter::IgnoreTree
     );
     assert_eq!(tree.hit_test(hud, point), Some(gameplay));
@@ -1611,15 +1590,15 @@ fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
     assert_eq!(tree.hit_test(hud, point), Some(chat_message));
     assert_eq!(stack.input_route_policy(), InputRoutePolicy::UI_ONLY);
     chat.tick(&stack, 0.125);
-    assert_eq!(chat.project(&stack).opacity, 1.0);
+    assert_eq!(chat.project(&stack).opacity(), 1.0);
 
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(hud, dialog))
         .unwrap();
     stack.push(&mut tree, modal, modal_policy).unwrap();
     assert_eq!(stack.active_node(), modal);
-    assert!(chat.project(&stack).open);
+    assert!(chat.project(&stack).open());
     assert_eq!(
-        chat.project(&stack).pointer_filter,
+        chat.project(&stack).pointer_filter(),
         PointerFilter::IgnoreTree
     );
     assert_eq!(
@@ -1636,17 +1615,17 @@ fn chat_fades_as_passive_and_resumes_or_closes_beneath_a_modal() {
         .unwrap();
     stack.push(&mut tree, modal, modal_policy).unwrap();
     assert!(chat.set_open(&mut tree, &mut stack, false).unwrap());
-    assert!(!chat.project(&stack).open);
+    assert!(!chat.project(&stack).open());
     assert_eq!(stack.active_node(), modal);
     assert_eq!(stack.input_route_policy(), modal_policy);
     chat.tick(&stack, 0.25);
-    assert_eq!(chat.project(&stack).opacity, 0.5);
+    assert_eq!(chat.project(&stack).opacity(), 0.5);
     assert!(tree.close_layer(modal));
     stack.refresh(&mut tree).unwrap();
     assert_eq!(stack.input_route_policy(), InputRoutePolicy::GAME_ONLY);
     assert_eq!(tree.hit_test(hud, point), Some(gameplay));
     chat.tick(&stack, 0.25);
-    assert_eq!(chat.project(&stack).opacity, 0.0);
+    assert_eq!(chat.project(&stack).opacity(), 0.0);
 }
 
 fn pause_inventory() -> (UiTree, ActivatableStack, NodeId, RouteHost<&'static str>) {

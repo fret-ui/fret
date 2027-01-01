@@ -874,10 +874,7 @@ impl DevTools {
                 session.perf.paint_sparkline(
                     series,
                     band,
-                    Stroke {
-                        width: 1.0_f32.min(height),
-                        color,
-                    },
+                    Stroke::new(1.0_f32.min(height), color),
                     painter,
                 )
             })

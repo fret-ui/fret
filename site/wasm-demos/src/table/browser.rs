@@ -256,10 +256,10 @@ impl TableWeb {
                         // Applying a drop retires the old empty slot and its node mapping.
                         let target = g
                             .plan
-                            .tiles
+                            .tiles()
                             .iter()
-                            .find(|t| g.grid.node(&t.slot) == Some(destination.target))
-                            .map(|t| t.cell);
+                            .find(|t| g.grid.node(t.slot()) == Some(destination.target))
+                            .map(|t| t.cell());
                         if g.grid.apply_drop(&ui.tree, &item.action, None)? {
                             g.moved = target;
                             self.scene.dirty = true;

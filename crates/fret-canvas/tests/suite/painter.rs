@@ -364,10 +364,7 @@ fn stock_and_material_paths_emit_finite_geometry_in_paint_order() {
         center: [10.0, 10.0],
         radius: 5.0,
         fill_color: tint,
-        stroke: Some(Stroke {
-            width: 2.0,
-            color: Color::BLACK,
-        }),
+        stroke: Some(Stroke::new(2.0, Color::BLACK)),
     });
     assert_eq!(painter.commands().len(), 5);
 
@@ -506,10 +503,7 @@ fn closed_dynamic_squares_join_every_corner_at_subpath_changes_and_path_end() {
     let mut list = DrawList::new();
     Painter2D::new().emit_dynamic_path(
         path.as_path(),
-        Stroke {
-            width: 2.0,
-            color: Color::WHITE,
-        },
+        Stroke::new(2.0, Color::WHITE),
         0.25,
         &mut list,
     );

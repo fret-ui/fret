@@ -9,6 +9,7 @@ use fret_render::{Affine2d, Color, DrawCmd, DrawList, Rect};
 
 /// Stroke width and tint for vector paint commands.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Stroke {
     /// Width of the stroke in logical pixels.
     pub width: f32,
@@ -16,7 +17,21 @@ pub struct Stroke {
     pub color: Color,
 }
 
+impl Default for Stroke {
+    fn default() -> Self {
+        Self {
+            width: 1.0,
+            color: Color::WHITE,
+        }
+    }
+}
+
 impl Stroke {
+    /// Sets the full width in logical pixels and the linear RGBA tint.
+    pub const fn new(width: f32, color: Color) -> Self {
+        Self { width, color }
+    }
+
     pub(super) fn visible(self) -> bool {
         self.width.is_finite() && self.width > 0.0 && visible(self.color)
     }

@@ -36,15 +36,8 @@ use fret_render::{Color, DrawList};
 use fret_test::{FretTester, golden::CpuGoldenRenderer, measure_allocations};
 
 const SIZE: (f32, f32) = (960.0, 540.0);
-const MOTION: DamageNumberMotion = DamageNumberMotion {
-    duration: 1.5,
-    drift: [12.0, -18.0],
-    arc_height: 12.0,
-};
-const DAMAGE: DamageNumberEvent = DamageNumberEvent {
-    amount: 18.0,
-    critical: false,
-};
+const MOTION: DamageNumberMotion = DamageNumberMotion::new(1.5, [12.0, -18.0], 12.0);
+const DAMAGE: DamageNumberEvent = DamageNumberEvent::new(18.0, false);
 const FORWARD: [f32; 3] = [0.0, 0.0, -1.0];
 
 fn fixture() -> UiBlueprint {
@@ -265,21 +258,9 @@ fn damage_numbers_detach_clears_active_and_expired_slots() {
     let active_bounds = ui.tree.paint_bounds(active).unwrap();
 
     let mut pool = DamageNumberPool::new(2);
-    let critical = DamageNumberEvent {
-        critical: true,
-        ..DAMAGE
-    };
+    let critical = DamageNumberEvent::new(DAMAGE.amount(), true);
     assert_eq!(pool.spawn_at(critical, MOTION, [8.0, 12.0]), Some(0));
-    assert_eq!(
-        pool.spawn(
-            DAMAGE,
-            DamageNumberMotion {
-                duration: 0.25,
-                ..MOTION
-            }
-        ),
-        Some(1)
-    );
+    assert_eq!(pool.spawn(DAMAGE, MOTION.with_duration(0.25)), Some(1));
     assert!(mount.project_damage(&mut ui.tree, &pool));
     assert_eq!(ui.tree.style(faded).unwrap().opacity, 1.0);
     pool.tick(0.25);
@@ -317,7 +298,7 @@ fn combat_feed_detach_clears_active_and_expired_slots() {
     assert!(feed.record(lane, 1, "Loot", 1, 2.0));
     assert!(feed.record(lane, 2, "Assist", 1, 0.25));
     let format = |entry: &fret_game::combat::FeedEntry<i32, &str>, buffer: &mut [u8; 64]| {
-        let bytes = entry.payload.as_bytes();
+        let bytes = entry.payload().as_bytes();
         buffer[..bytes.len()].copy_from_slice(bytes);
         bytes.len()
     };
@@ -352,7 +333,7 @@ fn kill_feed_projects_the_newest_live_window_in_slot_order() {
         assert!(feed.record(lane, key, label, 1, 10.0));
     }
     let format = |entry: &fret_game::combat::FeedEntry<usize, &str>, buf: &mut [u8; 64]| {
-        let bytes = entry.payload.as_bytes();
+        let bytes = entry.payload().as_bytes();
         buf[..bytes.len()].copy_from_slice(bytes);
         bytes.len()
     };
@@ -379,7 +360,7 @@ fn kill_feed_projects_the_newest_live_window_in_slot_order() {
     assert!(feed.record(lane, 4, "E x2", 1, 2.0));
     feed.tick(0.1);
     check(&feed, ["B", "C", "D", "E x2", "F", "G x2"]);
-    assert_eq!(feed.entries(lane).next_back().unwrap().count, 2);
+    assert_eq!(feed.entries(lane).next_back().unwrap().count(), 2);
 
     let mut sparse = pooled_text_hud_with_keys("game_combat_feed", [9, 2, 5]);
     let sparse_mount = attach(&mut sparse, "pool");
@@ -400,7 +381,7 @@ fn vacant_combat_feed_slots_leave_accesskit_without_losing_layout_or_occupancy()
     let lane = FeedLane::Regular;
     let mut feed = CombatFeed::new(2, 0);
     let format = |entry: &fret_game::combat::FeedEntry<i32, &str>, buffer: &mut [u8; 64]| {
-        let bytes = entry.payload.as_bytes();
+        let bytes = entry.payload().as_bytes();
         buffer[..bytes.len()].copy_from_slice(bytes);
         bytes.len()
     };
@@ -844,17 +825,14 @@ export component Main() {
 fn warmed_threat_and_damage_pools_tick_and_reuse_slots_without_allocating() {
     let mut ring = ThreatRing::new(8);
     let mut pool = DamageNumberPool::new(8);
-    let motion = DamageNumberMotion {
-        duration: 0.125,
-        ..MOTION
-    };
+    let motion = MOTION.with_duration(0.125);
     assert_eq!(ring.record(FORWARD, 1.0, 0.125), Some(0));
     assert_eq!(pool.spawn(DAMAGE, motion), Some(0));
     let (_, allocs) = measure_allocations(|| {
         for frame in 0..120 {
             let yaw = frame as f32;
             if frame % 15 == 0 {
-                ring.record(forward(yaw), 0.5, motion.duration);
+                ring.record(forward(yaw), 0.5, motion.duration());
                 pool.spawn(DAMAGE, motion);
             }
             for sample in ring.projections(forward(yaw)) {
@@ -1275,17 +1253,15 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
     let viewport = Rect::new(0., 0., SIZE.0, SIZE.1);
     let safe = Rect::new(14., 14., SIZE.0 - 28., SIZE.1 - 28.);
     for [dx, dy] in [[0., -1.], [0., 1.], [1., 0.], [-1., 0.]] {
-        let sample = WorldMarker {
-            id: 1,
-            position: [dx * 2., -dy * 2., 0.5],
-        }
-        .project(&matrix, viewport, safe, None)
-        .unwrap();
-        let WorldMarkerPlacement::Offscreen(edge) = sample.placement else {
+        let sample = WorldMarker::new(1, [dx * 2., -dy * 2., 0.5])
+            .project(&matrix, viewport, safe, None)
+            .unwrap();
+        let WorldMarkerPlacement::Offscreen(edge) = sample.placement() else {
             panic!("expected offscreen edge")
         };
         assert!(
-            (edge.angle_rad.cos() - dx).abs() < 1e-5 && (edge.angle_rad.sin() - dy).abs() < 1e-5
+            (edge.angle_rad().cos() - dx).abs() < 1e-5
+                && (edge.angle_rad().sin() - dy).abs() < 1e-5
         );
         assert!(mount.project_world_markers(&mut ui.tree, &[Some(sample)]));
         ui.pump(Duration::ZERO).unwrap();
@@ -1296,10 +1272,10 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
             fret_render::Color::from_hex("#FFE6AE").unwrap()
         );
         let bounds = ui.tree.paint_bounds(pin).unwrap();
-        assert_rendered_arrow(&ui, pin, edge.position, [dx, dy]);
+        assert_rendered_arrow(&ui, pin, edge.position(), [dx, dy]);
         assert!(
-            (bounds.x + 14. - edge.position[0]).abs() < 0.01
-                && (bounds.y + 14. - edge.position[1]).abs() < 0.01,
+            (bounds.x + 14. - edge.position()[0]).abs() < 0.01
+                && (bounds.y + 14. - edge.position()[1]).abs() < 0.01,
             "{bounds:?} {edge:?}"
         );
         let ink = ui.tree.paint_bounds(glyph).unwrap();
@@ -1308,11 +1284,8 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         );
         assert!(ui.tree.eligibility(pin).is_a11y_projected());
     }
-    let onscreen = WorldMarkerProjection {
-        id: 1,
-        placement: WorldMarkerPlacement::Onscreen([200., 120.]),
-        occluded: true,
-    };
+    let onscreen =
+        WorldMarkerProjection::new(1, WorldMarkerPlacement::Onscreen([200., 120.]), true);
     assert!(mount.project_world_markers(&mut ui.tree, &[Some(onscreen)]));
     assert_eq!(text(&ui, glyph), "◆");
     assert_eq!(ui.tree.style(pin).unwrap().opacity, 0.35);
@@ -1336,15 +1309,15 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         ui.tree.style(pin).unwrap().decoration.unwrap().border_style,
         fret_render::BorderStyle::Dashed
     );
-    let behind = WorldMarkerProjection {
-        placement: WorldMarkerPlacement::Offscreen(fret_game::spatial::OffscreenIndicator {
-            position: [40., 120.],
-            angle_rad: 0.,
-            behind_camera: true,
-        }),
-        occluded: false,
-        ..onscreen
-    };
+    let behind = WorldMarkerProjection::new(
+        onscreen.id(),
+        WorldMarkerPlacement::Offscreen(fret_game::spatial::OffscreenIndicator::new(
+            [40., 120.],
+            0.,
+            true,
+        )),
+        false,
+    );
     assert!(mount.project_world_markers(&mut ui.tree, &[Some(behind)]));
     let style = ui.tree.style(pin).unwrap();
     assert_eq!(
@@ -1502,30 +1475,26 @@ export component Main() {
         let viewport = Rect::new(0., 0., pool.width, pool.height);
         let safe = Rect::new(20. * scale, 20. * scale, 160. * scale, 140. * scale);
         let samples = [(1, 2., 0.), (2, -2., 0.), (3, 0., 2.), (4, 0., -2.)].map(|(id, x, y)| {
-            WorldMarker {
-                id,
-                position: [x, y, 0.5],
-            }
-            .project(&matrix, viewport, safe, None)
+            WorldMarker::new(id, [x, y, 0.5]).project(&matrix, viewport, safe, None)
         });
         let check = |ui: &FretTester| {
             samples.map(|sample| {
                 let sample = sample.unwrap();
-                let WorldMarkerPlacement::Offscreen(edge) = sample.placement else {
+                let WorldMarkerPlacement::Offscreen(edge) = sample.placement() else {
                     panic!("expected edge")
                 };
                 let pin = ui
                     .tree
-                    .find_by_key(root, &format!("hud-marker-{}", sample.id - 1))
+                    .find_by_key(root, &format!("hud-marker-{}", sample.id() - 1))
                     .unwrap();
                 let [glyph, label]: [_; 2] = ui.tree.children(pin).try_into().unwrap();
-                let center = [pool.x + edge.position[0], pool.y + edge.position[1]];
+                let center = [pool.x + edge.position()[0], pool.y + edge.position()[1]];
                 assert_eq!(text(ui, glyph), "→");
                 assert_rendered_arrow(
                     ui,
                     pin,
                     center,
-                    [edge.angle_rad.cos(), edge.angle_rad.sin()],
+                    [edge.angle_rad().cos(), edge.angle_rad().sin()],
                 );
                 let rect = ui.tree.paint_bounds(label).unwrap();
                 assert!(
@@ -1773,12 +1742,7 @@ fn remaining_hud_recipes_attach_project_and_cancel_authored_transforms() {
         .tree
         .find_by_key(compass_ui.root(), "hud-compass-0")
         .unwrap();
-    let sample = CompassProjection {
-        x: 0.0,
-        delta_deg: -110.0,
-        edge: Some(CompassEdge::Left),
-        elevation: Elevation::Above,
-    };
+    let sample = CompassProjection::new(0.0, -110.0, Some(CompassEdge::Left), Elevation::Above);
     assert!(compass_mount.project_compass(&mut compass_ui.tree, &[Some(sample)]));
     compass_ui.pump(Duration::ZERO).unwrap();
     assert_eq!(compass_ui.tree.state_attr(slot0, "data-edge"), Some("left"));
@@ -1830,13 +1794,7 @@ fn remaining_hud_recipes_attach_project_and_cancel_authored_transforms() {
     );
     let dmg_mount = recipe_mount(&mut dmg_ui, "hud-damage-numbers");
     let mut pool = DamageNumberPool::new(4);
-    pool.spawn(
-        DamageNumberEvent {
-            amount: 42.0,
-            critical: true,
-        },
-        MOTION,
-    );
+    pool.spawn(DamageNumberEvent::new(42.0, true), MOTION);
     assert!(dmg_mount.project_damage(&mut dmg_ui.tree, &pool));
     dmg_ui.pump(Duration::ZERO).unwrap();
     let dslot = dmg_ui
@@ -1856,7 +1814,7 @@ fn remaining_hud_recipes_attach_project_and_cancel_authored_transforms() {
     let mut feed = CombatFeed::new(4, 0);
     assert!(feed.record(FeedLane::Regular, 1, "Hit for 12", 1, 2.0));
     let format = |entry: &fret_game::combat::FeedEntry<i32, &str>, buffer: &mut [u8; 64]| {
-        let bytes = entry.payload.as_bytes();
+        let bytes = entry.payload().as_bytes();
         buffer[..bytes.len()].copy_from_slice(bytes);
         bytes.len()
     };

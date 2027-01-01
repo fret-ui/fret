@@ -96,7 +96,7 @@ impl DopesheetGpuConfig {
     }
 
     fn line(self, out: &mut DrawList, a: [f32; 2], b: [f32; 2], color: Color, width: f32) {
-        let stroke = Stroke { width, color };
+        let stroke = Stroke::new(width, color);
         if !self.polyline(out, &[a, b], stroke) {
             Painter2D::emit_segments(out, [[a, b]], stroke);
         }

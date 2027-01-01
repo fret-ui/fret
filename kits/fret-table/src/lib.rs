@@ -114,46 +114,190 @@ pub struct CellKey {
 /// A logical, sibling-relative move. Both endpoints are revalidated when applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRowMove {
+    source: RowKey,
+    target: RowKey,
+    zone: DropZone,
+}
+
+impl TableRowMove {
+    /// Creates a sibling-relative row drop proposal.
+    pub const fn new(source: RowKey, target: RowKey, zone: DropZone) -> Self {
+        Self {
+            source,
+            target,
+            zone,
+        }
+    }
+
     /// Record to move.
-    pub source: RowKey,
+    pub const fn source(&self) -> &RowKey {
+        &self.source
+    }
+
     /// Sibling used as the insertion reference.
-    pub target: RowKey,
+    pub const fn target(&self) -> &RowKey {
+        &self.target
+    }
+
     /// Insertion side relative to the target sibling.
-    pub zone: DropZone,
+    pub const fn zone(&self) -> DropZone {
+        self.zone
+    }
 }
 
 /// Viewport geometry in logical pixels, in `[horizontal, vertical]` order.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowRequest<'a> {
+    viewport: [f64; 2],
+    scroll: [f64; 2],
+    overscan: [usize; 2],
+    row_anchor: ScrollAnchor,
+    sticky_groups: bool,
+    pinned_rows: &'a [RowKey],
+}
+
+impl<'a> WindowRequest<'a> {
+    /// Creates a window request for the given body size.
+    pub fn new(viewport: [f64; 2]) -> Self {
+        Self {
+            viewport,
+            ..Self::default()
+        }
+    }
+
     /// Available body width and height.
-    pub viewport: [f64; 2],
+    pub const fn viewport(&self) -> [f64; 2] {
+        self.viewport
+    }
+
+    /// Sets the body width and height in logical pixels.
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: [f64; 2]) -> Self {
+        self.viewport = viewport;
+        self
+    }
+
     /// Requested horizontal and vertical offsets.
-    pub scroll: [f64; 2],
+    pub const fn scroll(&self) -> [f64; 2] {
+        self.scroll
+    }
+
+    /// Requests horizontal and vertical scroll offsets in logical pixels.
+    #[must_use]
+    pub const fn with_scroll(mut self, scroll: [f64; 2]) -> Self {
+        self.scroll = scroll;
+        self
+    }
+
     /// Extra columns and rows to materialize outside the viewport.
-    pub overscan: [usize; 2],
+    pub const fn overscan(&self) -> [usize; 2] {
+        self.overscan
+    }
+
+    /// Requests additional columns and rows outside the viewport.
+    #[must_use]
+    pub const fn with_overscan(mut self, overscan: [usize; 2]) -> Self {
+        self.overscan = overscan;
+        self
+    }
+
     /// Vertical anchoring policy for changes in row geometry.
-    pub row_anchor: ScrollAnchor,
+    pub const fn row_anchor(&self) -> ScrollAnchor {
+        self.row_anchor
+    }
+
+    /// Selects how to preserve the vertical position when row geometry changes.
+    #[must_use]
+    pub const fn with_row_anchor(mut self, row_anchor: ScrollAnchor) -> Self {
+        self.row_anchor = row_anchor;
+        self
+    }
+
     /// Keep ancestor group headers at the top of the viewport.
-    pub sticky_groups: bool,
+    pub const fn sticky_groups(&self) -> bool {
+        self.sticky_groups
+    }
+
+    /// Controls whether ancestor headers stick to the top of the viewport.
+    #[must_use]
+    pub const fn with_sticky_groups(mut self, sticky_groups: bool) -> Self {
+        self.sticky_groups = sticky_groups;
+        self
+    }
+
     /// Projected data rows to keep resident, such as a focused row.
-    pub pinned_rows: &'a [RowKey],
+    pub const fn pinned_rows(&self) -> &'a [RowKey] {
+        self.pinned_rows
+    }
+
+    /// Keeps the specified data rows resident even outside the visible range.
+    #[must_use]
+    pub const fn with_pinned_rows(mut self, pinned_rows: &'a [RowKey]) -> Self {
+        self.pinned_rows = pinned_rows;
+        self
+    }
 }
 
 /// Owned row band in a virtualized body window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleRow {
+    row: TableRow,
+    index: usize,
+    y: f64,
+    height: f64,
+    sticky: bool,
+    visible: bool,
+}
+
+impl VisibleRow {
+    /// Creates a row band in viewport coordinates.
+    pub const fn new(
+        row: TableRow,
+        index: usize,
+        y: f64,
+        height: f64,
+        sticky: bool,
+        visible: bool,
+    ) -> Self {
+        Self {
+            row,
+            index,
+            y,
+            height,
+            sticky,
+            visible,
+        }
+    }
+
     /// Projected record or synthetic header occupying this band.
-    pub row: TableRow,
+    pub const fn row(&self) -> &TableRow {
+        &self.row
+    }
+
     /// Zero-based index in the full projected row order, including group headers.
-    pub index: usize,
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
     /// Top edge relative to the body viewport.
-    pub y: f64,
+    pub const fn y(&self) -> f64 {
+        self.y
+    }
+
     /// Resolved band height in logical pixels.
-    pub height: f64,
+    pub const fn height(&self) -> f64 {
+        self.height
+    }
+
     /// Whether this header is held above the scrolling rows.
-    pub sticky: bool,
+    pub const fn sticky(&self) -> bool {
+        self.sticky
+    }
+
     /// False for overscanned and offscreen pinned rows.
-    pub visible: bool,
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
 }
 
 /// Owned snapshot of the virtualized body and its aligned headers.

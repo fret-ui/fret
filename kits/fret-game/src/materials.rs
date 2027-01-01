@@ -53,31 +53,98 @@ impl MaterialUniforms {
 /// Uniform slot descriptor for `.fret` material properties and binary payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaterialUniformSlot {
+    name: &'static str,
+    fret_property: &'static str,
+    byte_offset: u8,
+    byte_len: u8,
+}
+
+impl MaterialUniformSlot {
+    /// Creates a slot in a material payload.
+    pub const fn new(
+        name: &'static str,
+        fret_property: &'static str,
+        byte_offset: u8,
+        byte_len: u8,
+    ) -> Self {
+        Self {
+            name,
+            fret_property,
+            byte_offset,
+            byte_len,
+        }
+    }
+
     /// Shader parameter identified by this slot.
-    pub name: &'static str,
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// Empty for binary slots written by the host.
-    pub fret_property: &'static str,
+    pub const fn fret_property(&self) -> &'static str {
+        self.fret_property
+    }
+
     /// Start of the slot relative to the payload in bytes.
-    pub byte_offset: u8,
+    pub const fn byte_offset(&self) -> u8 {
+        self.byte_offset
+    }
+
     /// Number of payload bytes reserved for the parameter.
-    pub byte_len: u8,
+    pub const fn byte_len(&self) -> u8 {
+        self.byte_len
+    }
 }
 
 /// Host-registerable custom material recipe with its aligned uniform table and WGSL source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameMaterialRecipe {
+    id: &'static str,
+    payload_bytes: u8,
+    uniforms: &'static [MaterialUniformSlot],
+    wgsl: &'static str,
+}
+
+impl GameMaterialRecipe {
+    /// Creates a material descriptor for a static shader and uniform layout.
+    pub const fn new(
+        id: &'static str,
+        payload_bytes: u8,
+        uniforms: &'static [MaterialUniformSlot],
+        wgsl: &'static str,
+    ) -> Self {
+        Self {
+            id,
+            payload_bytes,
+            uniforms,
+            wgsl,
+        }
+    }
+
     /// Material identifier used for host registration and lookup.
-    pub id: &'static str,
+    pub const fn id(&self) -> &'static str {
+        self.id
+    }
+
     /// Size of the aligned uniform payload in bytes.
-    pub payload_bytes: u8,
+    pub const fn payload_bytes(&self) -> u8 {
+        self.payload_bytes
+    }
+
     /// Layout of shader parameters within the payload.
-    pub uniforms: &'static [MaterialUniformSlot],
+    pub const fn uniforms(&self) -> &'static [MaterialUniformSlot] {
+        self.uniforms
+    }
+
     /// Shader source to register with the rendering backend.
-    pub wgsl: &'static str,
+    pub const fn wgsl(&self) -> &'static str {
+        self.wgsl
+    }
 }
 
 /// Aligned 64-byte uniform parameters for [`SEGMENTED_GAUGE`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SegmentedGaugeParams {
     /// Fill fraction in `[0, 1]`.
     pub fill: f32,
@@ -95,7 +162,42 @@ pub struct SegmentedGaugeParams {
     pub ghost_color: [f32; 4],
 }
 
+impl Default for SegmentedGaugeParams {
+    fn default() -> Self {
+        Self {
+            fill: 0.0,
+            segments: 1.0,
+            gap: 0.0,
+            ghost: 0.0,
+            fill_color: [1.0; 4],
+            track_color: [0.0, 0.0, 0.0, 0.5],
+            ghost_color: [1.0, 1.0, 1.0, 0.5],
+        }
+    }
+}
+
 impl SegmentedGaugeParams {
+    /// Configures a segmented gauge and its trailing fill.
+    pub const fn new(
+        fill: f32,
+        segments: f32,
+        gap: f32,
+        ghost: f32,
+        fill_color: [f32; 4],
+        track_color: [f32; 4],
+        ghost_color: [f32; 4],
+    ) -> Self {
+        Self {
+            fill,
+            segments,
+            gap,
+            ghost,
+            fill_color,
+            track_color,
+            ghost_color,
+        }
+    }
+
     /// Packs clamped gauge fractions, segment count and colors into 64 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0u8; 64];
@@ -117,6 +219,7 @@ impl SegmentedGaugeParams {
 
 /// Uniform parameters for the 48-byte [`MASKED_RETICLE`] payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct MaskedReticleParams {
     /// Dynamic reticle spread radius in normalized UV `[0.02, 0.45]`.
     pub spread: f32,
@@ -132,7 +235,39 @@ pub struct MaskedReticleParams {
     pub hit_color: [f32; 4],
 }
 
+impl Default for MaskedReticleParams {
+    fn default() -> Self {
+        Self {
+            spread: 0.02,
+            thickness: 0.002,
+            hit_flash: 0.0,
+            inner_mask: 0.0,
+            reticle_color: [1.0; 4],
+            hit_color: [1.0, 0.2, 0.2, 1.0],
+        }
+    }
+}
+
 impl MaskedReticleParams {
+    /// Configures a reticle and its hit feedback.
+    pub const fn new(
+        spread: f32,
+        thickness: f32,
+        hit_flash: f32,
+        inner_mask: f32,
+        reticle_color: [f32; 4],
+        hit_color: [f32; 4],
+    ) -> Self {
+        Self {
+            spread,
+            thickness,
+            hit_flash,
+            inner_mask,
+            reticle_color,
+            hit_color,
+        }
+    }
+
     /// Packs reticle geometry, hit feedback and colors into 48 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0u8; 64];
@@ -156,6 +291,7 @@ impl MaskedReticleParams {
 
 /// Uniform parameters for the 48-byte [`RADIAL_SWEEP`] payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct RadialSweepParams {
     /// Sweep progress in `[0, 1]` (clockwise from `start_angle_rad`).
     pub progress: f32,
@@ -171,7 +307,39 @@ pub struct RadialSweepParams {
     pub track_color: [f32; 4],
 }
 
+impl Default for RadialSweepParams {
+    fn default() -> Self {
+        Self {
+            progress: 0.0,
+            start_angle_rad: -std::f32::consts::FRAC_PI_2,
+            inner_radius: 0.0,
+            outer_radius: 0.5,
+            active_color: [1.0; 4],
+            track_color: [0.0, 0.0, 0.0, 0.5],
+        }
+    }
+}
+
 impl RadialSweepParams {
+    /// Configures a radial sweep with normalized radii and linear RGBA colors.
+    pub const fn new(
+        progress: f32,
+        start_angle_rad: f32,
+        inner_radius: f32,
+        outer_radius: f32,
+        active_color: [f32; 4],
+        track_color: [f32; 4],
+    ) -> Self {
+        Self {
+            progress,
+            start_angle_rad,
+            inner_radius,
+            outer_radius,
+            active_color,
+            track_color,
+        }
+    }
+
     /// Packs sweep progress, angles, radii and colors into 48 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0u8; 64];
@@ -401,6 +569,7 @@ fn fret_radial_sweep(uv: vec2<f32>, params: RadialSweep) -> vec4<f32> {
 
 /// The 16-byte vertex-pulling payload for [`UI_PARTICLES`].
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct UiParticlesParams {
     /// Index of the first 64-byte particle in the bound storage buffer.
     pub base_particle: u32,
@@ -413,6 +582,16 @@ pub struct UiParticlesParams {
 }
 
 impl UiParticlesParams {
+    /// Describes a particle buffer range and its shader parameters.
+    pub const fn new(base_particle: u32, particle_count: u32, softness: f32, time: f32) -> Self {
+        Self {
+            base_particle,
+            particle_count,
+            softness,
+            time,
+        }
+    }
+
     /// Encodes the particle span, edge softness and shader time into 16 bytes.
     pub fn to_payload(self) -> MaterialUniforms {
         let mut bytes = [0; 64];

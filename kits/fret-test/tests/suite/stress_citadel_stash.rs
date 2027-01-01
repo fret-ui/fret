@@ -144,24 +144,24 @@ impl Stash {
             assert!(self.grid.rotate());
             assert!(self.grid.set_cursor(to));
             let preview = self.grid.preview().unwrap();
-            assert_eq!(preview.fit, Ok(()));
+            assert_eq!(preview.fit(), Ok(()));
             let receipt = self.grid.place(&mut AcceptMove).unwrap().unwrap();
-            assert_eq!((receipt.from, receipt.to), (from, preview.placement));
-            assert_eq!(self.grid.occupant(from.anchor), None);
+            assert_eq!((receipt.from(), receipt.to()), (from, preview.placement()));
+            assert_eq!(self.grid.occupant(from.anchor()), None);
         }
         let item = self.grid.placement(1).unwrap();
         let [width, height] = item.footprint();
         assert_eq!([width, height], if right_edge { [3, 2] } else { [2, 3] });
         assert_eq!(
             self.grid.occupant(GridCell {
-                row: item.anchor.row + height - 1,
-                column: item.anchor.column + width - 1,
+                row: item.anchor().row + height - 1,
+                column: item.anchor().column + width - 1,
             }),
             Some(1)
         );
         let rect = Rect::new(
-            item.anchor.column as f32 * CELL,
-            item.anchor.row as f32 * CELL,
+            item.anchor().column as f32 * CELL,
+            item.anchor().row as f32 * CELL,
             width as f32 * CELL,
             height as f32 * CELL,
         );
@@ -178,25 +178,30 @@ impl Stash {
         let tooltip = CompareTooltip::place(anchor, SURFACE, [90.0, 48.0], [96.0, 66.0], 4.0)
             .expect("comparison cards fit on one side of the stash item");
         assert_eq!(
-            tooltip.side,
+            tooltip.side(),
             if right_edge {
                 PlacementSide::Left
             } else {
                 PlacementSide::Right
             }
         );
-        assert_eq!(tooltip.primary.y, tooltip.comparison.y);
+        assert_eq!(tooltip.primary().y, tooltip.comparison().y);
         if right_edge {
             assert!(
-                tooltip.primary.y < anchor.y,
+                tooltip.primary().y < anchor.y,
                 "bottom edge must flip alignment"
             );
         }
-        assert!(tooltip.primary.intersection(tooltip.comparison).is_none());
+        assert!(
+            tooltip
+                .primary()
+                .intersection(tooltip.comparison())
+                .is_none()
+        );
         for (card, bounds) in self
             .cards
             .into_iter()
-            .zip([tooltip.primary, tooltip.comparison])
+            .zip([tooltip.primary(), tooltip.comparison()])
         {
             assert_eq!(bounds.intersection(SURFACE), Some(bounds));
             assert!(bounds.intersection(anchor).is_none());
@@ -249,11 +254,7 @@ impl RaidUnit {
         });
         let mut strip = AuraStrip::new(VISIBLE_AURAS, 1.0);
         for key in 0..AURAS {
-            strip.upsert(Aura {
-                key,
-                priority: 0,
-                remaining: Some(60.0),
-            });
+            strip.upsert(Aura::new(key, 0, Some(60.0)));
         }
         let unit = Self {
             meter,
@@ -287,8 +288,8 @@ impl RaidUnit {
                 tree,
                 icon,
                 SemanticsNode::new(SemanticsRole::Image).with(|node| {
-                    node.label = Some(format!("Aura {}", aura.aura.key + 1).into());
-                    if aura.data_expiring {
+                    node.label = Some(format!("Aura {}", aura.aura().key() + 1).into());
+                    if aura.data_expiring() {
                         node.description = Some("Expiring".into());
                     }
                 }),
@@ -355,24 +356,23 @@ impl CombatLog {
     }
 
     fn reconcile(&mut self, tree: &mut UiTree, scroll: f64) {
-        let window = self.table.window_at(WindowRequest {
-            viewport: [f64::from(LOG_RECT.width), f64::from(LOG_RECT.height)],
-            scroll: [0.0, scroll],
-            ..WindowRequest::default()
-        });
+        let window = self.table.window_at(
+            WindowRequest::new([f64::from(LOG_RECT.width), f64::from(LOG_RECT.height)])
+                .with_scroll([0.0, scroll]),
+        );
         assert_eq!(window.row_count(), LOG_ROWS);
         assert_eq!(window.scroll[1], scroll);
         assert_eq!(window.rows.len(), VISIBLE_ROWS);
-        let first = window.rows[0].index;
+        let first = window.rows[0].index();
         self.visible = first..first + VISIBLE_ROWS;
         let keys = &self.keys;
         let owner = self.owner;
         let order = window.rows.iter().map(|row| {
-            let TableRowKey::Data(key) = &row.row.key else {
+            let TableRowKey::Data(key) = row.row().key() else {
                 panic!("the combat log must contain only data rows");
             };
-            assert!(row.visible);
-            assert_eq!(key, &keys[row.index]);
+            assert!(row.visible());
+            assert_eq!(key, &keys[row.index()]);
             key.clone()
         });
         self.slots.reconcile(tree, order, |tree, change| {
@@ -390,9 +390,9 @@ impl CombatLog {
                     style,
                     Rect::new(
                         0.0,
-                        (row.y + scroll) as f32,
+                        (row.y() + scroll) as f32,
                         LOG_RECT.width,
-                        row.height as f32,
+                        row.height() as f32,
                     ),
                 );
             })
@@ -622,11 +622,7 @@ fn citadel_stash_reconciles_a_100k_combat_log_at_60_hz() {
         &mut tree,
         &stack,
         chat_root,
-        ChatTiming {
-            hold_seconds: 1.0,
-            fade_in_seconds: 0.0,
-            fade_out_seconds: 0.25,
-        },
+        ChatTiming::new(1.0, 0.0, 0.25),
     )
     .unwrap();
     assert!(chat.set_open(&mut tree, &mut stack, true).unwrap());
@@ -689,8 +685,8 @@ fn citadel_stash_reconciles_a_100k_combat_log_at_60_hz() {
         let message = combat_message(LOG_ROWS - WARMUP - SAMPLES + tick - 1);
         chat.notify_message();
         chat.tick(&stack, FRAME_DT.as_secs_f32());
-        assert!(chat.project(&stack).open);
-        assert_eq!(chat.project(&stack).opacity, 1.0);
+        assert!(chat.project(&stack).open());
+        assert_eq!(chat.project(&stack).opacity(), 1.0);
         semantics(
             &mut tree,
             log.latest,
@@ -702,11 +698,11 @@ fn citadel_stash_reconciles_a_100k_combat_log_at_60_hz() {
         for (index, unit) in raid.iter_mut().enumerate() {
             unit.strip.tick(FRAME_DT.as_secs_f32());
             if index == tick % RAID_UNITS {
-                unit.strip.upsert(Aura {
-                    key: (tick / RAID_UNITS) % AURAS,
-                    priority: tick as i32,
-                    remaining: Some(60.0),
-                });
+                unit.strip.upsert(Aura::new(
+                    (tick / RAID_UNITS) % AURAS,
+                    tick as i32,
+                    Some(60.0),
+                ));
             }
             unit.project(&mut tree, (99 - (tick + index) % 31) as f64);
         }
@@ -715,11 +711,11 @@ fn citadel_stash_reconciles_a_100k_combat_log_at_60_hz() {
         let key = (tick / 2) % 11;
         let item = ["Shard", "Relic"][lane as usize];
         assert!(loot.record(lane, key, item, 1, 0.4));
-        coalesced_loot |= loot.entries(lane).any(|entry| entry.count > 1);
+        coalesced_loot |= loot.entries(lane).any(|entry| entry.count() > 1);
         for (node, lane) in loot_nodes.into_iter().zip(lanes) {
             let text = loot
                 .entries(lane)
-                .map(|entry| format!("{} {} ×{}", entry.payload, entry.key, entry.count))
+                .map(|entry| format!("{} {} ×{}", *entry.payload(), *entry.key(), entry.count()))
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut data = tree.authored_semantics(node).unwrap().clone();

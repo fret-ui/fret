@@ -131,19 +131,10 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                 let sections = build_sections(count, cats, version);
                 grid.set_sections(sections).unwrap();
                 // Duplicate item key must be rejected cleanly without corrupting current data.
-                let dup = GridSection {
-                    category: None,
-                    items: vec![
-                        GridItem {
-                            key: RowKey::from("dup"),
-                            value: UiValue::I64(1),
-                        },
-                        GridItem {
-                            key: RowKey::from("dup"),
-                            value: UiValue::I64(2),
-                        },
-                    ],
-                };
+                let dup = GridSection::new(vec![
+                    GridItem::new(RowKey::from("dup"), UiValue::I64(1)),
+                    GridItem::new(RowKey::from("dup"), UiValue::I64(2)),
+                ]);
                 assert!(matches!(
                     grid.set_sections(vec![dup]),
                     Err(GridError::DuplicateItem(_))
@@ -207,16 +198,16 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                 let pin_row = usize::from(a) % grid.row_count().max(1);
                 let pin_col = usize::from(b) % grid.lanes().max(1);
                 let plan = grid.plan(&[Cell::new(pin_row, pin_col)]);
-                for tile in &plan.tiles {
+                for tile in plan.tiles() {
                     assert!(
-                        tile.rect.x.is_finite()
-                            && tile.rect.y.is_finite()
-                            && tile.rect.width.is_finite()
-                            && tile.rect.height.is_finite()
-                            && tile.rect.width >= 0.0
-                            && tile.rect.height >= 0.0,
+                        tile.rect().x.is_finite()
+                            && tile.rect().y.is_finite()
+                            && tile.rect().width.is_finite()
+                            && tile.rect().height.is_finite()
+                            && tile.rect().width >= 0.0
+                            && tile.rect().height >= 0.0,
                         "non-finite grid tile rect: {:?}",
-                        tile.rect
+                        tile.rect()
                     );
                 }
             }
@@ -225,10 +216,7 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                 let cell = Cell::new(usize::from(a % 6), usize::from(b % 5));
                 let key = RowKey::from(format!("m-{matrix_seq}"));
                 matrix_seq += 1;
-                let item = GridItem {
-                    key: key.clone(),
-                    value: UiValue::I64(matrix_seq as i64),
-                };
+                let item = GridItem::new(key.clone(), UiValue::I64(matrix_seq as i64));
                 if matrix.item_at(cell).is_some() {
                     assert!(matches!(
                         matrix.insert_cell(cell, item),
@@ -241,10 +229,7 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                 assert!(matches!(
                     matrix.insert_cell(
                         Cell::new(99, 99),
-                        GridItem {
-                            key: RowKey::from("oob"),
-                            value: UiValue::Null,
-                        }
+                        GridItem::new(RowKey::from("oob"), UiValue::Null)
                     ),
                     Err(GridError::OutOfBounds)
                 ));
@@ -253,8 +238,8 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                 // Matrix remove cell & verify removal clears location and selection.
                 let cell = Cell::new(usize::from(a % 6), usize::from(b % 5));
                 if let Some(removed) = matrix.remove_cell(cell) {
-                    assert!(matrix.item(&removed.key).is_none());
-                    assert!(matrix.cell_of(&removed.key).is_none());
+                    assert!(matrix.item(removed.key()).is_none());
+                    assert!(matrix.cell_of(removed.key()).is_none());
                 }
             }
             8 => {
@@ -273,7 +258,7 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                     Err(GridError::InvalidSize)
                 ));
                 let plan = matrix.plan(&[]);
-                assert!(plan.content_size[0].is_finite() && plan.content_size[1].is_finite());
+                assert!(plan.content_size()[0].is_finite() && plan.content_size()[1].is_finite());
             }
             _ => {
                 // Pump a frame & check surface + layout equivalence invariants.
@@ -287,9 +272,9 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
         let grid = grids.get_mut(root).unwrap();
         grid.sync_nodes(&mut ui.tree, root, &[], |_, _| {}).unwrap();
         let plan = grid.plan(&[]);
-        if let Some(first) = plan.tiles.first() {
-            let slot_node = grid.node(&first.slot);
-            assert!(slot_node.is_some() || matches!(first.slot, GridSlot::Empty(_)));
+        if let Some(first) = plan.tiles().first() {
+            let slot_node = grid.node(first.slot());
+            assert!(slot_node.is_some() || matches!(first.slot(), GridSlot::Empty(_)));
         }
     }
     super::present(&mut ui);
@@ -301,20 +286,19 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
 fn build_sections(item_count: usize, category_count: usize, version: u64) -> Vec<GridSection> {
     let cats = category_count.max(1);
     let mut sections: Vec<GridSection> = (0..cats)
-        .map(|cat| GridSection {
-            category: Some(GridCategory {
-                key: RowKey::from(format!("cat-{version}-{cat}")),
-                label: format!("Section {cat}"),
-            }),
-            items: Vec::new(),
+        .map(|cat| {
+            GridSection::new(Vec::new()).with_category(Some(GridCategory::new(
+                RowKey::from(format!("cat-{version}-{cat}")),
+                format!("Section {cat}"),
+            )))
         })
         .collect();
     for idx in 0..item_count {
         let bucket = idx % cats;
-        sections[bucket].items.push(GridItem {
-            key: RowKey::from(format!("item-{idx}")),
-            value: UiValue::I64(idx as i64),
-        });
+        sections[bucket].items.push(GridItem::new(
+            RowKey::from(format!("item-{idx}")),
+            UiValue::I64(idx as i64),
+        ));
     }
     sections
 }

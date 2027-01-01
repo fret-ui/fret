@@ -102,7 +102,7 @@ impl AssetBrowser {
         let axis = self.row_axis();
         let offset = self.grid.scroll_offset()[1];
         let band = axis.lookup(offset);
-        let key = self.grid.item_at(Cell::new(band, 0))?.key.clone();
+        let key = self.grid.item_at(Cell::new(band, 0))?.key().clone();
         Some(ReadingAnchor::capture(
             &axis,
             offset,
@@ -139,7 +139,7 @@ impl AssetBrowser {
         let offset = anchor.restore(
             &self.row_axis(),
             self.viewport[1],
-            band.map(|cell| cell.row),
+            band.map(|cell| cell.row()),
         );
         self.grid.scroll_to([0.0, offset]);
         self.scroll_request = Some(self.grid.scroll_offset());
@@ -286,7 +286,7 @@ impl AssetBrowser {
                 let Some(item) = self.grid.item_at(Cell::new(row, column)) else {
                     break;
                 };
-                let asset = item.value.as_object().expect("asset inventory object");
+                let asset = item.value().as_object().expect("asset inventory object");
                 let label = asset
                     .get("label")
                     .and_then(UiValue::as_str)
@@ -295,12 +295,12 @@ impl AssetBrowser {
                     .get("kind")
                     .and_then(UiValue::as_str)
                     .unwrap_or("Asset");
-                items.push(CollectionItem::new_typed(item.key.clone(), label));
+                items.push(CollectionItem::new_typed(item.key().clone(), label));
                 self.window_fields.push([
-                    item.key.to_value(),
+                    item.key().to_value(),
                     label.into(),
                     kind.into(),
-                    self.grid.selected().contains(&item.key).into(),
+                    self.grid.selected().contains(item.key()).into(),
                 ]);
             }
         }
@@ -382,18 +382,11 @@ impl AssetBrowser {
         anchor: Option<ReadingAnchor<RowKey>>,
         store: &mut DataStore,
     ) -> Result<()> {
-        self.grid.set_sections(vec![GridSection {
-            category: None,
-            items: rows
-                .iter()
-                .filter_map(|row| {
-                    Some(GridItem {
-                        key: RowKey::Uint(asset_key(row)?),
-                        value: row.clone(),
-                    })
-                })
+        self.grid.set_sections(vec![GridSection::new(
+            rows.iter()
+                .filter_map(|row| Some(GridItem::new(RowKey::Uint(asset_key(row)?), row.clone())))
                 .collect(),
-        }])?;
+        )])?;
         self.publish_selection(SeatId::PRIMARY, store);
         let previous = self.inventory.replace(rows);
         self.window_rows = None;

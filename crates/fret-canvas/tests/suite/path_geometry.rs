@@ -55,10 +55,10 @@ fn builder_shares_chords_with_the_stock_painter_and_measures_across_moves() {
     assert!(distance(edges.last().unwrap().points[1], [40.0, 10.0]) < 1e-5);
 
     let hit = hit_test_path(path, [25.0, 5.1], 0.25, 0.2).unwrap();
-    assert_eq!((hit.subpath_index, hit.segment_index), (1, 0));
-    assert!((hit.t - 0.5).abs() < 1e-4);
-    assert!((hit.distance - 0.1).abs() < 1e-5);
-    assert!(hit.arc_length > 12.0);
+    assert_eq!((hit.subpath_index(), hit.segment_index()), (1, 0));
+    assert!((hit.t() - 0.5).abs() < 1e-4);
+    assert!((hit.distance() - 0.1).abs() < 1e-5);
+    assert!(hit.arc_length() > 12.0);
     assert!(hit_test_path(path, [12.0, 0.0], 0.25, 0.1).is_none());
 
     let mut painter = Painter2D::new();
@@ -90,15 +90,15 @@ fn builder_shares_chords_with_the_stock_painter_and_measures_across_moves() {
 fn polyline_pick_includes_closure_degenerate_points_and_sharp_bends() {
     let points = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
     let hit = hit_test_polyline(&points, false, [9.0, 3.0], 1.0).unwrap();
-    assert_eq!(hit.point, [10.0, 3.0]);
-    assert_eq!(hit.segment_index, 1);
-    assert_eq!(hit.distance, 1.0);
-    assert_eq!(hit.arc_length, 13.0);
-    assert!((hit.t - 0.3).abs() < 1e-6);
+    assert_eq!(hit.point(), [10.0, 3.0]);
+    assert_eq!(hit.segment_index(), 1);
+    assert_eq!(hit.distance(), 1.0);
+    assert_eq!(hit.arc_length(), 13.0);
+    assert!((hit.t() - 0.3).abs() < 1e-6);
     assert!(hit_test_polyline(&points, false, [4.0, 4.0], 0.1).is_none());
     let closing = hit_test_polyline(&points, true, [4.0, 4.0], 0.0).unwrap();
-    assert_eq!(closing.segment_index, 2);
-    assert_eq!(closing.point, [4.0, 4.0]);
+    assert_eq!(closing.segment_index(), 2);
+    assert_eq!(closing.point(), [4.0, 4.0]);
     assert!(hit_test_polyline(&[[1.0, 2.0]], false, [1.0, 2.0], 0.0).is_some());
     assert!(hit_test_polyline(&points, true, [f32::NAN, 0.0], 1.0).is_none());
     assert!(hit_test_polyline(&points, true, [0.0; 2], -1.0).is_none());
@@ -117,8 +117,8 @@ fn zero_radius_picks_exact_lines_and_collinear_cubics() {
         hit_test_path(path.as_path(), query, 0.05, 0.0),
     ] {
         let hit = hit.unwrap();
-        assert_eq!((hit.point, hit.distance), (query, 0.0));
-        assert!((hit.t - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!((hit.point(), hit.distance()), (query, 0.0));
+        assert!((hit.t() - 1.0 / 3.0).abs() < 1e-6);
     }
     let off_line = [query[0].next_up(), query[1]];
     assert!(hit_test_polyline(&line, false, off_line, 0.0).is_none());
@@ -151,17 +151,17 @@ fn refined_cubic_pick_agrees_with_dense_sampling_at_cusps_and_crossings() {
             .fold(f32::INFINITY, f32::min);
         let hit = hit_test_cubic(cubic, query, 3.0, dense + 0.002).unwrap();
         assert!(
-            (hit.distance - dense).abs() < 0.002,
+            (hit.distance() - dense).abs() < 0.002,
             "{hit:?}, dense {dense}"
         );
-        assert!(distance(hit.point, cubic_point(cubic, f64::from(hit.t))) < 1e-4);
+        assert!(distance(hit.point(), cubic_point(cubic, f64::from(hit.t()))) < 1e-4);
         assert!(hit_test_cubic(cubic, query, 3.0, (dense - 0.002).max(0.0)).is_none());
     }
     assert!(hit_test_cubic([[f32::NAN; 2]; 4], [0.0; 2], 0.1, 1.0).is_none());
     assert!(hit_test_cubic([[10.0; 2]; 4], [10.0; 2], 0.1, 0.0).is_some());
     let flat = [[0.0; 2], [0.0; 2], [0.0; 2], [100.0, 0.0]];
     let hit = hit_test_cubic(flat, [50.0, 0.0], 0.1, 0.0).unwrap();
-    assert_eq!((hit.point, hit.arc_length), ([50.0, 0.0], 50.0));
+    assert_eq!((hit.point(), hit.arc_length()), ([50.0, 0.0], 50.0));
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn cubic_lengths_retain_subpixel_chords_at_large_translations() {
         hit_test_path(path.as_path(), end, 0.01, 0.0),
     ] {
         let hit = hit.unwrap();
-        assert_eq!((hit.t, hit.arc_length), (1.0, total));
+        assert_eq!((hit.t(), hit.arc_length()), (1.0, total));
     }
     assert!((sample_cubic_at_t(shifted, 1.0).arc_length - 128.).abs() < 0.2);
 }
@@ -448,7 +448,7 @@ fn zero_radius_pick_keeps_exact_midpoint_of_nearly_flat_cubic() {
     let cubic = [[0., 0.], [1., 2_f32.powi(-25)], [2., 0.], [3., 0.]];
     let query = [1.5, 3.0 * 2_f32.powi(-28)];
     let hit = hit_test_cubic(cubic, query, 0.25, 0.0).unwrap();
-    assert_eq!((hit.t, hit.point, hit.distance), (0.5, query, 0.0));
+    assert_eq!((hit.t(), hit.point(), hit.distance()), (0.5, query, 0.0));
 }
 
 #[test]

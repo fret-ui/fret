@@ -83,13 +83,13 @@ fn dataset(n: usize, grouped: bool) -> Table {
     )
     .unwrap();
     table
-        .set_column_groups(vec![ColumnGroup {
-            key: "metrics".into(),
-            label: "Metrics".into(),
-            children: ["score", "active"]
+        .set_column_groups(vec![ColumnGroup::new(
+            "metrics".into(),
+            "Metrics".into(),
+            ["score", "active"]
                 .map(|k| ColumnGroupChild::Leaf(k.into()))
                 .into(),
-        }])
+        )])
         .unwrap();
     if grouped {
         table.set_group_by(Some("batch".into()));
@@ -98,15 +98,13 @@ fn dataset(n: usize, grouped: bool) -> Table {
         .map(|i| {
             let mut row = Row::new(format!("item{i}"));
             if grouped && i % 10 == 0 && i + 1 < n {
-                table.set_expanded(TableRowKey::Data(row.key.clone()), true);
+                table.set_expanded(TableRowKey::Data(row.key().clone()), true);
             } else if grouped && i % 10 == 1 {
-                row.parent = Some(format!("item{}", i - 1).into());
+                row.set_parent(Some(format!("item{}", i - 1).into()));
             }
-            row.cells
-                .insert("batch".into(), UiValue::I64((i / 500) as i64));
-            row.cells
-                .insert("score".into(), UiValue::I64(((i * 7919) % n) as i64));
-            row.cells.insert("active".into(), UiValue::Bool(i % 3 != 0));
+            row.set_cell("batch".into(), UiValue::I64((i / 500) as i64));
+            row.set_cell("score".into(), UiValue::I64(((i * 7919) % n) as i64));
+            row.set_cell("active".into(), UiValue::Bool(i % 3 != 0));
             row
         })
         .collect();
@@ -118,7 +116,7 @@ fn run(n: usize, grouped: bool, frames: usize, rebuilds: usize) {
     let mut projection_heap = Heap::default();
     projection_heap.record(measure(|| {
         let mut table = dataset(n, grouped);
-        let group = grouped.then(|| table.row_order()[0].key.clone());
+        let group = grouped.then(|| table.row_order()[0].key().clone());
         model = Some((table, group, FrameBuffers::default()));
     }));
     let (data, group, mut buffers) = model.unwrap();
@@ -185,21 +183,15 @@ export component Main() { View() }
                 "row" => (i % (n / 2).max(1) * 24) as f64,
                 _ => 0.,
             };
-            let request = WindowRequest {
-                viewport: [480., 240.],
-                scroll: [0., 97. + offset],
-                overscan: [0, 2],
-                sticky_groups: grouped,
-                ..Default::default()
-            };
+            let request = WindowRequest::new([480., 240.])
+                .with_scroll([0., 97. + offset])
+                .with_overscan([0, 2])
+                .with_sticky_groups(grouped);
             let (frame, info) = projection.record(|| {
                 let on = i % 2 == 0;
                 match workload {
                     "sort" => state.table.set_sort(if on {
-                        vec![SortColumn {
-                            column: "score".into(),
-                            direction: SortDirection::Descending,
-                        }]
+                        vec![SortColumn::new("score".into(), SortDirection::Descending)]
                     } else {
                         vec![]
                     }),

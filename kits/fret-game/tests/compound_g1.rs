@@ -186,11 +186,7 @@ fn resources(ui: &mut FretTester) -> Vec<(GameHudMount, NodeId)> {
 
 fn aura_strip() -> AuraStrip<u64> {
     let mut strip = AuraStrip::new(1, 2.0);
-    strip.upsert(Aura {
-        key: 7,
-        priority: 1,
-        remaining: Some(12.0),
-    });
+    strip.upsert(Aura::new(7, 1, Some(12.0)));
     strip
 }
 
@@ -363,7 +359,7 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
             );
             let anchor = cell(i as usize % 2);
             grid.set_cursor_for_seat(SeatId::PRIMARY, anchor);
-            assert_eq!(grid.preview().unwrap().placement.anchor, anchor);
+            assert_eq!(grid.preview().unwrap().placement().anchor(), anchor);
             assert_eq!(grid.cursor_for_seat(SeatId(1)), cell(2));
         }
         for (j, (bar, _)) in bars.iter().enumerate() {
@@ -405,11 +401,7 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
     // Warm every prebound glyph in each position, including leading zero suppression.
     let mut warm = aura_strip();
     for i in 0..=10 {
-        warm.upsert(Aura {
-            key: 7,
-            priority: 1,
-            remaining: Some(((i % 10) as f32 * 111.1).max(0.02)),
-        });
+        warm.upsert(Aura::new(7, 1, Some(((i % 10) as f32 * 111.1).max(0.02))));
         frame(&mut ui, i, 0.4 + i as f32 * 0.01, &mut warm);
     }
     let nodes = [bars[0].1, bars[1].1, bars[2].1, cast, sweep, cooldown.node];
@@ -491,15 +483,8 @@ export component Scene() {
             // Invalid samples leave the previous finite display intact.
             (f32::NAN, 9999, "1800.0"),
         ] {
-            let aura = Aura {
-                key: 7,
-                priority: 1,
-                remaining: Some(seconds),
-            };
-            let sample = AuraProjection {
-                aura: &aura,
-                data_expiring: false,
-            };
+            let aura = Aura::new(7, 1, Some(seconds));
+            let sample = AuraProjection::new(&aura, false);
             assert_eq!(
                 timer.project(&mut ui.tree, sample, 10.0),
                 seconds.is_finite()
@@ -583,15 +568,8 @@ fn steady_timers(
         for (mount, strip) in &mut lanes {
             let glyphs;
             let sample = if let Some(seconds) = warm {
-                glyphs = Aura {
-                    key: 7,
-                    priority: 0,
-                    remaining: Some(seconds),
-                };
-                AuraProjection {
-                    aura: &glyphs,
-                    data_expiring: false,
-                }
+                glyphs = Aura::new(7, 0, Some(seconds));
+                AuraProjection::new(&glyphs, false)
             } else {
                 strip.tick(dt);
                 strip.visible().next().unwrap()
@@ -634,11 +612,7 @@ fn strip_reorder_expiry_exit_and_fast_reentry_are_isolated() {
         let mut left = AuraStrip::new(2, 2.0);
         let mut right = aura_strip();
         right.tick(4.0);
-        let aura = |key, priority, seconds| Aura {
-            key,
-            priority,
-            remaining: Some(seconds),
-        };
+        let aura = |key, priority, seconds| Aura::new(key, priority, Some(seconds));
         left.upsert(aura(7, 2, 12.0));
         left.upsert(aura(8, 1, 0.5));
         left.upsert(aura(9, 0, 6.0));

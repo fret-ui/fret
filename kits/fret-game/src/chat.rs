@@ -19,8 +19,10 @@ pub const CHAT_JUMP_LATEST_KEY: &str = "hud-chat-jump-latest";
 
 const DEFAULT_BOTTOM_EPSILON: f32 = 2.0;
 
-/// Passive overlay timing after a chat message arrives.
+/// Passive overlay timing after a chat message arrives. By default a message appears
+/// immediately, stays visible for two seconds and fades out over half a second.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ChatTiming {
     /// Seconds of renewed visibility before fading out.
     pub hold_seconds: f32,
@@ -30,15 +32,59 @@ pub struct ChatTiming {
     pub fade_out_seconds: f32,
 }
 
+impl Default for ChatTiming {
+    fn default() -> Self {
+        Self {
+            hold_seconds: 2.0,
+            fade_in_seconds: 0.0,
+            fade_out_seconds: 0.5,
+        }
+    }
+}
+
+impl ChatTiming {
+    /// Configures the hold time and both fade durations in seconds.
+    pub const fn new(hold_seconds: f32, fade_in_seconds: f32, fade_out_seconds: f32) -> Self {
+        Self {
+            hold_seconds,
+            fade_in_seconds,
+            fade_out_seconds,
+        }
+    }
+}
+
 /// Visibility and input routing for one seat's chat overlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChatProjection {
+    opacity: f32,
+    open: bool,
+    pointer_filter: PointerFilter,
+}
+
+impl ChatProjection {
+    /// Creates a chat overlay projection.
+    pub const fn new(opacity: f32, open: bool, pointer_filter: PointerFilter) -> Self {
+        Self {
+            opacity,
+            open,
+            pointer_filter,
+        }
+    }
+
     /// Current fade multiplier from zero to one.
-    pub opacity: f32,
+    pub const fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
     /// Interactive chat stays open beneath another layer, which then owns routing.
-    pub open: bool,
+    pub const fn open(&self) -> bool {
+        self.open
+    }
+
     /// Passes pointer input only while chat owns the active layer.
-    pub pointer_filter: PointerFilter,
+    pub const fn pointer_filter(&self) -> PointerFilter {
+        self.pointer_filter
+    }
 }
 
 /// Read-only projection of chat auto-follow, scroll-up ID anchor, and unread pill state.

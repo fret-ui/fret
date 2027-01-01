@@ -176,16 +176,55 @@ pub enum RulerLabel {
 /// One frame-aligned mark projected onto the horizontal ruler.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RulerTick {
+    pub(crate) time_secs: f64,
+    pub(crate) screen_x: f64,
+    pub(crate) frame: i64,
+    pub(crate) major: bool,
+    pub(crate) label: SmolStr,
+}
+
+impl RulerTick {
+    /// Creates a ruler mark at the supplied frame and screen position.
+    pub const fn new(
+        time_secs: f64,
+        screen_x: f64,
+        frame: i64,
+        major: bool,
+        label: SmolStr,
+    ) -> Self {
+        Self {
+            time_secs,
+            screen_x,
+            frame,
+            major,
+            label,
+        }
+    }
+
     /// Time represented by the mark in seconds.
-    pub time_secs: f64,
+    pub const fn time_secs(&self) -> f64 {
+        self.time_secs
+    }
+
     /// Horizontal surface coordinate in pixels.
-    pub screen_x: f64,
+    pub const fn screen_x(&self) -> f64 {
+        self.screen_x
+    }
+
     /// Signed frame index at the active frame rate.
-    pub frame: i64,
+    pub const fn frame(&self) -> i64 {
+        self.frame
+    }
+
     /// Whether the mark is a primary ruler division.
-    pub major: bool,
+    pub const fn major(&self) -> bool {
+        self.major
+    }
+
     /// Only major ticks carry labels.
-    pub label: SmolStr,
+    pub const fn label(&self) -> &SmolStr {
+        &self.label
+    }
 }
 
 pub(crate) struct RulerMark {

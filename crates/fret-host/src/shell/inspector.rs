@@ -702,10 +702,7 @@ mod tests {
             assert!(history.paint_sparkline(
                 TimingSeries::new(TimingStage::Paint, TimingDevice::Cpu),
                 fret_render::Rect::new(0.0, 0.0, 256.0, 32.0),
-                Stroke {
-                    width: 1.0,
-                    color: fret_render::Color::WHITE
-                },
+                Stroke::new(1.0, fret_render::Color::WHITE),
                 painter,
             ));
             assert!(!painter.commands().is_empty());

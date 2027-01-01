@@ -91,21 +91,9 @@ impl SplitScene {
             TrackId(4),
             "Cue markers",
             vec![
-                EventKey {
-                    id: 1,
-                    time_secs: 0.5,
-                    label: "Start".into(),
-                },
-                EventKey {
-                    id: 2,
-                    time_secs: 2.0,
-                    label: "Pass".into(),
-                },
-                EventKey {
-                    id: 3,
-                    time_secs: 4.75,
-                    label: "End".into(),
-                },
+                EventKey::new(1, 0.5, "Start".into()),
+                EventKey::new(2, 2.0, "Pass".into()),
+                EventKey::new(3, 4.75, "End".into()),
             ],
         )
         .unwrap();

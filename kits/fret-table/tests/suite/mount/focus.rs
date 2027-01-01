@@ -4,7 +4,7 @@ fn accessible_actions_expand_rows_and_keyboard_reveals_unrealized_rows() {
     let surface = ui.mounted.root();
     let table = ui.tables.get_mut(ui.id).unwrap();
     let mut child = Row::new("child");
-    child.parent = Some("parent".into());
+    child.set_parent(Some("parent".into()));
     table
         .table
         .set_rows(vec![Row::new("parent"), child, Row::new("last")])
@@ -35,10 +35,7 @@ fn accessible_actions_expand_rows_and_keyboard_reveals_unrealized_rows() {
     assert!(table.handle_row_key(&mut ui.tree, &window, &down));
     let scroll = table.take_scroll_request().unwrap();
     assert_eq!(scroll, 10.5);
-    let window = table.table.window(WindowRequest {
-        scroll: [0.0, scroll],
-        ..request
-    });
+    let window = table.table.window(request.with_scroll([0.0, scroll]));
     reconcile(&mut ui.tree, table, &window);
     assert_ne!(ui.tree.focused(), table.row_node(&row("child")));
     layout_and_settle(&mut ui.tree, table);
@@ -66,10 +63,7 @@ fn focus_requests_are_independent_by_seat_and_revoke_on_filter_aba() {
     assert!(table.focus_item(&mut ui.tree, surface, secondary, row("d"), &initial));
     assert!(ui.tree.set_focus_for_seat(surface, SeatId::PRIMARY, start));
     let reveal = table.take_scroll_request().unwrap();
-    let last_page = table.table.window(WindowRequest {
-        scroll: [0.0, reveal],
-        ..request
-    });
+    let last_page = table.table.window(request.with_scroll([0.0, reveal]));
     reconcile(&mut ui.tree, table, &last_page);
     layout_and_settle(&mut ui.tree, table);
     assert_ne!(ui.tree.focused(), table.row_node(&row("c")));
@@ -105,7 +99,7 @@ fn passive_row_recycling_restores_the_logical_focus_and_arrows_reveal_from_it() 
         .unwrap();
     let request = window_request([120.0, 10.5]);
     let show = |tree: &mut UiTree, table: &mut MountedTable, scroll| {
-        mount_window(tree, table, WindowRequest { scroll, ..request })
+        mount_window(tree, table, request.with_scroll(scroll))
     };
     show(&mut ui.tree, table, [0.0, 0.0]);
     let a = table.row_node(&row("a")).unwrap();
@@ -174,10 +168,7 @@ fn recycled_row_occupants_reject_stale_selection_and_focus_across_aba() {
     assert!(table.select_row_slot(&ui.tree, surface, seat, first, Modifiers::default()));
     assert!(ui.tree.set_focus_in(surface, node));
 
-    let b = table.table.window(WindowRequest {
-        scroll: [0.0, 10.5],
-        ..request
-    });
+    let b = table.table.window(request.with_scroll([0.0, 10.5]));
     reconcile(&mut ui.tree, table, &b);
     settle_and_audit(&mut ui, table);
     let second = table.row_slot_token(&row("B")).unwrap();
@@ -269,7 +260,7 @@ fn disabled_rows_and_cells_survive_a_filter_round_trip_offscreen() {
     let surface = ui.mounted.root();
     let table = ui.tables.get_mut(ui.id).unwrap();
     let mut start = Row::new("start");
-    start.cells.insert("flag".into(), true.into());
+    start.set_cell("flag".into(), true.into());
     table
         .table
         .set_rows(vec![
@@ -366,7 +357,7 @@ fn passive_cell_recycling_rebinds_active_descendant_and_recovers_both_axes() {
         .unwrap();
     let request = window_request([40.0, 10.5]);
     let show = |tree: &mut UiTree, table: &mut MountedTable, scroll| {
-        mount_window(tree, table, WindowRequest { scroll, ..request })
+        mount_window(tree, table, request.with_scroll(scroll))
     };
     show(&mut ui.tree, table, [0.0, 0.0]);
     let first = cell("a", "first");

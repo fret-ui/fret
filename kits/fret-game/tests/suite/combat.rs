@@ -24,18 +24,18 @@ fn boss_projects_stacked_hp_and_only_the_current_layers_phase_notches() {
         boss.set_hp(hp);
         let projection = boss.project();
         assert_eq!(
-            (projection.stack_count, projection.fill),
+            (projection.stack_count(), projection.fill()),
             (stack_count, fill)
         );
     }
-    assert!(boss.project().phase_notches.is_empty());
+    assert!(boss.project().phase_notches().is_empty());
 
     boss.set_hp(200);
     boss.set_stagger(0.75);
     let projection = boss.project();
-    assert_eq!(projection.stagger, 0.75);
+    assert_eq!(projection.stagger(), 0.75);
     let notches = projection
-        .phase_notches
+        .phase_notches()
         .iter()
         .map(|notch| (notch.remaining_hp, notch.position))
         .collect::<Vec<_>>();
@@ -43,8 +43,8 @@ fn boss_projects_stacked_hp_and_only_the_current_layers_phase_notches() {
 
     let mut boss = BossPhaseBar::new(NonZeroU64::MIN, [], 1.0);
     boss.set_hp(u64::MAX);
-    assert_eq!(boss.project().stack_count, u64::MAX);
-    assert_eq!(boss.project().fill, 1.0);
+    assert_eq!(boss.project().stack_count(), u64::MAX);
+    assert_eq!(boss.project().fill(), 1.0);
 }
 
 #[test]
@@ -54,50 +54,42 @@ fn boss_combo_refreshes_on_hits_and_resets_at_the_inactivity_deadline() {
     boss.tick(0.75);
     boss.record_damage(15);
     boss.tick(0.75);
-    assert_eq!(boss.project().combo_damage, 25);
+    assert_eq!(boss.project().combo_damage(), 25);
 
     boss.record_damage(0);
     boss.tick(f32::NAN);
-    assert_eq!(boss.project().combo_damage, 25);
+    assert_eq!(boss.project().combo_damage(), 25);
     boss.tick(0.25);
-    assert_eq!(boss.project().combo_damage, 0);
+    assert_eq!(boss.project().combo_damage(), 0);
     boss.record_damage(3);
-    assert_eq!(boss.project().combo_damage, 3);
+    assert_eq!(boss.project().combo_damage(), 3);
 }
 
 #[test]
 fn auras_keep_ties_ordered_by_key_and_admit_overflow_after_expiry() {
     let mut strip = AuraStrip::new(2, 0.5);
     for (key, priority, remaining) in [(3, 5, None), (2, 5, None), (1, 10, Some(1.0))] {
-        strip.upsert(Aura {
-            key,
-            priority,
-            remaining,
-        });
+        strip.upsert(Aura::new(key, priority, remaining));
     }
-    assert!(strip.visible().map(|entry| entry.aura.key).eq([1, 2]));
+    assert!(strip.visible().map(|entry| *entry.aura().key()).eq([1, 2]));
     assert_eq!(strip.overflow_count(), 1);
-    assert!(!strip.visible().next().unwrap().data_expiring);
+    assert!(!strip.visible().next().unwrap().data_expiring());
 
     strip.tick(0.5);
-    assert!(strip.visible().next().unwrap().data_expiring);
+    assert!(strip.visible().next().unwrap().data_expiring());
     strip.tick(0.5);
-    assert!(strip.visible().map(|entry| entry.aura.key).eq([2, 3]));
-    assert!(strip.visible().all(|entry| !entry.data_expiring));
+    assert!(strip.visible().map(|entry| *entry.aura().key()).eq([2, 3]));
+    assert!(strip.visible().all(|entry| !entry.data_expiring()));
     assert_eq!(strip.overflow_count(), 0);
 
-    strip.upsert(Aura {
-        key: 3,
-        priority: 6,
-        remaining: Some(0.25),
-    });
-    assert!(strip.visible().map(|entry| entry.aura.key).eq([3, 2]));
-    assert!(strip.visible().next().unwrap().data_expiring);
+    strip.upsert(Aura::new(3, 6, Some(0.25)));
+    assert!(strip.visible().map(|entry| *entry.aura().key()).eq([3, 2]));
+    assert!(strip.visible().next().unwrap().data_expiring());
 }
 
 #[test]
 fn interact_prompt_routes_list_navigation_and_preserves_the_selected_target() {
-    let candidate = |key, in_range| WorldInteractCandidate { key, in_range };
+    let candidate = |key, in_range| WorldInteractCandidate::new(key, in_range);
     let mut prompt = WorldInteractPrompt::new();
     assert!(prompt.project().is_none());
 
@@ -162,25 +154,25 @@ fn loot_coalesces_in_place_and_regular_overflow_preserves_the_rare_lane() {
         let mut entries = loot.entries(regular);
         let ore = entries.next().unwrap();
         assert_eq!(
-            (ore.key, ore.payload, ore.count, ore.remaining),
+            (*ore.key(), *ore.payload(), ore.count(), ore.remaining()),
             ("ore", "Iron ore", 5, 1.0)
         );
-        assert_eq!(entries.next().unwrap().key, "herb");
+        assert_eq!(*entries.next().unwrap().key(), "herb");
         assert!(entries.next().is_none());
     }
 
     assert!(loot.record(regular, "coal", "Coal", 1, 0.25));
     assert!(
         loot.entries(regular)
-            .map(|entry| entry.key)
+            .map(|entry| *entry.key())
             .eq(["herb", "coal"])
     );
-    assert_eq!(loot.entries(rare).next().unwrap().key, "gem");
+    assert_eq!(*loot.entries(rare).next().unwrap().key(), "gem");
     loot.tick(0.5);
     assert_eq!(loot.entries(regular).len(), 0);
     assert_eq!(loot.entries(rare).len(), 1);
     assert!(loot.record(rare, "star", "Star", 1, 0.25));
-    assert!(loot.entries(rare).map(|entry| entry.key).eq(["star"]));
+    assert!(loot.entries(rare).map(|entry| *entry.key()).eq(["star"]));
     loot.tick(0.25);
     assert_eq!(loot.entries(rare).len(), 0);
 }
@@ -194,7 +186,7 @@ fn kill_feed_coalesces_host_payloads_with_saturating_counts() {
     assert!(!feed.record(lane, 7, (1, 4), 1, 0.0));
     assert!(!feed.record(FeedLane::HighRarity, 9, (1, 5), 1, 1.0));
     let entry = feed.entries(lane).next().unwrap();
-    assert_eq!((entry.count, entry.payload), (u32::MAX, (1, 3)));
+    assert_eq!((entry.count(), *entry.payload()), (u32::MAX, (1, 3)));
     feed.tick(1.0);
     assert_eq!(feed.entries(lane).len(), 0);
 }
@@ -202,69 +194,33 @@ fn kill_feed_coalesces_host_payloads_with_saturating_counts() {
 #[test]
 fn damage_numbers_project_paint_motion_and_reuse_the_same_slots_after_expiry() {
     let mut pool = DamageNumberPool::new(2);
-    let event = DamageNumberEvent {
-        amount: 42.0,
-        critical: true,
-    };
-    let motion = DamageNumberMotion {
-        duration: 1.0,
-        drift: [12.0, -24.0],
-        arc_height: 8.0,
-    };
+    let event = DamageNumberEvent::new(42.0, true);
+    let motion = DamageNumberMotion::new(1.0, [12.0, -24.0], 8.0);
     assert_eq!(pool.capacity(), 2);
     assert!(pool.project(0).is_none());
     assert!(pool.project(2).is_none());
     assert_eq!(pool.spawn(event, motion), Some(0));
     assert_eq!(
         pool.project(0),
-        Some(DamageNumberProjection {
-            event,
-            offset: [0.0, 0.0],
-            alpha: 1.0,
-        })
+        Some(DamageNumberProjection::new(event, [0.0, 0.0], 1.0))
     );
-    let second = DamageNumberEvent {
-        amount: 17.0,
-        critical: false,
-    };
-    assert_eq!(
-        pool.spawn(
-            second,
-            DamageNumberMotion {
-                duration: 2.0,
-                ..motion
-            }
-        ),
-        Some(1)
-    );
+    let second = DamageNumberEvent::new(17.0, false);
+    assert_eq!(pool.spawn(second, motion.with_duration(2.0)), Some(1));
     assert_eq!(pool.spawn(event, motion), None);
 
     pool.tick(0.5);
     assert_eq!(
         pool.project(0),
-        Some(DamageNumberProjection {
-            event,
-            offset: [6.0, -20.0],
-            alpha: 0.5,
-        })
+        Some(DamageNumberProjection::new(event, [6.0, -20.0], 0.5))
     );
     pool.tick(-1.0);
-    assert_eq!(pool.project(0).unwrap().alpha, 0.5);
+    assert_eq!(pool.project(0).unwrap().alpha(), 0.5);
     pool.tick(0.5);
     assert!(pool.project(0).is_none());
-    assert_eq!(pool.project(1).unwrap().event, second);
-    assert_eq!(
-        pool.spawn(
-            event,
-            DamageNumberMotion {
-                duration: f32::NAN,
-                ..motion
-            }
-        ),
-        None
-    );
+    assert_eq!(pool.project(1).unwrap().event(), second);
+    assert_eq!(pool.spawn(event, motion.with_duration(f32::NAN)), None);
     assert_eq!(pool.spawn(event, motion), Some(0));
-    assert_eq!(pool.project(1).unwrap().alpha, 0.5);
+    assert_eq!(pool.project(1).unwrap().alpha(), 0.5);
     pool.tick(1.0);
     assert!(pool.project(0).is_none());
     assert!(pool.project(1).is_none());
@@ -274,25 +230,23 @@ fn damage_numbers_project_paint_motion_and_reuse_the_same_slots_after_expiry() {
 fn dispellable_auras_outrank_buffs_and_refresh_without_duplicates() {
     let mut strip = AuraStrip::new(2, 1.0);
     for key in 1..=20u64 {
-        strip.upsert(Aura {
-            key,
-            priority: i32::MAX,
-            remaining: None,
-        });
+        strip.upsert(Aura::new(key, i32::MAX, None));
     }
-    let curse = Aura {
-        key: 20,
-        priority: i32::MIN,
-        remaining: Some(2.0),
-    };
+    let curse = Aura::new(20, i32::MIN, Some(2.0));
     strip.upsert_effect(curse, AuraKind::Debuff);
-    strip.upsert_effect(Aura { key: 19, ..curse }, AuraKind::DispellableDebuff);
-    assert!(strip.visible().map(|p| p.aura.key).eq([19, 20]));
+    strip.upsert_effect(
+        Aura::new(19, curse.priority(), curse.remaining()),
+        AuraKind::DispellableDebuff,
+    );
+    assert!(strip.visible().map(|p| *p.aura().key()).eq([19, 20]));
     assert_eq!(strip.overflow_count(), 18);
     strip.upsert_effect(curse, AuraKind::DispellableDebuff);
-    strip.upsert_effect(Aura { key: 19, ..curse }, AuraKind::Debuff);
-    assert!(strip.visible().map(|p| p.aura.key).eq([20, 19]));
+    strip.upsert_effect(
+        Aura::new(19, curse.priority(), curse.remaining()),
+        AuraKind::Debuff,
+    );
+    assert!(strip.visible().map(|p| *p.aura().key()).eq([20, 19]));
     strip.tick(2.0);
-    assert!(strip.visible().map(|p| p.aura.key).eq([1, 2]));
+    assert!(strip.visible().map(|p| *p.aura().key()).eq([1, 2]));
     assert_eq!(strip.overflow_count(), 16);
 }

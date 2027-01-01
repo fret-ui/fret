@@ -55,56 +55,175 @@ impl From<PinZone> for ColumnPin {
 /// A single keyed column drop, committed within the source pin region.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableColumnMove {
+    pub(crate) source: ColumnKey,
+    pub(crate) target: ColumnKey,
+    pub(crate) zone: DropZone,
+}
+
+impl TableColumnMove {
+    /// Creates a keyed column drop proposal.
+    pub const fn new(source: ColumnKey, target: ColumnKey, zone: DropZone) -> Self {
+        Self {
+            source,
+            target,
+            zone,
+        }
+    }
+
     /// Column being dragged.
-    pub source: ColumnKey,
+    pub const fn source(&self) -> &ColumnKey {
+        &self.source
+    }
+
     /// Column used as the drop reference.
-    pub target: ColumnKey,
+    pub const fn target(&self) -> &ColumnKey {
+        &self.target
+    }
+
     /// Insertion side relative to the reference column.
-    pub zone: DropZone,
+    pub const fn zone(&self) -> DropZone {
+        self.zone
+    }
 }
 
 /// Author-order indices before and after one committed column drag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnOrderChange {
+    pub(crate) column: ColumnKey,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+}
+
+impl ColumnOrderChange {
+    /// Creates a record of a committed column drag.
+    pub const fn new(column: ColumnKey, from: usize, to: usize) -> Self {
+        Self { column, from, to }
+    }
+
     /// Key of the moved column.
-    pub column: ColumnKey,
+    pub const fn column(&self) -> &ColumnKey {
+        &self.column
+    }
+
     /// Zero-based schema index before the move.
-    pub from: usize,
+    pub const fn from(&self) -> usize {
+        self.from
+    }
+
     /// Zero-based schema index after the move.
-    pub to: usize,
+    pub const fn to(&self) -> usize {
+        self.to
+    }
 }
 
 /// Persisted presentation state; application definitions still own resize bounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColumnState {
+    pub(crate) key: String,
+    pub(crate) size: f32,
+    pub(crate) visible: bool,
+    pub(crate) pin: ColumnPin,
+}
+
+impl ColumnState {
+    /// Creates a saved column configuration.
+    pub const fn new(key: String, size: f32, visible: bool, pin: ColumnPin) -> Self {
+        Self {
+            key,
+            size,
+            visible,
+            pin,
+        }
+    }
+
     /// Serialized column identifier.
-    pub key: String,
+    pub const fn key(&self) -> &str {
+        self.key.as_str()
+    }
+
     /// Saved width in logical pixels.
-    pub size: f32,
+    pub const fn size(&self) -> f32 {
+        self.size
+    }
+
     /// Whether the column participates in layout.
-    pub visible: bool,
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
+
     /// Saved horizontal pane assignment.
-    pub pin: ColumnPin,
+    pub const fn pin(&self) -> ColumnPin {
+        self.pin
+    }
 }
 
 /// Sizes are logical pixels. A new definition is clamped to its inclusive bounds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnDef {
-    /// Unique field identifier used to look up row values.
-    pub key: ColumnKey,
-    /// Requested width before clamping.
-    pub size: f32,
-    /// Inclusive lower resize bound.
-    pub min_size: f32,
-    /// Inclusive upper resize bound.
-    pub max_size: f32,
-    /// Include this column in the projected order.
-    pub visible: bool,
-    /// Pane in which to lay out the column.
-    pub pin: ColumnPin,
+    pub(crate) key: ColumnKey,
+    pub(crate) size: f32,
+    pub(crate) min_size: f32,
+    pub(crate) max_size: f32,
+    pub(crate) visible: bool,
+    pub(crate) pin: ColumnPin,
 }
 
 impl ColumnDef {
+    /// Unique field identifier used to look up row values.
+    pub const fn key(&self) -> &ColumnKey {
+        &self.key
+    }
+
+    /// Requested width before clamping.
+    pub const fn size(&self) -> f32 {
+        self.size
+    }
+
+    /// Requests a width in logical pixels before the table applies its bounds.
+    pub fn set_size(&mut self, size: f32) {
+        self.size = size;
+    }
+
+    /// Inclusive lower resize bound.
+    pub const fn min_size(&self) -> f32 {
+        self.min_size
+    }
+
+    /// Sets the inclusive lower resize bound in logical pixels.
+    pub fn set_min_size(&mut self, min_size: f32) {
+        self.min_size = min_size;
+    }
+
+    /// Inclusive upper resize bound.
+    pub const fn max_size(&self) -> f32 {
+        self.max_size
+    }
+
+    /// Sets the inclusive upper resize bound in logical pixels.
+    pub fn set_max_size(&mut self, max_size: f32) {
+        self.max_size = max_size;
+    }
+
+    /// Include this column in the projected order.
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Includes or hides this column in the projected order.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+
+    /// Pane in which to lay out the column.
+    pub const fn pin(&self) -> ColumnPin {
+        self.pin
+    }
+
+    /// Assigns this column to a horizontal pane.
+    pub fn set_pin(&mut self, pin: ColumnPin) {
+        self.pin = pin;
+    }
+
     /// A default resize floor of 32 pixels, reduced for initially narrower columns.
     pub fn new(key: impl Into<ColumnKey>, size: f32) -> Self {
         Self {
@@ -121,18 +240,63 @@ impl ColumnDef {
 /// One column in the virtual window, positioned relative to the viewport's left edge.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisibleColumn {
+    pub(crate) key: ColumnKey,
+    pub(crate) index: usize,
+    pub(crate) pin: ColumnPin,
+    pub(crate) x: f64,
+    pub(crate) width: f64,
+    pub(crate) visible: bool,
+}
+
+impl VisibleColumn {
+    /// Creates a column band in viewport coordinates.
+    pub const fn new(
+        key: ColumnKey,
+        index: usize,
+        pin: ColumnPin,
+        x: f64,
+        width: f64,
+        visible: bool,
+    ) -> Self {
+        Self {
+            key,
+            index,
+            pin,
+            x,
+            width,
+            visible,
+        }
+    }
+
     /// Source column represented by this band.
-    pub key: ColumnKey,
+    pub const fn key(&self) -> &ColumnKey {
+        &self.key
+    }
+
     /// Zero-based index in the full visible column order, including pinned columns.
-    pub index: usize,
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
     /// Pane that clips the band.
-    pub pin: ColumnPin,
+    pub const fn pin(&self) -> ColumnPin {
+        self.pin
+    }
+
     /// Viewport-local left edge in logical pixels.
-    pub x: f64,
+    pub const fn x(&self) -> f64 {
+        self.x
+    }
+
     /// Resolved width in logical pixels.
-    pub width: f64,
+    pub const fn width(&self) -> f64 {
+        self.width
+    }
+
     /// False for overscanned columns and fully clipped pinned columns.
-    pub visible: bool,
+    pub const fn visible(&self) -> bool {
+        self.visible
+    }
 }
 
 /// Borrowed API definitions and Fret resize leases; geometry is read from `SolvedColumns`.
