@@ -9,21 +9,67 @@ max-threads = 1
 [test-groups.heavy-gallery]
 max-threads = 2
 
+[test-groups.heavy-layout]
+max-threads = 2
+
+[test-groups.heavy-registry]
+max-threads = 2
+
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
+# Keep this adapter filter in sync with fast and ci-sw-gpu.
 [[profile.default.overrides]]
 filter = """
-    (package(=fret-wgpu) & binary(=pixel_tests))
-    | (package(=fret-wgpu) & binary(=gpu_regressions))
-    | (package(=fret-wgpu) & binary(=vello_layer))
-    | (package(=fret-host) & binary(=engine_embedding_contract))
-    | (package(=fret-host) & binary(=wave6_multisurface))
-    | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
-    | (package(=fret-host) & kind(=lib)
-        & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
+    (package(=fret-wgpu) & (
+        binary(=pixel_tests) | binary(=gpu_regressions) | binary(=vello_layer)
+        | (kind(=lib) & (
+            test(/^renderer::backdrop::(tests::|equal_root_prefix_and_layer_targets_)/)
+            | test(/::(a_thousand_staged_projections_|one_completion_fence_|pure_quad_and_text_compiles_)/)
+            | test(/::(builtin_pipelines_compile_with_dx12_fxc|studio_materials_prepare_hdr_draws_)/)
+            | test(/::conversion_reuses_dirty_layer_buckets_until_reset$/)))))
+    | (package(=fret-driver) & kind(=lib) & (
+        test(/^surface::(lifecycle_tests|gpu::error_scope_tests)::/)
+        | test(/::gpu_sync_reuses_backing_and_replays_on_a_new_device$/)))
+    | (package(=fret-host) & (
+        binary(=engine_embedding_contract) | binary(=wave6_multisurface)
+        | (binary(=phantom_hud) & test(/(gpu_offscreen_capture|glass_samples_the_scene_in_authored_order)$/))
+        | (binary(=inline_peek) & test(/gpu_inline_peek_parity$/))
+        | (kind(=lib) & (
+            test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::redraw))::/)
+            | test(/::(dock_focus_rings_stay_out_|gpu_offscreen_capture_drains_|idle_status_is_coalesced_)/)))
+        | (kind(=example) & (
+            test(/::(v01_rotation_edit_changes_viewport_pixels_|editor_scene_redraws_|editor_picker_paints_)/)
+            | test(/::(unbounded_clamp_stories_|multi_dpi_preserves_|code_view_uses_the_gallery_font_|code_editable_sandbox_)/)
+            | test(/::(gpu_batched_grid_|gpu_wire_miter_|gpu_frame_has_nearest_water_|streamed_controls_keep_draft_)/)))))
 """
 test-group = "gpu"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    (package(/^(fret-a11y|fret-base|fret-core|fret-data|fret-host)$/)
+        & test(/(ten_thousand|hundred_thousand|five_thousand|_100k|_10k)/))
+    | (package(=fret-base) & (
+        (binary(=controls) & test(/^compound_studio_s1::tree_view_warm_scroll_/))
+        | (binary(=waves) & test(/::(t04_one_leaf_publication_|semantic_actions_across_local_focus_traps::)/))))
+    | (package(=fret-core) & (binary(=authored_tree_heap) | test(/::color_and_theme_changes_preserve_warm_index_/)))
+    | (package(=fret-data) & binary(=integration) & (
+        test(/^wave_r2_perf_and_reload::/) | test(=heap_gate::mounted_authored_tree_heap)
+        | test(/::projection_selection_flush_layout_and_extraction_/)))
+    | (package(=fret-host) & test(/(cross_component_stress|companion_window_mounts_alongside_native_text)/))
+"""
+test-group = "heavy-layout"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    (package(=fret-compiler) & (
+        (binary(=registries) & test(/^registry_stories::/))
+        | (binary(=hir_sema) & test(/(::registries$|official_registries)/))
+        | (binary(=pipeline) & test(/^streaming::official_/))))
+"""
+test-group = "heavy-registry"
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 [[profile.default.overrides]]
@@ -52,22 +98,43 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 [profile.fast]
 inherits = "default"
 default-filter = """
-    not ((package(=fret-wgpu) & binary(=pixel_tests))
-    | (package(=fret-wgpu) & binary(=gpu_regressions))
-    | (package(=fret-wgpu) & binary(=vello_layer))
-    | (package(=fret-host) & binary(=engine_embedding_contract))
-    | (package(=fret-host) & binary(=wave6_multisurface))
-    | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
-    | (package(=fret-host) & kind(=lib)
-        & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
-    | (package(=fret-host) & kind(=example) & (binary(=editor) | binary(=gallery)))
-    | (package(=fret-data) & binary(=integration) & test(/^wave_r2_perf_and_reload::/))
-    | (package(=fret-a11y) & binary(=suite)
-        & test(=virtual_row_pool::scrolling_ten_thousand_rows_reuses_mounts_and_retires_the_recycled_identity))
-    | (package(=fret-base) & binary(=controls)
-        & (test(=selection_commands::virtual_listbox_reuses_mounts_and_retires_stale_actions_across_ten_thousand_rows)
-        | test(=tree_catalog::skin::replacement_skin_scrolls_ten_thousand_rows_with_persistent_slots)))
-    | (package(=fret-compiler) & binary(=registries) & test(/^registry_stories::/)))
+    not (
+    (package(=fret-wgpu) & (
+        binary(=pixel_tests) | binary(=gpu_regressions) | binary(=vello_layer)
+        | (kind(=lib) & (
+            test(/^renderer::backdrop::(tests::|equal_root_prefix_and_layer_targets_)/)
+            | test(/::(a_thousand_staged_projections_|one_completion_fence_|pure_quad_and_text_compiles_)/)
+            | test(/::(builtin_pipelines_compile_with_dx12_fxc|studio_materials_prepare_hdr_draws_)/)
+            | test(/::conversion_reuses_dirty_layer_buckets_until_reset$/)))))
+    | (package(=fret-driver) & kind(=lib) & (
+        test(/^surface::(lifecycle_tests|gpu::error_scope_tests)::/)
+        | test(/::gpu_sync_reuses_backing_and_replays_on_a_new_device$/)))
+    | (package(=fret-host) & (
+        binary(=engine_embedding_contract) | binary(=wave6_multisurface)
+        | (binary(=phantom_hud) & test(/(gpu_offscreen_capture|glass_samples_the_scene_in_authored_order)$/))
+        | (binary(=inline_peek) & test(/gpu_inline_peek_parity$/))
+        | (kind(=lib) & (
+            test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::redraw))::/)
+            | test(/::(dock_focus_rings_stay_out_|gpu_offscreen_capture_drains_|idle_status_is_coalesced_)/)))
+        | (kind(=example) & (
+            test(/::(v01_rotation_edit_changes_viewport_pixels_|editor_scene_redraws_|editor_picker_paints_)/)
+            | test(/::(unbounded_clamp_stories_|multi_dpi_preserves_|code_view_uses_the_gallery_font_|code_editable_sandbox_)/)
+            | test(/::(gpu_batched_grid_|gpu_wire_miter_|gpu_frame_has_nearest_water_|streamed_controls_keep_draft_)/)))))
+    | (package(/^(fret-a11y|fret-base|fret-core|fret-data|fret-host)$/)
+        & test(/(ten_thousand|hundred_thousand|five_thousand|_100k|_10k)/))
+    | (package(=fret-base) & (
+        (binary(=controls) & test(/^compound_studio_s1::tree_view_warm_scroll_/))
+        | (binary(=waves) & test(/::(t04_one_leaf_publication_|semantic_actions_across_local_focus_traps::)/))))
+    | (package(=fret-core) & (binary(=authored_tree_heap) | test(/::color_and_theme_changes_preserve_warm_index_/)))
+    | (package(=fret-data) & binary(=integration) & (
+        test(/^wave_r2_perf_and_reload::/) | test(=heap_gate::mounted_authored_tree_heap)
+        | test(/::projection_selection_flush_layout_and_extraction_/)))
+    | (package(=fret-host) & test(/(cross_component_stress|companion_window_mounts_alongside_native_text)/))
+    | (package(=fret-compiler) & (
+        (binary(=registries) & test(/^registry_stories::/))
+        | (binary(=hir_sema) & test(/(::registries$|official_registries)/))
+        | (binary(=pipeline) & test(/^streaming::official_/))))
+    | (package(=fret-host) & kind(=example) & (binary(=editor) | binary(=gallery))))
 """
 slow-timeout = { period = "20s", terminate-after = 4 }
 
@@ -83,13 +150,26 @@ inherits = "ci"
 
 [[profile.ci-sw-gpu.overrides]]
 filter = """
-    (package(=fret-wgpu) & binary(=pixel_tests))
-    | (package(=fret-wgpu) & binary(=gpu_regressions))
-    | (package(=fret-wgpu) & binary(=vello_layer))
-    | (package(=fret-host) & binary(=engine_embedding_contract))
-    | (package(=fret-host) & binary(=wave6_multisurface))
-    | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
-    | (package(=fret-host) & kind(=lib)
-        & test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::(redraw|accessibility)))::/))
+    (package(=fret-wgpu) & (
+        binary(=pixel_tests) | binary(=gpu_regressions) | binary(=vello_layer)
+        | (kind(=lib) & (
+            test(/^renderer::backdrop::(tests::|equal_root_prefix_and_layer_targets_)/)
+            | test(/::(a_thousand_staged_projections_|one_completion_fence_|pure_quad_and_text_compiles_)/)
+            | test(/::(builtin_pipelines_compile_with_dx12_fxc|studio_materials_prepare_hdr_draws_)/)
+            | test(/::conversion_reuses_dirty_layer_buckets_until_reset$/)))))
+    | (package(=fret-driver) & kind(=lib) & (
+        test(/^surface::(lifecycle_tests|gpu::error_scope_tests)::/)
+        | test(/::gpu_sync_reuses_backing_and_replays_on_a_new_device$/)))
+    | (package(=fret-host) & (
+        binary(=engine_embedding_contract) | binary(=wave6_multisurface)
+        | (binary(=phantom_hud) & test(/(gpu_offscreen_capture|glass_samples_the_scene_in_authored_order)$/))
+        | (binary(=inline_peek) & test(/gpu_inline_peek_parity$/))
+        | (kind(=lib) & (
+            test(/^session::(gpu::tests|window::presenter::native_gpu_window|driver::redraw::(native_gpu_submission|native_frame::redraw))::/)
+            | test(/::(dock_focus_rings_stay_out_|gpu_offscreen_capture_drains_|idle_status_is_coalesced_)/)))
+        | (kind(=example) & (
+            test(/::(v01_rotation_edit_changes_viewport_pixels_|editor_scene_redraws_|editor_picker_paints_)/)
+            | test(/::(unbounded_clamp_stories_|multi_dpi_preserves_|code_view_uses_the_gallery_font_|code_editable_sandbox_)/)
+            | test(/::(gpu_batched_grid_|gpu_wire_miter_|gpu_frame_has_nearest_water_|streamed_controls_keep_draft_)/)))))
 """
 test-group = "gpu-sw"

@@ -8,7 +8,6 @@ use std::{
     rc::Rc,
 };
 
-#[path = "seams/transactions.rs"]
 mod transactions;
 
 fn band(id: u64, owner: u64, p: BlockPlacement, height: f32) -> BlockBand {
@@ -262,7 +261,5 @@ fn frozen_reverse_z_precedes_selection_preedit_and_snippet_retirement() {
     assert!(f.overlay_hits().is_empty() && f.overview_markers().is_empty());
     assert_eq!(f.regions().code_rect.x, left);
 }
-#[path = "seams/geometry.rs"]
 mod geometry;
-#[path = "seams/routing.rs"]
 mod routing;
