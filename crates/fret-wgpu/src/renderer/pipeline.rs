@@ -1,5 +1,6 @@
 //! Built-in pipeline creation and layer blend states.
 
+use super::prepare::StartupObserver;
 use super::{
     PassTargetKey, WgpuUiRenderer,
     indexed_paint::{IndexedPaint, PaintLayout},
@@ -7,6 +8,9 @@ use super::{
     primitive_shader::{GRADIENT, IMAGE, PRIMITIVE_SHADER_PRELUDE, RASTER_TILE},
 };
 use crate::debug_labels;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod workers;
 use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
 use fret_render::{BlendMode, FRAME_SHADER_PRELUDE};
 use std::sync::OnceLock;
@@ -99,14 +103,15 @@ impl PipelineSet {
         renderer: &mut WgpuUiRenderer,
         target: PassTargetKey,
         used: UsedPipelines,
-        observer: super::Observer<'_>,
-    ) {
+        startup: Option<StartupObserver<'_>>,
+    ) -> Result<(), super::RenderError> {
+        let observer = startup.map(StartupObserver::get);
         let set = renderer.pipelines.entry(target).or_default();
         let missing = set.slots().map(|(bit, slot, index, entry)| {
             (used.has(bit) && slot.get().is_none()).then_some((bit, index, entry))
         });
         if missing.iter().all(Option::is_none) {
-            return;
+            return Ok(());
         }
         // Resolve all shared modules and layouts on the caller before borrowing the slots.
         let shaders = &renderer.shaders;
@@ -128,15 +133,12 @@ impl PipelineSet {
                 ),
                 _ => (layout, BuiltinShaders::SOURCES[index].2),
             };
-            Some(RenderPipelineSpec {
+            Some(BuiltinPipeline {
                 label,
-                layout,
-                module,
+                layout: layout.clone(),
+                module: module.clone(),
                 target,
-                vertex_entry: "vs_main",
                 fragment_entry,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                constants: coverage_constants(target),
             })
         });
         let device = &renderer.device;
@@ -148,27 +150,16 @@ impl PipelineSet {
         let mut jobs = Vec::with_capacity(missing.iter().flatten().count());
         for ((_, slot, ..), spec) in slots.into_iter().zip(specs) {
             if let Some(spec) = spec {
-                jobs.push((slot, spec));
+                jobs.push((&*slot, spec));
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if jobs.len() >= 2 {
-            // Native error scopes are thread-local. Retry rejected builds under the
-            // caller's scopes so the driver receives validation, OOM and device errors.
-            std::thread::scope(|scope| {
-                let chunk_size = jobs.len().div_ceil(4);
-                for chunk in jobs.chunks_mut(chunk_size) {
-                    scope.spawn(move || {
-                        for (slot, spec) in chunk {
-                            spec.compile_on_worker(slot, device, cache, observer);
-                        }
-                    });
-                }
-            });
+        workers::compile(&jobs, device, cache, startup, workers::pool)?;
+        #[cfg(target_arch = "wasm32")]
+        for (slot, pipeline) in jobs {
+            slot.get_or_init(|| pipeline.spec().build(device, cache, observer));
         }
-        for (slot, spec) in jobs {
-            slot.get_or_init(|| spec.build(device, cache, observer));
-        }
+        Ok(())
     }
 
     pub(super) fn simple_quad(&self) -> &wgpu::RenderPipeline {
@@ -893,7 +884,9 @@ fn cold_pipeline_workers_share_caller_modules_and_skip_warm_slots() {
     }
     let (adapter, device, _) = super::noop_device();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    let events = Events::default();
+    let events = std::sync::Arc::new(Events::default());
+    let trace: std::sync::Arc<dyn crate::GpuStartupObserver> = events.clone();
+    let observer = Some(StartupObserver::Shared(&trace));
     let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
     let used = UsedPipelines(
         UsedPipelines::QUAD
@@ -903,21 +896,32 @@ fn cold_pipeline_workers_share_caller_modules_and_skip_warm_slots() {
             | UsedPipelines::SPRITE
             | UsedPipelines::EXTERNAL,
     );
-    for _ in 0..2 {
-        PipelineSet::ensure_used(&mut renderer, target, used, Some(&events));
-        assert_eq!(*events.modules.lock().unwrap(), [current().id(); 5]);
-        let pipelines = events.pipelines.lock().unwrap();
-        assert_eq!(pipelines.len(), 6);
-        let threads: std::collections::HashSet<_> = pipelines.iter().copied().collect();
-        assert!((2..=4).contains(&threads.len()));
-        assert!(!threads.contains(&current().id()));
+    let mut worker_ids = std::collections::HashSet::new();
+    for round in 1..=4 {
+        renderer.pipelines.clear();
+        for _ in 0..2 {
+            PipelineSet::ensure_used(&mut renderer, target, used, observer).unwrap();
+            assert_eq!(*events.modules.lock().unwrap(), [current().id(); 5]);
+            let pipelines = events.pipelines.lock().unwrap();
+            assert_eq!(pipelines.len(), round * 6);
+            let threads: std::collections::HashSet<_> =
+                pipelines[(round - 1) * 6..].iter().copied().collect();
+            assert_eq!(threads.len(), 3);
+            assert!(!threads.contains(&current().id()));
+            if worker_ids.is_empty() {
+                worker_ids = threads;
+            } else {
+                assert_eq!(threads, worker_ids);
+            }
+        }
     }
     PipelineSet::ensure_used(
         &mut renderer,
         target,
         UsedPipelines(UsedPipelines::SIMPLE_GLYPH),
-        Some(&events),
-    );
+        observer,
+    )
+    .unwrap();
     assert_eq!(
         events.pipelines.lock().unwrap().last(),
         Some(&current().id())
@@ -951,8 +955,17 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
         .with_depth_format(wgpu::TextureFormat::Depth24Plus)
         .with_depth_write(true);
 
+    let layer_target = renderer.isolated_layer_target();
+    renderer.ensure_filter_stages(layer_target, super::backdrop::FilterStages::ALL, None);
+    let filters = renderer
+        .backdrop_pipelines
+        .as_ref()
+        .unwrap()
+        .for_layer(layer_target);
+    assert_eq!(filters.initialized_stages(), [true; 6]);
+
     for target in [color_target, depth_target] {
-        PipelineSet::ensure_used(&mut renderer, target, UsedPipelines::ALL, None);
+        PipelineSet::ensure_used(&mut renderer, target, UsedPipelines::ALL, None).unwrap();
         for filtered in [false, true] {
             for mode in [
                 BlendMode::SrcOver,
@@ -983,6 +996,30 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
     }
 }
 
+#[derive(Clone)]
+struct BuiltinPipeline {
+    label: &'static str,
+    layout: wgpu::PipelineLayout,
+    module: wgpu::ShaderModule,
+    target: PassTargetKey,
+    fragment_entry: &'static str,
+}
+
+impl BuiltinPipeline {
+    fn spec(&self) -> RenderPipelineSpec<'_> {
+        RenderPipelineSpec {
+            label: self.label,
+            layout: &self.layout,
+            module: &self.module,
+            target: self.target,
+            vertex_entry: "vs_main",
+            fragment_entry: self.fragment_entry,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            constants: coverage_constants(self.target),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct RenderPipelineSpec<'a> {
     pub(super) label: &'static str,
@@ -996,29 +1033,6 @@ pub(super) struct RenderPipelineSpec<'a> {
 }
 
 impl RenderPipelineSpec<'_> {
-    #[cfg(not(target_arch = "wasm32"))]
-    fn compile_on_worker(
-        self,
-        slot: &mut OnceLock<wgpu::RenderPipeline>,
-        device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
-        observer: super::Observer<'_>,
-    ) {
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        slot.get_or_init(|| self.build(device, cache, observer));
-        let errors = [validation.pop(), memory.pop(), internal.pop()];
-        if errors.into_iter().any(|error| {
-            !matches!(
-                super::registry::poll_validation(error),
-                std::task::Poll::Ready(None)
-            )
-        }) {
-            slot.take();
-        }
-    }
-
     pub(super) fn build(
         self,
         device: &wgpu::Device,
@@ -1042,7 +1056,7 @@ impl RenderPipelineSpec<'_> {
                 fragment_entry,
                 target,
             });
-            super::PrepareSpan(observer)
+            super::PrepareSpan(observer, std::marker::PhantomData)
         });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),

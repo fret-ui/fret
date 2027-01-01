@@ -205,6 +205,9 @@ impl<'a> GlyphMaterialDesc<'a> {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RenderError {
+    /// A built-in render pipeline could not be validated on the caller's device.
+    #[error("failed to create built-in pipeline {0}")]
+    PipelineCreation(&'static str),
     /// Custom glyph programs require public text on an unrestricted pass.
     #[error("glyph materials require unrestricted public text")]
     RestrictedGlyphMaterial,
@@ -976,10 +979,23 @@ impl RendererPipelineCache {
 
 type Observer<'a> = Option<&'a dyn crate::GpuStartupObserver>;
 
-/// Ends a startup stage on every exit path, including unwinding.
+/// Ends a startup stage on its originating thread, including during unwinding.
+///
+/// ```compile_fail
+/// fn require_send<T: Send>() {}
+/// require_send::<fret_wgpu::PrepareSpan<'static>>();
+/// ```
+///
+/// ```compile_fail
+/// fn require_sync<T: Sync>() {}
+/// require_sync::<fret_wgpu::PrepareSpan<'static>>();
+/// ```
 #[must_use]
 #[derive(Debug)]
-pub struct PrepareSpan<'a>(&'a dyn crate::GpuStartupObserver);
+pub struct PrepareSpan<'a>(
+    &'a dyn crate::GpuStartupObserver,
+    std::marker::PhantomData<*mut ()>,
+);
 
 impl Drop for PrepareSpan<'_> {
     fn drop(&mut self) {
@@ -1000,7 +1016,7 @@ pub fn prepare_span(
 ) -> Option<PrepareSpan<'_>> {
     observer.map(|observer| {
         observer.prepare_started(stage);
-        PrepareSpan(observer)
+        PrepareSpan(observer, std::marker::PhantomData)
     })
 }
 

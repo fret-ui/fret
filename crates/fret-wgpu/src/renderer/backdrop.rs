@@ -886,9 +886,10 @@ impl BackdropState {
         geometry: &Geometry,
         resources: &[BatchResources],
         revisions: &mut ResourceRevisions,
-        main: PassTargetKey,
+        signature: &super::PrepareSignature,
         observer: super::Observer<'_>,
     ) -> Result<Option<(PassTargetKey, UsedPipelines)>, RenderError> {
+        let main = signature.target;
         self.prefix_materials.clear();
         // Only root draws before a reader of the root scene replay into this attachment.
         let batches = &geometry.batcher.batches;
@@ -938,14 +939,16 @@ impl BackdropState {
                 Draw(DrawPipeline::BgImage(_)) => prefix_used.mark(UsedPipelines::BG_IMAGE),
                 Draw(DrawPipeline::External(_)) => prefix_used.mark(UsedPipelines::EXTERNAL),
                 Draw(DrawPipeline::Glyph(_)) | Draw(DrawPipeline::PrivateGlyph(_)) => {
-                    if matches!(
+                    let distance = matches!(
                         resources[index],
                         BatchResources::Glyph { distance: true, .. }
-                    ) {
-                        prefix_used.mark(UsedPipelines::DISTANCE_GLYPH);
-                    } else {
-                        prefix_used.mark(geometry.instances.raster_kind(batch, &geometry.batcher));
-                    }
+                    );
+                    geometry.mark_glyph_pipeline(
+                        &mut prefix_used,
+                        batch,
+                        distance,
+                        signature.world_space,
+                    );
                 }
                 PreparedOp::Layer(id) => {
                     let layer = &geometry.layers.draws[id as usize];
@@ -1178,6 +1181,16 @@ pub(super) struct BackdropUsage {
     pub(super) filtered_scene_coverage: bool,
 }
 
+impl BackdropUsage {
+    pub(super) fn needs_pipelines(&self) -> bool {
+        self.captures_in_layer
+            || self.coverage
+            || self.scene_layers.contains(&true)
+            || self.scene_masks.contains(&true)
+            || self.filtered_scene_coverage
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FilterStages {
     seed: bool,
@@ -1189,6 +1202,16 @@ pub(super) struct FilterStages {
 }
 
 impl FilterStages {
+    #[cfg(all(test, target_os = "windows"))]
+    pub(super) const ALL: Self = Self {
+        seed: true,
+        reduce: true,
+        gaussian: true,
+        resolve: true,
+        shadow: true,
+        isolate: true,
+    };
+
     pub(super) fn capture(&mut self, draw: BackdropDraw) {
         self.gaussian = true;
         self.reduce |= draw.reductions > 0;
@@ -1342,6 +1365,19 @@ impl BackdropPipelines {
             scene_masks: Default::default(),
             scene_layer: FxHashMap::default(),
         }
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn initialized_stages(&self) -> [bool; 6] {
+        [
+            &self.seed,
+            &self.reduce,
+            &self.gaussian,
+            &self.layer_resolve,
+            &self.layer_shadow,
+            &self.layer_isolate,
+        ]
+        .map(|slot| slot.get().is_some())
     }
 
     fn ensure_stages(
