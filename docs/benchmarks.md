@@ -481,51 +481,56 @@ FRET_BENCH_WARMUP=16 cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo
 
 ## Apple Silicon Metal TBDR offscreen VRAM and tile bandwidth (`tbdr-bench`, Plan 107)
 
-The [tbdr-bench](../benches/fret-bench/src/bin/tbdr_bench.rs) harness (`--features fret`) isolates tile-based deferred renderer (TBDR) offscreen attachment, backdrop copy, and glyph-atlas residency costs on real Apple Silicon Metal hardware (`Apple M4 Pro`, `IntegratedGpu`, `Metal`, `Rgba8Unorm`, quiet host, Rust `1.100.0`, `--release`, `1280 × 720` logical viewport across `1.0×`, `1.5×`, and `2.0×` scale factors):
+The [tbdr-bench](../benches/fret-bench/src/bin/tbdr_bench.rs) harness (`--features fret`) measures synchronous offscreen CPU prepare/encode (`prepare_encode_median_ms`), GPU submit-to-completion (`submit_wait_median_ms`), offscreen attachment memory, backdrop copy bytes, and glyph-atlas residency on real Apple Silicon Metal hardware (`Apple M4 Pro`, `IntegratedGpu`, `Metal`, `Rgba8Unorm`, quiet host, Rust `1.100.0`, `--release`, `8` warm-up frames, `32` measured samples, `1280 × 720` logical viewport across `1.0×`, `1.5×`, and `2.0×` scale factors):
 
-- **`TBDR-Inline`**: 16 opaque cards drawn directly into the main pass (`0` offscreen layers, `0` backdrop copies).
-- **`TBDR-External`**: same cards plus an external host-published `rt://` render-target texture (`0` extra offscreen passes).
-- **`TBDR-Backdrop-{1,4,8,16}`**: 1, 4, 8, or 16 frosted-glass cards using `BackdropBlur` (`sigma = 10 dp`), reporting deterministic `FrameStats` counters (`draw_calls`, `layer_pass_count`, `filter_pass_count`, `peak_offscreen_attachment_bytes`, `backdrop_copy_bytes`, `pass_pixel_traffic`).
-- **`TBDR-CJK-Atlas-{Compact,Balanced,Desktop}`**: 384 unique CJK glyphs rasterized from the system CJK font (`Hiragino Sans GB`) at `1.5×` (`1920 × 1080`) and `2.0×` (`2560 × 1440`) under each `GlyphAtlasMemoryPreset` (`Compact` 512 px pages, `Balanced` 1024 px pages, `Desktop` 1024 px pages).
+- **`TBDR-Inline`**: 2,000 rounded bordered cards (`0` offscreen layers, `0` backdrop copies) plus 256 short labels (`"Item 042"`).
+- **`TBDR-External`**: 1 full-screen caller-owned `Rgba8Unorm` external render-target texture (`3.52 / 7.91 / 14.06 MiB` at `1.0× / 1.5× / 2.0×`; texture production is outside the UI pass) composited beneath 128 translucent HUD cards and 128 `"HUD Panel"` labels (`0` extra renderer offscreen layers).
+- **`TBDR-Backdrop-0` (matched control)** vs **`TBDR-Backdrop-{1,4,8,16}`**: 64 background cards plus translucent foreground cards using identical geometry and text; `TBDR-Backdrop-0` draws 16 translucent cards with **no** `BackdropBlur`, while `TBDR-Backdrop-{1,4,8,16}` add `1, 4, 8, or 16` `BackdropBlur` commands (`radius = 16 dp`, initial logical `sigma = 8 dp`, `opacity = 0.92`, `saturation = 1.2`).
+- **`TBDR-CJK-Atlas-{Compact,Balanced,Desktop}`**: 30 mixed CJK + ASCII text rows across 6 font sizes (`11–26 px`) shaped with the system CJK font (`Hiragino Sans GB`) at `1.5×` (`1920 × 1080`) and `2.0×` (`2560 × 1440`) under each `RenderBudgetPreset` (`Compact` 512 px pages, `Balanced` 1024 px pages, `Desktop` 1024 px pages), summing warm-up rasterizations across all 8 warm-up frames until steady-state `rasterizations = 0` and `deferred = 0`.
 
-### Offscreen attachment & backdrop scaling (Apple M4 Pro, Metal, `--release`)
+### Offscreen attachment & backdrop scaling (Apple M4 Pro, Metal, `--release`, 32 samples)
 
-| Workload | Scale (physical px) | p50 / p95 | `draw_calls` | Layer / filter passes | Peak offscreen | Backdrop copy | Peak VRAM est. | Pass pixel traffic |
+| Workload | Scale (physical px) | Total p50 / p95 | Prep / Submit-wait p50 | `draw_calls` | Layer / filter passes | Peak offscreen | Ext. tex / Backdrop copy | Pass pixel traffic |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `TBDR-Inline` | 1.0× (`1280×720`) | 0.702 / 0.942 ms | 2 | 0 / 0 | 0.00 MiB | 0.00 MiB | 1.00 MiB | 0.92 Mpx |
-| `TBDR-External` | 1.0× (`1280×720`) | 0.784 / 0.990 ms | 3 | 0 / 0 | 0.00 MiB | 0.00 MiB | 1.00 MiB | 0.92 Mpx |
-| `TBDR-Backdrop-1` | 1.0× (`1280×720`) | 1.284 / 1.354 ms | 5 | 1 / 3 | 4.45 MiB | 3.77 MiB | 5.45 MiB | 2.88 Mpx |
-| `TBDR-Backdrop-4` | 1.0× (`1280×720`) | 2.196 / 2.880 ms | 17 | 4 / 12 | 7.27 MiB | 4.54 MiB | 8.27 MiB | 6.00 Mpx |
-| `TBDR-Backdrop-8` | 1.0× (`1280×720`) | 2.092 / 2.794 ms | 33 | 8 / 24 | 11.02 MiB | 5.57 MiB | 12.02 MiB | 10.16 Mpx |
-| `TBDR-Backdrop-16` | 1.0× (`1280×720`) | 4.042 / 5.375 ms | 65 | 16 / 48 | 18.52 MiB | 7.62 MiB | 19.52 MiB | 18.47 Mpx |
-| `TBDR-Inline` | 1.5× (`1920×1080`) | 0.584 / 0.778 ms | 2 | 0 / 0 | 0.00 MiB | 0.00 MiB | 1.00 MiB | 2.07 Mpx |
-| `TBDR-External` | 1.5× (`1920×1080`) | 0.441 / 0.699 ms | 3 | 0 / 0 | 0.00 MiB | 0.00 MiB | 1.00 MiB | 2.07 Mpx |
-| `TBDR-Backdrop-1` | 1.5× (`1920×1080`) | 0.726 / 0.840 ms | 5 | 1 / 4 | 9.32 MiB | 8.51 MiB | 10.32 MiB | 6.45 Mpx |
-| `TBDR-Backdrop-8` | 1.5× (`1920×1080`) | 2.522 / 3.205 ms | 33 | 8 / 32 | 19.16 MiB | 12.65 MiB | 20.16 MiB | 22.53 Mpx |
-| `TBDR-Backdrop-16` | 1.5× (`1920×1080`) | 5.200 / 5.379 ms | 65 | 16 / 64 | 30.41 MiB | 17.39 MiB | 31.41 MiB | 40.90 Mpx |
-| `TBDR-Inline` | 2.0× (`2560×1440`) | **0.700 / 0.823 ms** | **2** | 0 / 0 | **0.00 MiB** | **0.00 MiB** | 1.00 MiB | 3.69 Mpx |
-| `TBDR-External` | 2.0× (`2560×1440`) | **0.849 / 1.097 ms** | **3** | 0 / 0 | **0.00 MiB** | **0.00 MiB** | 1.00 MiB | 3.69 Mpx |
-| `TBDR-Backdrop-1` | 2.0× (`2560×1440`) | 1.315 / 1.496 ms | 5 | 1 / 4 | 16.88 MiB | 15.09 MiB | 17.88 MiB | 11.44 Mpx |
-| `TBDR-Backdrop-4` | 2.0× (`2560×1440`) | 1.668 / 1.811 ms | 17 | 4 / 16 | 25.31 MiB | 18.16 MiB | 26.31 MiB | 23.66 Mpx |
-| `TBDR-Backdrop-8` | 2.0× (`2560×1440`) | 2.871 / 3.733 ms | 33 | 8 / 32 | 36.56 MiB | 22.26 MiB | 37.56 MiB | 39.95 Mpx |
-| `TBDR-Backdrop-16` | 2.0× (`2560×1440`) | **5.463 / 6.172 ms** | 65 | 16 / 64 | **59.06 MiB** | **30.46 MiB** | **60.06 MiB** | **72.54 Mpx** |
+| `TBDR-Inline` | 1.0× (`1280×720`) | 0.755 / 0.816 ms | 0.005 / 0.749 ms | 2 | 0 / 0 | 0.00 MiB | 0.00 / 0.00 MiB | 0.92 Mpx |
+| `TBDR-External` | 1.0× (`1280×720`) | 0.861 / 0.911 ms | 0.006 / 0.859 ms | 3 | 0 / 0 | 0.00 MiB | 3.52 / 0.00 MiB | 0.92 Mpx |
+| `TBDR-Backdrop-0` | 1.0× (`1280×720`) | 0.926 / 0.979 ms | 0.006 / 0.924 ms | 2 | 0 / 0 | 0.00 MiB | 0.00 / 0.00 MiB | 0.92 Mpx |
+| `TBDR-Backdrop-1` | 1.0× (`1280×720`) | 0.916 / 1.343 ms | 0.006 / 0.910 ms | 5 | 1 / 3 | 4.45 MiB | 0.00 / 3.77 MiB | 2.88 Mpx |
+| `TBDR-Backdrop-4` | 1.0× (`1280×720`) | 1.102 / 1.401 ms | 0.013 / 1.089 ms | 17 | 4 / 12 | 7.27 MiB | 0.00 / 4.54 MiB | 6.00 Mpx |
+| `TBDR-Backdrop-8` | 1.0× (`1280×720`) | 2.143 / 2.381 ms | 0.025 / 2.115 ms | 33 | 8 / 24 | 11.02 MiB | 0.00 / 5.57 MiB | 10.16 Mpx |
+| `TBDR-Backdrop-16` | 1.0× (`1280×720`) | 4.071 / 4.544 ms | 0.037 / 4.023 ms | 65 | 16 / 48 | 18.52 MiB | 0.00 / 7.62 MiB | 18.47 Mpx |
+| `TBDR-Inline` | 1.5× (`1920×1080`) | 0.548 / 0.767 ms | 0.002 / 0.546 ms | 2 | 0 / 0 | 0.00 MiB | 0.00 / 0.00 MiB | 2.07 Mpx |
+| `TBDR-External` | 1.5× (`1920×1080`) | 0.450 / 0.547 ms | 0.002 / 0.448 ms | 3 | 0 / 0 | 0.00 MiB | 7.91 / 0.00 MiB | 2.07 Mpx |
+| `TBDR-Backdrop-0` | 1.5× (`1920×1080`) | 0.487 / 0.575 ms | 0.002 / 0.485 ms | 2 | 0 / 0 | 0.00 MiB | 0.00 / 0.00 MiB | 2.07 Mpx |
+| `TBDR-Backdrop-1` | 1.5× (`1920×1080`) | 0.652 / 0.689 ms | 0.005 / 0.647 ms | 5 | 1 / 4 | 9.32 MiB | 0.00 / 8.51 MiB | 6.45 Mpx |
+| `TBDR-Backdrop-8` | 1.5× (`1920×1080`) | 2.787 / 3.507 ms | 0.028 / 2.751 ms | 33 | 8 / 32 | 19.16 MiB | 0.00 / 12.65 MiB | 22.53 Mpx |
+| `TBDR-Backdrop-16` | 1.5× (`1920×1080`) | 5.407 / 5.942 ms | 0.069 / 5.346 ms | 65 | 16 / 64 | 30.41 MiB | 0.00 / 17.39 MiB | 40.90 Mpx |
+| `TBDR-Inline` | 2.0× (`2560×1440`) | **0.701 / 0.807 ms** | 0.002 / 0.699 ms | **2** | 0 / 0 | **0.00 MiB** | 0.00 / 0.00 MiB | 3.69 Mpx |
+| `TBDR-External` | 2.0× (`2560×1440`) | **0.708 / 0.775 ms** | 0.005 / 0.701 ms | **3** | 0 / 0 | **0.00 MiB** | **14.06** / 0.00 MiB | 3.69 Mpx |
+| `TBDR-Backdrop-0` | 2.0× (`2560×1440`) | **0.755 / 0.838 ms** | 0.004 / 0.753 ms | **2** | 0 / 0 | **0.00 MiB** | 0.00 / 0.00 MiB | 3.69 Mpx |
+| `TBDR-Backdrop-1` | 2.0× (`2560×1440`) | 0.949 / 1.064 ms | 0.005 / 0.942 ms | 5 | 1 / 4 | 16.88 MiB | 0.00 / 15.09 MiB | 11.44 Mpx |
+| `TBDR-Backdrop-4` | 2.0× (`2560×1440`) | 1.650 / 1.799 ms | 0.015 / 1.636 ms | 17 | 4 / 16 | 25.31 MiB | 0.00 / 18.16 MiB | 23.66 Mpx |
+| `TBDR-Backdrop-8` | 2.0× (`2560×1440`) | 2.810 / 3.721 ms | 0.026 / 2.783 ms | 33 | 8 / 32 | 36.56 MiB | 0.00 / 22.26 MiB | 39.95 Mpx |
+| `TBDR-Backdrop-16` | 2.0× (`2560×1440`) | **5.211 / 5.486 ms** | 0.056 / **5.159 ms** | 65 | 16 / 64 | **59.06 MiB** | 0.00 / **30.46 MiB** | **72.54 Mpx** |
 
-### High-DPI CJK glyph-atlas presets (384 unique glyphs, Apple M4 Pro Metal)
+### High-DPI CJK+ASCII glyph-atlas presets (`Hiragino Sans GB`, Apple M4 Pro Metal)
 
-| Preset | Scale (physical px) | p50 / p95 | `draw_calls` | Atlas pages | Atlas bytes | Cold glyphs | Evictions |
+Warm-up rasterizations sum all `(glyph, size)` strikes rasterized during the 8 warm-up frames before steady-state reaches `0` rasterizations and `0` deferred glyphs (`0` cumulative evictions and `0` budget-dropped glyphs across every row).
+
+| `RenderBudgetPreset` | Scale (physical px) | Total p50 / p95 | `draw_calls` | Atlas pages | Atlas bytes | Warm-up rasterizations | Total evictions / deferred |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `Compact` | 1.5× (`1920×1080`) | 0.225 / 0.679 ms | 4 | 3 | 0.75 MiB | 384 | 0 |
-| `Balanced` | 1.5× (`1920×1080`) | 0.374 / 0.885 ms | **1** | **1** | 1.00 MiB | 384 | 0 |
-| `Desktop` | 1.5× (`1920×1080`) | 0.369 / 0.734 ms | **1** | **1** | 1.00 MiB | 384 | 0 |
-| `Compact` | 2.0× (`2560×1440`) | 0.429 / 0.795 ms | 4 | 3 | 0.75 MiB | 384 | 0 |
-| `Balanced` | 2.0× (`2560×1440`) | **0.457 / 0.856 ms** | **1** | **1** | 1.00 MiB | 384 | 0 |
-| `Desktop` | 2.0× (`2560×1440`) | 0.443 / 0.736 ms | **1** | **1** | 1.00 MiB | 384 | 0 |
+| `Compact` | 1.5× (`1920×1080`) | 0.235 / 0.789 ms | 4 | 3 | 0.75 MiB | 849 | 0 / 0 |
+| `Balanced` | 1.5× (`1920×1080`) | 0.364 / 0.679 ms | **1** | **1** | 1.00 MiB | 849 | 0 / 0 |
+| `Desktop` | 1.5× (`1920×1080`) | 0.357 / 0.703 ms | **1** | **1** | 1.00 MiB | 849 | 0 / 0 |
+| `Compact` | 2.0× (`2560×1440`) | 0.320 / 0.784 ms | 3 | 3 | 0.75 MiB | 904 | 0 / 0 |
+| `Balanced` | 2.0× (`2560×1440`) | **0.410 / 0.446 ms** | **1** | **1** | 1.00 MiB | 904 | 0 / 0 |
+| `Desktop` | 2.0× (`2560×1440`) | 0.418 / 0.786 ms | **1** | **1** | 1.00 MiB | 904 | 0 / 0 |
 
 ### TBDR budget & fallback guidance
 
-- **Inline and external `rt://` surfaces are essentially free on Apple Silicon TBDR**: even at 2× Retina (`2560 × 1440`), both stay under `1.1 ms` p95 with `0 MiB` transient offscreen memory and `3.69 Mpx` single-pass traffic.
-- **Cap concurrent `BackdropBlur` surfaces**: each distinct frosted region adds a tile-flush copy + 4 separable filter passes (`~2.8–3.8 MiB` offscreen memory and `~4.1 Mpx` pass traffic at 2×). At 16 simultaneous frosted cards on 2× Retina, backdrop blur alone consumes `6.17 ms` p95 (~74% of an 8.33 ms 120 Hz frame), `59.06 MiB` of offscreen attachments, and `72.54 Mpx` (`19.7×` inline traffic). Keep active blurred overlays at `<= 4` on 120 Hz ProMotion/Retina displays (or `<= 8` at 60 Hz), and fall back to tinted translucent fills on dense card grids without adding extra built-in shaders.
-- **Default to `GlyphAtlasMemoryPreset::Balanced` on Apple Silicon**: 384 high-DPI CJK glyphs fit inside a single 1 MiB page with `1` draw call and `0` evictions (`Compact` saves `256 KiB` at the cost of splitting into 3 pages / 4 draws).
+- **Inline draws and external-texture sampling stay sub-millisecond**: even at 2× Retina (`2560 × 1440`), `TBDR-Inline` (`2,000` cards + `256` labels) and `TBDR-External` (`128` HUD cards over a `14.06 MiB` caller-owned texture) complete submit-to-wait in `0.70 ms` p50 with `0 MiB` extra renderer offscreen layers (the caller still budgets the external texture's own VRAM and producer pass).
+- **Cap concurrent `BackdropBlur` surfaces against the matched control**: comparing `TBDR-Backdrop-0` (`0.753 ms` submit-wait, `0 MiB` offscreen, `3.69 Mpx`) to `TBDR-Backdrop-16` (`5.159 ms` submit-wait, `59.06 MiB` offscreen, `30.46 MiB` backdrop copies, `72.54 Mpx`) isolates a **`+4.41 ms`** incremental GPU submit-wait cost and **`19.7×`** pixel traffic for 16 concurrent `radius = 16 dp` blurs at 2× Retina (`CPU prepare/encode` is only `0.056 ms`). Keep active blurred surfaces at `<= 4` on 120 Hz ProMotion/Retina displays (`+0.88 ms` over control, `25.31 MiB` offscreen) or `<= 8` at 60 Hz (`+2.03 ms`, `36.56 MiB`), and fall back to tinted translucent fills on dense card grids without adding built-in shaders.
+- **Default to `RenderBudgetPreset::Balanced` on Apple Silicon**: 849–904 high-DPI CJK+ASCII `(glyph, size)` strikes settle into a single `1.00 MiB` page with `1` draw call and `0` evictions (`Compact` saves `256 KiB` at the cost of splitting into 3 pages / 3–4 draws).
 
 ### Reproduce the TBDR benchmark run
 
@@ -535,19 +540,19 @@ cargo +1.100.0 run --manifest-path benches/fret-bench/Cargo.toml --release --fea
 
 ## Accessibility incremental projection benchmarks (`a11y-bench`, Plan 107)
 
-The [a11y-bench](../benches/fret-bench/src/bin/a11y_bench.rs) harness (`--features fret`) measures `fret-a11y` + `accesskit_consumer::Tree` on a 39,014-node UI tree (13 scrollable sections × 1,000 composite rows = 52,043 AccessKit nodes) before and after [Plan 107](plans/107-incremental-a11y-apple-metal-tbdr-and-semver.md) Track A (`FxHash` internal maps, reusable `ProjectionScratch`, unchanged-node shell diff elision, `65,536`-entry lazy `A11yCursor` history, and opt-in two-phase budgeted post-activation subtree admission).
+The [a11y-bench](../benches/fret-bench/src/bin/a11y_bench.rs) harness (`--features fret`) measures isolated **projection + `accesskit_consumer::Tree` update ticks** (excluding tree setup and layout) on a 39,014-node UI tree (13 scrollable sections × 1,000 composite rows = 52,043 initial AccessKit nodes) before and after [Plan 107](plans/107-incremental-a11y-apple-metal-tbdr-and-semver.md) Track A (`FxHash` internal maps, reusable `ProjectionScratch`, unchanged-node shell diff elision, `65,536`-entry lazy `A11yCursor` history, and opt-in two-phase budgeted post-activation subtree admission).
 
-### 39k-node accessibility before vs. after (Apple M4 Pro, `--release`, quiet host)
+### 39k-node accessibility projection ticks before vs. after (Apple M4 Pro, `--release`, quiet host)
 
-| Scenario | Pre-Plan 107 (`4,096` cursor) | Post-Plan 107 (`65,536` cursor + Track A) | Improvement |
+| Scenario | Pre-Plan 107 (`4,096` cursor) | Post-Plan 107 (`65,536` cursor + Track A) | Outcome |
 | --- | ---: | ---: | --- |
-| `A11y-39k-IdleOff` | 0.042 ms (`0` allocs, `0` nodes) | **0.038 ms** (`0` allocs, `0` nodes) | Zero idle overhead preserved |
-| `A11y-39k-InitialActivate` (52,043 nodes) | 149.223 ms (`958,859` allocs) | **130.614 ms** (`958,785` allocs) | **1.14×** faster; complete synchronous initial tree |
-| `A11y-39k-ScrollSteady` | 0.030 ms (`24` allocs, `2` nodes) | 0.048 ms (`24` allocs, `2` nodes) | Sub-50 µs steady incremental tick |
-| `A11y-39k-TabSwitch-6k` (6,000 ops) | 161.677 ms (`684,661` allocs, `40,042` emitted) | **13.969 ms** (`78,201` allocs, `4,003` emitted) | **11.57× faster**; **8.76×** fewer allocs; **10.0×** fewer emitted nodes |
-| `A11y-39k-Burst-10k` (10,000 mutations) | 180.737 ms (`669,602` allocs, `39,041` emitted) | **22.760 ms** (`70,085` allocs, `10,000` emitted) | **7.94× faster**; **9.55×** fewer allocs; **3.90×** fewer emitted nodes |
-| `A11y-39k-TabSwitch-6k-Budget512` | — (161.677 ms single-frame stall) | **5.181 ms max frame** (`6` frames, `15.403 ms` total, `5,002` emitted) | **31.2× lower peak frame stall** (fits 120 Hz `< 8.33 ms`) |
-| `A11y-39k-Overflow-70k` (`> 65,536` fallback) | — (`39,041` emitted on 10k overflow) | **128.801 ms** (`570,842` allocs, **`13,001` emitted**) | **3.0× fewer emitted nodes** on full rebuild via unchanged-shell elision |
+| `A11y-39k-IdleOff` | 0.042 ms (`0` allocs, `0` emitted) | **0.056 ms** (`0` allocs, `0` emitted) | Zero idle allocation preserved |
+| `A11y-39k-InitialActivate` (`52,043` live) | 149.223 ms (`958,859` allocs) | **136.058 ms** (`958,784` allocs) | **1.10×** faster; complete synchronous initial tree |
+| `A11y-39k-ScrollSteady` (`52,043` live) | 0.030 ms (`24` allocs, `2` emitted) | **0.030 ms** (`24` allocs, `2` emitted) | Sub-35 µs steady incremental tick |
+| `A11y-39k-TabSwitch-6k` (6,000 ops) | 161.677 ms (`684,661` allocs, `40,042` emitted) | **14.757 ms** (`78,201` allocs, `4,003` emitted) | **10.96× faster**; **8.76×** fewer allocs; **10.0×** fewer emitted nodes |
+| `A11y-39k-Burst-10k` (10,000 mutations) | 180.737 ms (`669,602` allocs, `39,041` emitted) | **23.637 ms** (`70,085` allocs, `10,000` emitted) | **7.65× faster**; **9.55×** fewer allocs; **3.90×** fewer emitted nodes |
+| `A11y-39k-TabSwitch-6k-Budget512` | — (161.677 ms unbudgeted tick) | **5.648 ms max tick** (`6` ticks, `19.625 ms` total, `max_upd = 1,024`, `5,002` emitted) | **28.6× lower peak projection tick** (leaves headroom inside 120 Hz frame pacing) |
+| `A11y-39k-Overflow-70k` (`> 65,536` fallback) | — | **131.119 ms** (`570,842` allocs, **`13,001` emitted** / `52,041` live) | **75.0%** of live nodes elided on true overflow rebuild via unchanged-shell diffing |
 
 ### Reproduce the accessibility benchmark run
 
