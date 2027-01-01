@@ -69,7 +69,7 @@ fn trigger_count(store: &DataStore, actions: &[UiAction], expected: &str) -> usi
 
 fn wake_demand(tree: &UiTree, root: NodeId) -> WakeDemand {
     tree.surface_wake_demand(root, tree.frame_monotonic_ns())
-        .demand
+        .demand()
 }
 
 fn send_event(
@@ -447,12 +447,7 @@ export component Main() {
         &mut store,
         mounted.root(),
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: opt_help,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(opt_help, SemanticsActions::ACTIVATE, sem_id, None),
     );
     assert!(dispatch.handled);
     let actions = flush_all(&mut base, &mut tree, &mut store, &mut mounted);
@@ -568,12 +563,7 @@ export component Main() {
         &mut store,
         mounted.root(),
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: btn_a,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(btn_a, SemanticsActions::ACTIVATE, sem_id, None),
     );
     assert!(dispatch.handled);
     flush_all(&mut base, &mut tree, &mut store, &mut mounted);
@@ -1005,12 +995,12 @@ export component Main() {
                             &mut store,
                             mounted.root(),
                             SeatId::PRIMARY,
-                            SemanticActionRequest {
-                                target: run,
+                            SemanticActionRequest::from_parts(
+                                run,
+                                SemanticsActions::ACTIVATE,
                                 semantics_id,
-                                action: SemanticsActions::ACTIVATE,
-                                numeric: None
-                            }
+                                None
+                            )
                         )
                         .handled
                     );

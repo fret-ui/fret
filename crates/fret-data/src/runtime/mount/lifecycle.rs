@@ -151,7 +151,7 @@ impl NodeLifecycle {
         }
         if tables
             .inspected_node
-            .is_some_and(|stamp| stamp.node == id && !stamp.is_live_in(ctx.tree))
+            .is_some_and(|stamp| stamp.node() == id && !stamp.is_live_in(ctx.tree))
         {
             tables.inspected_node = None;
         }

@@ -58,7 +58,7 @@ pub(super) fn projection(
     let status = status(ui, node).expect("live editor");
     let tree = &ui.tree;
     let query = geometry.and_then(|g| g.ime_query(tree));
-    let caret = query.as_ref().map(|q| q.cursor_area).unwrap_or_default();
+    let caret = query.as_ref().map(|q| q.cursor_area()).unwrap_or_default();
     if status.is_protected() {
         return TextInputProjection::Protected(ProtectedTextInputProjection::new(
             status.stamp(),
@@ -80,7 +80,7 @@ pub(super) fn projection(
         edit.config().is_some_and(|c| c.multiline),
         status.is_readonly(),
     )
-    .with_geometry(caret, None, query.is_some_and(|q| q.clipped));
+    .with_geometry(caret, None, query.is_some_and(|q| q.clipped()));
     if let Some(target) = edit.composition_target_utf16() {
         p = p.with_committed_target(target);
         if let Some(mark) = tree.marked_range_utf16(node) {
@@ -121,7 +121,7 @@ impl HostedSurface {
         let Some(mark) = &self.native_preedit else {
             return &[];
         };
-        if mark.occupant.node == node
+        if mark.occupant.node() == node
             && mark.occupant.is_live_in(&self.tree)
             && self.tree.text_ime_epoch(node) == Some(mark.epoch)
             && self

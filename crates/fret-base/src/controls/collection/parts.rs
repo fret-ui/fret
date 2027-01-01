@@ -402,7 +402,7 @@ impl BaseRuntime {
                     continue;
                 };
                 let Some(fret_data::patch::VirtualItemKey::Row(key)) =
-                    mount.virtual_item_key(tree, lease.occupant().node)
+                    mount.virtual_item_key(tree, lease.occupant().node())
                 else {
                     continue;
                 };
@@ -678,7 +678,8 @@ impl BaseRuntime {
             self.reproject_wrapped_popup(tree, old, Some(id));
         }
         if let Some(target) = next
-            && (previous != Some(target) || !self.wrapped_popup_matches_current(tree, target.node))
+            && (previous != Some(target)
+                || !self.wrapped_popup_matches_current(tree, target.node()))
         {
             self.reproject_wrapped_popup(tree, target, Some(id));
         }
@@ -1055,7 +1056,7 @@ impl BaseRuntime {
                         ),
                     )
                 },
-                |request| (request.origin.surface.node, request.seat),
+                |request| (request.origin.surface.node(), request.seat),
             );
             let transaction = request.map(|request| request.origin.key);
             let admitted_tx = request

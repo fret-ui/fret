@@ -878,13 +878,13 @@ extern shown: Bool"#,
                 pump(&mut ui, 100);
                 let now = ui.tree.frame_monotonic_ns();
                 assert_eq!(
-                    ui.tree.surface_wake_demand(ui.root(), now).demand,
+                    ui.tree.surface_wake_demand(ui.root(), now).demand(),
                     fret_core::WakeDemand::Parked
                 );
                 assert_eq!(
                     ui.base
                         .surface_timer_wake_demand(&ui.tree, ui.root(), now)
-                        .demand,
+                        .demand(),
                     fret_core::WakeDemand::Parked
                 );
             }

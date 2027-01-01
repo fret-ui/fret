@@ -62,7 +62,7 @@ pub(super) struct ItemOccupant {
 
 impl ItemOccupant {
     pub(super) fn node(&self) -> NodeId {
-        self.identity.node
+        self.identity.node()
     }
 }
 
@@ -244,11 +244,11 @@ impl ActiveDrag {
         if !hi.handle.is_live_in(tree) || !hi.target.is_live_in(tree) {
             return false;
         }
-        if sortable.owned_handle_for_item(self.source.node()) != Some(hi.handle.node) {
+        if sortable.owned_handle_for_item(self.source.node()) != Some(hi.handle.node()) {
             return false;
         }
-        if Sortable::is_display_contents(tree, hi.handle.node) {
-            sortable.wrapped_handle_for(hi.handle.node) == Some(hi.target)
+        if Sortable::is_display_contents(tree, hi.handle.node()) {
+            sortable.wrapped_handle_for(hi.handle.node()) == Some(hi.target)
         } else {
             hi.target == hi.handle
         }
@@ -258,7 +258,7 @@ impl ActiveDrag {
         let Some(anchor) = self.focus_anchor else {
             return false;
         };
-        anchor.is_live_in(tree) && tree.focused_for_seat(self.seat()) == Some(anchor.node)
+        anchor.is_live_in(tree) && tree.focused_for_seat(self.seat()) == Some(anchor.node())
     }
 
     pub(super) fn retire_capture(&mut self, tree: &mut UiTree) {
@@ -509,7 +509,7 @@ impl Sortable {
             } else {
                 handle_occ
             };
-            if require_handle_if_present && !crate::runtime::within(tree, node, target_occ.node) {
+            if require_handle_if_present && !crate::runtime::within(tree, node, target_occ.node()) {
                 return None;
             }
             Some((
@@ -1209,7 +1209,7 @@ impl Sortable {
         } = req;
         if handle_aria_disabled(tree, focus_node, item.node())
             || handle_identity
-                .is_some_and(|hi| handle_aria_disabled(tree, hi.target.node, item.node()))
+                .is_some_and(|hi| handle_aria_disabled(tree, hi.target.node(), item.node()))
         {
             return false;
         }
@@ -2009,7 +2009,7 @@ impl Sortable {
                                                     l.accepts_release(
                                                         route,
                                                         input.capture_before,
-                                                        l.owner().node,
+                                                        l.owner().node(),
                                                     )
                                                 }))
                                     }
@@ -2273,7 +2273,7 @@ impl Sortable {
                     return false;
                 };
                 let anchor_node = handle_identity
-                    .map(|hi| hi.target.node)
+                    .map(|hi| hi.target.node())
                     .unwrap_or_else(|| item.node());
                 if handle_aria_disabled(input.tree, hit, item.node())
                     || handle_aria_disabled(input.tree, anchor_node, item.node())
@@ -2429,7 +2429,7 @@ impl Sortable {
                                 lease.accepts_release(
                                     route,
                                     input.capture_before,
-                                    lease.owner().node,
+                                    lease.owner().node(),
                                 )
                             });
                             (drag.is_promoted(), accepts)
@@ -2744,7 +2744,7 @@ impl Sortable {
                 drag.mode == DragMode::Keyboard
                     && drag.surface == surface
                     && drag.seat() == seat
-                    && (drag.focus_anchor.is_some_and(|a| a.node == target)
+                    && (drag.focus_anchor.is_some_and(|a| a.node() == target)
                         || lifted
                             .as_ref()
                             .is_some_and(|(item, _)| item.identity == drag.source.identity))
@@ -2810,7 +2810,7 @@ impl Sortable {
             } else {
                 handle_occ
             };
-            (focused == target_occ.node).then_some((
+            (focused == target_occ.node()).then_some((
                 item,
                 Some(DelegatedHandleIdentity {
                     handle: handle_occ,

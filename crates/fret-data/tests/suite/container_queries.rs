@@ -427,7 +427,7 @@ export component Main() {
         .unwrap();
     let leaf = mount.named_node("leaf").unwrap();
     let viewport = ViewportMetrics::new([240.0, 160.0]);
-    assert_eq!(viewport.root_font_size, 16.0);
+    assert_eq!(viewport.root_font_size(), 16.0);
     tree.layout(LayoutPass::new(viewport));
     mount.flush(&mut tree, &mut store).unwrap();
     tree.layout(LayoutPass::new(viewport));

@@ -73,11 +73,11 @@ fn atlas_resource_updates_use_the_page_only_when_ready_and_leave_the_kind_intact
     assert!(tree.set_atlas_region(sprite, Some(region)).unwrap());
     assert_eq!(tree.atlas_region(sprite), Some(&region));
 
-    let resource = TextureResource {
-        resolution: Some(TextureResolution::Loading),
-        fallback_texture: Some(TextureId(7)),
-        fallback_color: Some(Color::WHITE),
-    };
+    let resource = TextureResource::default().with(|resource| {
+        resource.resolution = Some(TextureResolution::Loading);
+        resource.fallback_texture = Some(TextureId(7));
+        resource.fallback_color = Some(Color::WHITE);
+    });
     assert!(tree.set_texture_resource(sprite, resource).unwrap());
     let mut frame = Frame::default();
     frame.extract(&tree, sprite);
@@ -88,10 +88,8 @@ fn atlas_resource_updates_use_the_page_only_when_ready_and_leave_the_kind_intact
         if *drawn == bounds
     ));
 
-    let ready = TextureResource {
-        resolution: Some(TextureResolution::Ready(TextureId(42))),
-        ..resource
-    };
+    let ready = resource
+        .with(|resource| resource.resolution = Some(TextureResolution::Ready(TextureId(42))));
     tree.clear_dirty();
     assert!(tree.set_texture_resource(sprite, ready).unwrap());
     assert!(
@@ -172,11 +170,10 @@ fn atlas_resource_updates_use_the_page_only_when_ready_and_leave_the_kind_intact
     assert!(tree.set_atlas_region(sprite, Some(region)).unwrap());
     tree.set_texture_resource(
         sprite,
-        TextureResource {
-            resolution: Some(TextureResolution::Error),
-            fallback_texture: None,
-            ..resource
-        },
+        resource.with(|resource| {
+            resource.resolution = Some(TextureResolution::Error);
+            resource.fallback_texture = None;
+        }),
     )
     .unwrap();
     frame.extract(&tree, sprite);
@@ -206,10 +203,8 @@ fn rotated_trim_uses_original_fit_and_mirrors_uv_and_caps_in_the_packed_axis() {
     tree.set_atlas_region(sprite, Some(REGION)).unwrap();
     tree.set_texture_resource(
         sprite,
-        TextureResource {
-            resolution: Some(TextureResolution::Ready(TextureId(21))),
-            ..Default::default()
-        },
+        TextureResource::default()
+            .with(|resource| resource.resolution = Some(TextureResolution::Ready(TextureId(21)))),
     )
     .unwrap();
     assert!(tree.set_sprite_fit(sprite, TextureFit::Contain));

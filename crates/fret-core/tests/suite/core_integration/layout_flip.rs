@@ -63,13 +63,7 @@ fn a_rotated_flip_preserves_corners_and_tangents_across_nonuniform_resizes() {
             .unwrap();
         place(&mut tree, node, [30.0, 60.0, 20.0, 20.0]);
         layout(&mut tree);
-        tree.set_layout_transition(
-            node,
-            Some(TransitionSpec {
-                duration: 0.4,
-                curve,
-            }),
-        );
+        tree.set_layout_transition(node, Some(TransitionSpec::new(0.4, curve)));
 
         let original = displayed_corners(&tree, node);
         place(&mut tree, node, [100.0, 40.0, 40.0, 20.0]);
@@ -137,13 +131,7 @@ fn retarget_preserves_displayed_position_and_velocity_under_an_affine_parent() {
                 .unwrap();
             place(&mut tree, node, [20.0, 20.0, 30.0, 40.0]);
             layout(&mut tree);
-            tree.set_layout_transition(
-                node,
-                Some(TransitionSpec {
-                    duration: 0.4,
-                    curve,
-                }),
-            );
+            tree.set_layout_transition(node, Some(TransitionSpec::new(0.4, curve)));
             place(&mut tree, node, [100.0, 80.0, 70.0, 55.0]);
             layout(&mut tree);
             assert!(tree.tick_animations(0.08));
@@ -157,19 +145,19 @@ fn retarget_preserves_displayed_position_and_velocity_under_an_affine_parent() {
             layout(&mut tree);
             let rebased = displayed(&tree, node);
             let resumed = tree.flip_state(node).unwrap();
-            assert_eq!(resumed.velocity, initial.velocity);
+            assert_eq!(resumed.velocity(), initial.velocity());
             for (old, new) in [
-                initial.bounds.x,
-                initial.bounds.y,
-                initial.bounds.width,
-                initial.bounds.height,
+                initial.bounds().x,
+                initial.bounds().y,
+                initial.bounds().width,
+                initial.bounds().height,
             ]
             .into_iter()
             .zip([
-                resumed.bounds.x,
-                resumed.bounds.y,
-                resumed.bounds.width,
-                resumed.bounds.height,
+                resumed.bounds().x,
+                resumed.bounds().y,
+                resumed.bounds().width,
+                resumed.bounds().height,
             ]) {
                 assert!((old - new).abs() < 0.0001);
             }
@@ -207,13 +195,7 @@ fn nine_flips_move_and_complete_without_warmed_allocations_or_layout() {
             .unwrap()
     });
     for &node in &nodes {
-        tree.set_layout_transition(
-            node,
-            Some(TransitionSpec {
-                duration: 0.5,
-                curve: Curve::Linear,
-            }),
-        );
+        tree.set_layout_transition(node, Some(TransitionSpec::new(0.5, Curve::Linear)));
         place(&mut tree, node, [0.0, 0.0, 10.0, 10.0]);
     }
     layout(&mut tree);
@@ -284,13 +266,7 @@ fn scroll_into_view_targets_resting_layout_during_active_flip() {
         .unwrap();
     place(&mut tree, item, [120.0, 0.0, 80.0, 40.0]);
     tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 40.0])));
-    tree.set_layout_transition(
-        item,
-        Some(TransitionSpec {
-            duration: 0.4,
-            curve: Curve::Linear,
-        }),
-    );
+    tree.set_layout_transition(item, Some(TransitionSpec::new(0.4, Curve::Linear)));
 
     // Move item further right so a FLIP starts from x=120 toward resting x=300.
     place(&mut tree, item, [300.0, 0.0, 80.0, 40.0]);
@@ -317,13 +293,7 @@ fn deferred_first_layout_feedback_suppresses_provisional_flip_then_allows_subseq
     let node = tree
         .spawn_child(root, NodeKind::Box, NodeStyle::default())
         .unwrap();
-    tree.set_layout_transition(
-        node,
-        Some(TransitionSpec {
-            duration: 0.3,
-            curve: Curve::Linear,
-        }),
-    );
+    tree.set_layout_transition(node, Some(TransitionSpec::new(0.3, Curve::Linear)));
 
     // Coupled initial layout + container-query feedback pass before first paint must not FLIP.
     tree.with_deferred_pointer_hover(|tree| {
@@ -380,13 +350,7 @@ fn direction_flip_retires_active_flip_and_snaps_mirrored_layout() {
         )
         .unwrap();
     for id in [first, second] {
-        tree.set_layout_transition(
-            id,
-            Some(TransitionSpec {
-                duration: 0.4,
-                curve: Curve::Linear,
-            }),
-        );
+        tree.set_layout_transition(id, Some(TransitionSpec::new(0.4, Curve::Linear)));
     }
 
     let metrics = ViewportMetrics::new([200.0, 40.0]);

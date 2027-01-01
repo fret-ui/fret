@@ -159,12 +159,12 @@ impl Slots {
         };
         let slot = self.slot_key(GridSlot::Item(key.clone()), cell);
         let token = self.pool.slot_token(&slot)?;
-        let resident = self.targets.get(&token.occupant().node)?;
+        let resident = self.targets.get(&token.occupant().node())?;
         self.resident_occupant(tree, resident)
     }
 
     fn resident_occupant(&self, tree: &UiTree, resident: &ResidentSlot) -> Option<OccupantId> {
-        let parent = self.parent.filter(|owner| owner.is_live_in(tree))?.node;
+        let parent = self.parent.filter(|owner| owner.is_live_in(tree))?.node();
         let occupant = resident.token.occupant();
         let container = self
             .rows
@@ -172,7 +172,7 @@ impl Slots {
             .copied()
             .unwrap_or(parent);
         (occupant.is_live_in(tree)
-            && tree.parent(occupant.node) == Some(container)
+            && tree.parent(occupant.node()) == Some(container)
             && (container == parent || tree.parent(container) == Some(parent)))
         .then_some(occupant)
     }
@@ -187,7 +187,7 @@ impl Grid {
         self.slots
             .parent
             .filter(|owner| owner.is_live_in(tree))
-            .map(|owner| owner.node)
+            .map(|owner| owner.node())
     }
 
     pub(super) fn resident_item(&self, tree: &UiTree, node: NodeId) -> Option<&RowKey> {
@@ -198,7 +198,7 @@ impl Grid {
         (self
             .slots
             .item_occupant(tree, key, self.locations.get(key)?.place)?
-            .node
+            .node()
             == node)
             .then_some(key)
     }

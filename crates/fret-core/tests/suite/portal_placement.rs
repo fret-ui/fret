@@ -149,10 +149,10 @@ fn cancelling_portal_exit_restores_local_modal_without_reusing_completion() {
     let hit = registration.hit();
     let layer = Layer::new(modal, LayerKind::Modal).with(|layer| {
         layer.initial_focus = Some(modal);
-        layer.placement = Some(Placement {
-            adjustments: PlacementAdjustments::empty(),
-            ..Default::default()
-        });
+        layer.placement = Some(
+            Placement::default()
+                .with(|placement| placement.adjustments = PlacementAdjustments::empty()),
+        );
     });
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::portal_panel(
@@ -410,10 +410,10 @@ fn panel_and_surface_clip_agree_between_paint_and_hit_testing() {
             .register_domain_hit(host, panel, 7_i64.into(), 1, Rect::new(65.0, 0.0, 3.0, 4.0))
             .unwrap();
         let layer = Layer::new(portal, LayerKind::Persistent).with(|layer| {
-            layer.placement = Some(Placement {
-                adjustments: PlacementAdjustments::empty(),
-                ..Placement::default()
-            });
+            layer.placement = Some(
+                Placement::default()
+                    .with(|placement| placement.adjustments = PlacementAdjustments::empty()),
+            );
         });
         tree.open_presentation(
             fret_core::behaviors::OpenPresentation::portal_panel(
@@ -502,11 +502,10 @@ fn local_modal_blocks_its_panel_and_restores_focus_on_accepted_dismissal() {
     }
     tree.set_focus_scope(
         modal,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+        })),
     );
     let mut text = TextLayoutCache::new();
     layout(&mut tree, surface, &mut text);

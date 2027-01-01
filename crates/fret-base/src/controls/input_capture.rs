@@ -257,7 +257,7 @@ impl ArmedCapture {
     }
 
     fn is_live(self, tree: &UiTree, target: NodeId, root: NodeId) -> bool {
-        self.trigger.node == target
+        self.trigger.node() == target
             && self.trigger.is_live_in(tree)
             && tree.is_seat_stamp_live(self.seat_stamp)
             && tree.focus_surface(self.seat()) == Some(self.surface)

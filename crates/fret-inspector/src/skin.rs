@@ -323,9 +323,9 @@ impl InspectorParts {
                 if !prior.is_live_in(tree)
                     && (tree.focused_for_seat(seat).is_none()
                         || tree.focus_cause_for_seat(seat) == Some(FocusCause::Restored))
-                    && mount.active_prop(store, prior.node, "inspector_row") == Some(id)
+                    && mount.active_prop(store, prior.node(), "inspector_row") == Some(id)
                 {
-                    let _ = tree.set_focus_for_seat(surface, seat, prior.node);
+                    let _ = tree.set_focus_for_seat(surface, seat, prior.node());
                 }
             }
             if !controller.retire_dead_input(tree, |node| mount.is_live_node(node)) {

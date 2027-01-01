@@ -96,7 +96,7 @@ impl AnchorPlacementOverrides {
             });
         }
         let horizontal_main = matches!(
-            spec.policy
+            spec.policy()
                 .placement
                 .map_or(base.side, |placement| placement.resolve_side_align(false).0),
             PlacementSide::Left | PlacementSide::Right
@@ -135,45 +135,51 @@ impl AnchorPlacementOverrides {
         if let Some(size) = size {
             layer.placement_size = PlacementSize::empty();
             steps.push(PlacementStep::Size(size));
-            spec.measurement = if (size - PlacementSize::MATCH_ANCHOR_WIDTH).is_empty() {
-                MeasurementPolicy::SinglePass
-            } else {
-                MeasurementPolicy::FitAvailable
-            };
+            *spec =
+                spec.with_measurement(if (size - PlacementSize::MATCH_ANCHOR_WIDTH).is_empty() {
+                    MeasurementPolicy::SinglePass
+                } else {
+                    MeasurementPolicy::FitAvailable
+                });
         }
         let pipeline = PlacementPipeline::try_from_steps(&steps).unwrap_or_default();
-        spec.policy.pipeline = margin
-            .and_then(|margin| pipeline.try_with_margin(margin).ok())
-            .unwrap_or(pipeline)
-            .with_anchor_projection(behind, offscreen);
+        *spec = spec.with_pipeline(
+            margin
+                .and_then(|margin| pipeline.try_with_margin(margin).ok())
+                .unwrap_or(pipeline)
+                .with_anchor_projection(behind, offscreen),
+        );
     }
 }
 
 fn portal_layer(node: NodeId, spec: &PortalSpec) -> Layer {
-    let kind = spec.kind.unwrap_or(LayerKind::Persistent);
+    let kind = spec.kind().unwrap_or(LayerKind::Persistent);
     Layer::new(node, kind).with(|layer| {
-        layer.initial_focus = spec.initial_focus;
-        layer.dismiss_on_escape = spec.dismiss_on_escape.unwrap_or(kind == LayerKind::Modal);
-        layer.dismiss_on_backdrop = spec.dismiss_on_backdrop.unwrap_or(false);
-        layer.dismiss_on_blur = spec.dismiss_on_blur.unwrap_or(false);
-        layer.dismiss_on_wheel = spec.dismiss_on_wheel.unwrap_or(false);
+        layer.initial_focus = spec.initial_focus();
+        layer.dismiss_on_escape = spec.dismiss_on_escape().unwrap_or(kind == LayerKind::Modal);
+        layer.dismiss_on_backdrop = spec.dismiss_on_backdrop().unwrap_or(false);
+        layer.dismiss_on_blur = spec.dismiss_on_blur().unwrap_or(false);
+        layer.dismiss_on_wheel = spec.dismiss_on_wheel().unwrap_or(false);
     })
 }
 
 fn portal_request(tree: &UiTree, node: NodeId, spec: &PortalSpec) -> OpenPresentation<'static> {
     let mut request =
-        OpenPresentation::portal_overlay(spec.host, portal_layer(node, spec), spec.seat);
-    request.floating = spec.floating;
-    if let Some(context) = &spec.command {
-        request.source = PresentationSource::CommandContext(Arc::clone(context));
+        OpenPresentation::portal_overlay(spec.host(), portal_layer(node, spec), spec.seat())
+            .with_floating(spec.floating());
+    if let Some(context) = spec.command() {
+        request = request.with_source(PresentationSource::CommandContext(Arc::clone(context)));
     }
-    request.parent_opening = spec
-        .anchor
-        .and_then(|anchor| tree.containing_opening(spec.host.surface(), anchor.node));
-    request.layer.safe_corridor = tree
-        .declarative_portal_safe_corridor(node)
-        .unwrap_or(request.layer.kind == LayerKind::Menu && request.parent_opening.is_some());
-    request
+    request = request.with_parent_opening(
+        spec.anchor()
+            .and_then(|anchor| tree.containing_opening(spec.host().surface(), anchor.node())),
+    );
+    let parented = request.parent_opening().is_some();
+    request.with_layer(|layer| {
+        layer.safe_corridor = tree
+            .declarative_portal_safe_corridor(node)
+            .unwrap_or(layer.kind == LayerKind::Menu && parented)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -398,7 +404,7 @@ impl MountedBundle {
             let owned = match prior {
                 Some(PortalBinding::SeatRetired) => continue,
                 Some(PortalBinding::Open { opening, policy }) => {
-                    if stamp != Some(policy.seat.stamp()) {
+                    if stamp != Some(policy.seat().stamp()) {
                         tree.park_layer(id).map_err(tree_error)?;
                         self.bundle
                             .lifecycle
@@ -421,18 +427,18 @@ impl MountedBundle {
                 continue;
             };
             if matches!(prior, Some(PortalBinding::Open { policy: previous, .. })
-                if previous.anchor == policy.anchor
-                    && previous.floating.and_then(|spec| spec.reference_visibility)
+                if previous.anchor() == policy.anchor()
+                    && previous.floating().and_then(|spec| spec.reference_visibility())
                         == Some(ReferenceVisibilityPolicy::Retire)
-                    && policy.floating.and_then(|spec| spec.reference_visibility)
+                    && policy.floating().and_then(|spec| spec.reference_visibility())
                         == Some(ReferenceVisibilityPolicy::Retire))
                 && tree.retained_opening_id(id).is_none()
             {
                 continue;
             }
             let mut request = portal_request(tree, id, &policy);
-            if policy.floating.is_some() {
-                request.layer.arrow = self.portal_arrow(tree, index);
+            if policy.floating().is_some() {
+                request = request.with_layer(|layer| layer.arrow = self.portal_arrow(tree, index));
             }
             let opening = if let Some((opening, prior)) = owned {
                 let parent = tree
@@ -445,29 +451,28 @@ impl MountedBundle {
                 if policy == *prior
                     && same_parent
                     && tree.presentation_layer(opening).is_some_and(|prior| {
-                        prior.arrow == request.layer.arrow
-                            && prior.safe_corridor == request.layer.safe_corridor
+                        prior.arrow == request.layer().arrow
+                            && prior.safe_corridor == request.layer().safe_corridor
                     })
                 {
                     continue;
-                } else if policy.host == prior.host
-                    && policy.seat == prior.seat
-                    && policy.kind == prior.kind
-                    && policy.command == prior.command
+                } else if policy.host() == prior.host()
+                    && policy.seat() == prior.seat()
+                    && policy.kind() == prior.kind()
+                    && policy.command() == prior.command()
                     && same_parent
                 {
-                    let mut layer = request.layer;
+                    let mut layer = request.layer();
                     if let Some(previous) = tree.presentation_layer(opening) {
                         layer.parent_layer = previous.parent_layer;
                         layer.anchor = previous.anchor;
                     }
                     tree.update_presentation(
                         opening,
-                        PresentationUpdate {
-                            layer: Some(layer),
-                            floating: Some(request.floating),
-                            ..Default::default()
-                        },
+                        PresentationUpdate::default().with(|update| {
+                            update.layer = Some(layer);
+                            update.floating = Some(request.floating());
+                        }),
                     )
                     .map_err(tree_error)?;
                     opening
@@ -537,7 +542,7 @@ impl MountedBundle {
         let opening = *opening;
         if node.exiting
             || tree.retained_opening_id(id) != Some(opening)
-            || self.live_portal_seat_stamp(tree, index) != Some(policy.seat.stamp())
+            || self.live_portal_seat_stamp(tree, index) != Some(policy.seat().stamp())
         {
             return Ok(());
         }
@@ -554,11 +559,10 @@ impl MountedBundle {
                 .scope_tree()
                 .presentation_scope(id)
                 .and_then(|scope| scope.logical_opener);
-            if !policy.host.is_live(tree)
-                || opener
-                    .into_iter()
-                    .chain(policy.anchor)
-                    .any(|endpoint| !endpoint.is_live_in(tree) || !tree.is_available(endpoint.node))
+            if !policy.host().is_live(tree)
+                || opener.into_iter().chain(policy.anchor()).any(|endpoint| {
+                    !endpoint.is_live_in(tree) || !tree.is_available(endpoint.node())
+                })
             {
                 return Ok(());
             }
@@ -764,7 +768,7 @@ impl MountedBundle {
             return Ok(None);
         }
         let command = anchor
-            .and_then(|anchor| tree.context_menu_command_context(surface, anchor.node))
+            .and_then(|anchor| tree.context_menu_command_context(surface, anchor.node()))
             .filter(|context| context.seat() == stamp.seat);
         let (floating, placement) = if let Some(anchor) = anchor {
             let node = &self.bundle.nodes[index];
@@ -806,7 +810,7 @@ impl MountedBundle {
                 density: self.hud_density(Some(index), self.host.environment),
                 view,
                 basis: fret_core::layout::PercentBasis::MinEdge,
-                bounds: view.size,
+                bounds: view.size(),
             };
             let mut length = |key| {
                 let prop = self.directive_property(node, key)?;
@@ -838,17 +842,18 @@ impl MountedBundle {
             if let Some(collision) = collision {
                 policy = policy.with_collision(collision);
             }
-            let mut floating = FloatingSpec {
-                target: PlacementTarget::Anchor(anchor.node),
-                policy,
-                measurement: if controlled {
-                    MeasurementPolicy::FitAvailable
-                } else {
-                    MeasurementPolicy::SinglePass
-                },
-                reference_visibility: visibility
-                    .or_else(|| (!controlled).then_some(ReferenceVisibilityPolicy::Suspend)),
-            };
+            let mut floating =
+                FloatingSpec::from_policy(PlacementTarget::Anchor(anchor.node()), policy)
+                    .with_measurement(if controlled {
+                        MeasurementPolicy::FitAvailable
+                    } else {
+                        MeasurementPolicy::SinglePass
+                    })
+                    .with_reference_visibility(
+                        visibility.or_else(|| {
+                            (!controlled).then_some(ReferenceVisibilityPolicy::Suspend)
+                        }),
+                    );
             if !controlled && let Some(overrides) = overrides {
                 overrides.apply(
                     &mut Layer::new(node.node, LayerKind::Persistent),
@@ -861,19 +866,21 @@ impl MountedBundle {
         };
         let (kind, initial_focus) = self.portal_anatomy(index, tree, store);
         Ok(Some((
-            PortalSpec {
-                host,
-                seat: tree.capture_presentation_seat(stamp.seat),
-                anchor,
-                floating,
-                kind,
-                initial_focus,
-                dismiss_on_escape: self.portal_bool(index, "dismiss_on_escape", tree, store),
-                dismiss_on_backdrop: self.portal_bool(index, "dismiss_on_backdrop", tree, store),
-                dismiss_on_blur: self.portal_bool(index, "dismiss_on_blur", tree, store),
-                dismiss_on_wheel: self.portal_bool(index, "dismiss_on_wheel", tree, store),
-                command,
-            },
+            PortalSpec::new(host, tree.capture_presentation_seat(stamp.seat))
+                .with_anchor(anchor)
+                .with_floating(floating)
+                .with_kind(kind)
+                .with_initial_focus(initial_focus)
+                .with_dismiss_on_escape(self.portal_bool(index, "dismiss_on_escape", tree, store))
+                .with_dismiss_on_backdrop(self.portal_bool(
+                    index,
+                    "dismiss_on_backdrop",
+                    tree,
+                    store,
+                ))
+                .with_dismiss_on_blur(self.portal_bool(index, "dismiss_on_blur", tree, store))
+                .with_dismiss_on_wheel(self.portal_bool(index, "dismiss_on_wheel", tree, store))
+                .with_command(command),
             placement,
         )))
     }
@@ -1094,9 +1101,9 @@ fn offscreen_policy(offscreen: Option<u64>) -> OffscreenPolicy {
 // An explicitly non-dismissible modal with no exit of its own can host a
 // separately animated visual. Snapshots themselves never regain interaction.
 fn is_modal_barrier(tree: &UiTree, id: NodeId, policy: &PortalSpec) -> bool {
-    policy.kind == Some(LayerKind::Modal)
-        && policy.dismiss_on_escape == Some(false)
-        && policy.dismiss_on_backdrop == Some(false)
+    policy.kind() == Some(LayerKind::Modal)
+        && policy.dismiss_on_escape() == Some(false)
+        && policy.dismiss_on_backdrop() == Some(false)
         && tree
             .authored_semantics(id)
             .and_then(|s| s.properties.as_ref())
@@ -1160,21 +1167,13 @@ mod tests {
                 Layer::new(menu, LayerKind::Menu),
             ))
             .unwrap();
-        let spec = PortalSpec {
-            host: tree
-                .capture_portal_host(surface, surface, PortalClip::Surface, PortalModal::Local)
+        let spec = PortalSpec::new(
+            tree.capture_portal_host(surface, surface, PortalClip::Surface, PortalModal::Local)
                 .unwrap(),
             seat,
-            anchor: tree.occupant_id(anchor),
-            floating: None,
-            kind: Some(LayerKind::Menu),
-            initial_focus: None,
-            dismiss_on_escape: None,
-            dismiss_on_backdrop: None,
-            dismiss_on_blur: None,
-            dismiss_on_wheel: None,
-            command: None,
-        };
+        )
+        .with_anchor(tree.occupant_id(anchor))
+        .with_kind(Some(LayerKind::Menu));
         for policy in [None, Some(true), Some(false)] {
             tree.publish_declarative_portal_with_corridor(
                 surface,
@@ -1184,8 +1183,8 @@ mod tests {
                 policy,
             );
             let request = portal_request(&tree, panel, &spec);
-            assert_eq!(request.parent_opening, Some(parent));
-            assert_eq!(request.layer.safe_corridor, policy.unwrap_or(true));
+            assert_eq!(request.parent_opening(), Some(parent));
+            assert_eq!(request.layer().safe_corridor, policy.unwrap_or(true));
         }
     }
 }

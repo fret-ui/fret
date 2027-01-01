@@ -291,7 +291,7 @@ impl Settings {
         let receipt = *self
             .routes
             .pending_receipt_mut()?
-            .bind_modal_opening(opening.root().node, opening.generation())
+            .bind_modal_opening(opening.root().node(), opening.generation())
             .bind_confirm_occupant(tree.occupant_id(button)?);
         Some(Prompt {
             receipt,

@@ -275,8 +275,8 @@ fn expected(
 ) -> (AxisSizing, f32) {
     use AxisSizing as A;
     use Length::*;
-    let [w, h] = view.size;
-    let rem = view.root_font_size;
+    let [w, h] = view.size();
+    let rem = view.root_font_size();
     let min = Px(12. * density);
     // Re-intern the expected terms in a snapshot. A mismatched or missing
     // program receives a different ID, even if its current pixels coincide.
@@ -403,8 +403,8 @@ fn check_matrix(prop: &str, expr: &str) {
                         let boxes = tree.box_model(id).unwrap();
                         assert_eq!(
                             [
-                                boxes.content.x - boxes.border.x,
-                                boxes.content.y - boxes.border.y
+                                boxes.content().x - boxes.border().x,
+                                boxes.content().y - boxes.border().y
                             ],
                             [px; 2],
                             "{desc}"
@@ -414,8 +414,8 @@ fn check_matrix(prop: &str, expr: &str) {
                         let boxes = tree.box_model(id).unwrap();
                         assert_eq!(
                             [
-                                boxes.border.x - boxes.margin.x,
-                                boxes.border.y - boxes.margin.y
+                                boxes.border().x - boxes.margin().x,
+                                boxes.border().y - boxes.margin().y
                             ],
                             [px; 2],
                             "{desc}"
@@ -491,7 +491,7 @@ fn scrolling_tracks_viewport_and_font_dependent_content() {
         mount.flush(&mut tree, &mut store).unwrap();
         assert_clean(&mount);
         tree.layout(LayoutPass::new(env.viewport));
-        let extent = if changed { 20. } else { 16. } * env.viewport.root_font_size + 8.;
+        let extent = if changed { 20. } else { 16. } * env.viewport.root_font_size() + 8.;
         assert_eq!(tree.bounds(port).unwrap().height, height - 24.);
         let rect = tree.bounds(content).unwrap();
         assert_eq!([rect.width, rect.height], [188., extent]);
@@ -525,10 +525,7 @@ fn bare_fit_tracks_use_max_content_on_both_sides() {
     ] {
         assert_eq!(
             *track,
-            GridTrack::Single(TrackSize {
-                min: GridMin::MaxContent,
-                max: GridMax::MaxContent
-            })
+            GridTrack::Single(TrackSize::new(GridMin::MaxContent, GridMax::MaxContent))
         );
     }
     assert_eq!(
@@ -1032,8 +1029,7 @@ fn missing_environment_defers_length_selection_to_each_layout() {
             (400., 32., 200., 44.8, 35.6, 50.),
             (400., 16., 200., 24., 24., 32.),
         ] {
-            let mut view = ViewportMetrics::new([width, 320.]);
-            view.root_font_size = font;
+            let view = ViewportMetrics::new([width, 320.]).with_root_font_size(font);
             tree.layout(LayoutPass::new(view));
             assert_clean(&mount);
             let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
@@ -1338,8 +1334,8 @@ fn rich_spans_resolve_composite_font_percentages() {
     let Some(NodeKind::RichText(text)) = tree.kind(mount.named_node("caption").unwrap()) else {
         panic!("expected rich text")
     };
-    assert_eq!(text.spans[0].size, Some(8.));
-    assert_eq!(text.spans[0].letter_spacing, Some(0.8));
+    assert_eq!(text.spans()[0].size(), Some(8.));
+    assert_eq!(text.spans()[0].letter_spacing(), Some(0.8));
     assert_clean(&mount);
 }
 

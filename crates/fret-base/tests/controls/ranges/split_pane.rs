@@ -35,8 +35,8 @@ fn split_pane_resizes_both_sides_and_publishes_the_constrained_range() {
     assert_eq!(numeric.orientation, Some(Orientation::Vertical));
     assert_eq!(numeric.controls, [ui.node("bay-west")]);
     let numeric = numeric.numeric.unwrap();
-    near(numeric.min, 0.3);
-    near(numeric.max, 0.8);
+    near(numeric.min(), 0.3);
+    near(numeric.max(), 0.8);
     near(
         f64::from(ui.tree.bounds(ui.node("bay-west")).unwrap().width),
         150.0,
@@ -96,8 +96,8 @@ fn split_pane_scales_infeasible_minima_to_the_space_after_the_handle_and_gaps() 
         .unwrap()
         .numeric
         .unwrap();
-    near(numeric.min, 0.6);
-    assert_eq!(numeric.min, numeric.max);
+    near(numeric.min(), 0.6);
+    assert_eq!(numeric.min(), numeric.max());
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn resizable_panel_group_commits_one_keyed_layout_per_pointer_gesture() {
     let semantic = ui.tree.semantic_node(handle).unwrap();
     assert_eq!(semantic.role, SemanticsRole::Splitter);
     assert_eq!(semantic.controls, [ui.node("left")]);
-    assert_eq!(semantic.numeric.unwrap().value, 80.0);
+    assert_eq!(semantic.numeric.unwrap().value(), 80.0);
 
     let start = ui.center("divider-middle");
     let end = [start[0] + 60.0, start[1]];

@@ -742,7 +742,7 @@ impl Table {
     ) -> Option<CellOrder> {
         self.selected_cells
             .cursors()
-            .flat_map(|cursor| cursor.anchor.iter().chain(&cursor.range_head))
+            .flat_map(|cursor| cursor.anchor().into_iter().chain(cursor.range_head()))
             .any(removed)
             .then(|| {
                 let view = self.column_view();

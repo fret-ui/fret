@@ -2529,7 +2529,7 @@ impl BundleEventRoute {
                 tree,
                 self.containers.map(|host| {
                     host.filter(|host| host.is_live_in(tree))
-                        .map(|host| host.node)
+                        .map(|host| host.node())
                 }),
             ),
             theme_scope: self.theme_scope,

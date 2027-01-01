@@ -89,8 +89,8 @@ fn invalid_metrics_and_changed_open_layer_configs_are_handled_explicitly() {
         }),
     );
     let mut metrics = ViewportMetrics::new([f32::NAN, -2.0]);
-    assert_eq!(metrics.size, [0.0, 0.0]);
-    metrics.root_font_size = f32::INFINITY;
+    assert_eq!(metrics.size(), [0.0, 0.0]);
+    metrics = metrics.with_root_font_size(f32::INFINITY);
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(tree.bounds(root).unwrap().width, 0.0);
     assert_eq!(tree.bounds(root).unwrap().height, 16.0);

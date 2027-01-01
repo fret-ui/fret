@@ -402,7 +402,7 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
             store.set_surface_environment(&tree, mount.root(), env);
             runtime.flush(&mut tree, &mut store, &mut mount).unwrap();
             let bounds = tree.semantic_node(divider).unwrap().numeric.unwrap();
-            assert_eq!(bounds.min, 8.0 * f64::from(scale));
+            assert_eq!(bounds.min(), 8.0 * f64::from(scale));
         }
     }
 
@@ -481,7 +481,7 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
                     .unwrap();
                 tree.occupant_id(node).unwrap()
             });
-        let projection = mount.write_binding(projected.node, "value").unwrap().path;
+        let projection = mount.write_binding(projected.node(), "value").unwrap().path;
         assert_eq!(store.origin(projection), Some(PathOrigin::Local));
         for (occupant, expected) in [
             (slot, WriterAuthority::LocalSlot),
@@ -502,7 +502,7 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
             );
         }
 
-        tree.retire_occupant(slot.node).unwrap();
+        tree.retire_occupant(slot.node()).unwrap();
         assert_eq!(
             runtime.resolve_writer_authority(&tree, &store, slot),
             WriterAuthority::ReadOnly

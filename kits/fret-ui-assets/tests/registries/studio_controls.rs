@@ -182,7 +182,7 @@ export component Fixture() {
             .unwrap()
             .numeric
             .unwrap()
-            .value,
+            .value(),
         0.0
     );
     let snapshot = ui.snapshot();
@@ -475,7 +475,7 @@ fn studio_vec3_writes_vector_channels_and_forwards_property_actions() {
                 .unwrap()
                 .numeric
                 .unwrap()
-                .value,
+                .value(),
             value
         );
         assert!(tester.tree.set_focus_in(tester.root(), input));
@@ -497,7 +497,7 @@ fn studio_vec3_writes_vector_channels_and_forwards_property_actions() {
             .unwrap()
             .numeric
             .unwrap()
-            .value,
+            .value(),
         99.0
     );
     assert!(
@@ -656,7 +656,7 @@ fn studio_log_console_filters_rows_and_exports_virtual_body_state() {
     assert!(package_fixtures::parts(&tester, "message").next().is_none());
     assert!(
         tester.snapshot().nodes().iter().any(|node| matches!(
-            tester.tree.text_content(node.id),
+            tester.tree.text_content(node.id()),
             Some(fret_core::text::TextContent::Plain(value)) if value == "No entries"
         )),
         "the authored console should show its empty state after filtering out the last row"
@@ -875,12 +875,12 @@ fn studio_toggle_button_click_action_accompanies_each_activation() {
                 assert!(ui.tree.set_focus_in(ui.root(), trigger));
                 key(&mut ui, KeyCode::Enter);
             }
-            _ => assert!(ui.run_semantic_action(SemanticActionRequest {
-                target: trigger,
-                action: SemanticsActions::ACTIVATE,
-                semantics_id: ui.tree.semantics_id(trigger),
-                numeric: None,
-            })),
+            _ => assert!(ui.run_semantic_action(SemanticActionRequest::from_parts(
+                trigger,
+                SemanticsActions::ACTIVATE,
+                ui.tree.semantics_id(trigger),
+                None
+            ))),
         }
         let actions = ui.take_output().into_actions();
         let clicks: Vec<_> = actions

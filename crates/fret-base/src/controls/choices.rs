@@ -554,27 +554,27 @@ impl SpacePress {
     }
 
     fn matches_wrapper(&self, controller: ControlId, wrapper: NodeId) -> bool {
-        if self.lease.owner().node == wrapper {
+        if self.lease.owner().node() == wrapper {
             return true;
         }
         match &self.binding {
             SpaceBinding::Button { delegate, .. } => delegate.is_some_and(|stamp| {
-                stamp.controller == controller && stamp.wrapper.node == wrapper
+                stamp.controller == controller && stamp.wrapper.node() == wrapper
             }),
             SpaceBinding::Disclosure { wrapper: w, .. }
             | SpaceBinding::ToggleItem { wrapper: w, .. } => {
-                self.control == controller && w.node == wrapper
+                self.control == controller && w.node() == wrapper
             }
         }
     }
 
     fn held(&self, runtime: &BaseRuntime, tree: &UiTree, control: &ControlState) -> bool {
-        tree.control_space_pressed_for_seat(self.lease.seat(), self.lease.owner().node)
+        tree.control_space_pressed_for_seat(self.lease.seat(), self.lease.owner().node())
             && self.live(runtime, tree, control)
     }
 
     fn live(&self, runtime: &BaseRuntime, tree: &UiTree, control: &ControlState) -> bool {
-        let target = self.lease.owner().node;
+        let target = self.lease.owner().node();
         let bound = match (&self.binding, &control.behavior) {
             (
                 SpaceBinding::Button {
@@ -593,12 +593,12 @@ impl SpacePress {
             (SpaceBinding::Disclosure { wrapper, key_hash }, Behavior::Disclosure(disclosure)) => {
                 control.writable()
                     && wrapper.is_live_in(tree)
-                    && row_key_hash(control.keys.get(&wrapper.node)) == *key_hash
-                    && if wrapper.node == target {
+                    && row_key_hash(control.keys.get(&wrapper.node())) == *key_hash
+                    && if wrapper.node() == target {
                         disclosure.is_owned_trigger(tree, control, target)
                     } else {
                         runtime.wrapped_disclosure_owner(tree, target)
-                            == Some((self.control, wrapper.node))
+                            == Some((self.control, wrapper.node()))
                     }
             }
             (SpaceBinding::ToggleItem { wrapper, key_hash }, Behavior::Choices(choices)) => {
@@ -606,13 +606,13 @@ impl SpacePress {
                     && control.writable()
                     && !control.waiting_for_receipt()
                     && wrapper.is_live_in(tree)
-                    && row_key_hash(control.keys.get(&wrapper.node)) == *key_hash
-                    && if wrapper.node == target {
+                    && row_key_hash(control.keys.get(&wrapper.node())) == *key_hash
+                    && if wrapper.node() == target {
                         choices.is_owned_item(tree, control, target)
                             && !choices.duplicates.contains(&target)
                     } else {
                         runtime.wrapped_toggle_item_owner(tree, target)
-                            == Some((self.control, wrapper.node))
+                            == Some((self.control, wrapper.node()))
                     }
             }
             _ => false,
@@ -626,7 +626,7 @@ impl SpacePress {
 
     fn cancel(&self, tree: &mut UiTree) {
         if tree.is_seat_stamp_live(self.lease.seat_stamp()) && self.lease.owner().is_live_in(tree) {
-            tree.cancel_control_space_press_for_seat(self.lease.seat(), self.lease.owner().node);
+            tree.cancel_control_space_press_for_seat(self.lease.seat(), self.lease.owner().node());
         }
     }
 }
@@ -729,7 +729,7 @@ impl Hold {
                 .is_none()
             && tree
                 .pointer_capture_for_device(device, pointer)
-                .is_some_and(|capture| capture.target == pressed.node && capture.button == button)
+                .is_some_and(|capture| capture.target == pressed.node() && capture.button == button)
     }
 
     fn live(
@@ -955,7 +955,7 @@ impl Choices {
     fn effective_item(&self, tree: &UiTree, node: NodeId) -> NodeId {
         self.wrapped_item_for(node)
             .filter(|occupant| occupant.is_live_in(tree))
-            .map_or(node, |occupant| occupant.node)
+            .map_or(node, |occupant| occupant.node())
     }
 
     pub(crate) fn new(kind: ControlKind) -> Self {
@@ -1947,7 +1947,7 @@ impl BaseRuntime {
         target: NodeId,
     ) {
         self.active.space_presses.0.retain(|press| {
-            if press.lease.owner().node == target {
+            if press.lease.owner().node() == target {
                 press.cancel(tree);
                 false
             } else {
@@ -2283,12 +2283,11 @@ impl BaseRuntime {
         }
         tree.set_focus_scope(
             root,
-            Some(FocusScope {
-                roving: true,
-                remember_last: choices.kind != ControlKind::RadioGroup,
-                tab_order: order.clone(),
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| {
+                scope.roving = true;
+                scope.remember_last = choices.kind != ControlKind::RadioGroup;
+                scope.tab_order = order.clone();
+            })),
         );
         if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
             choices.focus_order = order;
@@ -2398,7 +2397,7 @@ impl BaseRuntime {
                         tree,
                         id,
                         old_wrapper,
-                        Some(old.node),
+                        Some(old.node()),
                     );
                     self.reproject_wrapped_toggle_item(tree, old, id, None);
                 }
@@ -2429,9 +2428,9 @@ impl BaseRuntime {
             return;
         }
         let child_control = self
-            .part_owner(target.node)
+            .part_owner(target.node())
             .map(|owner| owner.control)
-            .or_else(|| self.control(target.node))
+            .or_else(|| self.control(target.node()))
             .filter(|&child| child != owner_id);
         if let Some(child_id) = child_control {
             if let Some(control) = self.controls.get(child_id)
@@ -2444,17 +2443,17 @@ impl BaseRuntime {
             return;
         }
         let Some(state) = expected else {
-            tree.set_control_semantics(target.node, None);
-            tree.set_control_activation(target.node, false);
-            tree.set_control_keys(target.node, ControlKeys::empty());
-            tree.set_control_focus_mode(target.node, None);
-            tree.set_strict_pointer_tap(target.node, false);
+            tree.set_control_semantics(target.node(), None);
+            tree.set_control_activation(target.node(), false);
+            tree.set_control_keys(target.node(), ControlKeys::empty());
+            tree.set_control_focus_mode(target.node(), None);
+            tree.set_strict_pointer_tap(target.node(), false);
             return;
         };
-        activation(tree, target.node, FocusMode::All, ControlKeys::SPACE);
-        tree.set_strict_pointer_tap(target.node, true);
+        activation(tree, target.node(), FocusMode::All, ControlKeys::SPACE);
+        tree.set_strict_pointer_tap(target.node(), true);
         let mut semantics = tree
-            .control_semantics(target.node)
+            .control_semantics(target.node())
             .cloned()
             .unwrap_or_default();
         if semantics.role == Role::Auto {
@@ -2468,7 +2467,7 @@ impl BaseRuntime {
         semantics.size_of_set = Some(state.set_size);
         semantics.aria_disabled = state.duplicate;
         semantics.actions = activatable(state.writable && !state.duplicate);
-        tree.set_control_semantics(target.node, Some(semantics));
+        tree.set_control_semantics(target.node(), Some(semantics));
     }
 
     fn wrapped_toggle_item_owner(
@@ -2487,7 +2486,7 @@ impl BaseRuntime {
                 && control.keys.contains_key(&node)
                 && self
                     .find_wrapped_choice_item(tree, node)
-                    .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+                    .is_some_and(|wrapped| wrapped.node() == target && wrapped.is_live_in(tree))
             {
                 return Some((owner.control, node));
             }
@@ -2609,7 +2608,7 @@ impl BaseRuntime {
         }
         self.active.space_presses.0.retain(|press| {
             let cancel = press.matches_wrapper(controller, wrapper)
-                || target.is_some_and(|child| press.lease.owner().node == child);
+                || target.is_some_and(|child| press.lease.owner().node() == child);
             if cancel {
                 press.cancel(tree);
             }
@@ -2654,8 +2653,8 @@ impl BaseRuntime {
             ),
             _ => (None, None),
         };
-        let previous = previous.map(|target| target.node);
-        let current = current.map(|target| target.node);
+        let previous = previous.map(|target| target.node());
+        let current = current.map(|target| target.node());
         self.cancel_delegated_gestures_for_target(tree, controller, wrapper, previous.or(current));
         if previous.is_some() && current.is_some() && previous != current {
             self.cancel_delegated_gestures_for_target(tree, controller, wrapper, current);
@@ -2693,7 +2692,7 @@ impl BaseRuntime {
         if let Behavior::Layers(layer) = &nested.behavior
             && let Some(target) = layer.wrapped_focus_owner(tree, nested.part(TRIGGER), false)
         {
-            return Some(target.node);
+            return Some(target.node());
         }
         super::form::control_focus_owner(tree, nested)
             .or_else(|| nested.part(TRIGGER))
@@ -2951,7 +2950,7 @@ impl BaseRuntime {
             let releasing = !input.cleanup_only
                 && same_seat
                 && matches!(event, InputEvent::KeyUp { .. })
-                && tree.input_control_key() == Some(press.lease.owner().node);
+                && tree.input_control_key() == Some(press.lease.owner().node());
             if explicit
                 || pointer_takeover
                 || same_seat && input.composing
@@ -3133,7 +3132,7 @@ impl BaseRuntime {
         if track_binding {
             let Some(index) = self.active.space_presses.0.iter().position(|press| {
                 press.control == id
-                    && press.lease.owner().node == target
+                    && press.lease.owner().node() == target
                     && press.is_for(surface, seat)
             }) else {
                 return true;
@@ -3724,7 +3723,7 @@ impl BaseRuntime {
                             || sequence.winner.is_none() && !matches!(pointer, PointerId::Touch(_))
                     })
             {
-                let _ = tree.release_pointer_capture_for_device(device, pointer, pressed.node);
+                let _ = tree.release_pointer_capture_for_device(device, pointer, pressed.node());
             }
             tree.cancel_gesture_candidate(gesture, candidate);
         }

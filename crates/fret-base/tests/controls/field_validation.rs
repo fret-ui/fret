@@ -403,7 +403,7 @@ fn primary_enter_commits_a_blur_bound_editor_before_form_submit() {
         else {
             panic!("expected the editor commit to precede Form submit, got {actions:?}");
         };
-        assert_eq!(*source, editor.node);
+        assert_eq!(*source, editor.node());
         assert!(!ui.runtime.settle_native_text_commit(
             &mut ui.tree,
             editor,

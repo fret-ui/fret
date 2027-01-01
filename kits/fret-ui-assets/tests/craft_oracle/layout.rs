@@ -257,8 +257,8 @@ export component Scene() {
         let parent = scaled.tree.parent(node).unwrap();
         let available = scaled.tree.content_bounds(parent).unwrap();
         assert!(
-            metrics.size[0] <= content.width.min(available.width) + 0.5
-                && metrics.size[1] <= content.height.min(available.height) + 0.5,
+            metrics.size()[0] <= content.width.min(available.width) + 0.5
+                && metrics.size()[1] <= content.height.min(available.height) + 0.5,
             "{caption}: text {metrics:?} inside {content:?} and {available:?}"
         );
     }
@@ -302,7 +302,7 @@ export component Scene() {
             bounds.x >= right - 0.5 && bounds.x + bounds.width <= 286.0,
             "{label} {bounds:?} {right}"
         );
-        assert!(metrics.size[0] <= content.width + 0.5 && metrics.size[1] <= content.height + 0.5);
+        assert!(metrics.size()[0] <= content.width + 0.5 && metrics.size()[1] <= content.height + 0.5);
         right = bounds.x + bounds.width;
     }
 }
@@ -315,8 +315,8 @@ fn assert_caption_centered(ui: &mut FretTester, caption: &str, horizontal: bool)
     let available = tree.content_bounds(parent).unwrap();
     let metrics = text.full_text_metrics(tree, node).unwrap();
     assert!(
-        metrics.size[0] <= actual.width.min(available.width) + 0.75
-            && metrics.size[1] <= actual.height.min(available.height) + 0.75,
+        metrics.size()[0] <= actual.width.min(available.width) + 0.75
+            && metrics.size()[1] <= actual.height.min(available.height) + 0.75,
         "{caption}: {metrics:?} in {actual:?} within {available:?}"
     );
     let x_offset = actual.x + actual.width / 2.0 - available.x - available.width / 2.0;
@@ -428,10 +428,10 @@ export component Scene() {
         );
         let (tree, text) = ui.tree_and_text_cache();
         let metrics = text.full_text_metrics(tree, label).unwrap();
-        assert_eq!(metrics.max_lines, Some(1));
-        assert_eq!(metrics.overflow, TextOverflow::Ellipsis);
+        assert_eq!(metrics.max_lines(), Some(1));
+        assert_eq!(metrics.overflow(), TextOverflow::Ellipsis);
         assert!(
-            metrics.lines > 1 || metrics.size[0] > caption.width,
+            metrics.lines() > 1 || metrics.size()[0] > caption.width,
             "{metrics:?}, {caption:?}"
         );
         capture_fixture(

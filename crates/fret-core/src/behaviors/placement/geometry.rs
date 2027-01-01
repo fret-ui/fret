@@ -19,10 +19,28 @@ type FitAxes = [(usize, f64); 2];
 /// Visibility against the reference clip. Neither flag changes placement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlacementVisibility {
+    pub(crate) reference_hidden: bool,
+    pub(crate) escaped: bool,
+}
+
+impl PlacementVisibility {
+    /// Records reference and popup visibility against the clip.
+    pub const fn new(reference_hidden: bool, escaped: bool) -> Self {
+        Self {
+            reference_hidden,
+            escaped,
+        }
+    }
+
     /// No part of the reference intersects its clip.
-    pub reference_hidden: bool,
+    pub const fn reference_hidden(&self) -> bool {
+        self.reference_hidden
+    }
+
     /// No part of the popup intersects the reference clip.
-    pub escaped: bool,
+    pub const fn escaped(&self) -> bool {
+        self.escaped
+    }
 }
 
 /// Result of converting a size request into popup-local measurement constraints.
@@ -53,37 +71,193 @@ pub enum PlacementStatus {
 /// Input to the pure geometry engine. No tree lookups or layout are performed.
 #[derive(Debug, Clone, Copy)]
 pub struct GeometryInput {
-    /// Identity of the presenting surface.
-    pub surface: NodeId,
-    /// Reference identity or virtual geometry.
-    pub target: PlacementTarget,
-    /// Requested logical attachment unless supplied by a legacy or declarative adapter.
-    pub placement: AnchorPlacement,
-    /// Direction of the reference (or popup direction for a virtual reference).
-    pub rtl: bool,
-    /// Boundary in collision coordinates, before the pipeline's inset.
-    pub viewport: Rect,
-    /// Final viewport in surface coordinates. Defaults to the collision viewport.
-    pub surface_viewport: Option<Rect>,
-    /// Untranslated reference in collision space. Required for a live node target.
-    pub reference: Option<Rect>,
-    /// Visible reference slice if known more precisely than the rectangular clip.
-    pub visible_reference: Option<Rect>,
-    /// Reference clip in collision space. Defaults to the collision viewport.
-    pub reference_clip: Option<Rect>,
-    /// Unclipped reference width expressed in the popup's layout plane.
-    pub reference_layout_width: Option<f32>,
-    /// Natural border-box width and height in local layout units.
-    pub natural_local: [f32; 2],
-    /// Origin at which to sample the projected natural size and top-left vertex.
-    pub local_origin: [f32; 2],
-    /// Projects the popup's positioning plane into collision space. `None` means identity.
-    pub local_to_collision: Option<Homography2d>,
-    /// Extra projection if collisions are in panel space but presentation is on a surface.
-    pub collision_to_surface: Option<Homography2d>,
+    pub(crate) surface: NodeId,
+    pub(crate) target: PlacementTarget,
+    pub(crate) placement: AnchorPlacement,
+    pub(crate) rtl: bool,
+    pub(crate) viewport: Rect,
+    pub(crate) surface_viewport: Option<Rect>,
+    pub(crate) reference: Option<Rect>,
+    pub(crate) visible_reference: Option<Rect>,
+    pub(crate) reference_clip: Option<Rect>,
+    pub(crate) reference_layout_width: Option<f32>,
+    pub(crate) natural_local: [f32; 2],
+    pub(crate) local_origin: [f32; 2],
+    pub(crate) local_to_collision: Option<Homography2d>,
+    pub(crate) collision_to_surface: Option<Homography2d>,
 }
 
 impl GeometryInput {
+    /// Identity of the presenting surface.
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
+    /// Reference identity or virtual geometry.
+    pub const fn target(&self) -> PlacementTarget {
+        self.target
+    }
+
+    /// Requested logical attachment unless supplied by a legacy or declarative adapter.
+    pub const fn placement(&self) -> AnchorPlacement {
+        self.placement
+    }
+
+    /// Direction of the reference (or popup direction for a virtual reference).
+    pub const fn rtl(&self) -> bool {
+        self.rtl
+    }
+
+    /// Boundary in collision coordinates, before the pipeline's inset.
+    pub const fn viewport(&self) -> Rect {
+        self.viewport
+    }
+
+    /// Final viewport in surface coordinates. Defaults to the collision viewport.
+    pub const fn surface_viewport(&self) -> Option<Rect> {
+        self.surface_viewport
+    }
+
+    /// Untranslated reference in collision space. Required for a live node target.
+    pub const fn reference(&self) -> Option<Rect> {
+        self.reference
+    }
+
+    /// Visible reference slice if known more precisely than the rectangular clip.
+    pub const fn visible_reference(&self) -> Option<Rect> {
+        self.visible_reference
+    }
+
+    /// Reference clip in collision space. Defaults to the collision viewport.
+    pub const fn reference_clip(&self) -> Option<Rect> {
+        self.reference_clip
+    }
+
+    /// Unclipped reference width expressed in the popup's layout plane.
+    pub const fn reference_layout_width(&self) -> Option<f32> {
+        self.reference_layout_width
+    }
+
+    /// Natural border-box width and height in local layout units.
+    pub const fn natural_local(&self) -> [f32; 2] {
+        self.natural_local
+    }
+
+    /// Origin at which to sample the projected natural size and top-left vertex.
+    pub const fn local_origin(&self) -> [f32; 2] {
+        self.local_origin
+    }
+
+    /// Projects the popup's positioning plane into collision space. `None` means identity.
+    pub const fn local_to_collision(&self) -> Option<Homography2d> {
+        self.local_to_collision
+    }
+
+    /// Extra projection if collisions are in panel space but presentation is on a surface.
+    pub const fn collision_to_surface(&self) -> Option<Homography2d> {
+        self.collision_to_surface
+    }
+
+    /// Sets the target.
+    #[must_use]
+    pub const fn with_target(mut self, target: PlacementTarget) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets the placement.
+    #[must_use]
+    pub const fn with_placement(mut self, placement: AnchorPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Selects right-to-left placement for the reference.
+    #[must_use]
+    pub const fn with_rtl(mut self, rtl: bool) -> Self {
+        self.rtl = rtl;
+        self
+    }
+
+    /// Sets the viewport.
+    #[must_use]
+    pub const fn with_viewport(mut self, viewport: Rect) -> Self {
+        self.viewport = viewport;
+        self
+    }
+
+    /// Sets the surface viewport.
+    #[must_use]
+    pub const fn with_surface_viewport(mut self, surface_viewport: Option<Rect>) -> Self {
+        self.surface_viewport = surface_viewport;
+        self
+    }
+
+    /// Supplies the untranslated reference rectangle in collision coordinates.
+    #[must_use]
+    pub const fn with_reference(mut self, reference: Option<Rect>) -> Self {
+        self.reference = reference;
+        self
+    }
+
+    /// Supplies the visible portion of the reference after clipping.
+    #[must_use]
+    pub const fn with_visible_reference(mut self, visible_reference: Option<Rect>) -> Self {
+        self.visible_reference = visible_reference;
+        self
+    }
+
+    /// Sets the reference clip.
+    #[must_use]
+    pub const fn with_reference_clip(mut self, reference_clip: Option<Rect>) -> Self {
+        self.reference_clip = reference_clip;
+        self
+    }
+
+    /// Specifies the reference width in the popup's layout plane.
+    #[must_use]
+    pub const fn with_reference_layout_width(
+        mut self,
+        reference_layout_width: Option<f32>,
+    ) -> Self {
+        self.reference_layout_width = reference_layout_width;
+        self
+    }
+
+    /// Sets the natural border-box size in local layout units.
+    #[must_use]
+    pub const fn with_natural_local(mut self, natural_local: [f32; 2]) -> Self {
+        self.natural_local = natural_local;
+        self
+    }
+
+    /// Sets the local origin.
+    #[must_use]
+    pub const fn with_local_origin(mut self, local_origin: [f32; 2]) -> Self {
+        self.local_origin = local_origin;
+        self
+    }
+
+    /// Projects local geometry into collision coordinates.
+    #[must_use]
+    pub const fn with_local_to_collision(
+        mut self,
+        local_to_collision: Option<Homography2d>,
+    ) -> Self {
+        self.local_to_collision = local_to_collision;
+        self
+    }
+
+    /// Projects collision coordinates into the presenting surface.
+    #[must_use]
+    pub const fn with_collision_to_surface(
+        mut self,
+        collision_to_surface: Option<Homography2d>,
+    ) -> Self {
+        self.collision_to_surface = collision_to_surface;
+        self
+    }
+
     /// Starts an untransformed input with a bottom-start attachment.
     pub fn new(
         surface: NodeId,
@@ -194,11 +368,20 @@ impl FitPlan {
 /// Final result of placing the measured border box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacementOutcome {
-    /// Geometry state, including any settled layer.
-    pub status: PlacementStatus,
+    pub(crate) status: PlacementStatus,
 }
 
 impl PlacementOutcome {
+    /// Records the final placement status.
+    pub const fn new(status: PlacementStatus) -> Self {
+        Self { status }
+    }
+
+    /// Geometry state, including any settled layer.
+    pub const fn status(&self) -> PlacementStatus {
+        self.status
+    }
+
     /// Returns valid geometry, including geometry that could not fit the viewport.
     pub fn placed(self) -> Option<PlacedLayer> {
         match self.status {

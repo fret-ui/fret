@@ -192,11 +192,10 @@ fn anchored_interactive_layers_retain_then_release_anchor_hover_in_the_gap() {
                 layer.anchor = Some(anchor);
                 layer.occlude = true;
                 layer.safe_corridor = true;
-                layer.placement = Some(Placement {
-                    side: PlacementSide::Right,
-                    gap: 30.0,
-                    ..Default::default()
-                });
+                layer.placement = Some(Placement::default().with(|placement| {
+                    placement.side = PlacementSide::Right;
+                    placement.gap = 30.0;
+                }));
             }),
         ))
         .unwrap();
@@ -268,11 +267,10 @@ fn closing_a_filtered_corridor_clears_its_cached_anchor_hit() {
         Layer::new(popup, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(anchor);
             layer.safe_corridor = true;
-            layer.placement = Some(Placement {
-                side: PlacementSide::Right,
-                gap: 30.0,
-                ..Default::default()
-            });
+            layer.placement = Some(Placement::default().with(|placement| {
+                placement.side = PlacementSide::Right;
+                placement.gap = 30.0;
+            }));
         }),
     ))
     .unwrap();
@@ -340,11 +338,10 @@ fn safe_corridor_belongs_to_the_opening_seat_and_clears_on_device_rebind() {
                 layer.anchor = Some(anchor);
                 layer.occlude = true;
                 layer.safe_corridor = true;
-                layer.placement = Some(Placement {
-                    side: PlacementSide::Right,
-                    gap: 30.0,
-                    ..Default::default()
-                });
+                layer.placement = Some(Placement::default().with(|placement| {
+                    placement.side = PlacementSide::Right;
+                    placement.gap = 30.0;
+                }));
             }),
         )
         .with_seat(tree.capture_presentation_seat(SeatId::PRIMARY)),
@@ -420,10 +417,11 @@ fn middle_menu_corridor_keeps_all_scroll_off_the_filtered_underlay() {
                 layer.anchor = anchor;
                 layer.parent_layer = parent;
                 layer.dismiss_on_wheel = true;
-                layer.placement = anchor.map(|_| Placement {
-                    side: PlacementSide::Right,
-                    gap: 24.0,
-                    ..Default::default()
+                layer.placement = anchor.map(|_| {
+                    Placement::default().with(|placement| {
+                        placement.side = PlacementSide::Right;
+                        placement.gap = 24.0;
+                    })
                 });
             }),
         ))
@@ -534,11 +532,10 @@ fn rested_menu_corridor_delivers_filtered_blank_hit_once() {
         Layer::new(panel, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(trigger);
             layer.safe_corridor = true;
-            layer.placement = Some(Placement {
-                side: PlacementSide::Right,
-                gap: 28.0,
-                ..Default::default()
-            });
+            layer.placement = Some(Placement::default().with(|placement| {
+                placement.side = PlacementSide::Right;
+                placement.gap = 28.0;
+            }));
         }),
     ))
     .unwrap();
@@ -919,11 +916,10 @@ fn gamepad_axes_coalesce_into_eight_directions_and_keep_explicit_links_first() {
     stick(&mut tree, [0.0; 2]);
     tree.set_nav_neighbors(
         center,
-        Some(NavNeighbors {
-            up_right: NavTarget::Node(targets[2]),
-            down_right: NavTarget::Block,
-            ..Default::default()
-        }),
+        Some(NavNeighbors::default().with(|neighbors| {
+            neighbors.up_right = NavTarget::Node(targets[2]);
+            neighbors.down_right = NavTarget::Block;
+        })),
     );
     stick(&mut tree, [0.7, -0.7]);
     assert_eq!(tree.focused_for_seat(seat), Some(targets[2]));
@@ -1004,10 +1000,7 @@ fn engine_only_axes_cannot_queue_or_retain_navigation_for_the_blocked_seat() {
     tree.set_active_stack_scope(blocked, Some(InputRoutePolicy::EngineOnly));
     tree.set_nav_neighbors(
         current,
-        Some(NavNeighbors {
-            right: NavTarget::Node(blocked),
-            ..Default::default()
-        }),
+        Some(NavNeighbors::default().with(|neighbors| neighbors.right = NavTarget::Node(blocked))),
     );
     let _ = sample(&mut tree, root, seat, 1.0);
     let _ = tree.tick_animations(0.0);
@@ -1111,11 +1104,10 @@ fn a_pointer_trap_hits_through_overlapping_siblings_and_restores_on_scope_exit()
     for remove in [false, true] {
         tree.set_focus_scope(
             scope,
-            Some(FocusScope {
-                return_focus: Some(outside),
-                trap_pointer: true,
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| {
+                scope.return_focus = Some(outside);
+                scope.trap_pointer = true;
+            })),
         );
         assert!(tree.set_focus_in(root, inside));
         assert_eq!(tree.hit_test(root, [15.0, 15.0]), Some(inside));
@@ -1550,10 +1542,7 @@ fn spatial_navigation_excludes_behind_horizon_nodes_and_restores_scope_memory() 
         .unwrap();
     tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            remember_last: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.remember_last = true)),
     );
     let seat = SeatId::PRIMARY;
     let left = |tree: &mut UiTree| {

@@ -77,10 +77,10 @@ export component Main() {
                 style.width = Length::Px(100.0);
                 style.grid_template_columns = vec![GridTrack::Repeat {
                     count,
-                    tracks: vec![TrackSize {
-                        min: GridMin::Length(Length::Px(25.0)),
-                        max: GridMax::Fraction(1.0),
-                    }],
+                    tracks: vec![TrackSize::new(
+                        GridMin::Length(Length::Px(25.0)),
+                        GridMax::Fraction(1.0),
+                    )],
                     line_names: Vec::new(),
                 }];
             })
@@ -114,8 +114,8 @@ export component Main() {
         Rect::new(10.0, 4.0, 180.0, 112.0)
     );
 
-    metrics.root_font_size = 40.0;
-    metrics.size = [300.0, 100.0];
+    metrics = metrics.with_root_font_size(40.0);
+    metrics = metrics.with_size([300.0, 100.0]);
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(bounds(&tree, &mounted, "basis").width, 75.0);
     assert_eq!(

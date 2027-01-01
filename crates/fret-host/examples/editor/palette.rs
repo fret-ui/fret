@@ -278,12 +278,11 @@ pub(super) fn register(ui: &mut HostedSurface) {
     {
         ui.tree.set_exit_animation(
             panel,
-            Some(Arc::new(Animation {
-                duration: 0.12,
-                fill: AnimationFill::Forwards,
-                tracks: vec![fade],
-                ..Animation::default()
-            })),
+            Some(Arc::new(Animation::default().with(|animation| {
+                animation.duration = 0.12;
+                animation.fill = AnimationFill::Forwards;
+                animation.tracks = vec![fade];
+            }))),
         );
     }
 }

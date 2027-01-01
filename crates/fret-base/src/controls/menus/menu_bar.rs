@@ -61,7 +61,7 @@ impl BaseRuntime {
                     }
                     let entry = self.menus.menu_key_entries.remove(&key)?;
                     if let Some(opener) = entry.opener.filter(|opener| opener.is_live_in(tree)) {
-                        let _ = tree.set_focus_for_seat(surface, seat, opener.node);
+                        let _ = tree.set_focus_for_seat(surface, seat, opener.node());
                     } else {
                         tree.clear_focus_for_seat(seat);
                     }
@@ -156,12 +156,11 @@ impl BaseRuntime {
             menu.focus_order = items;
             tree.set_focus_scope(
                 control.root,
-                Some(FocusScope {
-                    roving: true,
-                    remember_last: true,
-                    tab_order: menu.focus_order.to_vec(),
-                    ..Default::default()
-                }),
+                Some(FocusScope::default().with(|scope| {
+                    scope.roving = true;
+                    scope.remember_last = true;
+                    scope.tab_order = menu.focus_order.to_vec();
+                })),
             );
         }
     }
@@ -395,11 +394,12 @@ impl BaseRuntime {
                     && press.lease.accepts_release(
                         input.pointer_route(),
                         input.capture_before,
-                        press.lease.owner().node,
+                        press.lease.owner().node(),
                     )
                     && armed
                     && let Some((opened, generation)) = press.panel
-                    && self.floating.opening(input.tree, generation.root().node) == Some(generation)
+                    && self.floating.opening(input.tree, generation.root().node())
+                        == Some(generation)
                     && let Some(hit) = input.hit_at(point)
                     && let Some((panel, item)) = self.current_menu_item(input.tree, hit)
                     && release_allows_target(input.tree, point, item, input.hit_filter)
@@ -597,7 +597,7 @@ impl MenuBarPress {
         };
         tree.semantics_id(self.trigger) == self.identity
             && self.lease.is_pointer_live(tree)
-            && menu.trigger.map(|target| target.node) == Some(self.trigger)
+            && menu.trigger.map(|target| target.node()) == Some(self.trigger)
             && menu.trigger_binding_version == self.binding_version
     }
 

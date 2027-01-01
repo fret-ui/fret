@@ -508,7 +508,7 @@ impl Smoke<'_, '_> {
     }
 
     fn viewport(&self) -> Rect {
-        let [width, height] = self.probe.input.viewport.size;
+        let [width, height] = self.probe.input.viewport.size();
         Rect::new(0.0, 0.0, width, height)
     }
 }
@@ -821,7 +821,7 @@ fn try_open_overlay(
             return Ok((true, actions));
         }
     }
-    let [width, height] = probe.input.viewport.size;
+    let [width, height] = probe.input.viewport.size();
     let viewport = Rect::new(0.0, 0.0, width, height);
     if let Some(bounds) = probe
         .runtime
@@ -903,7 +903,7 @@ fn probe_overlays(
     probe: &mut PreviewProbe<'_>,
 ) -> Result<(), BlueprintError> {
     let root = probe.input.root;
-    let [width, height] = probe.input.viewport.size;
+    let [width, height] = probe.input.viewport.size();
     let viewport = Rect::new(0.0, 0.0, width, height);
     let warmup = report.fixture.frames;
     let overlays: Vec<(ControlId, ControlKind, NodeId, NodeId, Option<NodeId>)> = probe
@@ -1075,7 +1075,7 @@ fn probe_overlays(
         let orig_env = report
             .fixture
             .environment(fret_core::layout::ViewportMetrics::new(
-                probe.input.viewport.size,
+                probe.input.viewport.size(),
             ));
         let orig_reduced = probe.runtime.tree.reduced_motion();
         let orig_rtl = report.fixture.rtl();
@@ -1200,7 +1200,7 @@ fn probe_mixed_scrub(
     probe: &mut PreviewProbe<'_>,
 ) -> Result<(), BlueprintError> {
     let root = probe.input.root;
-    let [width, height] = probe.input.viewport.size;
+    let [width, height] = probe.input.viewport.size();
     let viewport = Rect::new(0.0, 0.0, width, height);
     let warmup = report.fixture.frames;
 

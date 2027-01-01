@@ -696,7 +696,7 @@ fn local_edit_groups_apply_together_or_retire_with_a_peer() {
             let [survivor] = batch.settlements() else {
                 panic!("expected one receipt, got {batch:?}")
             };
-            assert_eq!(survivor.occupant().node, old);
+            assert_eq!(survivor.occupant().node(), old);
             assert_eq!(survivor.outcome(), SettlementOutcome::Retired);
         } else {
             assert_eq!(batch.settlements().len(), 2);

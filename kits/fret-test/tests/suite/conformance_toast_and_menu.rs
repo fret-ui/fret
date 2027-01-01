@@ -105,7 +105,7 @@ fn move_mouse(ui: &mut FretTester, point: [f32; 2]) -> InputResponse {
 fn timer_wake(ui: &FretTester) -> WakeDemand {
     ui.base
         .surface_timer_wake_demand(&ui.tree, ui.root(), ui.tree.frame_monotonic_ns())
-        .demand
+        .demand()
 }
 
 #[test]

@@ -185,15 +185,15 @@ fn mount_story_batch(batch: usize, batches: usize) {
                 .nodes()
                 .iter()
                 .filter(|node| {
-                    let prefix = format!("{:?} ", node.id);
+                    let prefix = format!("{:?} ", node.id());
                     errors.iter().any(|error| error.starts_with(&prefix))
                 })
                 .filter_map(|node| {
-                    let span = mount.source_span(node.id)?;
+                    let span = mount.source_span(node.id())?;
                     let source = blueprint.source_snapshot(span.file_id)?;
                     let text = std::str::from_utf8(source.bytes()).ok()?;
                     Some((
-                        node.id,
+                        node.id(),
                         source.uri(),
                         text.get(span.start..span.start + span.len),
                     ))
@@ -458,9 +458,9 @@ fn replay_toggle(ui: &mut FretTester, finder: Finder<'_>, path: &str, role: Sema
         let semantic = &snapshot
             .nodes()
             .iter()
-            .find(|node| node.id == *id)
+            .find(|node| node.id() == *id)
             .unwrap()
-            .semantics;
+            .semantics();
         assert_eq!(semantic.flags.contains(SemanticsFlags::CHECKED), checked);
         assert_eq!(semantic.role, role);
         #[cfg(not(target_arch = "wasm32"))]

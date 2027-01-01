@@ -77,22 +77,10 @@ fn rich_span_paint_walks_rtl_clusters_in_reverse_source_order() {
     let last = Color::from_srgb8(20, 60, 230, 255);
     let mut tree = UiTree::new();
     let id = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: text.into(),
-            spans: vec![
-                TextSpan {
-                    range: bytes(text, "ב"),
-                    color: Some(first),
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: bytes(text, "ה"),
-                    color: Some(last),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new(text.into()).with_spans(vec![
+            TextSpan::new(bytes(text, "ב")).with_color(Some(first)),
+            TextSpan::new(bytes(text, "ה")).with_color(Some(last)),
+        ]))),
         NodeStyle::default().with(|style| style.text_color = Color::WHITE),
     );
     let mut cache = layout(&mut tree);
@@ -179,7 +167,7 @@ fn automatic_literals_have_the_visual_order_of_authored_isolates_and_source_sema
         let projected = caret(field, source_index);
         assert_eq!(projected, caret(authored, display_index));
         assert_eq!(
-            tree.ime_query(field, &mut cache).unwrap().cursor_area,
+            tree.ime_query(field, &mut cache).unwrap().cursor_area(),
             projected
         );
     }
@@ -190,17 +178,17 @@ fn automatic_literals_have_the_visual_order_of_authored_isolates_and_source_sema
     let runs = cache.semantic_runs(&tree, field).unwrap();
     let mut byte = 0;
     for run in &runs {
-        assert_eq!(run.bytes.start, byte);
-        let slice = &source[run.bytes.clone()];
+        assert_eq!(run.bytes().start, byte);
+        let slice = &source[run.bytes()];
         assert!(!slice.is_empty());
         assert!(
-            run.lengths
+            run.lengths()
                 .iter()
                 .map(|&len| usize::from(len))
                 .eq(slice.chars().map(char::len_utf8))
         );
-        assert_eq!(run.lengths.len(), run.positions.len());
-        assert_eq!(run.lengths.len(), run.widths.len());
+        assert_eq!(run.lengths().len(), run.positions().len());
+        assert_eq!(run.lengths().len(), run.widths().len());
         for (part, direction) in [
             ("בד", TextDirection::Rtl),
             ("/x/y", TextDirection::Ltr),
@@ -208,11 +196,11 @@ fn automatic_literals_have_the_visual_order_of_authored_isolates_and_source_sema
             ("+7", TextDirection::Ltr),
         ] {
             let span = bytes(source, part);
-            if span.start < run.bytes.end && run.bytes.start < span.end {
-                assert_eq!(run.direction, direction, "{slice:?}");
+            if span.start < run.bytes().end && run.bytes().start < span.end {
+                assert_eq!(run.direction(), direction, "{slice:?}");
             }
         }
-        byte = run.bytes.end;
+        byte = run.bytes().end;
     }
     assert_eq!(byte, source.len());
     assert_eq!(tree.text_edit(field).unwrap().draft(), source);
@@ -339,7 +327,7 @@ fn explicit_path_updates_a_warm_layout_and_selection_stays_in_utf16_source_units
             .is_none()
     );
     let runs = cache.semantic_runs(&tree, field).unwrap();
-    let projected: String = runs.iter().map(|r| &source[r.bytes.clone()]).collect();
+    let projected: String = runs.iter().map(|r| &source[r.bytes()]).collect();
     assert_eq!(projected, source);
 
     assert!(cache.set_bidi_isolates(&mut tree, field, &[]));

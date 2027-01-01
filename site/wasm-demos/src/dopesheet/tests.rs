@@ -54,7 +54,7 @@ fn rasterizes_camera_rig_and_crossfades() -> Result<()> {
 fn canvas(web: &DopesheetWeb) -> Rect {
     web.ui
         .tree
-        .visual_bounds(web.app.panes[0].target.node)
+        .visual_bounds(web.app.panes[0].target.node())
         .unwrap()
 }
 fn send(web: &mut DopesheetWeb, kind: &str, [x, y]: [f32; 2]) {

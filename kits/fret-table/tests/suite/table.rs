@@ -423,8 +423,8 @@ fn remote_results_preserve_keyed_reading_position_and_lazy_selection() {
             .row_selection()
             .cursor(SeatId::PRIMARY)
             .unwrap()
-            .anchor
-            .as_deref(),
+            .anchor()
+            .map(|key| key.as_str()),
         Some("c")
     );
     assert_eq!(table.selected_rows().collect::<Vec<_>>(), ["new", "b", "a"]);
@@ -1016,7 +1016,7 @@ fn replacing_data_prunes_deleted_keys_from_selection() {
         table
             .row_selection()
             .cursor(SeatId::PRIMARY)
-            .and_then(|cursor| cursor.anchor.as_deref()),
+            .and_then(|cursor| cursor.anchor().map(|key| key.as_str())),
         Some("stay")
     );
     assert_eq!(

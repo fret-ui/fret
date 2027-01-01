@@ -49,8 +49,8 @@ fn assert_membership(
     after: u8,
 ) {
     assert_eq!(mask(keys, selection.iter().copied()), after);
-    assert_eq!(mask(keys, delta.added.iter().copied()), after & !before);
-    assert_eq!(mask(keys, delta.removed.iter().copied()), before & !after);
+    assert_eq!(mask(keys, delta.added().iter().copied()), after & !before);
+    assert_eq!(mask(keys, delta.removed().iter().copied()), before & !after);
 }
 
 #[test]
@@ -118,11 +118,11 @@ fn selection_matches_every_three_step_sequence_on_three_keys_and_two_seats() {
                     for (seat, expected) in cursors.into_iter().enumerate() {
                         let actual = selection.cursor(SeatId(seat as u32));
                         assert_eq!(
-                            actual.and_then(|cursor| cursor.anchor),
+                            actual.and_then(|cursor| cursor.anchor().copied()),
                             expected.map(|(anchor, _)| keys[anchor])
                         );
                         assert_eq!(
-                            actual.and_then(|cursor| cursor.range_head),
+                            actual.and_then(|cursor| cursor.range_head().copied()),
                             expected.map(|(_, head)| keys[head])
                         );
                     }
@@ -155,8 +155,14 @@ fn interleaved_shifts_retract_from_their_own_anchors() {
         assert_membership(&keys, &selection, &delta, before, after);
         before = after;
     }
-    assert_eq!(selection.cursor(seats[0]).unwrap().anchor, Some(1));
-    assert_eq!(selection.cursor(seats[1]).unwrap().anchor, Some(4));
+    assert_eq!(
+        selection.cursor(seats[0]).unwrap().anchor().copied(),
+        Some(1)
+    );
+    assert_eq!(
+        selection.cursor(seats[1]).unwrap().anchor().copied(),
+        Some(4)
+    );
 }
 
 #[test]
@@ -220,34 +226,25 @@ fn deleted_anchor_proposes_nearest_neighbor_and_waits_for_acceptance() {
     let mut selection = SelectionCore::new(SelectionMode::Multiple);
     let mut delta = SelectionDelta::default();
     selection.select_all(&previous, &mut delta);
-    selection.set_cursor(
-        seat,
-        SeatSelectionCursor {
-            anchor: Some(9),
-            range_head: Some(2),
-        },
-    );
+    selection.set_cursor(seat, SeatSelectionCursor::new(Some(9), Some(2)));
 
     let proposal = selection
         .reanchor_with_topology(seat, &previous, &current)
         .unwrap();
-    assert_eq!(
-        proposal,
-        SeatSelectionCursor {
-            anchor: Some(8),
-            range_head: Some(2)
-        }
-    );
+    assert_eq!(proposal, SeatSelectionCursor::new(Some(8), Some(2)));
     selection.retain_with_topology(&previous, &current, &mut delta, |proposing_seat, cursor| {
         assert_eq!(proposing_seat, seat);
-        assert_eq!((cursor.anchor, cursor.range_head), (Some(&8), Some(&2)));
+        assert_eq!(
+            (cursor.anchor().copied(), cursor.range_head().copied()),
+            (Some(&8), Some(&2))
+        );
         false
     });
-    assert_eq!(delta.removed, [9]);
-    assert_eq!(selection.cursor(seat).unwrap().anchor, Some(9));
+    assert_eq!(delta.removed(), [9]);
+    assert_eq!(selection.cursor(seat).unwrap().anchor().copied(), Some(9));
 
     selection.set_cursor(seat, proposal);
-    assert_eq!(selection.cursor(seat).unwrap().anchor, Some(8));
+    assert_eq!(selection.cursor(seat).unwrap().anchor().copied(), Some(8));
     assert!(
         selection
             .reanchor_with_topology(seat, &previous, &current)
@@ -260,7 +257,7 @@ fn deleted_anchor_proposes_nearest_neighbor_and_waits_for_acceptance() {
     selection.retain_with_topology(&current, &empty, &mut delta, |_, _| true);
     assert!(selection.cursor(seat).is_none());
     assert!(selection.is_empty());
-    assert_eq!(delta.removed.len(), 3);
+    assert_eq!(delta.removed().len(), 3);
 }
 
 #[test]

@@ -238,8 +238,8 @@ export component Repeated() { col { Main(); Main() } }"#,
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         tree.last_mod_frame_diagnostics()[0]
-            .diagnostic
-            .usage
+            .diagnostic()
+            .usage()
             .offscreen_layers,
         4
     );
@@ -305,8 +305,7 @@ export component Main() {
     }
 }"#).unwrap();
     let mut tree = UiTree::new();
-    let mut view = ViewportMetrics::new([800., 600.]);
-    view.root_font_size = 20.;
+    let view = ViewportMetrics::new([800., 600.]).with_root_font_size(20.);
     let env = SurfaceEnvironment::new(view, 1., 1.).with_hud_scale(2.);
     let mount = bundle
         .mount(

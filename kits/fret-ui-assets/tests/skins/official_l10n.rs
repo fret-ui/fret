@@ -527,9 +527,9 @@ fn game_packages_resolve_fluent_plural_messages_and_host_overrides() {
     let (tree, text_cache) = ui.tree_and_text_cache();
     let metrics = text_cache.full_text_metrics(tree, conflict).unwrap();
     let bounds = tree.content_bounds(conflict).unwrap();
-    assert!(metrics.lines >= 2, "{metrics:?}");
-    assert!(metrics.size[0] <= bounds.width + 0.5);
-    assert!(metrics.size[1] <= bounds.height + 0.5);
+    assert!(metrics.lines() >= 2, "{metrics:?}");
+    assert!(metrics.size()[0] <= bounds.width + 0.5);
+    assert!(metrics.size()[1] <= bounds.height + 0.5);
     crate::craft_harness::capture_fixture(&mut ui, "p52-game-de-text-2.png");
 }
 
@@ -677,7 +677,7 @@ export component Scene() { VitalBar(current: health, ghost: trail, w: 304dp) }
         );
         ui.pump(Duration::from_nanos(8_333_333)).unwrap();
         let semantic = ui.tree.semantic_node(bar).unwrap();
-        assert_eq!(semantic.numeric.unwrap().value, fraction * 100.0);
+        assert_eq!(semantic.numeric.unwrap().value(), fraction * 100.0);
         let expected = if frame < 60 {
             "Gesundheit"
         } else {
@@ -710,7 +710,7 @@ export component Scene() { VitalBar(current: health, ghost: trail, w: 304dp) }
         ui.pump(tick).unwrap();
     }
     assert!(ui.tree.paint_bounds(fill).unwrap().width < previous_width);
-    assert!(ui.tree.semantic_node(bar).unwrap().numeric.unwrap().value < 1.0);
+    assert!(ui.tree.semantic_node(bar).unwrap().numeric.unwrap().value() < 1.0);
 }
 
 fn mount_controls(store: DataStore) -> FretTester {
@@ -1035,7 +1035,7 @@ export component Scene() {
             ui.pump_until_settled().unwrap();
             let messages = announcements.pull(&ui.tree);
             assert_eq!(messages.len(), 1, "{expected}");
-            assert_eq!(messages[0].text, expected);
+            assert_eq!(messages[0].text(), expected);
         }
         assert!(ui.store.set(failure, "".into()));
         ui.pump_until_settled().unwrap();
@@ -1045,5 +1045,5 @@ export component Scene() {
     let _ = announcements.pull(&ui.tree);
     assert!(ui.store.set(failure, "Error".into()));
     ui.pump_until_settled().unwrap();
-    assert_eq!(announcements.pull(&ui.tree)[0].text, "Custom feedback");
+    assert_eq!(announcements.pull(&ui.tree)[0].text(), "Custom feedback");
 }

@@ -191,10 +191,42 @@ impl InkSlotId {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NodeTypographySlots {
+    pub(crate) metrics_id: u32,
+    pub(crate) color_ink: InkSlotId,
+}
+
+impl NodeTypographySlots {
+    /// Pairs a metrics pool index with the inherited ink slot.
+    pub const fn new(metrics_id: u32, color_ink: InkSlotId) -> Self {
+        Self {
+            metrics_id,
+            color_ink,
+        }
+    }
+
     /// Deduplicated inheritable metrics in the text metrics pool.
-    pub metrics_id: u32,
+    pub const fn metrics_id(&self) -> u32 {
+        self.metrics_id
+    }
+
     /// Inherited foreground paint.
-    pub color_ink: InkSlotId,
+    pub const fn color_ink(&self) -> InkSlotId {
+        self.color_ink
+    }
+
+    /// Selects a metrics pool entry.
+    #[must_use]
+    pub const fn with_metrics_id(mut self, metrics_id: u32) -> Self {
+        self.metrics_id = metrics_id;
+        self
+    }
+
+    /// Selects the inherited foreground ink slot.
+    #[must_use]
+    pub const fn with_color_ink(mut self, color_ink: InkSlotId) -> Self {
+        self.color_ink = color_ink;
+        self
+    }
 }
 
 const _: () = assert!(core::mem::size_of::<NodeTypographySlots>() == 8);
@@ -202,21 +234,59 @@ const _: () = assert!(core::mem::size_of::<NodeTypographySlots>() == 8);
 /// Leaf-only glyph outline in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextOutline {
+    pub(crate) width: f32,
+    pub(crate) color: InkSlotId,
+}
+
+impl TextOutline {
+    /// Uses a logical width and a paint reference for the glyph outline.
+    pub const fn new(width: f32, color: InkSlotId) -> Self {
+        Self { width, color }
+    }
+
     /// Outline width in logical pixels.
-    pub width: f32,
+    pub const fn width(&self) -> f32 {
+        self.width
+    }
+
     /// Outline paint reference.
-    pub color: InkSlotId,
+    pub const fn color(&self) -> InkSlotId {
+        self.color
+    }
 }
 
 /// Leaf-only glyph shadow in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextShadow {
+    pub(crate) offset: [f32; 2],
+    pub(crate) blur: f32,
+    pub(crate) color: InkSlotId,
+}
+
+impl TextShadow {
+    /// Positions the blurred shadow using the supplied paint reference.
+    pub const fn new(offset: [f32; 2], blur: f32, color: InkSlotId) -> Self {
+        Self {
+            offset,
+            blur,
+            color,
+        }
+    }
+
     /// Horizontal and vertical shadow displacement.
-    pub offset: [f32; 2],
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
     /// Shadow blur radius.
-    pub blur: f32,
+    pub const fn blur(&self) -> f32 {
+        self.blur
+    }
+
     /// Shadow paint reference.
-    pub color: InkSlotId,
+    pub const fn color(&self) -> InkSlotId {
+        self.color
+    }
 }
 
 /// Text options and cached bytes stored only on text leaves.
@@ -433,19 +503,77 @@ pub struct ThemeScopeId(pub u16);
 /// Tokens and typography resolved at a lexical theme boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeScopeEntry {
-    /// Token tables for schemas overridden by this scope.
-    pub ctx: ThemeContextId,
-    /// Lexically enclosing scope, if any.
-    pub parent: Option<ThemeScopeId>,
-    /// Exact override mask with one bit per token schema.
-    pub overridden_schemas: [u64; 4],
-    /// Typography captured at this boundary for resetting inheritance.
-    pub theme_baseline: NodeTypographySlots,
-    /// First intrusive subscriber for derived paint, gradients, or motion.
-    pub paint_dynamic_subs: Option<NonZeroU32>,
+    pub(crate) ctx: ThemeContextId,
+    pub(crate) parent: Option<ThemeScopeId>,
+    pub(crate) overridden_schemas: [u64; 4],
+    pub(crate) theme_baseline: NodeTypographySlots,
+    pub(crate) paint_dynamic_subs: Option<NonZeroU32>,
 }
 
 impl ThemeScopeEntry {
+    /// Captures the resolved token and typography state at a lexical boundary.
+    pub const fn new(
+        ctx: ThemeContextId,
+        parent: Option<ThemeScopeId>,
+        overridden_schemas: [u64; 4],
+        theme_baseline: NodeTypographySlots,
+        paint_dynamic_subs: Option<NonZeroU32>,
+    ) -> Self {
+        Self {
+            ctx,
+            parent,
+            overridden_schemas,
+            theme_baseline,
+            paint_dynamic_subs,
+        }
+    }
+
+    /// Token tables for schemas overridden by this scope.
+    pub const fn ctx(&self) -> ThemeContextId {
+        self.ctx
+    }
+
+    /// Lexically enclosing scope, if any.
+    pub const fn parent(&self) -> Option<ThemeScopeId> {
+        self.parent
+    }
+
+    /// Exact override mask with one bit per token schema.
+    pub const fn overridden_schemas(&self) -> [u64; 4] {
+        self.overridden_schemas
+    }
+
+    /// Typography captured at this boundary for resetting inheritance.
+    pub const fn theme_baseline(&self) -> NodeTypographySlots {
+        self.theme_baseline
+    }
+
+    /// First intrusive subscriber for derived paint, gradients, or motion.
+    pub const fn paint_dynamic_subs(&self) -> Option<NonZeroU32> {
+        self.paint_dynamic_subs
+    }
+
+    /// Selects the token context at this boundary.
+    #[must_use]
+    pub const fn with_ctx(mut self, ctx: ThemeContextId) -> Self {
+        self.ctx = ctx;
+        self
+    }
+
+    /// Sets the theme baseline.
+    #[must_use]
+    pub const fn with_theme_baseline(mut self, theme_baseline: NodeTypographySlots) -> Self {
+        self.theme_baseline = theme_baseline;
+        self
+    }
+
+    /// Sets the first subscriber for derived paint or motion.
+    #[must_use]
+    pub const fn with_paint_dynamic_subs(mut self, paint_dynamic_subs: Option<NonZeroU32>) -> Self {
+        self.paint_dynamic_subs = paint_dynamic_subs;
+        self
+    }
+
     // Neither host schema can be overridden. Keep this flag inside the existing
     // 56-byte scope entry and exclude it from schema comparisons.
     const CONTRAST: u64 = 1 << ENV_TOKEN_SCHEMA.0;

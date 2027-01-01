@@ -462,12 +462,7 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
         );
         editor
     });
-    tree.set_focus_recovery(
-        first,
-        FocusRecovery {
-            target: Some(second),
-        },
-    );
+    tree.set_focus_recovery(first, FocusRecovery::new(Some(second)));
     tree.set_cue(
         second,
         CueTrigger::Focus,

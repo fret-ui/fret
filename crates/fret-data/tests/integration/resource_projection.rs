@@ -332,10 +332,8 @@ export component Main() {
         tree.publish_sprite_atlas(
             occupant,
             Some(uris[index].as_str()),
-            fret_core::TextureResource {
-                resolution: Some(ready),
-                ..Default::default()
-            },
+            fret_core::TextureResource::default()
+                .with(|resource| resource.resolution = Some(ready)),
             regions[index],
         )
         .unwrap()

@@ -530,8 +530,8 @@ impl WebCapture<'_> {
                 .snapshot(SnapshotMode::Public)
                 .nodes()
                 .iter()
-                .find(|n| n.semantics.label.as_deref() == Some(label))
-                .and_then(|n| tree.visual_bounds(n.id))
+                .find(|n| n.semantics().label.as_deref() == Some(label))
+                .and_then(|n| tree.visual_bounds(n.id()))
                 .ok_or_else(|| format!("missing web control {label}"))?;
             let point = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
             for phase in [
@@ -553,7 +553,7 @@ impl WebCapture<'_> {
             let snapshot = tree.snapshot(SnapshotMode::Public);
             for &expected in state.expected {
                 if !snapshot.nodes().iter().any(|node| {
-                    tree.text_content(node.id)
+                    tree.text_content(node.id())
                         .is_some_and(|s| s.as_str() == expected)
                 }) {
                     return Err(format!(

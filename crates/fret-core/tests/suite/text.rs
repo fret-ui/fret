@@ -387,7 +387,7 @@ fn rem_font_tracks_the_viewport_root_font_in_layout_and_paint() {
     let tree_id = tree.id();
 
     for (root_font_size, font_size) in [(12.0, 18), (20.0, 30)] {
-        view.root_font_size = root_font_size;
+        view = view.with_root_font_size(root_font_size);
         tree.layout(
             LayoutPass::new(view).with_measure(&mut |node, kind, style, _, available| {
                 let NodeKind::Text(text) = kind else {
@@ -594,7 +594,7 @@ fn canonical_layout_remeasures_with_new_fonts_and_exposes_prepaint_geometry() {
         tree.char_index_for_point_utf16(root, [selection.x + 1.0, selection.y + 1.0], &mut cache),
         Some(6)
     );
-    assert!(tree.ime_query(root, &mut cache).unwrap().cursor_area.y > 20.0);
+    assert!(tree.ime_query(root, &mut cache).unwrap().cursor_area().y > 20.0);
 
     let mut list = DrawList::new();
     extract_draw_list(
@@ -653,10 +653,10 @@ fn empty_editor_caret_and_ime_bounds_use_the_resolved_font_size() {
         .unwrap();
     let mut cache = TextLayoutCache::new();
     let query = tree.ime_query(id, &mut cache).unwrap();
-    assert_eq!(query.node, id);
-    assert_eq!(query.purpose, ImePurpose::Normal);
-    assert_eq!(query.marked_range_utf16, None);
-    assert_eq!(query.cursor_area, Rect::new(13.0, 39.0, 1.0, 22.0));
+    assert_eq!(query.node(), id);
+    assert_eq!(query.purpose(), ImePurpose::Normal);
+    assert_eq!(query.marked_range_utf16(), None);
+    assert_eq!(query.cursor_area(), Rect::new(13.0, 39.0, 1.0, 22.0));
 
     let mut out = DrawList::new();
     extract_draw_list(&tree, id, &mut cache, &mut PaintCache::new(), 2.0, &mut out);
@@ -665,7 +665,7 @@ fn empty_editor_caret_and_ime_bounds_use_the_resolved_font_size() {
         .unwrap();
     assert_eq!((rect.x, rect.y, rect.height), (13.0, 39.0, 22.0));
     assert!(rect.width > 0.0);
-    assert_eq!(tree.ime_query(id, &mut cache).unwrap().cursor_area, rect);
+    assert_eq!(tree.ime_query(id, &mut cache).unwrap().cursor_area(), rect);
     assert!(
         out.commands()
             .iter()
@@ -714,7 +714,7 @@ fn ime_query_clips_caret_and_marked_text_in_surface_logical_pixels() {
         &mut out,
     );
     assert_eq!(
-        tree.ime_query(root, &mut cache).unwrap().cursor_area,
+        tree.ime_query(root, &mut cache).unwrap().cursor_area(),
         Rect::new(31.0, 34.0, 1.0, 6.0)
     );
 
@@ -736,15 +736,15 @@ fn ime_query_clips_caret_and_marked_text_in_surface_logical_pixels() {
     );
     let query = tree.ime_query(root, &mut cache).unwrap();
     assert_eq!(
-        query.marked_range_utf16,
+        query.marked_range_utf16(),
         Some(fret_core::Utf16Range::new(1, 3))
     );
     assert_eq!(query.ime_anchor_rect(), Rect::new(31.0, 34.0, 1.0, 6.0));
     let full = tree
-        .bounds_for_range_utf16(id, query.marked_range_utf16.unwrap(), &mut cache)
+        .bounds_for_range_utf16(id, query.marked_range_utf16().unwrap(), &mut cache)
         .unwrap();
     assert_eq!((full.x, full.width), (31.0, 32.0));
-    assert!(full.height > query.cursor_area.height);
+    assert!(full.height > query.cursor_area().height);
 }
 
 #[test]
@@ -831,7 +831,7 @@ fn secret_editor_uses_password_ime_and_only_accepts_clipboard_input() {
     assert_eq!(
         tree.ime_query(id, &mut TextLayoutCache::new())
             .unwrap()
-            .purpose,
+            .purpose(),
         ImePurpose::Password
     );
     assert!(tree.set_text_selection_utf16(id, [0, 6]));
@@ -898,7 +898,7 @@ fn cjk_ime_replaces_a_utf16_selection_and_cancels_another_composition() {
     assert_eq!(
         tree.ime_query(id, &mut TextLayoutCache::new())
             .unwrap()
-            .marked_range_utf16,
+            .marked_range_utf16(),
         Some(fret_core::Utf16Range::new(1, 5))
     );
     assert_eq!(
@@ -981,7 +981,7 @@ fn external_edit_replaces_preedit_without_leaving_stale_utf16_ranges_or_rollback
     assert_eq!(
         tree.ime_query(id, &mut TextLayoutCache::new())
             .unwrap()
-            .marked_range_utf16,
+            .marked_range_utf16(),
         None
     );
     assert_eq!(
@@ -1228,43 +1228,34 @@ fn rich_text_measures_and_paints_span_style_and_a_native_inline_box() {
     let red = Color::from_srgb8(255, 0, 0, 255);
     let blue = Color::from_srgb8(0, 0, 255, 255);
     let id = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "A\u{fffc}B".into(),
-            spans: vec![
-                TextSpan {
-                    range: 0..1,
-                    color: Some(red),
-                    weight: Some(FontWeight::BOLD),
-                    size: Some(24.0),
-                    underline: true,
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: 0..1,
-                    color: Some(blue),
-                    weight: None,
-                    size: None,
-                    underline: false,
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: 4..5,
-                    color: Some(red),
-                    weight: None,
-                    size: None,
-                    underline: false,
-                    ..Default::default()
-                },
-            ],
-            inline_boxes: vec![InlineBox {
-                id: 42,
-                index: 1,
-                width: 30.0,
-                height: 12.0,
-                baseline: None,
-                vertical_align: VerticalAlign::default(),
-            }],
-        })),
+        NodeKind::RichText(Arc::new(
+            RichText::new("A\u{fffc}B".into())
+                .with_spans(vec![
+                    TextSpan::new(0..1)
+                        .with_color(Some(red))
+                        .with_weight(Some(FontWeight::BOLD))
+                        .with_size(Some(24.0))
+                        .with_underline(true),
+                    TextSpan::new(0..1)
+                        .with_color(Some(blue))
+                        .with_weight(None)
+                        .with_size(None)
+                        .with_underline(false),
+                    TextSpan::new(4..5)
+                        .with_color(Some(red))
+                        .with_weight(None)
+                        .with_size(None)
+                        .with_underline(false),
+                ])
+                .with_inline_boxes(vec![InlineBox {
+                    id: 42,
+                    index: 1,
+                    width: 30.0,
+                    height: 12.0,
+                    baseline: None,
+                    vertical_align: VerticalAlign::default(),
+                }]),
+        )),
         NodeStyle::default(),
     );
     let mut cache = TextLayoutCache::new();
@@ -1440,10 +1431,7 @@ fn read_only_editor_paints_focus_and_ignores_pointer_selection_when_unfocused_or
     tree.set_focus(Some(trapped));
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     let click = |tree: &mut UiTree| {
         for pressed in [true, false] {

@@ -113,48 +113,29 @@ records! {
     #[derive(Clone, Default, PartialEq)]
     /// Styling over a UTF-8 byte range. Later spans override earlier ones per property.
     pub struct TextSpan {
-        /// Half-open UTF-8 byte range in the source string.
-        pub range: Range<usize>,
-        /// Foreground color override for glyphs in the span.
-        pub color: Option<Color>,
-        /// Font weight override for shaping the span.
-        pub weight: Option<FontWeight>,
-        /// Font size override in logical pixels.
-        pub size: Option<f32>,
-        /// Extra horizontal tracking between glyphs in logical pixels.
-        pub letter_spacing: Option<f32>,
-        /// Draws a line below glyphs in the span.
-        pub underline: bool,
-        /// Draws a line through glyphs in the span.
-        pub strikethrough: bool,
-        /// Draws a line above glyphs in the span.
-        pub overline: bool,
-        /// Ink override for the span's decoration lines.
-        pub decoration_color: Option<Color>,
-        /// Font family list override in fallback order.
-        pub font_family: Option<SmolStr>,
-        /// BCP 47 language used for shaping and regional font fallback.
-        pub lang: Option<SmolStr>,
-        /// Upright, italic, or oblique style override.
-        pub font_style: Option<FontStyle>,
-        /// Optional fill under the span's shaped fragments.
-        pub background_color: Option<Color>,
-        /// Host link identifier returned by rich-text hit testing.
-        pub link_id: Option<SmolStr>,
-        /// OpenType variation axes for the span.
-        pub font_variations: Option<FontVariationSettings>,
-        /// OpenType shaping features for the span.
-        pub font_features: Option<FontFeatureSettings>,
+        pub(crate) range: Range<usize>,
+        pub(crate) color: Option<Color>,
+        pub(crate) weight: Option<FontWeight>,
+        pub(crate) size: Option<f32>,
+        pub(crate) letter_spacing: Option<f32>,
+        pub(crate) underline: bool,
+        pub(crate) strikethrough: bool,
+        pub(crate) overline: bool,
+        pub(crate) decoration_color: Option<Color>,
+        pub(crate) font_family: Option<SmolStr>,
+        pub(crate) lang: Option<SmolStr>,
+        pub(crate) font_style: Option<FontStyle>,
+        pub(crate) background_color: Option<Color>,
+        pub(crate) link_id: Option<SmolStr>,
+        pub(crate) font_variations: Option<FontVariationSettings>,
+        pub(crate) font_features: Option<FontFeatureSettings>,
     }
     #[derive(Clone, Default, PartialEq)]
     /// In-flow inline boxes occupy a U+FFFC at their UTF-8 byte index.
     pub struct RichText {
-        /// Source text containing any inline object placeholders.
-        pub text: SmolStr,
-        /// Styles applied in order over source byte ranges.
-        pub spans: Vec<TextSpan>,
-        /// Inline boxes, positioned at their UTF-8 source indices.
-        pub inline_boxes: Vec<InlineBox>,
+        pub(crate) text: SmolStr,
+        pub(crate) spans: Vec<TextSpan>,
+        pub(crate) inline_boxes: Vec<InlineBox>,
     }
     #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
     /// Paragraph direction used for shaping and logical alignment.
@@ -192,6 +173,265 @@ records! {
         CapAlphabetic,
         /// Measure from the first cap top, retaining space below the last baseline.
         CapBaseline,
+    }
+}
+
+impl RichText {
+    /// Edits inline placement without replacing the slot buffer.
+    pub fn inline_boxes_mut(&mut self) -> &mut [InlineBox] {
+        &mut self.inline_boxes
+    }
+
+    /// Edits span styling in place without replacing the span buffer.
+    pub fn spans_mut(&mut self) -> &mut [TextSpan] {
+        &mut self.spans
+    }
+
+    /// Starts with unstyled text and no inline boxes.
+    pub const fn new(text: SmolStr) -> Self {
+        Self {
+            text,
+            spans: Vec::new(),
+            inline_boxes: Vec::new(),
+        }
+    }
+
+    /// Source text containing any inline object placeholders.
+    pub const fn text(&self) -> &SmolStr {
+        &self.text
+    }
+
+    /// Styles applied in order over source byte ranges.
+    pub const fn spans(&self) -> &[TextSpan] {
+        self.spans.as_slice()
+    }
+
+    /// Inline boxes, positioned at their UTF-8 source indices.
+    pub const fn inline_boxes(&self) -> &[InlineBox] {
+        self.inline_boxes.as_slice()
+    }
+
+    /// Sets the text.
+    #[must_use]
+    pub fn with_text(mut self, text: SmolStr) -> Self {
+        self.text = text;
+        self
+    }
+
+    /// Sets the spans.
+    #[must_use]
+    pub fn with_spans(mut self, spans: Vec<TextSpan>) -> Self {
+        self.spans = spans;
+        self
+    }
+
+    /// Sets the inline boxes.
+    #[must_use]
+    pub fn with_inline_boxes(mut self, inline_boxes: Vec<InlineBox>) -> Self {
+        self.inline_boxes = inline_boxes;
+        self
+    }
+}
+
+impl TextSpan {
+    /// Starts a span over a UTF-8 byte range with no style overrides.
+    pub fn new(range: Range<usize>) -> Self {
+        Self {
+            range,
+            ..Self::default()
+        }
+    }
+
+    /// Half-open UTF-8 byte range in the source string.
+    pub const fn range(&self) -> Range<usize> {
+        self.range.start..self.range.end
+    }
+
+    /// Foreground color override for glyphs in the span.
+    pub const fn color(&self) -> Option<Color> {
+        self.color
+    }
+
+    /// Font weight override for shaping the span.
+    pub const fn weight(&self) -> Option<FontWeight> {
+        self.weight
+    }
+
+    /// Font size override in logical pixels.
+    pub const fn size(&self) -> Option<f32> {
+        self.size
+    }
+
+    /// Extra horizontal tracking between glyphs in logical pixels.
+    pub const fn letter_spacing(&self) -> Option<f32> {
+        self.letter_spacing
+    }
+
+    /// Draws a line below glyphs in the span.
+    pub const fn underline(&self) -> bool {
+        self.underline
+    }
+
+    /// Draws a line through glyphs in the span.
+    pub const fn strikethrough(&self) -> bool {
+        self.strikethrough
+    }
+
+    /// Draws a line above glyphs in the span.
+    pub const fn overline(&self) -> bool {
+        self.overline
+    }
+
+    /// Ink override for the span's decoration lines.
+    pub const fn decoration_color(&self) -> Option<Color> {
+        self.decoration_color
+    }
+
+    /// Font family list override in fallback order.
+    pub const fn font_family(&self) -> Option<&SmolStr> {
+        self.font_family.as_ref()
+    }
+
+    /// BCP 47 language used for shaping and regional font fallback.
+    pub const fn lang(&self) -> Option<&SmolStr> {
+        self.lang.as_ref()
+    }
+
+    /// Upright, italic, or oblique style override.
+    pub const fn font_style(&self) -> Option<FontStyle> {
+        self.font_style
+    }
+
+    /// Optional fill under the span's shaped fragments.
+    pub const fn background_color(&self) -> Option<Color> {
+        self.background_color
+    }
+
+    /// Host link identifier returned by rich-text hit testing.
+    pub const fn link_id(&self) -> Option<&SmolStr> {
+        self.link_id.as_ref()
+    }
+
+    /// OpenType variation axes for the span.
+    pub const fn font_variations(&self) -> Option<&FontVariationSettings> {
+        self.font_variations.as_ref()
+    }
+
+    /// OpenType shaping features for the span.
+    pub const fn font_features(&self) -> Option<&FontFeatureSettings> {
+        self.font_features.as_ref()
+    }
+
+    /// Sets the range.
+    #[must_use]
+    pub const fn with_range(mut self, range: Range<usize>) -> Self {
+        self.range = range;
+        self
+    }
+
+    /// Sets the color.
+    #[must_use]
+    pub const fn with_color(mut self, color: Option<Color>) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Sets the weight.
+    #[must_use]
+    pub fn with_weight(mut self, weight: Option<FontWeight>) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Sets the size.
+    #[must_use]
+    pub const fn with_size(mut self, size: Option<f32>) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets the letter spacing.
+    #[must_use]
+    pub const fn with_letter_spacing(mut self, letter_spacing: Option<f32>) -> Self {
+        self.letter_spacing = letter_spacing;
+        self
+    }
+
+    /// Controls whether to draw a line below the glyphs.
+    #[must_use]
+    pub const fn with_underline(mut self, underline: bool) -> Self {
+        self.underline = underline;
+        self
+    }
+
+    /// Controls whether to draw a line through the glyphs.
+    #[must_use]
+    pub const fn with_strikethrough(mut self, strikethrough: bool) -> Self {
+        self.strikethrough = strikethrough;
+        self
+    }
+
+    /// Controls whether to draw a line above the glyphs.
+    #[must_use]
+    pub const fn with_overline(mut self, overline: bool) -> Self {
+        self.overline = overline;
+        self
+    }
+
+    /// Sets the decoration color.
+    #[must_use]
+    pub const fn with_decoration_color(mut self, decoration_color: Option<Color>) -> Self {
+        self.decoration_color = decoration_color;
+        self
+    }
+
+    /// Sets the font family.
+    #[must_use]
+    pub fn with_font_family(mut self, font_family: Option<SmolStr>) -> Self {
+        self.font_family = font_family;
+        self
+    }
+
+    /// Overrides the BCP 47 language used for shaping.
+    #[must_use]
+    pub fn with_lang(mut self, lang: Option<SmolStr>) -> Self {
+        self.lang = lang;
+        self
+    }
+
+    /// Sets the font style.
+    #[must_use]
+    pub fn with_font_style(mut self, font_style: Option<FontStyle>) -> Self {
+        self.font_style = font_style;
+        self
+    }
+
+    /// Sets the background color.
+    #[must_use]
+    pub const fn with_background_color(mut self, background_color: Option<Color>) -> Self {
+        self.background_color = background_color;
+        self
+    }
+
+    /// Sets the link identifier returned by hit testing.
+    #[must_use]
+    pub fn with_link_id(mut self, link_id: Option<SmolStr>) -> Self {
+        self.link_id = link_id;
+        self
+    }
+
+    /// Sets the font variations.
+    #[must_use]
+    pub fn with_font_variations(mut self, font_variations: Option<FontVariationSettings>) -> Self {
+        self.font_variations = font_variations;
+        self
+    }
+
+    /// Sets the font features.
+    #[must_use]
+    pub fn with_font_features(mut self, font_features: Option<FontFeatureSettings>) -> Self {
+        self.font_features = font_features;
+        self
     }
 }
 

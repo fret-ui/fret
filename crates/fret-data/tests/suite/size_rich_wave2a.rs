@@ -73,14 +73,14 @@ export component Main() { rich_text &copy(rich([span("One"), span(" two", font_w
     let Some(NodeKind::RichText(rich)) = tree.kind(mount.named_node("copy").unwrap()) else {
         panic!("expected rich text");
     };
-    assert_eq!(rich.text, "One two");
+    assert_eq!(rich.text(), "One two");
     let bold = rich
-        .spans
+        .spans()
         .iter()
-        .find(|span| span.weight.is_some())
+        .find(|span| span.weight().is_some())
         .unwrap();
-    assert_eq!(bold.weight, Some(fret_core::text::FontWeight::new(700.0)));
-    assert_eq!(bold.range, 3..7);
+    assert_eq!(bold.weight(), Some(fret_core::text::FontWeight::new(700.0)));
+    assert_eq!(bold.range(), 3..7);
     for invalid in [
         "span(1)",
         r#"span("text", font_weight: true)"#,

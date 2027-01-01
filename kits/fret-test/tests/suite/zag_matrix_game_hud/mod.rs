@@ -50,7 +50,11 @@ fn assert_parked(ui: &FretTester) {
         .tree
         .surface_wake_snapshot(ui.root(), ui.tree.frame_monotonic_ns())
         .expect("presented surface has a wake snapshot");
-    assert_eq!(wake.wake.demand, fret_core::WakeDemand::Parked, "{wake:?}");
+    assert_eq!(
+        wake.wake.demand(),
+        fret_core::WakeDemand::Parked,
+        "{wake:?}"
+    );
 }
 
 fn environment(size: (f32, f32)) -> SurfaceEnvironment {

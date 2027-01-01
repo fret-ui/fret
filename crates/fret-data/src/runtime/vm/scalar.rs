@@ -299,7 +299,7 @@ impl LengthValue<'_> {
         viewport: Option<ViewportMetrics>,
         density: super::UnitScale,
     ) -> VmResult<f64> {
-        self.pixels_with(viewport, viewport.map(|v| v.root_font_size), density)
+        self.pixels_with(viewport, viewport.map(|v| v.root_font_size()), density)
     }
 
     pub(in crate::runtime) fn pixels_with(
@@ -318,13 +318,13 @@ impl LengthValue<'_> {
                 LengthUnit::Dp => density_scale(density.dp)?,
                 LengthUnit::Rem => {
                     let root_font_size = root_font_size
-                        .or_else(|| viewport.map(|v| v.root_font_size))
+                        .or_else(|| viewport.map(|v| v.root_font_size()))
                         .ok_or(VmFault::MissingInput)?;
                     density_scale(root_font_size)? * density_scale(density.rem)?
                 }
                 LengthUnit::Percent => return Err(VmFault::Type),
                 unit => {
-                    let [w, h] = viewport.ok_or(VmFault::MissingInput)?.size.map(f64::from);
+                    let [w, h] = viewport.ok_or(VmFault::MissingInput)?.size().map(f64::from);
                     if ![w, h].into_iter().all(|x| x.is_finite() && x >= 0.0) {
                         return Err(VmFault::Arithmetic);
                     }

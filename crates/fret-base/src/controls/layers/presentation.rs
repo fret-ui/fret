@@ -657,7 +657,7 @@ impl BaseRuntime {
             if Layers::is_display_contents(tree, node) {
                 layers
                     .find_wrapped_trigger(tree, Some(node))
-                    .map(|wrapped| wrapped.node)
+                    .map(|wrapped| wrapped.node())
                     .or(Some(node))
             } else {
                 Some(node)
@@ -876,7 +876,7 @@ impl BaseRuntime {
             if let Some(clip) = &layers.snap_clip
                 && clip.viewport_occ.is_live_in(tree)
             {
-                let viewport = clip.viewport_occ.node;
+                let viewport = clip.viewport_occ.node();
                 let offset = tree.scroll_offset_f64(viewport);
                 if offset != [0.0; 2] {
                     layers.snap_clip_scroll_restore = Some(SnapScrollRestore {
@@ -1476,11 +1476,11 @@ impl BaseRuntime {
             layers
                 .wrapped_trigger
                 .filter(|target| target.is_live_in(tree))
-                .map(|target| target.node)
+                .map(|target| target.node())
                 .or_else(|| {
                     layers
                         .find_wrapped_trigger(tree, Some(trigger))
-                        .map(|target| target.node)
+                        .map(|target| target.node())
                 })
         } else {
             Some(trigger)
@@ -1505,7 +1505,7 @@ impl BaseRuntime {
             layers
                 .wrapped_trigger
                 .filter(|target| target.is_live_in(tree))
-                .map(|target| target.node)
+                .map(|target| target.node())
         } else {
             Some(trigger)
         }
@@ -1543,7 +1543,7 @@ impl BaseRuntime {
                     if layers.kind == ControlKind::Popover
                         && layers.presented(tree)
                         && layers.wrapped_trigger.is_some_and(|target| {
-                            target.node == anchor && target.is_live_in(tree)
+                            target.node() == anchor && target.is_live_in(tree)
                         }))
                 })
         })
@@ -1577,7 +1577,7 @@ impl BaseRuntime {
                 && matches!(&self.controls[owner.control].behavior, Behavior::Layers(layers)
                 if layers.kind == ControlKind::Tooltip
                     && layers.wrapped_trigger.is_some_and(|target| {
-                        target.node == anchor && target.is_live_in(tree)
+                        target.node() == anchor && target.is_live_in(tree)
                     }))
                 && !tips.contains(&owner.control)
             {
@@ -1853,7 +1853,7 @@ impl BaseRuntime {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return false;
         }
-        let Some(id) = self.control(occupant.node) else {
+        let Some(id) = self.control(occupant.node()) else {
             return false;
         };
         let root = self.controls[id].root;
@@ -2130,7 +2130,7 @@ fn propose_layer_snap(
     };
     let tx = TransactionId::allocate();
     let value = UiValue::F64(f64::from(target));
-    let origin = tree.surface_origin(surface_occ.node);
+    let origin = tree.surface_origin(surface_occ.node());
     let proposal = CoreEditProposal::absolute(
         tx,
         EditPhase::Commit,
@@ -2184,8 +2184,8 @@ fn propose_layer_snap(
         WriteRoute::AuthoredRequest { event, generation } => {
             if EventRoute::Authored(generation).dispatch_proposal(
                 tree,
-                root_occ.node,
-                root_occ.node,
+                root_occ.node(),
+                root_occ.node(),
                 &EventKind::named(event),
                 request,
                 proposal,
@@ -2564,7 +2564,7 @@ fn edge_viewport(tree: &UiTree, surface: NodeId) -> Option<[f32; 2]> {
 
 fn edge_font_size(tree: &UiTree, surface: NodeId) -> Option<f32> {
     tree.layout_view(surface)
-        .map(|view| view.root_font_size)
+        .map(|view| view.root_font_size())
         .filter(|size| *size > 0.0 && size.is_finite())
 }
 

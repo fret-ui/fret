@@ -246,9 +246,9 @@ fn mounted_tabs_share_geometry_and_semantic_runs() {
         view.visit_a11y_runs(&mut |r| {
             runs.push((
                 r.text().to_owned(),
-                r.run().bounds,
-                r.run().positions.clone(),
-                r.run().widths.clone(),
+                r.run().bounds(),
+                r.run().positions().to_vec(),
+                r.run().widths().to_vec(),
             ))
         });
         runs
@@ -568,9 +568,9 @@ fn deep_scroll(text: String, width: f32, scroll: f64, minimum: usize) {
     let runs = |v: &RichEditorView| {
         let mut runs = vec![];
         v.visit_a11y_runs(&mut |r| {
-            let range = r.run().bytes.clone();
+            let range = r.run().bytes();
             assert_eq!(&text[range.clone()], r.text());
-            if r.run().bounds.intersection(b).is_none() {
+            if r.run().bounds().intersection(b).is_none() {
                 assert_eq!(range.start, 0);
                 assert_eq!(r.run_key(), v.a11y_selection().unwrap().focus.0);
                 return;

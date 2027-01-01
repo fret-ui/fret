@@ -333,8 +333,7 @@ fn mounted_table_extends_selection_through_a_row_outside_the_window() {
         .row_selection()
         .cursor(SeatId::PRIMARY)
         .unwrap()
-        .range_head
-        .as_ref()
+        .range_head()
         .unwrap();
     let endpoint_node = table
         .row_node(&TableRowKey::Data(endpoint.clone()))

@@ -1194,10 +1194,10 @@ impl Showcase {
             return WakeDemand::OneShotDeadline { deadline_ns: now };
         }
         let root = self.root();
-        self.tree.surface_wake_demand(root, now).demand.combine(
+        self.tree.surface_wake_demand(root, now).demand().combine(
             self.base
                 .surface_timer_wake_demand(&self.tree, root, now)
-                .demand,
+                .demand(),
         )
     }
 

@@ -52,9 +52,9 @@ impl ScrollReveal {
     pub(super) fn owns_scroll(&self, tree: &UiTree) -> bool {
         self.occupant.is_live_in(tree)
             && matches!(&self.stage, RevealStage::Waiting { reveal, .. }
-                if self.user_revision == tree.user_scroll_revision(self.occupant.node)
-                    && reveal.offset == tree.scroll_offset_f64(self.occupant.node)
-                    && tree.scroll_write_lease(self.occupant.node, reveal.axis).is_none())
+                if self.user_revision == tree.user_scroll_revision(self.occupant.node())
+                    && reveal.offset == tree.scroll_offset_f64(self.occupant.node())
+                    && tree.scroll_write_lease(self.occupant.node(), reveal.axis).is_none())
     }
 
     pub(super) fn adapter_changed(&mut self) {
@@ -596,16 +596,15 @@ impl MountedBundle {
                 }
                 tree.set_focus_scope(
                     node.node,
-                    Some(FocusScope {
-                        trap: hash == Some(blake3_64(b"trap")),
-                        roving,
-                        remember_last: remember,
-                        trap_pointer: policies
+                    Some(FocusScope::default().with(|scope| {
+                        scope.trap = hash == Some(blake3_64(b"trap"));
+                        scope.roving = roving;
+                        scope.remember_last = remember;
+                        scope.trap_pointer = policies
                             .get(&node.node)
-                            .is_some_and(|policy| policy.pointer),
-                        tab_order,
-                        ..FocusScope::default()
-                    }),
+                            .is_some_and(|policy| policy.pointer);
+                        scope.tab_order = tab_order;
+                    })),
                 );
                 if let Some(policy) = policies.get(&node.node) {
                     tree.set_nav_trap(node.node, policy.dir_nav);
@@ -641,13 +640,12 @@ impl MountedBundle {
                     (None, false) => NavTarget::Auto,
                 }
             };
-            let links = NavNeighbors {
-                up: link("@focus:up"),
-                down: link("@focus:down"),
-                left: link("@focus:left"),
-                right: link("@focus:right"),
-                ..NavNeighbors::default()
-            };
+            let links = NavNeighbors::default().with(|neighbors| {
+                neighbors.up = link("@focus:up");
+                neighbors.down = link("@focus:down");
+                neighbors.left = link("@focus:left");
+                neighbors.right = link("@focus:right");
+            });
             if authored {
                 tree.set_nav_neighbors(
                     node.node,

@@ -893,7 +893,7 @@ export component Main() {
                 .unwrap()
                 .editor_provenance()
                 .unwrap();
-            assert_eq!(provenance.editor.node, editor);
+            assert_eq!(provenance.editor.node(), editor);
             assert_eq!(
                 provenance.draft_revision,
                 ui.tree.text_edit(editor).unwrap().content_revision()

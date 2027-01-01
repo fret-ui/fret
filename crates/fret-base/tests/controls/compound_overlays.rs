@@ -56,12 +56,7 @@ fn semantic_activate(
         store,
         surface,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target,
-            semantics_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(target, SemanticsActions::ACTIVATE, semantics_id, None),
     )
 }
 
@@ -313,12 +308,7 @@ export component Main() {
         &mut store,
         mounted.root(),
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: inner_btn,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(inner_btn, SemanticsActions::ACTIVATE, sem_id, None),
     );
     assert!(outcome.handled);
     flush_all(&mut base, &mut tree, &mut store, &mut mounted);
@@ -618,12 +608,7 @@ export component Main() {
         &mut store,
         mounted.root(),
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: confirm,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(confirm, SemanticsActions::ACTIVATE, sem_id, None),
     );
     assert!(outcome.handled && outcome.consumed_activate);
     let actions = flush_all(&mut base, &mut tree, &mut store, &mut mounted);

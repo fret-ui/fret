@@ -328,7 +328,7 @@ impl BaseRuntime {
                         .claims
                         .entry(seat)
                         .or_insert((occupant, tree.seat_stamp(seat)));
-                    if (node != root, node) < (claim.0.node != root, claim.0.node) {
+                    if (node != root, node) < (claim.0.node() != root, claim.0.node()) {
                         claim.0 = occupant;
                     }
                 }
@@ -339,14 +339,14 @@ impl BaseRuntime {
             if !changed
                 && self.owned_seat_scopes.iter().all(|(&seat, &occupant)| {
                     occupant.is_live_in(tree)
-                        && tree.interaction_mount_live(occupant.node)
-                        && tree.seat_default_scope(seat) == Some(occupant.node)
+                        && tree.interaction_mount_live(occupant.node())
+                        && tree.seat_default_scope(seat) == Some(occupant.node())
                 })
                 && self.seat_scopes.values().all(|scopes| {
                     scopes.claims.iter().all(|(&seat, &(occupant, stamp))| {
                         !tree.is_seat_stamp_live(stamp)
                             || !occupant.is_live_in(tree)
-                            || !tree.interaction_mount_live(occupant.node)
+                            || !tree.interaction_mount_live(occupant.node())
                             || self.owned_seat_scopes.contains_key(&seat)
                     })
                 })
@@ -367,12 +367,12 @@ impl BaseRuntime {
             for (&seat, &(occupant, stamp)) in &scopes.claims {
                 if tree.is_seat_stamp_live(stamp)
                     && occupant.is_live_in(tree)
-                    && tree.interaction_mount_live(occupant.node)
+                    && tree.interaction_mount_live(occupant.node())
                 {
                     let candidate = candidates.entry(seat).or_insert(occupant);
                     if self.owned_seat_scopes.get(&seat) == Some(&occupant)
                         || self.owned_seat_scopes.get(&seat) != Some(candidate)
-                            && occupant.node < candidate.node
+                            && occupant.node() < candidate.node()
                     {
                         *candidate = occupant;
                     }
@@ -381,18 +381,18 @@ impl BaseRuntime {
         }
         self.owned_seat_scopes.retain(|seat, occupant| {
             if candidates.get(seat) == Some(occupant)
-                && tree.seat_default_scope(*seat) == Some(occupant.node)
+                && tree.seat_default_scope(*seat) == Some(occupant.node())
             {
                 return true;
             }
-            if tree.seat_default_scope(*seat) == Some(occupant.node) {
+            if tree.seat_default_scope(*seat) == Some(occupant.node()) {
                 tree.set_seat_default_scope(*seat, None);
             }
             false
         });
         for (seat, occupant) in candidates.drain() {
             if tree.seat_default_scope(seat).is_none()
-                && tree.set_seat_default_scope(seat, Some(occupant.node))
+                && tree.set_seat_default_scope(seat, Some(occupant.node()))
             {
                 self.owned_seat_scopes.insert(seat, occupant);
             }
@@ -1687,7 +1687,7 @@ impl BaseRuntime {
                 let (device, pointer) = entry.contact;
                 if !writable
                     || !tree.pointer_hovers_for_device(device, pointer, control.root)
-                    || !ControlAdmission::Routed(entry.surface.node, entry.seat.seat).allows(
+                    || !ControlAdmission::Routed(entry.surface.node(), entry.seat.seat).allows(
                         tree,
                         control.root,
                         Interaction::Edit,
@@ -2038,20 +2038,20 @@ impl BaseRuntime {
         seat: SeatId,
         request: SemanticActionRequest,
     ) -> SemanticDispatch {
-        let target = request.target;
+        let target = request.target();
         if !self.owns(tree, store)
-            || request.semantics_id != tree.semantics_id(target)
-            || !tree.semantic_action_allowed_for_seat(surface, seat, target, request.action)
+            || request.semantics_id() != tree.semantics_id(target)
+            || !tree.semantic_action_allowed_for_seat(surface, seat, target, request.action())
         {
             return SemanticDispatch::default();
         }
-        if request.action == SemanticsActions::SHOW_CONTEXT_MENU {
+        if request.action() == SemanticsActions::SHOW_CONTEXT_MENU {
             return SemanticDispatch {
                 handled: self.show_context_menu(tree, store, surface, seat, request),
                 ..Default::default()
             };
         }
-        if request.action == SemanticsActions::ACTIVATE {
+        if request.action() == SemanticsActions::ACTIVATE {
             tree.dismiss_tooltip_on_activation(surface, target);
         }
         if let Some((id, owner)) = self.target(tree, target) {
@@ -2060,11 +2060,11 @@ impl BaseRuntime {
                 && number.scrub_active(control)
             {
                 return SemanticDispatch {
-                    consumed_activate: request.action == SemanticsActions::ACTIVATE,
+                    consumed_activate: request.action() == SemanticsActions::ACTIVATE,
                     ..Default::default()
                 };
             }
-            match (request.action, self.controls[id].spec.kind) {
+            match (request.action(), self.controls[id].spec.kind) {
                 (SemanticsActions::FOCUS, ControlKind::Tabs)
                     if self.part_owner(target).is_some_and(|part| part.part == TAB)
                         && tree.focused_for_seat(seat) == Some(target)
@@ -2325,8 +2325,8 @@ impl BaseRuntime {
         seat: SeatId,
         request: SemanticActionRequest,
     ) -> (bool, Option<EditKey>) {
-        let target = request.target;
-        let event = match request.action {
+        let target = request.target();
+        let event = match request.action() {
             SemanticsActions::ACTIVATE | SemanticsActions::EXPAND | SemanticsActions::COLLAPSE => {
                 ControlEvent::Activate
             }
@@ -2338,14 +2338,14 @@ impl BaseRuntime {
                 };
                 let control = &self.controls[id];
                 if let Behavior::Rating(rating) = &control.behavior {
-                    let operand = if request.action == SemanticsActions::SET_VALUE {
-                        request.numeric
+                    let operand = if request.action() == SemanticsActions::SET_VALUE {
+                        request.numeric()
                     } else {
                         None
                     };
                     let Some(value) = rating
                         .numeric(control)
-                        .action_value(request.action, operand)
+                        .action_value(request.action(), operand)
                     else {
                         return (false, None);
                     };
@@ -2377,7 +2377,7 @@ impl BaseRuntime {
                             source: ChangeSource::Programmatic,
                         };
                         if matches!(
-                            request.action,
+                            request.action(),
                             SemanticsActions::INCREMENT | SemanticsActions::DECREMENT
                         ) {
                             if !self.value_edit_allowed(

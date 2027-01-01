@@ -806,7 +806,7 @@ fn native_item_activation_settles_one_write_and_rejects_a_recycled_target() {
     let action = SemanticActionRequest::new(&grid.tree, target, SemanticsActions::ACTIVATE, None);
     assert!(
         grid.tree
-            .semantic_action_allowed(surface, target, action.action)
+            .semantic_action_allowed(surface, target, action.action())
     );
     assert!(grid.grids.handle_selection_action(
         &mut grid.tree,
@@ -860,7 +860,7 @@ fn native_item_activation_settles_one_write_and_rejects_a_recycled_target() {
     grid.tree
         .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
     assert_eq!(model.node(&GridSlot::Item(replacement)), Some(target));
-    assert_ne!(grid.tree.semantics_id(target), action.semantics_id);
+    assert_ne!(grid.tree.semantics_id(target), action.semantics_id());
     assert!(!grid.grids.handle_selection_action(
         &mut grid.tree,
         &mut grid.store,
@@ -910,8 +910,8 @@ fn canonical_selection_receipts_settle_typed_membership_and_range_anchor() {
         fixture.assert_selection(&[first.clone(), expected_anchor.clone()]);
         let grid = fixture.grids.get(fixture.node).unwrap();
         let cursor = grid.selected().cursor(SeatId::PRIMARY).unwrap();
-        assert_eq!(cursor.anchor.as_ref(), Some(expected_anchor));
-        assert_eq!(cursor.range_head.as_ref(), Some(expected_anchor));
+        assert_eq!(cursor.anchor(), Some(expected_anchor));
+        assert_eq!(cursor.range_head(), Some(expected_anchor));
     }
 }
 
@@ -1005,8 +1005,8 @@ fn bound_marquee_commits_offscreen_keys_and_settles_host_readback() {
             .all(|key| selected.contains(&RowKey::Uint(*key)))
     );
     assert_eq!(
-        selected.cursor(SeatId::PRIMARY).unwrap().range_head,
-        Some(RowKey::Uint(10))
+        selected.cursor(SeatId::PRIMARY).unwrap().range_head(),
+        Some(&RowKey::Uint(10))
     );
 }
 

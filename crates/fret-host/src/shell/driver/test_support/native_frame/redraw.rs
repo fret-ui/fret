@@ -423,7 +423,7 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
     assert!(!redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
     assert_eq!(ui.controls.toast_presentations(viewport).count(), 1);
     assert_eq!(
-        ui.wake_demand(deadline - 1).demand,
+        ui.wake_demand(deadline - 1).demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: deadline
         },
@@ -439,7 +439,7 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
     let result = step(&mut ui, &mut app, &mut text, due);
     assert!(!result.motion_busy);
     assert_eq!(ui.controls.toast_presentations(viewport).count(), 0);
-    assert_eq!(ui.wake_demand(deadline).demand, WakeDemand::Parked);
+    assert_eq!(ui.wake_demand(deadline).demand(), WakeDemand::Parked);
     assert_eq!(control_timer_redraw([&ui], due), (false, None));
     assert_eq!(
         control_timer_redraw([&later, &ui], due),

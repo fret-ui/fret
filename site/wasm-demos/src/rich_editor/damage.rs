@@ -88,7 +88,7 @@ impl Ink {
                 }
             }
         }
-        let [width, height] = size.viewport().size;
+        let [width, height] = size.viewport().size();
         damage.clip_to_bounds(Rect::new(0., 0., width, height))
     }
 }

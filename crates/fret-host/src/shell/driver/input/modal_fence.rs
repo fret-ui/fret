@@ -179,7 +179,7 @@ impl InputFence {
         event: &InputEvent,
         stamp: InputStamp,
     ) -> bool {
-        ui.root == self.root.node
+        ui.root == self.root.node()
             && self.root.is_live_in(&ui.tree)
             && ui.tree.is_seat_stamp_live(self.seat)
             && ui

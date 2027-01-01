@@ -40,7 +40,7 @@ impl A11yRunTokenTable {
             .run
             .as_ref()
             .unwrap()
-            .lengths
+            .lengths()
             .get(..index)?
             .iter()
             .map(|v| *v as usize)
@@ -57,13 +57,13 @@ impl A11yRunTokenTable {
                 Affinity::Downstream => r.key.1 != p.offset(),
             })?;
         let mut offset = r.key.1;
-        for (i, &n) in r.run.as_ref().unwrap().lengths.iter().enumerate() {
+        for (i, &n) in r.run.as_ref().unwrap().lengths().iter().enumerate() {
             if offset >= p.offset() {
                 return Some((r.token, i));
             }
             offset += n as usize
         }
-        Some((r.token, r.run.as_ref().unwrap().lengths.len()))
+        Some((r.token, r.run.as_ref().unwrap().lengths().len()))
     }
 }
 impl RichEditorView {
@@ -92,13 +92,13 @@ impl RichEditorView {
             }
             let e = &self.shapes.entries[&i.id];
             for (run_index, run) in e.runs.iter().enumerate() {
-                let bounds = run.bounds.translated(i.origin);
+                let bounds = run.bounds().translated(i.origin);
                 let pinned = self.focused
                     && e.mounted()
                     && endpoints.is_some_and(|pair| {
                         pair.iter().any(|p| {
                             p.block() == i.id
-                                && (run.bytes.start..=run.bytes.end).contains(&p.offset())
+                                && (run.bytes().start..=run.bytes().end).contains(&p.offset())
                         })
                     });
                 if !pinned
@@ -107,14 +107,15 @@ impl RichEditorView {
                 {
                     continue;
                 }
-                if t.live.len() >= self.config.projection.max_runs || run.bytes.len() > remaining {
+                if t.live.len() >= self.config.projection.max_runs || run.bytes().len() > remaining
+                {
                     break 'items;
                 }
-                remaining -= run.bytes.len();
+                remaining -= run.bytes().len();
                 let key = (
                     i.id,
-                    e.text_origin() + run.bytes.start,
-                    e.text_origin() + run.bytes.end,
+                    e.text_origin() + run.bytes().start,
+                    e.text_origin() + run.bytes().end,
                 );
                 let mut current = if let Some(&idx) = t.by_range.get(&key)
                     && t.previous[idx].semantic_gen == e.semantic_gen
@@ -134,17 +135,17 @@ impl RichEditorView {
                     let text = if let Some(w) = &e.code_window {
                         &w.texts[run_index]
                     } else {
-                        &e.text[run.bytes.clone()]
+                        &e.text[run.bytes()]
                     };
                     let unchanged = t.by_range.get(&key).and_then(|&idx| {
                         let old = &t.previous[idx];
                         let geometry = old.run.as_ref()?;
                         (old.text == text
-                            && geometry.direction == run.direction
-                            && geometry.hard_break == run.hard_break
-                            && geometry.lengths == run.lengths
-                            && geometry.word_starts == run.word_starts)
-                            .then_some(old.token)
+                            && geometry.direction() == run.direction()
+                            && geometry.hard_break() == run.hard_break()
+                            && geometry.lengths() == run.lengths()
+                            && geometry.word_starts() == run.word_starts())
+                        .then_some(old.token)
                     });
                     let token = unchanged.unwrap_or_else(|| {
                         if t.previous.iter().any(|r| {
@@ -161,42 +162,29 @@ impl RichEditorView {
                     let (mut buffer, mut geometry) = t.spare.pop().unwrap_or_else(|| {
                         (
                             String::new(),
-                            SemanticTextRun {
-                                bytes: 0..0,
-                                line: 0,
-                                bounds: run.bounds,
-                                direction: run.direction,
-                                lengths: Vec::new(),
-                                word_starts: Vec::new(),
-                                positions: Vec::new(),
-                                widths: Vec::new(),
-                                hard_break: false,
-                            },
+                            SemanticTextRun::new(0..0, 0, run.bounds(), run.direction()),
                         )
                     });
                     buffer.clear();
                     buffer.push_str(text);
-                    geometry.bytes = key.1..key.2;
-                    geometry.direction = run.direction;
-                    geometry.lengths.clone_from(&run.lengths);
-                    geometry.word_starts.clone_from(&run.word_starts);
-                    geometry.positions.clone_from(&run.positions);
-                    geometry.widths.clone_from(&run.widths);
-                    geometry.hard_break = run.hard_break;
+                    geometry.copy_from_run(run, key.1..key.2);
                     LiveRun {
                         key,
                         token,
                         text: buffer,
                         semantic_gen: e.semantic_gen,
                         run: Some(geometry),
-                        local: run.bounds,
+                        local: run.bounds(),
                     }
                 };
-                current.run.as_mut().unwrap().bounds = current.local.translated(i.origin);
-                current.run.as_mut().unwrap().line = run.line + line;
+                current
+                    .run
+                    .as_mut()
+                    .unwrap()
+                    .set_layout(run.line() + line, current.local.translated(i.origin));
                 t.live.push(current)
             }
-            line += e.runs.last().map_or(1, |r| r.line + 1);
+            line += e.runs.last().map_or(1, |r| r.line() + 1);
         }
         for old in t.previous.drain(..) {
             if let Some(run) = old.run

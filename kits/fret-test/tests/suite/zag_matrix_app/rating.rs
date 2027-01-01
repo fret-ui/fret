@@ -191,7 +191,7 @@ fn rating_states() {
                 .unwrap()
                 .numeric
                 .unwrap()
-                .value,
+                .value(),
             1.
         );
         #[cfg(feature = "golden")]

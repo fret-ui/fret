@@ -22,7 +22,9 @@ impl PendingIntent<PendingClosePayload> {
         content: Option<NodeId>,
         writer_generation: u32,
     ) -> Option<DismissalInvalidation> {
-        if content != Some(self.target.node) || !self.is_on_surface(surface) || !self.is_live(tree)
+        if content != Some(self.target.node())
+            || !self.is_on_surface(surface)
+            || !self.is_live(tree)
         {
             return Some(DismissalInvalidation::Stale);
         }
@@ -104,7 +106,7 @@ impl BaseRuntime {
             id,
             EditOrigin {
                 surface: spring.surface,
-                target: spring.target.node,
+                target: spring.target.node(),
                 seat: spring.drag_id.seat,
                 source: ChangeSource::Programmatic,
             },
@@ -209,7 +211,7 @@ impl BaseRuntime {
         let part = if control.decorator_anchor == Some(target)
             || layers
                 .wrapped_trigger
-                .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+                .is_some_and(|wrapped| wrapped.node() == target && wrapped.is_live_in(tree))
         {
             TRIGGER
         } else if let Some(owner) = self.owners.get(&target)
@@ -355,8 +357,8 @@ impl BaseRuntime {
         let Behavior::Layers(layers) = &control.behavior else {
             return LayerDismiss::Rejected;
         };
-        let content = intent.content.node;
-        let surface = intent.surface.node;
+        let content = intent.content.node();
+        let surface = intent.surface.node();
         if !intent.is_current(tree, control.generation)
             || !layers.presented(tree)
             || layers.content != Some(content)
@@ -578,7 +580,7 @@ impl DismissIntent {
         self.occupants_live(tree)
             && self
                 .dismissal
-                .invalidation(tree, self.surface.node, generation)
+                .invalidation(tree, self.surface.node(), generation)
                 .is_none()
     }
 
@@ -603,9 +605,9 @@ impl DismissIntent {
         generation: u32,
     ) -> Option<PendingDismiss> {
         let deliver = self.is_current(tree, generation)
-            && has_deliverable_dismiss(tree, store, self.content.node);
+            && has_deliverable_dismiss(tree, store, self.content.node());
         self.reject(tree);
-        (deliver && delegate_dismiss(tree, self.content.node, self.seat, self.source, None))
+        (deliver && delegate_dismiss(tree, self.content.node(), self.seat, self.source, None))
             .then_some(self.dismissal.delivered())
     }
 }

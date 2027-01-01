@@ -36,8 +36,8 @@ fn focused_empty_text_input_ime_query_is_unclipped_with_positive_height() {
         .unwrap();
     let mut cache = TextLayoutCache::new();
     let query = tree.ime_query(id, &mut cache).unwrap();
-    assert!(!query.clipped);
-    assert!(query.cursor_area.height > 0.0);
+    assert!(!query.clipped());
+    assert!(query.cursor_area().height > 0.0);
 
     // Even an auto-sized zero-width empty input keeps an unclipped caret height.
     tree.node_mut(id)
@@ -45,8 +45,8 @@ fn focused_empty_text_input_ime_query_is_unclipped_with_positive_height() {
         .set_bounds(Rect::new(12.0, 18.0, 0.0, 28.0))
         .unwrap();
     let tight = tree.ime_query(id, &mut cache).unwrap();
-    assert!(!tight.clipped);
-    assert!(tight.cursor_area.height > 0.0);
+    assert!(!tight.clipped());
+    assert!(tight.cursor_area().height > 0.0);
 }
 
 #[test]
@@ -60,9 +60,9 @@ fn ime_anchor_at_tight_edge_matches_preedit() {
     let caret = tree.ime_query(id, &mut cache).unwrap();
     assert!(preedit(&mut tree, id, "a", Some(Utf16Range::new(0, 0))));
     let marked = tree.ime_query(id, &mut cache).unwrap();
-    assert!(!caret.clipped);
-    assert_eq!(caret.clipped, marked.clipped);
-    assert_eq!(caret.cursor_area, marked.cursor_area);
+    assert!(!caret.clipped());
+    assert_eq!(caret.clipped(), marked.clipped());
+    assert_eq!(caret.cursor_area(), marked.cursor_area());
 }
 
 #[test]
@@ -84,20 +84,20 @@ fn ime_query_distinguishes_a_rotated_collapsed_mark_from_a_visible_caret() {
     let mut cache = TextLayoutCache::new();
     let marked = tree.ime_query(id, &mut cache).unwrap();
     assert_eq!(
-        marked.marked_range_utf16,
+        marked.marked_range_utf16(),
         Some(Utf16Range { start: 0, end: 1 })
     );
-    assert!(marked.clipped);
+    assert!(marked.clipped());
     assert_eq!(
-        [marked.cursor_area.width, marked.cursor_area.height],
+        [marked.cursor_area().width, marked.cursor_area().height],
         [0.0; 2]
     );
 
     assert!(tree.discard_text_preedit(id, id));
     let caret = tree.ime_query(id, &mut cache).unwrap();
-    assert!(caret.marked_range_utf16.is_none());
-    assert!(!caret.clipped);
-    assert!(caret.cursor_area.width > 0.0 && caret.cursor_area.height > 0.0);
+    assert!(caret.marked_range_utf16().is_none());
+    assert!(!caret.clipped());
+    assert!(caret.cursor_area().width > 0.0 && caret.cursor_area().height > 0.0);
 }
 
 #[test]
@@ -111,11 +111,11 @@ fn ime_query_clips_a_marked_range_collapsed_by_transform() {
     let mut cache = TextLayoutCache::new();
     let visible = tree.ime_query(id, &mut cache).unwrap();
     assert_eq!(
-        visible.marked_range_utf16,
+        visible.marked_range_utf16(),
         Some(Utf16Range { start: 0, end: 1 })
     );
-    assert!(!visible.clipped);
-    assert!(visible.cursor_area.width > 0.0 && visible.cursor_area.height > 0.0);
+    assert!(!visible.clipped());
+    assert!(visible.cursor_area().width > 0.0 && visible.cursor_area().height > 0.0);
 
     tree.node_mut(id)
         .unwrap()
@@ -125,15 +125,15 @@ fn ime_query_clips_a_marked_range_collapsed_by_transform() {
         })
         .unwrap();
     let collapsed = tree.ime_query(id, &mut cache).unwrap();
-    assert_eq!(collapsed.marked_range_utf16, visible.marked_range_utf16);
-    assert!(collapsed.clipped);
-    assert_eq!(collapsed.cursor_area.width, 0.0);
-    assert_eq!(collapsed.cursor_area.height, 0.0);
+    assert_eq!(collapsed.marked_range_utf16(), visible.marked_range_utf16());
+    assert!(collapsed.clipped());
+    assert_eq!(collapsed.cursor_area().width, 0.0);
+    assert_eq!(collapsed.cursor_area().height, 0.0);
 
     assert!(tree.discard_text_preedit(id, id));
     let caret = tree.ime_query(id, &mut cache).unwrap();
-    assert!(caret.marked_range_utf16.is_none());
-    assert!(!caret.clipped);
-    assert_eq!(caret.cursor_area.width, 0.0);
-    assert!(caret.cursor_area.height > 0.0);
+    assert!(caret.marked_range_utf16().is_none());
+    assert!(!caret.clipped());
+    assert_eq!(caret.cursor_area().width, 0.0);
+    assert!(caret.cursor_area().height > 0.0);
 }

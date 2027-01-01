@@ -37,16 +37,16 @@ impl CurveEditor {
         tree.append_child(parent, node).unwrap();
         tree.set_nav_neighbors(
             node,
-            Some(NavNeighbors {
-                up: NavTarget::Block,
-                down: NavTarget::Block,
-                left: NavTarget::Block,
-                right: NavTarget::Block,
-                up_left: NavTarget::Block,
-                up_right: NavTarget::Block,
-                down_left: NavTarget::Block,
-                down_right: NavTarget::Block,
-            }),
+            Some(NavNeighbors::default().with(|neighbors| {
+                neighbors.up = NavTarget::Block;
+                neighbors.down = NavTarget::Block;
+                neighbors.left = NavTarget::Block;
+                neighbors.right = NavTarget::Block;
+                neighbors.up_left = NavTarget::Block;
+                neighbors.up_right = NavTarget::Block;
+                neighbors.down_left = NavTarget::Block;
+                neighbors.down_right = NavTarget::Block;
+            })),
         );
         let editor = Self {
             node,
@@ -180,12 +180,12 @@ impl CurveEditor {
                         node.value = Some(
                             format!("Point {} of 3, X {x:.3}, Y {y:.3}", self.selected + 1).into(),
                         );
-                        node.numeric = Some(SemanticsNumeric {
-                            value: f64::from(y),
-                            min: 0.0,
-                            max: 1.0,
-                            step: f64::from(STEP),
-                        });
+                        node.numeric = Some(SemanticsNumeric::new(
+                            f64::from(y),
+                            0.0,
+                            1.0,
+                            f64::from(STEP),
+                        ));
                     },
                 )))
             })

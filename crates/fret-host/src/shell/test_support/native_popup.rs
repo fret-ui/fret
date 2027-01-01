@@ -68,10 +68,7 @@ fn popup_request(anchor: NodeId, fallback_root: NodeId) -> NativePopup {
         surface: SurfaceId(4),
         anchor,
         fallback_root,
-        placement: Placement {
-            gap: 6.0,
-            ..Placement::default()
-        },
+        placement: Placement::default().with(|placement| placement.gap = 6.0),
         working_area: None,
     }
 }
@@ -744,12 +741,11 @@ fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor(
 
     let working_area = Rect::new(-1600.0, 40.0, 1600.0, 850.0);
     let anchor = Rect::new(-480.0, 780.0, 65.0, 30.0);
-    let placement = Placement {
-        side: PlacementSide::Below,
-        gap: 10.0,
-        margin: 8.0,
-        ..Default::default()
-    };
+    let placement = Placement::default().with(|placement| {
+        placement.side = PlacementSide::Below;
+        placement.gap = 10.0;
+        placement.margin = 8.0;
+    });
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
@@ -1013,10 +1009,7 @@ fn unavailable_global_origin_opens_an_anchored_owner_layer_without_a_window() {
         owner: HostWindowId::PRIMARY,
         surface: SurfaceId(4),
         anchor,
-        placement: Placement {
-            gap: 6.0,
-            ..Placement::default()
-        },
+        placement: Placement::default().with(|placement| placement.gap = 6.0),
         working_area: None,
         fallback_root,
     };

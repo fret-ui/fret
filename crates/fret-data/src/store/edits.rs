@@ -28,9 +28,13 @@ impl LocalEdit {
     fn cancel_text(&self, tree: &mut UiTree) {
         if let Some(occupant) = self.occupant.filter(|id| id.is_live_in(tree)) {
             let pending = tree
-                .pending_text_proposal(occupant.node, self.owner.tx, Some(EditPhase::Live))
+                .pending_text_proposal(occupant.node(), self.owner.tx, Some(EditPhase::Live))
                 .or_else(|| {
-                    tree.pending_text_proposal(occupant.node, self.owner.tx, Some(EditPhase::Begin))
+                    tree.pending_text_proposal(
+                        occupant.node(),
+                        self.owner.tx,
+                        Some(EditPhase::Begin),
+                    )
                 });
             if let Some(pending) = pending {
                 tree.settle_text_edit(pending.receipt(occupant, TextSettlementStatus::Cancelled));
@@ -154,7 +158,7 @@ impl DataStore {
     ) {
         if let SettlementOutcome::Applied { revision } = settlement.outcome()
             && tree
-                .pending_text_proposal(settlement.occupant().node, settlement.tx(), None)
+                .pending_text_proposal(settlement.occupant().node(), settlement.tx(), None)
                 .is_some_and(|edit| edit.path() == path)
         {
             let revision = self.text_write_revision(path, revision);

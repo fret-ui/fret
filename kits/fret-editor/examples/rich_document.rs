@@ -38,9 +38,9 @@ fn main() -> Result<(), EditorError> {
     assert_eq!(host.document, committed);
     println!(
         "Restored {} @{} {}",
-        committed.title.text,
+        committed.title.text(),
         committed.mention.raw(),
-        committed.body.text
+        committed.body.text()
     );
     Ok(())
 }

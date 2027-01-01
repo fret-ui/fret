@@ -23,14 +23,7 @@ pub(super) struct Document {
 }
 
 fn styled(text: &str, span: TextSpan) -> RichText {
-    RichText {
-        text: text.into(),
-        spans: vec![TextSpan {
-            range: 0..text.len(),
-            ..span
-        }],
-        ..Default::default()
-    }
+    RichText::new(text.into()).with_spans(vec![span.with_range(0..text.len())])
 }
 
 impl Document {
@@ -46,16 +39,17 @@ impl Document {
             BODY => &mut self.body,
             _ => return Err(EditorError::UnknownLeaf(key)),
         };
-        if range.start > range.end || grapheme_floor(&leaf.text, range.start) != range.start {
+        if range.start > range.end || grapheme_floor(leaf.text(), range.start) != range.start {
             return Err(EditorError::InvalidOffset(key, range.start));
         }
-        if grapheme_floor(&leaf.text, range.end) != range.end {
+        if grapheme_floor(leaf.text(), range.end) != range.end {
             return Err(EditorError::InvalidOffset(key, range.end));
         }
-        let mut text = leaf.text.to_string();
+        let mut text = leaf.text().to_string();
         text.replace_range(range, value);
-        leaf.spans[0].range = 0..text.len();
-        leaf.text = text.into();
+        let span = &mut leaf.spans_mut()[0];
+        *span = std::mem::take(span).with_range(0..text.len());
+        *leaf = std::mem::take(leaf).with_text(text.into());
         Ok(())
     }
 }
@@ -82,17 +76,11 @@ impl Host {
     pub fn new() -> Self {
         let title = styled(
             "Hello",
-            TextSpan {
-                weight: Some(FontWeight::BOLD),
-                ..Default::default()
-            },
+            TextSpan::default().with_weight(Some(FontWeight::BOLD)),
         );
         let body = styled(
             "draft",
-            TextSpan {
-                font_style: Some(FontStyle::Italic),
-                ..Default::default()
-            },
+            TextSpan::default().with_font_style(Some(FontStyle::Italic)),
         );
         Self {
             document: Document {
@@ -125,7 +113,7 @@ impl Host {
 
     // This host composes at the end of the italic leaf. Only commit records history.
     pub fn compose(&mut self, value: &str) -> EditorRange {
-        let mut preview = self.document.body.text.to_string();
+        let mut preview = self.document.body.text().to_string();
         let start = preview.len();
         preview.push_str(value);
         self.preedit = Some(Composition {
@@ -145,7 +133,7 @@ impl Host {
     }
 
     pub fn commit(&mut self, value: &str) -> Result<(), EditorError> {
-        let end = self.document.body.text.len();
+        let end = self.document.body.text().len();
         let range = self
             .preedit
             .take()

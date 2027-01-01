@@ -195,13 +195,13 @@ impl BaseRuntime {
         seat: SeatId,
         request: fret_core::semantics::SemanticActionRequest,
     ) -> bool {
-        request.action == A::SHOW_CONTEXT_MENU
-            && request.semantics_id == tree.semantics_id(request.target)
+        request.action() == A::SHOW_CONTEXT_MENU
+            && request.semantics_id() == tree.semantics_id(request.target())
             && self.invoke_context_menu(
                 tree,
                 store,
                 EditOrigin {
-                    target: request.target,
+                    target: request.target(),
                     surface,
                     seat,
                     source: ChangeSource::Programmatic,
@@ -536,7 +536,7 @@ impl BaseRuntime {
                     if menu.context_hold.is_some_and(|hold| hold.is_live(tree)
                         && hold.lease.surface() == sequence.surface
                         && hold.lease.device() == sequence.key.device
-                        && tree.same_interaction_mount(hold.lease.owner().node, target)))
+                        && tree.same_interaction_mount(hold.lease.owner().node(), target)))
             })
         {
             return;
@@ -633,7 +633,7 @@ impl BaseRuntime {
                     && input.target.is_some_and(|target| {
                         input
                             .tree
-                            .same_interaction_mount(hold.lease.owner().node, target)
+                            .same_interaction_mount(hold.lease.owner().node(), target)
                     }))
                 .then_some((id, false))
             })
@@ -680,7 +680,7 @@ impl ContextHold {
 
     pub(super) fn origin(self) -> EditOrigin {
         EditOrigin {
-            target: self.lease.owner().node,
+            target: self.lease.owner().node(),
             surface: self.lease.surface(),
             seat: self.lease.seat(),
             source: self.lease.pointer().source(),

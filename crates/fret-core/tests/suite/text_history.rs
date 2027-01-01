@@ -519,7 +519,7 @@ fn undo_and_ime_cancel_restore_visual_affinity_at_a_soft_wrap() {
     assert!(tree.set_text_selection_utf16(id, [1; 2]));
     press(&mut tree, id, KeyCode::End);
     let caret =
-        |tree: &UiTree, text: &mut TextLayoutCache| tree.ime_query(id, text).unwrap().cursor_area;
+        |tree: &UiTree, text: &mut TextLayoutCache| tree.ime_query(id, text).unwrap().cursor_area();
     let before = caret(&tree, &mut text);
     let offset = tree.text_edit(id).unwrap().caret_utf16();
     assert!(offset > 1);

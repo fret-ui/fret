@@ -369,7 +369,7 @@ fn t01_paged_tags_are_not_options_and_remain_keyboard_removable() {
     assert_eq!(f.tree.state_attr(f.node("combo"), "data-count"), Some("1"));
     let messages = announcements.pull(&f.tree);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text, "1 result available");
+    assert_eq!(messages[0].text(), "1 result available");
     f.key(KeyCode::Enter);
     let key = f.proposal(&["A", "B"]);
     f.accept_keys(key, &["A", "B"]);
@@ -427,7 +427,7 @@ fn t02_loading_error_retry_block_stale_clicks_create_and_form() {
             );
             if failed && !page.is_empty() {
                 assert_eq!(messages.len(), 1);
-                assert_eq!(messages[0].text, "Failed to load results");
+                assert_eq!(messages[0].text(), "Failed to load results");
             } else {
                 assert!(messages.is_empty());
             }
@@ -437,7 +437,7 @@ fn t02_loading_error_retry_block_stale_clicks_create_and_form() {
     assert!(f.tree.is_painted(f.node("empty")));
     let messages = announcements.pull(&f.tree);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text, "0 results available");
+    assert_eq!(messages[0].text(), "0 results available");
     f.flush();
     assert!(announcements.pull(&f.tree).is_empty());
     f.key(KeyCode::Enter);
@@ -543,7 +543,7 @@ fn t05_keyed_replacement_reanchors_and_announces_each_settled_batch_once() {
         assert_eq!(f.collection().highlighted_key(), Some(highlight));
         let messages = announcements.pull(&f.tree);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].text, "找到 2 项");
+        assert_eq!(messages[0].text(), "找到 2 项");
         f.batch(1, &keys, false, false);
         assert!(announcements.pull(&f.tree).is_empty());
     }
@@ -559,7 +559,7 @@ fn t05_keyed_replacement_reanchors_and_announces_each_settled_batch_once() {
     assert_eq!(f.collection().highlighted_key(), Some("F"));
     let messages = announcements.pull(&f.tree);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text, "找到 2 项");
+    assert_eq!(messages[0].text(), "找到 2 项");
     f.key(KeyCode::Enter);
     f.proposal(&["F"]);
 }
@@ -817,7 +817,7 @@ fn t05_empty_intermediate_pages_restore_the_last_settled_key_and_deduplicate() {
         let updates = messages.pull(&f.tree);
         assert_eq!(updates.len(), usize::from(error));
         if error {
-            assert_eq!(updates[0].text, "加载失败");
+            assert_eq!(updates[0].text(), "加载失败");
             assert_eq!(
                 f.tree
                     .semantic_node(f.node("search"))

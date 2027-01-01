@@ -116,7 +116,7 @@ impl Effects {
 
     pub(crate) fn finish(&mut self) {
         self.transitions
-            .retain(|(prop, spec)| spec.duration > 0.0 && !animates(&self.animations, *prop));
+            .retain(|(prop, spec)| spec.duration() > 0.0 && !animates(&self.animations, *prop));
         self.transitions.sort_unstable_by_key(|(p, _)| *p);
     }
     accessors! {

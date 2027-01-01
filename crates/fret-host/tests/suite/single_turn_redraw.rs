@@ -186,12 +186,12 @@ impl LiveTurnHarness {
             self.ui.root,
             self.monotonic_ns(),
         );
-        let due =
-            requested_redraw || HostSessionDriver::should_present(wake.demand, self.monotonic_ns());
+        let due = requested_redraw
+            || HostSessionDriver::should_present(wake.demand(), self.monotonic_ns());
         assert!(
             due,
             "interactive turn must request an immediate redraw (requested={requested_redraw}, wake={:?})",
-            wake.demand
+            wake.demand()
         );
         let _ = self.ui.tree.admit_anim_frame_requests(self.ui.root);
         let input = Self::frame_input(self.ui.root, self.viewport, 0.0);
@@ -240,7 +240,7 @@ impl LiveTurnHarness {
                 self.ui.root,
                 now_ns,
             );
-            match wake.demand {
+            match wake.demand() {
                 WakeDemand::Parked => return,
                 WakeDemand::ContinuousFrame => {
                     let _ = self.ui.tree.admit_anim_frame_requests(self.ui.root);
@@ -287,7 +287,7 @@ impl LiveTurnHarness {
         );
         if require_parked {
             assert_eq!(
-                wake.demand,
+                wake.demand(),
                 WakeDemand::Parked,
                 "surface failed to settle to WakeDemand::Parked within {max_frames} frames: wake={wake:?}, dirty_vis={}, anim={}, raf={}, layers={}",
                 self.ui.tree.has_dirty_visuals(),
@@ -297,7 +297,7 @@ impl LiveTurnHarness {
             );
         } else {
             assert_ne!(
-                wake.demand,
+                wake.demand(),
                 WakeDemand::ContinuousFrame,
                 "surface animations failed to settle within {max_frames} frames"
             );
@@ -562,9 +562,9 @@ export component Scene() {
         host.monotonic_ns(),
     );
     assert!(
-        !spurious && !HostSessionDriver::should_present(wake.demand, host.monotonic_ns()),
+        !spurious && !HostSessionDriver::should_present(wake.demand(), host.monotonic_ns()),
         "stationary no-op event with zero visual invalidation must not trigger spurious immediate redraw (spurious={spurious}, wake={:?})",
-        wake.demand
+        wake.demand()
     );
 }
 
@@ -658,11 +658,11 @@ export component Scene() {
     );
     assert!(
         matches!(
-            focused_wake.demand,
+            focused_wake.demand(),
             WakeDemand::Parked | WakeDemand::OneShotDeadline { .. }
-        ) && !HostSessionDriver::should_present(focused_wake.demand, host.monotonic_ns()),
+        ) && !HostSessionDriver::should_present(focused_wake.demand(), host.monotonic_ns()),
         "settled focused inline Combobox must only carry Parked or a future caret deadline, got {:?}",
-        focused_wake.demand
+        focused_wake.demand()
     );
     host.ui
         .tree

@@ -175,10 +175,9 @@ impl Queries {
         for (&host, scope) in &self.scopes {
             if let Some(definition) = &scope.definition
                 && (frozen_contents(host)
-                    || definition
-                        .rules
-                        .iter()
-                        .any(|rule| rule.layout.display.is_some() && frozen_contents(rule.target)))
+                    || definition.rules.iter().any(|rule| {
+                        rule.layout().display.is_some() && frozen_contents(rule.target())
+                    }))
             {
                 return Err(tree_error(fret_core::TreeError::InvalidContainerQuery));
             }
@@ -204,7 +203,7 @@ impl Queries {
             let host = live(staged);
             if let Some(definition) = &mut scope.definition {
                 for rule in &mut definition.rules {
-                    rule.target = live(rule.target);
+                    *rule = rule.with_target(live(rule.target()));
                 }
             }
             if let Some(prior) = previous.scopes.get(&host) {
@@ -516,10 +515,10 @@ impl Queries {
                         let [first, tail @ ..] = declaration.tests.as_slice() else {
                             return Err(rom::INVALID.into());
                         };
-                        let breakpoint = next.register(ContainerBreakpoint {
-                            predicate: resolve(first)?,
-                            and: tail.first().map(resolve).transpose()?,
-                        })?;
+                        let breakpoint = next.register(ContainerBreakpoint::new(
+                            resolve(first)?,
+                            tail.first().map(resolve).transpose()?,
+                        ))?;
                         let layout = layouts.get(ordinal).copied().unwrap_or_default();
                         let native_layout = layout != ContainerQueryLayout::default();
                         // Spacer sizing is published by the mount after native layout
@@ -535,12 +534,12 @@ impl Queries {
                             Ok(false)
                         };
                         if enabled == Ok(true) {
-                            next.scope.rules.push(ContainerQueryRule {
+                            next.scope.rules.push(ContainerQueryRule::new(
                                 breakpoint,
-                                target: node.node,
-                                priority: u32::try_from(declaration.property).map_err(|_| QUOTA)?,
+                                node.node,
+                                u32::try_from(declaration.property).map_err(|_| QUOTA)?,
                                 layout,
-                            });
+                            ));
                         }
                         Some(Projection {
                             breakpoint,
@@ -554,10 +553,7 @@ impl Queries {
                     for test in &declaration.tests {
                         if subscriber.hosts[test.axis] == Some(host) {
                             bits |= 1
-                                << next.register(ContainerBreakpoint {
-                                    predicate: resolve(test)?,
-                                    and: None,
-                                })?;
+                                << next.register(ContainerBreakpoint::new(resolve(test)?, None))?;
                         }
                     }
                 }
@@ -749,10 +745,10 @@ pub(super) fn extent_root_font_size(
     default_root_font_size: bool,
 ) -> Option<f32> {
     environment
-        .map(|env| env.viewport.root_font_size)
+        .map(|env| env.viewport.root_font_size())
         .or_else(|| {
             (default_root_font_size || extents.iter().any(Option::is_some))
-                .then(|| query_units(None).0.root_font_size)
+                .then(|| query_units(None).0.root_font_size())
         })
 }
 
@@ -1381,21 +1377,21 @@ impl Test {
             Threshold::Literal(bits) => bits,
             Threshold::Token { schema, slot } => input.token(schema, slot)?.0.packed()?.bits(),
         };
-        let [w, h] = view.size;
+        let [w, h] = view.size();
         let threshold = match pools::length(bits, density)? {
             Length::Px(n) => n,
-            Length::Rem(n) => n * view.root_font_size,
+            Length::Rem(n) => n * view.root_font_size(),
             Length::Vw(n) => n / 100.0 * w,
             Length::Vh(n) => n / 100.0 * h,
             Length::Vmin(n) => n / 100.0 * w.min(h),
             Length::Vmax(n) => n / 100.0 * w.max(h),
             _ => return None,
         };
-        (threshold.is_finite() && threshold >= 0.0).then_some(ContainerPredicate {
-            axis: [LayoutAxis::X, LayoutAxis::Y][self.axis],
-            comparison: self.comparison,
+        (threshold.is_finite() && threshold >= 0.0).then_some(ContainerPredicate::new(
+            [LayoutAxis::X, LayoutAxis::Y][self.axis],
+            self.comparison,
             threshold,
-        })
+        ))
     }
 }
 

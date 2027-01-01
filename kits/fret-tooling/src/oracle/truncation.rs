@@ -23,11 +23,13 @@ use super::{
 };
 
 pub(super) fn candidate(tree: &UiTree, node: NodeId, metrics: FullTextMetrics) -> bool {
-    let capped = metrics.max_lines.is_some_and(|limit| metrics.lines > limit);
-    let elided = metrics.overflow != TextOverflow::Clip
+    let capped = metrics
+        .max_lines()
+        .is_some_and(|limit| metrics.lines() > limit);
+    let elided = metrics.overflow() != TextOverflow::Clip
         && tree
             .content_bounds(node)
-            .is_some_and(|bounds| metrics.size[0] > bounds.width);
+            .is_some_and(|bounds| metrics.size()[0] > bounds.width);
     (capped || elided)
         && tree.text_edit(node).is_none()
         && !tree.is_exiting_subtree(node)
@@ -218,9 +220,9 @@ pub(super) fn collisions(
             .content_bounds(node)
             .map_or([0.0, 0.0], |bounds| [bounds.width, bounds.height]);
         let lines = primary_metrics
-            .max_lines
+            .max_lines()
             .filter(|_| tree.text_edit(node).is_none())
-            .map(|limit| [primary_metrics.lines, limit]);
+            .map(|limit| [primary_metrics.lines(), limit]);
         let mut finding = OracleFinding::new(
             SIBLING_TRUNCATION_COLLISION_RULE,
             OracleVerdict::Fail,
@@ -228,7 +230,7 @@ pub(super) fn collisions(
             format!("Sibling labels {originals:?} truncate to the same visible text {visible:?}"),
             Measurements::Text {
                 available,
-                measured: primary_metrics.size,
+                measured: primary_metrics.size(),
                 lines,
                 truncation_collision: Some(SiblingTruncationCollision::new(visible, originals)),
             },

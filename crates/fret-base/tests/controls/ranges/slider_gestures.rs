@@ -427,7 +427,11 @@ export component Orrery() {
 }
 "#;
     let mut ui = Surface::new(source, &[]);
-    let content = ui.tree.layout_box_model(ui.node("groove")).unwrap().content;
+    let content = ui
+        .tree
+        .layout_box_model(ui.node("groove"))
+        .unwrap()
+        .content();
     let peg = ui.tree.bounds(ui.node("peg")).unwrap();
     let band = ui.tree.bounds(ui.node("band")).unwrap();
 

@@ -384,7 +384,7 @@ impl Scene {
         );
         assert!(self.ui.custom_ime().is_none_or(|s| s.node() != node));
         assert_eq!(
-            self.ui.tree.surface_wake_demand(self.ui.root, 0).demand,
+            self.ui.tree.surface_wake_demand(self.ui.root, 0).demand(),
             WakeDemand::Parked
         );
         assert!(self.store.borrow().view(key).is_none());
@@ -748,7 +748,7 @@ fn sync_suspends_folded_and_offscreen_children_and_recovers_focus() {
         assert_eq!(s.ui.custom_ime().unwrap().node(), s.parent.bridge.node());
         assert!(!s.access.retain_custom_text(&s.ui.tree, node, &s.child.view));
         assert_eq!(
-            s.ui.tree.surface_wake_demand(s.ui.root, 0).demand,
+            s.ui.tree.surface_wake_demand(s.ui.root, 0).demand(),
             WakeDemand::Parked
         );
         if folded {

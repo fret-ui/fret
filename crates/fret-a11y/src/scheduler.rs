@@ -356,7 +356,7 @@ impl A11yThrottleScheduler {
                 .collect();
         }
         for announcement in incoming.into_iter().filter(eligible) {
-            let (lane, interval) = match announcement.message.priority {
+            let (lane, interval) = match announcement.message.priority() {
                 LiveRegion::Off => continue,
                 LiveRegion::Polite => (&mut self.polite, POLITE_INTERVAL),
                 LiveRegion::Assertive => (&mut self.assertive, ASSERTIVE_INTERVAL),

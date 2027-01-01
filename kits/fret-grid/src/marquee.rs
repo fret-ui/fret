@@ -117,7 +117,7 @@ impl Grid {
         let released = owns_pointer
             && matches!(event, InputEvent::PointerUp { button, .. } if *button == lease.button());
         let cancel = !drag.is_live(tree)
-            || drag.owner.node != parent
+            || drag.owner.node() != parent
             || drag.scope != self.selection_scope()
             || lease.matches_cancel(route)
             || active && !released && !lease.has_capture(tree);
@@ -158,7 +158,7 @@ impl Grid {
                 if lease.accepts_release(
                     route,
                     response.released_pointer_capture(),
-                    lease.owner().node,
+                    lease.owner().node(),
                 ) && tree
                     .pointer_capture_for_device(lease.device(), lease.pointer())
                     .is_none()
@@ -189,7 +189,7 @@ impl Grid {
         // The scroll node gives Core an ordinary capture and scroll range while grid slots
         // remain positioned against the f64 virtual offset (including sticky headers).
         let Ok(node) = tree.spawn_child(
-            lease.owner().node,
+            lease.owner().node(),
             NodeKind::Box,
             NodeStyle::default().with(|style| {
                 style.overflow_x = Overflow::Scroll;
@@ -265,16 +265,16 @@ impl Grid {
         let MarqueeCapture::Active(scroll) = &mut drag.capture else {
             return;
         };
-        let node = scroll.lease.owner().node;
+        let node = scroll.lease.owner().node();
         let Some(view) = tree.scroll_viewport_rect(node) else {
-            tree.request_anim_frame(drag.owner.node);
+            tree.request_anim_frame(drag.owner.node());
             return;
         };
         let offset = tree.scroll_offset(node).map(f64::from);
         let Some(previous) = scroll.offset else {
             self.align_marquee_scroll(tree, scroll);
             scroll.time = tree.input_time();
-            tree.request_anim_frame(drag.owner.node);
+            tree.request_anim_frame(drag.owner.node());
             return;
         };
         let core_next =
@@ -285,7 +285,7 @@ impl Grid {
         let elapsed = (now - scroll.time).max(0.0);
         scroll.time = now;
         let extent = [f64::from(view.width), f64::from(view.height)];
-        if let Some(point) = viewport_point(tree, drag.owner.node, drag.point)
+        if let Some(point) = viewport_point(tree, drag.owner.node(), drag.point)
             && (0..2).any(|axis| {
                 point[axis] < -DEFAULT_EDGE_ZONE || point[axis] > extent[axis] + DEFAULT_EDGE_ZONE
             })
@@ -308,7 +308,7 @@ impl Grid {
                 (speed[axis] < 0.0 && next[axis] > 0.0)
                     || (speed[axis] > 0.0 && next[axis] < limits[axis])
             }) {
-                tree.request_anim_frame(drag.owner.node);
+                tree.request_anim_frame(drag.owner.node());
             }
         }
         self.scroll_to(next);
@@ -327,7 +327,7 @@ impl Grid {
     }
 
     fn align_marquee_scroll(&self, tree: &mut UiTree, scroll: &mut MarqueeScroll) {
-        let node = scroll.lease.owner().node;
+        let node = scroll.lease.owner().node();
         let native = tree.scroll_limit(node).map(f64::from);
         let limits = self.scroll_limits();
         let offset = std::array::from_fn(|axis| {
@@ -342,7 +342,7 @@ impl Grid {
     fn update_marquee(&mut self, tree: &mut UiTree, drag: &mut MarqueeDrag) {
         self.read_marquee_scroll(tree, drag);
         drag.bands = self
-            .marquee_point(tree, drag.owner.node, drag.point)
+            .marquee_point(tree, drag.owner.node(), drag.point)
             .and_then(|end| self.marquee_bands(drag.start, end));
         let seat = drag.lease().seat();
         drag.first = drag
@@ -406,7 +406,7 @@ impl Grid {
                 scroll.lease.release(tree);
                 let owner = scroll.lease.owner();
                 if owner.is_live_in(tree) {
-                    let _ = tree.remove_subtree(owner.node);
+                    let _ = tree.remove_subtree(owner.node());
                 }
             }
         }

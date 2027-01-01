@@ -654,10 +654,7 @@ fn document() -> (UiTree, NodeId, [NodeId; 3]) {
     let rich = document_leaf(
         &mut tree,
         root,
-        NodeKind::RichText(Arc::new(RichText {
-            text: "EFGH".into(),
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("EFGH".into()))),
     );
     let last = document_leaf(&mut tree, root, NodeKind::Text("IJKL".into()));
     (tree, root, [first, rich, last])
@@ -1135,10 +1132,7 @@ fn document_selection_with_one_rich_leaf_preserves_utf8_boundaries() {
     let leaf = document_leaf(
         &mut tree,
         root,
-        NodeKind::RichText(Arc::new(RichText {
-            text: "a😀e\u{301}z".into(),
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("a😀e\u{301}z".into()))),
     );
     assert!(tree.set_focus_in(root, leaf));
     assert!(document_key(&mut tree, root, "a").consumed);
@@ -1151,10 +1145,7 @@ fn document_selection_with_one_rich_leaf_preserves_utf8_boundaries() {
 #[test]
 fn rich_prose_can_drag_and_copy_selection_without_entering_an_edit_session() {
     let mut tree = UiTree::new();
-    let source = Arc::new(RichText {
-        text: "rich prose".into(),
-        ..Default::default()
-    });
+    let source = Arc::new(RichText::new("rich prose".into()));
     let root = tree.spawn(
         NodeKind::RichText(source.clone()),
         NodeStyle::default().with(|style| style.focus_mode = fret_core::FocusMode::Click),
@@ -1250,7 +1241,7 @@ fn custom_caret_intervals_respect_solid_none_and_zero() {
         } else {
             WakeDemand::Parked
         };
-        assert_eq!(tree.surface_wake_demand(id, now).demand, expected);
+        assert_eq!(tree.surface_wake_demand(id, now).demand(), expected);
         assert_eq!(tree.tick_caret(0.125), blinks);
         assert_eq!(has_mark(&tree, id, &mut cache, 1.0), !blinks);
     }
@@ -1607,18 +1598,15 @@ fn visual_arrow_skips_an_internal_caret_in_a_styled_grapheme() {
     use fret_core::{KeyCode, KeyStroke, NavDirection, text::TextSpan};
     let mut tree = UiTree::new();
     let root = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "e\u{301}Z".into(),
-            spans: vec![TextSpan {
-                range: 1..3,
-                size: Some(30.0),
-                color: None,
-                weight: None,
-                underline: false,
-                ..Default::default()
-            }],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("e\u{301}Z".into()).with_spans(
+            vec![
+                TextSpan::new(1..3)
+                    .with_size(Some(30.0))
+                    .with_color(None)
+                    .with_weight(None)
+                    .with_underline(false),
+            ],
+        ))),
         NodeStyle::default().with(|style| style.focus_mode = fret_core::FocusMode::Click),
     );
     tree.set_text_selectable(root, true);
@@ -1732,9 +1720,8 @@ fn optical_scope_changes_keep_document_selection_and_copy() {
         for control in [None, Some(SemanticsRole::Tab), None] {
             tree.set_control_semantics(
                 row,
-                control.map(|role| ControlSemantics {
-                    role,
-                    ..Default::default()
+                control.map(|role| {
+                    ControlSemantics::default().with(|semantics| semantics.role = role)
                 }),
             );
             tree.layout(

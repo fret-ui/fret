@@ -151,18 +151,8 @@ fn remove_children_recovers_focus_once_outside_the_entire_batch() {
         .spawn_child(parent, NodeKind::Text("second".into()), focusable.clone())
         .unwrap();
     let external = tree.spawn_child(root, NodeKind::Box, focusable).unwrap();
-    tree.set_focus_recovery(
-        first,
-        FocusRecovery {
-            target: Some(second),
-        },
-    );
-    tree.set_focus_recovery(
-        second,
-        FocusRecovery {
-            target: Some(first),
-        },
-    );
+    tree.set_focus_recovery(first, FocusRecovery::new(Some(second)));
+    tree.set_focus_recovery(second, FocusRecovery::new(Some(first)));
     tree.set_cue_capacity(8);
     for id in [first, second, external] {
         tree.set_cue(

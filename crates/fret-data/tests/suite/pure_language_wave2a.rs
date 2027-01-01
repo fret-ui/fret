@@ -238,10 +238,10 @@ export component Main() {
     let Some(NodeKind::RichText(rich)) = tree.kind(mount.named_node("caption").unwrap()) else {
         panic!("expected rich text");
     };
-    assert_eq!(rich.text, "hello above");
-    assert_eq!(rich.spans[0].range, 0..5);
+    assert_eq!(rich.text(), "hello above");
+    assert_eq!(rich.spans()[0].range(), 0..5);
     assert_eq!(
-        rich.spans[0].weight,
+        rich.spans()[0].weight(),
         Some(fret_core::text::FontWeight::BOLD)
     );
 }

@@ -94,7 +94,7 @@ impl ColorEditTarget {
     }
 
     fn owns(&self, origin: EditOrigin) -> bool {
-        self.source == origin.source.node
+        self.source == origin.source.node()
             && self.surface == origin.surface
             && self.floor.0 < origin.tx.0
     }
@@ -1467,7 +1467,7 @@ impl InspectorController {
         self.drafts.retain(|(path, _), draft| {
             draft.baseline.generation == row_generation(self.generation, &self.list_revisions, path)
                 && draft.origin.is_none_or(|origin| {
-                    origin.source.is_live_in(tree) && is_live(origin.source.node)
+                    origin.source.is_live_in(tree) && is_live(origin.source.node())
                 })
         });
         previous != self.drafts.len()

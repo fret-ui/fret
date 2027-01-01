@@ -336,7 +336,7 @@ fn nested_wheel_bubbles_clamped_axes_and_teardown_retires_publications() {
     bridge.sync_ime(&mut ui, &mut target, (0., 0.));
     bridge.sync_wake(&ui.tree, ui.root, WakeDemand::ContinuousFrame);
     assert_eq!(
-        ui.tree.surface_wake_demand(ui.root, 0).demand,
+        ui.tree.surface_wake_demand(ui.root, 0).demand(),
         WakeDemand::ContinuousFrame
     );
     let mut text = TextLayoutCache::default();
@@ -350,7 +350,7 @@ fn nested_wheel_bubbles_clamped_axes_and_teardown_retires_publications() {
     let node = bridge.node();
     bridge.teardown(&mut ui, &mut accessibility, &mut target);
     assert_eq!(
-        ui.tree.surface_wake_demand(ui.root, 0).demand,
+        ui.tree.surface_wake_demand(ui.root, 0).demand(),
         WakeDemand::Parked
     );
     assert!(ui.custom_ime().is_none());

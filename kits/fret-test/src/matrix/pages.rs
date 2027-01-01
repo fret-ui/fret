@@ -190,9 +190,9 @@ fn visible_hits(ui: &FretTester) -> Vec<(NodeId, [f32; 2])> {
         .into_nodes()
         .into_iter()
         .filter_map(|node| {
-            ui.gesture_point_for_node(node.id, PointerId::Mouse, true)
+            ui.gesture_point_for_node(node.id(), PointerId::Mouse, true)
                 .ok()
-                .map(|point| (node.id, point))
+                .map(|point| (node.id(), point))
         })
         .collect()
 }
@@ -459,11 +459,11 @@ fn text_geometry(ui: &mut FretTester) -> Result<usize, StepError> {
         {
             continue;
         }
-        let ranges: String = runs.iter().map(|run| &SAMPLE[run.bytes.clone()]).collect();
+        let ranges: String = runs.iter().map(|run| &SAMPLE[run.bytes()]).collect();
         require(
             ranges == SAMPLE
-                && runs.iter().any(|run| run.direction == TextDirection::Rtl)
-                && runs.iter().any(|run| run.direction == TextDirection::Ltr),
+                && runs.iter().any(|run| run.direction() == TextDirection::Rtl)
+                && runs.iter().any(|run| run.direction() == TextDirection::Ltr),
             || format!("mixed script runs lost logical coverage on {id:?}"),
         )?;
         let left = ui
@@ -520,8 +520,7 @@ fn overflow_boundary(ui: &mut FretTester) -> Result<usize, StepError> {
     }
     let original = ui.viewport();
     for delta in [-1.0, 0.0, 1.0] {
-        let mut viewport = original;
-        viewport.size = viewport.size.map(|size| (size + delta).max(1.0));
+        let viewport = original.with_size(original.size().map(|size| (size + delta).max(1.0)));
         ui.set_viewport(viewport);
         ui.pump(Duration::ZERO)?;
         ui.pump(Duration::ZERO)?;
@@ -585,12 +584,12 @@ fn modal_and_hover(ui: &mut FretTester) -> Result<usize, StepError> {
         .snapshot()
         .into_nodes()
         .into_iter()
-        .find(|node| node.semantics.has_popup == Some(HasPopup::Dialog));
+        .find(|node| node.semantics().has_popup == Some(HasPopup::Dialog));
     if let Some(opener) = modal_opener {
-        let _ = ui.tree.set_focus_in(ui.root(), opener.id);
+        let _ = ui.tree.set_focus_in(ui.root(), opener.id());
         ui.run_semantic_action(fret_core::semantics::SemanticActionRequest::new(
             &ui.tree,
-            opener.id,
+            opener.id(),
             SemanticsActions::ACTIVATE,
             None,
         ));

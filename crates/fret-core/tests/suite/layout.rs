@@ -78,7 +78,7 @@ fn popup_caps_do_not_modify_a_shared_base_style() {
             .with_text(&mut text, 1.0),
     );
     for (margin, expected) in [(20.0, 120.0), (40.0, 90.0)] {
-        let max = Some(metrics.size.map(|extent| extent - 2.0 * margin));
+        let max = Some(metrics.size().map(|extent| extent - 2.0 * margin));
         tree.layout(
             LayoutPass::new(metrics)
                 .for_root(popup, RootSizing::Intrinsic { max })
@@ -121,16 +121,25 @@ fn responsive_units_and_logical_edges_use_viewport_metrics_and_taffy_rtl() {
     tree.append_child(root, first).unwrap();
     tree.append_child(root, second).unwrap();
     let mut view = ViewportMetrics::new([400.0, 100.0]);
-    view.safe_area.left = 18.0;
-    view.safe_area.top = 8.0;
+    view = view.with_safe_area(fret_core::layout::Edges {
+        left: 18.0,
+        ..view.safe_area()
+    });
+    view = view.with_safe_area(fret_core::layout::Edges {
+        top: 8.0,
+        ..view.safe_area()
+    });
     tree.layout(LayoutPass::new(view));
     assert_eq!(tree.bounds(root), Some(Rect::new(0.0, 0.0, 200.0, 80.0)));
     assert_eq!(tree.bounds(first), Some(Rect::new(20.0, 20.0, 90.0, 10.0)));
     assert_eq!(tree.bounds(second).unwrap().x, 110.0);
     tree.clear_dirty();
     tree.set_root_language(Direction::Rtl, Some("ar".into()));
-    view.safe_area.top = 18.0;
-    view.root_font_size = 20.0;
+    view = view.with_safe_area(fret_core::layout::Edges {
+        top: 18.0,
+        ..view.safe_area()
+    });
+    view = view.with_root_font_size(20.0);
     tree.layout(LayoutPass::new(view));
     assert_eq!(tree.bounds(root), Some(Rect::new(200.0, 0.0, 200.0, 100.0)));
     assert_eq!(tree.bounds(first), Some(Rect::new(290.0, 30.0, 90.0, 10.0)));
@@ -150,8 +159,14 @@ fn logical_safe_edges_mirror_and_resurface_after_clearing_physical_overrides() {
     );
     tree.append_child(root, label).unwrap();
     let mut view = ViewportMetrics::new([200.0, 80.0]);
-    view.safe_area.left = 8.0;
-    view.safe_area.right = 25.0;
+    view = view.with_safe_area(fret_core::layout::Edges {
+        left: 8.0,
+        ..view.safe_area()
+    });
+    view = view.with_safe_area(fret_core::layout::Edges {
+        right: 25.0,
+        ..view.safe_area()
+    });
     let mut style = tree.style(root).unwrap();
     assert!(style.apply_property(
         "padding-start",
@@ -186,7 +201,10 @@ fn logical_safe_edges_mirror_and_resurface_after_clearing_physical_overrides() {
     tree.layout(LayoutPass::new(view).with_measure(&mut { fixed }));
     assert_eq!(tree.bounds(label), Some(Rect::new(51.0, 0.0, 122.0, 10.0)));
 
-    view.safe_area.right = 21.0;
+    view = view.with_safe_area(fret_core::layout::Edges {
+        right: 21.0,
+        ..view.safe_area()
+    });
     tree.layout(LayoutPass::new(view).with_measure(&mut { fixed }));
     assert_eq!(tree.bounds(label), Some(Rect::new(51.0, 0.0, 126.0, 10.0)));
 }
@@ -543,10 +561,10 @@ fn repeated_grid_tracks_survive_interleaved_trees_and_thread_migration() {
                 style.height = Length::Px(40.0);
                 style.grid_template_columns = vec![GridTrack::Repeat {
                     count: RepetitionCount::Count(2),
-                    tracks: vec![TrackSize {
-                        min: GridMin::Length(track_length),
-                        max: GridMax::Length(track_length),
-                    }],
+                    tracks: vec![TrackSize::new(
+                        GridMin::Length(track_length),
+                        GridMax::Length(track_length),
+                    )],
                     line_names: vec![vec!["first".into()], vec!["last".into()]],
                 }];
             }),
@@ -570,7 +588,7 @@ fn repeated_grid_tracks_survive_interleaved_trees_and_thread_migration() {
     solve(&mut first, metrics);
     assert_eq!(first.bounds(child).unwrap().width, 32.0);
 
-    metrics.root_font_size = 22.0;
+    metrics = metrics.with_root_font_size(22.0);
     let mut first = std::thread::spawn(move || {
         solve(&mut first, metrics);
         assert_eq!(first.bounds(child).unwrap().width, 44.0);
@@ -662,8 +680,7 @@ fn negative_and_non_finite_styles_and_viewport_collapse_without_panicking() {
     tree.append_child(root, child).unwrap();
 
     for size in [[f32::NAN, f32::INFINITY], [-40.0, -10.0], [200.0, 120.0]] {
-        let mut metrics = ViewportMetrics::new(size);
-        metrics.root_font_size = f32::NAN;
+        let metrics = ViewportMetrics::new(size).with_root_font_size(f32::NAN);
         tree.layout(
             LayoutPass::new(metrics).with_measure(&mut |_, _, _, _, _| Size {
                 width: f32::INFINITY,
@@ -706,7 +723,7 @@ fn viewport_font_scale_can_dirty_paint_without_changing_bounds() {
     tree.layout(LayoutPass::new(metrics));
     let bounds = tree.bounds(root);
     tree.clear_dirty();
-    metrics.root_font_size = 20.0;
+    metrics = metrics.with_root_font_size(20.0);
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(tree.bounds(root), bounds);
     assert!(tree.has_dirty_visuals());

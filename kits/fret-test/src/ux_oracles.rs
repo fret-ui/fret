@@ -769,8 +769,8 @@ pub fn effective_visible_rect(tree: &UiTree, node: NodeId, viewport: [f32; 2]) -
         let axes = tree.clip_axes(parent);
         if axes != [false; 2] {
             let clip = tree.layout_box_model(parent).and_then(|boxes| {
-                let border = boxes.border;
-                let padding = boxes.padding;
+                let border = boxes.border();
+                let padding = boxes.padding();
                 tree.visual_rect(
                     parent,
                     Rect::new(
@@ -1108,7 +1108,7 @@ impl SingleFocusOracle {
         snapshot: &UiSnapshot,
         high_contrast: bool,
     ) -> SingleFocusReport {
-        let viewport = ui.viewport().size;
+        let viewport = ui.viewport().size();
         let effective_hc = high_contrast
             || ui.environment().high_contrast
             || ui.tree.theme_high_contrast(ui.root());
@@ -1127,10 +1127,10 @@ impl SingleFocusOracle {
 
         let mut primary_focused_nodes = Vec::new();
         for node in snapshot.nodes() {
-            if node.state.contains(PseudoState::FOCUSED)
-                && !secondary_focused_nodes.contains(&node.id)
+            if node.state().contains(PseudoState::FOCUSED)
+                && !secondary_focused_nodes.contains(&node.id())
             {
-                primary_focused_nodes.push(node.id);
+                primary_focused_nodes.push(node.id());
             }
         }
         if let Some(primary) = primary_focused
@@ -1624,7 +1624,7 @@ impl ZeroSpuriousScrollOracle {
         ui: &mut FretTester,
         scale: f32,
     ) -> Result<(usize, usize, usize, Vec<SpuriousScrollViolation>), String> {
-        let viewport = ui.viewport().size;
+        let viewport = ui.viewport().size();
         let mut targets: Vec<(NodeId, ScrollOracleAxis, NodeId, f32, f32, Rect)> = Vec::new();
         for sv in ui.tree.node_ids() {
             let axes = ui.tree.scroll_axes(sv);
@@ -2057,7 +2057,7 @@ impl ZeroFlushClipOracle {
         ui: &FretTester,
         scale: f32,
     ) -> (usize, usize, Vec<FlushClipViolation>) {
-        let viewport = ui.viewport().size;
+        let viewport = ui.viewport().size();
         let deadzone = (0.5 / scale.max(f32::MIN_POSITIVE)).clamp(1.0e-2, 0.5);
         let mut scroll_views_checked = 0usize;
         let mut children_checked = 0usize;
@@ -2099,8 +2099,8 @@ impl ZeroFlushClipOracle {
                 continue;
             };
             let Some(sv_pad) = ui.tree.layout_box_model(sv).and_then(|boxes| {
-                let border = boxes.border;
-                let padding = boxes.padding;
+                let border = boxes.border();
+                let padding = boxes.padding();
                 ui.tree.visual_rect(
                     sv,
                     Rect::new(
@@ -3847,10 +3847,10 @@ fn discover_interactive_controls(
     reachable_all: &mut BTreeSet<String>,
 ) -> Vec<ControlCandidate> {
     let snapshot = ui.snapshot();
-    let viewport = ui.viewport().size;
+    let viewport = ui.viewport().size();
     let mut out = Vec::new();
     for (preorder_index, node) in snapshot.nodes().iter().enumerate() {
-        let sem = &node.semantics;
+        let sem = node.semantics();
         if sem.flags.intersects(
             SemanticsFlags::DISABLED
                 | SemanticsFlags::HIDDEN
@@ -3862,19 +3862,19 @@ fn discover_interactive_controls(
         }
         let has_text_edit = ui
             .tree
-            .text_edit(node.id)
+            .text_edit(node.id())
             .is_some_and(|edit| edit.config().is_some());
         if !is_interactive_role(sem.role) && !has_text_edit {
             continue;
         }
         if sem.role == SemanticsRole::ScrollView {
-            let max_scroll = ui.tree.scroll_limit(node.id);
+            let max_scroll = ui.tree.scroll_limit(node.id());
             if max_scroll[0] <= 1.0 && max_scroll[1] <= 1.0 {
                 continue;
             }
         }
         if let Some(allowed_layers) = restrict_to_layers {
-            let Some(layer_root) = enclosing_layer_root(&ui.tree, node.id) else {
+            let Some(layer_root) = enclosing_layer_root(&ui.tree, node.id()) else {
                 continue;
             };
             if !allowed_layers.contains(&layer_root) {
@@ -3882,9 +3882,9 @@ fn discover_interactive_controls(
             }
         }
 
-        let key = node.key.as_deref().unwrap_or("");
+        let key = node.key().unwrap_or("");
         let label = sem.label.as_deref().unwrap_or("");
-        let raw_bounds = ui.tree.visual_bounds(node.id).unwrap_or_default();
+        let raw_bounds = ui.tree.visual_bounds(node.id()).unwrap_or_default();
         let identity = format!(
             "{:?}:{}:{}:{:.0}x{:.0}",
             sem.role,
@@ -3902,7 +3902,7 @@ fn discover_interactive_controls(
         };
         discovered_all.insert(identity.clone());
 
-        let Some(visible) = effective_visible_rect(&ui.tree, node.id, viewport) else {
+        let Some(visible) = effective_visible_rect(&ui.tree, node.id(), viewport) else {
             continue;
         };
         let center = [
@@ -3912,12 +3912,12 @@ fn discover_interactive_controls(
         if !(0.0..viewport[0]).contains(&center[0]) || !(0.0..viewport[1]).contains(&center[1]) {
             continue;
         }
-        if !point_hits_node(ui, center, node.id) {
+        if !point_hits_node(ui, center, node.id()) {
             continue;
         }
         reachable_all.insert(identity.clone());
 
-        if visited_nodes.contains(&node.id) || visited_identities.contains(&identity) {
+        if visited_nodes.contains(&node.id()) || visited_identities.contains(&identity) {
             continue;
         }
         let has_popup = !sem.controls.is_empty()
@@ -3932,10 +3932,10 @@ fn discover_interactive_controls(
         } else if !key.is_empty() {
             format!("{:?}[{key}]", sem.role)
         } else {
-            format!("{:?}({:?})", sem.role, node.id)
+            format!("{:?}({:?})", sem.role, node.id())
         };
         out.push(ControlCandidate {
-            node: node.id,
+            node: node.id(),
             role: sem.role,
             identity,
             trigger_key,
@@ -4443,7 +4443,7 @@ fn is_externally_constrained_on_axis(
                     let Some(sib_box) = tree.layout_box_model(sib) else {
                         continue;
                     };
-                    let (_, _, sib_ext) = rect_axis_span(sib_box.margin, axis);
+                    let (_, _, sib_ext) = rect_axis_span(sib_box.margin(), axis);
                     occupied += sib_ext;
                     count += 1;
                 }
@@ -4733,13 +4733,13 @@ fn detect_control_overlaps(
     min_area_px2: f32,
     min_ratio: f32,
 ) -> Vec<SweepDefectKind> {
-    let viewport = ui.viewport().size;
+    let viewport = ui.viewport().size();
 
     // Group all visible interactive controls by their enclosing layer root so in-flow, Stack,
     // Absolute, and Sticky controls in the same layer are checked against clipped visible rects.
     let mut by_layer: BTreeMap<Option<NodeId>, Vec<(&SnapshotNode, Rect)>> = BTreeMap::new();
     for node in snapshot.nodes() {
-        let sem = &node.semantics;
+        let sem = node.semantics();
         if !is_overlap_control_role(sem.role) {
             continue;
         }
@@ -4748,10 +4748,10 @@ fn detect_control_overlaps(
         ) {
             continue;
         }
-        if effective_node_opacity(&ui.tree, node.id) <= 0.01 {
+        if effective_node_opacity(&ui.tree, node.id()) <= 0.01 {
             continue;
         }
-        let Some(parent) = ui.tree.parent(node.id) else {
+        let Some(parent) = ui.tree.parent(node.id()) else {
             continue;
         };
         if ui
@@ -4761,10 +4761,10 @@ fn detect_control_overlaps(
         {
             continue;
         }
-        let Some(visible) = effective_visible_rect(&ui.tree, node.id, viewport) else {
+        let Some(visible) = effective_visible_rect(&ui.tree, node.id(), viewport) else {
             continue;
         };
-        let layer = enclosing_layer_root(&ui.tree, node.id);
+        let layer = enclosing_layer_root(&ui.tree, node.id());
         by_layer.entry(layer).or_default().push((node, visible));
     }
 
@@ -4793,7 +4793,7 @@ fn detect_control_overlaps(
                     continue;
                 }
                 // Exempt genuine ancestor/descendant nested controls (e.g., action button inside row).
-                if is_ancestor(&ui.tree, a.id, b.id) || is_ancestor(&ui.tree, b.id, a.id) {
+                if is_ancestor(&ui.tree, a.id(), b.id()) || is_ancestor(&ui.tree, b.id(), a.id()) {
                     continue;
                 }
                 // Exempt composite sub-parts belonging to the same single controller widget
@@ -4804,7 +4804,8 @@ fn detect_control_overlaps(
                 }
                 // Exempt an intentional Stack full-surface backdrop overlaid by a small hittable
                 // accessory button (<= 35% of backdrop area), while still catching peer collisions.
-                if is_intentional_stack_accessory(ui, viewport, a.id, a_bounds, b.id, b_bounds) {
+                if is_intentional_stack_accessory(ui, viewport, a.id(), a_bounds, b.id(), b_bounds)
+                {
                     continue;
                 }
                 // Verify real occlusion / hit-test collision at the overlap center.
@@ -4812,20 +4813,20 @@ fn detect_control_overlaps(
                     overlap.x + overlap.width * 0.5,
                     overlap.y + overlap.height * 0.5,
                 ];
-                let hit_conflict = point_hits_node(ui, overlap_center, a.id)
-                    || point_hits_node(ui, overlap_center, b.id);
+                let hit_conflict = point_hits_node(ui, overlap_center, a.id())
+                    || point_hits_node(ui, overlap_center, b.id());
                 if !hit_conflict {
                     continue;
                 }
 
                 issues.push(SweepDefectKind::SiblingControlOverlap {
-                    first_key: a.key.as_deref().map(str::to_owned),
-                    first_label: a.semantics.label.as_deref().map(str::to_owned),
-                    first_role: a.semantics.role,
+                    first_key: a.key().map(str::to_owned),
+                    first_label: a.semantics().label.as_deref().map(str::to_owned),
+                    first_role: a.semantics().role,
                     first_bounds: a_bounds,
-                    second_key: b.key.as_deref().map(str::to_owned),
-                    second_label: b.semantics.label.as_deref().map(str::to_owned),
-                    second_role: b.semantics.role,
+                    second_key: b.key().map(str::to_owned),
+                    second_label: b.semantics().label.as_deref().map(str::to_owned),
+                    second_role: b.semantics().role,
                     second_bounds: b_bounds,
                     overlap,
                 });
@@ -4850,7 +4851,7 @@ fn is_ancestor(tree: &UiTree, ancestor: NodeId, descendant: NodeId) -> bool {
 }
 
 fn is_same_composite_widget(ui: &FretTester, a: &SnapshotNode, b: &SnapshotNode) -> bool {
-    let (Some(oa), Some(ob)) = (ui.base.part_owner(a.id), ui.base.part_owner(b.id)) else {
+    let (Some(oa), Some(ob)) = (ui.base.part_owner(a.id()), ui.base.part_owner(b.id())) else {
         return false;
     };
     if oa.control() != ob.control() {
@@ -4859,7 +4860,8 @@ fn is_same_composite_widget(ui: &FretTester, a: &SnapshotNode, b: &SnapshotNode)
     // Distinct parts of one composite control (e.g., input + clear/trigger button) OR two thumbs
     // of the same RangeSlider intentionally share a bounding box.
     oa.part() != ob.part()
-        || (a.semantics.role == SemanticsRole::Slider && b.semantics.role == SemanticsRole::Slider)
+        || (a.semantics().role == SemanticsRole::Slider
+            && b.semantics().role == SemanticsRole::Slider)
 }
 
 fn lowest_common_ancestor_in_layer(tree: &UiTree, a: NodeId, b: NodeId) -> Option<NodeId> {
@@ -4926,7 +4928,7 @@ fn inspect_surface_text_contrast(
     high_contrast: bool,
 ) -> Vec<TextContrastViolation> {
     let root = ui.root();
-    let [w, h] = ui.viewport().size;
+    let [w, h] = ui.viewport().size();
     let viewport_rect = Rect::new(0.0, 0.0, w, h);
     let scale = ui.scale_factor();
     let root_font_size = 16.0 * ui.environment().font_scale;
@@ -5272,7 +5274,7 @@ fn collect_wake_reasons(ui: &FretTester) -> Vec<WakeReason> {
     if ui
         .base
         .surface_timer_wake_demand(&ui.tree, ui.root(), now_ns)
-        .demand
+        .demand()
         != WakeDemand::Parked
         && !reasons.contains(&WakeReason::Controller)
     {
@@ -5304,7 +5306,7 @@ fn describe_wake_sources(ui: &FretTester) -> Vec<String> {
                 }
             };
             if let Some(owner) = source.owner {
-                let node = owner.node;
+                let node = owner.node();
                 let key = ui.tree.key(node).unwrap_or("");
                 let label = node_label(&ui.tree, node).unwrap_or_default();
                 out.push(format!(
@@ -5318,7 +5320,7 @@ fn describe_wake_sources(ui: &FretTester) -> Vec<String> {
     if ui
         .base
         .surface_timer_wake_demand(&ui.tree, ui.root(), now_ns)
-        .demand
+        .demand()
         != WakeDemand::Parked
     {
         out.push("Controller(base_timer)".to_owned());

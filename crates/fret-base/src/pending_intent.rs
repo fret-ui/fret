@@ -62,7 +62,7 @@ impl<T, K> PendingIntent<T, K> {
     }
 
     pub(crate) fn is_on_surface(&self, surface: NodeId) -> bool {
-        self.surface.node == surface
+        self.surface.node() == surface
     }
 
     pub(crate) fn matches_key(&self, key: &K) -> bool
@@ -186,21 +186,21 @@ impl DeferredActivations {
             .iter()
             .rfind(|intent| {
                 let seat = intent.seat();
-                let target = intent.target.node;
+                let target = intent.target.node();
                 intent.matches_key(&key)
                     && intent.is_live(tree)
                     && tree.focus_revision_for_seat(seat) == intent.payload.focus_revision
                     && tree.focused_for_seat(seat) == Some(target)
                     && eligible(target, &intent.payload.row_key)
-                    && ControlAdmission::Routed(intent.surface.node, seat).allows(
+                    && ControlAdmission::Routed(intent.surface.node(), seat).allows(
                         tree,
                         target,
                         Interaction::Edit,
                     )
             })
             .map(|intent| EditOrigin {
-                target: intent.target.node,
-                surface: intent.surface.node,
+                target: intent.target.node(),
+                surface: intent.surface.node(),
                 seat: intent.seat(),
                 source: intent.payload.source,
             });

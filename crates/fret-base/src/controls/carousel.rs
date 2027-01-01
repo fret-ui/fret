@@ -439,7 +439,7 @@ impl TrackSpring {
         if self.dragging {
             self.drag.position()
         } else if self.traveling {
-            self.target + self.rel.pos
+            self.target + self.rel.pos()
         } else {
             self.resting_pos
         }
@@ -449,7 +449,7 @@ impl TrackSpring {
         if self.dragging {
             self.drag.velocity()
         } else if self.traveling {
-            self.rel.vel
+            self.rel.vel()
         } else {
             0.0
         }
@@ -524,11 +524,7 @@ impl TrackSpring {
         self.traveling = true;
         self.target = target;
         self.resting_pos = pos;
-        self.rel = SpringState {
-            pos: offset,
-            vel,
-            target: 0.0,
-        };
+        self.rel = SpringState::new(offset, 0.0).with_vel(vel);
     }
 
     fn shift_cycle(&mut self, shift: f32) {
@@ -544,25 +540,25 @@ impl TrackSpring {
             return true;
         }
         self.rel.advance(dt, response, 1.0);
-        if !self.rel.pos.is_finite() || !self.rel.vel.is_finite() {
+        if !self.rel.pos().is_finite() || !self.rel.vel().is_finite() {
             self.snap_to(self.target, response);
             return true;
         }
         if let Some((low, high)) = clamp_bounds {
-            let pos = self.target + self.rel.pos;
+            let pos = self.target + self.rel.pos();
             if pos < low {
-                self.rel.pos = low - self.target;
-                if self.rel.vel < 0.0 {
-                    self.rel.vel = 0.0;
+                self.rel = self.rel.with_pos(low - self.target);
+                if self.rel.vel() < 0.0 {
+                    self.rel = self.rel.with_vel(0.0);
                 }
             } else if pos > high {
-                self.rel.pos = high - self.target;
-                if self.rel.vel > 0.0 {
-                    self.rel.vel = 0.0;
+                self.rel = self.rel.with_pos(high - self.target);
+                if self.rel.vel() > 0.0 {
+                    self.rel = self.rel.with_vel(0.0);
                 }
             }
         }
-        if self.rel.pos.abs() <= PIXEL_SETTLE_POS && self.rel.vel.abs() <= PIXEL_SETTLE_VEL {
+        if self.rel.pos().abs() <= PIXEL_SETTLE_POS && self.rel.vel().abs() <= PIXEL_SETTLE_VEL {
             self.snap_to(self.target, response);
             return true;
         }
@@ -670,7 +666,7 @@ impl Swipe {
         point: [f32; 2],
         now: Duration,
     ) -> Option<(f32, f32, bool)> {
-        let root = self.lease.owner().node;
+        let root = self.lease.owner().node();
         let axis = usize::from(self.orientation == Orientation::Vertical);
         let delta =
             tree.layout_point(root, point)?[axis] - tree.layout_point(root, self.origin)?[axis];
@@ -1498,7 +1494,7 @@ impl Carousel {
                         removed.channel.release(tree);
                     }
                 }
-            } else if let Some(mut channel) = SampleChannel::acquire(tree, occ.node, axis) {
+            } else if let Some(mut channel) = SampleChannel::acquire(tree, occ.node(), axis) {
                 if channel.write_offset(tree, shift) {
                     self.track.loop_leases.push(LoopSlideLease {
                         occupant: occ,
@@ -1974,7 +1970,7 @@ impl Carousel {
             .swipe
             .filter(|swipe| swipe.track_mode)
             .and_then(|swipe| swipe.slide)
-            .map(|occ| occ.node);
+            .map(|occ| occ.node());
         let mut slide = 0;
         let mut dot = 0;
         let mut thumb = 0;
@@ -2549,12 +2545,16 @@ impl Carousel {
         let pressed = tree.occupant_id(capture.target)?;
         let viewport = tree.occupant_id(viewport_node)?;
         if track_mode {
-            if !within(tree, pressed.node, viewport.node) || !lease.has_capture_at(tree, pressed) {
+            if !within(tree, pressed.node(), viewport.node())
+                || !lease.has_capture_at(tree, pressed)
+            {
                 return None;
             }
         } else {
             let slide_occ = slide?;
-            if !within(tree, pressed.node, slide_occ.node) || !lease.has_capture_at(tree, pressed) {
+            if !within(tree, pressed.node(), slide_occ.node())
+                || !lease.has_capture_at(tree, pressed)
+            {
                 return None;
             }
         }
@@ -2686,7 +2686,7 @@ impl Carousel {
             && swipe.pressed.is_live_in(tree)
             && ControlAdmission::Routed(swipe.lease.surface(), swipe.lease.seat()).allows(
                 tree,
-                swipe.pressed.node,
+                swipe.pressed.node(),
                 Interaction::Pointer,
             );
         if !common {
@@ -2697,23 +2697,23 @@ impl Carousel {
                 return false;
             };
             snaps.page == swipe.page
-                && control.part(CAROUSEL_TRACK) == Some(track.node)
+                && control.part(CAROUSEL_TRACK) == Some(track.node())
                 && track.is_live_in(tree)
-                && control.part(VIEWPORT) == Some(swipe.viewport.node)
+                && control.part(VIEWPORT) == Some(swipe.viewport.node())
                 && swipe.viewport.is_live_in(tree)
-                && within(tree, swipe.pressed.node, swipe.viewport.node)
+                && within(tree, swipe.pressed.node(), swipe.viewport.node())
         } else {
             let Some(slide) = swipe.slide else {
                 return false;
             };
             snaps.page == swipe.page
                 && slide.is_live_in(tree)
-                && within(tree, swipe.pressed.node, slide.node)
+                && within(tree, swipe.pressed.node(), slide.node())
                 && control
                     .parts
                     .iter()
                     .filter(|part| part.owner.part == SLIDE)
-                    .position(|part| part.node == slide.node)
+                    .position(|part| part.node == slide.node())
                     .is_some_and(|index| snaps.visible.contains(&index))
         }
     }
@@ -2745,7 +2745,7 @@ impl Carousel {
             } = *input.event
         {
             self.swipe = None;
-            let root = lease.owner().node;
+            let root = lease.owner().node();
             let held = lease.capture_token().is_some()
                 && lease.accepts_release(input.pointer_route(), input.capture_before, root)
                 && lease.ended_as_winner(input.tree, swipe.candidate);

@@ -158,9 +158,9 @@ pub(in crate::browser) fn attributes<E>(
     let numeric = range
         .and_then(|semantic| semantic.numeric)
         .filter(|value| value.is_valid());
-    let value = numeric.map(|n| n.value.to_string());
-    let min = numeric.map(|n| n.min.to_string());
-    let max = numeric.map(|n| n.max.to_string());
+    let value = numeric.map(|n| n.value().to_string());
+    let min = numeric.map(|n| n.min().to_string());
+    let max = numeric.map(|n| n.max().to_string());
     let properties = semantic.and_then(|semantic| semantic.properties.as_deref());
     let collection_item = semantic.filter(|_| {
         matches!(
@@ -428,19 +428,19 @@ mod tests {
                 !projection
                     .nodes
                     .iter()
-                    .any(|node| node.target.node == inside)
+                    .any(|node| node.target.node() == inside)
             );
             assert_eq!(
                 projection
                     .nodes
                     .iter()
-                    .any(|node| node.target.node == outside),
+                    .any(|node| node.target.node() == outside),
                 !surface_wide
             );
             let node = projection
                 .nodes
                 .iter()
-                .find(|node| node.target.node == dialog)
+                .find(|node| node.target.node() == dialog)
                 .unwrap();
             assert!(node.semantics.flags.contains(Flags::MODAL));
             dom.apply_with_scope(Some(&node.semantics), node.surface_modal, &HashMap::new());
@@ -506,12 +506,7 @@ mod tests {
             semantic.active_descendant = Some(child);
             semantic.position_in_set = Some(1);
             semantic.size_of_set = Some(5);
-            semantic.numeric = Some(SemanticsNumeric {
-                value: 1.0,
-                min: 0.0,
-                max: 4.0,
-                step: 1.0,
-            });
+            semantic.numeric = Some(SemanticsNumeric::new(1.0, 0.0, 4.0, 1.0));
             semantic.properties_mut().valuetext = Some("one".into());
         });
         for (role, expected) in [
@@ -611,12 +606,7 @@ mod tests {
         }
         for role in [Role::Slider, Role::SpinButton, Role::ProgressIndicator] {
             let mut semantic = SemanticsNode::new(role);
-            semantic.numeric = Some(SemanticsNumeric {
-                value: 2.5,
-                min: -1.0,
-                max: 5.0,
-                step: 0.5,
-            });
+            semantic.numeric = Some(SemanticsNumeric::new(2.5, -1.0, 5.0, 0.5));
             semantic.properties_mut().valuetext = Some("half".into());
             dom.apply(Some(&semantic), &ids);
             let range = [
@@ -704,7 +694,7 @@ mod tests {
         set_row(&mut tree, None, None);
         let current = project(&tree, 58);
         let recycled = current.nodes.last().unwrap();
-        assert_eq!(recycled.target.node, row.target.node);
+        assert_eq!(recycled.target.node(), row.target.node());
         assert_ne!(recycled.target, row.target);
         assert_ne!(recycled.id, row.id);
         row_dom.apply(Some(&recycled.semantics), &ids);
@@ -753,7 +743,7 @@ mod tests {
         let dom = RefCell::new(
             tab_order(&initial)
                 .into_iter()
-                .map(|node| node.target.node)
+                .map(|node| node.target.node())
                 .collect::<Vec<_>>(),
         );
         assert_eq!(*dom.borrow(), [root, first, editor, last]);
@@ -763,7 +753,9 @@ mod tests {
         let moves = Cell::new(0);
         let reconcile = || {
             reconcile_order(
-                tab_order(&current).into_iter().map(|node| node.target.node),
+                tab_order(&current)
+                    .into_iter()
+                    .map(|node| node.target.node()),
                 Some(&editor),
                 |node, next| {
                     let dom = dom.borrow();
@@ -818,7 +810,7 @@ mod tests {
         let projected = projector.project(&tree, root, Default::default(), None, |_| None);
         let order: Vec<_> = tab_order(&projected)
             .iter()
-            .map(|node| (node.target.node, node.tab_index()))
+            .map(|node| (node.target.node(), node.tab_index()))
             .collect();
         assert_eq!(
             order,
@@ -836,7 +828,7 @@ mod tests {
             let target = projected
                 .nodes
                 .iter()
-                .find(|item| item.target.node == node)
+                .find(|item| item.target.node() == node)
                 .unwrap()
                 .action_target;
             assert!(projector.focus_from_dom(&mut tree, &mut store, &mut controls, root, target));
@@ -873,11 +865,10 @@ mod tests {
         let after = spawn(root, FocusMode::All);
         tree.set_focus_scope(
             scope,
-            Some(FocusScope {
-                roving: true,
-                tab_order: vec![wrapper, other],
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| {
+                scope.roving = true;
+                scope.tab_order = vec![wrapper, other];
+            })),
         );
         tree.set_forward_focus(wrapper, Some(NavTarget::Node(forwarded)));
         for (id, role) in [
@@ -898,7 +889,7 @@ mod tests {
             tab_order(&projected)
                 .into_iter()
                 .filter(|node| node.tab_index() == 0)
-                .map(|node| node.target.node)
+                .map(|node| node.target.node())
                 .collect::<Vec<_>>()
         };
         assert_eq!(stops(&tree), [forwarded, checked, after]);

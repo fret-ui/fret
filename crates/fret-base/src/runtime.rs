@@ -469,7 +469,7 @@ impl BaseRuntime {
         if !self.owns(tree, store) || !occupant.is_live_in(tree) {
             return WriterAuthority::ReadOnly;
         }
-        self.control(occupant.node)
+        self.control(occupant.node())
             .and_then(|id| self.state(id))
             .filter(|control| control.initialized)
             .map_or(WriterAuthority::ReadOnly, |control| {
@@ -804,7 +804,7 @@ impl BaseRuntime {
         for settlement in settlements {
             let (tx, occupant, outcome) =
                 (settlement.tx(), settlement.occupant(), settlement.outcome());
-            if !mount.is_live_node(occupant.node) {
+            if !mount.is_live_node(occupant.node()) {
                 continue;
             }
             if self.settle_collection_open_request(tree, occupant, tx, outcome)
@@ -813,7 +813,7 @@ impl BaseRuntime {
                 let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
-            let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
+            let Some(id) = self.mount_control(mount.root_instance(), occupant.node()) else {
                 if self.settle_native_form_submission(tree, occupant, tx, outcome) {
                     let _ = store.take_edit_settlement_for(occupant, tx);
                 }
@@ -830,7 +830,7 @@ impl BaseRuntime {
             let _ = store.take_edit_settlement_for(occupant, tx);
             let key = draft.key;
             if matches!(outcome, SettlementOutcome::Retired)
-                || !draft.matches_nodes(tree, occupant.node)
+                || !draft.matches_nodes(tree, occupant.node())
             {
                 self.cancel_edit(tree, id, true, ChangeReason::CaptureLost);
                 self.project(tree, id);
@@ -839,7 +839,7 @@ impl BaseRuntime {
             let outcome = match outcome {
                 SettlementOutcome::Applied { revision } => {
                     let canonical = if let Some(property) = draft.readback_prop {
-                        mount.active_property(store, occupant.node, property)
+                        mount.active_property(store, occupant.node(), property)
                     } else {
                         control
                             .port
@@ -1762,12 +1762,12 @@ impl BaseRuntime {
                     .zip(mount.authored_cue(store, root));
                 if let Some((old, old_trigger)) = self.index.authored_cues.remove(&id)
                     && next.as_ref().is_none_or(|(target, _)| *target != old)
-                    && tree.kind(old.node).is_some()
+                    && tree.kind(old.node()).is_some()
                 {
-                    tree.set_cue(old.node, old_trigger, None);
+                    tree.set_cue(old.node(), old_trigger, None);
                 }
                 if let Some((target, cue)) = next {
-                    tree.set_cue(target.node, trigger, Some(cue));
+                    tree.set_cue(target.node(), trigger, Some(cue));
                     self.index.authored_cues.insert(id, (target, trigger));
                 }
             }
@@ -2169,8 +2169,8 @@ impl BaseRuntime {
         let mut detached_sortable_target = None;
         if let Behavior::Tabs(tabs) = &mut control.behavior {
             if owner.part == registry::PANEL {
-                tabs.managed_panels.retain(|panel| panel.node != node);
-                tabs.exited_panels.retain(|panel| panel.node != node);
+                tabs.managed_panels.retain(|panel| panel.node() != node);
+                tabs.exited_panels.retain(|panel| panel.node() != node);
                 if !exiting && let Some(occupant) = tree.occupant_id(node) {
                     tree.set_panel_presence(
                         occupant,
@@ -2725,14 +2725,14 @@ pub(crate) fn next_roving(
     RovingFocus::step(
         &order,
         current,
-        FocusStep {
-            direction: if forward {
+        FocusStep::new(
+            if forward {
                 FocusDirection::Forward
             } else {
                 FocusDirection::Backward
             },
-            wrap: true,
-        },
+            true,
+        ),
     )
 }
 
@@ -2786,19 +2786,7 @@ mod audit_tests {
                 surface,
                 child,
                 true,
-                Some(PortalSpec {
-                    host,
-                    seat,
-                    anchor: tree.occupant_id(anchor),
-                    floating: None,
-                    kind: None,
-                    initial_focus: None,
-                    dismiss_on_escape: None,
-                    dismiss_on_backdrop: None,
-                    dismiss_on_blur: None,
-                    dismiss_on_wheel: None,
-                    command: None,
-                }),
+                Some(PortalSpec::new(host, seat).with_anchor(tree.occupant_id(anchor))),
             );
         };
         declare(&mut tree, inside);
@@ -2839,19 +2827,7 @@ mod audit_tests {
         let seat = tree.capture_presentation_seat(SeatId(7));
         let policy = layer(content, LayerKind::Popover);
         let request = FloatingRequest::new(surface, seat, policy);
-        let portal = PortalSpec {
-            host,
-            seat,
-            anchor: None,
-            floating: None,
-            kind: None,
-            initial_focus: None,
-            dismiss_on_escape: None,
-            dismiss_on_backdrop: None,
-            dismiss_on_blur: None,
-            dismiss_on_wheel: None,
-            command: None,
-        };
+        let portal = PortalSpec::new(host, seat);
         let mut requests = OverlayRequests::default();
         tree.publish_declarative_portal(surface, content, true, Some(portal.clone()));
         let original = requests.present(&mut tree, request.clone()).unwrap();

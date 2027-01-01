@@ -253,7 +253,7 @@ pub(crate) fn step(
                 output.effects.push(EffectOp::Capture(PointerCapture {
                     id: press.lease.pointer(),
                     button: press.lease.button(),
-                    target: press.lease.owner().node,
+                    target: press.lease.owner().node(),
                     pointer_lock: press.lease.pointer() == PointerId::Mouse,
                     cancel_on_escape: true,
                 }));
@@ -649,7 +649,7 @@ impl DragNumber {
         let numeric = self.numeric(value);
         numeric
             .is_valid()
-            .then(|| self.value(numeric.value))
+            .then(|| self.value(numeric.value()))
             .and_then(|value| scalar(&value))
     }
 
@@ -917,12 +917,7 @@ impl DragNumber {
         } else {
             f64::NAN
         };
-        SemanticsNumeric {
-            value,
-            min: self.min,
-            max: self.max,
-            step: self.step,
-        }
+        SemanticsNumeric::new(value, self.min, self.max, self.step)
     }
 
     pub fn semantic_proposal(
@@ -931,7 +926,7 @@ impl DragNumber {
         request: SemanticActionRequest,
     ) -> Option<EditProposal> {
         let numeric = self.numeric(accepted);
-        let (value, reason) = match (request.action, request.numeric) {
+        let (value, reason) = match (request.action(), request.numeric()) {
             (SemanticsActions::SET_VALUE, Some(value)) => {
                 let value = numeric.set_value_input(value)?;
                 (

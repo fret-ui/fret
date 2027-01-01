@@ -57,13 +57,13 @@ fn frame_quarantine_rolls_back_only_breaching_mods_in_registration_order() {
     let [first_warning, blur_warning] = tree.last_mod_frame_diagnostics() else {
         panic!("expected two rollbacks")
     };
-    assert_eq!(first_warning.mod_id, a);
-    assert_eq!(first_warning.diagnostic.code, "W603");
-    assert_eq!(first_warning.diagnostic.usage, burst.resources);
-    assert_eq!(blur_warning.mod_id, b);
-    assert_eq!(blur_warning.diagnostic.code, "W603");
-    let blur = blur_warning.blur.unwrap();
-    assert_eq!((blur.radius_dp, blur.limit_dp), (64.25, 64.0));
+    assert_eq!(first_warning.mod_id(), a);
+    assert_eq!(first_warning.diagnostic().code(), "W603");
+    assert_eq!(first_warning.diagnostic().usage(), burst.resources);
+    assert_eq!(blur_warning.mod_id(), b);
+    assert_eq!(blur_warning.diagnostic().code(), "W603");
+    let blur = blur_warning.blur().unwrap();
+    assert_eq!((blur.radius_dp(), blur.limit_dp()), (64.25, 64.0));
     assert!(tree.kind(first).is_none());
     assert!(tree.kind(second).is_none());
     assert!(tree.kind(last).is_some());
@@ -143,8 +143,8 @@ fn rollback_ownership_uses_lexical_ancestry_across_layers_and_reparenting() {
     let [warning] = tree.check_mod_frame_quotas() else {
         panic!("expected one rollback");
     };
-    assert_eq!(warning.mod_id, a);
-    assert_eq!(warning.diagnostic.code, "W603");
+    assert_eq!(warning.mod_id(), a);
+    assert_eq!(warning.diagnostic().code(), "W603");
     assert!(tree.kind(first).is_none());
     assert!(tree.kind(overlay).is_none());
     assert!(tree.kind(second).is_some());

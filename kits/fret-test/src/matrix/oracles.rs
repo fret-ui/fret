@@ -94,10 +94,10 @@ fn check_scope_chain(tree: &UiTree, node: NodeId) -> Result<(), StepError> {
 pub(super) fn wake_demand(ui: &FretTester) -> WakeDemand {
     let now = ui.tree.frame_monotonic_ns();
     let root = ui.root();
-    ui.tree.surface_wake_demand(root, now).demand.combine(
+    ui.tree.surface_wake_demand(root, now).demand().combine(
         ui.base
             .surface_timer_wake_demand(&ui.tree, root, now)
-            .demand,
+            .demand(),
     )
 }
 

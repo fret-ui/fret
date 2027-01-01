@@ -764,7 +764,7 @@ impl FretTester {
     fn surface(&self) -> fret_render::UiSurface {
         use fret_render::UiSurface;
 
-        let [width, height] = self.environment.viewport.size;
+        let [width, height] = self.environment.viewport.size();
         let scale_factor = self.environment.scale;
         if self.screen_overlay {
             UiSurface::ScreenOverlay {
@@ -941,10 +941,10 @@ impl FretTester {
             SeatId::PRIMARY,
             request,
         );
-        let clicked = request.action == SemanticsActions::ACTIVATE
+        let clicked = request.action() == SemanticsActions::ACTIVATE
             && !routed.consumed_activate
-            && request.semantics_id == self.tree.semantics_id(request.target)
-            && self.tree.activate_semantic(self.root, request.target);
+            && request.semantics_id() == self.tree.semantics_id(request.target())
+            && self.tree.activate_semantic(self.root, request.target());
         self.collect_output();
         clicked || routed.handled
     }
@@ -1050,7 +1050,7 @@ impl FretTester {
             let visible = semantics::visible_paths(
                 &snapshot,
                 &self.tree,
-                self.environment.viewport.size,
+                self.environment.viewport.size(),
                 &matches,
             );
             return Err(TestError::Ambiguous {
@@ -1101,7 +1101,7 @@ impl FretTester {
             });
         }
         if check {
-            let [width, height] = self.environment.viewport.size;
+            let [width, height] = self.environment.viewport.size();
             let hit = ((0.0..width).contains(&x) && (0.0..height).contains(&y))
                 .then(|| self.tree.hit_test(self.root, [x, y]))
                 .flatten();

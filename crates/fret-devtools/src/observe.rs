@@ -360,13 +360,13 @@ impl UiObserver for Observer {
                 cause,
                 InvalidationCause::Topology | InvalidationCause::Semantics
             ) {
-                observed.note_hierarchy_change(occupant.node);
+                observed.note_hierarchy_change(occupant.node());
             }
             if observed.recent_invalidations.len() == INVALIDATION_LIMIT {
                 observed.recent_invalidations.pop_front();
             }
             observed.recent_invalidations.push_back(Invalidation {
-                node: occupant.node,
+                node: occupant.node(),
                 occupant,
                 flags,
                 cause,
@@ -393,7 +393,7 @@ impl UiObserver for Observer {
                 .recent_invalidations
                 .retain(|event| event.occupant != occupant);
             if !observed.paused {
-                observed.note_hierarchy_change(occupant.node);
+                observed.note_hierarchy_change(occupant.node());
             }
         });
         if let Some(previous) = &self.previous {

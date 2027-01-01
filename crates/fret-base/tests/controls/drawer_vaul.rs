@@ -90,8 +90,8 @@ impl Scene {
     }
 
     fn layout(&mut self) {
-        let mut metrics = ViewportMetrics::new(self.viewport);
-        metrics.root_font_size = 16.0 * self.font_scale;
+        let metrics =
+            ViewportMetrics::new(self.viewport).with_root_font_size(16.0 * self.font_scale);
         self.tree.layout(LayoutPass::new(metrics));
         self.base.sync_layout(&mut self.tree);
     }
@@ -221,11 +221,11 @@ impl Scene {
         let tree_wake = self
             .tree
             .surface_wake_demand(self.mount.root(), now_ns)
-            .demand;
+            .demand();
         let timer_wake = self
             .base
             .surface_timer_wake_demand(&self.tree, self.mount.root(), now_ns)
-            .demand;
+            .demand();
         tree_wake.combine(timer_wake)
     }
 

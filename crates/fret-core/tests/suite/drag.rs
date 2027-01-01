@@ -323,11 +323,11 @@ fn revoked_transfer_reconciles_without_receiver_input() {
     assert!(receiver.has_revoked_transfer_drags());
     let now = 1000;
     assert_eq!(
-        receiver.surface_wake_demand(surface, now).demand,
+        receiver.surface_wake_demand(surface, now).demand(),
         WakeDemand::OneShotDeadline { deadline_ns: now }
     );
     assert_eq!(
-        receiver.surface_wake_demand(other_surface, now).demand,
+        receiver.surface_wake_demand(other_surface, now).demand(),
         WakeDemand::Parked
     );
     assert!(
@@ -342,7 +342,7 @@ fn revoked_transfer_reconciles_without_receiver_input() {
     assert!(receiver.reconcile_revoked_transfer_drags());
     assert!(!receiver.has_revoked_transfer_drags());
     assert_eq!(
-        receiver.surface_wake_demand(surface, now).demand,
+        receiver.surface_wake_demand(surface, now).demand(),
         WakeDemand::Parked
     );
     assert!(!receiver.reconcile_revoked_transfer_drags());
@@ -1360,15 +1360,9 @@ fn subtree_preview_preserves_redraw_child_size() {
         .edit_style(|style| style.background = Color::WHITE)
         .unwrap();
     assert!(tree.set_screen_pixel_grid(root, 1.0, [0.0; 2]));
-    tree.set_layout_transition(
-        source,
-        Some(TransitionSpec {
-            duration: 1.0,
-            curve: Curve::Linear,
-        }),
-    );
+    tree.set_layout_transition(source, Some(TransitionSpec::new(1.0, Curve::Linear)));
     set(&mut tree, source, Rect::new(0.0, 0.0, 100.0, 90.0));
-    assert_eq!(tree.flip_state(source).unwrap().bounds.width, 50.0);
+    assert_eq!(tree.flip_state(source).unwrap().bounds().width, 50.0);
     assert!(tree.set_drag_preview(source, Some(DragPreview::subtree(source))));
     down(&mut tree, root);
     motion(&mut tree, root, 75.0, 5.0);

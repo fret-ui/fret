@@ -32,7 +32,7 @@ impl PointerLeaseExt for PointerLease {
                 tree,
                 gesture,
                 control,
-                self.owner().node,
+                self.owner().node(),
                 GestureSpec::AxisDrag {
                     axis,
                     slop: tree.gesture_slop(self.pointer()),

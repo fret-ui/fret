@@ -841,8 +841,8 @@ impl HostedSurface {
                 true
             }
             ActionResult::Widget(request) => {
-                if request.action == SemanticsActions::EDIT_TEXT {
-                    notify(self, request.target);
+                if request.action() == SemanticsActions::EDIT_TEXT {
+                    notify(self, request.target());
                 }
                 app.handle_semantic_action(surface, self, request)
                     || self.run_semantic_action(request)
@@ -871,9 +871,9 @@ impl HostedSurface {
     }
 
     fn run_semantic_action(&mut self, mut request: SemanticActionRequest) -> bool {
-        let target = request.target;
-        let action = request.action;
-        if request.semantics_id != self.tree.semantics_id(target)
+        let target = request.target();
+        let action = request.action();
+        if request.semantics_id() != self.tree.semantics_id(target)
             || !self.tree.semantic_action_allowed(self.root, target, action)
         {
             return false;
@@ -899,7 +899,7 @@ impl HostedSurface {
             SemanticsActions::INCREMENT | SemanticsActions::DECREMENT
         ) {
             // Relative actions use current control state. SetValue retains its explicit operand.
-            request.numeric = None;
+            request = request.with_numeric(None);
         }
         let dispatch = |ui: &mut Self| {
             ui.tree.with_input_origin(ui.root, SeatId::PRIMARY, |tree| {
@@ -929,7 +929,7 @@ impl HostedSurface {
                     .trigger(target, &event, ChangeSource::Programmatic)
                     || dispatch(self).handled
             }
-            _ if control.is_none() => request.numeric.is_some_and(|value| {
+            _ if control.is_none() => request.numeric().is_some_and(|value| {
                 self.tree.edit_semantic_value(
                     self.root,
                     target,
@@ -1084,14 +1084,14 @@ impl HostedSurface {
         self.instant_at_deadline(
             self.controls
                 .surface_timer_wake_demand(&self.tree, self.root, self.control_clock_ns(now))
-                .demand,
+                .demand(),
         )
     }
 
     /// Returns the next one-shot wake in the native clock domain.
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         let wake = self.wake_demand(self.control_clock_ns(now));
-        self.instant_at_deadline(wake.demand)
+        self.instant_at_deadline(wake.demand())
             .into_iter()
             .chain(self.shortcut_deadline())
             .min()
@@ -3358,12 +3358,12 @@ export component Main() {
             (A::DECREMENT, 80., 10.),
             (A::SET_VALUE, 35., if name == "rating" { 20. } else { 35. }),
         ] {
-            assert!(ui.run_semantic_action(SemanticActionRequest {
+            assert!(ui.run_semantic_action(SemanticActionRequest::from_parts(
                 target,
                 action,
-                numeric: Some(proposal),
-                semantics_id: ui.tree.semantics_id(target)
-            }));
+                ui.tree.semantics_id(target),
+                Some(proposal)
+            )));
             assert_eq!(
                 ui.controls
                     .state(control)

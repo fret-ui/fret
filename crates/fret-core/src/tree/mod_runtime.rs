@@ -32,12 +32,39 @@ impl ModFrameUsage {
 /// A quota rollback for one Mod, including optional details about a blur breach.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModFrameDiagnostic {
+    pub(crate) mod_id: ModRuntimeId,
+    pub(crate) diagnostic: ModRuntimeDiagnostic,
+    pub(crate) blur: Option<ModBlurBreach>,
+}
+
+impl ModFrameDiagnostic {
+    /// Associates a rollback diagnostic with the affected Mod.
+    pub const fn new(
+        mod_id: ModRuntimeId,
+        diagnostic: ModRuntimeDiagnostic,
+        blur: Option<ModBlurBreach>,
+    ) -> Self {
+        Self {
+            mod_id,
+            diagnostic,
+            blur,
+        }
+    }
+
     /// Mod whose owned presentation was removed.
-    pub mod_id: ModRuntimeId,
+    pub const fn mod_id(&self) -> ModRuntimeId {
+        self.mod_id
+    }
+
     /// First sampled breach and the resource ceilings in force.
-    pub diagnostic: ModRuntimeDiagnostic,
+    pub const fn diagnostic(&self) -> ModRuntimeDiagnostic {
+        self.diagnostic
+    }
+
     /// The out-of-range radius, if the first breach exceeded the blur limit.
-    pub blur: Option<ModBlurBreach>,
+    pub const fn blur(&self) -> Option<ModBlurBreach> {
+        self.blur
+    }
 }
 
 #[derive(Debug)]

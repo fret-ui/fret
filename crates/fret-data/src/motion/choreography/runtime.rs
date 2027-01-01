@@ -898,10 +898,7 @@ impl Running {
                 .then(|| {
                     CurveTrack::segment(
                         self.property,
-                        TransitionSpec {
-                            duration: duration.as_secs_f32(),
-                            curve: self.curve,
-                        },
+                        TransitionSpec::new(duration.as_secs_f32(), self.curve),
                         from.position,
                         stop.pose.0,
                         carried.then_some(from.velocity),

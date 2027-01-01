@@ -27,12 +27,12 @@ export component Main() {
     let Some(NodeKind::RichText(rich)) = scene.tree.kind(scene.node("label")) else {
         panic!("expected a rich text payload")
     };
-    assert_eq!(rich.text, "Hi pilot");
-    assert_eq!(rich.spans.len(), 2);
-    let styled = &rich.spans[1];
-    assert_eq!(styled.range, 3..8);
-    assert_eq!(styled.color, Some(Color::from_srgb8(255, 0, 0, 255)));
-    assert_eq!(styled.weight, Some(FontWeight::new(650.0)));
+    assert_eq!(rich.text(), "Hi pilot");
+    assert_eq!(rich.spans().len(), 2);
+    let styled = &rich.spans()[1];
+    assert_eq!(styled.range(), 3..8);
+    assert_eq!(styled.color(), Some(Color::from_srgb8(255, 0, 0, 255)));
+    assert_eq!(styled.weight(), Some(FontWeight::new(650.0)));
 }
 
 #[test]
@@ -144,11 +144,11 @@ export component Main() { image &cover($Media.cover, w: 40px, h: 40px) }
         None
     );
 
-    let mut resource = TextureResource {
-        resolution: Some(TextureResolution::Loading),
-        fallback_texture: Some(fallback),
-        fallback_color: Some(Color::WHITE),
-    };
+    let mut resource = TextureResource::default().with(|resource| {
+        resource.resolution = Some(TextureResolution::Loading);
+        resource.fallback_texture = Some(fallback);
+        resource.fallback_color = Some(Color::WHITE);
+    });
     assert!(scene.tree.set_texture_resource(cover, resource).unwrap());
     assert_eq!(
         scene.tree.resource_status(cover),

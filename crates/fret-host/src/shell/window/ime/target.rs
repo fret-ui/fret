@@ -145,11 +145,11 @@ impl ImeSessionStamp {
         a.kind == b.kind && a.target == b.target && a.content.doc_id == b.content.doc_id
     }
     pub(in crate::session) fn node(self) -> NodeId {
-        self.occupant.node
+        self.occupant.node()
     }
     pub(super) fn resolve(self, ui: &HostedSurface) -> Option<(ImeOwner, TextInputStamp)> {
         let (owner, stamp) = ImeOwner::resolve(ui)?;
-        (self.occupant.node == owner.node
+        (self.occupant.node() == owner.node
             && self.occupant.is_live_in(&ui.tree)
             && self.doc_revision == EditIdentity::new(owner.kind, stamp))
         .then_some((owner, stamp))
@@ -298,7 +298,7 @@ impl ImeSessionStamp {
         };
         [
             self.surface.0,
-            self.occupant.epoch.get(),
+            self.occupant.epoch().get(),
             self.ime_session_epoch,
             revision,
         ]
@@ -318,15 +318,15 @@ pub(in crate::session::window) fn ime_query_for(
     if node != snapshot.node() || !ui.tree.window_has_focus(ui.root) {
         return None;
     }
-    Some(fret_core::ImeQuery {
+    Some(fret_core::ImeQuery::new(
         node,
-        purpose: ImePurpose::Normal,
-        cursor_area: snapshot
+        ImePurpose::Normal,
+        snapshot
             .composition_area()
             .unwrap_or(snapshot.cursor_area()),
-        clipped: snapshot.is_clipped(),
-        marked_range_utf16: None,
-    })
+        snapshot.is_clipped(),
+        None,
+    ))
 }
 
 #[cfg(test)]

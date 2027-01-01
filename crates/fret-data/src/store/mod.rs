@@ -275,9 +275,9 @@ impl DataStore {
                     && grant.privacy_generation == self.privacy_generation
                     && Some(grant.path) == path
                     && self.privacy(grant.path) == Some(PathPrivacy::Secret)
-                    && grant.editor.node == editor
+                    && grant.editor.node() == editor
                     && grant.editor.is_live_in(tree)
-                    && grant.target.node == target
+                    && grant.target.node() == target
                     && grant.target.is_live_in(tree)
                     && grant.attribute == attribute
             })

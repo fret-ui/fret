@@ -532,7 +532,7 @@ pub fn inspect_layout_with_file_uris(
         {
             clips.push(Clip {
                 node,
-                bounds: boxes.padding,
+                bounds: boxes.padding(),
                 axes,
                 intentional,
                 surface: false,
@@ -882,7 +882,7 @@ fn text_loss(
             .and_then(|(outer, homography)| {
                 let dx = bounds.x - outer.x;
                 let dy = bounds.y - outer.y;
-                let delta = bounds.height.max(metrics.size[1]).max(1.0);
+                let delta = bounds.height.max(metrics.size()[1]).max(1.0);
                 let cx = dx + bounds.width * 0.5;
                 let top = homography.point([cx, dy])?;
                 let bot = homography.point([cx, dy + delta])?;
@@ -922,18 +922,18 @@ fn text_loss(
         }
     }
     let lines = metrics
-        .max_lines
+        .max_lines()
         .filter(|_| tree.text_edit(node).is_none())
-        .map(|limit| [metrics.lines, limit]);
+        .map(|limit| [metrics.lines(), limit]);
     // Inline elision never grants permission to cut through a displayed line vertically,
     // while an explicit leaf `overflow: .clip` without elision or tighter ancestor clipping
     // remains an intentional overflow policy.
-    let elide = !requires_full_text && metrics.overflow != TextOverflow::Clip;
+    let elide = !requires_full_text && metrics.overflow() != TextOverflow::Clip;
     let height = if elide {
         text.display_block_height(tree, node)
-            .unwrap_or(metrics.size[1])
+            .unwrap_or(metrics.size()[1])
     } else {
-        metrics.size[1]
+        metrics.size()[1]
     };
     let vertical_loss = height > available[1] + TOLERANCE
         && (requires_full_text
@@ -944,10 +944,10 @@ fn text_loss(
         || !elide
             && (lines.is_some_and(|[actual, limit]| actual > limit)
                 || (requires_full_text || style.overflow_x == Overflow::Visible)
-                    && metrics.size[0] > available[0] + TOLERANCE))
+                    && metrics.size()[0] > available[0] + TOLERANCE))
         .then_some(Measurements::Text {
             available,
-            measured: metrics.size,
+            measured: metrics.size(),
             lines,
             truncation_collision: None,
         })

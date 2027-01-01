@@ -760,10 +760,10 @@ impl Projection<'_> {
                     if input.layer.is_some() {
                         width = width.min(4.0 * self.units.density.surface_dp);
                     }
-                    Some(fret_core::text::TextStroke {
+                    Some(fret_core::text::TextStroke::new(
                         width,
-                        color: value.field(0)?.as_color()?,
-                    })
+                        value.field(0)?.as_color()?,
+                    ))
                 })();
             }
             Outline => {
@@ -890,10 +890,10 @@ impl Projection<'_> {
                         offset = offset
                             .map(|n| n.clamp(-8. * density.surface_dp, 8. * density.surface_dp));
                     }
-                    Some(fret_core::text::TextShadow {
+                    Some(fret_core::text::TextShadow::new(
                         offset,
-                        color: value.field(color)?.as_color()?,
-                    })
+                        value.field(color)?.as_color()?,
+                    ))
                 })();
             }
             Cursor => {

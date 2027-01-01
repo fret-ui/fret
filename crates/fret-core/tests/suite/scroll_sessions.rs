@@ -392,11 +392,10 @@ fn numeric_wheel_edit_uses_the_wheel_seat_outside_another_seats_pointer_trap() {
         .unwrap();
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+        })),
     );
     layout(&mut tree);
     assert!(tree.set_focus_in(root, trap));
@@ -671,7 +670,7 @@ fn wheel_glide_partitions_ticks_and_settles_when_motion_is_reduced() {
         assert!(
             tree.active_wake_sources(root)
                 .iter()
-                .all(|source| source.kind != WakeSourceKind::ScrollMotion)
+                .all(|source| source.kind() != WakeSourceKind::ScrollMotion)
         );
         sampled
     };
@@ -775,10 +774,7 @@ fn pointer_trap_retires_controller_scroll_lease_only_for_the_blocked_seat() {
     let lease = tree.acquire_scroll_write_lease(root, root, 1).unwrap();
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
     );
     assert!(tree.set_focus_for_seat(root, SeatId(2), trap));
     tree.reconcile_pointer_hover(root);
@@ -806,10 +802,7 @@ fn unfocused_secondary_surface_loses_its_scroll_lease_when_a_persistent_trap_ope
     let overlay = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.set_focus_scope(
         overlay,
-        Some(FocusScope {
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
     );
     tree.open_presentation(OpenPresentation::surface(
         secondary,

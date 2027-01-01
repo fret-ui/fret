@@ -114,7 +114,7 @@ fn seam_affinity_agrees_across_paint_native_and_accesskit() {
         let mut selected = None;
         v.visit_a11y_runs(&mut |r| {
             if r.run_key() == focus.0 {
-                selected = Some(r.run().bounds.y)
+                selected = Some(r.run().bounds().y)
             }
         });
         assert!((selected.unwrap() - rect.y).abs() < rect.height / 2.);

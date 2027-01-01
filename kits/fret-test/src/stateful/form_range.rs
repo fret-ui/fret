@@ -520,7 +520,12 @@ impl Slider {
             ));
             let numeric = semantic.numeric.expect("thumb numeric semantics");
             assert_eq!(
-                [numeric.value, numeric.min, numeric.max, numeric.step],
+                [
+                    numeric.value(),
+                    numeric.min(),
+                    numeric.max(),
+                    numeric.step()
+                ],
                 [value, min, max, 5.0]
             );
         }

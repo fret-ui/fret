@@ -151,12 +151,12 @@ fn moving_only_an_anchor_or_opener_to_a_sibling_mount_releases_the_overlay_slot(
             tree.set_mount_interaction_limits(mount, Arc::downgrade(&lifetime), 1, 0)
                 .unwrap();
         }
-        let mut request = floating_layer(
+        let request = floating_layer(
             root,
             Layer::new(popup, LayerKind::Popover),
             floating(anchor),
-        );
-        request.source = PresentationSource::Anchor(opener);
+        )
+        .with_source(PresentationSource::Anchor(opener));
         let opening = tree.open_presentation(request).unwrap();
         tree.layout(pass(root));
         assert_eq!(tree.opening_id(popup), Some(opening));
@@ -209,12 +209,12 @@ fn reparenting_an_anchor_between_tooltips_inheriting_different_mounts_retires_th
         Layer::new(tip_b, LayerKind::Tooltip).with(|layer| layer.anchor = Some(right_host)),
     ))
     .unwrap();
-    let mut request = floating_layer(
+    let request = floating_layer(
         root,
         Layer::new(popup, LayerKind::Popover),
         floating(anchor),
-    );
-    request.source = PresentationSource::Anchor(opener);
+    )
+    .with_source(PresentationSource::Anchor(opener));
     let opening = tree.open_presentation(request).unwrap();
     tree.layout(pass(root));
     assert_eq!(tree.opening_id(popup), Some(opening));
@@ -378,16 +378,16 @@ fn portal_host_and_anchor_edges_settle_in_one_frame_across_paint_ranks() {
         let downstream = child(&mut tree, surface, [0.0, 0.0, 25.0, 10.0]);
         let native = child(&mut tree, surface, [0.0, 0.0, 12.0, 6.0]);
         let plane = host(&tree, surface, surface);
-        let mut opener = overlay(&tree, plane, Layer::new(upstream, LayerKind::Persistent));
-        opener.floating = Some(floating(trigger));
+        let opener = overlay(&tree, plane, Layer::new(upstream, LayerKind::Persistent))
+            .with_floating(floating(trigger));
         let upstream_id = tree.open_presentation(opener).unwrap();
         let host = if nested_host {
             host(&tree, surface, reference)
         } else {
             plane
         };
-        let mut request = overlay(&tree, host, Layer::new(downstream, LayerKind::Popover));
-        request.floating = (!nested_host).then_some(floating(reference));
+        let request = overlay(&tree, host, Layer::new(downstream, LayerKind::Popover))
+            .with_floating((!nested_host).then_some(floating(reference)));
         tree.open_presentation(request).unwrap();
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             surface,
@@ -426,10 +426,8 @@ fn portal_host_and_anchor_edges_settle_in_one_frame_across_paint_ranks() {
         assert_eq!(
             tree.update_presentation(
                 upstream_id,
-                PresentationUpdate {
-                    floating: Some(Some(floating(native))),
-                    ..Default::default()
-                }
+                PresentationUpdate::default()
+                    .with(|update| update.floating = Some(Some(floating(native))))
             ),
             Err(TreeError::InvalidLayer)
         );

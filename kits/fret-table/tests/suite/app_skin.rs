@@ -359,12 +359,12 @@ fn default_header_aligns_clips_sorts_and_resizes_through_dispatch() {
         ));
         check_sort(&mut ui, table, direction, first);
     }
-    let action = SemanticActionRequest {
-        target: price,
-        action: SemanticsActions::ACTIVATE,
-        semantics_id: ui.tree.semantics_id(price),
-        numeric: None,
-    };
+    let action = SemanticActionRequest::from_parts(
+        price,
+        SemanticsActions::ACTIVATE,
+        ui.tree.semantics_id(price),
+        None,
+    );
     assert!(table.handle_row_action(&ui.tree, surface, action));
     check_sort(&mut ui, table, SortDirection::Descending, "high");
 
@@ -482,7 +482,7 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
         let mut normal = 0.0;
         for scale in [1.0, 2.0] {
             let mut metrics = ViewportMetrics::new([200.0, 160.0]);
-            metrics.root_font_size *= scale;
+            metrics = metrics.with_root_font_size(metrics.root_font_size() * scale);
             ui.set_viewport(metrics);
             ui.pump(Duration::ZERO).unwrap();
             let bounds = ui.tree.bounds(viewport).unwrap();
@@ -658,7 +658,7 @@ export component Main() {{ TimelineEditor(mode: "Split", w: 1100px, h: {height}p
     ui.pump_until_settled().unwrap();
     let divider = fret_test::Finder::Role(SemanticsRole::Splitter).find(&ui.snapshot())[0];
     let tight = ui.tree.semantic_node(divider).unwrap().numeric.unwrap();
-    assert_eq!(tight.min, tight.max);
+    assert_eq!(tight.min(), tight.max());
     for key in ["timeline-dope-sheet", "timeline-curve-editor"] {
         let canvas = keyed(&ui, key);
         let rect = ui.tree.bounds(canvas).unwrap();
@@ -676,10 +676,10 @@ export component Main() {{ TimelineEditor(mode: "Split", w: 1100px, h: {height}p
         let panel = ui.tree.bounds(ui.tree.parent(divider).unwrap()).unwrap();
         let available = f64::from(panel.height - ui.tree.bounds(divider).unwrap().height);
         assert!(
-            (range.min * available - minimum).abs() < 0.01,
+            (range.min() * available - minimum).abs() < 0.01,
             "{range:?} {available}"
         );
-        assert!(((1.0 - range.max) * available - minimum).abs() < 0.01);
+        assert!(((1.0 - range.max()) * available - minimum).abs() < 0.01);
     }
 }
 
@@ -1121,12 +1121,12 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
                     dispatch(&mut ui, InputEvent::KeyUp { stroke });
                 }
                 _ => {
-                    let request = SemanticActionRequest {
-                        target: trigger,
-                        semantics_id: ui.tree.semantics_id(trigger),
-                        action: SemanticsActions::ACTIVATE,
-                        numeric: None,
-                    };
+                    let request = SemanticActionRequest::from_parts(
+                        trigger,
+                        SemanticsActions::ACTIVATE,
+                        ui.tree.semantics_id(trigger),
+                        None,
+                    );
                     assert!(ui.run_semantic_action(request));
                     handled += usize::from(table.handle_row_action(&ui.tree, surface, request));
                 }
@@ -1163,12 +1163,12 @@ fn compound_table_sort_button_owns_focus_and_all_activation_paths_across_remount
         assert!(table.handle_row_action(
             &ui.tree,
             surface,
-            SemanticActionRequest {
-                target: state,
-                semantics_id: ui.tree.semantics_id(state),
-                action: SemanticsActions::ACTIVATE,
-                numeric: None
-            }
+            SemanticActionRequest::from_parts(
+                state,
+                SemanticsActions::ACTIVATE,
+                ui.tree.semantics_id(state),
+                None
+            )
         ));
         assert_eq!(table.table.sort_spec()[0].column().as_str(), "state");
     }

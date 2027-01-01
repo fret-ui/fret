@@ -44,7 +44,7 @@ impl ImeCache {
         let target = target.filter(|_| {
             query
                 .as_ref()
-                .is_some_and(|query| query.purpose != ImePurpose::Password)
+                .is_some_and(|query| query.purpose() != ImePurpose::Password)
         });
         if self.target != target {
             self.retire(&mut send);
@@ -96,14 +96,14 @@ impl ImeCache {
         dpi: f32,
         mut send: impl FnMut(ImeUpdate) -> bool,
     ) {
-        let Some(query) = query.filter(|query| query.purpose != ImePurpose::Password) else {
+        let Some(query) = query.filter(|query| query.purpose() != ImePurpose::Password) else {
             self.retire(send);
             return;
         };
         if self.replacement_blocked() {
             return;
         }
-        if query.clipped {
+        if query.clipped() {
             // Keep a live composition, and wait for a visible area before opening or moving it.
             self.enable_retry_at = None;
             self.last_sent_ime_area = None;
@@ -251,8 +251,8 @@ impl ImeCache {
         let target = self.target?;
         let occupant = self.occupant?;
         let (current, doc_revision) = ImeTarget::resolve(surface, ui)?;
-        (occupant.node == target.owner.node
-            && occupant.tree == target.tree
+        (occupant.node() == target.owner.node
+            && occupant.tree() == target.tree
             && occupant.is_live_in(&ui.tree)
             && current == target)
             .then_some(ImeSessionStamp {

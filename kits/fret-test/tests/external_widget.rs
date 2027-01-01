@@ -114,7 +114,7 @@ fn drag_number_locks_on_press_and_coalesces_outside_updates_into_one_undo() {
             PointerPhase::Move([dx, 0.0]).at(MOUSE, OUTSIDE),
         );
         assert_eq!(response.target, Some(field));
-        assert_eq!(numeric(&ui, field).value, value);
+        assert_eq!(numeric(&ui, field).value(), value);
     }
     let up = number_input(&mut ui, &mut number, UP.at(MOUSE, OUTSIDE));
     assert!(up.consumed);
@@ -181,11 +181,11 @@ fn escape_pointer_cancel_and_window_blur_restore_the_drag_origin() {
             &mut number,
             PointerPhase::Move([8.0, 0.0]).at(MOUSE, OUTSIDE),
         );
-        assert_eq!(numeric(&ui, field).value, 14.0);
+        assert_eq!(numeric(&ui, field).value(), 14.0);
         let response = number_input(&mut ui, &mut number, cancel);
         assert_eq!(response.pointer_lock, Some(false));
         assert_eq!(ui.tree.pointer_capture(MOUSE), None);
-        assert_eq!(numeric(&ui, field).value, 10.0);
+        assert_eq!(numeric(&ui, field).value(), 10.0);
         assert_eq!(
             ui.tree.semantic_node(field).unwrap().value.as_deref(),
             Some("10")
@@ -217,12 +217,12 @@ fn double_click_and_enter_use_inline_core_text_editing() {
     assert!(!ui.tree.is_text_editing(field));
     ui.pump(Duration::from_millis(90)).unwrap();
     number_click(&mut ui, &mut number);
-    assert_eq!(ui.ime_query().unwrap().node, field);
+    assert_eq!(ui.ime_query().unwrap().node(), field);
     assert_eq!(ui.tree.copy_selection(ui.root()), Some("10"));
     number_input(&mut ui, &mut number, InputEvent::TextCommit("22.5".into()));
     number_input(&mut ui, &mut number, key(KeyCode::Enter));
     assert!(!ui.tree.is_text_editing(field));
-    assert_eq!(numeric(&ui, field).value, 22.5);
+    assert_eq!(numeric(&ui, field).value(), 22.5);
     assert_eq!(
         number_edits(
             ui.take_output().actions(),
@@ -260,12 +260,7 @@ fn numeric_semantic_requests_require_the_exact_enabled_target() {
     };
     assert_eq!(
         numeric(&ui, field),
-        SemanticsNumeric {
-            value: 10.0,
-            min: 0.0,
-            max: 100.0,
-            step: 0.5
-        }
+        SemanticsNumeric::new(10.0, 0.0, 100.0, 0.5)
     );
     assert!(!act(&mut number, &mut ui.tree, parent, A::INCREMENT, None));
     for data in [None, Some(f64::NAN), Some(f64::INFINITY)] {
@@ -284,7 +279,7 @@ fn numeric_semantic_requests_require_the_exact_enabled_target() {
         (A::SET_VALUE, Some(200.0), 100.0),
     ] {
         assert!(act(&mut number, &mut ui.tree, field, action, data));
-        assert_eq!(numeric(&ui, field).value, value);
+        assert_eq!(numeric(&ui, field).value(), value);
         let output = ui.take_output();
         assert_eq!(
             number_edits(
@@ -299,7 +294,7 @@ fn numeric_semantic_requests_require_the_exact_enabled_target() {
     }
     assert_eq!(ui.tree.focused(), None);
     assert!(act(&mut number, &mut ui.tree, field, A::ACTIVATE, None));
-    assert_eq!(ui.ime_query().unwrap().node, field);
+    assert_eq!(ui.ime_query().unwrap().node(), field);
     assert!(ui.take_output().actions().is_empty());
     check_a11y_invariants(&ui.snapshot()).unwrap();
 }
@@ -435,7 +430,7 @@ fn replacing_an_anonymous_widget_cancels_the_external_edit_session() {
     assert_eq!(ui.tree.children(anchor), [field]);
     assert_eq!(ui.tree.pointer_capture(MOUSE).unwrap().target, field);
     assert_eq!(Finder::Label("Gain").find(&ui.snapshot()), [field]);
-    assert_eq!(numeric(&ui, field).value, 14.0);
+    assert_eq!(numeric(&ui, field).value(), 14.0);
 
     let replacement = r#"@fret(1)
 
@@ -465,7 +460,7 @@ export component Main() {
     assert_eq!(ui.tree.pointer_capture(MOUSE), None);
     assert_eq!(ui.tree.take_pointer_lock_request(), Some(false));
     assert_eq!(Finder::Label("Opacity").find(&ui.snapshot()), [new_field]);
-    assert_eq!(numeric(&ui, new_field).value, 10.0);
+    assert_eq!(numeric(&ui, new_field).value(), 10.0);
     number_input(&mut ui, &mut number, UP.at(MOUSE, point));
     assert_eq!(
         number_edits(
@@ -557,7 +552,7 @@ fn curve_editor_hits_individual_points_and_keeps_keyboard_nudges_local() {
     assert_eq!(response.target, Some(field));
     assert_eq!(response.pointer_lock, None);
     assert!(ui.tree.pointer_capture(MOUSE).unwrap().cancel_on_escape);
-    assert_eq!(numeric(&ui, field).value, 0.75);
+    assert_eq!(numeric(&ui, field).value(), 0.75);
     let outside = point(170.0, -24.0);
     let response = curve_input(
         &mut ui,
@@ -565,7 +560,7 @@ fn curve_editor_hits_individual_points_and_keeps_keyboard_nudges_local() {
         PointerPhase::Move([122.0, -40.0]).at(MOUSE, outside),
     );
     assert_eq!(response.target, Some(field));
-    assert_eq!(numeric(&ui, field).value, 1.0);
+    assert_eq!(numeric(&ui, field).value(), 1.0);
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(
         curve_parameters(&ui, material),
@@ -576,7 +571,7 @@ fn curve_editor_hits_individual_points_and_keeps_keyboard_nudges_local() {
     assert!(curve_input(&mut ui, &mut curve, key(KeyCode::Escape)).consumed);
     assert_eq!(ui.tree.pointer_capture(MOUSE), None);
     curve_input(&mut ui, &mut curve, UP.at(MOUSE, outside));
-    assert_eq!(numeric(&ui, field).value, 0.75);
+    assert_eq!(numeric(&ui, field).value(), 0.75);
     assert!(curve_input(&mut ui, &mut curve, key(KeyCode::Arrow(NavDirection::Down))).consumed);
     assert!(curve_input(&mut ui, &mut curve, key(KeyCode::Arrow(NavDirection::Left))).consumed);
     assert_eq!(ui.tree.focused(), Some(field));
@@ -597,7 +592,7 @@ fn curve_editor_hits_individual_points_and_keeps_keyboard_nudges_local() {
         curve_input(&mut ui, &mut curve, UP.at(MOUSE, end)).target,
         Some(field)
     );
-    assert_eq!(numeric(&ui, field).value, 0.0);
+    assert_eq!(numeric(&ui, field).value(), 0.0);
     assert_eq!(ui.tree.pointer_capture(MOUSE), None);
     let [peer] = Finder::Key("peer").find(&ui.snapshot()).try_into().unwrap();
     let peer_point = center(&ui.tree, peer);
@@ -702,7 +697,7 @@ fn secondary_press_cancels_an_external_scrub_without_widget_dependencies() {
         &mut number,
         PointerPhase::Move([8.0, 0.0]).at(MOUSE, moved),
     );
-    assert_eq!(numeric(&ui, field).value, 14.0);
+    assert_eq!(numeric(&ui, field).value(), 14.0);
     let cancel = number_input(
         &mut ui,
         &mut number,
@@ -712,7 +707,7 @@ fn secondary_press_cancels_an_external_scrub_without_widget_dependencies() {
     assert_eq!(cancel.pointer_lock, Some(false));
     assert!(ui.tree.pointer_capture(MOUSE).is_none());
     number_input(&mut ui, &mut number, UP.at(MOUSE, moved));
-    assert_eq!(numeric(&ui, field).value, 10.0);
+    assert_eq!(numeric(&ui, field).value(), 10.0);
     let output = ui.take_output();
     assert_eq!(
         number_edits(output.actions(), field, path.id(), ChangeSource::Mouse),

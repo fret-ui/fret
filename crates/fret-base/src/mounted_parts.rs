@@ -47,7 +47,7 @@ impl MountedParts {
             }
             parts
                 .bindings
-                .sort_unstable_by_key(|&(_, occupant)| occupant.node);
+                .sort_unstable_by_key(|&(_, occupant)| occupant.node());
         }
         parts
     }
@@ -86,7 +86,7 @@ impl MountedParts {
                 .any(|&(_, bound)| bound == target)
                 .then_some(target)?
         };
-        Some((source, target.epoch))
+        Some((source, target.epoch()))
     }
 
     pub(crate) fn owns_part(&self, tree: &UiTree, node: NodeId, part: Option<PartId>) -> bool {
@@ -117,7 +117,7 @@ impl MountedParts {
     ) -> impl Iterator<Item = NodeId> + 'a {
         let live = self.source.is_some();
         std::iter::once(self.root)
-            .chain(self.bindings.iter().map(|(_, o)| o.node))
+            .chain(self.bindings.iter().map(|(_, o)| o.node()))
             .filter(move |&n| live && self.wire_attachment(mount, n) == Some(wire))
     }
 
@@ -131,7 +131,7 @@ impl MountedParts {
         self.bindings
             .iter()
             .filter(move |(name, _)| *name == part)
-            .map(|&(_, occupant)| occupant.node)
+            .map(|&(_, occupant)| occupant.node())
     }
 
     /// Refresh only changed bindings. Returns whether the instance or its part bindings changed.
@@ -161,7 +161,7 @@ impl MountedParts {
                     self.update(tree, mount, node, |_| {});
                 }
                 self.bindings
-                    .sort_unstable_by_key(|&(_, occupant)| occupant.node);
+                    .sort_unstable_by_key(|&(_, occupant)| occupant.node());
             }
             self.generation = self.generation.wrapping_add(1);
             return true;
@@ -173,7 +173,7 @@ impl MountedParts {
         let mut released: SmallVec<[OccupantId; 6]> = SmallVec::new();
         if reloaded || !delta.parts_changed.is_empty() || !delta.dirty_parents.is_empty() {
             self.bindings.retain(|&mut (part, occupant)| {
-                let node = occupant.node;
+                let node = occupant.node();
                 let keep = mount.is_live_node(node)
                     && mount.live_part(node) == Some(part.0)
                     && boundary(tree, mount, node) == Some(self.root);
@@ -201,7 +201,7 @@ impl MountedParts {
         changed |= self
             .bindings
             .iter()
-            .any(|&(_, occupant)| delta.sessions_reset.contains(&occupant.node));
+            .any(|&(_, occupant)| delta.sessions_reset.contains(&occupant.node()));
         for &wrapper in &delta.parts_changed {
             if wrapper == self.root
                 || !mount.is_live_node(wrapper)
@@ -221,7 +221,7 @@ impl MountedParts {
         if changed {
             self.generation = self.generation.wrapping_add(1);
             self.bindings
-                .sort_unstable_by_key(|&(_, occupant)| occupant.node);
+                .sort_unstable_by_key(|&(_, occupant)| occupant.node());
         }
         changed
     }
@@ -236,7 +236,7 @@ impl MountedParts {
         let previous = self
             .bindings
             .iter()
-            .position(|&(_, bound)| bound.node == node);
+            .position(|&(_, bound)| bound.node() == node);
         let next = if mount.is_live_node(node) && boundary(tree, mount, node) == Some(self.root) {
             mount
                 .live_part(node)

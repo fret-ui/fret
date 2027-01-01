@@ -67,7 +67,7 @@ fn invalid_window_cannot_grow_the_pool_or_claim_ownership() {
         Err(VirtualRowPoolError::InvalidValue(_))
     ));
     assert_eq!(pool.resident_slots(), 1);
-    assert_eq!(tree.children(second), [token.occupant().node]);
+    assert_eq!(tree.children(second), [token.occupant().node()]);
     assert!(pool.accepts_slot_token_in(&tree, token));
     assert_eq!(store.get(path), Some(&valid[0]));
 }
@@ -89,7 +89,7 @@ fn authoritative_refresh_keeps_the_occupant_and_other_locals() {
     )
     .unwrap();
     let token = pool.slot_token(&1).unwrap();
-    let root = token.occupant().node;
+    let root = token.occupant().node();
     let [label, editor]: [_; 2] = tree.children(root).try_into().unwrap();
     let draft = pool
         .row_mount(&1)
@@ -201,7 +201,7 @@ fn assert_allocation_free_authoritative_updates(count: usize, parked: usize) {
             .unwrap();
             for (key, &token) in tokens.iter().enumerate() {
                 assert_eq!(pool.slot_token(&key), Some(token));
-                let text = tree.children(token.occupant().node)[0];
+                let text = tree.children(token.occupant().node())[0];
                 assert_eq!(tree.text_content(text).unwrap().as_str(), label);
                 let mount = pool.row_mount(&key).unwrap();
                 assert_eq!(mount.active_property(&store, text, "text"), Some(&row[0]));
@@ -233,7 +233,7 @@ fn guarded_operations_reject_a_removed_presenting_surface() {
     tree.detach_subtree(container).unwrap();
     assert!(tree.remove_subtree(surface));
     assert!(token.occupant().is_live_in(&tree));
-    assert_eq!(tree.parent(token.occupant().node), Some(container));
+    assert_eq!(tree.parent(token.occupant().node()), Some(container));
     assert!(!pool.accepts_slot_token_in(&tree, token));
     assert!(!pool.set_guarded(&tree, &mut store, token, path, "late write".into()));
     assert!(
@@ -267,7 +267,7 @@ fn presentation_reload_updates_resident_slots_and_preserves_row_credentials() {
         pool.row_path(&1, "title").unwrap(),
         pool.row_path(&2, "title").unwrap(),
     ];
-    let labels = tokens.map(|token| tree.children(token.occupant().node)[0]);
+    let labels = tokens.map(|token| tree.children(token.occupant().node())[0]);
 
     pool.reload_module(&mut tree, &mut store, module(PAINT, Default::default()))
         .unwrap();
@@ -281,7 +281,7 @@ fn presentation_reload_updates_resident_slots_and_preserves_row_credentials() {
         assert_eq!(pool.slot_token(&key), Some(token));
         assert!(pool.accepts_slot_token_in(&tree, token));
         assert_eq!(pool.row_path(&key, "title"), Some(path));
-        assert_eq!(tree.children(token.occupant().node), [label]);
+        assert_eq!(tree.children(token.occupant().node()), [label]);
         assert_eq!(tree.style(label).unwrap().opacity, 0.25);
     }
 }
@@ -307,12 +307,10 @@ fn recycled_slot_rotates_its_occupant_and_semantic_identity_once() {
             assert!(previous.generation < token.generation);
         }
         tokens.push(token);
-        identities.push(tree.semantics_id(token.occupant().node));
+        identities.push(tree.semantics_id(token.occupant().node()));
     }
-    assert!(
-        tokens.iter().all(|token| token.slot == tokens[0].slot
-            && token.occupant().node == tokens[0].occupant().node)
-    );
+    assert!(tokens.iter().all(|token| token.slot == tokens[0].slot
+        && token.occupant().node() == tokens[0].occupant().node()));
     assert_eq!(identities.into_iter().collect::<FxHashSet<_>>().len(), 3);
     tree.flush_diagnostics(1, FrameStage::Publication);
     let records = diagnostics.0.lock().unwrap();
@@ -323,7 +321,7 @@ fn recycled_slot_rotates_its_occupant_and_semantic_identity_once() {
                 node,
                 old_epoch,
                 new_epoch,
-            } if node == tokens[0].occupant().node => Some((old_epoch, new_epoch)),
+            } if node == tokens[0].occupant().node() => Some((old_epoch, new_epoch)),
             _ => None,
         })
         .collect();
@@ -516,7 +514,7 @@ fn pooled_row_recycling_revokes_the_old_occupant() {
     pool.reconcile(&mut tree, &mut store, root, [("new", &[false.into()][..])])
         .unwrap();
     let new = pool.slot_token(&"new").unwrap();
-    assert_eq!(old.occupant().node, new.occupant().node);
+    assert_eq!(old.occupant().node(), new.occupant().node());
     assert!(!pool.accepts_slot_token_in(&tree, old));
     assert!(pool.accepts_slot_token_in(&tree, new));
     assert_eq!(pool.row_path(&"new", "selected"), Some(path));

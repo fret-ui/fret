@@ -256,11 +256,11 @@ frame &reload_scroll(key: "reload_scroll", inset_end: 16px, offset_y: 16px, anch
             .nodes()
             .iter()
             .filter_map(|node| {
-                let span = tester.mounted()?.source_span(node.id)?;
+                let span = tester.mounted()?.source_span(node.id())?;
                 let source = blueprint.source_snapshot(span.file_id)?;
                 pack.relative(source.uri()?.as_str())?
                     .starts_with("components/")
-                    .then_some((node.id, span))
+                    .then_some((node.id(), span))
             })
             .collect();
         let edited_files: Vec<_> = pack
@@ -328,12 +328,12 @@ fn reload_scroll_viewport(tester: &FretTester) -> NodeId {
         .nodes()
         .iter()
         .find(|node| {
-            node.key.as_deref() == Some("scroll_area_viewport")
-                && std::iter::successors(node.parent, |&parent| tester.tree.parent(parent))
+            node.key() == Some("scroll_area_viewport")
+                && std::iter::successors(node.parent(), |&parent| tester.tree.parent(parent))
                     .any(|node| node == scope)
         })
         .expect("reload scroll viewport")
-        .id
+        .id()
 }
 
 #[test]

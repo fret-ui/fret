@@ -166,10 +166,25 @@ pub enum GridMax {
 /// A single column or row's sizing rule.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackSize {
+    pub(crate) min: GridMin,
+    pub(crate) max: GridMax,
+}
+
+impl TrackSize {
+    /// Pairs the minimum and maximum grid track sizing functions.
+    pub const fn new(min: GridMin, max: GridMax) -> Self {
+        Self { min, max }
+    }
+
     /// Minimum sizing function for the track.
-    pub min: GridMin,
+    pub const fn min(&self) -> GridMin {
+        self.min
+    }
+
     /// Maximum sizing function for the track.
-    pub max: GridMax,
+    pub const fn max(&self) -> GridMax {
+        self.max
+    }
 }
 
 /// One size or a repeated sequence in a grid template.

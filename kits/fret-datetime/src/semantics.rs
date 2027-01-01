@@ -25,25 +25,23 @@ pub fn calendar_grid(
     focused: Option<NodeId>,
     multiselectable: bool,
 ) -> ControlSemantics {
-    let mut semantics = ControlSemantics {
-        role: SemanticsRole::Grid,
-        label: Some(label),
-        size_of_set: Some(rows),
-        active_descendant: focused,
-        multiselectable,
-        ..Default::default()
-    };
+    let mut semantics = ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::Grid;
+        semantics.label = Some(label);
+        semantics.size_of_set = Some(rows);
+        semantics.active_descendant = focused;
+        semantics.multiselectable = multiselectable;
+    });
     semantics.properties_mut().column_count = Some(columns);
     semantics
 }
 
 /// `row` is the zero-based visual row.
 pub fn calendar_row(row: usize) -> ControlSemantics {
-    ControlSemantics {
-        role: SemanticsRole::Row,
-        position_in_set: row.checked_add(1),
-        ..Default::default()
-    }
+    ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::Row;
+        semantics.position_in_set = row.checked_add(1);
+    })
 }
 
 /// `column` is the zero-based column in week-start order.
@@ -64,19 +62,18 @@ pub(crate) fn calendar_cell_with_access(
     let mut state = PseudoState::empty();
     state.set(PseudoState::SELECTED, cell.is_selected);
     state.set(PseudoState::DISABLED, cell.is_disabled);
-    let mut semantics = ControlSemantics {
-        role: SemanticsRole::GridCell,
-        label: Some(labels.date_label(cell.date)),
-        position_in_set: column.checked_add(1),
-        owned: CELL_STATES,
-        state,
-        actions: if cell.is_disabled || read_only {
+    let mut semantics = ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::GridCell;
+        semantics.label = Some(labels.date_label(cell.date));
+        semantics.position_in_set = column.checked_add(1);
+        semantics.owned = CELL_STATES;
+        semantics.state = state;
+        semantics.actions = if cell.is_disabled || read_only {
             SemanticsActions::empty()
         } else {
             SemanticsActions::ACTIVATE
-        },
-        ..Default::default()
-    };
+        };
+    });
     if cell.is_today {
         semantics.properties_mut().current = Some(AriaCurrent::Date);
     }
@@ -87,19 +84,18 @@ pub(crate) fn calendar_cell_with_access(
 pub fn calendar_period(period: &CalendarPeriod, label: SmolStr) -> ControlSemantics {
     let mut state = PseudoState::empty();
     state.set(PseudoState::DISABLED, period.is_disabled);
-    ControlSemantics {
-        role: SemanticsRole::GridCell,
-        label: Some(label),
-        position_in_set: period.column.checked_add(1),
-        owned: CELL_STATES,
-        state,
-        actions: if period.is_disabled {
+    ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::GridCell;
+        semantics.label = Some(label);
+        semantics.position_in_set = period.column.checked_add(1);
+        semantics.owned = CELL_STATES;
+        semantics.state = state;
+        semantics.actions = if period.is_disabled {
             SemanticsActions::empty()
         } else {
             SemanticsActions::ACTIVATE
-        },
-        ..Default::default()
-    }
+        };
+    })
 }
 
 /// Exposes the date draft, validation and popup relationship to assistive technology.
@@ -116,23 +112,20 @@ pub fn date_picker_input(state: &DatePickerState, dialog: Option<NodeId>) -> Con
     } else {
         SemanticsActions::EXPAND
     };
-    ControlSemantics {
-        role: SemanticsRole::ComboBox,
-        owned: DATE_INPUT_STATES,
-        state: pseudo,
-        actions: SemanticsActions::EDIT_TEXT | SemanticsActions::SET_VALUE | popup_action,
-        has_popup: Some(HasPopup::Dialog),
-        controls: dialog.into_iter().collect(),
-        ..Default::default()
-    }
+    ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::ComboBox;
+        semantics.owned = DATE_INPUT_STATES;
+        semantics.state = pseudo;
+        semantics.actions =
+            SemanticsActions::EDIT_TEXT | SemanticsActions::SET_VALUE | popup_action;
+        semantics.has_popup = Some(HasPopup::Dialog);
+        semantics.controls = dialog.into_iter().collect();
+    })
 }
 
 /// Assigns the dialog role to the calendar popup.
 pub fn date_picker_dialog() -> ControlSemantics {
-    ControlSemantics {
-        role: SemanticsRole::Dialog,
-        ..Default::default()
-    }
+    ControlSemantics::default().with(|semantics| semantics.role = SemanticsRole::Dialog)
 }
 
 /// Exposes a clock segment as a spin button with numeric step and localized text.
@@ -165,19 +158,12 @@ pub(crate) fn set_segment_error(semantics: &mut ControlSemantics, error: Option<
 }
 
 fn spin_button(value: f64, min: f64, max: f64, step: f64, text: SmolStr) -> ControlSemantics {
-    let mut semantics = ControlSemantics {
-        role: SemanticsRole::SpinButton,
-        actions: SemanticsActions::SET_VALUE
-            | SemanticsActions::INCREMENT
-            | SemanticsActions::DECREMENT,
-        numeric: Some(SemanticsNumeric {
-            value,
-            min,
-            max,
-            step,
-        }),
-        ..Default::default()
-    };
+    let mut semantics = ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::SpinButton;
+        semantics.actions =
+            SemanticsActions::SET_VALUE | SemanticsActions::INCREMENT | SemanticsActions::DECREMENT;
+        semantics.numeric = Some(SemanticsNumeric::new(value, min, max, step));
+    });
     semantics.properties_mut().valuetext = Some(text);
     semantics
 }

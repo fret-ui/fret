@@ -3,7 +3,7 @@ mod producer;
 mod tests;
 
 use fret_core::{
-    TextureResolution, TextureResource, UiTree,
+    TextureResolution, UiTree,
     layout::{LayoutPass, ViewportMetrics},
     paint::{PaintCache, extract_draw_list},
     text::TextLayoutCache,
@@ -49,10 +49,7 @@ impl Console {
             tree.set_texture_asset_resource(
                 node,
                 Some(uri.as_str()),
-                TextureResource {
-                    resolution: Some(TextureResolution::Loading),
-                    ..resource
-                },
+                resource.with(|resource| resource.resolution = Some(TextureResolution::Loading)),
             )?;
             let path = store.path(&format!("$asset::{uri}"));
             store.replace_bindings(&tree, node, [("texture".into(), path, None)]);

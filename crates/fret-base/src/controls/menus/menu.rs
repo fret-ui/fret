@@ -355,15 +355,15 @@ impl BaseRuntime {
         }
         if let Some(prev) = retained
             && prev.is_live_in(tree)
-            && prev.node != wrapper
-            && crate::runtime::within(tree, prev.node, wrapper)
-            && !is_display_contents(tree, prev.node)
-            && !std::iter::successors(Some(prev.node), |&node| {
+            && prev.node() != wrapper
+            && crate::runtime::within(tree, prev.node(), wrapper)
+            && !is_display_contents(tree, prev.node())
+            && !std::iter::successors(Some(prev.node()), |&node| {
                 (node != wrapper).then(|| tree.parent(node)).flatten()
             })
             .any(|node| tree.layers().is_layer_root(node))
         {
-            return prev.node;
+            return prev.node();
         }
         find_in_subtree(tree, wrapper, |node| {
             if tree.layers().is_layer_root(node) {
@@ -383,10 +383,10 @@ impl BaseRuntime {
             return None;
         };
         if menu.trigger_wrapper.is_some() {
-            menu.trigger.map(|target| target.node)
+            menu.trigger.map(|target| target.node())
         } else {
             menu.trigger
-                .map(|target| target.node)
+                .map(|target| target.node())
                 .or_else(|| menu_trigger_part(control).map(|(_, node)| node))
         }
     }
@@ -435,7 +435,7 @@ impl BaseRuntime {
             return None;
         };
         menu.trigger
-            .filter(|target| target.node == node && target.is_live_in(tree))
+            .filter(|target| target.node() == node && target.is_live_in(tree))
             .map(|_| id)
     }
 
@@ -534,53 +534,53 @@ impl BaseRuntime {
             return;
         }
         if let Some(owner) = self
-            .control(old.node)
-            .or_else(|| self.part_owner(old.node).map(|owner| owner.control))
+            .control(old.node())
+            .or_else(|| self.part_owner(old.node()).map(|owner| owner.control))
             .filter(|&owner| {
                 !matches!(self.controls[owner].behavior, Behavior::Menus(_))
-                    || self.controls[owner].root == old.node
+                    || self.controls[owner].root == old.node()
             })
         {
             self.project_synced_control(tree, owner);
         } else if let Some(projector) = &self.projector {
-            projector.clear(tree, old.node);
-            tree.set_control_suppress_default_click(old.node, false);
-            self.project_decorator_anchor(tree, old.node);
+            projector.clear(tree, old.node());
+            tree.set_control_suppress_default_click(old.node(), false);
+            self.project_decorator_anchor(tree, old.node());
         } else {
-            tree.set_control_semantics(old.node, None);
-            tree.set_control_suppress_default_click(old.node, false);
-            tree.set_control_activation(old.node, false);
-            tree.set_control_keys(old.node, ControlKeys::empty());
-            tree.set_control_focus_mode(old.node, None);
-            self.project_decorator_anchor(tree, old.node);
+            tree.set_control_semantics(old.node(), None);
+            tree.set_control_suppress_default_click(old.node(), false);
+            tree.set_control_activation(old.node(), false);
+            tree.set_control_keys(old.node(), ControlKeys::empty());
+            tree.set_control_focus_mode(old.node(), None);
+            self.project_decorator_anchor(tree, old.node());
         }
     }
 
     fn clear_wrapped_menu_trigger(&mut self, tree: &mut UiTree, id: ControlId, old: OccupantId) {
-        self.cancel_menu_trigger_credentials(tree, id, old.node);
-        if self.menus.wrapped_menu_triggers.get(&old.node) != Some(&id) {
+        self.cancel_menu_trigger_credentials(tree, id, old.node());
+        if self.menus.wrapped_menu_triggers.get(&old.node()) != Some(&id) {
             return;
         }
-        self.menus.wrapped_menu_triggers.remove(&old.node);
+        self.menus.wrapped_menu_triggers.remove(&old.node());
         if !old.is_live_in(tree) {
             return;
         }
         if let Some(owner) = self
-            .control(old.node)
-            .or_else(|| self.part_owner(old.node).map(|owner| owner.control))
+            .control(old.node())
+            .or_else(|| self.part_owner(old.node()).map(|owner| owner.control))
         {
             self.project_synced_control(tree, owner);
         } else if let Some(projector) = &self.projector {
-            projector.clear(tree, old.node);
-            tree.set_control_suppress_default_click(old.node, false);
-            self.project_decorator_anchor(tree, old.node);
+            projector.clear(tree, old.node());
+            tree.set_control_suppress_default_click(old.node(), false);
+            self.project_decorator_anchor(tree, old.node());
         } else {
-            tree.set_control_semantics(old.node, None);
-            tree.set_control_suppress_default_click(old.node, false);
-            tree.set_control_activation(old.node, false);
-            tree.set_control_keys(old.node, ControlKeys::empty());
-            tree.set_control_focus_mode(old.node, None);
-            self.project_decorator_anchor(tree, old.node);
+            tree.set_control_semantics(old.node(), None);
+            tree.set_control_suppress_default_click(old.node(), false);
+            tree.set_control_activation(old.node(), false);
+            tree.set_control_keys(old.node(), ControlKeys::empty());
+            tree.set_control_focus_mode(old.node(), None);
+            self.project_decorator_anchor(tree, old.node());
         }
     }
 
@@ -736,7 +736,7 @@ impl BaseRuntime {
         let trigger_wrapper = self.owned_menu_trigger_part(tree, id).map(|(_, node)| node);
         let next_wrapper = trigger_wrapper.and_then(|node| tree.occupant_id(node));
         let next_trigger = self.resolve_menu_trigger(tree, id);
-        let trigger = next_trigger.map(|target| target.node);
+        let trigger = next_trigger.map(|target| target.node());
         let wrapped = trigger.filter(|&node| trigger_wrapper != Some(node));
         let owner = self.enclosing_menu(tree, root);
         if self.index.anchored_overlays.contains(&id) && self.detached_menu(tree, id) {
@@ -800,7 +800,7 @@ impl BaseRuntime {
                 menu.trigger_binding_version = menu.trigger_binding_version.wrapping_add(1);
             }
             if let Some(previous) = previous_trigger {
-                self.cancel_menu_trigger_credentials(tree, id, previous.node);
+                self.cancel_menu_trigger_credentials(tree, id, previous.node());
             }
         }
         if retiring {
@@ -811,7 +811,7 @@ impl BaseRuntime {
                 menu.trigger_binding_version = menu.trigger_binding_version.wrapping_add(1);
             }
             if let Some(previous) = previous_wrapper {
-                self.cancel_menu_trigger_credentials(tree, id, previous.node);
+                self.cancel_menu_trigger_credentials(tree, id, previous.node());
                 if Some(previous) != next_trigger && Some(previous) != previous_trigger {
                     self.revoke_retired_menu_node(tree, previous);
                 }
@@ -1073,10 +1073,10 @@ impl BaseRuntime {
                             };
                             layer.placement =
                                 (anchor.is_some() || anchor_source.is_some()).then(|| {
-                                    let mut placement = layer.placement.unwrap_or(Placement {
-                                        side,
-                                        ..Default::default()
-                                    });
+                                    let mut placement = layer.placement.unwrap_or(
+                                        Placement::default()
+                                            .with(|placement| placement.side = side),
+                                    );
                                     if menu.direction != direction {
                                         placement.side = side;
                                     }
@@ -1266,7 +1266,7 @@ impl BaseRuntime {
             return;
         }
         let stale = menu.delegated_dismissal.take().is_some_and(|dismissal| {
-            let root = dismissal.opening.root().node;
+            let root = dismissal.opening.root().node();
             let surface = tree.layer_surface(root).unwrap_or_default();
             !dismissal.settle(tree, surface, generation, menu.layer == Some(root))
                 && tree.opening_id(root) == Some(dismissal.opening)
@@ -1412,7 +1412,7 @@ impl BaseRuntime {
             self.clear_wrapped_menu_trigger(tree, id, trigger);
         }
         if let Some(wrapper) = trigger_wrapper {
-            self.cancel_menu_trigger_credentials(tree, id, wrapper.node);
+            self.cancel_menu_trigger_credentials(tree, id, wrapper.node());
         }
         for item in projected_items {
             self.revoke_retired_menu_node(tree, item);
@@ -1479,15 +1479,15 @@ impl BaseRuntime {
             } = pending.payload;
             if !pending.is_live(tree)
                 || self.controls[id].spec.kind == ControlKind::Menu
-                    && self.menu_trigger(id) != Some(pending.target.node)
-                || !self.menu_trigger_enabled(tree, id, pending.target.node)
+                    && self.menu_trigger(id) != Some(pending.target.node())
+                || !self.menu_trigger_enabled(tree, id, pending.target.node())
                 || owner.is_some_and(|(owner, identity)| {
                     let Some(group) = self.controls.get(owner) else { return true; };
                     tree.semantics_id(group.root) != identity
                         || self.enclosing_menu(tree, self.controls[id].root) != Some(owner)
                         || !matches!(&group.behavior, Behavior::Menus(menu) if menu.active_child == Some(id))
                 })
-                || parent.is_some_and(|parent| !self.valid_menu_parent(tree, pending.surface.node, parent))
+                || parent.is_some_and(|parent| !self.valid_menu_parent(tree, pending.surface.node(), parent))
                 || hover.is_some_and(|hover| {
                     !self.valid_menu_hover(tree, hover)
                         || hover.parent.is_some_and(|parent| {

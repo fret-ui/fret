@@ -221,11 +221,11 @@ fn snapshot_filters_private_nodes() {
     tree.append_child(root, debug).unwrap();
     let public = tree.snapshot(SnapshotMode::Public);
     assert_eq!(public.nodes().len(), 2);
-    assert!(public.nodes()[1].semantics.label.is_none() && public.nodes()[1].key.is_none());
-    assert_eq!(public.nodes()[1].semantics.role, SemanticsRole::Text);
-    assert!(public.nodes()[1].semantics.value.is_none());
-    assert!(public.nodes()[1].semantics.description.is_none());
-    assert!(public.nodes()[1].semantics.test_id.is_none());
+    assert!(public.nodes()[1].semantics().label.is_none() && public.nodes()[1].key().is_none());
+    assert_eq!(public.nodes()[1].semantics().role, SemanticsRole::Text);
+    assert!(public.nodes()[1].semantics().value.is_none());
+    assert!(public.nodes()[1].semantics().description.is_none());
+    assert!(public.nodes()[1].semantics().test_id.is_none());
     assert_eq!(tree.snapshot(SnapshotMode::Inspector).nodes().len(), 3);
 }
 
@@ -458,17 +458,16 @@ fn motion_defers_one_affine_refresh_for_many_transformed_nodes_until_input() {
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let trace = Arc::new(Mutex::new(Trace::default()));
     tree.set_observer(Some(Arc::new(Observer(trace.clone()))));
-    let anim = Animation {
-        duration: 2.0,
-        tracks: vec![
+    let anim = Animation::default().with(|animation| {
+        animation.duration = 2.0;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::TranslateX,
                 vec![(0.0, UiValue::F64(0.0)), (1.0, UiValue::F64(32.0))],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
+        ];
+    });
     let ids: Vec<_> = (0..8)
         .map(|i| {
             let id = tree.spawn(NodeKind::Box, NodeStyle::default());

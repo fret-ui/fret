@@ -523,7 +523,7 @@ impl TableShowcaseApp {
                 &mut table.table,
                 runtime.frame.text,
                 input.scale_factor(),
-                input.viewport.root_font_size,
+                input.viewport.root_font_size(),
             );
             self.status_banner = "Auto-fit column width applied (double-click divider)".into();
             self.store_dirty = true;

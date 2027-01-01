@@ -117,7 +117,7 @@ fn pin_entry_tracks_the_active_slot_and_completes_in_rtl() {
     let mut ui = high_contrast_story("@fret_ui/stories/app/pin_input.fret", (560.0, 544.0));
     ui.tree.set_root_language(Direction::Rtl, None);
     let mut viewport = ViewportMetrics::new([560.0, 544.0]);
-    viewport.root_font_size *= 2.0;
+    viewport = viewport.with_root_font_size(viewport.root_font_size() * 2.0);
     ui.set_viewport(viewport);
     let editor = unique(
         &ui,
@@ -171,7 +171,7 @@ fn pin_entry_tracks_the_active_slot_and_completes_in_rtl() {
     );
     let active_ring = ui.tree.style(slots[2]).unwrap().decoration.unwrap();
     assert!(active_ring.ring_width > 0.0 && active_ring.ring_color.a > 0.0);
-    let surface = Rect::new(0.0, 0.0, viewport.size[0], viewport.size[1]);
+    let surface = Rect::new(0.0, 0.0, viewport.size()[0], viewport.size()[1]);
     for id in ["sample-code", "invalid-code", "disabled-code"] {
         assert!(
             contains(surface, bounds(&ui, unique(&ui, Finder::TestId(id)))),
@@ -288,7 +288,7 @@ fn tag_input_removes_chips_with_backspace_and_pointer() {
 fn tag_input_shows_selected_marks_and_all_story_results_at_double_text_scale() {
     let mut ui = high_contrast_story("@fret_ui/stories/app/tag_input.fret", (560.0, 420.0));
     let mut viewport = ViewportMetrics::new([560.0, 420.0]);
-    viewport.root_font_size *= 2.0;
+    viewport = viewport.with_root_font_size(viewport.root_font_size() * 2.0);
     ui.set_viewport(viewport);
     ui.tree.set_root_language(Direction::Rtl, None);
     let editor = crate::package_fixtures::field_editor(&ui);
@@ -533,7 +533,7 @@ fn workbench_editors_preserve_full_glyph_ink_at_double_text_scale() {
     let mut ui = FretTester::mount_with_store(
         blueprint,
         "Fixture",
-        viewport.size.into(),
+        viewport.size().into(),
         &tags,
         inspector_store(DocumentId(1), vec![TargetId(1)]),
     )
@@ -560,7 +560,7 @@ fn workbench_editors_preserve_full_glyph_ink_at_double_text_scale() {
     );
     let original_height = bounds(&ui, editor).height;
 
-    viewport.root_font_size *= 2.0;
+    viewport = viewport.with_root_font_size(viewport.root_font_size() * 2.0);
     ui.set_viewport(viewport);
     focus(&mut ui, editor);
     assert!(bounds(&ui, editor).height > original_height);

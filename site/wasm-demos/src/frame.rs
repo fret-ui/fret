@@ -36,7 +36,7 @@ impl Size {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn surface(self) -> UiSurface {
-        let [width, height] = self.viewport().size;
+        let [width, height] = self.viewport().size();
         UiSurface::ScreenOverlay {
             width,
             height,

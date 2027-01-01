@@ -1027,7 +1027,7 @@ impl Accessibility {
         let announcements =
             self.scheduler
                 .live_messages(announcements, timed, public_live, |origin| {
-                    let node = origin.node.node;
+                    let node = origin.node.node();
                     origin.node.is_live_in(tree)
                         && self
                             .nodes
@@ -1090,15 +1090,15 @@ impl Accessibility {
                 .collect();
             children.extend(announcements.into_iter().map(|announcement| {
                 let id = synthetic_id(&mut self.next_synthetic);
-                let mut message = Node::new(match announcement.priority {
+                let mut message = Node::new(match announcement.priority() {
                     LiveRegion::Off => Role::GenericContainer,
                     LiveRegion::Polite => Role::Status,
                     LiveRegion::Assertive => Role::Alert,
                 });
-                message.set_label(without_inline_objects(&announcement.text).as_ref());
+                message.set_label(without_inline_objects(announcement.text()).as_ref());
                 // A transient live region has no layout box. The adapters filter Hidden nodes
                 // out of announcement delivery.
-                message.set_live(live_priority(announcement.priority));
+                message.set_live(live_priority(announcement.priority()));
                 message.set_live_atomic();
                 nodes.push((id, message));
                 id
@@ -1319,10 +1319,7 @@ impl Accessibility {
                     })
                 {
                     pass.live.push(ScheduledAnnouncement {
-                        message: LiveAnnouncement {
-                            text: message.into(),
-                            priority,
-                        },
+                        message: LiveAnnouncement::new(message.into(), priority),
                         origin: Some(current),
                     });
                 }
@@ -1600,7 +1597,7 @@ impl Accessibility {
         let mut published = PublishedWindow::default();
         for item in window.items().filter(|item| !item.revoked) {
             let (id, reveal, focusable) = if let Some(binding) = item.binding {
-                let child = binding.occupant.node;
+                let child = binding.occupant.node();
                 let Some((exposure, flags)) = pass.projected(&self.nodes, child) else {
                     continue;
                 };
@@ -1691,7 +1688,7 @@ impl Accessibility {
         }
         let value = match tree.text_content(id)? {
             TextContent::Plain(text) => text,
-            TextContent::Rich(rich) => rich.text.as_str(),
+            TextContent::Rich(rich) => rich.text().as_str(),
         };
 
         let editor = tree
@@ -1850,12 +1847,12 @@ impl Accessibility {
             return None;
         }
         let widget = |action, numeric| {
-            Some(ActionResult::Widget(SemanticActionRequest {
-                target: id,
-                semantics_id: published.exposure.identity.semantics_id,
+            Some(ActionResult::Widget(SemanticActionRequest::from_parts(
+                id,
                 action,
+                published.exposure.identity.semantics_id,
                 numeric,
-            }))
+            )))
         };
         let handled = match (request.action, request.data) {
             (Action::Click, None) => return widget(capability, None),
@@ -2560,10 +2557,10 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
         .numeric
         .filter(|n| !static_separator && n.is_valid());
     if let Some(n) = numeric {
-        node.set_numeric_value(n.value);
-        node.set_min_numeric_value(n.min);
-        node.set_max_numeric_value(n.max);
-        node.set_numeric_value_step(n.step);
+        node.set_numeric_value(n.value());
+        node.set_min_numeric_value(n.min());
+        node.set_max_numeric_value(n.max());
+        node.set_numeric_value_step(n.step());
     } else if role == Role::ProgressIndicator {
         node.set_min_numeric_value(0.0);
         node.set_max_numeric_value(100.0);
@@ -2573,7 +2570,7 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
             continue;
         }
         if cap.intersects(A::INCREMENT | A::DECREMENT)
-            && !numeric.is_some_and(|n| n.step > 0.0)
+            && !numeric.is_some_and(|n| n.step() > 0.0)
             && !(role == Role::SpinButton && semantic.numeric.is_none())
         {
             continue;

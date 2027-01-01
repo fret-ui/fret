@@ -1375,7 +1375,7 @@ export component Main() {
     // Regular mount WITHOUT arm_typewriter must already schedule a wake deadline!
     assert!(
         matches!(
-            tree.surface_wake_demand(root, 0).demand,
+            tree.surface_wake_demand(root, 0).demand(),
             fret_core::WakeDemand::OneShotDeadline { .. }
         ),
         "mounted typewriter with non-empty text must schedule an initial wake demand automatically"
@@ -1970,7 +1970,9 @@ export component Main() {
         );
     };
     let wake = |runtime: &BaseRuntime, tree: &UiTree, ms| {
-        runtime.surface_timer_wake_demand(tree, root, ns(ms)).demand
+        runtime
+            .surface_timer_wake_demand(tree, root, ns(ms))
+            .demand()
     };
     frame(&mut runtime, &mut tree, &mut store, 1000);
     assert_eq!(wake(&runtime, &tree, 1299).deadline_ns(), Some(ns(1500)));
@@ -2558,7 +2560,7 @@ export component Main() {
     assert!(runtime.input_capture_is_armed(cap_id));
     let wake = runtime.surface_timer_wake_demand(&tree, root, 2_000_000_000);
     assert!(
-        matches!(wake.demand, fret_core::WakeDemand::OneShotDeadline { .. }),
+        matches!(wake.demand(), fret_core::WakeDemand::OneShotDeadline { .. }),
         "expected OneShotDeadline while waiting for second chord stroke: {wake:?}"
     );
     runtime.advance_with_timer_clock(
@@ -2575,7 +2577,7 @@ export component Main() {
     assert_eq!(
         runtime
             .surface_timer_wake_demand(&tree, root, 2_850_000_000)
-            .demand,
+            .demand(),
         fret_core::WakeDemand::Parked
     );
 }
@@ -2661,7 +2663,7 @@ export component Main() {
         assert_eq!(
             runtime
                 .surface_timer_wake_demand(&tree, root, arrival_ns)
-                .demand,
+                .demand(),
             fret_core::WakeDemand::Parked
         );
         let actions: Vec<_> = store
@@ -2790,7 +2792,7 @@ export component Main() {
         assert_eq!(
             runtime
                 .surface_timer_wake_demand(&tree, surface, 1_000_000_000)
-                .demand,
+                .demand(),
             fret_core::WakeDemand::Parked
         );
         let actions: Vec<_> = store
@@ -2862,7 +2864,7 @@ export component Main() {
         assert!(matches!(
             runtime
                 .surface_timer_wake_demand(&tree, root, 1_000_000_000)
-                .demand,
+                .demand(),
             fret_core::WakeDemand::OneShotDeadline { .. }
         ));
 
@@ -2894,7 +2896,7 @@ export component Main() {
         assert_eq!(
             runtime
                 .surface_timer_wake_demand(&tree, root, 1_000_000_000)
-                .demand,
+                .demand(),
             fret_core::WakeDemand::Parked,
             "use_semantic={use_semantic}: re-arming must release old ShortcutChord timer"
         );
@@ -2944,7 +2946,7 @@ export component Main() {
         assert_eq!(
             runtime
                 .surface_timer_wake_demand(&tree, root, query_ns)
-                .demand,
+                .demand(),
             fret_core::WakeDemand::OneShotDeadline {
                 deadline_ns: 5_800_000_000,
             },

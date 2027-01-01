@@ -625,7 +625,7 @@ impl DataStore {
         staged.retire_settlements(tree);
         self.accept_event_effects(tree, &staged);
         self.confirmation_decisions
-            .retain(|(request, _)| request.event.source_occupant().tree != tree.id());
+            .retain(|(request, _)| request.event.source_occupant().tree() != tree.id());
         let mut stale = FxHashSet::default();
         for action in &staged.actions {
             if action.edit_phase() != Some(EditPhase::Cancel)
@@ -784,7 +784,7 @@ impl DataStore {
         let approved = if !refresh {
             self.confirmation_decisions
                 .iter()
-                .filter(|(request, _)| request.event.source_occupant().tree == tree.id())
+                .filter(|(request, _)| request.event.source_occupant().tree() == tree.id())
                 .cloned()
                 .collect::<SmallVec<[_; 2]>>()
         } else {
@@ -957,7 +957,7 @@ impl DataStore {
             if let (Some(tx), Some(occupant)) = (action.tx(), action.occupant) {
                 let cancelled = valid_cancel
                     && tree
-                        .pending_text_proposal(occupant.node, tx, None)
+                        .pending_text_proposal(occupant.node(), tx, None)
                         .is_some();
                 if let Some(outcome) =
                     outcome.or_else(|| cancelled.then_some(SettlementOutcome::Retired))

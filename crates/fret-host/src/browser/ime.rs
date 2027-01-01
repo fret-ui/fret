@@ -237,13 +237,13 @@ impl ImeProxy {
             return false;
         };
         let Some(editor) = EditorSession::current(tree, root, self.seat).filter(|editor| {
-            editor.target.node == hit
+            editor.target.node() == hit
                 || (hit != root
                     && std::iter::successors(Some(hit), |&node| tree.parent(node))
                         .take_while(|&node| node != root)
                         .any(|node| {
                             tree.pointer_focus_target_for_seat(root, self.seat, node)
-                                == Some(editor.target.node)
+                                == Some(editor.target.node())
                         }))
         }) else {
             return false;
@@ -266,10 +266,10 @@ impl ImeProxy {
         self.bind(editor);
         let editor = editor?;
         let query = tree.ime_query_for_seat(root, self.seat, text)?;
-        let edit = tree.text_edit(query.node)?;
+        let edit = tree.text_edit(query.node())?;
         let config = edit.config()?;
         let input_mode = config.input_mode.map_or(
-            match query.purpose {
+            match query.purpose() {
                 ImePurpose::Normal | ImePurpose::Password => "text",
                 ImePurpose::Number => "numeric",
                 ImePurpose::Decimal => "decimal",
@@ -280,9 +280,9 @@ impl ImeProxy {
             },
             |mode| mode.as_str(),
         );
-        let surrounding =
-            (self.composition.is_none() && query.marked_range_utf16.is_none()).then(|| {
-                if query.purpose == ImePurpose::Password {
+        let surrounding = (self.composition.is_none() && query.marked_range_utf16().is_none())
+            .then(|| {
+                if query.purpose() == ImePurpose::Password {
                     surrounding_text("", 0, 0..0)
                 } else {
                     surrounding_text(edit.draft(), edit.caret(), edit.selection())
@@ -290,11 +290,11 @@ impl ImeProxy {
             });
         Some(ImeProxySnapshot {
             target: editor.target,
-            caret_css: coordinates.css_rect(query.cursor_area),
+            caret_css: coordinates.css_rect(query.cursor_area()),
             input_mode,
             enter_key_hint: config.enter_key_hint.map(|hint| hint.as_str()),
             surrounding,
-            purpose: query.purpose,
+            purpose: query.purpose(),
         })
     }
 
@@ -310,7 +310,7 @@ impl ImeProxy {
     fn current(&self, tree: &UiTree, root: NodeId) -> Option<NodeId> {
         let editor = self.editor?;
         (EditorSession::current(tree, root, self.seat) == Some(editor))
-            .then_some(editor.target.node)
+            .then_some(editor.target.node())
     }
 
     /// End proxy focus and clear pending composition state.

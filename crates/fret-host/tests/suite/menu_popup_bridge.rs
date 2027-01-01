@@ -1620,18 +1620,17 @@ fn rtl_anchor_bottom_start_aligns_identically_in_overlay_and_native_popup() {
             .unwrap();
         assert_eq!(anchor_rect, Rect::new(160., 0., 64., 38.));
 
-        let placement = Placement {
-            side: PlacementSide::Below,
-            align: PlacementAlign::Start,
-            ..Placement::default()
-        };
-        let mut native_input = GeometryInput::new(
+        let placement = Placement::default().with(|placement| {
+            placement.side = PlacementSide::Below;
+            placement.align = PlacementAlign::Start;
+        });
+        let native_input = GeometryInput::new(
             overlay_root,
             PlacementTarget::Rect(anchor_rect),
             Rect::new(0., 0., WINDOW_SIZE[0], WINDOW_SIZE[1]),
             [120., 80.],
-        );
-        native_input.rtl = true;
+        )
+        .with_rtl(true);
         let pipeline = PlacementPipeline::from_placement(placement, PlacementSize::empty(), false);
         let plan = FloatingEngine::resolve(native_input, &pipeline);
         let expected_native = FloatingEngine::finish(&plan, [120., 80.])

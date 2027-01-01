@@ -50,20 +50,18 @@ fn placed_layer_with_fade(iterations: AnimationIterations) -> (UiTree, NodeId, L
     tree.park_layer(popup).unwrap();
     tree.defer_animation(
         popup,
-        Animation {
-            iterations,
-            tracks: fade(0.0, 1.0),
-            ..Animation::default()
-        },
+        Animation::default().with(|animation| {
+            animation.iterations = iterations;
+            animation.tracks = fade(0.0, 1.0);
+        }),
         ChangeSource::Gamepad,
         SeatId(2),
     );
     tree.set_exit_animation(
         popup,
-        Some(Arc::new(Animation {
-            tracks: fade(1.0, 0.0),
-            ..Animation::default()
-        })),
+        Some(Arc::new(
+            Animation::default().with(|animation| animation.tracks = fade(1.0, 0.0)),
+        )),
     );
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         surface, layer,
@@ -94,10 +92,7 @@ fn shadow_transitions_and_keyframes_edit_only_their_primary_slots() {
     }
     let mut tree = UiTree::new();
     let id = tree.spawn(NodeKind::Box, style);
-    let spec = TransitionSpec {
-        duration: 1.0,
-        curve: Curve::Linear,
-    };
+    let spec = TransitionSpec::new(1.0, Curve::Linear);
     tree.set_transitions(
         id,
         &[
@@ -120,10 +115,7 @@ fn shadow_transitions_and_keyframes_edit_only_their_primary_slots() {
     .unwrap();
     tree.set_animation(
         id,
-        Some(Animation {
-            tracks: vec![bevel],
-            ..Default::default()
-        }),
+        Some(Animation::default().with(|animation| animation.tracks = vec![bevel])),
     );
     tree.clear_dirty();
     assert!(tree.tick_animations(0.5));
@@ -269,12 +261,11 @@ fn navigation_prefers_scrollers_and_obeys_links_scopes_and_focus_recovery() {
     assert_eq!(tree.hit_test(root, [5.0, 25.0]), Some(second));
     tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap: true,
-            remember_last: true,
-            tab_order: vec![first, second, third],
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.remember_last = true;
+            scope.tab_order = vec![first, second, third];
+        })),
     );
     tree.set_focus(Some(outside));
     assert_eq!(tree.focused(), Some(second));
@@ -284,11 +275,10 @@ fn navigation_prefers_scrollers_and_obeys_links_scopes_and_focus_recovery() {
         .unwrap();
     tree.set_nav_neighbors(
         second,
-        Some(NavNeighbors {
-            down: NavTarget::Block,
-            right: NavTarget::Key("third".into()),
-            ..Default::default()
-        }),
+        Some(NavNeighbors::default().with(|neighbors| {
+            neighbors.down = NavTarget::Block;
+            neighbors.right = NavTarget::Key("third".into());
+        })),
     );
     navigate(&mut tree, root, NavDirection::Down);
     assert_eq!(tree.focused(), Some(second));
@@ -307,12 +297,7 @@ fn navigation_prefers_scrollers_and_obeys_links_scopes_and_focus_recovery() {
         Default::default(),
     );
     assert_eq!(tree.focused(), Some(first));
-    tree.set_focus_recovery(
-        first,
-        FocusRecovery {
-            target: Some(third),
-        },
-    );
+    tree.set_focus_recovery(first, FocusRecovery::new(Some(third)));
     let _ = tree.remove_subtree(first);
     assert_eq!(tree.focused(), Some(third));
     assert_eq!(tree.focus_cause(), FocusCause::Restored);
@@ -331,10 +316,7 @@ fn spacing_selection_and_roving_focus_are_headless() {
         Rect::new(91.0, 85.0, 7.0, 12.0),
         [30.0, 20.0],
         Rect::new(0.0, 0.0, 100.0, 100.0),
-        Placement {
-            gap: 5.0,
-            ..Default::default()
-        },
+        Placement::default().with(|placement| placement.gap = 5.0),
     );
     assert_eq!(
         (rect, side),
@@ -344,10 +326,7 @@ fn spacing_selection_and_roving_focus_are_headless() {
         RovingFocus::step(
             &[1, 2, 3],
             Some(1),
-            FocusStep {
-                direction: FocusDirection::Backward,
-                wrap: true
-            }
+            FocusStep::new(FocusDirection::Backward, true)
         ),
         Some(3)
     );
@@ -358,16 +337,13 @@ fn animations_stay_in_paint_and_obey_reduced_motion() {
     for damping in [0.4, 1.0, 1.7] {
         let mut spring = SpringState::new(0.0, 1.0);
         spring.advance(0.0, 0.5, damping);
-        assert_eq!(spring.pos, 0.0);
+        assert_eq!(spring.pos(), 0.0);
         spring.advance(5.0, 0.5, damping);
-        assert!((spring.pos - 1.0).abs() < 1e-4);
+        assert!((spring.pos() - 1.0).abs() < 1e-4);
     }
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let spec = TransitionSpec {
-        duration: 0.5,
-        curve: Curve::Linear,
-    };
+    let spec = TransitionSpec::new(0.5, Curve::Linear);
     tree.set_transitions(
         node,
         &[
@@ -409,10 +385,10 @@ fn animations_stay_in_paint_and_obey_reduced_motion() {
 
     tree.set_animation(
         node,
-        Some(Animation {
-            duration: 0.25,
-            iterations: AnimationIterations::Infinite,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 0.25;
+            animation.iterations = AnimationIterations::Infinite;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Background,
                     vec![
@@ -421,9 +397,8 @@ fn animations_stay_in_paint_and_obey_reduced_motion() {
                     ],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        }),
+            ];
+        })),
     );
     let _ = tree.tick_animations(0.125);
     assert_eq!(tree.style(node).unwrap().background, Color::BLACK);
@@ -446,13 +421,13 @@ fn retargeting_a_physical_transition_preserves_velocity_beyond_authored_duration
         node,
         &[(
             MotionProperty::TranslateX,
-            TransitionSpec {
-                duration: 0.01,
-                curve: Curve::Spring {
+            TransitionSpec::new(
+                0.01,
+                Curve::Spring {
                     response: 0.6,
                     damping: 0.8,
                 },
-            },
+            ),
         )],
     );
     let target = |tree: &mut UiTree, offset| {
@@ -488,16 +463,15 @@ fn direct_paint_edits_update_the_underlying_value_without_interrupting_keyframes
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.set_animation(
         node,
-        Some(Animation {
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Opacity,
                     vec![(0.0, UiValue::F64(0.25)), (1.0, UiValue::F64(0.75))],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        }),
+            ]
+        })),
     );
     assert_eq!(tree.style(node).unwrap().opacity, 0.25);
     tree.node_mut(node).unwrap().set_opacity(0.9).unwrap();
@@ -517,13 +491,10 @@ fn removing_a_trapping_scope_can_restore_focus_outside_it() {
     let next = child(&mut tree, root, Rect::new(45.0, 0.0, 10.0, 10.0));
     tree.set_focus_scope(
         panel,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     tree.set_focus(Some(first));
-    tree.set_focus_recovery(first, FocusRecovery { target: Some(next) });
+    tree.set_focus_recovery(first, FocusRecovery::new(Some(next)));
     let _ = tree.remove_subtree(panel);
     assert_eq!(tree.focused(), Some(next));
 }
@@ -602,10 +573,7 @@ fn a_scroll_view_reveals_unclipped_overflow_from_nested_layout_children() {
 fn dropping_a_transition_keeps_the_authored_transform() {
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let spec = TransitionSpec {
-        duration: 0.5,
-        curve: Curve::Linear,
-    };
+    let spec = TransitionSpec::new(0.5, Curve::Linear);
     tree.set_transitions(node, &[(MotionProperty::TranslateX, spec)]);
     let _ = tree
         .node_mut(node)
@@ -628,11 +596,10 @@ fn non_trapping_scopes_apply_local_tab_order_and_allow_exit() {
     let next = child(&mut tree, root, Rect::new(30.0, 0.0, 10.0, 10.0));
     tree.set_focus_scope(
         panel,
-        Some(FocusScope {
-            trap: false,
-            tab_order: vec![b, a],
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = false;
+            scope.tab_order = vec![b, a];
+        })),
     );
     tree.set_focus(Some(b));
     let tab = InputEvent::KeyDown {
@@ -696,10 +663,7 @@ fn removing_ancestor_of_layer_restores_return_focus_and_modal_respects_inner_tra
     let b = child(&mut tree, modal, Rect::new(20.0, 0.0, 10.0, 10.0));
     tree.set_focus_scope(
         inner,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
@@ -734,18 +698,17 @@ fn escape_dismisses_a_layer_with_a_synchronous_exit() {
         tree.set_event_actions(layer, &[(EventKind::AnimationEnd, end)]);
         tree.set_exit_animation(
             layer,
-            Some(Arc::new(Animation {
-                duration: 0.1,
-                delay,
-                tracks: vec![
+            Some(Arc::new(Animation::default().with(|animation| {
+                animation.duration = 0.1;
+                animation.delay = delay;
+                animation.tracks = vec![
                     KeyframeTrack::new(
                         MotionProperty::Opacity,
                         vec![(0.0, UiValue::F64(1.0)), (1.0, UiValue::F64(0.0))],
                     )
                     .unwrap(),
-                ],
-                ..Default::default()
-            })),
+                ];
+            }))),
         );
         assert!(tree.set_focus_in(surface, trigger));
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -795,10 +758,7 @@ fn motion_clamps_retargets_applies_initial_frame_and_snaps_reduced_spatial_track
         root,
         &[(
             MotionProperty::Opacity,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     let _ = tree
@@ -808,18 +768,17 @@ fn motion_clamps_retargets_applies_initial_frame_and_snaps_reduced_spatial_track
     assert_eq!(tree.style(root).unwrap().opacity, 0.25);
     tree.set_animation(
         root,
-        Some(Animation {
-            duration: 2.0,
-            fill: AnimationFill::Forwards,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 2.0;
+            animation.fill = AnimationFill::Forwards;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::TranslateX,
                     vec![(0.0, UiValue::F64(10.0)), (1.0, UiValue::F64(60.0))],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        }),
+            ];
+        })),
     );
     assert_eq!(tree.visual_bounds(root).unwrap().x, 10.0);
     let _ = tree.tick_animations(1.0);
@@ -836,10 +795,7 @@ fn partial_style_edits_leave_motion_targets_and_keyframe_bases_intact() {
         node,
         &[(
             MotionProperty::Opacity,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     tree.node_mut(node).unwrap().set_opacity(0.0).unwrap();
@@ -853,17 +809,16 @@ fn partial_style_edits_leave_motion_targets_and_keyframe_bases_intact() {
     tree.set_transitions(node, &[]);
     tree.set_animation(
         node,
-        Some(Animation {
-            duration: 1.0,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 1.0;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Opacity,
                     vec![(0.0, UiValue::F64(0.5)), (1.0, UiValue::F64(0.9))],
                 )
                 .unwrap(),
-            ],
-            ..Default::default()
-        }),
+            ];
+        })),
     );
     let sample = tree.style(node).unwrap();
     assert_eq!(sample.opacity, 0.5);
@@ -876,14 +831,13 @@ fn partial_style_edits_leave_motion_targets_and_keyframe_bases_intact() {
 
     tree.set_animation(
         node,
-        Some(Animation {
-            duration: 1.0,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 1.0;
+            animation.tracks = vec![
                 KeyframeTrack::new(MotionProperty::Opacity, vec![(0.0, UiValue::F64(0.5))])
                     .unwrap(),
-            ],
-            ..Default::default()
-        }),
+            ];
+        })),
     );
     tree.node_mut(node).unwrap().set_style(sample).unwrap();
     let _ = tree.tick_animations(1.0);
@@ -900,10 +854,7 @@ fn geometry_behaviors_have_finite_results_for_invalid_inputs() {
         bounds,
         [1.0, f32::NAN],
         invalid,
-        Placement {
-            gap: f32::NAN,
-            ..Default::default()
-        },
+        Placement::default().with(|placement| placement.gap = f32::NAN),
     );
     assert!(
         [placed.x, placed.y, placed.width, placed.height]
@@ -1067,17 +1018,16 @@ fn non_filling_shadow_animation_and_transition_to_none_remove_phantom_shadow_ent
     );
     tree.set_animation(
         node,
-        Some(Animation {
-            duration: 1.0,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 1.0;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::ShadowOffsetY,
                     vec![(0.0, UiValue::F64(4.0)), (1.0, UiValue::F64(12.0))],
                 )
                 .unwrap(),
-            ],
-            ..Default::default()
-        }),
+            ];
+        })),
     );
     assert_eq!(
         tree.style(node).unwrap().decoration.unwrap().shadows.len(),
@@ -1102,10 +1052,7 @@ fn non_filling_shadow_animation_and_transition_to_none_remove_phantom_shadow_ent
         plain,
         &[(
             MotionProperty::ShadowOffsetY,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     assert!(

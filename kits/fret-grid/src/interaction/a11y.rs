@@ -246,7 +246,7 @@ impl Grid {
             .selection_cursor()
             .filter(|key| self.item_eligible(tree, SeatId::PRIMARY, None, key))
             .and_then(|key| self.visible_occupant(tree, key))
-            .map(|occupant| occupant.node);
+            .map(|occupant| occupant.node());
         self.slots.tree = Some(tree.id());
         let root = self.slots.collection.get_or_insert(CollectionRoot {
             owner,
@@ -284,9 +284,9 @@ impl Grid {
                 && let Some(occupant) = self.slots.resident_occupant(tree, resident)
             {
                 tree.set_pseudo_state(
-                    occupant.node,
+                    occupant.node(),
                     PseudoState::SELECTED,
-                    self.projected_selection(tree, occupant.node, key),
+                    self.projected_selection(tree, occupant.node(), key),
                 );
             }
         }
@@ -298,7 +298,7 @@ impl Grid {
             .slots
             .collection
             .as_mut()
-            .filter(|root| root.owner.node == parent)
+            .filter(|root| root.owner.node() == parent)
         {
             root.original_role = root.published_role;
         }

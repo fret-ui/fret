@@ -167,18 +167,17 @@ mod tests {
         let second = tree.spawn(NodeKind::Box, Default::default());
         tree.set_animation(
             first,
-            Some(Animation {
-                duration: 1.0,
-                curve: Curve::Linear,
-                tracks: vec![
+            Some(Animation::default().with(|animation| {
+                animation.duration = 1.0;
+                animation.curve = Curve::Linear;
+                animation.tracks = vec![
                     KeyframeTrack::new(
                         MotionProperty::Opacity,
                         vec![(0.0, 0.0.into()), (1.0, 1.0.into())],
                     )
                     .unwrap(),
-                ],
-                ..Animation::default()
-            }),
+                ];
+            })),
         );
         let target = UiSurface::ScreenOverlay {
             width: 500.0,
@@ -191,7 +190,7 @@ mod tests {
         let mut draw_list = DrawList::new();
         let mut frame = |root, epoch| {
             let input = placement.frame_input(root, target, 0.25, epoch);
-            assert_eq!(input.viewport.size, [100.0, 80.0]);
+            assert_eq!(input.viewport.size(), [100.0, 80.0]);
             assert_eq!(input.scale_factor(), 2.0);
             SurfaceFrame {
                 tree: &mut tree,

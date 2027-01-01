@@ -640,16 +640,15 @@ export component Main() {
     let authored = tree.opening_id(overlay).unwrap();
     let host = tree.portal_host(overlay).unwrap();
     let request = |tree: &UiTree, seat| {
-        let mut request = OpenPresentation::portal_overlay(
+        OpenPresentation::portal_overlay(
             host,
             Layer::new(overlay, LayerKind::Persistent),
             tree.capture_presentation_seat(seat),
-        );
-        request.floating = Some(FloatingSpec::new(
+        )
+        .with_floating(FloatingSpec::new(
             PlacementTarget::Anchor(anchor),
             AnchorPlacement::TopStart,
-        ));
-        request
+        ))
     };
     let taken = tree
         .replace_presentation(authored, request(&tree, SeatId::PRIMARY))
@@ -1299,7 +1298,7 @@ export component ControlledAlert() wraps headless::AlertDialog {
         .unwrap();
     let panel = mount.named_node("panel").unwrap();
     let spec = tree.declarative_portal_spec(panel).unwrap();
-    assert_eq!(Some(spec.host.panel()), mount.named_node("host"));
+    assert_eq!(Some(spec.host().panel()), mount.named_node("host"));
     assert_eq!(
         tree.layer_surface(panel),
         None,
@@ -1354,9 +1353,9 @@ export component Main() {
         assert_eq!(
             tree.declarative_portal_spec(menu)
                 .unwrap()
-                .anchor
+                .anchor()
                 .unwrap()
-                .node,
+                .node(),
             handler
         );
     }
@@ -1438,8 +1437,8 @@ export component Main() {
     layout(&mut tree, mount.root());
     let opening = tree.opening_id(child).unwrap();
     let policy = tree.declarative_portal_spec(child).unwrap();
-    assert_eq!(policy.host.panel(), nested);
-    assert!(policy.anchor.is_none());
+    assert_eq!(policy.host().panel(), nested);
+    assert!(policy.anchor().is_none());
     assert!(
         tree.scope_tree()
             .presentation_scope(child)
@@ -1685,7 +1684,7 @@ export component Main() {{
         let tip = mount.named_node("tip").unwrap();
         let placed = tree.layer_placement(overlay).unwrap();
         assert_eq!(placed.align, fret_core::behaviors::PlacementAlign::End);
-        assert_eq!(placed.arrow.unwrap().offset, 70.0);
+        assert_eq!(placed.arrow.unwrap().offset(), 70.0);
         assert_eq!(placed.bounds.x, 104.0);
         assert_eq!(
             tree.visual_bounds(tip),

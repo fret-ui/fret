@@ -1323,8 +1323,8 @@ impl BaseRuntime {
                 let _ = store.take_edit_settlement_for(occupant, tx);
                 continue;
             }
-            let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
-                if mount.is_live_node(occupant.node)
+            let Some(id) = self.mount_control(mount.root_instance(), occupant.node()) else {
+                if mount.is_live_node(occupant.node())
                     && self.settle_native_form_submission(tree, occupant, tx, outcome)
                 {
                     let _ = store.take_edit_settlement_for(occupant, tx);
@@ -1342,7 +1342,7 @@ impl BaseRuntime {
             };
             let _ = store.take_edit_settlement_for(occupant, tx);
             let key = draft.key;
-            if !draft.matches_nodes(tree, occupant.node) {
+            if !draft.matches_nodes(tree, occupant.node()) {
                 self.settle_range_focus(tree, key, SettlementOutcome::Retired);
                 self.settle_choice_activation(tree, store, key, SettlementOutcome::Retired);
                 self.cancel_edit(tree, id, true, ChangeReason::CaptureLost);
@@ -2886,7 +2886,7 @@ fn dispatch_request_phase(
 ) -> bool {
     route.dispatch_proposal(
         tree,
-        draft.control_occupant.node,
+        draft.control_occupant.node(),
         fret_core::input::AuthoredEventInput {
             payload: Some(value.clone()),
             source_kind: draft.source,

@@ -37,15 +37,43 @@ pub enum ContainerComparison {
 /// One axis predicate. Thresholds are resolved before registering the scope.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContainerPredicate {
-    /// Container axis to compare.
-    pub axis: LayoutAxis,
-    /// Comparison to apply to that extent.
-    pub comparison: ContainerComparison,
-    /// Finite, non-negative border-box threshold.
-    pub threshold: f32,
+    pub(crate) axis: LayoutAxis,
+    pub(crate) comparison: ContainerComparison,
+    pub(crate) threshold: f32,
 }
 
 impl ContainerPredicate {
+    /// Selects the container axis to compare.
+    #[must_use]
+    pub fn with_axis(mut self, axis: LayoutAxis) -> Self {
+        self.axis = axis;
+        self
+    }
+
+    /// Compares one container dimension against a threshold.
+    pub const fn new(axis: LayoutAxis, comparison: ContainerComparison, threshold: f32) -> Self {
+        Self {
+            axis,
+            comparison,
+            threshold,
+        }
+    }
+
+    /// Container axis to compare.
+    pub const fn axis(&self) -> LayoutAxis {
+        self.axis
+    }
+
+    /// Comparison to apply to that extent.
+    pub const fn comparison(&self) -> ContainerComparison {
+        self.comparison
+    }
+
+    /// Finite, non-negative border-box threshold.
+    pub const fn threshold(&self) -> f32 {
+        self.threshold
+    }
+
     fn valid(self) -> bool {
         self.threshold.is_finite() && self.threshold >= 0.0
     }
@@ -68,10 +96,32 @@ impl ContainerPredicate {
 /// A breakpoint with an optional second predicate that must also match.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContainerBreakpoint {
+    pub(crate) predicate: ContainerPredicate,
+    pub(crate) and: Option<ContainerPredicate>,
+}
+
+impl ContainerBreakpoint {
+    /// Changes the first predicate, retaining any second requirement.
+    #[must_use]
+    pub fn with_predicate(mut self, predicate: ContainerPredicate) -> Self {
+        self.predicate = predicate;
+        self
+    }
+
+    /// Combines a predicate with an optional second requirement.
+    pub const fn new(predicate: ContainerPredicate, and: Option<ContainerPredicate>) -> Self {
+        Self { predicate, and }
+    }
+
     /// First predicate of the breakpoint.
-    pub predicate: ContainerPredicate,
+    pub const fn predicate(&self) -> ContainerPredicate {
+        self.predicate
+    }
+
     /// Second predicate, useful for combined inline and block constraints.
-    pub and: Option<ContainerPredicate>,
+    pub const fn and(&self) -> Option<ContainerPredicate> {
+        self.and
+    }
 }
 
 macro_rules! query_layout {
@@ -123,23 +173,81 @@ query_layout! {
 /// A layout update on a scope host or a descendant in its layout tree.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContainerQueryRule {
+    pub(crate) breakpoint: u8,
+    pub(crate) target: NodeId,
+    pub(crate) priority: u32,
+    pub(crate) layout: ContainerQueryLayout,
+}
+
+impl ContainerQueryRule {
+    /// Sets the declaration order used to break ties.
+    #[must_use]
+    pub fn with_priority(mut self, priority: u32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// Retargets the layout override to a retained node.
+    #[must_use]
+    pub fn with_target(mut self, target: NodeId) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Associates a layout override with a breakpoint and target.
+    pub const fn new(
+        breakpoint: u8,
+        target: NodeId,
+        priority: u32,
+        layout: ContainerQueryLayout,
+    ) -> Self {
+        Self {
+            breakpoint,
+            target,
+            priority,
+            layout,
+        }
+    }
+
     /// Zero-based index into the scope's breakpoint list.
-    pub breakpoint: u8,
+    pub const fn breakpoint(&self) -> u8 {
+        self.breakpoint
+    }
+
     /// Node to update when the breakpoint matches.
-    pub target: NodeId,
+    pub const fn target(&self) -> NodeId {
+        self.target
+    }
+
     /// Source declaration order. Higher values win independently for each slot.
-    pub priority: u32,
+    pub const fn priority(&self) -> u32 {
+        self.priority
+    }
+
     /// Layout values to apply.
-    pub layout: ContainerQueryLayout,
+    pub const fn layout(&self) -> ContainerQueryLayout {
+        self.layout
+    }
 }
 
 /// Breakpoints and layout subscriptions owned by one `@container` host.
 #[derive(Debug, Default, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ContainerQueryScope {
     /// Up to eight breakpoints.
     pub breakpoints: Vec<ContainerBreakpoint>,
     /// For equal priority, the nearest host wins, then the later rule within that host.
     pub rules: Vec<ContainerQueryRule>,
+}
+
+impl ContainerQueryScope {
+    /// Installs the ordered breakpoints and their subscriptions.
+    pub const fn new(
+        breakpoints: Vec<ContainerBreakpoint>,
+        rules: Vec<ContainerQueryRule>,
+    ) -> Self {
+        Self { breakpoints, rules }
+    }
 }
 
 #[derive(Debug, Clone)]

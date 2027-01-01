@@ -786,11 +786,11 @@ pub(crate) fn assert_wake_parked(ui: &mut FretTester, context: &str) {
         ui.tree.admit_anim_frame_requests(root);
         ui.pump_until_settled().unwrap();
         let now_ns = ui.tree.frame_monotonic_ns();
-        let tree_demand = ui.tree.surface_wake_demand(root, now_ns).demand;
+        let tree_demand = ui.tree.surface_wake_demand(root, now_ns).demand();
         let base_demand = ui
             .base
             .surface_timer_wake_demand(&ui.tree, root, now_ns)
-            .demand;
+            .demand();
         match tree_demand.combine(base_demand) {
             WakeDemand::Parked => break,
             WakeDemand::OneShotDeadline { deadline_ns }
@@ -809,13 +809,13 @@ pub(crate) fn assert_wake_parked(ui: &mut FretTester, context: &str) {
     let tree_wake = ui.tree.surface_wake_demand(root, now_ns);
     let snapshot = ui.tree.surface_wake_snapshot(root, now_ns);
     assert_eq!(
-        tree_wake.demand,
+        tree_wake.demand(),
         WakeDemand::Parked,
         "{context}: UiTree wake demand did not park: {tree_wake:?} (now={now_ns}, snapshot={snapshot:?})"
     );
     let base_wake = ui.base.surface_timer_wake_demand(&ui.tree, root, now_ns);
     assert_eq!(
-        base_wake.demand,
+        base_wake.demand(),
         WakeDemand::Parked,
         "{context}: BaseRuntime timer wake demand did not park: {base_wake:?}"
     );

@@ -423,7 +423,7 @@ fn official_calendar_renders_exact_rows_and_range_preview() {
     cpu_preview::write(&ui, "calendar-range");
 
     let mut viewport = ViewportMetrics::new([392.0, 492.0]);
-    viewport.root_font_size *= 2.0;
+    viewport = viewport.with_root_font_size(viewport.root_font_size() * 2.0);
     ui.set_viewport(viewport);
     ui.settle(FRAME, 60).unwrap();
     cpu_preview::write(&ui, "calendar-text-scale-2");
@@ -886,7 +886,7 @@ export component Main() {{
             for width in [180.0, 200.0, 240.0] {
                 for scale in [1.0, 2.0] {
                     let mut viewport = ViewportMetrics::new([width, 1000.0]);
-                    viewport.root_font_size *= scale;
+                    viewport = viewport.with_root_font_size(viewport.root_font_size() * scale);
                     ui.set_viewport(viewport);
                     ui.settle(FRAME, 60).unwrap();
                     for (name, picker) in [("TimePicker", &single), ("DateTimePicker", &combined)] {
@@ -938,7 +938,7 @@ fn capture_narrow_time_picker_in_both_directions() {
         store,
     );
     let mut viewport = ViewportMetrics::new([220.0, 340.0]);
-    viewport.root_font_size *= 2.0;
+    viewport = viewport.with_root_font_size(viewport.root_font_size() * 2.0);
     ui.set_viewport(viewport);
     ui.settle(FRAME, 60).unwrap();
     fret_test::golden::CpuGoldenRenderer::default()
@@ -1022,7 +1022,7 @@ fn official_time_picker_routes_segments_and_slot_selection() {
 
     let size = [336.0, 330.0];
     let mut scaled = ViewportMetrics::new(size);
-    scaled.root_font_size *= 2.0;
+    scaled = scaled.with_root_font_size(scaled.root_font_size() * 2.0);
     ui.set_viewport(scaled);
     assert!(state.set_active_segment(TimeSegment::Meridiem));
     project(&mut ui, &mut picker, &state);

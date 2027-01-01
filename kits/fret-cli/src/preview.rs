@@ -1475,7 +1475,7 @@ fn render_entry(
     let mut paint_cache = PaintCache::new();
     let skin_suite = matches!(mode, RenderMode::SkinSuite);
     let mut draw_list = DrawList::new();
-    let [width, height] = viewport.size;
+    let [width, height] = viewport.size();
     let surface = UiSurface::Offscreen {
         width,
         height,
@@ -1644,7 +1644,7 @@ fn render_entry(
             root,
             probe.runtime.text,
             probe.runtime.draw_list,
-            viewport.root_font_size,
+            viewport.root_font_size(),
             options.scale,
             |node| {
                 probe
@@ -1670,7 +1670,7 @@ fn render_entry(
             file_uris: &file_uris,
             draw: probe.runtime.draw_list,
             bundle: candidate.bundle(),
-            root_font_size: viewport.root_font_size,
+            root_font_size: viewport.root_font_size(),
             text_scale: options.text_scale,
             audit_bounds: options.audit.then(|| Rect::new(0.0, 0.0, width, height)),
             check_contrast: !options.layout_only,

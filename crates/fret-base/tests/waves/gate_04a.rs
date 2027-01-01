@@ -1698,7 +1698,12 @@ fn independent_skin_projects_roles_selection_numeric_range_and_focus() {
     assert_eq!(editor.role, SemanticsRole::SpinButton);
     let numeric = editor.numeric.unwrap();
     assert_eq!(
-        (numeric.value, numeric.min, numeric.max, numeric.step),
+        (
+            numeric.value(),
+            numeric.min(),
+            numeric.max(),
+            numeric.step()
+        ),
         (12.0, 0.0, 100.0, 2.0)
     );
     assert_eq!(ui.tree.focused(), Some(selected));

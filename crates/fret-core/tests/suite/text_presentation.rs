@@ -276,15 +276,9 @@ fn middle_ellipsis_does_not_keep_half_of_a_styled_grapheme() {
     let prefix = "ᄀ";
     let grapheme = "가";
     let id = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "가MMMMMMZ".into(),
-            spans: vec![TextSpan {
-                range: prefix.len()..grapheme.len(),
-                size: Some(100.0),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("가MMMMMMZ".into()).with_spans(
+            vec![TextSpan::new(prefix.len()..grapheme.len()).with_size(Some(100.0))],
+        ))),
         NodeStyle::default(),
     );
     let key = (tree.id(), id);
@@ -343,18 +337,13 @@ fn a_centered_rich_span_shares_its_background_glyph_and_link_origin() {
     let mut tree = UiTree::new();
     let background = Color::from_srgb8(20, 75, 145, 255);
     let id = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "A  B C".into(),
-            spans: vec![TextSpan {
-                range: 3..4,
-                font_family: Some("Noto Sans".into()),
-                font_style: Some(FontStyle::Italic),
-                background_color: Some(background),
-                link_id: Some("letter-b".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("A  B C".into()).with_spans(vec![
+                TextSpan::new(3..4)
+                    .with_font_family(Some("Noto Sans".into()))
+                    .with_font_style(Some(FontStyle::Italic))
+                    .with_background_color(Some(background))
+                    .with_link_id(Some("letter-b".into())),
+            ]))),
         NodeStyle::default().with(|style| {
             style.width = Length::Px(160.0);
             style.height = Length::Px(60.0);
@@ -773,14 +762,8 @@ fn render_mode_properties_are_paint_only_and_propagate_to_every_pass() {
         &mut tree,
         id,
         TextStyle::default().with(|s| {
-            s.shadow = Some(TextShadow {
-                color: Color::BLACK,
-                offset: [1., 1.],
-            });
-            s.stroke = Some(TextStroke {
-                color: Color::BLACK,
-                width: 1.,
-            });
+            s.shadow = Some(TextShadow::new([1., 1.], Color::BLACK));
+            s.stroke = Some(TextStroke::new(1., Color::BLACK));
         }),
     );
     solve(&mut tree, &mut cache);
@@ -880,13 +863,13 @@ fn sparse_modifier_composes_and_respects_motion_and_node_lifetime() {
                 frequency: 0.25,
                 speed: 0.,
             });
-            s.text_modifier_range = Some(TextModifierRange {
-                start: 0.,
-                end: 1.,
-                progress: 0.5,
-                falloff: 0.,
-                unit: TextModifierUnit::Char,
-            });
+            s.text_modifier_range = Some(TextModifierRange::new(
+                0.,
+                1.,
+                0.,
+                0.5,
+                TextModifierUnit::Char,
+            ));
         }),
     );
     let list = draw(&tree, id, &mut cache);

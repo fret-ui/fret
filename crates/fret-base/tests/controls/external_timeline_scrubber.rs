@@ -126,20 +126,14 @@ impl TimelineScrubber {
             let mut projection = Projection::default();
             projection.pseudo = pseudo;
             projection.scrubbing = self.port.draft_phase() == Some(fret_base::DraftPhase::Editing);
-            projection.semantics = ControlSemantics {
-                numeric: Some(SemanticsNumeric {
-                    value,
-                    min: 0.0,
-                    max: 100.0,
-                    step: 1.0,
-                }),
-                actions: if view.writable() {
+            projection.semantics = ControlSemantics::default().with(|semantics| {
+                semantics.numeric = Some(SemanticsNumeric::new(value, 0.0, 100.0, 1.0));
+                semantics.actions = if view.writable() {
                     SemanticsActions::SET_VALUE
                 } else {
                     SemanticsActions::empty()
-                },
-                ..Default::default()
-            };
+                };
+            });
             projection
         };
         assert!(self.projector.project_part(
@@ -631,7 +625,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
     mount.flush(&mut tree, &mut store).unwrap();
     scrubber.sync(&mut tree, &mut store, &mut mount);
     assert_eq!(
-        tree.semantic_node(handle).unwrap().numeric.unwrap().value,
+        tree.semantic_node(handle).unwrap().numeric.unwrap().value(),
         44.0
     );
     assert_eq!(scrubber.port.revision(), revision);

@@ -22,13 +22,13 @@ pub fn mobile_frame(
     mut environment: SurfaceEnvironment,
     flush: impl FnOnce(&mut UiSurfaceRuntime<'_>) -> Result<(), BlueprintError>,
 ) -> Result<SurfaceFrameResult, BlueprintError> {
-    let root_font_size = environment.viewport.root_font_size;
+    let root_font_size = environment.viewport.root_font_size();
     environment.viewport = mapping.into();
-    environment.viewport.root_font_size = root_font_size;
+    environment.viewport = environment.viewport.with_root_font_size(root_font_size);
     environment.dpi = mapping.dpi();
     environment.scale = mapping.scale();
     input = input.with_mapping(unobscured_mapping(mapping, environment.keyboard_inset()));
-    input.viewport.root_font_size = root_font_size;
+    input.viewport = input.viewport.with_root_font_size(root_font_size);
     if let Some(clock) = input.clock() {
         runtime = runtime.with_clock(clock);
     }

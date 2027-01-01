@@ -590,7 +590,7 @@ fn objective_status_and_damage_meters_publish_clamped_values() {
             .find(|node| node.role == role && node.label.as_deref() == Some(label))
             .and_then(|node| node.numeric)
             .expect("named numeric range")
-            .value
+            .value()
     };
     for (urgency, progress, status, value) in [
         (0_u64, -1.0, "In progress", 0.0),

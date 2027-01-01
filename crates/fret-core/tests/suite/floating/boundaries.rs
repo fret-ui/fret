@@ -24,16 +24,16 @@ fn panel_collision_flips_inside_the_presentation_clip() {
             .unwrap();
         let mut request = overlay(&tree, host, Layer::new(popup, LayerKind::Persistent));
         let mut spec = floating(anchor);
-        spec.policy = spec.policy.with_collision(CollisionPolicy::FlipShift);
-        spec.reference_visibility = Some(ReferenceVisibilityPolicy::Report);
-        request.floating = Some(spec);
+        spec = spec.with_policy(spec.policy().with_collision(CollisionPolicy::FlipShift));
+        spec = spec.with_reference_visibility(Some(ReferenceVisibilityPolicy::Report));
+        request = request.with_floating(spec);
         tree.open_presentation(request).unwrap();
         tree.layout(pass(root));
 
         let placed = tree.layer_placement(popup).unwrap();
         assert_eq!(placed.side, side);
         assert_eq!(placed.bounds, Rect::new(65.0, y, 38.0, 28.0));
-        assert!(!placed.visibility().reference_hidden);
+        assert!(!placed.visibility().reference_hidden());
         assert_eq!(tree.hit_test(root, [66.0, y + 1.0]), Some(popup));
     }
 }
@@ -63,15 +63,15 @@ fn reference_visibility_tracks_scroll_clipping_independently_of_panel_collision(
         layer.placement_size = PlacementSize::MATCH_ANCHOR_WIDTH;
         let mut request = overlay(&tree, host, layer);
         let mut spec = floating(anchor);
-        spec.policy = spec.policy.with_collision(CollisionPolicy::Shift);
-        spec.measurement = MeasurementPolicy::FitAvailable;
-        spec.reference_visibility = Some(policy);
-        request.floating = Some(spec);
+        spec = spec.with_policy(spec.policy().with_collision(CollisionPolicy::Shift));
+        spec = spec.with_measurement(MeasurementPolicy::FitAvailable);
+        spec = spec.with_reference_visibility(Some(policy));
+        request = request.with_floating(spec);
         let opening = tree.open_presentation(request).unwrap();
         tree.layout(pass(root));
         let placed = tree.layer_placement(popup).unwrap();
         assert_eq!(placed.bounds, Rect::new(90.0, 80.0, 32.0, 24.0));
-        assert!(!placed.visibility().reference_hidden);
+        assert!(!placed.visibility().reference_hidden());
 
         assert!(tree.set_scroll_offset(scroll, [0.0, 32.0]));
         tree.layout(pass(root));
@@ -81,7 +81,7 @@ fn reference_visibility_tracks_scroll_clipping_independently_of_panel_collision(
         );
         let partial = tree.layer_placement(popup).unwrap();
         assert_eq!(partial.bounds, Rect::new(90.0, 48.0, 32.0, 24.0));
-        assert!(!partial.visibility().reference_hidden);
+        assert!(!partial.visibility().reference_hidden());
 
         assert!(tree.set_scroll_offset(scroll, [0.0, 46.0]));
         tree.layout(pass(root));
@@ -92,7 +92,7 @@ fn reference_visibility_tracks_scroll_clipping_independently_of_panel_collision(
                 tree.layer_placement(popup)
                     .unwrap()
                     .visibility()
-                    .reference_hidden,
+                    .reference_hidden(),
                 policy == Report
             ),
             Suspend => {
@@ -123,10 +123,8 @@ fn side_arrow_rotates_its_measured_box_and_clears_on_close() {
     let arrow = child(&mut tree, popup, [0.0, 0.0, 12.0, 6.0]);
     let mut layer = Layer::new(popup, LayerKind::Popover);
     layer.arrow = Some(arrow);
-    let mut spec = floating(anchor);
-    spec.policy.placement = Some(fret_core::layout::AnchorPlacement::EndStart);
-    let mut request = fret_core::behaviors::OpenPresentation::surface(root, layer);
-    request.floating = Some(spec);
+    let spec = floating(anchor).with_placement(Some(fret_core::layout::AnchorPlacement::EndStart));
+    let request = fret_core::behaviors::OpenPresentation::surface(root, layer).with_floating(spec);
     tree.open_presentation(request).unwrap();
     tree.layout(pass(root));
     let bounds = tree.visual_bounds(arrow).unwrap();
@@ -156,8 +154,8 @@ fn clearing_anchor_removes_only_the_arrow_projection() {
     let authored = tree.local_affine(arrow).unwrap();
     let mut layer = Layer::new(popup, LayerKind::Persistent);
     layer.arrow = Some(arrow);
-    let mut request = overlay(&tree, super::fixtures::host(&tree, root, panel), layer);
-    request.floating = Some(floating(anchor));
+    let request = overlay(&tree, super::fixtures::host(&tree, root, panel), layer)
+        .with_floating(floating(anchor));
     let opening = tree.open_presentation(request).unwrap();
     tree.layout(pass(root));
     assert!(tree.state_attr(arrow, "data-side").is_some());

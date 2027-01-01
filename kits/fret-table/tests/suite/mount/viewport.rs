@@ -294,7 +294,7 @@ fn million_rows_keep_reconciliation_and_nearby_navigation_window_bounded() {
             token,
             Modifiers::default()
         ));
-        assert!(ui.tree.set_focus_in(surface, token.occupant().node));
+        assert!(ui.tree.set_focus_in(surface, token.occupant().node()));
         assert!(table.handle_row_key(
             &mut ui.tree,
             &window,

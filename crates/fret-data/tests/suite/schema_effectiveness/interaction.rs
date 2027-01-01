@@ -57,13 +57,12 @@ export component Main() {
     scene.tree.set_text_clear_target(clear, Some(field));
     scene.tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            remember_last: true,
-            return_focus: Some(opener),
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+            scope.remember_last = true;
+            scope.return_focus = Some(opener);
+        })),
     );
     scene
         .tree
@@ -134,10 +133,9 @@ export component Main() {
 
     scene.tree.set_nav_neighbors(
         below,
-        Some(NavNeighbors {
-            down_right: NavTarget::Node(peer),
-            ..Default::default()
-        }),
+        Some(
+            NavNeighbors::default().with(|neighbors| neighbors.down_right = NavTarget::Node(peer)),
+        ),
     );
     assert!(scene.dispatch(navigate(NavDirection::DownRight)).consumed);
     assert_eq!(scene.tree.focused(), Some(peer));

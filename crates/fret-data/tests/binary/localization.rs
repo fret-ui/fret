@@ -253,13 +253,13 @@ fn borrowed_runtime_requests_override_domains_attributes_scalars_and_inline_orde
             panic!("rich text")
         };
         assert_eq!(
-            rich.inline_boxes
+            rich.inline_boxes()
                 .iter()
                 .map(|slot| slot.id)
                 .collect::<Vec<_>>(),
             slots
         );
-        assert!(!rich.text.contains("discard"));
+        assert!(!rich.text().contains("discard"));
         let expected_library = match next {
             1 | 4 | 5 => "组件",
             2 => "مكتبة",
@@ -314,7 +314,7 @@ fn pseudo_localizer_intercepts_binary_text_and_preserves_rich_inline_slots() {
         panic!("rich text")
     };
     assert_eq!(
-        rich.inline_boxes
+        rich.inline_boxes()
             .iter()
             .map(|slot| slot.id)
             .collect::<Vec<_>>(),

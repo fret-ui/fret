@@ -110,13 +110,13 @@ impl Grid {
         let event = tree.take_spring_load_matching(|event| {
             self.slots
                 .targets
-                .get(&event.target.node)
+                .get(&event.target.node())
                 .is_some_and(|resident| {
                     resident.token.occupant() == event.target
                         && self.slots.spring_targets.contains_key(&resident.tile.slot)
                 })
         })?;
-        let resident = self.slots.targets.get(&event.target.node)?;
+        let resident = self.slots.targets.get(&event.target.node())?;
         self.slots.resident_occupant(tree, resident)?;
         Some((resident.tile.slot.clone(), event))
     }
@@ -424,7 +424,7 @@ impl Grid {
                             !tree.can_interact_for_seat(
                                 surface,
                                 seat,
-                                occupant.node,
+                                occupant.node(),
                                 Interaction::Edit,
                             )
                         })
@@ -525,8 +525,8 @@ impl Grid {
         };
         let surface = tree.interaction_root(parent);
         if let Some(occupant) = self.slots.item_occupant(tree, key, location.place) {
-            return NodeEligibility::projects_semantics(tree.semantic_flags(occupant.node))
-                && tree.can_interact_for_seat(surface, seat, occupant.node, Interaction::Edit);
+            return NodeEligibility::projects_semantics(tree.semantic_flags(occupant.node()))
+                && tree.can_interact_for_seat(surface, seat, occupant.node(), Interaction::Edit);
         }
         self.node(&GridSlot::Item(key.clone())).is_none()
             && tree.can_interact_for_seat(surface, seat, parent, Interaction::Edit)

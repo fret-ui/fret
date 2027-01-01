@@ -129,10 +129,7 @@ fn an_unblocking_popover_accepts_accesskit_actions_above_a_trapped_modal_or_menu
         let blocked = spawn_input(&mut tree, modal, "behind");
         tree.set_focus_scope(
             modal,
-            Some(FocusScope {
-                trap: true,
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| scope.trap = true)),
         );
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
@@ -361,12 +358,11 @@ fn submenu_layers_follow_their_logical_menu_item_in_incremental_updates() {
 
     tree.set_control_semantics(
         trigger,
-        Some(ControlSemantics {
-            role: SemanticsRole::MenuItem,
-            aria_disabled: true,
-            controls: vec![submenu],
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::MenuItem;
+            semantics.aria_disabled = true;
+            semantics.controls = vec![submenu];
+        })),
     );
     assert_eq!(tree.focused(), Some(item));
     let disabled_ancestor = update(&mut bridge, &tree, root, &mut text);

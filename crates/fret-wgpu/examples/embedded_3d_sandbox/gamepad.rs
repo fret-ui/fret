@@ -328,17 +328,14 @@ mod tests {
         );
         tree.set_nav_neighbors(
             a,
-            Some(NavNeighbors {
-                right: NavTarget::Action(ActionId(7)),
-                ..Default::default()
-            }),
+            Some(
+                NavNeighbors::default()
+                    .with(|neighbors| neighbors.right = NavTarget::Action(ActionId(7))),
+            ),
         );
         tree.set_nav_neighbors(
             c,
-            Some(NavNeighbors {
-                right: NavTarget::Block,
-                ..Default::default()
-            }),
+            Some(NavNeighbors::default().with(|neighbors| neighbors.right = NavTarget::Block)),
         );
         let mut pads = Gamepads::default();
         assert!(!sample(&mut pads, &mut tree, root, XBOX, 0));

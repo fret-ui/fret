@@ -123,7 +123,7 @@ fn popup_hops_follow_the_modal_opener_chain_and_each_opening() {
     // invalidates every hop credential in it.
     assert_ne!(
         tree.retire_occupant(p_opener),
-        Some(p_hop.logical_opener().epoch)
+        Some(p_hop.logical_opener().epoch())
     );
     assert_eq!(tree.layer_open_generation(p), None);
     assert_eq!(tree.layer_open_generation(q), None);

@@ -86,10 +86,10 @@ fn world_panel_keeps_portal_paint_and_input_local_and_yields_to_nearer_scene_dep
         )
         .expect("procedural anchor near the right edge");
     let layer = Layer::new(popup, LayerKind::Popover).with(|layer| {
-        layer.placement = Some(Placement {
-            adjustments: PlacementAdjustments::empty(),
-            ..Placement::default()
-        });
+        layer.placement = Some(
+            Placement::default()
+                .with(|placement| placement.adjustments = PlacementAdjustments::empty()),
+        );
     });
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::portal_panel(

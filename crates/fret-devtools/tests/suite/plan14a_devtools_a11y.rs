@@ -123,12 +123,7 @@ fn elements_details_track_live_semantics_and_redact_inherited_secrets() {
                 semantics.description = Some("Signal level".into());
                 semantics.actions = SemanticsActions::INCREMENT | SemanticsActions::SET_VALUE;
                 semantics.value = Some("Sensitive text".into());
-                semantics.numeric = Some(SemanticsNumeric {
-                    value,
-                    min: 0.0,
-                    max: 10.0,
-                    step: 0.5,
-                });
+                semantics.numeric = Some(SemanticsNumeric::new(value, 0.0, 10.0, 0.5));
             })))
             .unwrap();
     };

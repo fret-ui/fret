@@ -34,7 +34,7 @@ fn visual_qa_password_input_symmetric_inset() {
         );
         settle(&mut ui);
         let password_frame = keyed(&ui, "password_frame");
-        let frame = ui.tree.box_model(password_frame).unwrap().padding;
+        let frame = ui.tree.box_model(password_frame).unwrap().padding();
         let submit = only(
             &ui,
             Finder::Label("Submit")
@@ -147,10 +147,14 @@ fn visual_qa_password_input_zero_plaintext_audit() {
     let label = keyed(&ui, "field_label");
     let description = keyed(&ui, "field_hint");
     let public = ui.snapshot();
-    let editor = public.nodes().iter().find(|node| node.id == input).unwrap();
-    assert!(editor.semantics.flags.contains(SemanticsFlags::SECRET));
-    assert_eq!(editor.semantics.labelled_by, Some(label));
-    assert_eq!(editor.semantics.described_by, Some(description));
+    let editor = public
+        .nodes()
+        .iter()
+        .find(|node| node.id() == input)
+        .unwrap();
+    assert!(editor.semantics().flags.contains(SemanticsFlags::SECRET));
+    assert_eq!(editor.semantics().labelled_by, Some(label));
+    assert_eq!(editor.semantics().described_by, Some(description));
     assert!(!format!("{public:?}").contains(SENTINEL));
     assert!(!format!("{:?}", ui.tree.snapshot(SnapshotMode::Inspector)).contains(SENTINEL));
     check_a11y_invariants(&public).unwrap();

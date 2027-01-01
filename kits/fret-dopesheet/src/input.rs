@@ -212,7 +212,7 @@ impl DopesheetInput {
     ) -> Result<DopesheetOutcome> {
         self.handle(
             session,
-            tree.bounds(pane.node).unwrap_or_default(),
+            tree.bounds(pane.node()).unwrap_or_default(),
             None,
             Some((tree, pane)),
             event,
@@ -434,13 +434,13 @@ fn pane_access(
     {
         return None;
     }
-    let root = tree.interaction_root(id.node);
-    if tree.can_interact_for_seat(root, seat, id.node, Interaction::Edit) {
+    let root = tree.interaction_root(id.node());
+    if tree.can_interact_for_seat(root, seat, id.node(), Interaction::Edit) {
         return Some(PaneAccess { editable: true });
     }
     // Pending drags are mutations even before they acquire a preview lease.
     (!s.view().has_active_mutation()
-        && tree.can_interact_for_seat(root, seat, id.node, Interaction::Activate))
+        && tree.can_interact_for_seat(root, seat, id.node(), Interaction::Activate))
     .then_some(PaneAccess { editable: false })
 }
 
@@ -488,12 +488,12 @@ fn route(
         transform: None,
     };
     if let Some((tree, id)) = tree {
-        let Some(mapped) = tree.layout_point(id.node, point) else {
+        let Some(mapped) = tree.layout_point(id.node(), point) else {
             return blur(s);
         };
         point = mapped;
         if s.capture.is_some() || matches!(event, InputEvent::PointerDown { .. }) {
-            let Some(transform) = tree.world_homography(id.node) else {
+            let Some(transform) = tree.world_homography(id.node()) else {
                 return blur(s);
             };
             layout.transform = Some((id, transform));

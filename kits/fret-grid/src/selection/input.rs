@@ -44,13 +44,7 @@ impl Grid {
             self.selection.revision = self.selection.revision.wrapping_add(1);
         }
         self.selection.intended = true;
-        self.set_selection_anchor(
-            seat,
-            SeatSelectionCursor {
-                anchor: key.clone(),
-                range_head: key,
-            },
-        );
+        self.set_selection_anchor(seat, SeatSelectionCursor::new(key.clone(), key));
     }
 
     /// Routes selection and navigation after core dispatch. Forward pointer presses as well as
@@ -91,13 +85,13 @@ impl Grid {
         surface: NodeId,
         request: SemanticActionRequest,
     ) -> bool {
-        if request.action != SemanticsActions::ACTIVATE
-            || tree.semantics_id(request.target) != request.semantics_id
-            || !tree.semantic_action_allowed(surface, request.target, request.action)
+        if request.action() != SemanticsActions::ACTIVATE
+            || tree.semantics_id(request.target()) != request.semantics_id()
+            || !tree.semantic_action_allowed(surface, request.target(), request.action())
         {
             return false;
         }
-        let Some(key) = self.resident_item(tree, request.target).cloned() else {
+        let Some(key) = self.resident_item(tree, request.target()).cloned() else {
             return false;
         };
         let seat = SeatId::PRIMARY;
@@ -147,13 +141,13 @@ impl Grid {
                 ..
             }) = captured.filter(|press| {
                 press.scope == self.selection.scope
-                    && press.occupant.node == node
+                    && press.occupant.node() == node
                     && press.occupant.is_live_in(tree)
             })
             else {
                 return false;
             };
-            let Some(key) = self.resident_item(tree, pressed.node).cloned() else {
+            let Some(key) = self.resident_item(tree, pressed.node()).cloned() else {
                 return false;
             };
             let op = self.click_op(modifiers);
@@ -461,17 +455,14 @@ impl Grid {
             if selection
                 .core
                 .cursor(seat)
-                .and_then(|cursor| cursor.anchor.as_ref())
+                .and_then(|cursor| cursor.anchor())
                 .is_none()
                 && let Some(active) = selection.active.get(&seat)
                 && items.eligibility(&active.key).is_selectable()
             {
                 selection.core.set_cursor(
                     seat,
-                    SeatSelectionCursor {
-                        anchor: Some(active.key.clone()),
-                        range_head: None,
-                    },
+                    SeatSelectionCursor::new(Some(active.key.clone()), None),
                 );
             }
         }
@@ -554,10 +545,7 @@ impl Grid {
         self.selection.intended = true;
         self.set_selection_anchor(
             seat,
-            SeatSelectionCursor {
-                anchor: endpoint.clone(),
-                range_head: endpoint.clone(),
-            },
+            SeatSelectionCursor::new(endpoint.clone(), endpoint.clone()),
         );
         if let Some(key) = endpoint {
             self.set_cursor_for_seat(seat, key);

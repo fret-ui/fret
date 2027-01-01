@@ -206,8 +206,8 @@ export component Main() {{
             else {
                 panic!("expected typed focus request in {activation} mode");
             };
-            assert_eq!(focus.target, target);
-            assert_eq!(focus.action, SemanticsActions::FOCUS);
+            assert_eq!(focus.target(), target);
+            assert_eq!(focus.action(), SemanticsActions::FOCUS);
             let result = ui.base.dispatch_semantic_detailed(
                 &mut ui.tree,
                 &mut ui.store,

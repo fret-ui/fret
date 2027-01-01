@@ -556,7 +556,7 @@ impl BaseRuntime {
         let lease = press.lease;
         if (collection.content != Some(capture.target)
             && collection.parts.trigger != Some(capture.target))
-            || lease.owner().node != capture.target
+            || lease.owner().node() != capture.target
             || !lease.matches_input(route)
             || lease.is_stale_termination(input.tree, route)
         {
@@ -1506,7 +1506,7 @@ impl BaseRuntime {
                 && request.open
                 && request.origin.seat() == seat
                 && request.origin.is_on_surface(input.surface)
-                && request.is_live(input.tree, owner.node)
+                && request.is_live(input.tree, owner.node())
                 && request.typeahead_focus_is_current(input.tree)
                 && request.has_typeahead()
             {
@@ -1664,7 +1664,7 @@ impl Collection {
         let Some(press) = self.select_press.as_ref() else {
             return false;
         };
-        if !press.trigger.is_live_in(tree) || self.parts.trigger != Some(press.trigger.node) {
+        if !press.trigger.is_live_in(tree) || self.parts.trigger != Some(press.trigger.node()) {
             return false;
         }
         match press.binding {
@@ -1680,7 +1680,7 @@ impl Collection {
             SelectPressBinding::Attached(opening) => {
                 self.open.presented
                     && self.opening_seat == press.seat
-                    && self.content == Some(press.lease.owner().node)
+                    && self.content == Some(press.lease.owner().node())
                     && current_opening == Some(opening)
             }
         }
@@ -1697,7 +1697,7 @@ impl Collection {
         };
         let matched = self.open.presented
             && press.trigger.is_live_in(tree)
-            && self.parts.trigger == Some(press.trigger.node)
+            && self.parts.trigger == Some(press.trigger.node())
             && self.opening_seat == press.seat
             && press.lease.is_pointer_live(tree)
             && press.lease.has_capture(tree)

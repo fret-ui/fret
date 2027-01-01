@@ -26,10 +26,7 @@ fn pointer_traps_follow_the_device_seat_and_modal_shields_apply_to_both() {
     let outside = child(&mut tree, root, 60.0);
     tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
     );
     tree.set_click_action(outside, Some(ActionId(11)));
     let devices = [InputDeviceId(1), InputDeviceId(2)];
@@ -237,10 +234,10 @@ fn explicit_keys_resolve_inside_the_originating_focus_scope() {
     }
     tree.set_nav_neighbors(
         from,
-        Some(NavNeighbors {
-            right: NavTarget::Key("next".into()),
-            ..Default::default()
-        }),
+        Some(
+            NavNeighbors::default()
+                .with(|neighbors| neighbors.right = NavTarget::Key("next".into())),
+        ),
     );
     assert!(tree.set_focus_for_seat(root, P2, from));
 
@@ -273,10 +270,7 @@ fn explicit_links_respect_nested_scope_boundaries() {
     ] {
         tree.set_nav_neighbors(
             from,
-            Some(NavNeighbors {
-                right,
-                ..Default::default()
-            }),
+            Some(NavNeighbors::default().with(|neighbors| neighbors.right = right)),
         );
         assert!(tree.set_focus_for_seat(root, P2, from));
         assert_eq!(
@@ -299,18 +293,15 @@ fn explicit_links_follow_disabled_neighbors_and_cycles_fall_back_to_geometry() {
     tree.set_pseudo_state(disabled, PseudoState::DISABLED, true);
     tree.set_nav_neighbors(
         from,
-        Some(NavNeighbors {
-            right: NavTarget::Action(ActionId(6)),
-            ..Default::default()
-        }),
+        Some(
+            NavNeighbors::default()
+                .with(|neighbors| neighbors.right = NavTarget::Action(ActionId(6))),
+        ),
     );
     for (link, expected) in [(linked, linked), (from, nearer)] {
         tree.set_nav_neighbors(
             disabled,
-            Some(NavNeighbors {
-                right: NavTarget::Node(link),
-                ..Default::default()
-            }),
+            Some(NavNeighbors::default().with(|neighbors| neighbors.right = NavTarget::Node(link))),
         );
         assert!(tree.set_focus_for_seat(root, P2, from));
         assert_eq!(
@@ -335,10 +326,7 @@ fn two_gamepads_navigate_and_activate_independent_traps_in_one_tree() {
     for panel in [left, right] {
         tree.set_focus_scope(
             panel,
-            Some(FocusScope {
-                trap: true,
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| scope.trap = true)),
         );
     }
     let a = child(&mut tree, left, 0.0);
@@ -356,18 +344,17 @@ fn two_gamepads_navigate_and_activate_independent_traps_in_one_tree() {
     }
     tree.set_nav_neighbors(
         a,
-        Some(NavNeighbors {
-            right: NavTarget::Action(ActionId(10)),
-            ..Default::default()
-        }),
+        Some(
+            NavNeighbors::default()
+                .with(|neighbors| neighbors.right = NavTarget::Action(ActionId(10))),
+        ),
     );
     tree.set_nav_neighbors(
         c,
-        Some(NavNeighbors {
-            right: NavTarget::Block,
-            down: NavTarget::Node(d),
-            ..Default::default()
-        }),
+        Some(NavNeighbors::default().with(|neighbors| {
+            neighbors.right = NavTarget::Block;
+            neighbors.down = NavTarget::Node(d);
+        })),
     );
 
     let blocked = tree.dispatch(root, navigate(P2, NavDirection::Right), Default::default());
@@ -458,10 +445,7 @@ fn axis_trap_contains_fallback_and_forward_focus_uses_a_live_descendant() {
     tree.set_forward_focus(wrapper, Some(NavTarget::Action(ActionId(16))));
     tree.set_nav_neighbors(
         from,
-        Some(NavNeighbors {
-            right: NavTarget::Node(wrapper),
-            ..Default::default()
-        }),
+        Some(NavNeighbors::default().with(|neighbors| neighbors.right = NavTarget::Node(wrapper))),
     );
     tree.set_nav_trap(panel, NavTrap::HORIZONTAL);
     assert!(tree.set_focus_for_seat(root, P2, from));
@@ -543,12 +527,7 @@ fn removal_skips_a_recovery_wrapper_that_would_forward_back_into_the_removed_sub
     let wrapper = child(&mut tree, root, 0.0);
     let old = child(&mut tree, wrapper, 0.0);
     let fallback = child(&mut tree, root, 40.0);
-    tree.set_focus_recovery(
-        old,
-        FocusRecovery {
-            target: Some(wrapper),
-        },
-    );
+    tree.set_focus_recovery(old, FocusRecovery::new(Some(wrapper)));
     tree.set_forward_focus(wrapper, Some(NavTarget::Node(old)));
     assert!(tree.set_focus_for_seat(root, P2, old));
 
@@ -610,10 +589,7 @@ fn a_forwarded_child_uses_its_wrappers_position_in_explicit_tab_order() {
     tree.set_forward_focus(wrapper, Some(NavTarget::Node(target)));
     tree.set_focus_scope(
         root,
-        Some(FocusScope {
-            tab_order: vec![before, wrapper, after],
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.tab_order = vec![before, wrapper, after])),
     );
     assert!(tree.set_focus_in(root, before));
     for (shift, expected) in [
@@ -800,12 +776,7 @@ fn modal_stack_restores_each_seat_and_removal_recovers_only_the_affected_focus()
     let a = child(&mut tree, root, 0.0);
     let b = child(&mut tree, root, 40.0);
     let fallback = child(&mut tree, root, 80.0);
-    tree.set_focus_recovery(
-        b,
-        FocusRecovery {
-            target: Some(fallback),
-        },
-    );
+    tree.set_focus_recovery(b, FocusRecovery::new(Some(fallback)));
     assert!(tree.set_focus_for_seat(root, P1, a));
     assert!(tree.set_focus_for_seat(root, P2, b));
     let lower = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -1373,12 +1344,7 @@ fn held_navigation_follows_intentional_focus_but_stops_at_recovery() {
         assert_eq!(tree.focused_for_seat(P2), Some(c));
         tree.set_pseudo_state(b, PseudoState::DISABLED, true);
         assert_eq!(tree.gamepad_axis(P2, axis), 1.0);
-        tree.set_focus_recovery(
-            c,
-            FocusRecovery {
-                target: Some(recovery),
-            },
-        );
+        tree.set_focus_recovery(c, FocusRecovery::new(Some(recovery)));
         tree.set_pseudo_state(c, PseudoState::DISABLED, true);
         assert_eq!(tree.focused_for_seat(P2), Some(recovery));
         assert_eq!(tree.gamepad_axis(P2, axis), 0.0);

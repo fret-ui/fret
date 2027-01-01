@@ -164,7 +164,7 @@ fn thumb_value(mock: &AutoMock) -> f64 {
         .unwrap()
         .numeric
         .unwrap()
-        .value
+        .value()
 }
 
 fn edit_trace(mock: &AutoMock) -> Vec<(EditPhase, TransactionId)> {

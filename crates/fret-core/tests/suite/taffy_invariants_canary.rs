@@ -235,12 +235,12 @@ fn grid_tracks(tracks: &[TrackSize]) -> Vec<GridTemplateComponent<String>> {
     tracks
         .iter()
         .map(|track| {
-            let min = match track.min {
+            let min = match track.min() {
                 GridMin::Length(Length::Auto) => MinTrackSizingFunction::auto(),
                 GridMin::Length(Length::Px(px)) => MinTrackSizingFunction::length(px),
                 _ => unreachable!("single-cell tracks use automatic or fixed minima"),
             };
-            let max = match track.max {
+            let max = match track.max() {
                 GridMax::Length(Length::Auto) => MaxTrackSizingFunction::auto(),
                 GridMax::Fraction(fr) => MaxTrackSizingFunction::fr(fr),
                 _ => unreachable!("single-cell tracks use automatic or fractional maxima"),
@@ -540,12 +540,11 @@ fn probe_6_aspect_ratio_floor_locks_both_axes_and_grid_tracks_stretch() {
     ] {
         let mut known = [None; 2];
         derive_aspect_ratio_known_dimensions(
-            AspectRatioSizing {
-                ratio: Some(ratio),
-                external_axis: axis,
-                padding_border_auto: 24.0,
-                ..Default::default()
-            },
+            AspectRatioSizing::default().with(|sizing| {
+                sizing.ratio = Some(ratio);
+                sizing.external_axis = axis;
+                sizing.padding_border_auto = 24.0;
+            }),
             available,
             &mut known,
         );

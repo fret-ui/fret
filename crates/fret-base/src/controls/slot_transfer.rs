@@ -116,7 +116,7 @@ struct SlotOccupant {
 
 impl SlotOccupant {
     fn node(&self) -> NodeId {
-        self.identity.node
+        self.identity.node()
     }
 
     fn is_current(&self, tree: &UiTree, keys: &FxHashMap<NodeId, RowKey>, root: NodeId) -> bool {
@@ -874,7 +874,7 @@ impl SlotTransfer {
                                 drag.accepts_release(
                                     input.pointer_route(),
                                     input.capture_before,
-                                    drag.owner().node,
+                                    drag.owner().node(),
                                 )
                             })
                     });

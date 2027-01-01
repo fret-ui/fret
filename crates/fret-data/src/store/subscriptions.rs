@@ -364,8 +364,8 @@ impl DataStore {
                 if !request.is_live(tree) {
                     return false;
                 }
-                if surface.is_none_or(|surface| surface == request.surface.node)
-                    && tree.has_settled_surface_layout(request.surface.node)
+                if surface.is_none_or(|surface| surface == request.surface.node())
+                    && tree.has_settled_surface_layout(request.surface.node())
                 {
                     ready.push(*request);
                     false

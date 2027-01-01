@@ -207,9 +207,9 @@ fn password_projections_are_invariant_under_native_accessibility_edits() {
                 snapshot
                     .nodes()
                     .iter()
-                    .find(|node| node.id == password)
+                    .find(|node| node.id() == password)
                     .unwrap()
-                    .semantics
+                    .semantics()
                     .value
                     .is_none()
             );

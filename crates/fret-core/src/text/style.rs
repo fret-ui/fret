@@ -12,11 +12,19 @@ pub type FontVariationSettings = SmallVec<[([u8; 4], f32); 2]>;
 
 /// An offset copy of glyph ink painted underneath the text.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct TextShadow {
     /// Horizontal and vertical displacement in logical pixels.
     pub offset: [f32; 2],
     /// Ink of the offset glyphs.
     pub color: Color,
+}
+
+impl TextShadow {
+    /// Pairs a logical shadow offset with its ink.
+    pub const fn new(offset: [f32; 2], color: Color) -> Self {
+        Self { offset, color }
+    }
 }
 
 impl Default for TextShadow {
@@ -30,11 +38,19 @@ impl Default for TextShadow {
 
 /// Outline drawn around the shaped glyphs.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct TextStroke {
     /// Full outline thickness in logical pixels.
     pub width: f32,
     /// Ink of the glyph outline.
     pub color: Color,
+}
+
+impl TextStroke {
+    /// Pairs a logical stroke width with its ink.
+    pub const fn new(width: f32, color: Color) -> Self {
+        Self { width, color }
+    }
 }
 
 impl Default for TextStroke {

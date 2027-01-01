@@ -95,15 +95,9 @@ fn explicit_emoji_family_precedes_the_generic_color_families() {
     let shape = |cache: &mut TextLayoutCache, span_family: Option<&str>| {
         let glyphs = rich_glyphs(
             cache,
-            RichText {
-                text: "😀".into(),
-                spans: vec![TextSpan {
-                    range: 0..4,
-                    font_family: span_family.map(Into::into),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
+            RichText::new("😀".into()).with_spans(vec![
+                TextSpan::new(0..4).with_font_family(span_family.map(Into::into)),
+            ]),
             None,
         );
         assert_eq!(glyphs.len(), 1);
@@ -123,15 +117,9 @@ fn japanese_span_uses_regional_fallback_before_the_paragraphs_authored_han_face(
     cache.set_fallback_families(CjkLocale::Ja, &["Japanese Han"]);
     let glyphs = rich_glyphs_with_family(
         &mut cache,
-        RichText {
-            text: "丁 A丁".into(),
-            spans: vec![TextSpan {
-                range: 4..8,
-                font_family: Some("Latin".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
+        RichText::new("丁 A丁".into()).with_spans(vec![
+            TextSpan::new(4..8).with_font_family(Some("Latin".into())),
+        ]),
         Some("ja-JP"),
         Some("Paragraph Han, Latin"),
     );
@@ -159,15 +147,9 @@ fn generic_span_uses_regional_faces_from_the_same_cache() {
         .set_generic_families(GenericFamily::SansSerif, std::iter::once(shared));
     cache.set_fallback_families(CjkLocale::ZhHans, &["Chinese Han"]);
     cache.set_fallback_families(CjkLocale::Ja, &["Japanese Han"]);
-    let rich = RichText {
-        text: "丁".into(),
-        spans: vec![TextSpan {
-            range: 0.."丁".len(),
-            font_family: Some("sans-serif".into()),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
+    let rich = RichText::new("丁".into()).with_spans(vec![
+        TextSpan::new(0.."丁".len()).with_font_family(Some("sans-serif".into())),
+    ]);
     for (locale, expected) in [
         (Some("zh-CN"), chinese),
         (Some("ja-JP"), japanese),
@@ -209,16 +191,11 @@ fn family_local_features_apply_to_span_subsets_that_exclude_space() {
         let shape = |cache: &mut TextLayoutCache, value| {
             rich_glyphs(
                 cache,
-                RichText {
-                    text: "ffi".into(),
-                    spans: vec![TextSpan {
-                        range: 0..3,
-                        font_family: Some("Letters Only".into()),
-                        font_features: Some([(tag, value)].into_iter().collect()),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                },
+                RichText::new("ffi".into()).with_spans(vec![
+                    TextSpan::new(0..3)
+                        .with_font_family(Some("Letters Only".into()))
+                        .with_font_features(Some([(tag, value)].into_iter().collect())),
+                ]),
                 None,
             )
         };
@@ -244,15 +221,9 @@ fn mono_span_preserves_the_regional_cjk_and_general_fallbacks() {
     let text = "A丁Ж";
     let glyphs = rich_glyphs(
         &mut cache,
-        RichText {
-            text: text.into(),
-            spans: vec![TextSpan {
-                range: 0..text.len(),
-                font_family: Some("mono".into()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
+        RichText::new(text.into()).with_spans(vec![
+            TextSpan::new(0..text.len()).with_font_family(Some("mono".into())),
+        ]),
         Some("ja-JP"),
     );
     assert_eq!(glyphs.len(), 3);
@@ -275,24 +246,14 @@ fn span_character_variants_and_stylistic_sets_apply_only_to_the_primary_family()
         let shape = |cache: &mut TextLayoutCache, value| {
             rich_glyphs(
                 cache,
-                RichText {
-                    text: "ffi 丁ffi".into(),
-                    spans: vec![
-                        TextSpan {
-                            range: 0..3,
-                            font_family: Some("Feature Serif".into()),
-                            font_features: Some([(tag, value)].into_iter().collect()),
-                            ..Default::default()
-                        },
-                        TextSpan {
-                            range: 4..10,
-                            font_family: Some("Primary Han".into()),
-                            font_features: Some([(tag, value)].into_iter().collect()),
-                            ..Default::default()
-                        },
-                    ],
-                    ..Default::default()
-                },
+                RichText::new("ffi 丁ffi".into()).with_spans(vec![
+                    TextSpan::new(0..3)
+                        .with_font_family(Some("Feature Serif".into()))
+                        .with_font_features(Some([(tag, value)].into_iter().collect())),
+                    TextSpan::new(4..10)
+                        .with_font_family(Some("Primary Han".into()))
+                        .with_font_features(Some([(tag, value)].into_iter().collect())),
+                ]),
                 None,
             )
         };
@@ -704,10 +665,7 @@ fn regional_font_run_includes_cjk_and_fullwidth_punctuation() {
     let mut tree = UiTree::new();
     tree.set_root_language(Direction::Ltr, Some("zh-Hans".into()));
     let root = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: phrase.into(),
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new(phrase.into()))),
         NodeStyle::default(),
     );
     let mut list = DrawList::new();
@@ -865,9 +823,9 @@ fn single_line_editor_keeps_exact_vertical_geometry_across_font_fallback() {
                     .unwrap();
                 let (_, line) = cache.semantic_lines(tree, field).next().unwrap();
                 let runs = cache.semantic_runs(tree, field).unwrap();
-                let content = runs[0].bounds;
+                let content = runs[0].bounds();
                 assert!(runs.iter().all(|run| {
-                    [run.bounds.y, run.bounds.height] == [content.y, content.height]
+                    [run.bounds().y, run.bounds().height] == [content.y, content.height]
                 }));
                 if !draft.is_empty() {
                     let end = draft.chars().next().unwrap().len_utf16();
@@ -887,16 +845,16 @@ fn single_line_editor_keeps_exact_vertical_geometry_across_font_fallback() {
                     );
                 }
                 let ime = tree.ime_query(field, cache).unwrap();
-                if let Some(mark) = ime.marked_range_utf16 {
+                if let Some(mark) = ime.marked_range_utf16() {
                     assert!(
                         tree.bounds_for_range_utf16(field, mark, cache)
                             .unwrap()
                             .width
                             > caret.width
                     );
-                    assert_eq!(ime.cursor_area.x, caret.x);
-                    assert_eq!(ime.cursor_area.width, caret.width);
-                    assert!(!ime.clipped);
+                    assert_eq!(ime.cursor_area().x, caret.x);
+                    assert_eq!(ime.cursor_area().width, caret.width);
+                    assert!(!ime.clipped());
                 }
                 (
                     tree.bounds(field).unwrap().height,
@@ -904,7 +862,7 @@ fn single_line_editor_keeps_exact_vertical_geometry_across_font_fallback() {
                     [caret.y, caret.height],
                     [line.y, line.height],
                     [content.y, content.height],
-                    [ime.cursor_area.y, ime.cursor_area.height],
+                    [ime.cursor_area().y, ime.cursor_area().height],
                 )
             };
 

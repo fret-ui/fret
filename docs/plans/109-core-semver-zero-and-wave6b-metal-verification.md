@@ -2,7 +2,7 @@
 
 - **Status**: In Progress
 - **Priority**: P0
-- **Execution Mode**: Clean Sequential Dependency Waves (`109-W0` Post-Wave-6B real Apple M4 Pro Metal GPU regression + `109-W1A` `crates/fret-wgpu` 3 structs `191 → 188` → `109-W1B` `crates/fret-core` non-input 61 structs `188 → 127` → `109-W1C` `crates/fret-core` input 37 structs `127 → 90` → `109-W2A` `crates/fret-data` schema/descriptor 37 structs `90 → 53` → `109-W2B` `crates/fret-data` remaining 53 structs `53 → 0` → `109-W3` dual-model Gemini+Codex adversarial audit, `tools/smoke_packaged_crates.py`, all 13 CI `fmt` manifests, real Metal GPU re-check & CI green)
+- **Execution Mode**: Clean Sequential Dependency Waves (`109-W0` Post-Wave-6B real Apple M4 Pro Metal GPU regression + `109-W1A` `crates/fret-wgpu` 3 structs `191 → 188` → `109-W1B` `crates/fret-core` non-input 63 structs `188 → 125` → `109-W1C` `crates/fret-core` input 35 structs `125 → 90` → `109-W2A` `crates/fret-data` schema/descriptor 37 structs `90 → 53` → `109-W2B` `crates/fret-data` remaining 53 structs `53 → 0` → `109-W3` dual-model Gemini+Codex adversarial audit, `tools/smoke_packaged_crates.py`, all 13 CI `fmt` manifests, real Metal GPU re-check & CI green)
 - **Authoritative Specs**: [Core Contracts](../contracts.md), [Architecture](../architecture.md), [Roadmap](../roadmap.md), [Plan 105](./105-os-isolation-semver-hardening-and-docs.md), [Plan 107](./107-incremental-a11y-apple-metal-tbdr-and-semver.md), [Plan 108](./108-kits-semver-zero-shared-viewport-and-live-hud-apphost.md)
 
 ## 1. Objective
@@ -21,10 +21,10 @@ With Perf Wave 6B merged to `main` (`da3897f2c`), the core runtime lock set is l
   - Run `fret-wgpu` real-GPU suites (`pixel_tests`, `gpu_regressions`, `vello_layer`, `small_text_calibration`, `worldspace_dolly`, `vector_backend_calibration`) and `live_hud --release --headless` (`< 16 ms` reload gate) on `da3897f2c`, plus check cross-platform CI run `53123395017`.
 - **`109-W1A` (`crates/fret-wgpu`, 3 structs: `191 → 188`)**:
   - Harden `InstanceUpload`, `RenderSlotCall`, and `FrameRingUpload` (`fret-wgpu` → `0` remaining).
-- **`109-W1B` (`crates/fret-core` non-input, 61 structs: `188 → 127`)**:
-  - Harden all 61 structs across `behaviors/`, `diagnostics.rs`, `layout*`, `observe.rs`, `resource.rs`, `runtime/`, `semantics*`, `state.rs`, `text/`, and `tree/`.
-- **`109-W1C` (`crates/fret-core` input, 37 structs: `127 → 90`)**:
-  - Harden all 37 structs across `input/*.rs` (`fret-core` → `0` remaining).
+- **`109-W1B` (`crates/fret-core` non-input, 63 structs: `188 → 125`)**:
+  - Harden all 63 structs across `behaviors/`, `diagnostics.rs`, `layout*`, `observe.rs`, `resource.rs`, `runtime/`, `semantics*`, `state.rs`, `text/`, and `tree/`.
+- **`109-W1C` (`crates/fret-core` input, 35 structs: `125 → 90`)**:
+  - Harden all 35 structs across `input/*.rs` (`fret-core` → `0` remaining).
 - **`109-W2A` (`crates/fret-data` schema & descriptors, 37 structs: `90 → 53`)**:
   - Harden all 37 structs across `schema.rs` (10), `schema/descriptor.rs` (24), and `schema/manifest.rs` (3) with `const`-friendly constructors/builders preserving zero-cost static tag tables (`CONTROL_TAGS`).
 - **`109-W2B` (`crates/fret-data` remaining, 53 structs: `53 → 0`)**:

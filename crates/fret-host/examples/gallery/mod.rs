@@ -870,7 +870,7 @@ impl GalleryApp {
             return HudWakeStatus::Active;
         }
         let mono_ns = tree.frame_monotonic_ns();
-        match fret_host::HostSessionDriver::wake_demand(tree, controls, root, mono_ns).demand {
+        match fret_host::HostSessionDriver::wake_demand(tree, controls, root, mono_ns).demand() {
             fret_core::WakeDemand::ContinuousFrame => HudWakeStatus::Active,
             fret_core::WakeDemand::OneShotDeadline { .. } => HudWakeStatus::Scheduled,
             fret_core::WakeDemand::Parked => HudWakeStatus::Parked,
@@ -5737,7 +5737,7 @@ export component Story() {
                     .text_cache
                     .full_text_metrics(&ui.tree, text)
                     .ok_or("missing export metrics")?;
-                assert_eq!(metrics.lines, 1, "{detail} at {scale_factor}x");
+                assert_eq!(metrics.lines(), 1, "{detail} at {scale_factor}x");
                 let row = parent(parent(text)?)?;
                 check(detail, row);
                 check(badge, parent(verification::text_node(&ui, badge)?)?);
@@ -6186,9 +6186,9 @@ export component Story() {
                 .iter()
                 .any(|node| ui
                     .tree
-                    .text_content(node.id)
+                    .text_content(node.id())
                     .is_some_and(|text| text.as_str() == "No matching assets")
-                    && ui.tree.eligibility(node.id).is_painted())
+                    && ui.tree.eligibility(node.id()).is_painted())
         );
         let units = ui
             .tree
@@ -7269,7 +7269,7 @@ export component Story() {
                 .nodes()
                 .iter()
                 .any(|node| {
-                    ui.tree.text_content(node.id).map(TextContent::as_str) == Some("Cover.png")
+                    ui.tree.text_content(node.id()).map(TextContent::as_str) == Some("Cover.png")
                 })
         );
         let name = verification::by_role_label(&ui, SemanticsRole::ColumnHeader, "Export")?;
@@ -8058,11 +8058,11 @@ export component Story() {
             .into_nodes()
             .into_iter()
             .find(|node| {
-                node.semantics.role == SemanticsRole::Separator
-                    && ui.tree.eligibility(node.id).is_painted()
+                node.semantics().role == SemanticsRole::Separator
+                    && ui.tree.eligibility(node.id()).is_painted()
             })
             .ok_or("missing menu separator")?
-            .id;
+            .id();
         assert_eq!(
             ui.tree.semantic_node(separator).map(|node| node.role),
             Some(fret_core::semantics::SemanticsRole::Separator)
@@ -8227,7 +8227,7 @@ export component Story() {
         );
         assert!(!format!("{updates:?}").contains(SENTINEL));
         let inspector = ui.tree.snapshot(SnapshotMode::Inspector);
-        assert!(inspector.nodes().iter().any(|node| node.id == input));
+        assert!(inspector.nodes().iter().any(|node| node.id() == input));
         assert!(!format!("{inspector:?}").contains(SENTINEL));
         assert!(
             !format!(
@@ -8981,7 +8981,7 @@ export component Story() {
             env.high_contrast = app.theme == GalleryTheme::HighContrast;
             ui.store.set_surface_environment(&ui.tree, ui.root, env);
             ui.step_with_app_at(surface, input, now, text, app)?;
-            Ok(ui.wake_demand(ui.tree.frame_monotonic_ns()).demand)
+            Ok(ui.wake_demand(ui.tree.frame_monotonic_ns()).demand())
         };
 
         let t0 = Instant::now();
@@ -9098,7 +9098,7 @@ export component Story() {
                     "surface {surface:?} tick {tick}: idle tree must have zero active animations"
                 );
                 let mono_ns = ui.tree.frame_monotonic_ns();
-                let demand = ui.wake_demand(mono_ns).demand;
+                let demand = ui.wake_demand(mono_ns).demand();
                 assert_eq!(
                     demand,
                     fret_core::WakeDemand::Parked,
@@ -9350,7 +9350,7 @@ export component Story() {
         }
         {
             let ui = session.surface(APP_SURFACE).unwrap();
-            let demand = ui.wake_demand(ui.tree.frame_monotonic_ns()).demand;
+            let demand = ui.wake_demand(ui.tree.frame_monotonic_ns()).demand();
             assert!(
                 matches!(demand, fret_core::WakeDemand::OneShotDeadline { .. }),
                 "active toast timer must produce WakeDemand::OneShotDeadline, got {demand:?}"

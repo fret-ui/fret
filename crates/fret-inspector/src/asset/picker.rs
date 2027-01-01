@@ -547,21 +547,22 @@ impl AssetPicker {
         seat: SeatId,
         request: SemanticActionRequest,
     ) -> bool {
-        if !self.owns(tree, store) || request.semantics_id != tree.semantics_id(request.target) {
+        if !self.owns(tree, store) || request.semantics_id() != tree.semantics_id(request.target())
+        {
             return false;
         }
-        if request.action == SemanticsActions::ACTIVATE {
+        if request.action() == SemanticsActions::ACTIVATE {
             if !tree.semantic_action_allowed_for_seat(
                 self.surface.root,
                 seat,
-                request.target,
-                request.action,
+                request.target(),
+                request.action(),
             ) {
                 return false;
             }
-            if self.parts.clear == Some(request.target) {
+            if self.parts.clear == Some(request.target()) {
                 return tree.trigger_for_seat(
-                    request.target,
+                    request.target(),
                     &EventKind::Click,
                     ChangeSource::Programmatic,
                     seat,
@@ -569,7 +570,7 @@ impl AssetPicker {
             }
             if let Some(id) = self
                 .browser
-                .activate(tree, self.surface.root, seat, request.target)
+                .activate(tree, self.surface.root, seat, request.target())
                 && self.accepts(catalog, id)
             {
                 self.emit_pick(tree, id, ChangeSource::Programmatic, seat);

@@ -444,13 +444,13 @@ impl DragNumber {
         let Some(Nodes { field, .. }) = self.nodes else {
             return false;
         };
-        if req.target != field
+        if req.target() != field
             || self.edit.is_some()
-            || !tree.semantic_action_allowed(root, field, req.action)
+            || !tree.semantic_action_allowed(root, field, req.action())
         {
             return false;
         }
-        let next = match req.action {
+        let next = match req.action() {
             A::ACTIVATE => {
                 tree.set_focus(Some(field));
                 return self.start_text(tree, field);
@@ -458,7 +458,7 @@ impl DragNumber {
             A::INCREMENT => self.value + STEP,
             A::DECREMENT => self.value - STEP,
             A::SET_VALUE => {
-                let Some(value) = req.numeric.filter(|value| value.is_finite()) else {
+                let Some(value) = req.numeric().filter(|value| value.is_finite()) else {
                     return false;
                 };
                 value
@@ -509,12 +509,7 @@ impl DragNumber {
         semantics.role = SemanticsRole::SpinButton;
         semantics.actions = ACTIONS;
         semantics.value = Some(self.value.to_string().into());
-        semantics.numeric = Some(SemanticsNumeric {
-            value: self.value,
-            min: MIN,
-            max: MAX,
-            step: STEP,
-        });
+        semantics.numeric = Some(SemanticsNumeric::new(self.value, MIN, MAX, STEP));
         tree.node_mut(field)
             .and_then(|mut node| node.set_semantics(Some(semantics)))
             .unwrap();

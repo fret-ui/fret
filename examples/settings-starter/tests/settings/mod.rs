@@ -136,11 +136,11 @@ fn settings_content_and_switch_hit_area_fit_at_window_and_text_scales() {
                         ui.step_with_app(SurfaceId::ROOT, input, &mut text, &mut settings)
                             .unwrap();
                         let bounds = |node| ui.tree.bounds(node).unwrap();
-                        let page = ui.tree.layout_box_model(page).unwrap().content;
+                        let page = ui.tree.layout_box_model(page).unwrap().content();
                         let heading = bounds(heading);
                         let trigger = bounds(toggle);
                         let status = bounds(status);
-                        let label_box = ui.tree.layout_box_model(toggle).unwrap().content;
+                        let label_box = ui.tree.layout_box_model(toggle).unwrap().content();
                         for (inner, outer) in [
                             (heading, page),
                             (trigger, page),

@@ -73,7 +73,7 @@ fn assert_tabular_live_same_mount(
     let node_narrow = required_text(&ui, narrow_text);
     let w_narrow = {
         let (tree, cache) = ui.tree_and_text_cache();
-        cache.full_text_metrics(tree, node_narrow).unwrap().size[0]
+        cache.full_text_metrics(tree, node_narrow).unwrap().size()[0]
     };
     let ink_narrow = measure_text_node_ink(&mut ui, node_narrow, false, context);
     let neighbor_before = required_bounds(&ui, keyed(&ui, "tabular_neighbor"));
@@ -91,7 +91,7 @@ fn assert_tabular_live_same_mount(
     let node_wide = required_text(&ui, wide_text);
     let w_wide = {
         let (tree, cache) = ui.tree_and_text_cache();
-        cache.full_text_metrics(tree, node_wide).unwrap().size[0]
+        cache.full_text_metrics(tree, node_wide).unwrap().size()[0]
     };
     let ink_wide = measure_text_node_ink(&mut ui, node_wide, false, context);
     let neighbor_after = required_bounds(&ui, keyed(&ui, "tabular_neighbor"));

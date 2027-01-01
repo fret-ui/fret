@@ -41,7 +41,7 @@ impl CardSlot {
     }
     /// Returns the retained Fret root node ID for this card.
     pub fn root(&self) -> NodeId {
-        self.root.node
+        self.root.node()
     }
     /// Keep authored height for content-sized cards at resting full detail.
     #[must_use]
@@ -52,7 +52,7 @@ impl CardSlot {
     fn child(&self, tree: &UiTree, node: NodeId) -> Option<OccupantId> {
         if !self.root.is_live_in(tree)
             || !std::iter::successors(tree.parent(node), |&id| tree.parent(id))
-                .any(|id| id == self.root.node)
+                .any(|id| id == self.root.node())
         {
             return None;
         }
@@ -89,7 +89,7 @@ impl CardSlot {
         let measure = item.layer == NodeLayer::MeasureOnly;
         let was_measuring = self.measuring;
         let auto_height = self.intrinsic_height && item.accepts_canonical_measurement();
-        let root = self.root.node;
+        let root = self.root.node();
         tree.set_control_hidden(root, false);
         if measure != self.measuring {
             tree.set_aria_hidden(root, measure);
@@ -100,7 +100,7 @@ impl CardSlot {
             (self.adornment, item.accepts_adornments() && !measure),
         ] {
             if let Some(part) = part.filter(|part| part.is_live_in(tree)) {
-                tree.set_control_hidden(part.node, !show);
+                tree.set_control_hidden(part.node(), !show);
             }
         }
         let target_left = Some(Length::Px(item.screen_top_left.x));
@@ -195,7 +195,7 @@ impl RetainedCards {
         }
         for card in self.slots.values() {
             if !card.visible && card.root.is_live_in(tree) {
-                tree.set_control_hidden(card.root.node, true);
+                tree.set_control_hidden(card.root.node(), true);
             }
         }
     }
@@ -206,7 +206,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     /// it over the painted minimap so Core never starts a covered button press.
     pub fn bind_minimap_hit(&mut self, tree: &UiTree, node: NodeId) -> bool {
         if !self.is_live(tree)
-            || node == self.pane.node
+            || node == self.pane.node()
             || tree.interaction_root(node) != self.surface
         {
             return false;
@@ -224,7 +224,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             .and_then(|frame| frame.minimap_projection)
             .map(|map| map.panel_rect)
             .unwrap_or_default();
-        let Some(pane) = tree.bounds(self.pane.node) else {
+        let Some(pane) = tree.bounds(self.pane.node()) else {
             return;
         };
         let target_left = Some(Length::Px(panel.origin.x));
@@ -237,7 +237,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             panel.size.width,
             panel.size.height,
         );
-        let style_ok = tree.style(hit.node).is_some_and(|style| {
+        let style_ok = tree.style(hit.node()).is_some_and(|style| {
             style.position == Position::Absolute
                 && style.inset.left == target_left
                 && style.inset.top == target_top
@@ -246,11 +246,11 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 && style.width == target_width
                 && style.height == target_height
         });
-        let bounds_ok = tree.bounds(hit.node) == Some(screen_rect);
+        let bounds_ok = tree.bounds(hit.node()) == Some(screen_rect);
         if style_ok && bounds_ok {
             return;
         }
-        let _ = tree.node_mut(hit.node).and_then(|mut node| {
+        let _ = tree.node_mut(hit.node()).and_then(|mut node| {
             if !style_ok {
                 node.edit_style(|style| {
                     style.position = Position::Absolute;
@@ -300,8 +300,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             && card.visible
             && !card.measuring
             && card.root.is_live_in(tree)
-            && tree.interaction_root(card.root.node) == self.surface
-            && self.label_card(tree, item, card.root.node)
+            && tree.interaction_root(card.root.node()) == self.surface
+            && self.label_card(tree, item, card.root.node())
     }
 
     /// Phase B. Read untransformed layout boxes and publish geometry and hits together.
@@ -328,11 +328,11 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             let Some(card) = cards.get(item.id).filter(|c| {
                 c.visible
                     && c.root.is_live_in(tree)
-                    && tree.interaction_root(c.root.node) == self.surface
+                    && tree.interaction_root(c.root.node()) == self.surface
             }) else {
                 continue;
             };
-            let Some(root) = tree.bounds(card.root.node).filter(|&r| valid_bounds(r)) else {
+            let Some(root) = tree.bounds(card.root.node()).filter(|&r| valid_bounds(r)) else {
                 continue;
             };
             let size = CanvasSize::new(root.width / z, root.height / z);
@@ -367,7 +367,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 if !child.is_live_in(tree) {
                     continue;
                 }
-                let Some(r) = tree.bounds(child.node).filter(|&r| valid_bounds(r)) else {
+                let Some(r) = tree.bounds(child.node()).filter(|&r| valid_bounds(r)) else {
                     continue;
                 };
                 let side = port.resolved_side();
@@ -405,7 +405,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         self.position_minimap_hit(tree);
         // The accepted geometry includes the anchor correction for the measured
         // height. Move the root once, keeping all socket and control offsets local.
-        let pane = tree.bounds(self.pane.node)?;
+        let pane = tree.bounds(self.pane.node())?;
         for item in &self.frame.foreground_nodes {
             if item.origin.1 == 0. {
                 continue;
@@ -416,12 +416,12 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             else {
                 continue;
             };
-            let Some(root) = tree.bounds(card.root.node) else {
+            let Some(root) = tree.bounds(card.root.node()) else {
                 continue;
             };
             let y = pane.y + item.screen_top_left.y;
             if root.y != y {
-                let _ = tree.node_mut(card.root.node).and_then(|mut node| {
+                let _ = tree.node_mut(card.root.node()).and_then(|mut node| {
                     node.edit_style(|style| style.inset.top = Length::Px(item.screen_top_left.y))?;
                     node.set_bounds(Rect { y, ..root })
                 });

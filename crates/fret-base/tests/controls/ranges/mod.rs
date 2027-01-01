@@ -237,7 +237,7 @@ fn assert_active_drag(
             .unwrap()
             .numeric
             .unwrap()
-            .value
+            .value()
     };
     // Cross the drag threshold before sampling continuous movement.
     let start = [point[0] + step[0] * 4., point[1] + step[1] * 4.];

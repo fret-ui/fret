@@ -94,17 +94,17 @@ impl WakeObservation {
             .into_iter()
             .filter(|entry| {
                 !matches!(
-                    entry.kind,
+                    entry.kind(),
                     WakeSourceKind::CaretBlink | WakeSourceKind::TextSelectionScroll
                 ) || entry
-                    .node
+                    .node()
                     .is_none_or(|node| presents_public_text(tree, node))
             })
             .map(|entry| WakeAttribution {
-                source: entry.kind,
-                node_id: entry.node,
+                source: entry.kind(),
+                node_id: entry.node(),
                 node_key: entry
-                    .node
+                    .node()
                     .and_then(|node| public_key(tree, node))
                     .map(str::to_owned),
             })
@@ -274,7 +274,9 @@ impl NumberFieldRepeatSample {
             .control(number)
             .and_then(|id| base.state(id))
             .and_then(|state| state.accepted_value().as_f64());
-        let demand = base.surface_timer_wake_demand(tree, surface, at_ns).demand;
+        let demand = base
+            .surface_timer_wake_demand(tree, surface, at_ns)
+            .demand();
         let captures = tree
             .pointer_captures()
             .filter(|(root, _)| *root == surface)

@@ -295,7 +295,7 @@ impl BaseRuntime {
                 };
                 if let Some(pin) = mount.lease_virtual_row_key(
                     tree,
-                    lease.occupant().node,
+                    lease.occupant().node(),
                     adapter,
                     snapshot.revision().generation,
                 )? {

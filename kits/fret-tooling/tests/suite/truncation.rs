@@ -592,10 +592,7 @@ fn shadowed_and_stroke_only_labels_detect_truncation_collisions() {
                 s.font_size = Length::Px(16.0);
                 s.text_overflow = TextOverflow::Ellipsis;
                 s.max_lines = NonZeroU32::new(1);
-                s.shadow = Some(TextShadow {
-                    offset: [1.0, 2.0],
-                    color: Color::BLACK,
-                });
+                s.shadow = Some(TextShadow::new([1.0, 2.0], Color::BLACK));
             })))
             .unwrap();
     }
@@ -634,10 +631,7 @@ fn shadowed_and_stroke_only_labels_detect_truncation_collisions() {
                 s.font_size = Length::Px(16.0);
                 s.text_overflow = TextOverflow::Ellipsis;
                 s.max_lines = NonZeroU32::new(1);
-                s.stroke = Some(TextStroke {
-                    width: 1.5,
-                    color: Color::WHITE,
-                });
+                s.stroke = Some(TextStroke::new(1.5, Color::WHITE));
             })))
             .unwrap();
     }

@@ -411,7 +411,7 @@ export component Main() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert!(!tree.animation_running(new));
     assert_eq!(
-        tree.surface_wake_demand(mount.root(), 350_000_000).demand,
+        tree.surface_wake_demand(mount.root(), 350_000_000).demand(),
         WakeDemand::Parked
     );
 }
@@ -460,7 +460,7 @@ export component Main() {
     assert!(!tree.animation_running(entering));
     let _ = tree.tick_animations(0.5);
     assert_eq!(
-        tree.surface_wake_demand(mount.root(), 700_000_000).demand,
+        tree.surface_wake_demand(mount.root(), 700_000_000).demand(),
         WakeDemand::Parked
     );
 }
@@ -516,7 +516,7 @@ export component Main() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert!(!tree.animation_running(target));
     assert_eq!(
-        tree.surface_wake_demand(mount.root(), 250_000_000).demand,
+        tree.surface_wake_demand(mount.root(), 250_000_000).demand(),
         WakeDemand::Parked
     );
 }

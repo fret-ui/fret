@@ -299,7 +299,7 @@ pub(crate) fn length_px_or_scalar(
         return scalar(&value);
     };
     let mut dimension = |axis: usize, key| {
-        view.map(|view| f64::from(view.size[axis]))
+        view.map(|view| f64::from(view.size()[axis]))
             .or_else(|| match read(key) {
                 UiValue::Length(Length::Px(px)) => Some(f64::from(px)),
                 _ => None,
@@ -311,7 +311,7 @@ pub(crate) fn length_px_or_scalar(
         Length::Rem(rem) => {
             // A published root size already incorporates the accessibility scale.
             let root = view
-                .map(|view| f64::from(view.root_font_size))
+                .map(|view| f64::from(view.root_font_size()))
                 .filter(|size| size.is_finite() && *size > 0.0)
                 .unwrap_or_else(|| {
                     f64::from(DEFAULT_ROOT_FONT_SIZE)
@@ -383,7 +383,7 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
         let Some(occupant) = target.filter(|occupant| occupant.is_live_in(tree)) else {
             return;
         };
-        let Some(mut style) = tree.style(occupant.node) else {
+        let Some(mut style) = tree.style(occupant.node()) else {
             return;
         };
         let current = *field(&mut style);
@@ -393,7 +393,7 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
             .map_or(current, |old| old.authored);
         if current != next {
             let _ = tree
-                .node_mut(occupant.node)
+                .node_mut(occupant.node())
                 .and_then(|mut node| node.edit_style(|style| *field(style) = next));
         }
         *active = Some(Self {
@@ -411,7 +411,7 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
         if !self.occupant.is_live_in(tree) {
             return OverrideStatus::Invalidated;
         }
-        let Some(mut style) = tree.style(self.occupant.node) else {
+        let Some(mut style) = tree.style(self.occupant.node()) else {
             return OverrideStatus::Invalidated;
         };
         let current = *field(&mut style);
@@ -435,7 +435,7 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
     pub(crate) fn reapply(&self, tree: &mut UiTree, field: impl Fn(&mut NodeStyle) -> &mut T) {
         if self.occupant.is_live_in(tree) {
             let _ = tree
-                .node_mut(self.occupant.node)
+                .node_mut(self.occupant.node())
                 .and_then(|mut node| node.edit_style(|style| *field(style) = self.applied));
         }
     }
@@ -449,7 +449,7 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
             && old.is_current(tree, &field)
         {
             let _ = tree
-                .node_mut(old.occupant.node)
+                .node_mut(old.occupant.node())
                 .and_then(|mut node| node.edit_style(|style| *field(style) = old.authored));
         }
     }
@@ -528,10 +528,7 @@ mod tests {
         }));
         for (rtl, side) in [(true, PlacementSide::Left), (false, PlacementSide::Right)] {
             let placed = args.resolve(
-                Placement {
-                    margin: 12.0,
-                    ..Default::default()
-                },
+                Placement::default().with(|placement| placement.margin = 12.0),
                 rtl,
             );
             assert_eq!((placed.side, placed.align), (side, PlacementAlign::End));
@@ -541,8 +538,7 @@ mod tests {
 
     #[test]
     fn relative_lengths_use_the_presenting_surface_once() {
-        let mut view = ViewportMetrics::new([800.0, 600.0]);
-        view.root_font_size = 20.0;
+        let view = ViewportMetrics::new([800.0, 600.0]).with_root_font_size(20.0);
         for (length, expected) in [
             (Length::Rem(1.0), 20.0),
             (Length::Vw(10.0), 80.0),

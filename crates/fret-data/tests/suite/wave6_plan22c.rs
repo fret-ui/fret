@@ -90,10 +90,10 @@ export component Main() {
     };
     let before = Arc::clone(before);
     assert_eq!(
-        before.text,
+        before.text(),
         "按 \u{fffc}\u{2060} \u{2060}+\u{2060} \u{2060}\u{fffc} 施放"
     );
-    assert_eq!(before.inline_boxes.len(), 2);
+    assert_eq!(before.inline_boxes().len(), 2);
     assert_eq!(
         tree.semantic_node(node).unwrap().label.as_deref(),
         Some("按 LB + A 施放")
@@ -115,7 +115,7 @@ export component Main() {
         panic!("missing glossary")
     };
     assert_eq!(
-        rich.spans[0].weight,
+        rich.spans()[0].weight(),
         Some(fret_core::text::FontWeight::new(700.0))
     );
 }
@@ -216,8 +216,8 @@ export component Main() {
     let Some(NodeKind::RichText(english)) = tree.kind(node) else {
         panic!("rich prompt")
     };
-    let accept_slot = english.inline_boxes[0].id;
-    let cancel_slot = english.inline_boxes[1].id;
+    let accept_slot = english.inline_boxes()[0].id;
+    let cancel_slot = english.inline_boxes()[1].id;
     assert!(
         tree.bind_rich_inline_slot(node, accept_slot, &accept)
             .unwrap()

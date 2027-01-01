@@ -579,10 +579,7 @@ fn a_modal_with_a_nested_focus_trap_owns_the_keyboard_and_restores_focus() {
     let button = child(&mut tree, trap, Rect::new(0.0, 0.0, 20.0, 20.0));
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     tree.set_focus(Some(before));
     for kind in [LayerKind::Modal, LayerKind::Menu] {
@@ -2550,10 +2547,7 @@ fn active_popover_editor_wants_keys_above_an_unavailable_modal_and_keeps_its_tra
     let outside = child(&mut tree, popover, Rect::new(20.0, 0.0, 20.0, 20.0));
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
@@ -2967,10 +2961,7 @@ fn hover_stops_at_input_boundaries_but_bubbles_through_ignore_self() {
             "trap" => {
                 tree.set_focus_scope(
                     inner,
-                    Some(FocusScope {
-                        trap_pointer: true,
-                        ..Default::default()
-                    }),
+                    Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
                 );
                 assert!(tree.set_focus_in(root, leaf));
             }

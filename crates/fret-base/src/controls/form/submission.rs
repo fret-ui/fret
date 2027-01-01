@@ -136,17 +136,17 @@ impl BaseRuntime {
                 FieldValueOwner::NativeText(editor, writer) => {
                     if editor.is_live_in(tree)
                         && !tree
-                            .semantic_flags(editor.node)
+                            .semantic_flags(editor.node())
                             .intersects(SemanticsFlags::SECRET | SemanticsFlags::READ_ONLY)
                         && field
                             .native_write
-                            .filter(|(node, _)| *node == editor.node)
+                            .filter(|(node, _)| *node == editor.node())
                             .map(|(_, write)| write)
                             == writer
                         && let Some(text) = value.as_str()
                     {
                         if tree
-                            .semantic_flags(editor.node)
+                            .semantic_flags(editor.node())
                             .contains(SemanticsFlags::DISABLED)
                         {
                             let can_restore = writer.is_none_or(|binding| {
@@ -154,7 +154,7 @@ impl BaseRuntime {
                                     && store.public_value(binding.path).is_some()
                                     && (store.public_value(binding.path) == Some(&value)
                                         || tree.edit_bound_value(
-                                            editor.node,
+                                            editor.node(),
                                             "value",
                                             fret_core::input::ValueEdit {
                                                 mode: EditMode::Absolute(value.clone()),
@@ -165,12 +165,12 @@ impl BaseRuntime {
                                         ))
                             });
                             if can_restore {
-                                let _ = tree.set_text_authoritative(editor.node, text);
+                                let _ = tree.set_text_authoritative(editor.node(), text);
                             }
                         } else {
-                            let _ = tree.set_semantic_text_value(surface, editor.node, text);
+                            let _ = tree.set_semantic_text_value(surface, editor.node(), text);
                         }
-                        for id in self.fields_at(tree, editor.node) {
+                        for id in self.fields_at(tree, editor.node()) {
                             self.refresh_field(tree, id, false, false);
                         }
                     }
@@ -660,7 +660,7 @@ impl BaseRuntime {
             && submit.editor.is_live_in(tree)
             && pending.is_live(tree)
             && field.containers.contains(&submit.form)
-            && self.control_action_route(submit.form, pending.target.node, SUBMIT)
+            && self.control_action_route(submit.form, pending.target.node(), SUBMIT)
                 == Some(submit.route)
         {
             self.submit_form(
@@ -668,8 +668,8 @@ impl BaseRuntime {
                 None,
                 submit.form,
                 EditOrigin {
-                    target: pending.target.node,
-                    surface: pending.surface.node,
+                    target: pending.target.node(),
+                    surface: pending.surface.node(),
                     seat: pending.seat(),
                     source: submit.source,
                 },
@@ -716,10 +716,10 @@ impl BaseRuntime {
         tx: TransactionId,
         outcome: SettlementOutcome,
     ) -> bool {
-        if self.owner.is_none_or(|owner| owner.0 != tree.id()) || editor.tree != tree.id() {
+        if self.owner.is_none_or(|owner| owner.0 != tree.id()) || editor.tree() != tree.id() {
             return false;
         }
-        for id in self.fields_at(tree, editor.node) {
+        for id in self.fields_at(tree, editor.node()) {
             let Some((field, _)) = self.live_field(tree, id) else {
                 continue;
             };

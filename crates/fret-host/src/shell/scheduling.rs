@@ -139,7 +139,7 @@ impl HostedSurface {
         let material_changed = last
             .is_some_and(|old| old.material_revision != self.store.material_registry().revision());
         let nanos = self.control_clock_ns(now);
-        let demand = self.wake_demand(nanos).demand;
+        let demand = self.wake_demand(nanos).demand();
         let animation = self.pane.next_frame
             || self.tree.has_anim_frame_request()
             || self.tree.has_active_animations()

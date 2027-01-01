@@ -188,14 +188,14 @@ impl Disclosure {
     pub(super) fn effective_trigger(&self, tree: &UiTree, trigger: NodeId) -> NodeId {
         self.wrapped_trigger_for(trigger)
             .filter(|occupant| occupant.is_live_in(tree))
-            .map_or(trigger, |occupant| occupant.node)
+            .map_or(trigger, |occupant| occupant.node())
     }
 
     fn effective_trigger_ref<'a>(&'a self, tree: &UiTree, trigger: &'a NodeId) -> &'a NodeId {
         self.wrapped_triggers
             .iter()
             .find_map(|(node, occupant)| {
-                (*node == *trigger && occupant.is_live_in(tree)).then_some(&occupant.node)
+                (*node == *trigger && occupant.is_live_in(tree)).then_some(occupant.node_ref())
             })
             .unwrap_or(trigger)
     }
@@ -897,7 +897,7 @@ impl BaseRuntime {
                         tree,
                         id,
                         old_wrapper,
-                        Some(old.node),
+                        Some(old.node()),
                     );
                     self.reproject_wrapped_disclosure_target(tree, old, id, None);
                 }
@@ -933,9 +933,9 @@ impl BaseRuntime {
             return;
         }
         let child_control = self
-            .part_owner(target.node)
+            .part_owner(target.node())
             .map(|owner| owner.control)
-            .or_else(|| self.control(target.node))
+            .or_else(|| self.control(target.node()))
             .filter(|&child| child != owner_id);
         if let Some(child_id) = child_control {
             if let Some(control) = self.controls.get(child_id)
@@ -948,10 +948,10 @@ impl BaseRuntime {
             return;
         }
         let Some(state) = expected else {
-            tree.set_control_semantics(target.node, None);
-            tree.set_control_activation(target.node, false);
-            tree.set_control_keys(target.node, ControlKeys::empty());
-            tree.set_control_focus_mode(target.node, None);
+            tree.set_control_semantics(target.node(), None);
+            tree.set_control_activation(target.node(), false);
+            tree.set_control_keys(target.node(), ControlKeys::empty());
+            tree.set_control_focus_mode(target.node(), None);
             return;
         };
         let keys = if state.accordion {
@@ -959,9 +959,9 @@ impl BaseRuntime {
         } else {
             ControlKeys::SPACE
         };
-        activation(tree, target.node, FocusMode::All, keys);
+        activation(tree, target.node(), FocusMode::All, keys);
         let mut semantics = tree
-            .control_semantics(target.node)
+            .control_semantics(target.node())
             .cloned()
             .unwrap_or_default();
         if semantics.role == R::Auto {
@@ -975,14 +975,14 @@ impl BaseRuntime {
         semantics.aria_disabled = state.duplicate || state.locked;
         semantics.focus_when_disabled = state.locked
             && !tree
-                .authored_semantics(target.node)
+                .authored_semantics(target.node())
                 .is_some_and(|s| s.flags.contains(SemanticsFlags::DISABLED));
         semantics.actions = if state.writable && !semantics.aria_disabled {
             A::ACTIVATE | if state.open { A::COLLAPSE } else { A::EXPAND }
         } else {
             A::empty()
         };
-        tree.set_control_semantics(target.node, Some(semantics));
+        tree.set_control_semantics(target.node(), Some(semantics));
     }
 
     pub(super) fn wrapped_disclosure_owner(
@@ -1005,7 +1005,7 @@ impl BaseRuntime {
                 )
                 && self
                     .find_wrapped_disclosure_trigger(tree, node)
-                    .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+                    .is_some_and(|wrapped| wrapped.node() == target && wrapped.is_live_in(tree))
             {
                 return Some((owner.control, node));
             }

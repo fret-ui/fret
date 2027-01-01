@@ -47,10 +47,25 @@ pub enum WakeSourceKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 /// One observed producer of redraw or deadline demand.
 pub struct WakeSource {
+    pub(crate) kind: WakeSourceKind,
+    pub(crate) node: Option<NodeId>,
+}
+
+impl WakeSource {
+    /// Identifies the producer and its optional retained owner.
+    pub const fn new(kind: WakeSourceKind, node: Option<NodeId>) -> Self {
+        Self { kind, node }
+    }
+
     /// Category of the retained work.
-    pub kind: WakeSourceKind,
+    pub const fn kind(&self) -> WakeSourceKind {
+        self.kind
+    }
+
     /// Surface-wide and tree-wide scheduler signals may have no exposed owner.
-    pub node: Option<NodeId>,
+    pub const fn node(&self) -> Option<NodeId> {
+        self.node
+    }
 }
 
 impl UiTree {

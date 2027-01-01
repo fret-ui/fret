@@ -326,11 +326,7 @@ pub struct SlotToken {
 impl SlotToken {
     /// Returns the generation-sensitive identity of the row's root node.
     pub fn occupant(self) -> OccupantId {
-        OccupantId {
-            tree: self.tree,
-            node: self.root,
-            epoch: self.generation,
-        }
+        OccupantId::from_parts(self.tree, self.root, self.generation)
     }
 }
 
@@ -2070,11 +2066,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             anchor,
             self.slots.iter().map(|slot| {
                 (
-                    OccupantId {
-                        tree: owner.tree,
-                        node: slot.mount.root(),
-                        epoch: slot.epoch,
-                    },
+                    OccupantId::from_parts(owner.tree, slot.mount.root(), slot.epoch),
                     slot.mount.token(),
                 )
             }),

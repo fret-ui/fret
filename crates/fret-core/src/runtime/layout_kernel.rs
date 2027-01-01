@@ -12,9 +12,19 @@ use crate::{
 /// Four-byte sizing slot for an axis. The high nibble identifies the payload.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CompactAxisSizing(pub u32);
+pub struct CompactAxisSizing(pub(crate) u32);
 
 impl CompactAxisSizing {
+    /// Restores the tag and payload of a packed axis slot without re-encoding it.
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Raw bits of the packed tag and payload.
+    pub const fn to_bits(self) -> u32 {
+        self.0
+    }
+
     /// Omitted sizing, eligible for stretch.
     pub const TAG_AUTO: u8 = 0;
     /// Intrinsic fit.
@@ -491,6 +501,7 @@ impl AxisSizingProvenance {
 
 /// Inputs for deriving an automatic aspect-ratio axis at layout entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct AspectRatioSizing {
     /// Width divided by height.
     pub ratio: Option<f32>,
@@ -508,6 +519,15 @@ pub struct AspectRatioSizing {
     pub padding_border_external: f32,
     /// Padding and border floor on the automatic axis.
     pub padding_border_auto: f32,
+}
+
+impl AspectRatioSizing {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl Default for AspectRatioSizing {
@@ -954,21 +974,62 @@ pub enum ModRuntimeState {
 /// Diagnostic emitted after a frame-boundary Mod rollback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModRuntimeDiagnostic {
+    pub(crate) code: &'static str,
+    pub(crate) usage: ModRuntimeUsage,
+    pub(crate) limits: ModRuntimeUsage,
+}
+
+impl ModRuntimeDiagnostic {
+    /// Records the first usage sample that exceeded the active limits.
+    pub const fn new(code: &'static str, usage: ModRuntimeUsage, limits: ModRuntimeUsage) -> Self {
+        Self {
+            code,
+            usage,
+            limits,
+        }
+    }
+
     /// Stable diagnostic code (`W603`).
-    pub code: &'static str,
+    pub const fn code(&self) -> &'static str {
+        self.code
+    }
+
     /// First usage sample which exceeded a limit.
-    pub usage: ModRuntimeUsage,
+    pub const fn usage(&self) -> ModRuntimeUsage {
+        self.usage
+    }
+
     /// Limits in force when the Mod exceeded its budget.
-    pub limits: ModRuntimeUsage,
+    pub const fn limits(&self) -> ModRuntimeUsage {
+        self.limits
+    }
 }
 
 /// Blur radius and ceiling at the first frame quota breach.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModBlurBreach {
+    pub(crate) radius_dp: f32,
+    pub(crate) limit_dp: f32,
+}
+
+impl ModBlurBreach {
+    /// Records the first offending radius and its ceiling in logical units.
+    pub const fn new(radius_dp: f32, limit_dp: f32) -> Self {
+        Self {
+            radius_dp,
+            limit_dp,
+        }
+    }
+
     /// Reported live radius, in logical density-independent pixels.
-    pub radius_dp: f32,
+    pub const fn radius_dp(&self) -> f32 {
+        self.radius_dp
+    }
+
     /// Effective mount ceiling, capped at 64 dp.
-    pub limit_dp: f32,
+    pub const fn limit_dp(&self) -> f32 {
+        self.limit_dp
+    }
 }
 
 /// Records quota breaches during layout and settles rollback only during frame preparation.

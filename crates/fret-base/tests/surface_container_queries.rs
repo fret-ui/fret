@@ -397,7 +397,7 @@ export component Main() {
         scene
             .controls
             .surface_timer_wake_demand(&scene.tree, root, now)
-            .demand
+            .demand()
     };
     assert_eq!(
         wake(&scene, 0),
@@ -1060,7 +1060,7 @@ export component Main() {
             scene
                 .controls
                 .surface_timer_wake_demand(&scene.tree, root, 0)
-                .demand
+                .demand()
         };
         let tick = |scene: &mut Scene| {
             scene.controls.advance(
@@ -1162,8 +1162,7 @@ export component Main() { Pair(limit: 1rem) }
             (24.0, 400.0, 320.0),
             (24.0, 300.0, 500.0),
         ] {
-            let mut view = ViewportMetrics::new([width, height]);
-            view.root_font_size = font;
+            let view = ViewportMetrics::new([width, height]).with_root_font_size(font);
             let input = SurfaceFrameInput::new(root, view, 1.0, 0.0);
             scene.surface().step(input, [&mut mount]).unwrap();
             assert_eq!(
@@ -1173,7 +1172,7 @@ export component Main() { Pair(limit: 1rem) }
                     .unwrap()
                     .numeric
                     .unwrap()
-                    .min,
+                    .min(),
                 f64::from(match unit {
                     "1rem" => font,
                     "10vw" => width / 10.0,

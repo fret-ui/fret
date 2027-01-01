@@ -212,7 +212,7 @@ fn assert_studio_panel_headers(theme: &str) {
         let [panel_root] = snapshot
             .nodes()
             .iter()
-            .filter_map(|node| (mount.part(node.id) == Some(panel)).then_some(node.id))
+            .filter_map(|node| (mount.part(node.id()) == Some(panel)).then_some(node.id()))
             .collect::<Vec<_>>()
             .try_into()
             .unwrap();

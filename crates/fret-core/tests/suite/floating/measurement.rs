@@ -19,12 +19,12 @@ use super::fixtures::{
 };
 
 fn match_width(target: PlacementTarget) -> FloatingSpec {
-    let mut spec = FloatingSpec::new(target, AnchorPlacement::BottomStart);
-    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
-        PlacementSize::MATCH_ANCHOR_WIDTH,
-    )])
-    .unwrap();
-    spec
+    FloatingSpec::new(target, AnchorPlacement::BottomStart).with_pipeline(
+        PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+            PlacementSize::MATCH_ANCHOR_WIDTH,
+        )])
+        .unwrap(),
+    )
 }
 
 fn matched_popup(tree: &mut UiTree, surface: NodeId) -> (NodeId, OpeningId) {
@@ -42,10 +42,8 @@ fn matched_popup(tree: &mut UiTree, surface: NodeId) -> (NodeId, OpeningId) {
 fn set_matched_reference(tree: &mut UiTree, opening: OpeningId, rect: Rect) {
     tree.update_presentation(
         opening,
-        PresentationUpdate {
-            floating: Some(Some(match_width(PlacementTarget::Rect(rect)))),
-            ..Default::default()
-        },
+        PresentationUpdate::default()
+            .with(|update| update.floating = Some(Some(match_width(PlacementTarget::Rect(rect))))),
     )
     .unwrap();
 }
@@ -458,12 +456,13 @@ fn declarative_portal_solves_once_and_transform_frames_publish_metrics_once() {
     tree.track_layout_solves(true);
     let host = host(&tree, root, panel);
     let mut request = overlay(&tree, host, Layer::new(tall, LayerKind::Persistent));
-    let mut spec = floating(anchor);
-    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
-        PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN,
-    )])
-    .unwrap();
-    request.floating = Some(spec);
+    let spec = floating(anchor).with_pipeline(
+        PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+            PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN,
+        )])
+        .unwrap(),
+    );
+    request = request.with_floating(spec);
     tree.open_presentation(request).unwrap();
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::portal_overlay(
@@ -556,8 +555,7 @@ fn explicitly_fitted_text_wraps_and_reflows_only_its_root() {
                 OpenPresentation::surface(root, layer)
             }
         };
-        let mut request = make_request(&tree);
-        request.floating = Some(floating(anchor));
+        let request = make_request(&tree).with_floating(floating(anchor));
         tree.park_layer(popup).unwrap();
         tree.layout(pass(other).with_text(&mut text, 1.0));
         tree.layout(pass(root).with_text(&mut text, 1.0));
@@ -569,14 +567,15 @@ fn explicitly_fitted_text_wraps_and_reflows_only_its_root() {
         assert!(tree.close_layer(popup));
         tree.layout(pass(root).with_text(&mut text, 1.0));
         tree.track_layout_solves(true);
-        let mut spec = floating(anchor);
-        spec.measurement = MeasurementPolicy::FitAvailable;
-        spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
-            PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN,
-        )])
-        .unwrap();
-        let mut request = make_request(&tree);
-        request.floating = Some(spec);
+        let spec = floating(anchor)
+            .with_measurement(MeasurementPolicy::FitAvailable)
+            .with_pipeline(
+                PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+                    PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN,
+                )])
+                .unwrap(),
+            );
+        let request = make_request(&tree).with_floating(spec);
         let fitted = tree.open_presentation(request).unwrap();
         assert_ne!(fitted, opening);
         tree.layout(pass(root).with_text(&mut text, 1.0));
@@ -622,13 +621,13 @@ fn warmed_scoped_placement_is_allocation_free_with_many_roots_and_deep_transform
             AnchorPlacement::BottomStart,
         )
     };
-    let mut request = overlay(&tree, host, Layer::new(virtual_root, LayerKind::Persistent));
-    request.floating = Some(virtual_spec(30.0));
+    let request = overlay(&tree, host, Layer::new(virtual_root, LayerKind::Persistent))
+        .with_floating(virtual_spec(30.0));
     let opening = tree.open_presentation(request).unwrap();
     let extra = std::array::from_fn::<_, 5, _>(|_| {
         let root = child(&mut tree, surface, [0.0, 0.0, 4.0, 3.0]);
-        let mut request = overlay(&tree, host, Layer::new(root, LayerKind::Persistent));
-        request.floating = Some(floating(portal));
+        let request = overlay(&tree, host, Layer::new(root, LayerKind::Persistent))
+            .with_floating(floating(portal));
         tree.open_presentation(request).unwrap();
         root
     });
@@ -667,10 +666,8 @@ fn warmed_scoped_placement_is_allocation_free_with_many_roots_and_deep_transform
 
         let old = tree.visual_bounds(virtual_root);
         let x = 30.0 + delta;
-        let update = PresentationUpdate {
-            floating: Some(Some(virtual_spec(x))),
-            ..Default::default()
-        };
+        let update = PresentationUpdate::default()
+            .with(|update| update.floating = Some(Some(virtual_spec(x))));
         tree.update_presentation(opening, update).unwrap();
         tree.layout(pass(surface));
         assert_ne!(tree.visual_bounds(virtual_root), old);

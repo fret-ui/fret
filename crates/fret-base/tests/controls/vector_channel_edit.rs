@@ -274,7 +274,7 @@ export component Main() {
     let restored = UiValue::Vec3([42.0, 20.0, 3.0]);
     assert_eq!(store.get(position), Some(&restored));
     assert_eq!(
-        tree.semantic_node(thumb).unwrap().numeric.unwrap().value,
+        tree.semantic_node(thumb).unwrap().numeric.unwrap().value(),
         20.0
     );
 

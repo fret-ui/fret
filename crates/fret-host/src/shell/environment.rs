@@ -121,7 +121,7 @@ impl HostEnvironment {
             input.mapping().map_or_else(
                 || {
                     SurfaceEnvironment::new(
-                        ViewportMetrics::new(input.viewport.size),
+                        ViewportMetrics::new(input.viewport.size()),
                         mapping.dpi(),
                         mapping.scale(),
                     )
@@ -143,7 +143,9 @@ impl HostEnvironment {
         environment.high_contrast = high_contrast;
         environment.reduced_transparency = reduced_transparency;
         environment.reduced_motion = Some(reduced_motion);
-        input.viewport.root_font_size = environment.viewport.root_font_size;
+        input.viewport = input
+            .viewport
+            .with_root_font_size(environment.viewport.root_font_size());
         ui.pending_environment = Some(NativeSurfaceEnvironment {
             surface: environment,
             locale,

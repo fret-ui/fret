@@ -39,13 +39,13 @@ fn editor() -> (HostedSurface, TextLayoutCache) {
 fn native_ime_sends_only_changes_to_the_window() {
     use ImeUpdate::{CursorArea, Disable, Enable};
     let mut cache = ImeCache::default();
-    let query = ImeQuery {
-        node: Default::default(),
-        cursor_area: Rect::new(4.0, 8.0, 1.0, 12.0),
-        clipped: false,
-        purpose: ImePurpose::Password,
-        marked_range_utf16: None,
-    };
+    let query = ImeQuery::new(
+        Default::default(),
+        ImePurpose::Password,
+        Rect::new(4.0, 8.0, 1.0, 12.0),
+        false,
+        None,
+    );
     let sync = |cache: &mut ImeCache, query, zoom| {
         let mut calls = Vec::new();
         let mapping = SurfaceCoordinates::new([240, 80], 1.0, zoom).mapping();
@@ -60,10 +60,7 @@ fn native_ime_sends_only_changes_to_the_window() {
     assert!(sync(&mut cache, Some(query.clone()), 1.0).is_empty());
     assert!(sync(&mut cache, Some(query.clone()), 1.0).is_empty());
 
-    let query = ImeQuery {
-        purpose: ImePurpose::Normal,
-        ..query
-    };
+    let query = query.with_purpose(ImePurpose::Normal);
     assert_eq!(
         sync(&mut cache, Some(query.clone()), 1.0),
         [Enable([4.0, 8.0, 1.0, 12.0])]
@@ -72,10 +69,7 @@ fn native_ime_sends_only_changes_to_the_window() {
     assert_eq!(sync(&mut cache, Some(query.clone()), 2.0), [zoomed]);
     assert!(sync(&mut cache, Some(query.clone()), 2.0).is_empty());
 
-    let query = ImeQuery {
-        cursor_area: Rect::new(6.0, 8.0, 1.0, 12.0),
-        ..query
-    };
+    let query = query.with_cursor_area(Rect::new(6.0, 8.0, 1.0, 12.0));
     let moved = [12.0, 16.0, 2.0, 24.0];
     assert_eq!(
         sync(&mut cache, Some(query.clone()), 2.0),
@@ -289,13 +283,13 @@ fn native_ime_fences_events_when_the_editor_changes_in_the_same_pane() {
                 identity: tree.semantics_id(node),
                 focus_revision: 0,
             }),
-            Some(ImeQuery {
+            Some(ImeQuery::new(
                 node,
-                cursor_area: Rect::new(x, 8.0, 1.0, 12.0),
-                clipped: false,
-                purpose: ImePurpose::Normal,
-                marked_range_utf16: None,
-            }),
+                ImePurpose::Normal,
+                Rect::new(x, 8.0, 1.0, 12.0),
+                false,
+                None,
+            )),
             mapping,
             |update| {
                 updates.push(update);
@@ -340,12 +334,14 @@ fn native_ime_fences_events_when_the_editor_changes_in_the_same_pane() {
 fn native_ime_clamps_empty_cursor_height_and_debounces_subpixel_jitter() {
     use ImeUpdate::{CursorArea, Disable, Enable};
     let mut cache = ImeCache::default();
-    let query = |x, purpose| ImeQuery {
-        node: Default::default(),
-        cursor_area: Rect::new(x, 8.0, 0.0, 0.0),
-        clipped: false,
-        purpose,
-        marked_range_utf16: None,
+    let query = |x, purpose| {
+        ImeQuery::new(
+            Default::default(),
+            purpose,
+            Rect::new(x, 8.0, 0.0, 0.0),
+            false,
+            None,
+        )
     };
     let mut sync = |query| {
         let mut updates = Vec::new();
@@ -375,13 +371,13 @@ fn native_ime_defers_clipped_placement_and_keeps_accepting_the_live_composition(
         let mut updates = Vec::new();
         let dimensions = if clipped { [0.0; 2] } else { [1.0, 12.0] };
         cache.sync(
-            Some(ImeQuery {
-                node: Default::default(),
-                purpose: ImePurpose::Normal,
-                cursor_area: Rect::new(4.0, 8.0, dimensions[0], dimensions[1]),
+            Some(ImeQuery::new(
+                Default::default(),
+                ImePurpose::Normal,
+                Rect::new(4.0, 8.0, dimensions[0], dimensions[1]),
                 clipped,
-                marked_range_utf16: None,
-            }),
+                None,
+            )),
             1.0,
             |update| {
                 updates.push(update);

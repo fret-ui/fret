@@ -510,7 +510,7 @@ fn a_separately_presented_mount_root_observes_its_choreography_wake() {
     assert_eq!(
         ui.tree
             .surface_wake_demand(outer, ui.tree.frame_monotonic_ns())
-            .demand,
+            .demand(),
         WakeDemand::ContinuousFrame
     );
     assert!((0.54..0.56).contains(&ui.opacity(ui.node("card"))));
@@ -518,7 +518,7 @@ fn a_separately_presented_mount_root_observes_its_choreography_wake() {
     assert_eq!(
         ui.tree
             .surface_wake_demand(outer, ui.tree.frame_monotonic_ns())
-            .demand,
+            .demand(),
         WakeDemand::Parked
     );
 }

@@ -225,7 +225,7 @@ impl HostApp for SemanticHost {
     ) -> bool {
         self.requests.push(action);
         if self.finish_gesture {
-            ui.tree.reset_interactive_state(action.target);
+            ui.tree.reset_interactive_state(action.target());
         }
         if let Some((viewport, offset)) = self.scroll_before_fallback.take() {
             assert!(ui.tree.set_scroll_offset(viewport, offset));
@@ -370,7 +370,7 @@ fn native_hold_click_wakes_an_idle_surface_and_confirms_once_after_a_tick() {
     let snapshot = surface.publish();
     assert!(node(&snapshot, access_id(&surface.bridge, trigger)).supports_action(Action::Click));
     assert_eq!(
-        surface.ui.wake_demand(0).demand,
+        surface.ui.wake_demand(0).demand(),
         fret_core::WakeDemand::Parked
     );
 
@@ -380,7 +380,7 @@ fn native_hold_click_wakes_an_idle_surface_and_confirms_once_after_a_tick() {
         Some("holding")
     );
     assert_eq!(
-        surface.ui.wake_demand(0).demand,
+        surface.ui.wake_demand(0).demand(),
         fret_core::WakeDemand::ContinuousFrame
     );
     assert!(surface.ui.tree.pending_actions().is_empty());
@@ -388,7 +388,7 @@ fn native_hold_click_wakes_an_idle_surface_and_confirms_once_after_a_tick() {
     for _ in 0..4 {
         surface.tick(0.05);
         assert_eq!(
-            surface.ui.wake_demand(0).demand,
+            surface.ui.wake_demand(0).demand(),
             fret_core::WakeDemand::ContinuousFrame
         );
     }
@@ -408,7 +408,7 @@ fn native_hold_click_wakes_an_idle_surface_and_confirms_once_after_a_tick() {
     );
     surface.tick(0.25);
     assert_eq!(
-        surface.ui.wake_demand(0).demand,
+        surface.ui.wake_demand(0).demand(),
         fret_core::WakeDemand::Parked
     );
     assert!(surface.ui.tree.pending_actions().is_empty());
@@ -974,12 +974,7 @@ fn host_gets_first_claim_before_all_bound_widget_actions() {
         .and_then(|mut node| {
             node.set_semantics(Some(SemanticsNode::default().with(|node| {
                 node.actions = A::all();
-                node.numeric = Some(SemanticsNumeric {
-                    value: 5.0,
-                    min: 0.0,
-                    max: 10.0,
-                    step: 1.0,
-                });
+                node.numeric = Some(SemanticsNumeric::new(5.0, 0.0, 10.0, 1.0));
             })))
         })
         .unwrap();
@@ -1026,12 +1021,12 @@ fn host_gets_first_claim_before_all_bound_widget_actions() {
             ));
             assert_eq!(
                 app.requests.pop(),
-                Some(SemanticActionRequest {
-                    target: root,
-                    semantics_id: ui.tree.semantics_id(root),
+                Some(SemanticActionRequest::from_parts(
+                    root,
                     action,
+                    ui.tree.semantics_id(root),
                     numeric
-                })
+                ))
             );
             let origin = ui.surface_origin();
             let mut actions = ui.tree.drain_actions();
@@ -1151,7 +1146,7 @@ fn accessibility_can_close_an_open_select_via_only_its_trigger() {
         matches!(ui.store.drain_actions(&mut ui.tree).as_slice(), [UiAction::Trigger { source, .. }] if *source == peer)
     );
     assert_eq!(
-        app.requests.iter().map(|r| r.target).collect::<Vec<_>>(),
+        app.requests.iter().map(|r| r.target()).collect::<Vec<_>>(),
         [menu, peer, menu]
     );
 }
@@ -1231,7 +1226,7 @@ fn host_and_default_scrollbar_handler_use_live_signed_offsets_between_frames() {
             &bridge,
             request(&bridge, bar, action, None)
         ));
-        assert_eq!(app.requests.pop().unwrap().numeric, Some(proposed));
+        assert_eq!(app.requests.pop().unwrap().numeric(), Some(proposed));
         assert_eq!(ui.tree.scroll_offset(viewport), [offset, 0.0]);
     }
     app.scroll_before_fallback = Some((viewport, [-60.0, 0.0]));
@@ -1241,7 +1236,7 @@ fn host_and_default_scrollbar_handler_use_live_signed_offsets_between_frames() {
         &bridge,
         request(&bridge, bar, Action::Increment, None),
     ));
-    assert_eq!(app.requests.pop().unwrap().numeric, Some(-40.0));
+    assert_eq!(app.requests.pop().unwrap().numeric(), Some(-40.0));
     assert_eq!(ui.tree.scroll_offset(viewport), [-20.0, 0.0]);
 }
 
@@ -1255,12 +1250,7 @@ fn modal_and_focus_scope_block_every_background_semantic_request() {
         .and_then(|mut node| {
             node.set_semantics(Some(SemanticsNode::default().with(|node| {
                 node.actions = SemanticsActions::all();
-                node.numeric = Some(SemanticsNumeric {
-                    value: 4.0,
-                    min: 0.0,
-                    max: 10.0,
-                    step: 1.0,
-                });
+                node.numeric = Some(SemanticsNumeric::new(4.0, 0.0, 10.0, 1.0));
             })))
         })
         .unwrap();
@@ -1282,10 +1272,7 @@ fn modal_and_focus_scope_block_every_background_semantic_request() {
     ui.tree.set_focus(Some(inside));
     ui.tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     for modal in [false, true] {
         if modal {

@@ -39,8 +39,8 @@ export component Main() {
         .consumed
     );
     let before = tree.ime_query(mounted.root(), &mut text).unwrap();
-    assert!(!before.clipped);
-    assert!(before.marked_range_utf16.is_some());
+    assert!(!before.clipped());
+    assert!(before.marked_range_utf16().is_some());
     let draft = tree.text_edit(editor).unwrap().draft().to_owned();
 
     mounted
@@ -77,11 +77,11 @@ export component Main() {
     let next = tree.find_by_key(list, "5").unwrap();
     assert_eq!(tree.text_edit(next).unwrap().draft(), "Row 5");
     let clipped = tree.ime_query(mounted.root(), &mut text).unwrap();
-    assert_eq!(clipped.node, editor);
-    assert_eq!(clipped.marked_range_utf16, before.marked_range_utf16);
-    assert!(clipped.clipped);
+    assert_eq!(clipped.node(), editor);
+    assert_eq!(clipped.marked_range_utf16(), before.marked_range_utf16());
+    assert!(clipped.clipped());
     assert_eq!(
-        (clipped.cursor_area.width, clipped.cursor_area.height),
+        (clipped.cursor_area().width, clipped.cursor_area().height),
         (0.0, 0.0)
     );
 
@@ -169,7 +169,7 @@ export component Main() {
     tree.layout(layout());
     assert!(occupants.iter().all(|id| id.is_live_in(&tree)));
     let mut text = TextLayoutCache::new();
-    assert!(tree.ime_query(root, &mut text).unwrap().clipped);
+    assert!(tree.ime_query(root, &mut text).unwrap().clipped());
     assert!(tree.find_by_key(list, "4").is_some() && tree.find_by_key(list, "5").is_some());
 
     tree.clear_focus_for_seat(SeatId::PRIMARY);

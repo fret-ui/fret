@@ -35,21 +35,14 @@ fn cues_report_real_subframe_time_for_delayed_scaled_and_reversed_playback() {
     ));
     assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s, 0.0);
 
-    let animation = Animation {
-        delay: 0.125,
-        duration: 0.5,
-        markers: vec![
-            AnimationMarker {
-                offset: 0.25,
-                event: MarkerEvent::Cue(cue("quarter")),
-            },
-            AnimationMarker {
-                offset: 1.0,
-                event: MarkerEvent::Cue(cue("end")),
-            },
-        ],
-        ..Animation::default()
-    };
+    let animation = Animation::default().with(|animation| {
+        animation.delay = 0.125;
+        animation.duration = 0.5;
+        animation.markers = vec![
+            AnimationMarker::new(0.25, MarkerEvent::Cue(cue("quarter"))),
+            AnimationMarker::new(1.0, MarkerEvent::Cue(cue("end"))),
+        ];
+    });
     tree.set_animation(id, Some(animation.clone()));
     assert!(tree.set_animation_playback_rate(id, None, 2.0));
     assert!(tree.tick_animations_domains(0.25, 0.0));
@@ -83,19 +76,12 @@ fn a_retried_cue_uses_zero_when_its_crossing_is_in_an_earlier_frame() {
     tree.set_cue_capacity(1);
     tree.set_animation(
         id,
-        Some(Animation {
-            markers: vec![
-                AnimationMarker {
-                    offset: 0.25,
-                    event: MarkerEvent::Cue(cue("first")),
-                },
-                AnimationMarker {
-                    offset: 0.5,
-                    event: MarkerEvent::Cue(cue("second")),
-                },
-            ],
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| {
+            animation.markers = vec![
+                AnimationMarker::new(0.25, MarkerEvent::Cue(cue("first"))),
+                AnimationMarker::new(0.5, MarkerEvent::Cue(cue("second"))),
+            ]
+        })),
     );
     assert!(tree.tick_animations(0.75));
     assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s, 0.25);
@@ -138,21 +124,15 @@ fn reduced_motion_delivers_only_the_last_pending_terminal_crossing() {
         let terminal = ActionId(2);
         tree.set_animation(
             id,
-            Some(Animation {
-                direction,
-                iterations: AnimationIterations::Count(NonZeroU32::new(iterations).unwrap()),
-                markers: vec![
-                    AnimationMarker {
-                        offset: 0.5,
-                        event: MarkerEvent::Emit(ActionId(1)),
-                    },
-                    AnimationMarker {
-                        offset: 1.0,
-                        event: MarkerEvent::Emit(terminal),
-                    },
-                ],
-                ..Animation::default()
-            }),
+            Some(Animation::default().with(|animation| {
+                animation.direction = direction;
+                animation.iterations =
+                    AnimationIterations::Count(NonZeroU32::new(iterations).unwrap());
+                animation.markers = vec![
+                    AnimationMarker::new(0.5, MarkerEvent::Emit(ActionId(1))),
+                    AnimationMarker::new(1.0, MarkerEvent::Emit(terminal)),
+                ];
+            })),
         );
         let _ = tree.tick_animations(elapsed);
         drop(tree.drain_actions());
@@ -180,28 +160,22 @@ fn a_snap_resumes_terminal_emits_in_source_order_with_the_existing_budget() {
         .collect::<Vec<_>>();
     let mut markers = expected
         .iter()
-        .map(|&action| AnimationMarker {
-            offset: 1.0,
-            event: MarkerEvent::Emit(action),
-        })
+        .map(|&action| AnimationMarker::new(1.0, MarkerEvent::Emit(action)))
         .collect::<Vec<_>>();
     markers.insert(
         MARKERS_PER_TICK,
-        AnimationMarker {
-            offset: 1.0,
-            event: MarkerEvent::Cue(CueSpec {
+        AnimationMarker::new(
+            1.0,
+            MarkerEvent::Cue(CueSpec {
                 cue: CueId("terminal".into()),
                 haptic: HapticKind::Light,
                 param: None,
             }),
-        },
+        ),
     );
     tree.set_animation_for_seat(
         id,
-        Some(Animation {
-            markers,
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| animation.markers = markers)),
         ChangeSource::Gamepad,
         seat,
     );
@@ -252,16 +226,12 @@ fn retiring_an_occupant_discards_queued_and_pending_snap_emits() {
     tree.set_reduced_motion(true);
     tree.set_animation(
         id,
-        Some(Animation {
-            markers: vec![
-                AnimationMarker {
-                    offset: 1.0,
-                    event: MarkerEvent::Emit(ActionId(1)),
-                };
+        Some(Animation::default().with(|animation| {
+            animation.markers = vec![
+                AnimationMarker::new(1.0, MarkerEvent::Emit(ActionId(1)));
                 MARKERS_PER_TICK + 1
-            ],
-            ..Animation::default()
-        }),
+            ]
+        })),
     );
     assert_eq!(tree.pending_actions().len(), MARKERS_PER_TICK);
     assert!(tree.animation_running(id));
@@ -279,16 +249,12 @@ fn large_steps_through_short_infinite_timelines_keep_marker_work_bounded() {
         let id = tree.spawn(NodeKind::Box, Default::default());
         tree.set_animation(
             id,
-            Some(Animation {
-                duration: 0.000001,
-                iterations: AnimationIterations::Infinite,
-                direction: AnimationDirection::Alternate,
-                markers: vec![AnimationMarker {
-                    offset: 0.0,
-                    event: MarkerEvent::Emit(ActionId(7)),
-                }],
-                ..Animation::default()
-            }),
+            Some(Animation::default().with(|animation| {
+                animation.duration = 0.000001;
+                animation.iterations = AnimationIterations::Infinite;
+                animation.direction = AnimationDirection::Alternate;
+                animation.markers = vec![AnimationMarker::new(0.0, MarkerEvent::Emit(ActionId(7)))];
+            })),
         );
         assert_eq!(tree.drain_actions().len(), 1);
         assert!(tree.tick_animations(dt));
@@ -310,19 +276,15 @@ fn exhausted_budget_resumes_equal_offset_markers_before_animation_end() {
     let markers = std::iter::once((0.0, zero))
         .chain(coincident.iter().map(|&action| (0.5, action)))
         .chain(std::iter::once((1.0, turn)))
-        .map(|(offset, action)| AnimationMarker {
-            offset,
-            event: MarkerEvent::Emit(action),
-        })
+        .map(|(offset, action)| AnimationMarker::new(offset, MarkerEvent::Emit(action)))
         .collect();
     tree.set_animation(
         id,
-        Some(Animation {
-            iterations: AnimationIterations::Count(NonZeroU32::new(2).unwrap()),
-            direction: AnimationDirection::Alternate,
-            markers,
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| {
+            animation.iterations = AnimationIterations::Count(NonZeroU32::new(2).unwrap());
+            animation.direction = AnimationDirection::Alternate;
+            animation.markers = markers;
+        })),
     );
     assert_eq!(tree.drain_actions().len(), 1);
 
@@ -370,25 +332,21 @@ fn a_full_cue_queue_defers_timeline_markers_and_their_following_actions() {
         }),
     );
     let markers = (0..MARKERS_PER_TICK)
-        .map(|index| AnimationMarker {
-            offset: 0.5,
-            event: MarkerEvent::Cue(CueSpec {
-                cue: CueId("marker".into()),
-                haptic: HapticKind::Light,
-                param: Some(index as f32),
-            }),
+        .map(|index| {
+            AnimationMarker::new(
+                0.5,
+                MarkerEvent::Cue(CueSpec {
+                    cue: CueId("marker".into()),
+                    haptic: HapticKind::Light,
+                    param: Some(index as f32),
+                }),
+            )
         })
-        .chain([AnimationMarker {
-            offset: 0.5,
-            event: MarkerEvent::Emit(marker_action),
-        }])
+        .chain([AnimationMarker::new(0.5, MarkerEvent::Emit(marker_action))])
         .collect();
     tree.set_animation_for_seat(
         id,
-        Some(Animation {
-            markers,
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| animation.markers = markers)),
         ChangeSource::Gamepad,
         seat,
     );
@@ -428,26 +386,18 @@ fn a_backlogged_infinite_timeline_yields_to_later_players() {
     assert!(infinite < later[0].0 && later[0].0 < later[1].0);
     tree.set_animation(
         infinite,
-        Some(Animation {
-            duration: 0.000001,
-            iterations: AnimationIterations::Infinite,
-            markers: vec![AnimationMarker {
-                offset: 0.5,
-                event: MarkerEvent::Emit(ActionId(1)),
-            }],
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| {
+            animation.duration = 0.000001;
+            animation.iterations = AnimationIterations::Infinite;
+            animation.markers = vec![AnimationMarker::new(0.5, MarkerEvent::Emit(ActionId(1)))];
+        })),
     );
     for (id, action, seat) in later {
         tree.set_animation_for_seat(
             id,
-            Some(Animation {
-                markers: vec![AnimationMarker {
-                    offset: 1.0,
-                    event: MarkerEvent::Emit(action),
-                }],
-                ..Animation::default()
-            }),
+            Some(Animation::default().with(|animation| {
+                animation.markers = vec![AnimationMarker::new(1.0, MarkerEvent::Emit(action))]
+            })),
             ChangeSource::Gamepad,
             seat,
         );

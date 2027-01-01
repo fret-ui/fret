@@ -65,7 +65,7 @@ fn cancelled_capture_cannot_be_reclaimed_by_a_lease_copy() {
 #[test]
 fn unmounted_capture_handoff_expires_before_the_next_routed_input() {
     let (mut tree, root, mut lease) = claimed_pointer();
-    assert!(tree.remove_subtree(lease.owner().node));
+    assert!(tree.remove_subtree(lease.owner().node()));
     let motion = InputEvent::PointerMove {
         id: lease.pointer(),
         point: [30.0, 20.0],
@@ -83,8 +83,8 @@ fn only_the_last_capture_token_can_reclaim_each_unmounted_press_once() {
         .spawn_child(root, NodeKind::Box, NodeStyle::default())
         .unwrap();
     let mut original = lease;
-    assert!(tree.remove_subtree(lease.owner().node));
-    assert!(!lease.transfer_or_reclaim_pointer(&mut tree, original.owner().node, true));
+    assert!(tree.remove_subtree(lease.owner().node()));
+    assert!(!lease.transfer_or_reclaim_pointer(&mut tree, original.owner().node(), true));
     assert!(lease.transfer_or_reclaim_pointer(&mut tree, next, true));
     assert_ne!(original.capture_token(), lease.capture_token());
     assert!(tree.remove_subtree(next));

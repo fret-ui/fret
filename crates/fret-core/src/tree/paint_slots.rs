@@ -15,11 +15,19 @@ use crate::{
 
 /// References to ROM paint templates. Both layers use the node's lexical theme context.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThemedBackground {
     /// Optional gradient in place of the solid fill.
     pub gradient: Option<PaintTemplateId>,
     /// Optional decorative image between the fill and border.
     pub image: Option<PaintTemplateId>,
+}
+
+impl ThemedBackground {
+    /// Selects optional gradient and image templates.
+    pub const fn new(gradient: Option<PaintTemplateId>, image: Option<PaintTemplateId>) -> Self {
+        Self { gradient, image }
+    }
 }
 
 #[derive(Debug)]

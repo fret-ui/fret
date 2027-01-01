@@ -209,7 +209,7 @@ impl MountedBundle {
                 .structure
                 .caller_styles
                 .contains_key(&index)
-            || tables.inspected_node.is_some_and(|stamp| stamp.node == id)
+            || tables.inspected_node.is_some_and(|stamp| stamp.node() == id)
             || tables.pseudo_previews.contains_key(&id)
             || tables.transition_values.contains_key(&id)
             // A removed grid placement must also restore authored flow and clip.

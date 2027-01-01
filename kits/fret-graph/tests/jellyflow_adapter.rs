@@ -689,7 +689,7 @@ fn a11y_titles_selection_and_editor_fence_follow_the_retained_focus() {
     assert!(semantics.flags.contains(SemanticsFlags::SELECTED));
     let delivered = announcements.pull(&fixture.ui.tree);
     assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].text.as_str(), "Input selected");
+    assert_eq!(delivered[0].text(), "Input selected");
 
     assert!(
         !fixture
@@ -1270,10 +1270,7 @@ fn formatter_names_cards_announcements_and_the_visible_minimap_group() {
     let mut announcements = f.ui.tree.subscribe_a11y_announcements(root);
     f.click(f.node_center());
     f.frame();
-    assert_eq!(
-        announcements.pull(&f.ui.tree)[0].text.as_str(),
-        "Selected Input"
-    );
+    assert_eq!(announcements.pull(&f.ui.tree)[0].text(), "Selected Input");
     let card = f.ui.tree.find_by_key(root, "card").unwrap();
     let item = f.item();
     assert!(f.bridge.project_card_semantics(&mut f.ui.tree, &item, card));

@@ -94,13 +94,7 @@ fn scrubbed_line_modifier_reuses_wrapped_geometry_and_draw_capacity() {
     );
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(AHEM);
-    let mut modifier = TextModifierRange {
-        start: 0.0,
-        end: 1.0,
-        falloff: 0.2,
-        progress: 0.5,
-        unit: TextModifierUnit::Line,
-    };
+    let mut modifier = TextModifierRange::new(0.0, 1.0, 0.2, 0.5, TextModifierUnit::Line);
     assert!(tree.set_text_modifier_range(id, Some(modifier)));
     tree.layout(LayoutPass::new(ViewportMetrics::new([80.0, 96.0])).with_text(&mut text, 1.0));
     let original = tree.bounds(id).unwrap();
@@ -116,10 +110,10 @@ fn scrubbed_line_modifier_reuses_wrapped_geometry_and_draw_capacity() {
     text.track_reshapes(8);
     let allocation = allocation_counter::measure(|| {
         for _ in 0..8 {
-            modifier.progress = 1.0;
+            modifier = modifier.with_progress(1.0);
             assert!(tree.set_text_modifier_range(id, Some(modifier)));
             extract_draw_list(&tree, id, &mut text, &mut paint, 1.0, &mut draw);
-            modifier.progress = 0.5;
+            modifier = modifier.with_progress(0.5);
             assert!(tree.set_text_modifier_range(id, Some(modifier)));
             extract_draw_list(&tree, id, &mut text, &mut paint, 1.0, &mut draw);
         }
@@ -141,13 +135,7 @@ fn long_char_and_word_modifiers_reuse_their_cached_units() {
         );
         let mut text = TextLayoutCache::new();
         text.register_font_bytes(AHEM);
-        let mut modifier = TextModifierRange {
-            start: 0.0,
-            end: 1.0,
-            falloff: 0.25,
-            progress: 0.5,
-            unit,
-        };
+        let mut modifier = TextModifierRange::new(0.0, 1.0, 0.25, 0.5, unit);
         assert!(tree.set_text_modifier_range(id, Some(modifier)));
         tree.layout(
             LayoutPass::new(ViewportMetrics::new([400.0, 400.0])).with_text(&mut text, 1.0),
@@ -157,7 +145,7 @@ fn long_char_and_word_modifiers_reuse_their_cached_units() {
         extract_draw_list(&tree, id, &mut text, &mut paint, 1.0, &mut draw);
         let initial = draw.fingerprint();
         text.track_reshapes(8);
-        modifier.progress = 0.7;
+        modifier = modifier.with_progress(0.7);
         let allocation = allocation_counter::measure(|| {
             assert!(tree.set_text_modifier_range(id, Some(modifier)));
             extract_draw_list(&tree, id, &mut text, &mut paint, 1.0, &mut draw);
@@ -210,15 +198,13 @@ fn token_paint_hot_swap_does_not_change_layout_or_semantic_text() {
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(AHEM);
     text.register_font_bytes(NOTOSERIFTC_AUTOHINT_METRICS);
-    let mut rich = RichText {
-        text: "文字 HUD ".into(),
-        ..Default::default()
-    };
-    let mut alt = rich.text.to_string();
+    let mut rich = RichText::new("文字 HUD ".into());
+    let mut alt = rich.text().to_string();
     RichToken::new(8, [20.0, 14.0], "A".into())
         .unwrap()
         .append(&mut rich, &mut alt);
-    rich.text = smol_str::format_smolstr!("{} \u{2060}+\u{2060} ", rich.text);
+    let joined = smol_str::format_smolstr!("{} \u{2060}+\u{2060} ", rich.text());
+    rich = rich.with_text(joined);
     alt.push_str(" + ");
     RichToken::new(9, [20.0, 14.0], "B".into())
         .unwrap()
@@ -238,12 +224,12 @@ fn token_paint_hot_swap_does_not_change_layout_or_semantic_text() {
         uv: UvRect::FULL,
         tint: Color::WHITE,
         mirror: MirrorPolicy::None,
-        hold: Some(HoldAction {
-            texture: TextureId(21),
-            uv: UvRect::FULL,
-            tint: Color::WHITE,
-            progress: 0.5,
-        }),
+        hold: Some(HoldAction::new(
+            TextureId(21),
+            UvRect::FULL,
+            Color::WHITE,
+            0.5,
+        )),
     };
     assert!(tree.set_rich_token_visual(id, 8, sprite(11)));
     assert!(tree.set_rich_token_visual(
@@ -385,23 +371,12 @@ fn a_nested_glossary_link_wins_and_returns_its_shaped_anchor() {
             style.height = Length::Px(96.0);
         }),
     );
-    let rich = RichText {
-        text: "Alice".into(),
-        spans: vec![
-            TextSpan {
-                range: 0..5,
-                link_id: Some("character".into()),
-                ..Default::default()
-            },
-            TextSpan {
-                range: 2..4,
-                link_id: Some("nickname".into()),
-                underline: true,
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
+    let rich = RichText::new("Alice".into()).with_spans(vec![
+        TextSpan::new(0..5).with_link_id(Some("character".into())),
+        TextSpan::new(2..4)
+            .with_link_id(Some("nickname".into()))
+            .with_underline(true),
+    ]);
     let id = tree
         .spawn_child(
             root,
@@ -415,12 +390,12 @@ fn a_nested_glossary_link_wins_and_returns_its_shaped_anchor() {
     text.register_font_bytes(AHEM);
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 96.0])).with_text(&mut text, 1.0));
     let outer = tree.hit_test_rich_span(id, [8.0, 8.0], &mut text).unwrap();
-    assert_eq!(outer.span.link_id, "character");
+    assert_eq!(outer.span().link_id(), "character");
     let inner = tree.hit_test_rich_span(id, [40.0, 8.0], &mut text).unwrap();
-    assert_eq!(inner.span.link_id, "nickname");
-    assert_eq!(inner.span.range, 2..4);
-    assert_eq!((inner.bounds.x, inner.bounds.width), (32.0, 16.0));
-    assert!(inner.bounds.contains(40.0, 8.0));
+    assert_eq!(inner.span().link_id(), "nickname");
+    assert_eq!(inner.span().range(), 2..4);
+    assert_eq!((inner.bounds().x, inner.bounds().width), (32.0, 16.0));
+    assert!(inner.bounds().contains(40.0, 8.0));
     assert!(
         tree.hit_test_rich_span(id, [40.0, 40.0], &mut text)
             .is_none()
@@ -431,7 +406,7 @@ fn a_nested_glossary_link_wins_and_returns_its_shaped_anchor() {
     for hit in [outer, inner] {
         let anchor = hit.surface_bounds(&tree, id).unwrap();
         let target = PlacementTarget::Point([anchor.x, anchor.y + anchor.height]);
-        let tip = tree.spawn(NodeKind::Text(hit.span.link_id), NodeStyle::default());
+        let tip = tree.spawn(NodeKind::Text(hit.into_link_id()), NodeStyle::default());
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
             root,
             Layer::new(tip, LayerKind::Tooltip).with(|layer| {
@@ -456,16 +431,11 @@ fn a_nested_glossary_link_wins_and_returns_its_shaped_anchor() {
 fn variations_select_a_distinct_font_instance_per_span() {
     let mut tree = UiTree::new();
     let id: NodeId = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "AA".into(),
-            spans: vec![TextSpan {
-                range: 1..2,
-                font_variations: Some([(*b"wght", 750.0)].into_iter().collect()),
-                font_features: Some([(*b"kern", 0)].into_iter().collect()),
-                ..Default::default()
-            }],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("AA".into()).with_spans(vec![
+                TextSpan::new(1..2)
+                    .with_font_variations(Some([(*b"wght", 750.0)].into_iter().collect()))
+                    .with_font_features(Some([(*b"kern", 0)].into_iter().collect())),
+            ]))),
         NodeStyle::default(),
     );
     let mut text = TextLayoutCache::new();

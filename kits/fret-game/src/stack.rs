@@ -186,7 +186,7 @@ impl SeatStack {
     }
 
     fn active_node(&self, hud: NodeId) -> NodeId {
-        self.layers.last().map_or(hud, |layer| layer.root.node)
+        self.layers.last().map_or(hud, |layer| layer.root.node())
     }
 
     fn input_route_policy(&self) -> InputRoutePolicy {
@@ -261,7 +261,7 @@ impl ActivatableStack {
     pub fn active_node_for_seat(&self, seat: SeatId) -> NodeId {
         self.seats
             .get(&seat)
-            .map_or(self.hud.node, |stack| stack.active_node(self.hud.node))
+            .map_or(self.hud.node(), |stack| stack.active_node(self.hud.node()))
     }
 
     /// Returns the effective routing policy for the primary seat.
@@ -353,7 +353,7 @@ impl ActivatableStack {
         };
         self.project_top_for_seat(tree, seat, Some(previous), false);
         self.prune_actions();
-        Ok(Some(previous.root.node))
+        Ok(Some(previous.root.node()))
     }
 
     /// Dispatches Cancel and gives Core dismissal priority over popping the stack.
@@ -383,7 +383,7 @@ impl ActivatableStack {
         F: FnMut(&mut UiTree, SeatId) -> BackDisposition,
     {
         self.check_scope(tree)?;
-        let surface = tree.interaction_root(self.hud.node);
+        let surface = tree.interaction_root(self.hud.node());
         if device == ActiveInputDevice::Keyboard {
             return self.dispatch_escape_with(
                 tree,
@@ -410,7 +410,7 @@ impl ActivatableStack {
         mut on_child_back: impl FnMut(&mut UiTree, SeatId) -> BackDisposition,
     ) -> Result<(InputResponse, CancelOutcome), StackError> {
         self.check_scope(tree)?;
-        let surface = tree.interaction_root(self.hud.node);
+        let surface = tree.interaction_root(self.hud.node());
         let escape = stroke.key == fret_core::KeyCode::Escape;
         let event = InputEvent::KeyDown { stroke, repeat };
         let mut context =
@@ -501,11 +501,11 @@ impl ActivatableStack {
         mut on_child_back: impl FnMut(&mut UiTree, SeatId) -> BackDisposition,
     ) -> Result<CancelOutcome, StackError> {
         self.check_scope(tree)?;
-        let surface = tree.interaction_root(self.hud.node);
+        let surface = tree.interaction_root(self.hud.node());
         let scoped_roots: SmallVec<[NodeId; 8]> = tree
             .surface_layers(surface)
             .map(|layer| layer.root)
-            .filter(|&root| in_hud_scope(tree, self.hud.node, self.scope, root))
+            .filter(|&root| in_hud_scope(tree, self.hud.node(), self.scope, root))
             .collect();
         let attempts: SmallVec<[_; 2]> = tree
             .queued_dismiss_attempts()
@@ -566,8 +566,8 @@ impl ActivatableStack {
                 let previous_len = stack.layers.len();
                 stack.layers.retain(|layer| {
                     layer.root.is_live_in(tree)
-                        && tree.layer_open_generation(layer.root.node) == layer.opening
-                        && in_hud_scope(tree, self.hud.node, self.scope, layer.root.node)
+                        && tree.layer_open_generation(layer.root.node()) == layer.opening
+                        && in_hud_scope(tree, self.hud.node(), self.scope, layer.root.node())
                 });
                 removed_layers |= previous_len != stack.layers.len();
             }
@@ -607,11 +607,11 @@ impl ActivatableStack {
                 let restore = stack
                     .previous_default_scope
                     .filter(|occupant| occupant.is_live_in(tree))
-                    .map(|occupant| occupant.node);
+                    .map(|occupant| occupant.node());
                 let _ = tree.set_seat_default_scope(seat, restore);
             }
         }
-        let _ = tree.set_active_stack_scope(self.hud.node, None);
+        let _ = tree.set_active_stack_scope(self.hud.node(), None);
         Ok(())
     }
 
@@ -619,7 +619,7 @@ impl ActivatableStack {
         self.check_scope(tree)?;
         if root == self.hud
             || !root.is_live_in(tree)
-            || !in_hud_scope(tree, self.hud.node, self.scope, root.node)
+            || !in_hud_scope(tree, self.hud.node(), self.scope, root.node())
         {
             return Err(StackError::InvalidLayer);
         }
@@ -670,7 +670,7 @@ impl ActivatableStack {
             .layers
             .push(StackLayer {
                 root,
-                opening: tree.layer_open_generation(root.node),
+                opening: tree.layer_open_generation(root.node()),
                 policy,
                 active_pointer_filter,
                 pending_autofocus: None,
@@ -693,9 +693,9 @@ impl ActivatableStack {
     // A layer can be pushed before its conditional children have mounted.
     fn resolve_autofocus(tree: &mut UiTree, seat: SeatId, layer: &mut StackLayer) {
         if let Some(key) = layer.pending_autofocus
-            && let Some(input) = tree.find_by_key(layer.root.node, key)
+            && let Some(input) = tree.find_by_key(layer.root.node(), key)
             && tree.style(input).is_some_and(|style| style.autofocus)
-            && tree.set_focus_for_seat(tree.interaction_root(layer.root.node), seat, input)
+            && tree.set_focus_for_seat(tree.interaction_root(layer.root.node()), seat, input)
         {
             layer.pending_autofocus = None;
         }
@@ -745,7 +745,7 @@ impl ActivatableStack {
         if self.hud.is_live_in(tree)
             && tree
                 .scope_tree()
-                .scope_for(self.hud.node, ScopeKind::ActiveStack)
+                .scope_for(self.hud.node(), ScopeKind::ActiveStack)
                 == Some(self.scope)
         {
             Ok(())
@@ -775,7 +775,7 @@ impl ActivatableStack {
         }
         let seat_policy = self.input_route_policy_for_seat(seat);
         let policy = (seat_policy.mode != self.default_policy.mode).then(|| seat_policy.into());
-        let _ = tree.set_active_stack_policy_for_seat(self.hud.node, seat, policy);
+        let _ = tree.set_active_stack_policy_for_seat(self.hud.node(), seat, policy);
         let Some(stack) = self.seats.get_mut(&seat) else {
             return;
         };
@@ -788,7 +788,7 @@ impl ActivatableStack {
             return;
         }
         let target = top.map_or(self.hud, |layer| layer.root);
-        if tree.set_seat_default_scope(seat, Some(target.node)) {
+        if tree.set_seat_default_scope(seat, Some(target.node())) {
             if !owns_default {
                 stack.previous_default_scope = current;
             }
@@ -838,7 +838,7 @@ fn in_hud_scope(tree: &UiTree, hud: NodeId, scope: ScopeId, target: NodeId) -> b
 
 pub(crate) fn set_pointer_filter(tree: &mut UiTree, root: OccupantId, filter: PointerFilter) {
     if root.is_live_in(tree)
-        && let Ok(mut node) = tree.node_mut(root.node)
+        && let Ok(mut node) = tree.node_mut(root.node())
     {
         let _ = node.edit_style(|style| style.pointer_filter = filter);
     }
@@ -917,14 +917,16 @@ impl ActivatableStack {
         // before consulting bindings through this read-only API.
         for layer in layers.iter().rev() {
             self.check_layer(tree, layer.root)?;
-            if tree.layer_open_generation(layer.root.node) != layer.opening {
+            if tree.layer_open_generation(layer.root.node()) != layer.opening {
                 return Err(StackError::InvalidLayer);
             }
             if self.actions.is_none() {
                 break;
             }
         }
-        Ok(layers.last().map_or(self.hud.node, |layer| layer.root.node))
+        Ok(layers
+            .last()
+            .map_or(self.hud.node(), |layer| layer.root.node()))
     }
 }
 
@@ -977,7 +979,7 @@ impl InputActionBar {
         action: ActionId,
     ) -> Option<&InputPrompt> {
         let active = stack.checked_prompt_target(tree, seat).ok()?;
-        let surface = tree.interaction_root(stack.hud.node);
+        let surface = tree.interaction_root(stack.hud.node());
         let device = PromptDevice::for_seat(tree, seat);
         let target = if stack.actions.is_some() {
             stack.active_prompt_layer(tree, seat, device, action)?

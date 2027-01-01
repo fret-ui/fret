@@ -46,13 +46,13 @@ impl Finder<'_> {
         let nodes = snapshot
             .nodes()
             .iter()
-            .map(|node| (node.id, node))
+            .map(|node| (node.id(), node))
             .collect();
         snapshot
             .nodes()
             .iter()
             .filter(|node| self.matches(node, &nodes))
-            .map(|node| node.id)
+            .map(|node| node.id())
             .collect()
     }
 
@@ -61,7 +61,7 @@ impl Finder<'_> {
         let nodes: HashMap<_, _> = snapshot
             .nodes()
             .iter()
-            .map(|node| (node.id, node))
+            .map(|node| (node.id(), node))
             .collect();
         let mut matches: Vec<_> = snapshot
             .nodes()
@@ -69,27 +69,27 @@ impl Finder<'_> {
             .filter(|node| self.matches(node, &nodes))
             .collect();
         matches.sort_by(|a, b| {
-            a.bounds
+            a.bounds()
                 .y
-                .total_cmp(&b.bounds.y)
-                .then_with(|| a.bounds.x.total_cmp(&b.bounds.x))
+                .total_cmp(&b.bounds().y)
+                .then_with(|| a.bounds().x.total_cmp(&b.bounds().x))
         });
-        matches.into_iter().map(|node| node.id).collect()
+        matches.into_iter().map(|node| node.id()).collect()
     }
 
     fn matches(&self, node: &SnapshotNode, nodes: &HashMap<NodeId, &SnapshotNode>) -> bool {
         match self {
-            Self::Id(id) => node.id == *id,
-            Self::Key(key) => node.key.as_deref() == Some(*key),
-            Self::TestId(id) => node.semantics.test_id.as_deref() == Some(*id),
-            Self::Label(label) => node.semantics.label.as_deref() == Some(*label),
-            Self::Role(role) => node.semantics.role == *role,
+            Self::Id(id) => node.id() == *id,
+            Self::Key(key) => node.key() == Some(*key),
+            Self::TestId(id) => node.semantics().test_id.as_deref() == Some(*id),
+            Self::Label(label) => node.semantics().label.as_deref() == Some(*label),
+            Self::Role(role) => node.semantics().role == *role,
             Self::And(a, b) => a.matches(node, nodes) && b.matches(node, nodes),
             Self::Within(matching, ancestor) => {
                 let parent = |id| nodes.get(&id).copied();
                 matching.matches(node, nodes)
-                    && successors(node.parent.and_then(parent), |node| {
-                        node.parent.and_then(parent)
+                    && successors(node.parent().and_then(parent), |node| {
+                        node.parent().and_then(parent)
                     })
                     .take(nodes.len())
                     .any(|node| ancestor.matches(node, nodes))
@@ -121,8 +121,8 @@ pub(crate) fn visible_in(tree: &UiTree, node: NodeId, bounds: Rect, [w, h]: [f32
         let axes = tree.clip_axes(parent);
         if axes != [false; 2] {
             let clip = tree.layout_box_model(parent).and_then(|boxes| {
-                let border = boxes.border;
-                let padding = boxes.padding;
+                let border = boxes.border();
+                let padding = boxes.padding();
                 tree.visual_rect(
                     parent,
                     Rect::new(
@@ -162,13 +162,12 @@ pub(crate) fn visible_paths(
     let nodes: HashMap<_, _> = snapshot
         .nodes()
         .iter()
-        .map(|node| (node.id, node))
+        .map(|node| (node.id(), node))
         .collect();
     let name = |node: &SnapshotNode| {
-        node.key
-            .as_deref()
-            .or(node.semantics.test_id.as_deref())
-            .or(node.semantics.label.as_deref())
+        node.key()
+            .or(node.semantics().test_id.as_deref())
+            .or(node.semantics().label.as_deref())
             .unwrap_or_default()
             .chars()
             .take(48)
@@ -179,14 +178,14 @@ pub(crate) fn visible_paths(
         .nodes()
         .iter()
         .filter(|node| {
-            (visible_in(tree, node.id, node.bounds, viewport) || matches.contains(&node.id))
-                && (node.semantics.label.is_some()
-                    || node.key.is_some()
-                    || node.semantics.test_id.is_some())
+            (visible_in(tree, node.id(), node.bounds(), viewport) || matches.contains(&node.id()))
+                && (node.semantics().label.is_some()
+                    || node.key().is_some()
+                    || node.semantics().test_id.is_some())
         })
         .take(24)
     {
-        let mut path: Vec<_> = successors(Some(node), |node| nodes.get(&node.parent?).copied())
+        let mut path: Vec<_> = successors(Some(node), |node| nodes.get(&node.parent()?).copied())
             .take(nodes.len())
             .map(name)
             .filter(|name| !name.is_empty())
@@ -194,7 +193,7 @@ pub(crate) fn visible_paths(
             .collect();
         path.reverse();
         let label: String = node
-            .semantics
+            .semantics()
             .label
             .as_deref()
             .unwrap_or_default()
@@ -204,9 +203,9 @@ pub(crate) fn visible_paths(
         let _ = writeln!(
             details,
             "{:?} {label:?} /{}{}",
-            node.semantics.role,
+            node.semantics().role,
             path.join("/"),
-            if visible_in(tree, node.id, node.bounds, viewport) {
+            if visible_in(tree, node.id(), node.bounds(), viewport) {
                 ""
             } else {
                 " (matched, hidden)"
@@ -222,14 +221,14 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     let mut nodes = HashMap::with_capacity(snapshot.nodes().len());
     for node in snapshot.nodes() {
-        if node.parent.is_some_and(|id| !nodes.contains_key(&id)) {
+        if node.parent().is_some_and(|id| !nodes.contains_key(&id)) {
             errors.push(format!(
                 "{:?} must follow its parent in the snapshot",
-                node.id
+                node.id()
             ));
         }
-        if nodes.insert(node.id, node).is_some() {
-            errors.push(format!("{:?} occurs twice in the snapshot", node.id));
+        if nodes.insert(node.id(), node).is_some() {
+            errors.push(format!("{:?} occurs twice in the snapshot", node.id()));
         }
     }
     if snapshot
@@ -240,7 +239,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
     }
 
     let labelled = |node: &SnapshotNode| {
-        node.semantics
+        node.semantics()
             .label
             .as_deref()
             .is_some_and(|label| !label.trim().is_empty())
@@ -248,15 +247,15 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
     let excluded = F::HIDDEN | F::DEBUG_OVERLAY | F::AGENT_HIDDEN;
     let mut test_ids = HashMap::new();
     for node in snapshot.nodes() {
-        let mut issue = |message: &str| errors.push(format!("{:?} {message}", node.id));
-        let sem = &node.semantics;
+        let mut issue = |message: &str| errors.push(format!("{:?} {message}", node.id()));
+        let sem = node.semantics();
         let secret = sem.flags.contains(F::SECRET);
         let Rect {
             x,
             y,
             width,
             height,
-        } = node.bounds;
+        } = node.bounds();
         if ![x, y, width, height].into_iter().all(f32::is_finite) || width < 0.0 || height < 0.0 {
             issue("has invalid bounds");
         }
@@ -272,7 +271,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
             issue("is disabled and exposes actions");
         }
         if secret
-            && (node.key.is_some()
+            && (node.key().is_some()
                 || sem.label.is_some()
                 || sem.value.is_some()
                 || sem.description.is_some()
@@ -291,7 +290,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
         if let Some(test_id) = sem.test_id.as_deref().filter(|_| !secret) {
             match test_ids.entry(test_id) {
                 Entry::Vacant(entry) => {
-                    entry.insert(node.id);
+                    entry.insert(node.id());
                 }
                 Entry::Occupied(first) => issue(&format!(
                     "duplicates test_id {test_id:?} from {:?}",
@@ -300,18 +299,23 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
             }
         }
         if let Some(numeric) = sem.numeric
-            && (![numeric.min, numeric.max, numeric.value, numeric.step]
-                .into_iter()
-                .all(f64::is_finite)
-                || !(numeric.min..=numeric.max).contains(&numeric.value)
-                || numeric.step < 0.0)
+            && (![
+                numeric.min(),
+                numeric.max(),
+                numeric.value(),
+                numeric.step(),
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+                || !(numeric.min()..=numeric.max()).contains(&numeric.value())
+                || numeric.step() < 0.0)
         {
             issue(
                 "has invalid SemanticsNumeric (expected finite values, min <= value <= max, and step >= 0)",
             );
         }
-        let primary_focused = snapshot.focused() == Some(node.id);
-        let any_focused = node.state.contains(PseudoState::FOCUSED);
+        let primary_focused = snapshot.focused() == Some(node.id());
+        let any_focused = node.state().contains(PseudoState::FOCUSED);
         if (primary_focused && !any_focused)
             || ((primary_focused || any_focused)
                 && (!sem.flags.contains(F::FOCUSABLE) || !sem.actions.contains(A::FOCUS)))
@@ -320,7 +324,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
         }
         let target = |id| {
             nodes.get(&id).copied().filter(|target| {
-                id != node.id && !target.semantics.flags.intersects(excluded | F::SECRET)
+                id != node.id() && !target.semantics().flags.intersects(excluded | F::SECRET)
             })
         };
         let label = sem.labelled_by.and_then(target);
@@ -333,7 +337,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
             issue(&format!("has an invalid described_by target {id:?}"));
         }
         if let Some(id) = sem.active_descendant
-            && !target(id).is_some_and(|target| !target.semantics.flags.contains(F::DISABLED))
+            && !target(id).is_some_and(|target| !target.semantics().flags.contains(F::DISABLED))
         {
             issue(&format!("has an invalid active_descendant target {id:?}"));
         }
@@ -362,7 +366,7 @@ pub fn check_a11y_invariants(snapshot: &UiSnapshot) -> Result<(), Vec<String>> {
             issue(&format!(
                 "has actions that need an accessible label ({:?}, key {:?}, actions {:?})",
                 sem.role,
-                node.key,
+                node.key(),
                 sem.actions & named_action,
             ));
         }

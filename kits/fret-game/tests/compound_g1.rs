@@ -374,15 +374,15 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
         assert!(timer.project(&mut ui.tree, strip.visible().next().unwrap(), 16.0));
         assert!(casting.project(&mut ui.tree, value));
         assert!(cooldown.is_live_in(&ui.tree) && cue.is_live_in(&ui.tree));
-        let mut transform = ui.tree.transform(cooldown.node).unwrap_or_default();
+        let mut transform = ui.tree.transform(cooldown.node()).unwrap_or_default();
         transform.scale[0] = 1.0 - value * 0.75;
         ui.tree
-            .node_mut(cooldown.node)
+            .node_mut(cooldown.node())
             .unwrap()
             .set_transform(transform)
             .unwrap();
         ui.tree
-            .node_mut(cue.node)
+            .node_mut(cue.node())
             .unwrap()
             .set_opacity(0.5 + value * 0.5)
             .unwrap();
@@ -404,7 +404,14 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
         warm.upsert(Aura::new(7, 1, Some(((i % 10) as f32 * 111.1).max(0.02))));
         frame(&mut ui, i, 0.4 + i as f32 * 0.01, &mut warm);
     }
-    let nodes = [bars[0].1, bars[1].1, bars[2].1, cast, sweep, cooldown.node];
+    let nodes = [
+        bars[0].1,
+        bars[1].1,
+        bars[2].1,
+        cast,
+        sweep,
+        cooldown.node(),
+    ];
     let layout = nodes.map(|id| ui.tree.bounds(id).unwrap());
     observer.0.store(0, Ordering::Relaxed);
     let (_, allocations) = measure_allocations(|| {
@@ -427,9 +434,9 @@ fn replay(binary: bool, hz: u32, drag: bool) -> [f32; 6] {
     }
     assert_eq!(timer.displayed_tenths(), Some(110));
     assert_digits(&ui, [None, Some(1), Some(1), Some(0)]);
-    assert_eq!(ui.tree.style(cue.node).unwrap().opacity, 1.0);
+    assert_eq!(ui.tree.style(cue.node()).unwrap().opacity, 1.0);
     let semantics = ui.tree.authored_semantics(key(&ui, "casting")).unwrap();
-    assert_eq!(semantics.numeric.unwrap().value, 100.0);
+    assert_eq!(semantics.numeric.unwrap().value(), 100.0);
     *ui.text_cache() = text;
     if drag {
         ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));

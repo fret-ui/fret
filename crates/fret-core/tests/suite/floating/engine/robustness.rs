@@ -1,6 +1,6 @@
 use fret_core::behaviors::{
-    AnchorPlacement, FallbackStrategy, GeometryInput, Placement, PlacementAdjustments,
-    PlacementAlign, PlacementSide, PlacementStep, PlacementTarget, compute_placement,
+    AnchorPlacement, FallbackStrategy, Placement, PlacementAdjustments, PlacementAlign,
+    PlacementSide, PlacementStep, PlacementTarget, compute_placement,
 };
 use fret_render::Rect;
 
@@ -65,13 +65,13 @@ fn legacy_placement_agrees_with_the_pre_refactor_oracle_for_all_adjustments() {
                     PlacementAlign::Center,
                     PlacementAlign::End,
                 ] {
-                    let rule = Placement {
-                        side,
-                        align,
-                        gap,
-                        margin,
-                        adjustments: Adjust::from_bits(bits).unwrap(),
-                    };
+                    let rule = Placement::default().with(|placement| {
+                        placement.side = side;
+                        placement.align = align;
+                        placement.gap = gap;
+                        placement.margin = margin;
+                        placement.adjustments = Adjust::from_bits(bits).unwrap();
+                    });
                     assert_eq!(
                         compute_placement(anchor, size, viewport, rule),
                         legacy_oracle(anchor, size, viewport, rule),
@@ -182,17 +182,15 @@ fn seeded_placement_is_translation_invariant_mirrored_and_finds_visible_fallback
             sample(16) as f32,
         );
         let size = [sample(75) as f32 + 1.0, sample(65) as f32 + 1.0];
-        let mut input = virtual_input(reference, VIEWPORT, size);
-        input.placement = A::ALL[sample(12) as usize];
+        let input =
+            virtual_input(reference, VIEWPORT, size).with_placement(A::ALL[sample(12) as usize]);
         let settled = place(input, &stages);
         assert_eq!(settled, place(input, &stages));
         let translation = [-300.0, 74.0];
         let translated = place(
-            GeometryInput {
-                target: PlacementTarget::Rect(reference.translated(translation)),
-                viewport: VIEWPORT.translated(translation),
-                ..input
-            },
+            input
+                .with_target(PlacementTarget::Rect(reference.translated(translation)))
+                .with_viewport(VIEWPORT.translated(translation)),
             &stages,
         );
         assert_eq!(translated.bounds, settled.bounds.translated(translation));
@@ -208,18 +206,16 @@ fn seeded_placement_is_translation_invariant_mirrored_and_finds_visible_fallback
         let mirror =
             |rect: Rect| Rect::new(200.0 - rect.x - rect.width, rect.y, rect.width, rect.height);
         let mirrored = place(
-            GeometryInput {
-                target: PlacementTarget::Rect(mirror(reference)),
-                rtl: true,
-                ..input
-            },
+            input
+                .with_target(PlacementTarget::Rect(mirror(reference)))
+                .with_rtl(true),
             &stages,
         );
         assert_eq!(
             mirrored.bounds,
             mirror(settled.bounds),
             "{reference:?} {:?}",
-            input.placement
+            input.placement()
         );
         assert_eq!(mirrored.align, settled.align);
         let side = match settled.side {
@@ -234,13 +230,13 @@ fn seeded_placement_is_translation_invariant_mirrored_and_finds_visible_fallback
         if inside(reference, VIEWPORT) && independently_fits(reference, size) {
             assert!(inside(settled.bounds, VIEWPORT), "{input:?} -> {settled:?}");
             assert!(!settled.overflowed_viewport());
-            assert!(!settled.visibility().reference_hidden);
+            assert!(!settled.visibility().reference_hidden());
         }
     }
 
     let view = Rect::new(0.0, 0.0, 20.0, 20.0);
-    let mut input = virtual_input(Rect::new(10.0, 10.0, 0.0, 0.0), view, [20.0, 20.0]);
-    input.placement = A::End;
+    let mut input =
+        virtual_input(Rect::new(10.0, 10.0, 0.0, 0.0), view, [20.0, 20.0]).with_placement(A::End);
     let tie = pipeline(&[Flip {
         cross_axis: false,
         fallback: FallbackStrategy::OppositeOnly,
@@ -250,7 +246,7 @@ fn seeded_placement_is_translation_invariant_mirrored_and_finds_visible_fallback
         cross_axis: true,
         fallback: FallbackStrategy::Explicit([A::Top, A::Bottom, A::Start, A::End], 2),
     }]);
-    input.placement = A::EndEnd;
+    input = input.with_placement(A::EndEnd);
     assert_eq!(place(input, &tie).side, Above);
     let reversed = pipeline(&[Flip {
         cross_axis: true,
@@ -309,15 +305,14 @@ fn extreme_geometry_never_panics_or_publishes_nonfinite_fields() {
         .try_with_margin(f32::MAX)
         .unwrap();
         assert_finite(place(input, &stages));
-        let rule = Placement {
-            gap: value,
-            margin: value,
-            ..Placement::default()
-        };
+        let rule = Placement::default().with(|placement| {
+            placement.gap = value;
+            placement.margin = value;
+        });
         let (legacy, _) = compute_placement(
             Rect::new(value, value, value, value),
             [value; 2],
-            input.viewport,
+            input.viewport(),
             rule,
         );
         assert!(
@@ -334,7 +329,7 @@ fn subnormal_arrow_extent_retains_ordered_padding_bounds() {
     let input = point_input([0.0, 0.0], VIEWPORT, [3.0 * quantum, 1.0]);
     let placed = place(input, &pipeline(&[Arrow { padding: 1.0 }]));
     assert_finite(placed);
-    assert_eq!(placed.arrow.unwrap().offset, 2.0 * quantum);
+    assert_eq!(placed.arrow.unwrap().offset(), 2.0 * quantum);
 }
 
 #[test]
@@ -344,11 +339,10 @@ fn subnormal_legacy_viewport_retains_a_nonnegative_inset_span() {
         Rect::new(0.0, 0.0, 0.0, 0.0),
         [1.0, 1.0],
         Rect::new(0.0, 0.0, 2.0, 3.0 * quantum),
-        Placement {
-            margin: 1.0,
-            adjustments: Adjust::empty(),
-            ..Placement::default()
-        },
+        Placement::default().with(|placement| {
+            placement.margin = 1.0;
+            placement.adjustments = Adjust::empty();
+        }),
     );
     assert_eq!(side, Below);
     assert_eq!(placed, Rect::new(0.0, 0.0, 1.0, 1.0));

@@ -248,7 +248,7 @@ impl BaseRuntime {
             },
         );
         for settlement in settlements {
-            if let Some(id) = self.mount_control(instance, settlement.occupant().node) {
+            if let Some(id) = self.mount_control(instance, settlement.occupant().node()) {
                 collect(id);
             }
         }

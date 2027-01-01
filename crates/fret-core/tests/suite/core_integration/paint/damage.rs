@@ -236,14 +236,8 @@ fn text_damage_includes_animated_ink_and_shadow_outside_the_layout_box() {
     tree.node_mut(text)
         .unwrap()
         .set_text_style(Some(TextStyle::default().with(|style| {
-            style.shadow = Some(TextShadow {
-                offset: [-24.0, 36.0],
-                color: Color::WHITE,
-            });
-            style.stroke = Some(TextStroke {
-                width: 6.0,
-                color: Color::BLACK,
-            });
+            style.shadow = Some(TextShadow::new([-24.0, 36.0], Color::WHITE));
+            style.stroke = Some(TextStroke::new(6.0, Color::BLACK));
             style.text_effect = Some(TextEffect::Wave {
                 amplitude: 6.0,
                 frequency: 0.2,

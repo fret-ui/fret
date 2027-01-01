@@ -108,7 +108,7 @@ impl Layers {
             && swipe.direction == self.placement.side.into()
             && swipe
                 .drawer
-                .is_some_and(|drawer| Some(drawer.content.node) == content)
+                .is_some_and(|drawer| Some(drawer.content.node()) == content)
             && swipe.is_live(tree)
     }
 
@@ -387,7 +387,7 @@ impl Swipe {
     }
 
     pub(in crate::runtime) fn owner(self) -> NodeId {
-        self.lease.owner().node
+        self.lease.owner().node()
     }
 
     pub(in crate::runtime) fn offset(self) -> f32 {
@@ -397,18 +397,18 @@ impl Swipe {
     fn is_live(self, tree: &UiTree) -> bool {
         self.lease.is_live(tree)
             && self.pressed.is_live_in(tree)
-            && within(tree, self.pressed.node, self.owner())
+            && within(tree, self.pressed.node(), self.owner())
             && ControlAdmission::Routed(self.lease.surface(), self.lease.seat()).allows(
                 tree,
-                self.pressed.node,
+                self.pressed.node(),
                 Interaction::Pointer,
             )
             && self.drawer.is_none_or(|drawer| {
                 drawer.content.is_live_in(tree)
-                    && within(tree, self.owner(), drawer.content.node)
-                    && tree.layer_surface(drawer.content.node) == Some(self.lease.surface())
-                    && tree.layer_open_generation(drawer.content.node) == Some(drawer.opening)
-                    && !tree.layer_dismissal_blocked(self.lease.surface(), drawer.content.node)
+                    && within(tree, self.owner(), drawer.content.node())
+                    && tree.layer_surface(drawer.content.node()) == Some(self.lease.surface())
+                    && tree.layer_open_generation(drawer.content.node()) == Some(drawer.opening)
+                    && !tree.layer_dismissal_blocked(self.lease.surface(), drawer.content.node())
             })
     }
 
@@ -444,7 +444,7 @@ impl Swipe {
                 .pointer_capture_for_device(self.lease.device(), self.lease.pointer())
                 .is_some_and(|capture| {
                     within(tree, capture.target, self.owner())
-                        && within(tree, self.pressed.node, capture.target)
+                        && within(tree, self.pressed.node(), capture.target)
                 })
     }
 
@@ -516,7 +516,7 @@ impl Swipe {
             return;
         };
         let had_room = drawer.scroll_has_room;
-        drawer.scroll_has_room = !at_scroll_edge(tree, self.pressed.node, owner, self.direction);
+        drawer.scroll_has_room = !at_scroll_edge(tree, self.pressed.node(), owner, self.direction);
         let (distance, _) = self
             .direction
             .axes([point[0] - self.origin[0], point[1] - self.origin[1]]);
@@ -553,7 +553,7 @@ impl Swipe {
         let target = if self.claimed {
             self.owner()
         } else {
-            self.pressed.node
+            self.pressed.node()
         };
         let held = self
             .lease
@@ -643,7 +643,7 @@ impl BaseRuntime {
             content: content_identity,
             opening,
             scroll_has_room: scroll_handoff
-                && !at_scroll_edge(tree, swipe.pressed.node, owner, direction),
+                && !at_scroll_edge(tree, swipe.pressed.node(), owner, direction),
             extent,
             open_offset,
             dismiss_offset,
@@ -682,7 +682,7 @@ pub(in crate::runtime) struct SwipeRelease {
 
 impl SwipeRelease {
     pub(in crate::runtime) fn owner(self) -> NodeId {
-        self.lease.owner().node
+        self.lease.owner().node()
     }
 
     pub(in crate::runtime) fn offset(self) -> f32 {

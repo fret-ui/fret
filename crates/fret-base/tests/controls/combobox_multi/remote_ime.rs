@@ -164,7 +164,7 @@ fn ime_cancel_delivers_still_current_results_once() {
     assert!(!f.collection().loading());
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "1 result available");
+    assert_eq!(received[0].text(), "1 result available");
     f.flush();
     assert!(messages.pull(&f.tree).is_empty());
 }
@@ -187,7 +187,7 @@ fn ime_cancel_delivers_still_current_failure_once() {
     assert!(f.collection().results_error());
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "Failed to load results");
+    assert_eq!(received[0].text(), "Failed to load results");
     f.flush();
     assert!(messages.pull(&f.tree).is_empty());
 }
@@ -208,7 +208,7 @@ fn ime_cancel_clears_pending_failure_when_error_resolves_during_preedit() {
     f.flush();
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "0 results available");
+    assert_eq!(received[0].text(), "0 results available");
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn ime_cancel_does_not_reannounce_already_announced_outcomes() {
     f.batch(2, &[], false, true);
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "Failed to load results");
+    assert_eq!(received[0].text(), "Failed to load results");
     preedit(&mut f, "汉");
     preedit(&mut f, "");
     f.flush();
@@ -254,7 +254,7 @@ fn ime_direct_commit_discards_superseded_failure() {
     f.batch(2, &["new"], false, false);
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "1 result available");
+    assert_eq!(received[0].text(), "1 result available");
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn ime_same_batch_empty_preedit_then_commit_suppresses_obsolete_outcomes() {
         f.batch(2, &["new"], false, false);
         let received = messages.pull(&f.tree);
         assert_eq!(received.len(), 1);
-        assert_eq!(received[0].text, "1 result available");
+        assert_eq!(received[0].text(), "1 result available");
     }
 }
 
@@ -298,7 +298,7 @@ fn ime_cross_frame_clear_then_commit_announces_old_then_new() {
     f.flush();
     let frame1 = messages.pull(&f.tree);
     assert_eq!(frame1.len(), 1);
-    assert_eq!(frame1[0].text, "Failed to load results");
+    assert_eq!(frame1[0].text(), "Failed to load results");
     // Frame 2: commit new query.
     f.event(InputEvent::TextCommit("汉".into()));
     f.flush();
@@ -307,7 +307,7 @@ fn ime_cross_frame_clear_then_commit_announces_old_then_new() {
     f.batch(2, &["fresh"], false, false);
     let frame2 = messages.pull(&f.tree);
     assert_eq!(frame2.len(), 1);
-    assert_eq!(frame2[0].text, "1 result available");
+    assert_eq!(frame2[0].text(), "1 result available");
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn ime_restarting_preedit_before_flush_keeps_deferral_until_final_cancel() {
     f.flush();
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "Failed to load results");
+    assert_eq!(received[0].text(), "Failed to load results");
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn ime_duplicate_empty_preedit_cancels_are_deduplicated() {
     f.flush();
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "1 result available");
+    assert_eq!(received[0].text(), "1 result available");
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn ime_popup_closed_before_settle_and_reopened_does_not_announce_stale_failure()
     f.batch(0, &[], false, true);
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "Failed to load results");
+    assert_eq!(received[0].text(), "Failed to load results");
 }
 
 #[test]
@@ -499,7 +499,7 @@ fn ime_multiple_mounts_in_one_runtime_stay_isolated_and_settle_together() {
     );
     let received_a = msg_a.pull(&tree);
     assert_eq!(received_a.len(), 1);
-    assert_eq!(received_a[0].text, "1 result available");
+    assert_eq!(received_a[0].text(), "1 result available");
     assert!(msg_b.pull(&tree).is_empty());
 
     // 2. Cancel IME in B; flushing A alone must NOT settle B.
@@ -527,7 +527,7 @@ fn ime_multiple_mounts_in_one_runtime_stay_isolated_and_settle_together() {
     assert!(msg_a.pull(&tree).is_empty());
     let received_b = msg_b.pull(&tree);
     assert_eq!(received_b.len(), 1);
-    assert_eq!(received_b[0].text, "Failed to load results");
+    assert_eq!(received_b[0].text(), "Failed to load results");
 
     // 4. Simultaneous queued cancels in A and B settle together in one shared flush.
     assert!(tree.set_focus_in(mount_a.root(), search_a));
@@ -589,9 +589,9 @@ fn ime_multiple_mounts_in_one_runtime_stay_isolated_and_settle_together() {
     let received_a = msg_a.pull(&tree);
     let received_b = msg_b.pull(&tree);
     assert_eq!(received_a.len(), 1);
-    assert_eq!(received_a[0].text, "2 results available");
+    assert_eq!(received_a[0].text(), "2 results available");
     assert_eq!(received_b.len(), 1);
-    assert_eq!(received_b[0].text, "1 result available");
+    assert_eq!(received_b[0].text(), "1 result available");
 }
 
 #[test]
@@ -700,7 +700,7 @@ fn ime_primary_and_additional_runtime_settle_independently() {
     .unwrap();
     let received_p = msg_p.pull(&tree);
     assert_eq!(received_p.len(), 1);
-    assert_eq!(received_p[0].text, "1 result available");
+    assert_eq!(received_p[0].text(), "1 result available");
     assert!(msg_s.pull(&tree).is_empty());
 
     // Cancel IME on additional runtime: flushing primary alone must not settle additional.
@@ -734,7 +734,7 @@ fn ime_primary_and_additional_runtime_settle_independently() {
     assert!(msg_p.pull(&tree).is_empty());
     let received_s = msg_s.pull(&tree);
     assert_eq!(received_s.len(), 1);
-    assert_eq!(received_s[0].text, "Failed to load results");
+    assert_eq!(received_s[0].text(), "Failed to load results");
 }
 
 #[test]
@@ -754,7 +754,7 @@ fn ime_standalone_reconcile_and_bundle_flush_settle_announcements() {
         .reconcile(&mut f.tree, &mut f.store, &f.mount, &delta);
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "1 result available");
+    assert_eq!(received[0].text(), "1 result available");
 
     // Direct MountedBundle flushed via flush_bundle, reconcile_bundle, and flush_with_mount_deltas.
     let source = r#"@fret(1)
@@ -856,7 +856,7 @@ export component Main() {
         }
         let received = messages.pull(&tree);
         assert_eq!(received.len(), 1, "mode={mode}");
-        assert_eq!(received[0].text, "1 result available", "mode={mode}");
+        assert_eq!(received[0].text(), "1 result available", "mode={mode}");
     }
 }
 
@@ -927,7 +927,7 @@ export component Main() {
     vf.flush();
     let received = vmsg.pull(&vf.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "1 result available");
+    assert_eq!(received[0].text(), "1 result available");
 }
 
 #[test]
@@ -996,7 +996,7 @@ fn ime_refresh_for_input_between_empty_preedit_and_commit_preserves_deferral() {
     f.flush();
     let received = messages.pull(&f.tree);
     assert_eq!(received.len(), 1);
-    assert_eq!(received[0].text, "Failed to load results");
+    assert_eq!(received[0].text(), "Failed to load results");
 }
 
 #[test]
@@ -1041,7 +1041,7 @@ fn ime_escape_and_cancel_events_defer_and_settle_once() {
             } else {
                 "1 result available"
             };
-            assert_eq!(received[0].text, expected);
+            assert_eq!(received[0].text(), expected);
             f.flush();
             assert!(messages.pull(&f.tree).is_empty());
         }

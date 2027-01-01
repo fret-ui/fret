@@ -33,8 +33,7 @@ impl Workspace {
         let now = Instant::now();
         for (id, ui) in [SurfaceId::ROOT, CURVES].into_iter().zip(&mut self.views) {
             self.app.advance(id, dt)?;
-            let mut metrics = ViewportMetrics::new(size);
-            metrics.root_font_size = root_font_size;
+            let metrics = ViewportMetrics::new(size).with_root_font_size(root_font_size);
             let input = SurfaceFrameInput::new(ui.root, metrics, 1., dt as f32).for_surface(
                 UiSurface::Offscreen {
                     width: size[0],
@@ -88,7 +87,7 @@ impl Workspace {
 
     fn point(&self) -> [f32; 2] {
         let pane = &self.app.panes[0];
-        let rect = self.views[0].tree.bounds(pane.target.node).unwrap();
+        let rect = self.views[0].tree.bounds(pane.target.node()).unwrap();
         let key = self
             .app
             .session
@@ -152,7 +151,7 @@ fn dock_panes_bind_their_own_chrome_and_shared_document() -> Result<()> {
         assert_eq!(w.value(i, "ds.view_mode").as_str(), Some(mode));
         assert_eq!(w.value(i, "ds.tracks").as_list().unwrap().len(), 10);
         assert_eq!(pane.binding.canvas(&ui.tree), Some(pane.target));
-        let bounds = ui.tree.bounds(pane.target.node).unwrap();
+        let bounds = ui.tree.bounds(pane.target.node()).unwrap();
         assert!(bounds.width > 500. && bounds.height > 250., "{bounds:?}");
         assert!(ui.tree.find_by_key(ui.root, "ds_clock").is_some());
     }
@@ -165,7 +164,7 @@ fn dock_panes_bind_their_own_chrome_and_shared_document() -> Result<()> {
         host.surface_node_window_rect(
             HostWindowId::PRIMARY,
             id,
-            w.app.panes[index(id)].target.node,
+            w.app.panes[index(id)].target.node(),
         )
         .unwrap()
     });
@@ -313,7 +312,7 @@ fn losing_tree_capture_reverts_preview_and_inspector_click_edits_the_peer() -> R
     assert!(
         w.views[0]
             .tree
-            .release_pointer_capture(PointerId::Mouse, w.app.panes[0].target.node)
+            .release_pointer_capture(PointerId::Mouse, w.app.panes[0].target.node())
     );
     w.frame(0.)?;
     assert_eq!(w.peer(), start);
@@ -474,7 +473,7 @@ fn second_mouse_cannot_move_cancel_or_commit_the_owners_drag() -> Result<()> {
         .unwrap();
     assert_eq!(
         ui.tree.focused_for_seat(seat),
-        Some(w.app.panes[0].target.node)
+        Some(w.app.panes[0].target.node())
     );
     assert_ne!(ui.tree.focused(), ui.tree.focused_for_seat(seat));
     let point = [point[0] + 40., point[1]];
@@ -526,7 +525,7 @@ fn shift_extends_selection_and_canvas_exit_clears_hover() -> Result<()> {
     let point = w.drag(0.)?;
     w.release(point)?;
     let pane = &w.app.panes[0];
-    let bounds = w.views[0].tree.bounds(pane.target.node).unwrap();
+    let bounds = w.views[0].tree.bounds(pane.target.node()).unwrap();
     let other = w
         .app
         .session
@@ -630,7 +629,10 @@ fn presentation_drains_scrub_advance_and_stop_in_order() -> Result<()> {
     w.app.session.play();
     w.frame(0.25)?;
     assert_eq!(w.consumed[0].mode, Advance);
-    let rect = w.views[0].tree.bounds(w.app.panes[0].target.node).unwrap();
+    let rect = w.views[0]
+        .tree
+        .bounds(w.app.panes[0].target.node())
+        .unwrap();
     let point = [rect.x + 60., rect.y + 8.];
     w.send(InputEvent::PointerDown {
         id: PointerId::Mouse,
@@ -726,7 +728,7 @@ fn header_scroll_and_clip_match_engine_rows_in_every_mode() -> Result<()> {
         }
         let pane = &w.app.panes[i];
         let ui = &w.views[i];
-        let canvas = ui.tree.visual_bounds(pane.target.node).unwrap();
+        let canvas = ui.tree.visual_bounds(pane.target.node()).unwrap();
         let sheet = w.app.session.pane_projection(pane.id)?;
         let viewport = sheet.viewport;
         let (top, bottom) = viewport

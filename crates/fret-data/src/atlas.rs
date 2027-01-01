@@ -272,7 +272,7 @@ impl<'asset> AtlasTextureDescriptor<'asset> {
         expected: TextureResolution,
     ) -> Result<bool, TreeError> {
         let Some(resource) = tree
-            .texture_resource(sprite.node)
+            .texture_resource(sprite.node())
             .copied()
             .filter(|resource| resource.resolution == Some(expected))
         else {

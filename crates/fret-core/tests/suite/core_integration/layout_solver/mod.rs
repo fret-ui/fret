@@ -64,9 +64,8 @@ fn geometry(tree: &UiTree, id: NodeId) -> Rect {
 }
 
 fn bottom_start_floating(target: PlacementTarget, steps: &[PlacementStep]) -> FloatingSpec {
-    let mut spec = FloatingSpec::new(target, AnchorPlacement::BottomStart);
-    spec.policy.pipeline = PlacementPipeline::try_from_steps(steps).unwrap();
-    spec
+    FloatingSpec::new(target, AnchorPlacement::BottomStart)
+        .with_pipeline(PlacementPipeline::try_from_steps(steps).unwrap())
 }
 
 fn query_layout(configure: impl FnOnce(&mut ContainerQueryLayout)) -> ContainerQueryLayout {
@@ -81,22 +80,13 @@ fn query(
     target: NodeId,
     layout: ContainerQueryLayout,
 ) -> ContainerQueryScope {
-    ContainerQueryScope {
-        breakpoints: vec![ContainerBreakpoint {
-            predicate: ContainerPredicate {
-                axis: LayoutAxis::X,
-                comparison,
-                threshold,
-            },
-            and: None,
-        }],
-        rules: vec![ContainerQueryRule {
-            breakpoint: 0,
-            priority: 0,
-            target,
-            layout,
-        }],
-    }
+    ContainerQueryScope::new(
+        vec![ContainerBreakpoint::new(
+            ContainerPredicate::new(LayoutAxis::X, comparison, threshold),
+            None,
+        )],
+        vec![ContainerQueryRule::new(0, target, 0, layout)],
+    )
 }
 
 fn portal_fixture() -> (UiTree, NodeId, NodeId, NodeId, NodeId) {
@@ -146,7 +136,7 @@ fn open_reference_visibility_popup(
     } else {
         OpenPresentation::surface(surface, layer)
     };
-    request.floating = Some(bottom_start_floating(
+    request = request.with_floating(bottom_start_floating(
         PlacementTarget::Anchor(anchor),
         &[PlacementStep::Hide],
     ));

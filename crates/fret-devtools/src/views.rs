@@ -81,10 +81,10 @@ fn accessibility(tree: &UiTree, node: NodeId) -> UiValue {
         .filter(|_| !redacted)
         .map_or(UiValue::Null, |numeric| {
             object([
-                ("value", numeric.value.into()),
-                ("min", numeric.min.into()),
-                ("max", numeric.max.into()),
-                ("step", numeric.step.into()),
+                ("value", numeric.value().into()),
+                ("min", numeric.min().into()),
+                ("max", numeric.max().into()),
+                ("step", numeric.step().into()),
             ])
         });
     object([

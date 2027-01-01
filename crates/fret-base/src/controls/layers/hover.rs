@@ -103,7 +103,7 @@ impl Hover {
         mut retain: impl FnMut(&mut HoverEntry<LayerHoverMeta>) -> bool,
     ) -> bool {
         self.pointers.retain_mut(|entry| {
-            entry.surface.node == surface && entry.is_eligible_in(tree) && retain(entry)
+            entry.surface.node() == surface && entry.is_eligible_in(tree) && retain(entry)
         })
     }
 
@@ -330,7 +330,7 @@ impl Layers {
                 || self.presented(tree)
                 || self.truncation_allows_presentation(
                     tree,
-                    self.trigger.or(self.anchor).map(|id| id.node),
+                    self.trigger.or(self.anchor).map(|id| id.node()),
                 ) == Some(false))
     }
 
@@ -367,9 +367,9 @@ impl Layers {
         let mut needs_text = false;
         let wrapped = self
             .find_wrapped_trigger(tree, Some(trigger))
-            .filter(|wrapped| Self::is_laid_out_node(tree, wrapped.node));
+            .filter(|wrapped| Self::is_laid_out_node(tree, wrapped.node()));
         if let Some(wrapped) = wrapped {
-            match trigger_overflows(tree, wrapped.node, text.as_deref_mut()) {
+            match trigger_overflows(tree, wrapped.node(), text.as_deref_mut()) {
                 Some(true) => return Some(true),
                 None => needs_text = true,
                 Some(false) => {}
@@ -382,7 +382,7 @@ impl Layers {
             {
                 return SubtreeVisit::SkipChildren;
             }
-            if wrapped.is_some_and(|w| w.node == node) {
+            if wrapped.is_some_and(|w| w.node() == node) {
                 return SubtreeVisit::SkipChildren;
             }
             if node_oversize(tree, node) {
@@ -423,7 +423,7 @@ impl Layers {
                 sample.trigger == trigger && sample.revision == tree.settled_layout_revision()
             })
             .map_or_else(
-                || self.truncation_overflows(tree, trigger.node, None),
+                || self.truncation_overflows(tree, trigger.node(), None),
                 |sample| sample.overflows,
             )
     }
@@ -618,7 +618,7 @@ impl BaseRuntime {
             if layers.truncation.is_none() {
                 continue;
             }
-            let overflows = layers.truncation_overflows(tree, trigger.node, text.as_deref_mut());
+            let overflows = layers.truncation_overflows(tree, trigger.node(), text.as_deref_mut());
             let Some(truncation) = &mut layers.truncation else {
                 continue;
             };
@@ -1080,14 +1080,14 @@ fn text_node_overflows(
         constrained_line
             && needs_advances
             && text.semantic_runs(tree, label).is_some_and(|runs| {
-                runs.chunk_by(|left, right| left.line == right.line)
+                runs.chunk_by(|left, right| left.line() == right.line())
                     .any(|line| {
                         let (left, right) = line.iter().fold(
                             (f32::INFINITY, f32::NEG_INFINITY),
                             |(left, right), run| {
                                 (
-                                    left.min(run.bounds.x),
-                                    right.max(run.bounds.x + run.bounds.width),
+                                    left.min(run.bounds().x),
+                                    right.max(run.bounds().x + run.bounds().width),
                                 )
                             },
                         );

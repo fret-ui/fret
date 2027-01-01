@@ -285,7 +285,7 @@ fn variable_marker_row_projects_range_drag_and_rejects_read_only_mutation() {
     assert_eq!(e.s.doc().marker(marker).unwrap().range, range);
 
     let (mut tree, pane) = routed_canvas();
-    tree.set_pseudo_state(pane.node, PseudoState::READ_ONLY, true);
+    tree.set_pseudo_state(pane.node(), PseudoState::READ_ONLY, true);
     let down = e.routed(&tree, pane, down(130., y));
     assert_eq!(down.capture, CaptureEffect::NoChange);
     e.routed(&tree, pane, motion(150., y));
@@ -2059,7 +2059,7 @@ fn routed_key_drag_requires_edit_eligibility_through_release() {
             },
         ] {
             let (mut e, mut tree, pane) = preview();
-            tree.set_pseudo_state(pane.node, state, true);
+            tree.set_pseudo_state(pane.node(), state, true);
             let cancelled = e.routed(&tree, pane, next);
             assert!(cancelled.capture_released && !cancelled.document_changed);
             assert!(e.input.captured_pointer(&e.s).is_none());
@@ -2068,7 +2068,7 @@ fn routed_key_drag_requires_edit_eligibility_through_release() {
                 e.s.rebuild_snapshot().unwrap().dopesheet_keys[0].tick,
                 Tick(100)
             );
-            tree.set_pseudo_state(pane.node, state, false);
+            tree.set_pseudo_state(pane.node(), state, false);
             assert!(!e.routed(&tree, pane, up(135., 40.)).document_changed);
             assert_eq!(e.times()[0], Tick(100));
             assert_eq!(e.s.history().undo_len(), 0);
@@ -2089,15 +2089,12 @@ fn drag_permissions_follow_the_capture_owner_across_local_traps_and_modals() {
         NodeKind::Box,
         NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
     );
-    tree.append_child(root, pane.node).unwrap();
+    tree.append_child(root, pane.node()).unwrap();
     tree.append_child(root, scope).unwrap();
     tree.append_child(scope, local).unwrap();
     tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     let mut e = Editor::new(false);
     let send = |tree: &mut UiTree, e: &mut Editor, event| {
@@ -2143,7 +2140,7 @@ fn read_only_canvas_cancels_clip_preview_and_blocks_clip_shortcuts() {
     assert!(e.routed(&tree, pane, down(150., 64.)).capture_requested);
     e.routed(&tree, pane, motion(170., 64.));
     assert_eq!(e.s.rebuild_snapshot().unwrap().ripple_ghosts_px[0].x0, 130.);
-    tree.set_pseudo_state(pane.node, PseudoState::READ_ONLY, true);
+    tree.set_pseudo_state(pane.node(), PseudoState::READ_ONLY, true);
     let cancelled = e.routed(&tree, pane, up(170., 64.));
     assert!(cancelled.capture_released && !cancelled.document_changed);
     assert!(e.s.rebuild_snapshot().unwrap().ripple_ghosts_px.is_empty());
@@ -2173,7 +2170,7 @@ fn read_only_canvas_allows_inspection_without_editing_or_undoing() {
     // Seed undo history so that an accidentally routed Ctrl+Z would change the document.
     e.s.slip_clip(e.clip, 5).unwrap();
     let head = e.s.doc().history_head();
-    tree.set_pseudo_state(pane.node, PseudoState::READ_ONLY, true);
+    tree.set_pseudo_state(pane.node(), PseudoState::READ_ONLY, true);
     let mut send = |event| e.routed(&tree, pane, event);
     let hit = send(down(100., 40.));
     assert!(hit.selection_changed && !hit.capture_requested);
@@ -2225,7 +2222,7 @@ fn transformed_canvas_maps_click_drag_zoom_and_cancels_on_transform_change() {
     use fret_core::Transform2d;
     let mut e = Editor::new(false);
     let (mut tree, target) = routed_canvas();
-    let node = target.node;
+    let node = target.node();
     let transform = Transform2d {
         scale: [2.; 2],
         origin: [0.; 2],

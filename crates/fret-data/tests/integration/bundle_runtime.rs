@@ -1803,7 +1803,7 @@ export component ModHost() { Items() { export part card = item } }
         assert_eq!(diagnostics.len(), 1);
         let diagnostic = diagnostics.first().ok_or(BAD_FIXTURE)?;
         assert_eq!(
-            (diagnostic.mod_id, diagnostic.diagnostic.code),
+            (diagnostic.mod_id(), diagnostic.diagnostic().code()),
             (second, "W603")
         );
         assert_eq!(mount.pool_watermark(), watermark);
@@ -1936,8 +1936,8 @@ export component ModHost() { Items() { export part card = item } }
         assert_eq!(mount.pool_watermark(), watermark);
         assert_eq!(
             tree.last_mod_frame_diagnostics()[0]
-                .diagnostic
-                .usage
+                .diagnostic()
+                .usage()
                 .dynamic_ink_slots,
             2
         );

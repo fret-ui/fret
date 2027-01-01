@@ -725,7 +725,7 @@ impl ModelInspectorParts {
         else {
             return InspectorAction::Handled;
         };
-        let picker = std::iter::successors(Some(occupant.node), |&node| tree.parent(node))
+        let picker = std::iter::successors(Some(occupant.node()), |&node| tree.parent(node))
             .take_while(|&node| node != self.sections)
             .find(|&node| mount.tag(node) == Some(ColorPickerParts::STUDIO_TAG.tag));
         let Some((key, StudioValueKind::Color)) = picker
@@ -978,7 +978,7 @@ fn resolve_active_color_picker(
         let same_token = studio
             .presented_picker
             .filter(|state| state.panel == active.panel && state.generation == active.generation);
-        let in_layers = tree.layers().contains(active.panel.node);
+        let in_layers = tree.layers().contains(active.panel.node());
         let closed_after_open = match (same_token, in_layers) {
             (Some(state), false) => {
                 studio.presented_picker = Some(PresentedPicker {
@@ -1005,13 +1005,13 @@ fn resolve_active_color_picker(
             && active.trigger.is_live_in(tree)
             && active.panel.is_live_in(tree)
             && !tree
-                .pseudo_state(active.panel.node)
+                .pseudo_state(active.panel.node())
                 .contains(fret_core::PseudoState::EXITING)
             && !closed_after_open;
         if occupants_live
             && active.store == store.id()
             && active.generation == controller.row_generation(&active.path)
-            && mount.is_live_node(active.controls.node)
+            && mount.is_live_node(active.controls.node())
             && store.get(active.open) == Some(&UiValue::Bool(true))
             && let Some(view) = crate::color::studio_view_if_open(store, active.view)
         {

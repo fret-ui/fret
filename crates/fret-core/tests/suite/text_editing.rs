@@ -197,13 +197,7 @@ fn redraw_editor_paints_and_clicks_the_same_unscaled_ime_caret() {
     let mut text = TextLayoutCache::new();
     assert!(text.register_font_bytes(ttf_noto_sans::REGULAR) > 0);
     solve(&mut tree, &mut text);
-    tree.set_layout_transition(
-        id,
-        Some(TransitionSpec {
-            duration: 1.0,
-            curve: Curve::Linear,
-        }),
-    );
+    tree.set_layout_transition(id, Some(TransitionSpec::new(1.0, Curve::Linear)));
     tree.node_mut(id)
         .unwrap()
         .edit_style(|style| style.width = Length::Px(120.0))
@@ -211,7 +205,7 @@ fn redraw_editor_paints_and_clicks_the_same_unscaled_ime_caret() {
     solve(&mut tree, &mut text);
     assert!(tree.tick_animations(0.5));
     assert!(tree.set_text_selection_utf16(id, [5, 5]));
-    let area = tree.ime_query(id, &mut text).unwrap().cursor_area;
+    let area = tree.ime_query(id, &mut text).unwrap().cursor_area();
     let position = caret(&tree, id, &mut text);
     assert!((45.0..80.0).contains(&position.x), "{position:?}");
     assert_eq!(area.x, position.x);
@@ -353,17 +347,17 @@ fn empty_ime_clip_keeps_the_candidate_position() {
         .set_bounds(Rect::new(24.0, 32.0, 180.0, 30.0))
         .unwrap();
     let before = tree.ime_query(id, &mut text).unwrap();
-    assert!(!before.clipped);
-    assert!(before.cursor_area.x >= 24.0 && before.cursor_area.y >= 32.0);
+    assert!(!before.clipped());
+    assert!(before.cursor_area().x >= 24.0 && before.cursor_area().y >= 32.0);
     tree.node_mut(id)
         .unwrap()
         .edit_style(|style| style.clip_path = Some(fret_core::ClipPath::empty()))
         .unwrap();
     let after = tree.ime_query(id, &mut text).unwrap();
-    assert!(after.clipped);
+    assert!(after.clipped());
     assert_eq!(
-        after.cursor_area,
-        Rect::new(before.cursor_area.x, before.cursor_area.y, 0.0, 0.0)
+        after.cursor_area(),
+        Rect::new(before.cursor_area().x, before.cursor_area().y, 0.0, 0.0)
     );
 }
 
@@ -387,7 +381,7 @@ fn focused_editors_publish_each_ime_purpose_and_secret_takes_precedence() {
             id,
             Some(TextEditConfig::default().with(|config| config.ime_purpose = purpose)),
         );
-        assert_eq!(tree.ime_query(id, &mut cache).unwrap().purpose, purpose);
+        assert_eq!(tree.ime_query(id, &mut cache).unwrap().purpose(), purpose);
     }
     tree.node_mut(id)
         .unwrap()
@@ -396,7 +390,7 @@ fn focused_editors_publish_each_ime_purpose_and_secret_takes_precedence() {
         ))
         .unwrap();
     assert_eq!(
-        tree.ime_query(id, &mut cache).unwrap().purpose,
+        tree.ime_query(id, &mut cache).unwrap().purpose(),
         ImePurpose::Password
     );
 }
@@ -601,7 +595,7 @@ fn secret_glyphs_and_utf16_geometry_use_the_same_grapheme_map() {
             tree.char_index_for_point_utf16(field, point, &mut text),
             Some(utf16)
         );
-        assert_eq!(tree.ime_query(field, &mut text).unwrap().cursor_area, at);
+        assert_eq!(tree.ime_query(field, &mut text).unwrap().cursor_area(), at);
     }
     assert!(tree.set_text_selection_utf16(field, [1, 5]));
     assert!(tree.copy_selection(field).is_none());
@@ -893,7 +887,7 @@ fn multiline_visual_end_preserves_upstream_affinity_at_a_wrap() {
     let position = caret(&tree, field, &mut text);
     assert!(position.y < lines[1].1.y);
     assert_eq!(
-        tree.ime_query(field, &mut text).unwrap().cursor_area,
+        tree.ime_query(field, &mut text).unwrap().cursor_area(),
         position
     );
 }
@@ -997,7 +991,7 @@ fn semantic_runs_require_projected_ancestors() {
     assert_eq!(text.register_font_bytes(font_test_data::AHEM), 1);
     solve(&mut tree, &mut text);
     for flag in [SemanticsFlags::HIDDEN, SemanticsFlags::DEBUG_OVERLAY] {
-        assert_eq!(text.semantic_runs(&tree, field).unwrap()[0].bytes, 0..4);
+        assert_eq!(text.semantic_runs(&tree, field).unwrap()[0].bytes(), 0..4);
         tree.node_mut(root)
             .and_then(|mut node| {
                 node.set_semantics(Some(
@@ -1212,10 +1206,10 @@ fn wrapped_preedit_and_bidi_candidates_follow_the_visual_focus() {
             );
             solve(&mut tree, &mut cache);
             let query = tree.ime_query(id, &mut cache).unwrap();
-            assert_eq!(query.marked_range_utf16, Some(Utf16Range::new(0, len)));
+            assert_eq!(query.marked_range_utf16(), Some(Utf16Range::new(0, len)));
             let actual = query.ime_anchor_rect();
             let expected = caret(&tree, id, &mut cache);
-            assert!(!query.clipped, "{pos}: {expected:?}");
+            assert!(!query.clipped(), "{pos}: {expected:?}");
             assert!((actual.x - expected.x).abs() * 1.5 <= 1.0);
             assert!((actual.y - expected.y).abs() < 0.1);
             assert!(actual.width <= 1.1 && actual.height <= expected.height + 0.1);

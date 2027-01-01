@@ -240,8 +240,8 @@ impl<R> RouteHost<R> {
         let Some(task) = self.restore.take() else {
             return false;
         };
-        if task.surface.node != surface
-            || task.scope.node != scope_root
+        if task.surface.node() != surface
+            || task.scope.node() != scope_root
             || !task.surface.is_live_in(tree)
             || !task.scope.is_live_in(tree)
             || tree.interaction_root(scope_root) != surface
@@ -256,7 +256,7 @@ impl<R> RouteHost<R> {
         }
         let state = self.stack.current().restorable();
         if task.focus.is_some_and(|id| {
-            !id.is_live_in(tree) || self.resolve_focus(tree, scope_root, state) != Some(id.node)
+            !id.is_live_in(tree) || self.resolve_focus(tree, scope_root, state) != Some(id.node())
         }) {
             return false;
         }
@@ -270,17 +270,17 @@ impl<R> RouteHost<R> {
         } in &task.targets
         {
             if !id.is_live_in(tree)
-                || tree.user_scroll_revision(id.node) != revision
-                || tree.scroll_offset(id.node) != initial
+                || tree.user_scroll_revision(id.node()) != revision
+                || tree.scroll_offset(id.node()) != initial
                 || state
                     .scroll_offsets()
                     .get(snapshot_index)
                     .and_then(|(key, _)| tree.find_unique_by_key(scope_root, key))
-                    != Some(id.node)
+                    != Some(id.node())
             {
                 return false;
             }
-            let range = tree.scroll_limit(id.node);
+            let range = tree.scroll_limit(id.node());
             waiting |= (0..2).any(|axis| offset[axis] > 0. && range[axis] <= 0.);
         }
         if waiting && !settled {
@@ -289,10 +289,10 @@ impl<R> RouteHost<R> {
         }
         let mut changed = false;
         for target in task.targets {
-            changed |= tree.set_scroll_offset(target.occupant.node, target.saved);
+            changed |= tree.set_scroll_offset(target.occupant.node(), target.saved);
         }
         if let Some(target) = task.focus {
-            changed |= tree.set_focus_for_seat(surface, self.seat, target.node);
+            changed |= tree.set_focus_for_seat(surface, self.seat, target.node());
         }
         changed
     }

@@ -1418,7 +1418,7 @@ fn studio_workspace_timeline_tab_fits_at_double_scale() {
     let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
     let story = catalog.get("studio.workspace").unwrap();
     let mut ui = mount_story_mode(compile_themed_story(story), story, SweepMode::TextScale2x);
-    assert_eq!(ui.viewport().size, [672., 560.]);
+    assert_eq!(ui.viewport().size(), [672., 560.]);
     let tab = super::only(
         &ui,
         fret_test::Finder::Label("Timeline").and(fret_test::Finder::Role(SemanticsRole::Tab)),

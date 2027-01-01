@@ -420,9 +420,9 @@ fn dialog_and_popover_publish_only_live_description_targets_after_opener_removal
         assert!(ui.store.set(shown, false.into()));
         ui.pump_until_settled().unwrap();
         assert_eq!(ui.tree.layer_open_generation(panel), None, "{tag}");
-        assert_ne!(ui.tree.focused(), Some(opener.node));
+        assert_ne!(ui.tree.focused(), Some(opener.node()));
         let (bridge, projection) = accesskit_frame(&mut ui);
-        assert!(bridge.published_id(opener.node).is_none());
+        assert!(bridge.published_id(opener.node()).is_none());
         assert!(bridge.published_id(panel).is_none());
         assert!(published(&projection, Some(projection.focus)).is_some());
         let root = ui.root();

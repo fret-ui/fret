@@ -555,9 +555,9 @@ impl<'a> MatrixSession<'a> {
                 ActionResult::TextEdited(editor) => Some(editor),
                 ActionResult::Handled if writes_text => Some(target),
                 ActionResult::Widget(request)
-                    if writes_text && request.action == SemanticsActions::EDIT_TEXT =>
+                    if writes_text && request.action() == SemanticsActions::EDIT_TEXT =>
                 {
-                    Some(request.target)
+                    Some(request.target())
                 }
                 _ => None,
             };

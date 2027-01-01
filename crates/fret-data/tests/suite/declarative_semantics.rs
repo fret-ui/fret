@@ -44,9 +44,9 @@ fn observed(tree: &UiTree, node: NodeId) -> SemanticsNode {
     tree.snapshot(SnapshotMode::Public)
         .into_nodes()
         .into_iter()
-        .find(|entry| entry.id == node)
+        .find(|entry| entry.id() == node)
         .unwrap()
-        .semantics
+        .into_semantics()
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn retained_a11y_visibility_clears_focus_until_both_sources_reveal_the_node() {
         tree.snapshot(SnapshotMode::Public)
             .nodes()
             .iter()
-            .any(|node| node.id == entry)
+            .any(|node| node.id() == entry)
     };
     editor(&mut tree, entry);
     assert!(tree.set_focus_in(root, entry));
@@ -325,12 +325,11 @@ export component Main() {
     tree.set_control_focus_mode(opener, Some(FocusMode::All));
     tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            return_focus: Some(opener),
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+            scope.return_focus = Some(opener);
+        })),
     );
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
     assert_eq!(tree.hit_test(root, [5.0, 5.0]), Some(opener));
@@ -665,16 +664,15 @@ export component Main() {
         );
         tree.set_control_semantics(
             disclosure,
-            Some(ControlSemantics {
-                role: SemanticsRole::Button,
-                owned: PseudoState::OPEN,
-                state: if masked {
+            Some(ControlSemantics::default().with(|semantics| {
+                semantics.role = SemanticsRole::Button;
+                semantics.owned = PseudoState::OPEN;
+                semantics.state = if masked {
                     PseudoState::OPEN
                 } else {
                     PseudoState::empty()
-                },
-                ..Default::default()
-            }),
+                };
+            })),
         );
         semantics(
             tree,
@@ -785,14 +783,13 @@ export component Main() { frame &meter(w: 80px, h: 20px) }
     for label in [Some("Authored meter"), Some("Updated meter"), None] {
         tree.set_control_semantics(
             meter,
-            Some(ControlSemantics {
-                role: SemanticsRole::Slider,
-                label: label.map(Into::into),
-                owned: PseudoState::INVALID,
-                state: PseudoState::INVALID,
-                actions: SemanticsActions::SET_VALUE,
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| {
+                semantics.role = SemanticsRole::Slider;
+                semantics.label = label.map(Into::into);
+                semantics.owned = PseudoState::INVALID;
+                semantics.state = PseudoState::INVALID;
+                semantics.actions = SemanticsActions::SET_VALUE;
+            })),
         );
         let sem = tree.semantic_node(meter).unwrap();
         assert_eq!(sem.role, SemanticsRole::Slider);
@@ -900,22 +897,18 @@ export component Main() {
         editor(&mut tree, entry);
         tree.set_control_semantics(
             entry,
-            Some(ControlSemantics {
-                role: SemanticsRole::TextInput,
-                labelled_by: Some(label),
-                described_by: Some(hint),
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| {
+                semantics.role = SemanticsRole::TextInput;
+                semantics.labelled_by = Some(label);
+                semantics.described_by = Some(hint);
+            })),
         );
         linked.push((entry, label, hint));
     }
     let projected = tree.children(left)[3];
     tree.set_control_semantics(
         projected,
-        Some(ControlSemantics {
-            labelled_by: Some(outer),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| semantics.labelled_by = Some(outer))),
     );
     let other = mount(
         "@fret(1)\nexport component Main() { text &other(\"Other\") }",
@@ -1002,11 +995,10 @@ export component Main() {
     for target in [first, second] {
         tree.set_control_semantics(
             entry,
-            Some(ControlSemantics {
-                role: SemanticsRole::TextInput,
-                labelled_by: Some(target),
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| {
+                semantics.role = SemanticsRole::TextInput;
+                semantics.labelled_by = Some(target);
+            })),
         );
         assert_eq!(observed(&tree, entry).labelled_by, Some(target));
     }
@@ -1017,11 +1009,10 @@ export component Main() {
     assert!(tree.kind(second).is_none());
     tree.set_control_semantics(
         entry,
-        Some(ControlSemantics {
-            role: SemanticsRole::TextInput,
-            described_by: Some(first),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::TextInput;
+            semantics.described_by = Some(first);
+        })),
     );
     assert_eq!(observed(&tree, entry).described_by, Some(first));
     assert!(tree.remove_subtree(first));
@@ -1280,13 +1271,12 @@ export component Main() {
     tree.set_control_focus_mode(gauge, Some(FocusMode::All));
     tree.set_control_semantics(
         gauge,
-        Some(ControlSemantics {
-            role: SemanticsRole::Slider,
-            label: Some("Default meter".into()),
-            description: Some("Controller state".into()),
-            actions: SemanticsActions::SET_VALUE,
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::Slider;
+            semantics.label = Some("Default meter".into());
+            semantics.description = Some("Controller state".into());
+            semantics.actions = SemanticsActions::SET_VALUE;
+        })),
     );
     let edited = source.replace("Before", "After");
     reload(&mut tree, &mut store, &mut mounted, &edited);

@@ -141,7 +141,7 @@ LogConsole(
         ui.snapshot()
             .nodes()
             .iter()
-            .filter_map(|node| (mount.part(node.id) == Some("message")).then_some(node.id))
+            .filter_map(|node| (mount.part(node.id()) == Some("message")).then_some(node.id()))
             .collect::<Vec<_>>()
     };
     let [first, duplicate, detail, last] = messages(&ui).try_into().unwrap();

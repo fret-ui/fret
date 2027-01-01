@@ -188,7 +188,7 @@ fn wrapped_mark_end_owns_both_accessibility_endpoints_even_with_one_run() {
         let mut owner = None;
         v.visit_a11y_runs(&mut |r| {
             if r.run_key() == sel.focus.0 {
-                owner = Some((r.run().bytes.end, r.run().bounds.y));
+                owner = Some((r.run().bytes().end, r.run().bounds().y));
             }
         });
         let a = v.project_windowed_a11y(&mut cache);
@@ -366,7 +366,7 @@ fn mark_ending_in_a_hard_break_follows_the_downstream_caret_within_a_paragraph()
         let mut owner = None;
         v.visit_a11y_runs(&mut |r| {
             if r.run_key() == sel.focus.0 {
-                owner = Some((r.run().bytes.clone(), r.run().bounds.y));
+                owner = Some((r.run().bytes(), r.run().bounds().y));
             }
         });
         let (bytes, y) = owner.unwrap();

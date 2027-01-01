@@ -67,7 +67,7 @@ pub(super) fn control_timer_redraw<'a>(
     let next = surfaces
         .into_iter()
         .filter_map(|ui| {
-            let demand = ui.wake_demand(ui.control_clock_ns(now)).demand;
+            let demand = ui.wake_demand(ui.control_clock_ns(now)).demand();
             if demand == WakeDemand::ContinuousFrame || ui.store.has_pending_fallback() {
                 continuous = true;
                 return None;

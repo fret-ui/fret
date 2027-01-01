@@ -113,8 +113,7 @@ fn composite_lengths_keep_the_property_basis_and_refresh_viewport_units() {
     assert_eq!(tree.bounds(wide).unwrap().width, 176.0);
     assert_eq!(tree.bounds(capped).unwrap().width, 184.0);
     assert_eq!(tree.bounds(mixed).unwrap().width, 86.0);
-    let mut metrics = ViewportMetrics::new([300.0, 100.0]);
-    metrics.root_font_size = 24.0;
+    let metrics = ViewportMetrics::new([300.0, 100.0]).with_root_font_size(24.0);
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(tree.bounds(mixed).unwrap().width, 87.0);
 }
@@ -164,16 +163,16 @@ fn explicit_grid_auto_repeats_expand_and_only_auto_fit_collapses_empty_tracks() 
                 style.topology = Some(ContainerTopology::Grid);
                 style.grid_template_columns = vec![GridTrack::Repeat {
                     count,
-                    tracks: vec![TrackSize {
-                        min: GridMin::Length(Length::Px(40.)),
-                        max: GridMax::Fraction(1.),
-                    }],
+                    tracks: vec![TrackSize::new(
+                        GridMin::Length(Length::Px(40.)),
+                        GridMax::Fraction(1.),
+                    )],
                     line_names: Vec::new(),
                 }];
-                style.grid_auto_rows = vec![TrackSize {
-                    min: GridMin::Length(Length::Px(20.)),
-                    max: GridMax::Length(Length::Px(20.)),
-                }];
+                style.grid_auto_rows = vec![TrackSize::new(
+                    GridMin::Length(Length::Px(20.)),
+                    GridMax::Length(Length::Px(20.)),
+                )];
             }),
         );
         let [first, second] = [(); 2].map(|()| {
@@ -217,16 +216,16 @@ fn wide_explicit_auto_repeat_wraps_at_track_64_and_auto_fit_collapses_empty_trac
                     style.justify_items = Some(AlignItems::STRETCH);
                     style.grid_template_columns = vec![GridTrack::Repeat {
                         count,
-                        tracks: vec![TrackSize {
-                            min: GridMin::Length(Length::Px(2.0)),
-                            max: GridMax::Fraction(1.0),
-                        }],
+                        tracks: vec![TrackSize::new(
+                            GridMin::Length(Length::Px(2.0)),
+                            GridMax::Fraction(1.0),
+                        )],
                         line_names: Vec::new(),
                     }];
-                    style.grid_auto_rows = vec![TrackSize {
-                        min: GridMin::Length(Length::Px(20.0)),
-                        max: GridMax::Length(Length::Px(20.0)),
-                    }];
+                    style.grid_auto_rows = vec![TrackSize::new(
+                        GridMin::Length(Length::Px(20.0)),
+                        GridMax::Length(Length::Px(20.0)),
+                    )];
                 }),
             );
             let children: Vec<_> = (0..65)
@@ -294,25 +293,22 @@ fn capped_auto_fit_preserves_fixed_lengths_fraction_weights_and_gaps() {
                 style.grid_template_columns = vec![GridTrack::Repeat {
                     count: RepetitionCount::AutoFit,
                     tracks: vec![
-                        TrackSize {
-                            min: GridMin::Length(Length::Px(2.0)),
-                            max: if matches!(tail, GridMax::Fraction(_)) {
+                        TrackSize::new(
+                            GridMin::Length(Length::Px(2.0)),
+                            if matches!(tail, GridMax::Fraction(_)) {
                                 GridMax::Fraction(1.0)
                             } else {
                                 GridMax::Length(Length::Px(2.0))
                             },
-                        },
-                        TrackSize {
-                            min: GridMin::Length(Length::Px(6.0)),
-                            max: tail,
-                        },
+                        ),
+                        TrackSize::new(GridMin::Length(Length::Px(6.0)), tail),
                     ],
                     line_names: Vec::new(),
                 }];
-                style.grid_auto_rows = vec![TrackSize {
-                    min: GridMin::Length(Length::Px(20.0)),
-                    max: GridMax::Length(Length::Px(20.0)),
-                }];
+                style.grid_auto_rows = vec![TrackSize::new(
+                    GridMin::Length(Length::Px(20.0)),
+                    GridMax::Length(Length::Px(20.0)),
+                )];
             }),
         );
         let children: Vec<_> = (0..65)
@@ -349,10 +345,10 @@ fn mixed_auto_repeat_keeps_intrinsic_prefix_and_fixed_suffix_tracks() {
                     GridTrack::length(Length::MaxContent),
                     GridTrack::Repeat {
                         count,
-                        tracks: vec![TrackSize {
-                            min: GridMin::Length(Length::Px(12.0)),
-                            max: GridMax::Length(Length::Px(12.0)),
-                        }],
+                        tracks: vec![TrackSize::new(
+                            GridMin::Length(Length::Px(12.0)),
+                            GridMax::Length(Length::Px(12.0)),
+                        )],
                         line_names: Vec::new(),
                     },
                     GridTrack::length(Length::Px(24.0)),
@@ -855,7 +851,7 @@ mod masonry {
                 let mut style = lanes(false);
                 style.grid_template_columns = vec![GridTrack::Repeat {
                     count,
-                    tracks: vec![TrackSize { min, max }],
+                    tracks: vec![TrackSize::new(min, max)],
                     line_names: Vec::new(),
                 }];
                 let boxes = positions(style, [(); 3].map(|()| fixed(40., 10.)));
@@ -868,10 +864,7 @@ mod masonry {
     fn intrinsic_pattern(count: RepetitionCount) -> GridTrack {
         GridTrack::Repeat {
             count,
-            tracks: vec![TrackSize {
-                min: GridMin::MinContent,
-                max: GridMax::MaxContent,
-            }],
+            tracks: vec![TrackSize::new(GridMin::MinContent, GridMax::MaxContent)],
             line_names: Vec::new(),
         }
     }
@@ -911,14 +904,11 @@ mod masonry {
     #[test]
     fn intrinsic_fit_caps_and_margins_bound_the_pattern_before_counting() {
         use fret_core::layout::EdgeInsets;
-        let fit = TrackSize {
-            min: GridMin::MinContent,
-            max: GridMax::MaxContent,
-        };
-        let capped = TrackSize {
-            min: GridMin::Length(Length::Auto),
-            max: GridMax::FitContent(Length::Px(4.)),
-        };
+        let fit = TrackSize::new(GridMin::MinContent, GridMax::MaxContent);
+        let capped = TrackSize::new(
+            GridMin::Length(Length::Auto),
+            GridMax::FitContent(Length::Px(4.)),
+        );
         for (tracks, margin) in [
             (vec![fit], -8.),
             (vec![capped], 0.),
@@ -954,10 +944,10 @@ mod masonry {
             style.justify_content = JustifyContent::STRETCH;
             style.grid_template_columns = vec![GridTrack::Repeat {
                 count: RepetitionCount::AutoFit,
-                tracks: vec![TrackSize {
-                    min: GridMin::Length(Length::Auto),
-                    max: GridMax::Length(Length::Auto),
-                }],
+                tracks: vec![TrackSize::new(
+                    GridMin::Length(Length::Auto),
+                    GridMax::Length(Length::Auto),
+                )],
                 line_names: Vec::new(),
             }];
         });
@@ -1035,10 +1025,10 @@ mod masonry {
                 style.grid_template_columns = vec![
                     GridTrack::Repeat {
                         count: RepetitionCount::AutoFill,
-                        tracks: vec![TrackSize {
-                            min: GridMin::Length(Length::Px(0.)),
-                            max: GridMax::Fraction(1.),
-                        }],
+                        tracks: vec![TrackSize::new(
+                            GridMin::Length(Length::Px(0.)),
+                            GridMax::Fraction(1.),
+                        )],
                         line_names: Vec::new(),
                     },
                     GridTrack::length(Length::Px(80.)),
@@ -1060,10 +1050,7 @@ mod masonry {
             style.topology = Some(ContainerTopology::GridLanes);
             style.grid_template_columns = vec![GridTrack::Repeat {
                 count: RepetitionCount::AutoFill,
-                tracks: vec![TrackSize {
-                    min: GridMin::MinContent,
-                    max: GridMax::MaxContent,
-                }],
+                tracks: vec![TrackSize::new(GridMin::MinContent, GridMax::MaxContent)],
                 line_names: Vec::new(),
             }];
         });

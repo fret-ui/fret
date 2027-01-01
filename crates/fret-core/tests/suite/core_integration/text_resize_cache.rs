@@ -182,7 +182,7 @@ fn resizing_height_and_changing_vertical_align_reuse_draft_and_placeholder_shape
         extract_draw_list(tree, field, cache, &mut paint, 1.5, &mut list);
         (
             list.glyphs()[0].y,
-            tree.ime_query(field, cache).unwrap().cursor_area.y,
+            tree.ime_query(field, cache).unwrap().cursor_area().y,
         )
     };
     let (glyph, caret) = frame(&mut tree, &mut cache);

@@ -2616,99 +2616,6 @@ FIXED_RECORDS = {
 # Existing public literals are evolution debt. Migrate callers before removing
 # an entry. New public structs must satisfy the stability rule directly.
 EXISTING_LITERAL_SEAMS = {
-    "crates/fret-core/src/behaviors/focus.rs": {
-        "FocusRecovery": "target : Option < NodeId >",
-        "FocusScope": (
-            "trap : bool, remember_last : bool, tab_order : Vec < NodeId >, last_focused : Option < NodeId >, "
-            "return_focus : Option < NodeId >, trap_pointer : bool, roving : bool"
-        ),
-        "FocusStep": "direction : FocusDirection, wrap : bool",
-        "LogicalFocusRow": "key : SmolStr, index : usize, parent : Option < SmolStr >",
-        "NavNeighbors": (
-            "up : NavTarget, down : NavTarget, left : NavTarget, right : NavTarget, up_left : NavTarget, "
-            "up_right : NavTarget, down_left : NavTarget, down_right : NavTarget"
-        ),
-    },
-    "crates/fret-core/src/behaviors/layers/opening.rs": {
-        "FloatingSpec": (
-            "target : PlacementTarget, policy : PlacementPolicy, measurement : MeasurementPolicy, "
-            "reference_visibility : Option < ReferenceVisibilityPolicy >"
-        ),
-        "OpenPresentation": (
-            "layer : Layer, destination : PresentationDestination, source : PresentationSource < ' a >, "
-            "floating : Option < FloatingSpec >, parent_opening : Option < OpeningId >, seat : Option < "
-            "PresentationSeat >"
-        ),
-        "PresentationUpdate": (
-            "layer : Option < Layer >, floating : Option < Option < FloatingSpec > >, placement : Option < "
-            "Option < Placement > >, placement_target : Option < Option < PlacementTarget > >, placement_size "
-            ": Option < PlacementSize >, hide_when_detached : Option < bool >, occlude : Option < bool >, "
-            "safe_corridor : Option < bool >, toggle_opener : Option < bool >, scrim_color : Option < Color "
-            ">, backdrop_blur : Option < f32 >, scrim_opacity : Option < f32 >, dismiss_on_escape : Option < "
-            "bool >, dismiss_on_backdrop : Option < bool >, dismiss_on_blur : Option < bool >, outside_press "
-            ": Option < OutsidePressPolicy >, dismiss_on_wheel : Option < bool >, dismiss_on_focus_outside : "
-            "Option < bool >, managed_dismissal : Option < bool >, dismiss_open_target : Option < Option < "
-            "NodeId > >, click_through_dismiss : Option < bool >, initial_focus : Option < Option < NodeId > "
-            ">, auto_focus : Option < bool >, initial_focus_or_root : Option < bool >, "
-            "prefer_anchor_focus_on_close : Option < bool >, block_shortcuts : Option < bool >, hide_on_close "
-            ": Option < bool >"
-        ),
-    },
-    "crates/fret-core/src/behaviors/layers/portal.rs": {
-        "PortalSpec": (
-            "host : PortalHost, seat : PresentationSeat, anchor : Option < OccupantId >, floating : Option < "
-            "FloatingSpec >, kind : Option < LayerKind >, initial_focus : Option < NodeId >, "
-            "dismiss_on_escape : Option < bool >, dismiss_on_backdrop : Option < bool >, dismiss_on_blur : "
-            "Option < bool >, dismiss_on_wheel : Option < bool >, command : Option < Arc < CommandContext > >"
-        ),
-    },
-    "crates/fret-core/src/behaviors/motion/easing.rs": {
-        "TransitionSpec": "duration : f32, curve : Curve",
-    },
-    "crates/fret-core/src/behaviors/motion/timeline.rs": {
-        "Animation": (
-            "duration : f32, delay : f32, curve : Curve, fill : AnimationFill, iterations : "
-            "AnimationIterations, direction : AnimationDirection, essential : bool, tracks : Vec < "
-            "KeyframeTrack >, markers : Vec < AnimationMarker >"
-        ),
-    },
-    "crates/fret-core/src/behaviors/motion/flip.rs": {
-        "FlipState": "bounds : Rect, velocity : [ f32 ; 4 ]",
-    },
-    "crates/fret-core/src/behaviors/motion/marker.rs": {
-        "AnimationMarker": "offset : f32, event : MarkerEvent",
-    },
-    "crates/fret-core/src/behaviors/motion/spring.rs": {
-        "SpringState": "pos : f32, vel : f32, target : f32",
-    },
-    "crates/fret-core/src/behaviors/placement/geometry.rs": {
-        "GeometryInput": (
-            "surface : NodeId, target : PlacementTarget, placement : AnchorPlacement, rtl : bool, viewport : "
-            "Rect, surface_viewport : Option < Rect >, reference : Option < Rect >, visible_reference : "
-            "Option < Rect >, reference_clip : Option < Rect >, reference_layout_width : Option < f32 >, "
-            "natural_local : [ f32 ; 2 ], local_origin : [ f32 ; 2 ], local_to_collision : Option < "
-            "Homography2d >, collision_to_surface : Option < Homography2d >"
-        ),
-        "PlacementOutcome": "status : PlacementStatus",
-        "PlacementVisibility": "reference_hidden : bool, escaped : bool",
-    },
-    "crates/fret-core/src/behaviors/placement/mod.rs": {
-        "Placement": (
-            "side : PlacementSide, align : PlacementAlign, gap : f32, margin : f32, adjustments : "
-            "PlacementAdjustments"
-        ),
-        "PlacementConstraints": "max : [ Option < f32 > ; 2 ], width : Option < f32 >",
-    },
-    "crates/fret-core/src/behaviors/selection.rs": {
-        "SeatSelectionCursor": "anchor : Option < K >, range_head : Option < K >",
-        "SelectionDelta": "added : Vec < K >, removed : Vec < K >",
-    },
-    "crates/fret-core/src/behaviors/tooltip.rs": {
-        "Tooltip": "content : NodeId, dwell_seconds : f32, jitter : f32, placement : Placement, interactive : bool",
-    },
-    "crates/fret-core/src/diagnostics.rs": {
-        "WakeSource": "kind : WakeSourceKind, node : Option < NodeId >",
-    },
     "crates/fret-core/src/input/arena.rs": {
         "GestureEvent": (
             "gesture : GestureId, candidate : ArenaCandidateId, owner : OwnerStamp, spec : GestureSpec, "
@@ -2813,125 +2720,6 @@ EXISTING_LITERAL_SEAMS = {
             "OverscrollBehavior, axes : [ Option < ScrollDecision > ; 2 ]"
         ),
         "SkippedHit": "node : NodeId, reason : RoutingReason",
-    },
-    "crates/fret-core/src/layout.rs": {
-        "ArrowLayout": "offset : f32, edge : PlacementSide",
-        "BoxModel": "margin : Rect, border : Rect, padding : Rect, content : Rect",
-        "ViewportMetrics": "size : [ f32 ; 2 ], safe_area : Edges < f32 >, root_font_size : f32",
-    },
-    "crates/fret-core/src/layout/grid.rs": {
-        "TrackSize": "min : GridMin, max : GridMax",
-    },
-    "crates/fret-core/src/layout/overlay.rs": {
-        "AnchorPlacementSpec": (
-            "target : NodeId, placement : AnchorPlacement, offset : [ f32 ; 2 ], flip : bool, "
-            "clamp_to_viewport : bool"
-        ),
-    },
-    "crates/fret-core/src/layout/query.rs": {
-        "ContainerBreakpoint": "predicate : ContainerPredicate, and : Option < ContainerPredicate >",
-        "ContainerPredicate": "axis : LayoutAxis, comparison : ContainerComparison, threshold : f32",
-        "ContainerQueryRule": "breakpoint : u8, target : NodeId, priority : u32, layout : ContainerQueryLayout",
-        "ContainerQueryScope": "breakpoints : Vec < ContainerBreakpoint >, rules : Vec < ContainerQueryRule >",
-    },
-    "crates/fret-core/src/observe.rs": {
-        "SnapshotNode": (
-            "id : NodeId, parent : Option < NodeId >, key : Option < SmolStr >, bounds : Rect, state : "
-            "PseudoState, semantics : SemanticsNode"
-        ),
-    },
-    "crates/fret-core/src/resource.rs": {
-        "TextureResource": (
-            "resolution : Option < TextureResolution >, fallback_texture : Option < TextureId >, "
-            "fallback_color : Option < Color >"
-        ),
-    },
-    "crates/fret-core/src/runtime/layout_kernel.rs": {
-        "AspectRatioSizing": (
-            "ratio : Option < f32 >, external_axis : LayoutAxis, pending_flex_main_fraction : bool, "
-            "preferred_external : Option < f32 >, min_external : f32, max_external : f32, "
-            "padding_border_external : f32, padding_border_auto : f32"
-        ),
-        "CompactAxisSizing": "u32",
-        "ModBlurBreach": "radius_dp : f32, limit_dp : f32",
-        "ModRuntimeDiagnostic": "code : & ' static str, usage : ModRuntimeUsage, limits : ModRuntimeUsage",
-    },
-    "crates/fret-core/src/runtime/theme_and_text.rs": {
-        "NodeTypographySlots": "metrics_id : u32, color_ink : InkSlotId",
-        "TextOutline": "width : f32, color : InkSlotId",
-        "TextShadow": "offset : [ f32 ; 2 ], blur : f32, color : InkSlotId",
-        "ThemeScopeEntry": (
-            "ctx : ThemeContextId, parent : Option < ThemeScopeId >, overridden_schemas : [ u64 ; 4 ], "
-            "theme_baseline : NodeTypographySlots, paint_dynamic_subs : Option < NonZeroU32 >"
-        ),
-    },
-    "crates/fret-core/src/semantics.rs": {
-        "ControlSemantics": (
-            "role : SemanticsRole, actions : SemanticsActions, owned : PseudoState, state : PseudoState, "
-            "numeric : Option < SemanticsNumeric >, orientation : Option < Orientation >, pressed : Option < "
-            "bool >, controls : Vec < NodeId >, active_descendant : Option < NodeId >, has_popup : Option < "
-            "HasPopup >, level : Option < usize >, position_in_set : Option < usize >, size_of_set : Option < "
-            "usize >, labelled_by : Option < NodeId >, described_by : Option < NodeId >, additional_labels : "
-            "SmallVec < [ NodeId ; 4 ] >, additional_descriptions : SmallVec < [ NodeId ; 4 ] >, label : "
-            "Option < SmolStr >, description : Option < SmolStr >, live : Option < LiveRegion >, live_off : "
-            "bool, multiselectable : bool, aria_disabled : bool, focus_when_disabled : bool, inert : bool, "
-            "properties : Option < Arc < SemanticsProperties > >"
-        ),
-        "SemanticActionRequest": "target : NodeId, action : SemanticsActions, semantics_id : u64, numeric : Option < f64 >",
-        "SemanticsNumeric": "value : f64, min : f64, max : f64, step : f64",
-    },
-    "crates/fret-core/src/semantics/announcements.rs": {
-        "LiveAnnouncement": "text : SmolStr, priority : LiveRegion",
-    },
-    "crates/fret-core/src/state.rs": {
-        "OccupantId": "tree : TreeId, node : NodeId, epoch : OccupantEpoch",
-        "PseudoChange": "state : PseudoState, origin : ( ChangeSource , SeatId )",
-        "SurfaceWakeDemand": "surface_root : NodeId, demand : WakeDemand",
-    },
-    "crates/fret-core/src/text/cache.rs": {
-        "FullTextMetrics": "size : [ f32 ; 2 ], lines : usize, max_lines : Option < usize >, overflow : TextOverflow",
-    },
-    "crates/fret-core/src/text/effect.rs": {
-        "TextModifierRange": "start : f32, end : f32, falloff : f32, progress : f32, unit : TextModifierUnit",
-    },
-    "crates/fret-core/src/text/ime.rs": {
-        "ImeQuery": (
-            "node : NodeId, purpose : ImePurpose, cursor_area : Rect, clipped : bool, marked_range_utf16 : "
-            "Option < Utf16Range >"
-        ),
-    },
-    "crates/fret-core/src/text/mod.rs": {
-        "RichText": "text : SmolStr, spans : Vec < TextSpan >, inline_boxes : Vec < InlineBox >",
-        "TextSpan": (
-            "range : Range < usize >, color : Option < Color >, weight : Option < FontWeight >, size : Option "
-            "< f32 >, letter_spacing : Option < f32 >, underline : bool, strikethrough : bool, overline : "
-            "bool, decoration_color : Option < Color >, font_family : Option < SmolStr >, lang : Option < "
-            "SmolStr >, font_style : Option < FontStyle >, background_color : Option < Color >, link_id : "
-            "Option < SmolStr >, font_variations : Option < FontVariationSettings >, font_features : Option < "
-            "FontFeatureSettings >"
-        ),
-    },
-    "crates/fret-core/src/text/rich.rs": {
-        "HoldAction": "texture : TextureId, uv : UvRect, tint : Color, progress : f32",
-        "RichSpan": "range : Range < usize >, link_id : SmolStr",
-        "RichSpanHit": "span : RichSpan, bounds : Rect",
-        "RichTokenPaint": "slot : u64, visual : RichTokenVisual",
-    },
-    "crates/fret-core/src/text/semantics.rs": {
-        "SemanticTextRun": (
-            "bytes : Range < usize >, line : usize, bounds : Rect, direction : TextDirection, lengths : Vec < "
-            "u8 >, word_starts : Vec < u8 >, positions : Vec < f32 >, widths : Vec < f32 >, hard_break : bool"
-        ),
-    },
-    "crates/fret-core/src/text/style.rs": {
-        "TextShadow": "offset : [ f32 ; 2 ], color : Color",
-        "TextStroke": "width : f32, color : Color",
-    },
-    "crates/fret-core/src/tree/mod_runtime.rs": {
-        "ModFrameDiagnostic": "mod_id : ModRuntimeId, diagnostic : ModRuntimeDiagnostic, blur : Option < ModBlurBreach >",
-    },
-    "crates/fret-core/src/tree/paint_slots.rs": {
-        "ThemedBackground": "gradient : Option < PaintTemplateId >, image : Option < PaintTemplateId >",
     },
     "crates/fret-data/src/action_wire.rs": {
         "ActionWireEnvelope": "action : String, payload : ActionWirePayload",
@@ -3230,7 +3018,11 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
                  "TexturePaint", "DecorationView", "Params", "Style", "Timing",
                  "FormatSpec", "Constraint", "Labels", "StaticMetrics", "Sampler",
                  "Stroke", "StrokeDash", "ParticleInit", "GridSection", "SourceEditBatch",
-                 "Budget", "GoldenTolerance", "MatrixConfig", "StepOracles", "ViewportGesturePolicy")
+                 "Budget", "GoldenTolerance", "MatrixConfig", "StepOracles", "ViewportGesturePolicy",
+                 "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
+                 "Animation", "Placement", "ContainerQueryScope", "TextureResource",
+                 "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke",
+                 "ThemedBackground")
 
 
 def check_public_structs(
@@ -3241,7 +3033,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 188),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 125),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

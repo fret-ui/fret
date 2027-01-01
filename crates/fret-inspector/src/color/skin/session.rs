@@ -78,9 +78,9 @@ impl<T> OpenPicker<T> {
         self.controller.parts.live(tree, store)
             && self.trigger.is_live_in(tree)
             && self.panel.is_live_in(tree)
-            && tree.layers().contains(self.panel.node)
+            && tree.layers().contains(self.panel.node())
             && !tree
-                .pseudo_state(self.panel.node)
+                .pseudo_state(self.panel.node())
                 .contains(PseudoState::EXITING)
             && store.get(self.popover.open) == Some(&UiValue::Bool(true))
     }
@@ -251,7 +251,7 @@ impl<T> ColorPickerSession<T> {
         } = *event
             && let Some(sample) = controller.sample
             && sample.seat == tree.seat_stamp(seat)
-            && sample.surface.node == surface
+            && sample.surface.node() == surface
             && sample.eligible(tree)
             && !tree.inspect_hit_test(surface, point).is_some_and(|hit| {
                 successors(Some(hit), |&node| tree.parent(node))
@@ -312,7 +312,7 @@ impl<T> ColorPickerSession<T> {
                 && press.accepts_release(
                     route,
                     response.released_pointer_capture(),
-                    press.owner().node,
+                    press.owner().node(),
                 )
             {
                 let color = self.controller().and_then(|controller| {

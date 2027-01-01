@@ -608,7 +608,7 @@ impl BaseRuntime {
                             InputEvent::PointerMove { point, .. } => {
                                 input.cleanup_only
                                     || input.hit_at(point).is_none_or(|hit| {
-                                        !within(input.tree, hit, lease.owner().node)
+                                        !within(input.tree, hit, lease.owner().node())
                                     })
                             }
                             _ => false,
@@ -803,7 +803,7 @@ impl BaseRuntime {
             return;
         };
         let lease = hold.lease;
-        let target = lease.owner().node;
+        let target = lease.owner().node();
         let origin = EditOrigin {
             target,
             surface: lease.surface(),
@@ -829,7 +829,7 @@ impl BaseRuntime {
             if !self.timed.schedule_deadline(
                 tree,
                 id,
-                hold.lease.owner().node,
+                hold.lease.owner().node(),
                 WakeReason::Controller,
                 hold.deadline,
             ) {
@@ -852,7 +852,7 @@ impl BaseRuntime {
                     };
                     control.issue().is_none()
                         && self
-                            .part_owner(hold.lease.owner().node)
+                            .part_owner(hold.lease.owner().node())
                             .is_some_and(|part| {
                                 part.control == id
                                     && (number.button_step(control, part.part).is_some()
@@ -905,7 +905,7 @@ impl BaseRuntime {
             self.timed.schedule_deadline(
                 tree,
                 id,
-                hold.lease.owner().node,
+                hold.lease.owner().node(),
                 WakeReason::Controller,
                 hold.deadline,
             );
@@ -1177,7 +1177,7 @@ impl BaseRuntime {
                 tree,
                 id,
                 EditOrigin {
-                    target: press.lease.owner().node,
+                    target: press.lease.owner().node(),
                     surface: press.lease.surface(),
                     seat,
                     source: press.lease.pointer().source(),
@@ -1221,7 +1221,7 @@ impl BaseRuntime {
             .or_else(|| Some(control.draft.as_ref()?.scrub?.press))?;
         let lease = press.lease;
         let capture = press.capture_owner();
-        let target = lease.owner().node;
+        let target = lease.owner().node();
         if lease.contact() != identity
             || !lease.is_live(tree)
             || !lease.has_capture_at(tree, capture)
@@ -1229,13 +1229,13 @@ impl BaseRuntime {
                 lease.candidate_state(tree, press.candidate),
                 Some(CandidateState::Pending | CandidateState::Claimed)
             )
-            || self.target(tree, capture.node) != Some((id, target))
+            || self.target(tree, capture.node()) != Some((id, target))
         {
             return None;
         }
         let owner = self.part_owner(target)?;
         (owner.control == id && (owner.part == HANDLE || number.scrub_input && owner.part == INPUT))
-            .then_some(capture.node)
+            .then_some(capture.node())
     }
 
     fn released_scrub(&self, input: &RoutedInput<'_>, contact: PointerContact) -> bool {
@@ -1257,8 +1257,8 @@ impl BaseRuntime {
         if input.gesture_before != Some(gesture)
             || !lease.is_live(tree)
             || !capture.is_live_in(tree)
-            || !lease.accepts_release(input.pointer_route(), input.capture_before, capture.node)
-            || self.target(tree, capture.node) != Some((id, lease.owner().node))
+            || !lease.accepts_release(input.pointer_route(), input.capture_before, capture.node())
+            || self.target(tree, capture.node()) != Some((id, lease.owner().node()))
         {
             return false;
         }
@@ -1493,7 +1493,7 @@ impl BaseRuntime {
                 && tree.set_focus_for_seat(tree.interaction_root(input), SeatId::PRIMARY, input)
             {
                 tree.set_text_editing(input, true);
-                if self.controls[id].part(HANDLE) == Some(press.lease.owner().node)
+                if self.controls[id].part(HANDLE) == Some(press.lease.owner().node())
                     && let Some(edit) = tree.text_edit(input)
                 {
                     let end = edit.draft().encode_utf16().count();

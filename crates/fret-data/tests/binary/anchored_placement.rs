@@ -81,7 +81,7 @@ fn rom_anchor_visibility_policies_distinguish_clipping_and_retirement() {
             .layer_placement(reported)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
 
     let reference = mount.named_node("reference").unwrap();
@@ -102,14 +102,14 @@ fn rom_anchor_visibility_policies_distinguish_clipping_and_retirement() {
             .layer_placement(kept)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
     assert_eq!(tree.opening_id(reported), Some(report_id));
     assert!(
         tree.layer_placement(reported)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
     assert_eq!(tree.retained_opening_id(suspended), Some(suspend_id));
     assert_eq!(

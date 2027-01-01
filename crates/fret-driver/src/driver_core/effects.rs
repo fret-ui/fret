@@ -38,13 +38,15 @@ impl super::HostSessionDriver {
         root: NodeId,
         monotonic_ns: u64,
     ) -> SurfaceWakeDemand {
-        let mut wake = tree.surface_wake_demand(root, monotonic_ns);
-        wake.demand = wake.demand.combine(
-            controls
-                .surface_timer_wake_demand(tree, root, monotonic_ns)
-                .demand,
-        );
-        wake
+        let wake = tree.surface_wake_demand(root, monotonic_ns);
+        SurfaceWakeDemand::new(
+            wake.surface_root(),
+            wake.demand().combine(
+                controls
+                    .surface_timer_wake_demand(tree, root, monotonic_ns)
+                    .demand(),
+            ),
+        )
     }
 
     /// Whether this wake admits a frame at the supplied time. A parked surface can still

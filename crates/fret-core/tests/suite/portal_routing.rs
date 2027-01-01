@@ -137,10 +137,10 @@ fn world_menu_clips_paint_and_input_to_its_own_viewport() {
     let layer = Layer::new(menu, LayerKind::Menu).with(|layer| {
         layer.dismiss_on_backdrop = true;
         layer.placement_target = Some(PlacementTarget::Point([80.0, 20.0]));
-        layer.placement = Some(Placement {
-            adjustments: PlacementAdjustments::empty(),
-            ..Default::default()
-        });
+        layer.placement = Some(
+            Placement::default()
+                .with(|placement| placement.adjustments = PlacementAdjustments::empty()),
+        );
     });
     assert_eq!(
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(

@@ -253,7 +253,7 @@ fn a_file_drop_survives_distant_layout_changes_but_cannot_fall_back_to_an_ancest
     let cursor = PhysicalPosition::from(point.map(f64::from));
     let hit = FileDropHit::at(None, Some(LEFT), mapping, cursor).unwrap();
     let target = FileDropTarget::capture(&mut ui, hit, cursor).unwrap();
-    assert_eq!(target.occupant.node, receiver);
+    assert_eq!(target.occupant.node(), receiver);
     let geometry = ui.tree.surface_geometry_revision(ui.root);
 
     ui.tree

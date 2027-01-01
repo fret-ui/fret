@@ -348,12 +348,7 @@ fn scrollbar_relative_actions_and_projection_follow_the_live_viewport() {
                     sem.orientation = Some(Orientation::Vertical);
                     sem.controls.push(viewport);
                     sem.actions = SemanticsActions::INCREMENT | SemanticsActions::DECREMENT;
-                    sem.numeric = Some(SemanticsNumeric {
-                        value: 0.0,
-                        min: 0.0,
-                        max: 100.0,
-                        step: 40.0,
-                    });
+                    sem.numeric = Some(SemanticsNumeric::new(0.0, 0.0, 100.0, 40.0));
                 },
             )))
         })
@@ -382,12 +377,12 @@ fn scrollbar_relative_actions_and_projection_follow_the_live_viewport() {
     ] {
         assert_eq!(
             bridge.action(&mut tree, request(&bridge, track, action, None)),
-            ActionResult::Widget(SemanticActionRequest {
-                target: track,
-                semantics_id: tree.semantics_id(track),
-                action: capability,
-                numeric: Some(value)
-            })
+            ActionResult::Widget(SemanticActionRequest::from_parts(
+                track,
+                capability,
+                tree.semantics_id(track),
+                Some(value)
+            ))
         );
     }
     let next = update(&mut bridge, &tree, root, &mut text);

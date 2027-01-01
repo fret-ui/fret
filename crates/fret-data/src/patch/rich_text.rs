@@ -32,16 +32,16 @@ impl SpanStyle {
         })
     }
 
-    pub(crate) fn apply(self, span: &mut TextSpan, value: &UiValue) -> Option<()> {
+    pub(crate) fn apply(self, mut span: TextSpan, value: &UiValue) -> Option<TextSpan> {
         match self {
             Self::Color => {
                 let color = value.as_color()?;
                 if !color.to_array().into_iter().all(f32::is_finite) {
                     return None;
                 }
-                span.color = Some(color);
+                span = span.with_color(Some(color));
             }
-            Self::Weight => span.weight = Some(FontWeight::new(number(value)?)),
+            Self::Weight => span = span.with_weight(Some(FontWeight::new(number(value)?))),
             Self::Size => {
                 let size = match value {
                     UiValue::Length(Length::Px(size)) => *size,
@@ -50,11 +50,11 @@ impl SpanStyle {
                 if !size.is_finite() || size <= 0.0 {
                     return None;
                 }
-                span.size = Some(size);
+                span = span.with_size(Some(size));
             }
-            Self::Underline => span.underline = value.as_bool()?,
-            Self::Strikethrough => span.strikethrough = value.as_bool()?,
-            Self::Overline => span.overline = value.as_bool()?,
+            Self::Underline => span = span.with_underline(value.as_bool()?),
+            Self::Strikethrough => span = span.with_strikethrough(value.as_bool()?),
+            Self::Overline => span = span.with_overline(value.as_bool()?),
             Self::Link => {
                 let link = value.as_str()?;
                 if link.trim().is_empty()
@@ -62,10 +62,10 @@ impl SpanStyle {
                 {
                     return None;
                 }
-                span.link_id = Some(link.into());
+                span = span.with_link_id(Some(link.into()));
             }
         }
-        Some(())
+        Some(span)
     }
 }
 
@@ -81,7 +81,7 @@ fn number(value: &UiValue) -> Option<f32> {
 fn read_style(value: &UiValue) -> Option<TextSpan> {
     let mut span = TextSpan::default();
     for (name, value) in value.as_object()? {
-        SpanStyle::named(name)?.apply(&mut span, value)?;
+        span = SpanStyle::named(name)?.apply(span, value)?;
     }
     Some(span)
 }
@@ -174,22 +174,19 @@ fn read(value: &UiValue) -> Option<(RichText, &str)> {
             let start = usize::try_from(start.as_u64()?).ok()?;
             let end = usize::try_from(end.as_u64()?).ok()?;
             if start >= end
-                || spans.last().is_some_and(|span| span.range.end > start)
+                || spans.last().is_some_and(|span| span.range().end > start)
                 || text.get(start..end)?.contains(PLACEHOLDER)
             {
                 return None;
             }
-            let mut span = read_style(style)?;
-            span.range = start..end;
+            let span = read_style(style)?.with_range(start..end);
             spans.push(span);
         }
     }
     Some((
-        RichText {
-            text: text.into(),
-            spans,
-            inline_boxes,
-        },
+        RichText::new(text.into())
+            .with_spans(spans)
+            .with_inline_boxes(inline_boxes),
         alt,
     ))
 }
@@ -204,16 +201,16 @@ pub(crate) fn read_with_paints<'a>(
     bindings: &[Option<&str>],
 ) -> Option<(RichText, &'a str, Vec<RichTokenPaint>)> {
     let (rich, alt) = read(value)?;
-    if !bindings.is_empty() && bindings.len() != rich.inline_boxes.len() {
+    if !bindings.is_empty() && bindings.len() != rich.inline_boxes().len() {
         return None;
     }
     let mut paints = Vec::new();
-    for (slot, name) in rich.inline_boxes.iter().zip(bindings) {
+    for (slot, name) in rich.inline_boxes().iter().zip(bindings) {
         if let Some(name) = name {
-            paints.push(RichTokenPaint {
-                slot: slot.id,
-                visual: catalog.get(name)?.visual().clone(),
-            });
+            paints.push(RichTokenPaint::new(
+                slot.id,
+                catalog.get(name)?.visual().clone(),
+            ));
         }
     }
     Some((rich, alt, paints))
@@ -248,19 +245,19 @@ mod tests {
     #[test]
     fn structured_inline_boxes_accept_legacy_and_extended_placement() {
         let (legacy, _) = read(&structured([])).unwrap();
-        assert_eq!(legacy.inline_boxes[0].baseline, None);
+        assert_eq!(legacy.inline_boxes()[0].baseline, None);
         assert_eq!(
-            legacy.inline_boxes[0].vertical_align,
+            legacy.inline_boxes()[0].vertical_align,
             VerticalAlign::BASELINE
         );
         let only_baseline = structured([UiValue::F64(7.0)]);
         assert_eq!(
-            read(&only_baseline).unwrap().0.inline_boxes[0].baseline,
+            read(&only_baseline).unwrap().0.inline_boxes()[0].baseline,
             Some(7.0)
         );
         let only_align = structured([UiValue::Null, UiValue::Str("bottom".into())]);
         assert_eq!(
-            read(&only_align).unwrap().0.inline_boxes[0].vertical_align,
+            read(&only_align).unwrap().0.inline_boxes()[0].vertical_align,
             VerticalAlign::BOTTOM
         );
         let extended = structured([UiValue::F64(8.5), UiValue::Str("middle".into())]);
@@ -279,9 +276,9 @@ mod tests {
             .unwrap(),
         );
         let (rich, alt, paints) = read_with_paints(&extended, &catalog, &[Some("map")]).unwrap();
-        assert_eq!(rich.inline_boxes[0].baseline, Some(8.5));
-        assert_eq!(rich.inline_boxes[0].vertical_align, VerticalAlign::MIDDLE);
-        assert_eq!((alt, paints[0].slot), ("a Map b", 0));
+        assert_eq!(rich.inline_boxes()[0].baseline, Some(8.5));
+        assert_eq!(rich.inline_boxes()[0].vertical_align, VerticalAlign::MIDDLE);
+        assert_eq!((alt, paints[0].slot()), ("a Map b", 0));
         assert!(read_with_paints(&extended, &catalog, &[Some("missing")]).is_none());
         assert!(read_with_paints(&extended, &catalog, &[None, None]).is_none());
         for invalid in [

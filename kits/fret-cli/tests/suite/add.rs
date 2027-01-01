@@ -252,7 +252,7 @@ fn mount_consumer(root: &Path, consumer: &str, manifest: &str, added: &Value) {
     let mut nodes = vec![mount.root()];
     while let Some(node) = nodes.pop() {
         if mount.tag(node) == Some("row") {
-            widths.push(tree.layout_box_model(node).unwrap().border.width);
+            widths.push(tree.layout_box_model(node).unwrap().border().width);
         }
         nodes.extend_from_slice(tree.children(node));
     }

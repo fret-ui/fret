@@ -776,7 +776,7 @@ export component Scene() {
         let top = title.y - slot.y;
         let bottom = slot.y + slot.height - count.y - count.height;
         assert!(slot.height >= 44. && title.y + title.height <= count.y);
-        assert!(slot.y >= 0. && slot.y + slot.height <= ui.viewport().size[1]);
+        assert!(slot.y >= 0. && slot.y + slot.height <= ui.viewport().size()[1]);
         assert!(
             top >= 0. && bottom >= top && (bottom - top) <= 13.,
             "slot {slot:?}, title {title:?}, count {count:?}"

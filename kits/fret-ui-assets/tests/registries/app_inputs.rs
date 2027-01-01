@@ -432,7 +432,7 @@ fn app_form_publishes_edits_and_accessible_names_without_host_glue() {
             .semantic_node(number_node)
             .unwrap()
             .numeric
-            .map(|value| value.value),
+            .map(|value| value.value()),
         Some(8.0),
         "NumberField accepted {:?}, port {:?}, input {:?}, samples {samples:?}",
         number_control.accepted_value(),

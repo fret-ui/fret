@@ -321,7 +321,7 @@ impl EditSettlement {
     /// Resolves the terminal text phase, if this transaction belongs to a native editor.
     pub fn text_receipt(self, tree: &UiTree) -> Option<fret_core::TextEditReceipt> {
         use fret_core::TextSettlementStatus;
-        let pending = tree.pending_text_proposal(self.occupant.node, self.tx, None)?;
+        let pending = tree.pending_text_proposal(self.occupant.node(), self.tx, None)?;
         let status = match self.outcome {
             SettlementOutcome::Applied { revision } => TextSettlementStatus::Applied {
                 accepted_rev: revision,
@@ -402,7 +402,7 @@ pub struct SurfaceFrameInput {
 impl SurfaceFrameInput {
     /// Creates frame input from logical metrics, scale, and elapsed seconds.
     pub fn new(root: NodeId, viewport: ViewportMetrics, scale: f32, delta_seconds: f32) -> Self {
-        let [width, height] = viewport.size;
+        let [width, height] = viewport.size();
         Self {
             root,
             viewport,
@@ -480,9 +480,9 @@ impl SurfaceFrameInput {
     /// Uses one mapping for the input extent, draw stream and target.
     #[must_use]
     pub fn with_mapping(mut self, mapping: SurfaceMapping) -> Self {
-        let root_font_size = self.viewport.root_font_size;
+        let root_font_size = self.viewport.root_font_size();
         self.viewport = mapping.into();
-        self.viewport.root_font_size = root_font_size;
+        self.viewport = self.viewport.with_root_font_size(root_font_size);
         self.surface = mapping.render_surface();
         self.mapping = Some(mapping);
         self
@@ -900,8 +900,8 @@ impl SurfaceFrame<'_> {
             }
             SurfaceFrameResult {
                 repainted,
-                motion_busy: wake.demand == WakeDemand::ContinuousFrame,
-                wake: wake.demand,
+                motion_busy: wake.demand() == WakeDemand::ContinuousFrame,
+                wake: wake.demand(),
             }
         }))
     }

@@ -267,12 +267,7 @@ fn world_inline_sprite_and_hold_follow_rtl_geometry_through_projection() {
                 uv: UvRect::FULL,
                 tint: Color::WHITE,
                 mirror: MirrorPolicy::Directional,
-                hold: Some(HoldAction {
-                    texture: HOLD,
-                    uv: UvRect::FULL,
-                    tint: Color::WHITE,
-                    progress: 0.25,
-                }),
+                hold: Some(HoldAction::new(HOLD, UvRect::FULL, Color::WHITE, 0.25)),
             },
         )
         .unwrap(),

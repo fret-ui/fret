@@ -112,26 +112,67 @@ impl Direction {
 /// The point where an anchored popup's arrow meets its border box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArrowLayout {
+    pub(crate) offset: f32,
+    pub(crate) edge: PlacementSide,
+}
+
+impl ArrowLayout {
+    /// Positions an arrow along the specified edge.
+    pub const fn new(offset: f32, edge: PlacementSide) -> Self {
+        Self { offset, edge }
+    }
+
     /// Logical pixels along the edge, measured from the left or top of the popup.
-    pub offset: f32,
+    pub const fn offset(&self) -> f32 {
+        self.offset
+    }
+
     /// The popup edge facing the anchor. `Above` is the top edge and `Below` is the bottom.
-    pub edge: PlacementSide,
+    pub const fn edge(&self) -> PlacementSide {
+        self.edge
+    }
 }
 
 /// Resolved CSS boxes in surface coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxModel {
-    /// Outer rectangle including margins.
-    pub margin: Rect,
-    /// Rectangle extending to the outside edge of the border.
-    pub border: Rect,
-    /// Rectangle inside the border, including padding.
-    pub padding: Rect,
-    /// Rectangle available for content inside padding.
-    pub content: Rect,
+    pub(crate) margin: Rect,
+    pub(crate) border: Rect,
+    pub(crate) padding: Rect,
+    pub(crate) content: Rect,
 }
 
 impl BoxModel {
+    /// Records the boxes from outermost to innermost.
+    pub const fn new(margin: Rect, border: Rect, padding: Rect, content: Rect) -> Self {
+        Self {
+            margin,
+            border,
+            padding,
+            content,
+        }
+    }
+
+    /// Outer rectangle including margins.
+    pub const fn margin(&self) -> Rect {
+        self.margin
+    }
+
+    /// Rectangle extending to the outside edge of the border.
+    pub const fn border(&self) -> Rect {
+        self.border
+    }
+
+    /// Rectangle inside the border, including padding.
+    pub const fn padding(&self) -> Rect {
+        self.padding
+    }
+
+    /// Rectangle available for content inside padding.
+    pub const fn content(&self) -> Rect {
+        self.content
+    }
+
     /// Returns the boxes from outermost to innermost.
     pub fn rects(self) -> [Rect; 4] {
         [self.margin, self.border, self.padding, self.content]
@@ -259,12 +300,9 @@ records! {
     #[derive(Clone, Copy, PartialEq)]
     /// Host-supplied logical viewport data for unit resolution during layout.
     pub struct ViewportMetrics {
-        /// Width and height of the presenting viewport in logical pixels.
-        pub size: [f32; 2],
-        /// Insets from the four viewport edges in logical pixels.
-        pub safe_area: Edges<f32>,
-        /// Reference font size in logical pixels used to resolve `rem`.
-        pub root_font_size: f32,
+        pub(crate) size: [f32; 2],
+        pub(crate) safe_area: Edges<f32>,
+        pub(crate) root_font_size: f32,
     }
     #[derive(Clone, Copy, PartialEq, Eq, Default)]
     /// Authored direction used to resolve logical horizontal edges.
@@ -299,6 +337,42 @@ records! {
 }
 
 impl ViewportMetrics {
+    /// Width and height of the presenting viewport in logical pixels.
+    pub const fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
+    /// Insets from the four viewport edges in logical pixels.
+    pub const fn safe_area(&self) -> Edges<f32> {
+        self.safe_area
+    }
+
+    /// Reference font size in logical pixels used to resolve `rem`.
+    pub const fn root_font_size(&self) -> f32 {
+        self.root_font_size
+    }
+
+    /// Sets the size.
+    #[must_use]
+    pub const fn with_size(mut self, size: [f32; 2]) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Sets the logical insets on the four viewport edges.
+    #[must_use]
+    pub const fn with_safe_area(mut self, safe_area: Edges<f32>) -> Self {
+        self.safe_area = safe_area;
+        self
+    }
+
+    /// Sets the logical pixel size used to resolve `rem`.
+    #[must_use]
+    pub const fn with_root_font_size(mut self, root_font_size: f32) -> Self {
+        self.root_font_size = root_font_size;
+        self
+    }
+
     pub(crate) fn sanitized(self) -> Self {
         let root_font_size = if self.root_font_size.is_finite() && self.root_font_size > 0.0 {
             self.root_font_size

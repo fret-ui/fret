@@ -107,20 +107,85 @@ records! {
     #[derive(Clone, PartialEq)]
     /// Host IME state with a candidate area in surface-local logical pixels.
     pub struct ImeQuery {
-        /// Focused editor that owns the IME session.
-        pub node: NodeId,
-        /// Input purpose to advertise to the platform.
-        pub purpose: ImePurpose,
-        /// Clipped single-line caret rectangle for candidate placement.
-        pub cursor_area: Rect,
-        /// The candidate area is fully clipped while the editor still owns the IME session.
-        pub clipped: bool,
-        /// Active marked text, in UTF-16 code units of the current draft.
-        pub marked_range_utf16: Option<Utf16Range>,
+        pub(crate) node: NodeId,
+        pub(crate) purpose: ImePurpose,
+        pub(crate) cursor_area: Rect,
+        pub(crate) clipped: bool,
+        pub(crate) marked_range_utf16: Option<Utf16Range>,
     }
 }
 
 impl ImeQuery {
+    /// Captures the focused editor and its platform candidate placement.
+    pub const fn new(
+        node: NodeId,
+        purpose: ImePurpose,
+        cursor_area: Rect,
+        clipped: bool,
+        marked_range_utf16: Option<Utf16Range>,
+    ) -> Self {
+        Self {
+            node,
+            purpose,
+            cursor_area,
+            clipped,
+            marked_range_utf16,
+        }
+    }
+
+    /// Focused editor that owns the IME session.
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Input purpose to advertise to the platform.
+    pub const fn purpose(&self) -> ImePurpose {
+        self.purpose
+    }
+
+    /// Clipped single-line caret rectangle for candidate placement.
+    pub const fn cursor_area(&self) -> Rect {
+        self.cursor_area
+    }
+
+    /// The candidate area is fully clipped while the editor still owns the IME session.
+    pub const fn clipped(&self) -> bool {
+        self.clipped
+    }
+
+    /// Active marked text, in UTF-16 code units of the current draft.
+    pub const fn marked_range_utf16(&self) -> Option<Utf16Range> {
+        self.marked_range_utf16
+    }
+
+    /// Sets the purpose.
+    #[must_use]
+    pub const fn with_purpose(mut self, purpose: ImePurpose) -> Self {
+        self.purpose = purpose;
+        self
+    }
+
+    /// Sets the cursor area.
+    #[must_use]
+    pub const fn with_cursor_area(mut self, cursor_area: Rect) -> Self {
+        self.cursor_area = cursor_area;
+        self
+    }
+
+    /// Indicates whether the candidate area is fully clipped.
+    #[must_use]
+    pub const fn with_clipped(mut self, clipped: bool) -> Self {
+        self.clipped = clipped;
+        self
+    }
+
+    /// Sets the marked range in UTF-16 code units of the active draft.
+    #[must_use]
+    pub const fn with_marked_range_utf16(mut self, marked_range_utf16: Option<Utf16Range>) -> Self {
+        self.marked_range_utf16 = marked_range_utf16;
+        self
+    }
+
     /// Single-line visual caret anchor in the query's current coordinate space.
     pub fn ime_anchor_rect(&self) -> Rect {
         self.cursor_area

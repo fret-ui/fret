@@ -63,8 +63,8 @@ impl ImeFocusStamp {
     }
 
     fn for_query(tree: &UiTree, query: Option<&ImeQuery>) -> Option<Self> {
-        let query = query.filter(|q| q.purpose != ImePurpose::Password)?;
-        Self::capture(tree, SeatId::PRIMARY).filter(|stamp| stamp.editor.node == query.node)
+        let query = query.filter(|q| q.purpose() != ImePurpose::Password)?;
+        Self::capture(tree, SeatId::PRIMARY).filter(|stamp| stamp.editor.node() == query.node())
     }
 }
 
@@ -322,12 +322,12 @@ impl ImeWindowAdapter {
         }
         if let Some(q) = query
             && let Some(desired) = desired
-            && !q.clipped
-            && self.area != Some(q.cursor_area)
+            && !q.clipped()
+            && self.area != Some(q.cursor_area())
         {
-            if send(Some(q.cursor_area)) {
+            if send(Some(q.cursor_area())) {
                 self.handoff.enabled_for(desired);
-                self.area = Some(q.cursor_area);
+                self.area = Some(q.cursor_area());
             } else {
                 self.retry = Some(now + Duration::from_millis(100));
             }
@@ -457,8 +457,8 @@ fn ime_retries_only_due_requests_and_preserves_clipped_ownership() {
     let mut ime = ImeWindowAdapter::default();
     let mut tree = UiTree::new();
     let mut query = ime_editor(&mut tree);
-    tree.set_focus(Some(query.node));
-    assert_eq!(tree.focused(), Some(query.node));
+    tree.set_focus(Some(query.node()));
+    assert_eq!(tree.focused(), Some(query.node()));
     let now = Instant::now();
     ime.sync(now, &tree, Some(&query), |_| false);
     assert!(!ime.owns(&tree, Some(&query)));
@@ -466,11 +466,11 @@ fn ime_retries_only_due_requests_and_preserves_clipped_ownership() {
     assert!(retry > now);
     ime.sync(now, &tree, Some(&query), |_| panic!("early retry"));
     ime.sync(retry, &tree, Some(&query), |area| {
-        area == Some(query.cursor_area)
+        area == Some(query.cursor_area())
     });
     assert!(ime.owns(&tree, Some(&query)));
-    query.clipped = true;
-    query.cursor_area = Rect::default();
+    query = query.with_clipped(true);
+    query = query.with_cursor_area(Rect::default());
     ime.sync(retry, &tree, Some(&query), |_| panic!("clipped cursor"));
     assert!(ime.owns(&tree, Some(&query)));
     ime.sync(retry, &tree, None, |area| area.is_none());
@@ -484,13 +484,13 @@ fn ime_editor(tree: &mut UiTree) -> ImeQuery {
         fret_core::NodeStyle::default().with(|style| style.focus_mode = fret_core::FocusMode::All),
     );
     tree.set_text_input(node, Some(Default::default()));
-    ImeQuery {
+    ImeQuery::new(
         node,
-        purpose: ImePurpose::Search,
-        cursor_area: Rect::new(1., 2., 3., 4.),
-        clipped: false,
-        marked_range_utf16: None,
-    }
+        ImePurpose::Search,
+        Rect::new(1., 2., 3., 4.),
+        false,
+        None,
+    )
 }
 
 #[test]
@@ -504,19 +504,19 @@ fn ime_drains_delayed_commit_and_disabled_before_switching_or_rebinding() {
         } else {
             ime_editor(&mut tree)
         };
-        tree.set_focus(Some(a.node));
-        assert_eq!(tree.focused(), Some(a.node));
+        tree.set_focus(Some(a.node()));
+        assert_eq!(tree.focused(), Some(a.node()));
         let now = Instant::now();
         let mut ime = ImeWindowAdapter::default();
-        ime.sync(now, &tree, Some(&a), |area| area == Some(a.cursor_area));
+        ime.sync(now, &tree, Some(&a), |area| area == Some(a.cursor_area()));
         assert!(ime.admit(&tree, Some(&a), Enabled));
         assert!(ime.admit(&tree, Some(&a), Preedit));
         if rebind {
-            tree.retire_occupant(a.node).unwrap();
-            tree.set_text_editing(a.node, true);
+            tree.retire_occupant(a.node()).unwrap();
+            tree.set_text_editing(a.node(), true);
         } else {
-            tree.set_focus(Some(b.node));
-            assert_eq!(tree.focused(), Some(b.node));
+            tree.set_focus(Some(b.node()));
+            assert_eq!(tree.focused(), Some(b.node()));
         }
         assert!(!ime.admit(&tree, Some(&b), Commit));
         ime.sync(now, &tree, Some(&b), |area| {
@@ -533,7 +533,7 @@ fn ime_drains_delayed_commit_and_disabled_before_switching_or_rebinding() {
             assert!(!ime.admit(&tree, Some(&b), delayed));
         }
         assert!(ime.finish_event_batch());
-        ime.sync(due, &tree, Some(&b), |area| area == Some(b.cursor_area));
+        ime.sync(due, &tree, Some(&b), |area| area == Some(b.cursor_area()));
         assert!(!ime.admit(&tree, Some(&b), Commit));
         assert!(!ime.admit(&tree, Some(&b), Disabled));
         assert!(ime.owns(&tree, Some(&b)));
@@ -549,7 +549,7 @@ fn disabled_native_context_admits_only_one_trailing_commit() {
 
     let mut tree = UiTree::new();
     let query = ime_editor(&mut tree);
-    tree.set_focus(Some(query.node));
+    tree.set_focus(Some(query.node()));
     let mut ime = ImeWindowAdapter::default();
     ime.sync(Instant::now(), &tree, Some(&query), |_| true);
     for (event, admitted) in [

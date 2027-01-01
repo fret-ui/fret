@@ -362,7 +362,7 @@ impl FretTester {
             .collect();
         reasons.sort_unstable();
         reasons.dedup();
-        MotionSettlement::new(snapshot.wake.demand == WakeDemand::Parked, reasons)
+        MotionSettlement::new(snapshot.wake.demand() == WakeDemand::Parked, reasons)
     }
 
     fn capture_semantics(&mut self) -> Result<SurfaceTree, TestError> {
@@ -450,7 +450,7 @@ impl FretTester {
                         &self.tree,
                         node,
                         bounded,
-                        self.environment.viewport.size,
+                        self.environment.viewport.size(),
                     ),
                     scroll_offset: self.tree.scroll_offset(node),
                     active_descendant: None,
@@ -562,9 +562,9 @@ impl FretTester {
             // SetValue settles a draft even when its bytes already match the request.
             ActionResult::Handled if writes_text => Some(target.node),
             ActionResult::Widget(request)
-                if writes_text && request.action == SemanticsActions::EDIT_TEXT =>
+                if writes_text && request.action() == SemanticsActions::EDIT_TEXT =>
             {
-                Some(request.target)
+                Some(request.target())
             }
             _ => None,
         };

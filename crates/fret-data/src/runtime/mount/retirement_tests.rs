@@ -459,20 +459,20 @@ export component Main() {
         .lifecycle
         .tables
         .pseudo_previews
-        .insert(departed.node, (departed, fret_core::PseudoState::HOVERED));
+        .insert(departed.node(), (departed, fret_core::PseudoState::HOVERED));
     mount
         .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(2, 3))
         .unwrap();
     assert!(kept.is_live_in(&tree));
     assert!(!departed.is_live_in(&tree));
-    assert_eq!(tree.children(tree.children(list)[1])[0], departed.node);
+    assert_eq!(tree.children(tree.children(list)[1])[0], departed.node());
     assert!(
         !mount
             .bundle
             .lifecycle
             .tables
             .pseudo_previews
-            .contains_key(&departed.node)
+            .contains_key(&departed.node())
     );
     assert!(mount.bundle.lifecycle.tables.inspected_node.is_none());
     assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(11))));

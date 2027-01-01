@@ -24,10 +24,39 @@ records! {
     #[derive(Clone, Copy, PartialEq)]
     /// Timing for an implicit property transition or one sampled segment.
     pub struct TransitionSpec {
-        /// Duration in seconds.
-        pub duration: f32,
-        /// Easing applied between the old and new values.
-        pub curve: Curve,
+        pub(crate) duration: f32,
+        pub(crate) curve: Curve,
+    }
+}
+
+impl TransitionSpec {
+    /// Pairs a duration in seconds with its easing curve.
+    pub const fn new(duration: f32, curve: Curve) -> Self {
+        Self { duration, curve }
+    }
+
+    /// Duration in seconds.
+    pub const fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    /// Easing applied between the old and new values.
+    pub const fn curve(&self) -> Curve {
+        self.curve
+    }
+
+    /// Sets the transition duration in seconds.
+    #[must_use]
+    pub const fn with_duration(mut self, duration: f32) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    /// Sets the curve.
+    #[must_use]
+    pub const fn with_curve(mut self, curve: Curve) -> Self {
+        self.curve = curve;
+        self
     }
 }
 

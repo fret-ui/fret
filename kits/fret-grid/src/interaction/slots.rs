@@ -86,7 +86,7 @@ impl Grid {
                     return None;
                 }
                 let occupant = self.item_at_node(tree, parent, node)?;
-                self.cell_of(self.resident_item(tree, occupant.node)?)
+                self.cell_of(self.resident_item(tree, occupant.node())?)
             });
         let pins = pins.iter().copied().chain(live_pins).chain(edit_pins);
         let SyncBuffers {
@@ -122,7 +122,7 @@ impl Grid {
         self.slots.tree = Some(tree.id());
         // Authored empty grids can later be populated by a host-backed node pool.
         if let Some(empty) = self.slots.placeholder.filter(|part| part.is_live_in(tree)) {
-            tree.set_control_hidden(empty.node, !self.locations.is_empty());
+            tree.set_control_hidden(empty.node(), !self.locations.is_empty());
         }
         if tree.focus_mode(parent) == FocusMode::None {
             tree.set_control_focus_mode(parent, Some(FocusMode::Accessibility));
@@ -449,13 +449,13 @@ impl Grid {
             .take()
             .filter(|owner| owner.is_live_in(tree))
         {
-            tree.set_control_keys(owner.node, ControlKeys::empty());
+            tree.set_control_keys(owner.node(), ControlKeys::empty());
             if self.slots.managed_focus {
-                tree.set_control_focus_mode(owner.node, None);
+                tree.set_control_focus_mode(owner.node(), None);
             }
         }
         if let Some(empty) = self.slots.placeholder.filter(|part| part.is_live_in(tree)) {
-            tree.set_control_hidden(empty.node, false);
+            tree.set_control_hidden(empty.node(), false);
         }
         self.slots.managed_focus = false;
         self.slots.cached_eligibility.clear();
@@ -467,7 +467,7 @@ impl Grid {
         self.slots.visible = None;
         if let Some(root) = self.slots.collection.take()
             && root.owner.is_live_in(tree)
-            && let Some(mut sem) = tree.authored_semantics(root.owner.node).cloned()
+            && let Some(mut sem) = tree.authored_semantics(root.owner.node()).cloned()
         {
             if sem.role == root.published_role {
                 sem.role = root.original_role;
@@ -475,7 +475,7 @@ impl Grid {
             sem.size_of_set = None;
             sem.active_descendant = None;
             sem.multiselectable = false;
-            tree.node_mut(root.owner.node)
+            tree.node_mut(root.owner.node())
                 .and_then(|mut node| node.set_semantics(Some(sem)))
                 .unwrap_or_default();
         }

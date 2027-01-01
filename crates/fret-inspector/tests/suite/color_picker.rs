@@ -1132,10 +1132,7 @@ fn studio_channel_rechecks_the_publishing_seat_and_rolls_back_after_a_modal_open
             let scope = ui.mount.named_node("first").unwrap();
             ui.tree.set_focus_scope(
                 scope,
-                Some(FocusScope {
-                    trap: true,
-                    ..Default::default()
-                }),
+                Some(FocusScope::default().with(|scope| scope.trap = true)),
             );
             ui.tree
                 .set_control_focus_mode(scope, Some(fret_core::FocusMode::All));
@@ -1750,8 +1747,11 @@ fn color_tracks_publish_slider_state_and_route_fine_steps_and_semantic_edits() {
         assert_eq!(sem.role, SemanticsRole::Slider);
         assert!(sem.actions.contains(actions));
         let numeric = sem.numeric.unwrap();
-        assert_eq!([numeric.min, numeric.max, numeric.step], [min, max, step]);
-        assert_eq!(numeric.value, skin.picker.picker().number(number));
+        assert_eq!(
+            [numeric.min(), numeric.max(), numeric.step()],
+            [min, max, step]
+        );
+        assert_eq!(numeric.value(), skin.picker.picker().number(number));
         assert!(skin.tree.set_focus_in(root, track));
         let response = skin.send(InputEvent::KeyDown {
             stroke: KeyStroke::logical(
@@ -1765,7 +1765,7 @@ fn color_tracks_publish_slider_state_and_route_fine_steps_and_semantic_edits() {
         });
         assert!(response.consumed);
         let updated = skin.tree.semantic_node(track).unwrap().numeric.unwrap();
-        close_to(updated.value, numeric.value + step * 0.1, 2e-6);
+        close_to(updated.value(), numeric.value() + step * 0.1, 2e-6);
     }
 
     let alpha = skin.node("opacity");
@@ -1782,14 +1782,19 @@ fn color_tracks_publish_slider_state_and_route_fine_steps_and_semantic_edits() {
                 .unwrap()
         );
         let current = skin.tree.semantic_node(alpha).unwrap().numeric.unwrap();
-        close_to(current.value, expected, 1e-7);
+        close_to(current.value(), expected, 1e-7);
         assert!(matches!(
             skin.events().as_slice(),
             [ColorPickerEvent::Edit(edit)] if edit.phase() == EditPhase::Commit
         ));
     }
     let mut stale = SemanticActionRequest::new(&skin.tree, alpha, A::SET_VALUE, Some(0.9));
-    stale.semantics_id = stale.semantics_id.wrapping_add(1);
+    stale = SemanticActionRequest::from_parts(
+        stale.target(),
+        stale.action(),
+        stale.semantics_id().wrapping_add(1),
+        stale.numeric(),
+    );
     assert!(
         !skin
             .picker
@@ -1843,8 +1848,11 @@ fn color_plane_exposes_independent_numeric_axes_and_commits_each_adjustment_once
                 .contains(A::SET_VALUE | A::INCREMENT | A::DECREMENT)
         );
         let numeric = semantics.numeric.unwrap();
-        assert_eq!([numeric.min, numeric.max, numeric.step], [0.0, 1.0, 0.01]);
-        numeric.value
+        assert_eq!(
+            [numeric.min(), numeric.max(), numeric.step()],
+            [0.0, 1.0, 0.01]
+        );
+        numeric.value()
     };
     for (axis, unchanged, action, proposed, expected) in [
         (saturation, value, A::SET_VALUE, Some(0.4), 0.4),
@@ -1931,10 +1939,7 @@ fn color_tracks_use_the_originating_seat_inside_local_traps_and_respect_global_m
     skin.tree.set_pointer_device_seat(device, seat);
     skin.tree.set_focus_scope(
         skin.node("local_scope"),
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     let local = skin.node("local_action");
     assert!(skin.tree.set_focus_for_seat(root, SeatId::PRIMARY, local));
@@ -2251,7 +2256,7 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
             matches!(batch.settlements(), [receipt] if receipt.tx() == tx && receipt.occupant() == occupant && matches!(receipt.outcome(), SettlementOutcome::Applied { .. }))
         );
         if retire_origin {
-            assert!(skin.tree.retire_occupant(origin.node).is_some());
+            assert!(skin.tree.retire_occupant(origin.node()).is_some());
             assert!(occupant.is_live_in(&skin.tree));
         }
         assert_eq!(

@@ -123,24 +123,28 @@ impl PublishedText {
         };
         let mut last = None::<(TextRun, Option<&Node>)>;
         for span in geometry {
-            while prior.next_if(|old| old.line < span.line).is_some() {}
-            let old = prior.next_if(|old| old.line == span.line).filter(|old| {
+            while prior.next_if(|old| old.line < span.line()).is_some() {}
+            let old = prior.next_if(|old| old.line == span.line()).filter(|old| {
                 previous.is_some_and(|previous| {
                     previous.editor.is_none()
-                        || (previous.value[old.bytes.clone()] == value[span.bytes.clone()]
-                            && old.hard_break == span.hard_break
-                            && old.node.character_lengths() == span.lengths)
+                        || (previous.value[old.bytes.clone()] == value[span.bytes()]
+                            && old.hard_break == span.hard_break()
+                            && old.node.character_lengths() == span.lengths())
                 })
             });
             let id = old.map_or_else(|| synthetic_id(next_id), |old| old.id);
-            let text = &value[span.bytes.clone()];
+            let text = &value[span.bytes()];
             let mut node = run_node(text, &span);
-            node.set_character_lengths(span.lengths);
-            node.set_character_positions(span.positions);
-            node.set_character_widths(span.widths);
-            node.set_word_starts(span.word_starts);
+            let line = span.line();
+            let bytes = span.bytes();
+            let hard_break = span.hard_break();
+            let (lengths, word_starts, positions, widths) = span.into_clusters();
+            node.set_character_lengths(lengths);
+            node.set_character_positions(positions);
+            node.set_character_widths(widths);
+            node.set_word_starts(word_starts);
             if let Some((mut previous, old)) = last.take() {
-                if previous.line == span.line && !previous.hard_break {
+                if previous.line == line && !previous.hard_break {
                     previous.node.set_next_on_line(id);
                     node.set_previous_on_line(previous.id);
                 }
@@ -150,9 +154,9 @@ impl PublishedText {
                 TextRun {
                     id,
                     utf16_start,
-                    line: span.line,
-                    bytes: span.bytes,
-                    hard_break: span.hard_break,
+                    line,
+                    bytes,
+                    hard_break,
                     node,
                 },
                 old.map(|old| &old.node),
@@ -248,8 +252,8 @@ fn run_node(text: &str, span: &SemanticTextRun) -> Node {
     } else {
         node.set_value(text);
     }
-    node.set_bounds(bounds(span.bounds));
-    node.set_text_direction(match span.direction {
+    node.set_bounds(bounds(span.bounds()));
+    node.set_text_direction(match span.direction() {
         TextDirection::Rtl => accesskit::TextDirection::RightToLeft,
         _ => accesskit::TextDirection::LeftToRight,
     });
@@ -406,15 +410,15 @@ impl TextA11yAdapter {
                 let key = item.run_key();
                 let text = item.text();
                 let span = item.run();
-                let n = span.lengths.len();
+                let n = span.lengths().len();
                 let mut byte = 0;
-                valid &= span.lengths.iter().all(|&len| {
+                valid &= span.lengths().iter().all(|&len| {
                     byte += usize::from(len);
                     len != 0 && text.is_char_boundary(byte)
                 }) && byte == text.len()
-                    && n == span.positions.len()
-                    && n == span.widths.len()
-                    && span.word_starts.iter().all(|&i| usize::from(i) < n);
+                    && n == span.positions().len()
+                    && n == span.widths().len()
+                    && span.word_starts().iter().all(|&i| usize::from(i) < n);
                 if !valid {
                     return;
                 }
@@ -427,18 +431,18 @@ impl TextA11yAdapter {
                     return;
                 }
                 let mut run = run_node(text, span);
-                run.set_character_lengths(span.lengths.as_slice());
-                run.set_character_positions(span.positions.as_slice());
-                run.set_character_widths(span.widths.as_slice());
-                run.set_word_starts(span.word_starts.as_slice());
-                if last_line == Some(span.line)
+                run.set_character_lengths(span.lengths());
+                run.set_character_positions(span.positions());
+                run.set_character_widths(span.widths());
+                run.set_word_starts(span.word_starts());
+                if last_line == Some(span.line())
                     && let Some((prior_id, prior)) = nodes.last_mut()
                 {
                     prior.set_next_on_line(id);
                     run.set_previous_on_line(*prior_id);
                 }
                 last_line =
-                    (!span.hard_break && !text.ends_with(['\n', '\r'])).then_some(span.line);
+                    (!span.hard_break() && !text.ends_with(['\n', '\r'])).then_some(span.line());
                 nodes[0].1.push_child(id);
                 nodes.push((id, run));
             });
@@ -591,7 +595,7 @@ mod tests {
             for (i, r) in self.runs.iter().enumerate() {
                 visit(TextA11yRunRef::new(
                     self.first + i as u64,
-                    &self.text[r.bytes.clone()],
+                    &self.text[r.bytes()],
                     r,
                 ));
             }
@@ -643,14 +647,14 @@ mod tests {
                 &mut p,
             );
             p.collect_semantic_runs([0., i as f32 * 20.], &mut source.runs);
-            source.runs[i].bytes = i..i + 1;
+            source.runs[i].set_bytes(i..i + 1);
         }
-        assert_eq!(source.runs[1].line, 1);
+        assert_eq!(source.runs[1].line(), 1);
         let mut adapter = TextA11yAdapter::default();
         for mut window in [source, Source::new("a\nb".into())] {
             if window.text.contains('\n') {
                 for run in &mut window.runs {
-                    run.line = 0;
+                    run.set_layout(0, run.bounds());
                 }
             }
             let result = adapter.publish(&window).unwrap();
@@ -977,7 +981,7 @@ mod tests {
             (0, 0),
             (
                 (long.runs.len() - 1) as u64,
-                long.runs.last().unwrap().lengths.len(),
+                long.runs.last().unwrap().lengths().len(),
             ),
         ));
         let (id, update) = publish(&mut bridge, &tree, Some(&long));
@@ -1053,7 +1057,15 @@ mod tests {
         let mut adapter = TextA11yAdapter::default();
         let mut source = Source::new("é".into());
         let original = adapter.publish(&source).unwrap();
-        source.runs[0].lengths[0] = 1;
+        let run = source.runs.pop().unwrap();
+        let malformed =
+            SemanticTextRun::new(run.bytes(), run.line(), run.bounds(), run.direction())
+                .with_hard_break(run.hard_break());
+        let (mut lengths, words, positions, widths) = run.into_clusters();
+        lengths[0] = 1;
+        source
+            .runs
+            .push(malformed.with_clusters(lengths, words, positions, widths));
         assert_eq!(
             adapter.publish(&source).unwrap_err(),
             TextInputError::InvalidBoundary
@@ -1108,7 +1120,7 @@ mod tests {
             let mut adapter = TextA11yAdapter::default();
             let last = source.runs.last().unwrap();
             source.selection = Some(TextA11ySelection::new(
-                ((source.runs.len() - 1) as u64, last.lengths.len()),
+                ((source.runs.len() - 1) as u64, last.lengths().len()),
                 (0, 0),
             ));
             let window = adapter.publish(&source).unwrap();

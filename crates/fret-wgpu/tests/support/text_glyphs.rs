@@ -153,10 +153,7 @@ fn glide_uses_both_resident_coverage_glyphs_with_one_cold_raster_available() {
         root,
         &[(
             MotionProperty::TranslateX,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     assert!(

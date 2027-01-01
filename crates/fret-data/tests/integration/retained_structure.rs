@@ -159,12 +159,11 @@ export component Main() {
         let list = mount.named_node("list").unwrap();
         let [help, row]: [_; 2] = tree.children(list).try_into().unwrap();
         let text = tree.children(row)[0];
-        let feedback = ControlSemantics {
-            controls: vec![help],
-            owned: PseudoState::CHECKED,
-            state: PseudoState::CHECKED,
-            ..Default::default()
-        };
+        let feedback = ControlSemantics::default().with(|semantics| {
+            semantics.controls = vec![help];
+            semantics.owned = PseudoState::CHECKED;
+            semantics.state = PseudoState::CHECKED;
+        });
         tree.set_control_semantics(row, Some(feedback.clone()));
         layout(&mut tree);
         mount.take_delta(&mut store);

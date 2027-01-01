@@ -37,13 +37,13 @@ impl Reveal {
     }
 
     pub(super) fn retarget(&mut self, to: f32) {
-        self.spring.target = extent(to);
-        self.extent = self.spring.pos.max(self.spring.target);
+        self.spring = self.spring.with_target(extent(to));
+        self.extent = self.spring.pos().max(self.spring.target());
     }
 
     // Closing changes the clip destination, not the expanded content size.
     pub(super) fn close_to(&mut self, rail: f32) {
-        self.spring.target = extent(rail).min(self.extent);
+        self.spring = self.spring.with_target(extent(rail).min(self.extent));
     }
 
     pub(super) fn natural_extent(&self) -> f32 {
@@ -51,13 +51,13 @@ impl Reveal {
     }
 
     pub(super) fn position(&self) -> f32 {
-        self.spring.pos
+        self.spring.pos()
     }
 
     pub(super) fn moving(&self) -> bool {
         let scale = self.extent.max(1.0);
-        (self.spring.pos - self.spring.target).abs() > 1e-4 * scale
-            || self.spring.vel.abs() > 1e-3 * scale
+        (self.spring.pos() - self.spring.target()).abs() > 1e-4 * scale
+            || self.spring.vel().abs() > 1e-3 * scale
     }
 
     pub(super) fn advance(&mut self, elapsed: Duration, duration: Duration) {
@@ -66,24 +66,24 @@ impl Reveal {
                 SpringState::from_visual_duration(duration.as_secs_f32(), 0.0);
             self.spring
                 .advance(elapsed.as_secs_f32(), response, damping);
-            if self.spring.pos < 0.0 {
-                self.spring.pos = 0.0;
-                self.spring.vel = self.spring.vel.max(0.0);
+            if self.spring.pos() < 0.0 {
+                self.spring = self.spring.with_pos(0.0);
+                self.spring = self.spring.with_vel(self.spring.vel().max(0.0));
             }
             if self.moving() {
                 return;
             }
         }
-        self.spring = SpringState::new(self.spring.target, self.spring.target);
+        self.spring = SpringState::new(self.spring.target(), self.spring.target());
     }
 
     pub(super) fn apply(&self, tree: &mut UiTree, node: NodeId, axis: Orientation, pixels: bool) {
         let moving = self.moving();
-        let start_extent = (pixels && moving).then_some(self.spring.pos.max(0.0));
+        let start_extent = (pixels && moving).then_some(self.spring.pos().max(0.0));
         let factor = if pixels {
             0.0
         } else {
-            self.spring.pos.clamp(0.0, 1.0)
+            self.spring.pos().clamp(0.0, 1.0)
         };
         let axis_index = usize::from(axis == Orientation::Vertical);
         tree.set_reveal_start_extent(node, axis_index, start_extent);
@@ -232,7 +232,7 @@ impl DisclosurePanel {
     }
 
     fn factor(&self) -> f32 {
-        (self.reveal.spring.pos / self.reveal.extent.max(1.0)).clamp(0.0, 1.0)
+        (self.reveal.spring.pos() / self.reveal.extent.max(1.0)).clamp(0.0, 1.0)
     }
 
     fn natural_extent(&self, tree: &UiTree, node: NodeId, axis: Orientation) -> Option<f32> {
@@ -252,15 +252,21 @@ impl DisclosurePanel {
     fn sync_target(&mut self, axis: Orientation, natural: Option<f32>) {
         let reveal = &mut self.reveal;
         if self.pixel_axis.is_some_and(|old| old != axis) {
-            reveal.spring.pos = (reveal.spring.pos / reveal.extent.max(1.0)).clamp(0.0, 1.0);
-            reveal.spring.vel /= reveal.extent.max(1.0);
+            reveal.spring = reveal
+                .spring
+                .with_pos((reveal.spring.pos() / reveal.extent.max(1.0)).clamp(0.0, 1.0));
+            reveal.spring = reveal
+                .spring
+                .with_vel(reveal.spring.vel() / reveal.extent.max(1.0));
             self.pixel_axis = None;
         }
         if let Some(px) = natural {
             if self.pixel_axis.is_none() {
                 let start = self.collapsed_extent.min(px);
-                reveal.spring.pos = start + reveal.spring.pos * (px - start);
-                reveal.spring.vel *= px - start;
+                reveal.spring = reveal
+                    .spring
+                    .with_pos(start + reveal.spring.pos() * (px - start));
+                reveal.spring = reveal.spring.with_vel(reveal.spring.vel() * (px - start));
             }
             self.pixel_axis = Some(axis);
             reveal.extent = px;
@@ -268,7 +274,7 @@ impl DisclosurePanel {
             reveal.extent = 1.0;
         }
         if self.open {
-            reveal.spring.target = reveal.extent;
+            reveal.spring = reveal.spring.with_target(reveal.extent);
         } else {
             reveal.close_to(if self.pixel_axis.is_some() {
                 self.collapsed_extent
@@ -356,7 +362,7 @@ impl DisclosurePanel {
         }
         if let Some(owner) = tree
             .occupant_id(node)
-            .filter(|owner| owner.epoch == self.occupant)
+            .filter(|owner| owner.epoch() == self.occupant)
         {
             tree.set_panel_presence(
                 owner,
@@ -404,12 +410,12 @@ mod tests {
         assert_eq!(reveal.position(), 48.0);
         reveal.advance(Duration::from_millis(64), duration);
         let live = reveal.position();
-        let velocity = reveal.spring.vel;
+        let velocity = reveal.spring.vel();
         assert!(live > 48.0 && live < 240.0 && velocity > 0.0);
         reveal.retarget(100.0);
         assert_eq!(reveal.natural_extent(), live.max(100.0));
         assert_eq!(reveal.position(), live);
-        assert_eq!(reveal.spring.vel, velocity);
+        assert_eq!(reveal.spring.vel(), velocity);
         reveal.advance(Duration::from_secs(60), duration);
         assert!(!reveal.moving());
         assert_eq!(reveal.position(), 100.0);

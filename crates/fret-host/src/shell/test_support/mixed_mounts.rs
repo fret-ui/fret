@@ -793,7 +793,7 @@ fn input_publication_and_layout_feedback_preserve_mod_diagnostics_until_the_next
         let [diag] = ui.tree.last_mod_frame_diagnostics() else {
             panic!("expected one quota diagnostic");
         };
-        assert_eq!((diag.mod_id, diag.diagnostic.code), (mod_id, "W603"));
+        assert_eq!((diag.mod_id(), diag.diagnostic().code()), (mod_id, "W603"));
     };
     let epoch = 18;
     let before = input(&ui, 80.0).with_frame_epoch(epoch);
@@ -959,7 +959,7 @@ fn manual_presentation_closes_the_input_epoch_even_on_admission_failure() {
                 panic!("expected one quota diagnostic");
             };
             assert_eq!(
-                (diagnostic.mod_id, diagnostic.diagnostic.code),
+                (diagnostic.mod_id(), diagnostic.diagnostic().code()),
                 (mod_id, "W603")
             );
 

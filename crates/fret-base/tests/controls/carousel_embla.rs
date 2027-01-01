@@ -74,7 +74,7 @@ entry = "src/main.fret"
         }
         files[2..].sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let blueprint = UiBlueprint::from_package_files("test", files).unwrap();
-        let viewport = env.viewport.size;
+        let viewport = env.viewport.size();
         Self::from_blueprint_with(blueprint, "Main", DataStore::new(), viewport, env)
     }
 
@@ -117,7 +117,7 @@ entry = "src/main.fret"
         }
         files[2..].sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let blueprint = UiBlueprint::from_package_files("story", files).unwrap();
-        let viewport = env.viewport.size;
+        let viewport = env.viewport.size();
         Self::from_blueprint_with(blueprint, "Story", DataStore::new(), viewport, env)
     }
 
@@ -171,8 +171,7 @@ entry = "src/main.fret"
 
     fn layout_with(&mut self, size: [f32; 2]) {
         self.viewport = size;
-        let mut metrics = ViewportMetrics::new(size);
-        metrics.root_font_size = 16.0 * self.font_scale;
+        let metrics = ViewportMetrics::new(size).with_root_font_size(16.0 * self.font_scale);
         self.base
             .flush(&mut self.tree, &mut self.store, &mut self.mount)
             .unwrap();
@@ -222,7 +221,7 @@ entry = "src/main.fret"
     fn wake(&self) -> WakeDemand {
         self.base
             .surface_timer_wake_demand(&self.tree, self.mount.root(), self.time_ms * 1_000_000)
-            .demand
+            .demand()
     }
 
     fn sample_time(&mut self, ms: u64) {
@@ -1707,11 +1706,7 @@ export component Main() {
     fast.click("prev");
     assert_eq!(fast.page("car"), 3);
     // Track unwrapped visual position frame-by-frame at 16ms and compare against exact analytical spring!
-    let mut expected_rel = fret_core::behaviors::SpringState {
-        pos: -400.0,
-        vel: 0.0,
-        target: 0.0,
-    };
+    let mut expected_rel = fret_core::behaviors::SpringState::new(-400.0, 0.0).with_vel(0.0);
     let mut saw_wrap = false;
     let mut prev_raw = fast.translate_x("track");
     let mut unwrapped = prev_raw;
@@ -1729,7 +1724,7 @@ export component Main() {
         }
         unwrapped += step_delta;
         prev_raw = raw;
-        let expected_unwrapped = 400.0 + expected_rel.pos;
+        let expected_unwrapped = 400.0 + expected_rel.pos();
         assert!(
             (unwrapped - expected_unwrapped).abs() < 0.25,
             "frame {frame}: velocity clamped or discontinuity across loop seam! unwrapped={unwrapped}, expected={expected_unwrapped}"
@@ -2887,7 +2882,7 @@ export component Main() {
     assert!(
         hidden_msgs
             .iter()
-            .any(|m| m.text.contains("Page ") && m.text.contains(" of 3")),
+            .any(|m| m.text().contains("Page ") && m.text().contains(" of 3")),
         "hidden CarouselStatus must fall back to tree.announce, got {hidden_msgs:?}"
     );
 
@@ -2907,7 +2902,7 @@ export component Main() {
     assert!(
         empty_msgs
             .iter()
-            .any(|m| m.text.contains("Page ") && m.text.contains(" of 3")),
+            .any(|m| m.text().contains("Page ") && m.text().contains(" of 3")),
         "empty CarouselStatus must fall back to tree.announce, got {empty_msgs:?}"
     );
 }

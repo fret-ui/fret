@@ -126,7 +126,7 @@ impl Scene {
     fn wake(&self, ms: u64) -> WakeDemand {
         self.base
             .surface_timer_wake_demand(&self.tree, self.mount.root(), ms * 1_000_000)
-            .demand
+            .demand()
     }
 
     fn focus(&mut self, key: &str) {

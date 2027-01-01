@@ -43,7 +43,7 @@ fn point_input(point: [f32; 2], viewport: Rect, size: [f32; 2]) -> GeometryInput
 fn place(input: GeometryInput, pipeline: &PlacementPipeline) -> PlacedLayer {
     FloatingEngine::finish(
         &FloatingEngine::resolve(input, pipeline),
-        input.natural_local,
+        input.natural_local(),
     )
     .placed()
     .unwrap()
@@ -98,5 +98,5 @@ fn assert_finite(placed: PlacedLayer) {
             .into_iter()
             .all(|value| (0.0..=1.0).contains(&value))
     );
-    assert!(placed.arrow.is_none_or(|arrow| arrow.offset.is_finite()));
+    assert!(placed.arrow.is_none_or(|arrow| arrow.offset().is_finite()));
 }

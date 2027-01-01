@@ -107,7 +107,7 @@ impl Scene {
     fn wake(&self, ms: u64) -> WakeDemand {
         self.base
             .surface_timer_wake_demand(&self.tree, self.root(), ms * 1_000_000)
-            .demand
+            .demand()
     }
 
     fn open(&self, key: &str) -> bool {
@@ -514,10 +514,10 @@ export component Main() {
         let Some(TextContent::Rich(rich)) = ui.tree.text_content(caption) else {
             panic!("expected match spans in {label}");
         };
-        assert_eq!(rich.text.as_str(), label);
-        assert_eq!(rich.spans.len(), 1);
-        assert_eq!(rich.spans[0].range, range);
-        assert_eq!(rich.spans[0].weight, Some(FontWeight::new(700.0)));
+        assert_eq!(rich.text().as_str(), label);
+        assert_eq!(rich.spans().len(), 1);
+        assert_eq!(rich.spans()[0].range(), range);
+        assert_eq!(rich.spans()[0].weight(), Some(FontWeight::new(700.0)));
     };
     assert_span(&ui, row, "Silver Birch", 7..10);
     ui.key(KeyCode::Arrow(NavDirection::Down));

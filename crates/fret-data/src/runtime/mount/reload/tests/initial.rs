@@ -320,7 +320,7 @@ locales = ['fr']
         let dense = viewport.with_hud_scale(1.25);
         let scaled = dense.with_font_scale(1.3);
         for env in [
-            viewport.with(|env| env.viewport.size = [800., 600.]),
+            viewport.with(|env| env.viewport = env.viewport.with_size([800., 600.])),
             viewport,
             dense,
             scaled,
@@ -331,7 +331,7 @@ locales = ['fr']
             }
             fast.check_incremental(&mut full);
             let bounds = fast.tree.bounds(units).unwrap();
-            let width = env.viewport.size[0] / 4.;
+            let width = env.viewport.size()[0] / 4.;
             assert_eq!(bounds.width, width);
             assert_eq!(bounds.height, 20. * env.hud_scale);
             // Single units can stay relative until layout. Mixed units require
@@ -339,7 +339,7 @@ locales = ['fr']
             assert_eq!(fast.tree.bounds(mixed).unwrap().width, width + 1.);
             assert_eq!(
                 fast.tree.effective_font_size(mixed),
-                Some(Length::Px(env.viewport.root_font_size + 1.))
+                Some(Length::Px(env.viewport.root_font_size() + 1.))
             );
             assert_eq!(
                 fast.tree.style(themed).unwrap().text_color != ink,

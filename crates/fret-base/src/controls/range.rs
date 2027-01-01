@@ -239,12 +239,12 @@ struct Domain {
 
 impl Domain {
     fn numeric(self, value: f64) -> SemanticsNumeric {
-        SemanticsNumeric {
-            value: value.clamp(self.min, self.max),
-            min: self.min,
-            max: self.max,
-            step: self.step,
-        }
+        SemanticsNumeric::new(
+            value.clamp(self.min, self.max),
+            self.min,
+            self.max,
+            self.step,
+        )
     }
 
     fn at(self, fraction: f64) -> f64 {
@@ -544,7 +544,7 @@ impl Slider {
         let mut active = index;
         if matches!(self.collision, Collision::Push) {
             let limits = self.numeric(&values, index, &editable);
-            values[index] = value.clamp(limits.min, limits.max);
+            values[index] = value.clamp(limits.min(), limits.max());
             for peer in (0..index).rev() {
                 values[peer] = values[peer]
                     .min(decimal_sub(values[peer + 1], gap))
@@ -823,7 +823,7 @@ struct Drag {
 
 impl Drag {
     fn target(self) -> NodeId {
-        self.lease.owner().node
+        self.lease.owner().node()
     }
 
     fn capture_owner(self) -> OccupantId {
@@ -1142,7 +1142,7 @@ impl Range {
                     scroll.offset = scroll
                         .domain(self.step)
                         .numeric(scalar(value).unwrap_or_default())
-                        .value;
+                        .value();
                     scroll
                 };
                 // A virtual bar portalled over a scroll view keeps its logical
@@ -1418,7 +1418,7 @@ impl Range {
         let mut projection = self.projection(control, Some(part), axis);
         let is_handle = matches!(role, THUMB | HANDLE) || AREA_THUMBS.contains(&role);
         let adjustable =
-            control.writable() && numeric.is_some_and(|numeric| numeric.min < numeric.max);
+            control.writable() && numeric.is_some_and(|numeric| numeric.min() < numeric.max());
         projection.semantics.numeric = numeric;
         let slider = matches!(self.model, Model::Slider(_));
         if adjustable
@@ -1456,7 +1456,7 @@ impl Range {
         if is_handle {
             let focusable = match &self.model {
                 Model::Slider(slider) => slider.domain.min < slider.domain.max,
-                _ => numeric.is_some_and(|numeric| numeric.min < numeric.max),
+                _ => numeric.is_some_and(|numeric| numeric.min() < numeric.max()),
             };
             let focus = if focusable {
                 FocusMode::All
@@ -1618,7 +1618,7 @@ impl Range {
                                 Interaction::Edit,
                             )
                         });
-                        if domain.min >= domain.max
+                        if domain.min() >= domain.max()
                             || !ControlAdmission::Routed(surface, seat).allows(
                                 tree,
                                 thumb,
@@ -1630,7 +1630,7 @@ impl Range {
                         let [start, length] = segment(tree.bounds(thumb)?, axis);
                         let delta = coordinate - (start + length * 0.5);
                         let upward = if delta == 0.0 {
-                            values[index] < domain.max
+                            values[index] < domain.max()
                         } else {
                             (delta > 0.0) != reversed
                         };
@@ -1758,7 +1758,7 @@ impl Range {
         }
         scalar(value)
             .map(|v| match &self.model {
-                Model::Bar(bar) => bar.current.domain(self.step).numeric(v).value,
+                Model::Bar(bar) => bar.current.domain(self.step).numeric(v).value(),
                 _ => v,
             })
             .into_iter()
@@ -1792,7 +1792,7 @@ impl Range {
         (!value.is_nan()).then(|| {
             (
                 target.node,
-                UiValue::F64(value.clamp(numeric.min, numeric.max)),
+                UiValue::F64(value.clamp(numeric.min(), numeric.max())),
             )
         })
     }
@@ -1892,13 +1892,13 @@ impl Range {
         };
         if let Some(scroll) = scroll
             && let Some(value) =
-                key.scroll_page_offset(numeric.value, scroll.limit, scroll.page, shift)
+                key.scroll_page_offset(numeric.value(), scroll.limit, scroll.page, shift)
         {
             return self.adjust(control, target, value, editable);
         }
         let sign = match (&self.model, key) {
-            (_, Home) => return self.adjust(control, target, numeric.min, editable),
-            (_, End) => return self.adjust(control, target, numeric.max, editable),
+            (_, Home) => return self.adjust(control, target, numeric.min(), editable),
+            (_, End) => return self.adjust(control, target, numeric.max(), editable),
             (Model::Slider(_), Arrow(Up)) => 1.0,
             (Model::Slider(_), Arrow(Down)) => -1.0,
             (Model::Slider(_), Arrow(direction @ (Right | Left))) => f64::from(inline_step(
@@ -1917,12 +1917,12 @@ impl Range {
         };
         let step = match &self.model {
             Model::Slider(slider) if matches!(key, PageUp | PageDown) || shift => {
-                slider.large_step.max(numeric.step)
+                slider.large_step.max(numeric.step())
             }
-            _ => numeric.step,
+            _ => numeric.step(),
         };
         if let Model::Split(split) = &self.model {
-            let size = numeric.value + step * sign;
+            let size = numeric.value() + step * sign;
             return Some((
                 target.node,
                 split.adjust(
@@ -1938,9 +1938,9 @@ impl Range {
             control,
             target,
             if matches!(self.model, Model::Slider(_)) {
-                decimal_add(numeric.value, step * sign)
+                decimal_add(numeric.value(), step * sign)
             } else {
-                numeric.value + step * sign
+                numeric.value() + step * sign
             },
             editable,
         )
@@ -1956,9 +1956,9 @@ impl Range {
         let target = self.target(control, target)?;
         let numeric = self.numeric(target, &control.accepted, &editable)?;
         if let Model::Split(split) = &self.model
-            && matches!(request.action, A::INCREMENT | A::DECREMENT)
+            && matches!(request.action(), A::INCREMENT | A::DECREMENT)
         {
-            let value = numeric.action_value(request.action, None)?;
+            let value = numeric.action_value(request.action(), None)?;
             return Some((
                 target.node,
                 split.adjust(
@@ -1970,17 +1970,17 @@ impl Range {
                 )?,
             ));
         }
-        let value = match (request.action, request.numeric) {
+        let value = match (request.action(), request.numeric()) {
             (A::INCREMENT | A::DECREMENT, Some(value)) if value.is_finite() => value,
-            _ => numeric.action_value(request.action, request.numeric)?,
+            _ => numeric.action_value(request.action(), request.numeric())?,
         };
         if let Model::Slider(slider) = &self.model
-            && (value <= numeric.min || value >= numeric.max)
+            && (value <= numeric.min() || value >= numeric.max())
         {
             return slider.edge(
                 control.displayed_value(),
                 target.node,
-                value >= numeric.max,
+                value >= numeric.max(),
                 editable,
             );
         }
@@ -2194,7 +2194,7 @@ fn authored_axis_length(style: &fret_core::NodeStyle, axis: Orientation) -> Leng
 
 fn track_content_bounds(tree: &UiTree, track: NodeId) -> Option<Rect> {
     tree.layout_box_model(track)
-        .map(|model| model.content)
+        .map(|model| model.content())
         .or_else(|| tree.bounds(track))
 }
 
@@ -2476,7 +2476,7 @@ impl BaseRuntime {
             &control.accepted,
             thumb_editable(tree, control.root, seat),
         )?;
-        if numeric.min >= numeric.max
+        if numeric.min() >= numeric.max()
             || !ControlAdmission::Routed(surface, seat).allows(tree, target.node, Interaction::Edit)
         {
             return None;
@@ -2494,14 +2494,14 @@ impl BaseRuntime {
             coordinate
         } else if hit == target.node {
             let fraction = if let Model::Slider(slider) = &range.model {
-                let fraction = slider.domain.fraction(numeric.value);
+                let fraction = slider.domain.fraction(numeric.value());
                 if range.reversed(tree, geometry.node) {
                     1.0 - fraction
                 } else {
                     fraction
                 }
             } else {
-                (numeric.value - numeric.min) / (numeric.max - numeric.min)
+                (numeric.value() - numeric.min()) / (numeric.max() - numeric.min())
             };
             coordinate - geometry.start - geometry.travel * fraction
         } else {
@@ -2523,7 +2523,7 @@ impl BaseRuntime {
                 hit: tree.occupant_id(raw_hit)?,
                 target,
                 track: geometry.node,
-                base: numeric.value,
+                base: numeric.value(),
                 grab,
                 viewport: range
                     .scroll_target(control)
@@ -2572,7 +2572,7 @@ impl BaseRuntime {
             point: sequence.down,
         };
         let route = PointerRoute::new(sequence.surface, sequence.seat, sequence.key.device, &event)
-            .with_target(Some(press.hit.node));
+            .with_target(Some(press.hit.node()));
         let target = press.target.node;
         let Some(lease) = PointerLease::new(tree, route, target)
             .filter(|lease| lease.has_capture_at(tree, press.hit))
@@ -2582,7 +2582,7 @@ impl BaseRuntime {
         let Ok(candidate) = collect.register_controller(
             OwnerStamp {
                 node: target,
-                occupant: lease.owner().epoch,
+                occupant: lease.owner().epoch(),
                 registration_gen: control.generation,
             },
             press.spec,
@@ -2618,7 +2618,7 @@ impl BaseRuntime {
             return false;
         };
         let (id, mut drag) = if let Some(drag) = self.range_drag(contact) {
-            if drag.capture_owner().node != capture.target
+            if drag.capture_owner().node() != capture.target
                 || !drag.lease.matches_input(input.pointer_route())
                 || self.captured_range_target(input.tree, contact).is_none()
             {
@@ -2785,7 +2785,7 @@ impl BaseRuntime {
                 && drag.lease.accepts_release(
                     input.pointer_route(),
                     input.capture_before,
-                    drag.capture_owner().node,
+                    drag.capture_owner().node(),
                 )
                 && match drag.capture {
                     RangeCapture::Editing => drag.lease.ended_as_winner(input.tree, drag.candidate),
@@ -3296,7 +3296,7 @@ impl BaseRuntime {
             && control.value_state.generation == key.generation()
             && focus.original.is_live_in(tree)
             && tree.focus_revision_for_seat(key.seat()) == focus.focus_revision
-            && tree.focused_for_seat(key.seat()) == Some(focus.original.node)
+            && tree.focused_for_seat(key.seat()) == Some(focus.original.node())
             && let Some(next) = slider.canonical_thumb(&focus, &control.value_state.accepted)
             && ControlAdmission::Routed(focus.surface, key.seat()).allows(
                 tree,
@@ -3340,19 +3340,19 @@ impl BaseRuntime {
         if !self.owns(tree, store) {
             return None;
         }
-        let (id, _) = self.target(tree, request.target)?;
+        let (id, _) = self.target(tree, request.target())?;
         self.sync_range(tree, id);
         let control = &self.controls[id];
         let Behavior::Range(range) = &control.behavior else {
             return None;
         };
-        let target = range.target(control, request.target)?;
+        let target = range.target(control, request.target())?;
         // AccessKit may also supply a rounded absolute hint. Directional
         // slider actions must use the keyboard's decimal step and thumb choice.
         let (next, value) = if matches!(range.model, Model::Slider(_))
-            && matches!(request.action, A::INCREMENT | A::DECREMENT)
+            && matches!(request.action(), A::INCREMENT | A::DECREMENT)
         {
-            let direction = if request.action == A::INCREMENT {
+            let direction = if request.action() == A::INCREMENT {
                 NavDirection::Up
             } else {
                 NavDirection::Down

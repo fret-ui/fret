@@ -87,7 +87,7 @@ fn supported_editor_retires_identical_preedit_and_owns_escape_sequence() {
     assert!(ui.tree.set_text_selection_utf16(public, [0, end]));
     settle(&mut ui, &mut text);
     assert_eq!(
-        ui.tree.ime_query(ui.root, &mut text).unwrap().purpose,
+        ui.tree.ime_query(ui.root, &mut text).unwrap().purpose(),
         ImePurpose::Normal
     );
     let mut send_ime = |ui: &mut HostedSurface, text: &mut TextLayoutCache, ime| {

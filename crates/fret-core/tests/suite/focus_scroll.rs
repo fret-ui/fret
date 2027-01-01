@@ -292,12 +292,7 @@ fn restored_focus_reveals_an_offscreen_recovery_target() {
         Rect::new(0.0, 90.0, 10.0, 10.0),
     );
     tree.set_focus(Some(first));
-    tree.set_focus_recovery(
-        first,
-        FocusRecovery {
-            target: Some(target),
-        },
-    );
+    tree.set_focus_recovery(first, FocusRecovery::new(Some(target)));
 
     assert_eq!(tree.scroll_offset(root), [0.0; 2]);
     assert!(tree.remove_subtree(first));

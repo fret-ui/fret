@@ -249,7 +249,7 @@ impl Entry {
                 .placeholder
                 .filter(|old| old.is_live_in(tree))
             {
-                tree.set_control_hidden(previous.node, false);
+                tree.set_control_hidden(previous.node(), false);
             }
             self.grid.slots.placeholder = placeholder;
         }

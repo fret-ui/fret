@@ -754,7 +754,7 @@ impl Harness {
             .unwrap();
         assert!(batch.confirmations().is_empty());
         if batch.settlements().iter().any(|receipt| {
-            receipt.occupant().node == self.parts.filter
+            receipt.occupant().node() == self.parts.filter
                 && matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
         }) {
             let query = self.store.public_value(self.parts.query).unwrap();

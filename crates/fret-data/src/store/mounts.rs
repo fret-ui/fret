@@ -103,7 +103,7 @@ impl DataStore {
         self.deferred_frame_actions.remove(&tree);
         self.published_begins.retain(|&(owner, _), _| owner != tree);
         self.confirmation_decisions
-            .retain(|(request, _)| request.event.source_occupant().tree != tree);
+            .retain(|(request, _)| request.event.source_occupant().tree() != tree);
         for path in self
             .retiring_projections
             .remove(&tree)

@@ -136,7 +136,7 @@ impl HierarchyRow<'_> {
             label = smol_str::format_smolstr!("{label} · {origin}");
         }
         ElementRow {
-            node: self.occupant.node,
+            node: self.occupant.node(),
             occupant: self.occupant,
             depth: self.depth,
             label,
@@ -611,7 +611,7 @@ impl ElementRows {
             return None;
         };
         let slot = self.slot_for_source(tree, source)?;
-        (guarded.row.node == slot.mount.root()
+        (guarded.row.node() == slot.mount.root()
             && guarded.row.is_live_in(tree)
             && guarded.subject.is_live_in(tree)
             && slot.subject == Some(guarded.subject))
@@ -629,7 +629,7 @@ impl ElementRows {
     fn row_mount(&self, node: NodeId) -> Option<&MountedBundle> {
         self.slots
             .iter()
-            .find(|slot| slot.subject.is_some_and(|subject| subject.node == node))
+            .find(|slot| slot.subject.is_some_and(|subject| subject.node() == node))
             .map(|slot| &slot.mount)
     }
 

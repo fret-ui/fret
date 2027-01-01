@@ -13,13 +13,10 @@ fn stable_layout_reuses_warmed_storage_without_allocating() {
             tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
         )
         .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
-            AnchorPlacementSpec {
-                target: anchor,
-                placement: AnchorPlacement::Bottom,
-                offset: [0.; 2],
-                flip: true,
-                clamp_to_viewport: true,
-            },
+            AnchorPlacementSpec::new(anchor, AnchorPlacement::Bottom)
+                .with_offset([0.; 2])
+                .with_flip(true)
+                .with_clamp_to_viewport(true),
         )),
     )
     .unwrap();
@@ -74,9 +71,9 @@ fn a_twenty_level_transformed_clip_chain_projects_exactly_without_allocating() {
     );
     let popup = child(&mut tree, surface, fixed(12., 10.));
     let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    let mut spec = bottom_start_floating(PlacementTarget::Anchor(anchor), &[PlacementStep::Hide]);
-    spec.policy.placement = Some(AnchorPlacement::BottomEnd);
-    request.floating = Some(spec);
+    let spec = bottom_start_floating(PlacementTarget::Anchor(anchor), &[PlacementStep::Hide])
+        .with_placement(Some(AnchorPlacement::BottomEnd));
+    request = request.with_floating(spec);
     tree.open_presentation(request).unwrap();
     tree.layout(pass(240., 180.));
 
@@ -94,7 +91,7 @@ fn a_twenty_level_transformed_clip_chain_projects_exactly_without_allocating() {
             placed.surface_bounds(),
             Rect::new(88. + distance, 100. + distance, 12., 10.)
         );
-        assert!(!placed.visibility().reference_hidden);
+        assert!(!placed.visibility().reference_hidden());
     };
     sample(2.);
     sample(1.);

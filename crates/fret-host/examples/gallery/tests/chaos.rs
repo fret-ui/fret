@@ -64,7 +64,7 @@ impl Sequence<'_> {
                 && matches!(
                     self.ui
                         .wake_demand(self.ui.tree.frame_monotonic_ns())
-                        .demand,
+                        .demand(),
                     WakeDemand::OneShotDeadline { .. }
                 ));
         if looping {
@@ -114,7 +114,7 @@ impl Sequence<'_> {
             let demand = self
                 .ui
                 .wake_demand(self.ui.tree.frame_monotonic_ns())
-                .demand;
+                .demand();
             let delta = self.ui.store.value_revision() - revision;
             assert_eq!(
                 (delta, demand),
@@ -329,7 +329,9 @@ fn exercise_surfaces(gallery: &mut HeadlessGallery, surfaces: &mut [GallerySurfa
         }
         if run.ui.tree.has_active_animations()
             || matches!(
-                run.ui.wake_demand(run.ui.tree.frame_monotonic_ns()).demand,
+                run.ui
+                    .wake_demand(run.ui.tree.frame_monotonic_ns())
+                    .demand(),
                 WakeDemand::OneShotDeadline { .. }
             )
         {

@@ -165,10 +165,7 @@ export component Fixture() {{
                 .map(|&(_, px)| px),
         );
         for (root_font_size, scale) in [(16.0, 1), (32.0, 2)] {
-            ui.set_viewport(ViewportMetrics {
-                root_font_size,
-                ..ViewportMetrics::new(VIEWPORT)
-            });
+            ui.set_viewport(ViewportMetrics::new(VIEWPORT).with_root_font_size(root_font_size));
             ui.pump(Duration::ZERO).unwrap();
 
             // Each caption contributes one shaped glyph at 1x raster scale.

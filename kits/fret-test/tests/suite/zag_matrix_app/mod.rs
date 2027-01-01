@@ -99,7 +99,7 @@ fn move_pointer(ui: &mut FretTester, id: PointerId, from: [f32; 2], to: [f32; 2]
 fn timer_wake(ui: &FretTester) -> WakeDemand {
     ui.base
         .surface_timer_wake_demand(&ui.tree, ui.root(), ui.tree.frame_monotonic_ns())
-        .demand
+        .demand()
 }
 
 #[track_caller]

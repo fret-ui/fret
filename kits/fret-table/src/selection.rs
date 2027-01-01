@@ -143,7 +143,7 @@ impl Table {
 
     /// The stable cell from which this seat extends a range.
     pub fn cell_selection_anchor(&self, seat: SeatId) -> Option<&CellKey> {
-        self.selected_cells.cursor(seat)?.anchor.as_ref()
+        self.selected_cells.cursor(seat)?.anchor()
     }
 
     /// Selects the live row collection in multiple mode, retaining only exceptions.
@@ -170,7 +170,7 @@ impl Table {
         if self
             .selected_rows
             .cursor(seat)
-            .and_then(|cursor| cursor.anchor.as_ref())
+            .and_then(|cursor| cursor.anchor())
             .is_some_and(|key| !self.row_selectable(key))
         {
             self.selected_rows
@@ -301,7 +301,7 @@ impl Table {
             && let Some(anchor) = self
                 .selected_cells
                 .cursor(seat)
-                .and_then(|c| c.anchor.clone())
+                .and_then(|c| c.anchor().cloned())
             && let Some(first_row) = self.data_index(&anchor.row)
             && let Some(first_column) = columns.rank(&anchor.column)
         {
@@ -311,10 +311,7 @@ impl Table {
             );
             self.selected_cells.set_cursor(
                 seat,
-                SeatSelectionCursor {
-                    anchor: Some(anchor),
-                    range_head: Some(key.clone()),
-                },
+                SeatSelectionCursor::new(Some(anchor), Some(key.clone())),
             );
             return true;
         }
@@ -327,10 +324,7 @@ impl Table {
             self.cell_regions.exclude(key, row_index, column_index);
             self.selected_cells.set_cursor(
                 seat,
-                SeatSelectionCursor {
-                    anchor: Some(key.clone()),
-                    range_head: Some(key.clone()),
-                },
+                SeatSelectionCursor::new(Some(key.clone()), Some(key.clone())),
             );
         } else {
             if op != SelectionOp::Toggle {
@@ -401,15 +395,21 @@ impl Table {
             },
         );
         for seat in affected {
-            let mut cursor = self.selected_cells.cursor(seat).unwrap().clone();
-            for endpoint in [&mut cursor.anchor, &mut cursor.range_head] {
+            let (mut anchor, mut range_head) = self
+                .selected_cells
+                .cursor(seat)
+                .unwrap()
+                .clone()
+                .into_parts();
+            for endpoint in [&mut anchor, &mut range_head] {
                 if let Some(key) = endpoint
                     && !exists(key)
                 {
                     *endpoint = previous.as_ref().and_then(|order| order.nearest(self, key));
                 }
             }
-            self.selected_cells.set_cursor(seat, cursor);
+            self.selected_cells
+                .set_cursor(seat, SeatSelectionCursor::new(anchor, range_head));
         }
         self.cell_selection_delta.clear();
     }
@@ -449,14 +449,11 @@ pub(crate) fn seed_anchor<Key: Clone>(selection: &mut SelectionCore<Key>, seat: 
     if selection.mode() == SelectionMode::Multiple
         && selection
             .cursor(seat)
-            .is_none_or(|cursor| cursor.anchor.is_none())
+            .is_none_or(|cursor| cursor.anchor().is_none())
     {
         selection.set_cursor(
             seat,
-            SeatSelectionCursor {
-                anchor: Some(key.clone()),
-                range_head: Some(key.clone()),
-            },
+            SeatSelectionCursor::new(Some(key.clone()), Some(key.clone())),
         );
     }
 }
@@ -489,8 +486,9 @@ fn selecting_a_region_does_not_allocate_cell_vectors_or_deltas() {
     assert!(table.select_all_cells_for_seat(SeatId::PRIMARY, &first));
     assert!(table.select_cell("99", "999", true, false));
     assert_eq!(table.selected_cells.len(), 0);
-    assert_eq!(table.cell_selection_delta.added.capacity(), 0);
-    assert_eq!(table.cell_selection_delta.removed.capacity(), 0);
+    let (added, removed) = std::mem::take(&mut table.cell_selection_delta).into_parts();
+    assert_eq!(added.capacity(), 0);
+    assert_eq!(removed.capacity(), 0);
     table.cell_regions.assert_no_exclusion_storage();
     assert_eq!(table.selected_cell_count(), 100_000);
 }

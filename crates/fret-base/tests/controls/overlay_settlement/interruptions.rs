@@ -208,13 +208,13 @@ impl Clock {
         for _ in 0..2 {
             self.step(s, 0);
             assert_eq!(
-                s.tree.surface_wake_demand(s.root(), self.now).demand,
+                s.tree.surface_wake_demand(s.root(), self.now).demand(),
                 WakeDemand::Parked
             );
             assert_eq!(
                 s.base
                     .surface_timer_wake_demand(&s.tree, s.root(), self.now)
-                    .demand,
+                    .demand(),
                 WakeDemand::Parked
             );
         }

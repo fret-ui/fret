@@ -48,15 +48,37 @@ impl OccupantEpoch {
 /// projections issue IDs for continuous logical exposure, which can span physical slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OccupantId {
-    /// Identity of the tree that issued the credential.
-    pub tree: TreeId,
-    /// Retained slot and node generation carrying the occupant.
-    pub node: NodeId,
-    /// Occupancy generation within the retained slot.
-    pub epoch: OccupantEpoch,
+    pub(crate) tree: TreeId,
+    pub(crate) node: NodeId,
+    pub(crate) epoch: OccupantEpoch,
 }
 
 impl OccupantId {
+    /// Borrows the node identifier for reference-based traversal.
+    pub const fn node_ref(&self) -> &NodeId {
+        &self.node
+    }
+
+    /// Reconstitutes a captured identity. Use [`Self::is_live_in`] to check liveness.
+    pub const fn from_parts(tree: TreeId, node: NodeId, epoch: OccupantEpoch) -> Self {
+        Self { tree, node, epoch }
+    }
+
+    /// Identity of the tree that issued the credential.
+    pub const fn tree(&self) -> TreeId {
+        self.tree
+    }
+
+    /// Retained slot and node generation carrying the occupant.
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Occupancy generation within the retained slot.
+    pub const fn epoch(&self) -> OccupantEpoch {
+        self.epoch
+    }
+
     /// Checks the issuing tree and the current occupant in constant time.
     pub fn is_live_in(&self, tree: &UiTree) -> bool {
         self.tree == tree.id() && tree.occupant_epoch(self.node) == Some(self.epoch)
@@ -230,10 +252,28 @@ impl WakeDemand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Effective scheduling request for one presenting surface.
 pub struct SurfaceWakeDemand {
+    pub(crate) surface_root: NodeId,
+    pub(crate) demand: WakeDemand,
+}
+
+impl SurfaceWakeDemand {
+    /// Pairs a surface root with its scheduling demand.
+    pub const fn new(surface_root: NodeId, demand: WakeDemand) -> Self {
+        Self {
+            surface_root,
+            demand,
+        }
+    }
+
     /// Root whose retained work was evaluated.
-    pub surface_root: NodeId,
+    pub const fn surface_root(&self) -> NodeId {
+        self.surface_root
+    }
+
     /// Wake to apply to this surface's host scheduling.
-    pub demand: WakeDemand,
+    pub const fn demand(&self) -> WakeDemand {
+        self.demand
+    }
 }
 
 /// The effective work contributed by one retained scheduler producer.
@@ -690,10 +730,25 @@ use PseudoState as P;
 /// A retained selector state and the interaction that produced it.
 #[derive(Debug, Clone, Copy)]
 pub struct PseudoChange {
+    pub(crate) state: PseudoState,
+    pub(crate) origin: (ChangeSource, SeatId),
+}
+
+impl PseudoChange {
+    /// Associates the new state with its input source and seat.
+    pub const fn new(state: PseudoState, origin: (ChangeSource, SeatId)) -> Self {
+        Self { state, origin }
+    }
+
     /// Effective pseudo-state bits after the watched change.
-    pub state: PseudoState,
+    pub const fn state(&self) -> PseudoState {
+        self.state
+    }
+
     /// Device or application source and seat that produced the update.
-    pub origin: (ChangeSource, SeatId),
+    pub const fn origin(&self) -> (ChangeSource, SeatId) {
+        self.origin
+    }
 }
 
 #[derive(Debug, Default)]

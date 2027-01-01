@@ -96,9 +96,9 @@ impl DataStore {
         track: KeyframeTrack,
         timing: TransitionSpec,
     ) -> Result<ScrubTrack, ScrubTrackError> {
-        if !timing.duration.is_finite()
-            || timing.duration < 0.0
-            || !timing.curve.is_valid()
+        if !timing.duration().is_finite()
+            || timing.duration() < 0.0
+            || !timing.curve().is_valid()
             || track.frames().iter().any(|(_, value)| {
                 track
                     .property()

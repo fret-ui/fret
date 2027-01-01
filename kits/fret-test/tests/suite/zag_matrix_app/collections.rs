@@ -308,7 +308,7 @@ fn combobox_enter_neither_selects_nor_reannounces_empty_or_disabled_results() {
         frame(&mut ui);
         let messages = announcements.pull(&ui.tree);
         assert_eq!(messages.len(), 1, "query {query}");
-        assert_eq!(messages[0].text, result_count);
+        assert_eq!(messages[0].text(), result_count);
         active(&ui, editor, None);
         let native = Projection::new(&ui);
         if query == "zzq" {

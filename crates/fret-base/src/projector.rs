@@ -432,16 +432,16 @@ impl ControlProjector {
     }
 
     pub(crate) fn clear_owned(&self, tree: &mut UiTree, source: OccupantId, target: OccupantId) {
-        if self.tree != tree.id() || target.tree != self.tree {
+        if self.tree != tree.id() || target.tree() != self.tree {
             return;
         }
         let Some(owned) = self.owned.get() else {
             return;
         };
-        let node = target.node;
+        let node = target.node();
         let owner = ProjectionOwner {
             source,
-            target_epoch: target.epoch,
+            target_epoch: target.epoch(),
         };
         let (state, activation, pointer_focus) = {
             let mut owned = owned.lock().unwrap_or_else(PoisonError::into_inner);
@@ -616,7 +616,7 @@ mod tests {
             assert!(projector.project_owned(
                 &mut tree,
                 source,
-                target.node,
+                target.node(),
                 &[RULE],
                 None,
                 Projection {
@@ -626,13 +626,13 @@ mod tests {
             ));
         }
         projector.clear_owned(&mut tree, old_owner, target);
-        assert_eq!(tree.state_attr(target.node, "data-active"), Some("true"));
+        assert_eq!(tree.state_attr(target.node(), "data-active"), Some("true"));
         assert_eq!(
-            tree.semantic_node(target.node).unwrap().role,
+            tree.semantic_node(target.node()).unwrap().role,
             SemanticsRole::Slider,
         );
         projector.clear_owned(&mut tree, new_owner, target);
-        assert_eq!(tree.state_attr(target.node, "data-active"), None);
+        assert_eq!(tree.state_attr(target.node(), "data-active"), None);
     }
 
     #[test]

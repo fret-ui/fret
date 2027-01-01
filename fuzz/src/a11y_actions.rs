@@ -181,12 +181,7 @@ pub fn a11y_actions(input: &[u8]) -> Option<A11yActionsReport> {
             | SemanticsActions::EXPAND
             | SemanticsActions::COLLAPSE;
         if role == SemanticsRole::Slider || role == SemanticsRole::SpinButton {
-            sem.numeric = Some(SemanticsNumeric {
-                value: 10.0,
-                min: 0.0,
-                max: 100.0,
-                step: 5.0,
-            });
+            sem.numeric = Some(SemanticsNumeric::new(10.0, 0.0, 100.0, 5.0));
         }
         tree.node_mut(child)
             .unwrap()

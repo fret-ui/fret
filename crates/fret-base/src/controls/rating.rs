@@ -187,12 +187,12 @@ impl Rating {
 
     pub(crate) fn numeric(&self, control: &ControlState) -> SemanticsNumeric {
         let value = self.value(control.accepted_value());
-        SemanticsNumeric {
+        SemanticsNumeric::new(
             value,
-            min: self.minimum(value),
-            max: f64::from(self.domain.count),
-            step: self.domain.step(),
-        }
+            self.minimum(value),
+            f64::from(self.domain.count),
+            self.domain.step(),
+        )
     }
 
     pub(crate) fn activate(&self, control: &ControlState, hit: Option<f64>) -> f64 {
@@ -254,7 +254,7 @@ impl Rating {
         projection.semantics.orientation = Some(Orientation::Horizontal);
         projection.semantics.properties = self
             .values
-            .get((numeric.value / numeric.step) as usize)
+            .get((numeric.value() / numeric.step()) as usize)
             .cloned();
         let mut keys = ControlKeys::empty();
         let writable = control.writable() && tree.is_available(root);
@@ -434,7 +434,7 @@ export component Main() {
                     .unwrap()
                     .numeric
                     .unwrap()
-                    .value,
+                    .value(),
                 expected
             );
             let result = self.mount.named_node("result").unwrap();
@@ -550,7 +550,7 @@ export component Main() {
                 ui.semantic(action, operand);
                 assert_eq!(ui.value(), expected);
                 let numeric = ui.tree.semantic_node(ui.node).unwrap().numeric.unwrap();
-                assert_eq!(numeric.min, expected.min(step));
+                assert_eq!(numeric.min(), expected.min(step));
             }
         }
     }
@@ -828,7 +828,7 @@ export component Main() {
         let node = ui.tree.semantic_node(ui.node).unwrap();
         assert_eq!(node.role, SemanticsRole::Slider);
         let n = node.numeric.unwrap();
-        assert_eq!((n.value, n.min, n.max, n.step), (2.5, 0., 5., 0.5));
+        assert_eq!((n.value(), n.min(), n.max(), n.step()), (2.5, 0., 5., 0.5));
         assert_eq!(
             node.properties.unwrap().valuetext.as_deref(),
             Some("Note 2.5 / 5")

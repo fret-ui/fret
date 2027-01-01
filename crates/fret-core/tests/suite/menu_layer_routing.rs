@@ -71,13 +71,12 @@ fn reanchoring_a_menu_preserves_its_logical_opener_and_parent() {
     let opening = tree.opening_id(menu).unwrap();
     tree.update_presentation(
         opening,
-        fret_core::behaviors::PresentationUpdate {
-            floating: Some(Some(fret_core::behaviors::FloatingSpec::new(
+        fret_core::behaviors::PresentationUpdate::default().with(|update| {
+            update.floating = Some(Some(fret_core::behaviors::FloatingSpec::new(
                 fret_core::behaviors::PlacementTarget::Anchor(anchor),
                 fret_core::layout::AnchorPlacement::BottomStart,
-            ))),
-            ..Default::default()
-        },
+            )))
+        }),
     )
     .unwrap();
     let layer = tree

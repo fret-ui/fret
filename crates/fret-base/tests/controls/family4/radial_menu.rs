@@ -91,10 +91,7 @@ fn pointer_only_capture_loss_on_up_clears_radial_without_committing() {
     let snapshot = ui.base.capture_input(&ui.tree, &up);
     ui.tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
     );
     assert!(ui.tree.set_focus_in(root, scope));
     assert!(!ui.tree.can_interact_in(root, dial, Interaction::Pointer));
@@ -355,10 +352,7 @@ fn radial_focus_trap_temporarily_suspends_projection() {
     let modal = ui.node("before");
     ui.tree.set_focus_scope(
         modal,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     assert!(ui.tree.set_focus_in(ui.root(), modal));
     assert!(
@@ -482,10 +476,7 @@ fn radial_reload_validates_existing_aim_when_adding_subscribers() {
             let modal = ui.node("before");
             ui.tree.set_focus_scope(
                 modal,
-                Some(FocusScope {
-                    trap: true,
-                    ..Default::default()
-                }),
+                Some(FocusScope::default().with(|scope| scope.trap = true)),
             );
             assert!(ui.tree.set_focus_in(ui.root(), modal));
         }

@@ -83,7 +83,10 @@ fn sandbox_rejection_and_frame_quarantine_preserve_live_host_bindings() {
     let [warning] = tree.last_mod_frame_diagnostics() else {
         panic!("expected one quarantine")
     };
-    assert_eq!((warning.mod_id, warning.diagnostic.code), (id, "W603"));
+    assert_eq!(
+        (warning.mod_id(), warning.diagnostic().code()),
+        (id, "W603")
+    );
     assert_eq!(
         tree.mod_runtime_state(id),
         Some(ModRuntimeState::RolledBack)

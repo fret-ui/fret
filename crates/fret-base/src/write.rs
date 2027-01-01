@@ -206,7 +206,7 @@ impl Draft {
     }
 
     pub(crate) fn matches_nodes(&self, tree: &UiTree, root: NodeId) -> bool {
-        self.control_occupant.node == root
+        self.control_occupant.node() == root
             && self.control_occupant.is_live_in(tree)
             && self.surface_occupant.is_live_in(tree)
             && self.origin_occupant(tree).is_some()
@@ -216,7 +216,7 @@ impl Draft {
     fn origin_occupant(&self, tree: &UiTree) -> Option<OccupantId> {
         if !self.target_occupant.is_live_in(tree) {
             None
-        } else if self.target_occupant.node == self.target {
+        } else if self.target_occupant.node() == self.target {
             Some(self.target_occupant)
         } else {
             tree.occupant_id(self.target)

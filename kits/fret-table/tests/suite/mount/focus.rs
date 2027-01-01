@@ -162,7 +162,7 @@ fn recycled_row_occupants_reject_stale_selection_and_focus_across_aba() {
     settle_and_audit(&mut ui, table);
     let key = row("A");
     let first = table.row_slot_token(&key).unwrap();
-    let node = first.occupant().node;
+    let node = first.occupant().node();
     let action = SemanticActionRequest::new(&ui.tree, node, SemanticsActions::ACTIVATE, None);
     assert_eq!(table.resolve_row_slot(&ui.tree, &key, first), Some(node));
     assert!(table.select_row_slot(&ui.tree, surface, seat, first, Modifiers::default()));
@@ -172,8 +172,8 @@ fn recycled_row_occupants_reject_stale_selection_and_focus_across_aba() {
     reconcile(&mut ui.tree, table, &b);
     settle_and_audit(&mut ui, table);
     let second = table.row_slot_token(&row("B")).unwrap();
-    assert_eq!(second.occupant().node, node);
-    assert_ne!(first.occupant().epoch, second.occupant().epoch);
+    assert_eq!(second.occupant().node(), node);
+    assert_ne!(first.occupant().epoch(), second.occupant().epoch());
     assert!(!first.occupant().is_live_in(&ui.tree));
     assert_eq!(ui.tree.focused(), Some(id));
     assert_eq!(ui.tree.semantic_node(id).unwrap().active_descendant, None);
@@ -187,9 +187,9 @@ fn recycled_row_occupants_reject_stale_selection_and_focus_across_aba() {
     reconcile(&mut ui.tree, table, &a);
     assert_eq!(ui.tree.focused(), Some(id));
     let third = table.row_slot_token(&key).unwrap();
-    assert_eq!(third.occupant().node, node);
-    assert_ne!(third.occupant().epoch, first.occupant().epoch);
-    assert_ne!(third.occupant().epoch, second.occupant().epoch);
+    assert_eq!(third.occupant().node(), node);
+    assert_ne!(third.occupant().epoch(), first.occupant().epoch());
+    assert_ne!(third.occupant().epoch(), second.occupant().epoch());
     assert_eq!(table.resolve_row_slot(&ui.tree, &key, first), None);
     assert_eq!(table.resolve_row_slot(&ui.tree, &key, third), Some(node));
     assert!(!table.select_row_slot(&ui.tree, surface, seat, first, Modifiers::default()));

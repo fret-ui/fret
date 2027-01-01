@@ -629,7 +629,7 @@ fn retagging_a_wrapper_releases_its_descendants_panel_dormancy() {
 fn deleting_a_destroyed_panel_does_not_leave_its_identity_dormant() {
     let mut ui = TestUi::new(DORMANT_PANEL);
     let previous = ui.tree.occupant_id(ui.node("body")).unwrap();
-    assert!(ui.tree.children(previous.node).is_empty());
+    assert!(ui.tree.children(previous.node()).is_empty());
     let deleted = DORMANT_PANEL.replace(
         "row &body(key: \"body\", item_key: \"b\") @wire(headless::Tabs::Panel) as export part panel {\n                text(\"Now ordinary content\", key: \"body-text\")\n            }",
         "",

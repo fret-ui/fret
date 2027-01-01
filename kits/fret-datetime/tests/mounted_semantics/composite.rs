@@ -738,10 +738,7 @@ fn calendar_activation_uses_the_originating_seat_and_honors_global_modals() {
     tester.tree.append_child(scope, local).unwrap();
     tester.tree.set_focus_scope(
         scope,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     assert!(tester.tree.set_focus_for_seat(root, SeatId::PRIMARY, local));
     let activate =

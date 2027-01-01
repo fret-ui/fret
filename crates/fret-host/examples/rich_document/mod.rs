@@ -507,14 +507,14 @@ impl HostApp for Workbench {
         let Some((&(block_id, sub_id), _)) = self
             .semantic_nodes
             .iter()
-            .find(|&(_, &id)| id == request.target)
+            .find(|&(_, &id)| id == request.target())
         else {
             return false;
         };
-        if ui.tree.semantics_id(request.target) != request.semantics_id
+        if ui.tree.semantics_id(request.target()) != request.semantics_id()
             || !matches!(
                 self.view
-                    .apply_companion_sub_action(block_id, sub_id, request.action),
+                    .apply_companion_sub_action(block_id, sub_id, request.action()),
                 Ok(true)
             )
         {

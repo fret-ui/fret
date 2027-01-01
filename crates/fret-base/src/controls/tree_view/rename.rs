@@ -253,7 +253,7 @@ impl BaseRuntime {
             .temporary_editor
             .filter(|editor| editor.is_live_in(tree))
         {
-            tree.set_text_input(editor.node, None);
+            tree.set_text_input(editor.node(), None);
         }
         let root = self.controls[id].root;
         if restore_focus

@@ -212,7 +212,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
                 );
                 assert!(
                     mounts[0]
-                        .calendar_target(tree, store, mount, day_action.target)
+                        .calendar_target(tree, store, mount, day_action.target())
                         .is_none()
                 );
             })
@@ -220,7 +220,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
         project(&mut tester, &mut mounts, &date, &time);
         apply(&mut tester, &mut bridge, &mut live);
         assert!(
-            !lookup(&bridge, &live, day_action.target)
+            !lookup(&bridge, &live, day_action.target())
                 .data()
                 .supports_action(Action::Click)
         );
@@ -248,7 +248,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
         .unwrap();
     assert_eq!(target, CalendarTarget::Day(Date::new(2024, 2, 27).unwrap()));
     let bounds = calendar_mount
-        .bounds(&tester.tree, day_action.target)
+        .bounds(&tester.tree, day_action.target())
         .unwrap();
     let point = [
         bounds.x + bounds.width / 2.0,
@@ -256,7 +256,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
     ];
     assert_eq!(
         calendar_mount.part_at(&tester.tree, tester.root(), point),
-        Some(day_action.target)
+        Some(day_action.target())
     );
     let commit = target.activate_picker(&mut date);
     let mut edits = commit.edits();
@@ -323,7 +323,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
         ActionResult::Ignored
     ));
     assert_eq!(
-        lookup(&bridge, &live, day_action.target).is_selected(),
+        lookup(&bridge, &live, day_action.target()).is_selected(),
         Some(true)
     );
     let accessible_grid = lookup(&bridge, &live, grid);

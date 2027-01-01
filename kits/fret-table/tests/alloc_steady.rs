@@ -397,8 +397,8 @@ fn lazy_row_selection_reuses_exception_storage_and_mounted_windows() {
         let second = mounted
             .row_slot_token(&TableRowKey::Data("record-1".into()))
             .unwrap();
-        let surface = tree.interaction_root(first.occupant().node);
-        assert!(tree.set_focus_in(surface, first.occupant().node));
+        let surface = tree.interaction_root(first.occupant().node());
+        assert!(tree.set_focus_in(surface, first.occupant().node()));
         let primary = tree.shortcut_platform().primary_modifiers();
         let select_all = InputEvent::KeyDown {
             stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),

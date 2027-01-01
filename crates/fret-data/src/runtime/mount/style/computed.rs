@@ -33,7 +33,7 @@ impl PixelUnits {
             value.calc_pixels(
                 self.density,
                 self.view,
-                self.basis.resolve(self.bounds, self.view.root_font_size),
+                self.basis.resolve(self.bounds, self.view.root_font_size()),
             )
         } else {
             self.pixels(length)
@@ -48,17 +48,17 @@ impl PixelUnits {
         if let Some(Length::Px(px)) = length.to_core(self.density) {
             return Some(px);
         }
-        let [w, h] = self.view.size;
+        let [w, h] = self.view.size();
         let pixels = length
             .terms()
             .map(|(unit, coefficient)| {
                 let factor = match unit {
                     Px => 1.0,
                     Dp => self.density.dp,
-                    Rem => self.view.root_font_size * self.density.rem,
+                    Rem => self.view.root_font_size() * self.density.rem,
                     Percent => {
                         return f64::from(
-                            self.basis.resolve(self.bounds, self.view.root_font_size),
+                            self.basis.resolve(self.bounds, self.view.root_font_size()),
                         ) * f64::from(coefficient)
                             / 100.0;
                     }
@@ -561,7 +561,7 @@ pub(super) fn grid_tracks(
             B::Fraction(n) => GridMax::Fraction(n),
             B::FitContent(v) => GridMax::FitContent(faults.length(style, value, v, density)?),
         };
-        let track = TrackSize { min, max };
+        let track = TrackSize::new(min, max);
         match repeat {
             RepetitionCount::Count(_) => {
                 tracks.extend(std::iter::repeat_n(GridTrack::Single(track), copies))

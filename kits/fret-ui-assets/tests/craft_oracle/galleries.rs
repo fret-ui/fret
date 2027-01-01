@@ -672,7 +672,7 @@ export component Scene() {{ Gallery(w: 100vw, h: 100vh, palette: .{palette}, {de
 #[track_caller]
 pub(super) fn visible_studio_target(ui: &FretTester, node: NodeId) -> fret_render::Rect {
     let bounds = ui.tree.visual_bounds(node).unwrap();
-    let visible = fret_test::effective_visible_rect(&ui.tree, node, ui.viewport().size)
+    let visible = fret_test::effective_visible_rect(&ui.tree, node, ui.viewport().size())
         .unwrap_or_else(|| panic!("invisible {node:?} at {bounds:?}"));
     assert!(
         visible.width + 0.5 >= bounds.width && visible.height + 0.5 >= bounds.height,

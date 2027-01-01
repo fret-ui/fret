@@ -523,7 +523,7 @@ impl MountedBundle {
                 .lifecycle
                 .tables
                 .inspected_node
-                .is_some_and(|id| id.node == node.node && id.is_live_in(tree));
+                .is_some_and(|id| id.node() == node.node && id.is_live_in(tree));
         let mut projection = Projection::new(
             node,
             self,
@@ -1489,7 +1489,7 @@ impl MountedBundle {
                 .lifecycle
                 .tables
                 .inspected_node
-                .is_some_and(|id| id.node == node && id.is_live_in(tree));
+                .is_some_and(|id| id.node() == node && id.is_live_in(tree));
         let samples = capture.then(|| std::mem::take(&mut self.scratch.property_scratch));
         let motion_scratch = std::mem::take(&mut self.scratch.motion_scratch);
         let result = self.refresh_node(
@@ -3939,10 +3939,7 @@ impl<'a> Projection<'a> {
         if retained.gradient || gradient {
             motion.transition(
                 MotionProperty::Background,
-                TransitionSpec {
-                    duration: 0.0,
-                    curve: Curve::Linear,
-                },
+                TransitionSpec::new(0.0, Curve::Linear),
             );
         }
         motion.finish();

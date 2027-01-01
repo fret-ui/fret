@@ -973,8 +973,7 @@ fn hit_slop_resolves_logical_units_and_stops_at_the_ancestor_clip() {
             }),
         )
         .unwrap();
-    let mut viewport = ViewportMetrics::new([40.0, 20.0]);
-    viewport.root_font_size = 8.0;
+    let mut viewport = ViewportMetrics::new([40.0, 20.0]).with_root_font_size(8.0);
     tree.layout(LayoutPass::new(viewport));
     let bounds = tree.bounds(button).unwrap();
     assert_eq!(bounds, Rect::new(25.0, 0.0, 10.0, 20.0));
@@ -987,7 +986,7 @@ fn hit_slop_resolves_logical_units_and_stops_at_the_ancestor_clip() {
     );
     assert!(!tree.pseudo_state(button).contains(PseudoState::HOVERED));
 
-    viewport.root_font_size = 32.0;
+    viewport = viewport.with_root_font_size(32.0);
     tree.layout(LayoutPass::new(viewport));
     assert_eq!(tree.bounds(button), Some(bounds));
     assert!(tree.pseudo_state(button).contains(PseudoState::HOVERED));

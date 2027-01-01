@@ -241,13 +241,13 @@ impl Scene {
         assert_eq!(
             self.tree
                 .surface_wake_demand(self.mount.root(), 2_000_000_000)
-                .demand,
+                .demand(),
             WakeDemand::Parked
         );
         assert_eq!(
             self.base
                 .surface_timer_wake_demand(&self.tree, self.mount.root(), 2_000_000_000)
-                .demand,
+                .demand(),
             WakeDemand::Parked
         );
     }
@@ -368,7 +368,7 @@ fn assert_progressive_drag(
             }
         );
         assert_eq!(
-            Some(semantic.numeric.unwrap().value),
+            Some(semantic.numeric.unwrap().value()),
             scene.state(control).accepted_value().as_f64()
         );
         assert!(
@@ -453,7 +453,7 @@ fn local_choices_text_composition_and_scroll_survive_late_props_and_body_growth(
         scene.reload(&progressive_source(chunk));
         scene.layout();
         for (key, occupant) in retained {
-            assert_eq!(scene.node(key), occupant.node);
+            assert_eq!(scene.node(key), occupant.node());
             assert!(occupant.is_live_in(&scene.tree));
         }
         for (key, path) in ["check", "switch", "tabs", "editor"].into_iter().zip(paths) {

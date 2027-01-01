@@ -140,7 +140,7 @@ export component Main() { col &form {
         )
         .unwrap();
     assert_eq!(inferred.editor_provenance(), explicit.editor_provenance());
-    assert_eq!(explicit.editor_provenance().unwrap().editor.node, editor);
+    assert_eq!(explicit.editor_provenance().unwrap().editor.node(), editor);
     view.unmount(&mut tree, &mut store);
     assert!(!allowed(&tree, &store));
 }

@@ -200,15 +200,48 @@ impl SpringSpec {
 /// One damped harmonic oscillator. Velocity is expressed in units per second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpringState {
-    /// Current sampled position.
-    pub pos: f32,
-    /// Current signed velocity in position units per second.
-    pub vel: f32,
-    /// Equilibrium position used on the next time step.
-    pub target: f32,
+    pub(crate) pos: f32,
+    pub(crate) vel: f32,
+    pub(crate) target: f32,
 }
 
 impl SpringState {
+    /// Current sampled position.
+    pub const fn pos(&self) -> f32 {
+        self.pos
+    }
+
+    /// Current signed velocity in position units per second.
+    pub const fn vel(&self) -> f32 {
+        self.vel
+    }
+
+    /// Equilibrium position used on the next time step.
+    pub const fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Sets the current position without changing velocity or target.
+    #[must_use]
+    pub const fn with_pos(mut self, pos: f32) -> Self {
+        self.pos = pos;
+        self
+    }
+
+    /// Sets the current velocity without changing position or target.
+    #[must_use]
+    pub const fn with_vel(mut self, vel: f32) -> Self {
+        self.vel = vel;
+        self
+    }
+
+    /// Sets the target.
+    #[must_use]
+    pub const fn with_target(mut self, target: f32) -> Self {
+        self.target = target;
+        self
+    }
+
     /// Creates an oscillator with zero initial velocity and the supplied equilibrium.
     pub const fn new(pos: f32, target: f32) -> Self {
         Self {

@@ -29,8 +29,8 @@ fn place_floating(spec: FloatingSpec, direction: LayoutDirection) -> PlacedLayer
             style.direction = direction;
         }),
     );
-    let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Popover));
-    request.floating = Some(spec);
+    let request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Popover))
+        .with_floating(spec);
     tree.open_presentation(request).unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 160.0])));
     tree.layer_placement(popup).unwrap()
@@ -150,13 +150,9 @@ fn pipeline_validation_is_order_independent_and_compact() {
 
 #[test]
 fn pipeline_margin_and_signed_reference_offset_survive_both_adapters() {
-    let anchor_spec = AnchorPlacementSpec {
-        target: NodeId::default(),
-        placement: A::BottomStart,
-        offset: [-3.0, 4.0],
-        flip: false,
-        clamp_to_viewport: true,
-    };
+    let anchor_spec = AnchorPlacementSpec::new(NodeId::default(), A::BottomStart)
+        .with_offset([-3.0, 4.0])
+        .with_clamp_to_viewport(true);
     let stages = PlacementPipeline::from_anchor_spec(anchor_spec)
         .try_with_margin(5.0)
         .unwrap();
@@ -164,17 +160,15 @@ fn pipeline_margin_and_signed_reference_offset_survive_both_adapters() {
     let placed = place(input, &stages);
     assert_eq!(placed.bounds, Rect::new(37.0, 34.0, 10.0, 10.0));
     assert_eq!(placed.available_size, [190.0, 121.0]);
-    let normalized = PlacementPipeline::from_anchor_spec(AnchorPlacementSpec {
-        offset: [f32::NAN, f32::INFINITY],
-        ..anchor_spec
-    });
+    let normalized =
+        PlacementPipeline::from_anchor_spec(anchor_spec.with_offset([f32::NAN, f32::INFINITY]));
     assert_eq!(
         place(input, &normalized).bounds,
         Rect::new(40.0, 30.0, 10.0, 10.0)
     );
 
-    let mut spec = FloatingSpec::new(input.target, A::TopStart);
-    spec.policy.pipeline = stages.try_with_reference_offset([3.0, -2.0]).unwrap();
+    let spec = FloatingSpec::new(input.target(), A::TopStart)
+        .with_pipeline(stages.try_with_reference_offset([3.0, -2.0]).unwrap());
     let placed = place_floating(spec, LayoutDirection::Ltr);
     assert_eq!(placed.side, Above);
     assert_eq!(placed.bounds, Rect::new(43.0, 8.0, 10.0, 10.0));
@@ -201,24 +195,22 @@ fn pipeline_margin_and_signed_reference_offset_survive_both_adapters() {
 fn typed_rtl_attachment_and_reference_offset_survive_a_legacy_pipeline() {
     let reference = Rect::new(40.0, 20.0, 10.0, 10.0);
     let stages = PlacementPipeline::from_placement(
-        Placement {
-            side: Right,
-            adjustments: Adjust::empty(),
-            ..Placement::default()
-        },
+        Placement::default().with(|placement| {
+            placement.side = Right;
+            placement.adjustments = Adjust::empty();
+        }),
         PlacementSize::empty(),
         false,
     )
     .try_with_reference_offset([3.0, 0.0])
     .unwrap();
-    let mut spec = FloatingSpec::new(PlacementTarget::Rect(reference), A::EndStart);
-    spec.policy.pipeline = stages;
+    let spec =
+        FloatingSpec::new(PlacementTarget::Rect(reference), A::EndStart).with_pipeline(stages);
     let placed = place_floating(spec, LayoutDirection::Rtl);
     assert_eq!(placed.side, Left);
     assert_eq!(placed.bounds.x, 27.0);
 
-    let mut input = virtual_input(reference, VIEWPORT, [10.0; 2]);
-    input.rtl = true;
+    let input = virtual_input(reference, VIEWPORT, [10.0; 2]).with_rtl(true);
     let physical = place(input, &stages);
     assert_eq!(physical.side, Right);
     assert_eq!(physical.bounds.x, 47.0);
@@ -235,10 +227,7 @@ fn viewport_attachments_apply_offsets_before_limited_shift() {
         shift(true, false),
     ]);
     let legacy = PlacementPipeline::from_placement(
-        Placement {
-            adjustments: Adjust::empty(),
-            ..Placement::default()
-        },
+        Placement::default().with(|placement| placement.adjustments = Adjust::empty()),
         PlacementSize::empty(),
         false,
     );
@@ -301,18 +290,15 @@ fn typed_viewport_targets_use_the_tree_surfaces_rtl_direction() {
                 style.height = Length::Px(size[1]);
             }),
         );
-        let mut spec = FloatingSpec::new(target, A::Bottom);
-        spec.policy.pipeline = stages;
-        let mut request =
-            OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-        request.floating = Some(spec);
+        let spec = FloatingSpec::new(target, A::Bottom).with_pipeline(stages);
+        let request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent))
+            .with_floating(spec);
         tree.open_presentation(request).unwrap();
         tree.layout(
             LayoutPass::new(ViewportMetrics::new([100.0, 100.0])).with_direction(Direction::Rtl),
         );
 
-        let mut input = GeometryInput::new(surface, target, viewport, size);
-        input.rtl = true;
+        let input = GeometryInput::new(surface, target, viewport, size).with_rtl(true);
         assert_eq!(place(input, &stages).bounds.x, 30.0);
         assert_eq!(tree.layer_placement(popup).unwrap().bounds.x, 30.0);
     }
@@ -341,7 +327,7 @@ fn viewport_center_fit_is_symmetric_about_the_offset_on_each_locked_axis() {
         ];
         let plan = FloatingEngine::resolve(input, &pipeline(&steps));
         assert_eq!(plan.available_size(), expected);
-        assert_eq!(plan.constraints().max, expected.map(Some));
+        assert_eq!(plan.constraints().max(), expected.map(Some));
     }
 }
 
@@ -356,7 +342,7 @@ fn viewport_center_fit_keeps_the_span_when_the_exact_center_is_between_floats() 
     let stages = pipeline(&[Size(PlacementSize::FIT_AVAILABLE_CROSS)]);
     let plan = FloatingEngine::resolve(input, &stages);
     assert_eq!(plan.available_size(), [2.0, 10.0]);
-    assert_eq!(plan.constraints().max, [Some(2.0), None]);
+    assert_eq!(plan.constraints().max(), [Some(2.0), None]);
     let placed = FloatingEngine::finish(&plan, [2.0, 4.0]).placed().unwrap();
     assert_eq!(placed.bounds.x, 16_777_216.0);
     assert!(!placed.overflowed_viewport());
@@ -384,7 +370,7 @@ fn viewport_center_fit_keeps_the_span_when_the_exact_center_is_between_floats() 
     ]);
     let plan = FloatingEngine::resolve(input, &stages);
     assert_eq!(plan.available_size(), [1.5, 10.0]);
-    assert_eq!(plan.constraints().max, [Some(1.5), None]);
+    assert_eq!(plan.constraints().max(), [Some(1.5), None]);
 }
 
 #[test]
@@ -406,23 +392,17 @@ fn explicit_flip_resolves_outward_offset_before_size_shift_and_arrow() {
     .unwrap();
     let viewport = Rect::new(0.0, 0.0, 100.0, 100.0);
     for (rtl, x, popup_x, offset) in [(false, 86.0, 76.0, 15.0), (true, 2.0, 4.0, 5.0)] {
-        let mut input = virtual_input(Rect::new(x, 84.0, 12.0, 8.0), viewport, [20.0, 10.0]);
-        input.rtl = rtl;
+        let input =
+            virtual_input(Rect::new(x, 84.0, 12.0, 8.0), viewport, [20.0, 10.0]).with_rtl(rtl);
         let plan = FloatingEngine::resolve(input, &stages);
         assert_eq!((plan.side(), plan.align()), (Above, PlacementAlign::End));
         assert_eq!(plan.available_size(), [92.0, 75.0]);
-        assert_eq!(plan.constraints().max, [None, Some(75.0)]);
-        let placed = FloatingEngine::finish(&plan, input.natural_local)
+        assert_eq!(plan.constraints().max(), [None, Some(75.0)]);
+        let placed = FloatingEngine::finish(&plan, input.natural_local())
             .placed()
             .unwrap();
         assert_eq!(placed.bounds, Rect::new(popup_x, 69.0, 20.0, 10.0));
-        assert_eq!(
-            placed.arrow,
-            Some(ArrowLayout {
-                edge: Below,
-                offset
-            })
-        );
+        assert_eq!(placed.arrow, Some(ArrowLayout::new(offset, Below)));
         assert_eq!(placed.transform_origin(), [offset / 20.0, 1.0]);
         let remeasured = FloatingEngine::finish(&plan, [12.0, 1.0]).placed().unwrap();
         assert_eq!(remeasured.side, Above);
@@ -473,14 +453,14 @@ fn visible_slice_picks_the_side_but_unclipped_layout_width_drives_reflow() {
         Rect::new(20.0, 20.0, 90.0, 90.0),
         Rect::new(0.0, 0.0, 240.0, 140.0),
         [110.0, 70.0],
-    );
-    input.reference_clip = Some(Rect::new(20.0, 60.0, 28.0, 50.0));
+    )
+    .with_reference_clip(Some(Rect::new(20.0, 60.0, 28.0, 50.0)));
     for (size_flag, natural_width, width) in [
         (PlacementSize::MATCH_ANCHOR_WIDTH, 110.0, Some(90.0)),
         (PlacementSize::MIN_ANCHOR_WIDTH, 65.0, Some(90.0)),
         (PlacementSize::MIN_ANCHOR_WIDTH, 110.0, None),
     ] {
-        input.natural_local[0] = natural_width;
+        input = input.with_natural_local([natural_width, input.natural_local()[1]]);
         let stages = pipeline(&[
             Offset {
                 main: 5.0,
@@ -497,8 +477,8 @@ fn visible_slice_picks_the_side_but_unclipped_layout_width_drives_reflow() {
         assert_eq!(plan.side(), Above);
         assert_eq!(plan.fit_status(), FitStatus::Applied);
         assert_eq!(plan.available_size(), [240.0, 55.0]);
-        assert_eq!(plan.constraints().width, width);
-        assert_eq!(plan.constraints().max, [None, Some(55.0)]);
+        assert_eq!(plan.constraints().width(), width);
+        assert_eq!(plan.constraints().max(), [None, Some(55.0)]);
         let width = width.unwrap_or(natural_width);
         let placed = FloatingEngine::finish(&plan, [width, 55.0])
             .placed()
@@ -525,8 +505,8 @@ fn fit_constraints_convert_negative_scale_and_swapped_axes_but_not_skew() {
     ])
     .try_with_margin(8.0)
     .unwrap();
-    let mut input = virtual_input(Rect::new(60.0, 40.0, 50.0, 20.0), VIEWPORT, [30.0, 15.0]);
-    input.reference_layout_width = Some(23.0);
+    let mut input = virtual_input(Rect::new(60.0, 40.0, 50.0, 20.0), VIEWPORT, [30.0, 15.0])
+        .with_reference_layout_width(Some(23.0));
     for (matrix, caps, edge) in [
         (
             Homography2d([[-2.0, 0.0, 0.0], [0.0, -4.0, 0.0], [120.0, 60.0, 1.0]]),
@@ -543,18 +523,18 @@ fn fit_constraints_convert_negative_scale_and_swapped_axes_but_not_skew() {
             Left,
         ),
     ] {
-        input.local_to_collision = Some(matrix);
+        input = input.with_local_to_collision(Some(matrix));
         let plan = FloatingEngine::resolve(input, &stages);
         assert_eq!(plan.available_size(), [184.0, 88.0]);
-        for (cap, expected) in plan.constraints().max.into_iter().zip(caps) {
+        for (cap, expected) in plan.constraints().max().into_iter().zip(caps) {
             close(cap.unwrap(), expected.unwrap());
         }
-        assert_eq!(plan.constraints().width, Some(23.0));
+        assert_eq!(plan.constraints().width(), Some(23.0));
         let placed = FloatingEngine::finish(&plan, [23.0, 15.0])
             .placed()
             .unwrap();
         assert_eq!(placed.fit_status(), FitStatus::Applied);
-        assert_eq!(placed.arrow.unwrap().edge, edge);
+        assert_eq!(placed.arrow.unwrap().edge(), edge);
         assert_eq!(placed.local_bounds().width, 23.0);
         assert_eq!(placed.bounds, placed.surface_bounds());
         close(placed.surface_bounds().x, 60.0);
@@ -569,16 +549,16 @@ fn fit_constraints_convert_negative_scale_and_swapped_axes_but_not_skew() {
         COUNTEREXAMPLE,
         Homography2d([[1.0, 0.2, 0.0], [0.4, 1.0, 0.0], [0.0, 0.0, 1.0]]),
     ] {
-        input.local_to_collision = Some(matrix);
+        input = input.with_local_to_collision(Some(matrix));
         let plan = FloatingEngine::resolve(input, &stages);
         assert_eq!(plan.fit_status(), FitStatus::UnsupportedProjection);
-        assert_eq!(plan.constraints().max, [None; 2]);
-        let placed = FloatingEngine::finish(&plan, input.natural_local)
+        assert_eq!(plan.constraints().max(), [None; 2]);
+        let placed = FloatingEngine::finish(&plan, input.natural_local())
             .placed()
             .unwrap();
         assert_eq!(
             [placed.local_bounds().width, placed.local_bounds().height],
-            input.natural_local
+            input.natural_local()
         );
     }
 }
@@ -597,11 +577,11 @@ fn virtual_reference_width_is_measured_in_the_popup_plane() {
             (Some(Homography2d::IDENTITY), 30.0),
             (Some(scale), 15.0),
         ] {
-            let mut input = virtual_input(reference, VIEWPORT, [5.0, 10.0]);
-            input.local_to_collision = transform;
+            let input =
+                virtual_input(reference, VIEWPORT, [5.0, 10.0]).with_local_to_collision(transform);
             let plan = FloatingEngine::resolve(input, &stages);
             assert_eq!(
-                plan.constraints().width,
+                plan.constraints().width(),
                 Some(expected),
                 "{size:?}, {transform:?}"
             );
@@ -621,10 +601,10 @@ fn perspective_width_matching_unprojects_the_virtual_horizontal_edge() {
         PlacementSize::MIN_ANCHOR_WIDTH,
     ] {
         let stages = pipeline(&[Size(size)]);
-        input.local_to_collision = Some(RECEDING_Y);
+        input = input.with_local_to_collision(Some(RECEDING_Y));
         let plan = FloatingEngine::resolve(input, &stages);
         assert_eq!(plan.fit_status(), FitStatus::Applied);
-        assert_eq!(plan.constraints().width, Some(8.0));
+        assert_eq!(plan.constraints().width(), Some(8.0));
         let placed = FloatingEngine::finish(&plan, [8.0, 10.0]).placed().unwrap();
         assert_eq!(placed.local_bounds().width, 8.0);
         assert_eq!(placed.bounds.width, 4.0);
@@ -633,10 +613,10 @@ fn perspective_width_matching_unprojects_the_virtual_horizontal_edge() {
             Homography2d([[0.0; 3]; 3]),
             Homography2d([[1.0, 0.0, 0.0], [0.0, 1.0, 1.0 / 8.0], [0.0, 0.0, 1.0]]),
         ] {
-            input.local_to_collision = Some(transform);
+            input = input.with_local_to_collision(Some(transform));
             let plan = FloatingEngine::resolve(input, &stages);
             assert_eq!(plan.fit_status(), FitStatus::UnsupportedProjection);
-            assert_eq!(plan.constraints().width, None);
+            assert_eq!(plan.constraints().width(), None);
         }
     }
 }
@@ -657,17 +637,14 @@ fn legacy_resize_maps_collision_axes_and_scale_to_local_caps() {
         ),
     ] {
         let stages = PlacementPipeline::from_placement(
-            Placement {
-                adjustments,
-                ..Placement::default()
-            },
+            Placement::default().with(|placement| placement.adjustments = adjustments),
             PlacementSize::empty(),
             false,
         );
-        let mut input = point_input([0.0, 0.0], viewport, [80.0, 10.0]);
-        input.local_to_collision = Some(transform);
+        let input = point_input([0.0, 0.0], viewport, [80.0, 10.0])
+            .with_local_to_collision(Some(transform));
         let plan = FloatingEngine::resolve(input, &stages);
-        assert_eq!(plan.constraints().max, max);
+        assert_eq!(plan.constraints().max(), max);
     }
 }
 
@@ -677,10 +654,8 @@ fn direct_engine_collision_override_clears_legacy_flip_and_shift_but_keeps_fit()
 
     let input = virtual_input(Rect::new(180.0, 135.0, 10.0, 10.0), VIEWPORT, [240.0, 24.0]);
     let collision = Adjust::FLIP_Y | Adjust::SLIDE_X | Adjust::SLIDE_Y;
-    let placement = |adjustments| Placement {
-        adjustments,
-        ..Placement::default()
-    };
+    let placement =
+        |adjustments| Placement::default().with(|placement| placement.adjustments = adjustments);
     let pipeline = |adjustments| {
         PlacementPipeline::from_placement(placement(adjustments), PlacementSize::empty(), true)
     };
@@ -734,11 +709,11 @@ fn collision_defaults_flip_alignment_and_preserve_the_anchor_gap() {
 fn measured_arrow_caps_padding_and_nudges_an_aligned_popup_once() {
     let view = Rect::new(0.0, 0.0, 200.0, 100.0);
     let resolve = |placement, width, padding| {
-        let mut input = virtual_input(Rect::new(80.0, 10.0, 4.0, 10.0), view, [width, 20.0]);
-        input.placement = placement;
+        let input = virtual_input(Rect::new(80.0, 10.0, 4.0, 10.0), view, [width, 20.0])
+            .with_placement(placement);
         let plan = FloatingEngine::resolve(input, &pipeline(&[Arrow { padding }]))
             .with_arrow_size([8.0, 8.0]);
-        FloatingEngine::finish(&plan, input.natural_local)
+        FloatingEngine::finish(&plan, input.natural_local())
             .placed()
             .unwrap()
     };
@@ -749,11 +724,11 @@ fn measured_arrow_caps_padding_and_nudges_an_aligned_popup_once() {
     ] {
         let placed = resolve(placement, 40.0, 6.0);
         assert_eq!(placed.bounds.x, x);
-        assert_eq!(placed.arrow.unwrap().offset, offset);
+        assert_eq!(placed.arrow.unwrap().offset(), offset);
         assert_eq!(x + offset, 82.0);
     }
     let small = resolve(A::BottomStart, 16.0, 50.0);
-    assert_eq!(small.arrow.unwrap().offset, 7.0);
+    assert_eq!(small.arrow.unwrap().offset(), 7.0);
     assert_eq!(small.bounds.x, 75.0);
-    assert_eq!(resolve(A::Bottom, 16.0, 50.0).arrow.unwrap().offset, 8.0);
+    assert_eq!(resolve(A::Bottom, 16.0, 50.0).arrow.unwrap().offset(), 8.0);
 }

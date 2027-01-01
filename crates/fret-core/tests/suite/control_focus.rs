@@ -110,13 +110,12 @@ fn retired_focus_scope_is_not_reinstalled_by_a_nav_trap_on_the_same_slot() {
     let item = node(&mut tree, Some(row), true);
     tree.set_focus_scope(
         row,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            roving: true,
-            tab_order: vec![item],
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+            scope.roving = true;
+            scope.tab_order = vec![item];
+        })),
     );
     assert!(tree.set_focus_in(surface, item));
     let scope_id = |tree: &UiTree| tree.scope_tree().scope_for(row, ScopeKind::FocusScope);
@@ -139,10 +138,7 @@ fn retired_focus_scope_is_not_reinstalled_by_a_nav_trap_on_the_same_slot() {
 
     tree.set_focus_scope(
         row,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     assert_eq!(scope_id(&tree), Some(nav_scope));
     assert_eq!(tree.navigation_scope(item), row);
@@ -547,12 +543,11 @@ fn roving_scope_uses_one_tab_stop_and_remembers_the_last_interacted_member() {
     let after = node(&mut tree, Some(root), true);
     tree.set_focus_scope(
         group,
-        Some(FocusScope {
-            roving: true,
-            tab_order: vec![a, b],
-            last_focused: Some(b),
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.roving = true;
+            scope.tab_order = vec![a, b];
+            scope.last_focused = Some(b);
+        })),
     );
     assert!(tree.set_focus_in(root, before));
     assert!(key(&mut tree, root, KeyCode::Tab, Modifiers::default()));
@@ -596,11 +591,10 @@ fn tab_leaves_a_roving_scope_from_an_unlisted_descendant_in_both_directions() {
         }
         tree.set_focus_scope(
             group,
-            Some(FocusScope {
-                roving: true,
-                tab_order: vec![member],
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| {
+                scope.roving = true;
+                scope.tab_order = vec![member];
+            })),
         );
 
         for enabled in [true, false] {

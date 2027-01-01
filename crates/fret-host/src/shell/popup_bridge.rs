@@ -978,11 +978,10 @@ impl HostSession {
                 if let Some((overlay_ui, _)) = self.surfaces.get_mut(&entry.overlay_surface) {
                     let _ = overlay_ui.tree.update_presentation(
                         entry.opening,
-                        PresentationUpdate {
-                            placement: Some(Some(desired_placement)),
-                            placement_target: Some(Some(PlacementTarget::Rect(new_rect))),
-                            ..PresentationUpdate::default()
-                        },
+                        PresentationUpdate::default().with(|update| {
+                            update.placement = Some(Some(desired_placement));
+                            update.placement_target = Some(Some(PlacementTarget::Rect(new_rect)));
+                        }),
                     );
                 }
                 if let Some(window) = self.windows.get(&entry.owner) {

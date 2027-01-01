@@ -8,10 +8,32 @@ use super::Animation;
 /// A cue or action emitted when the playhead crosses a normalized keyframe offset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationMarker {
+    pub(crate) offset: f32,
+    pub(crate) event: MarkerEvent,
+}
+
+impl AnimationMarker {
+    /// Schedules an event at a normalized playback offset.
+    pub const fn new(offset: f32, event: MarkerEvent) -> Self {
+        Self { offset, event }
+    }
+
     /// Normalized offset in `0..=1` at which the marker is delivered.
-    pub offset: f32,
+    pub const fn offset(&self) -> f32 {
+        self.offset
+    }
+
     /// Output queued when playback reaches this offset.
-    pub event: MarkerEvent,
+    pub const fn event(&self) -> &MarkerEvent {
+        &self.event
+    }
+
+    /// Sets the offset.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: f32) -> Self {
+        self.offset = offset;
+        self
+    }
 }
 
 /// Host-facing output associated with an animation marker.

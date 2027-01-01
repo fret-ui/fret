@@ -98,14 +98,20 @@ impl RowDrag {
         let (device, pointer) = self.contact;
         self.source.is_live_in(tree)
             && pool.accepts_slot_token_in(tree, self.token)
-            && (self.transfer.is_some() && tree.drag_source_active(self.source.node)
+            && (self.transfer.is_some() && tree.drag_source_active(self.source.node())
                 || tree
                     .pointer_capture_for_device(device, pointer)
-                    .is_some_and(|capture| within(tree, capture.target, self.source.node)))
+                    .is_some_and(|capture| within(tree, capture.target, self.source.node())))
     }
 
     fn allows(&self, tree: &UiTree, target: NodeId, zone: DropZone) -> bool {
-        validate_row_drop(&self.validation, tree, Some(self.source.node), target, zone)
+        validate_row_drop(
+            &self.validation,
+            tree,
+            Some(self.source.node()),
+            target,
+            zone,
+        )
     }
 }
 
@@ -119,10 +125,10 @@ impl DropRow {
     fn is_eligible(self, tree: &UiTree, canvas: NodeId) -> bool {
         self.slot.is_live_in(tree)
             && self.item.is_live_in(tree)
-            && tree.parent(self.slot.node) == Some(canvas)
-            && within(tree, self.item.node, self.slot.node)
+            && tree.parent(self.slot.node()) == Some(canvas)
+            && within(tree, self.item.node(), self.slot.node())
             && !tree
-                .semantic_flags(self.item.node)
+                .semantic_flags(self.item.node())
                 .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::DISABLED)
     }
 }
@@ -144,7 +150,7 @@ fn validate_row_drop(
 ) -> bool {
     let validation = validation.lock().unwrap_or_else(|error| error.into_inner());
     let Some(validation) = validation.as_ref().filter(|validation| {
-        source == Some(validation.source.node) && validation.source.is_live_in(tree)
+        source == Some(validation.source.node()) && validation.source.is_live_in(tree)
     }) else {
         return false;
     };
@@ -303,7 +309,7 @@ impl Rows {
                 let row = row(key)?;
                 let allowed = |zone| drag.keys.iter().all(|from| model.can_drop(from, key, zone));
                 let (inside, sibling) = (allowed(DropZone::Inside), allowed(DropZone::Before));
-                (inside || sibling).then_some((row.item.node, (row, inside, sibling)))
+                (inside || sibling).then_some((row.item.node(), (row, inside, sibling)))
             })
             .collect();
         Some(RowDropValidation {
@@ -403,7 +409,7 @@ impl Rows {
             {
                 let drag = self.drags.remove(index);
                 changed |= drag.hover.is_some();
-                let source = drag.source.node;
+                let source = drag.source.node();
                 if drag.payload.handles.len() > 1
                     && self.draggable.get(&source) == Some(&drag.token)
                     && !tree.drag_source_active(source)
@@ -717,7 +723,7 @@ impl BaseRuntime {
         if !event.target.is_live_in(tree) {
             return;
         }
-        let target_node = event.target.node;
+        let target_node = event.target.node();
         let over_zone = tree
             .active_transfer_drags()
             .find(|transfer| transfer.session.identity() == event.drag_id)

@@ -952,11 +952,11 @@ impl Rows {
                 tree.set_logical_focus_row(
                     parts.item,
                     root,
-                    LogicalFocusRow {
-                        key: entry.row.key.clone(),
-                        index: visible.index,
-                        parent: entry.row.parent.clone(),
-                    },
+                    LogicalFocusRow::new(
+                        entry.row.key.clone(),
+                        visible.index,
+                        entry.row.parent.clone(),
+                    ),
                 );
             }
             owners.extend(

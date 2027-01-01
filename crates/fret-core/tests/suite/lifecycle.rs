@@ -90,8 +90,8 @@ fn semantic_id_rotation_preserves_the_opening_focus_and_uncommitted_edit() {
         assert!(occupant.is_live_in(&tree));
         assert_eq!(tree.node_for_semantics_id(previous_id), None);
         assert_eq!(
-            tree.node_for_semantics_id(tree.semantics_id(occupant.node)),
-            Some(occupant.node)
+            tree.node_for_semantics_id(tree.semantics_id(occupant.node())),
+            Some(occupant.node())
         );
     }
     let changes: Vec<_> = cursor.pull(&tree).unwrap().collect();
@@ -507,7 +507,7 @@ fn tooltip_dwell_and_blur_are_independent_across_surfaces() {
     assert!(!tree.has_active_animations());
     assert!(
         tree.surface_wake_demand(first, tree.frame_monotonic_ns())
-            .demand
+            .demand()
             .deadline_ns()
             .is_some()
     );
@@ -556,17 +556,16 @@ fn tooltip_dwell_and_blur_are_independent_across_surfaces() {
 fn completing_a_one_shot_releases_its_player_without_resetting_the_final_sample() {
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let animation = Animation {
-        fill: fret_core::behaviors::AnimationFill::Forwards,
-        tracks: vec![
+    let animation = Animation::default().with(|animation| {
+        animation.fill = fret_core::behaviors::AnimationFill::Forwards;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, UiValue::F64(0.0)), (1.0, UiValue::F64(1.0))],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
+        ];
+    });
     tree.set_animation(node, Some(animation.clone()));
     assert!(tree.tick_animations(0.5));
     tree.set_animation(node, Some(animation.clone()));

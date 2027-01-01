@@ -40,7 +40,7 @@ export component Scene() {
     );
     assert_eq!(ui.tree.semantic_error_message_target(editor), Some(error));
     let mut text = std::mem::take(ui.text_cache());
-    assert!(text.full_text_metrics(&ui.tree, error).unwrap().lines > 1);
+    assert!(text.full_text_metrics(&ui.tree, error).unwrap().lines() > 1);
     *ui.text_cache() = text;
     let rest = ui.tree.style(frame).unwrap();
     assert_eq!(rest.decoration.map_or(0.0, |ink| ink.ring_width), 0.0);
@@ -1201,7 +1201,7 @@ export component Scene() {
     assert!(
         messages
             .iter()
-            .all(|m| m.priority == fret_core::semantics::LiveRegion::Polite)
+            .all(|m| m.priority() == fret_core::semantics::LiveRegion::Polite)
     );
 }
 
@@ -2650,7 +2650,7 @@ export component Scene() {
             for (name, label) in [("long", long_label), ("unbroken", unbroken_label)] {
                 let metrics = cache.full_text_metrics(&ui.tree, label).unwrap();
                 assert!(
-                    metrics.lines > 1,
+                    metrics.lines() > 1,
                     "{direction:?}/{name}: expected wrapped label (>1 line), got {metrics:?}"
                 );
                 assert!(required_bounds(&ui, label).height > short_label.height);
@@ -2814,7 +2814,7 @@ export component Scene() {
                     );
                     ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
                     ui.pump(Duration::ZERO).unwrap();
-                    let val = ui.tree.semantic_node(thumb).unwrap().numeric.unwrap().value;
+                    let val = ui.tree.semantic_node(thumb).unwrap().numeric.unwrap().value();
                     assert!(
                         val >= 70.0,
                         "{direction:?}: drag toward high end should reach >=70, got {val}"

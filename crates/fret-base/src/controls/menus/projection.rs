@@ -85,7 +85,7 @@ impl Menus {
                 .parts
                 .iter()
                 .find(|binding| {
-                    binding.node == wrapper.node
+                    binding.node == wrapper.node()
                         && is_menu_trigger_part(control.spec.kind, binding.owner.part)
                 })
                 .map(|binding| (binding.owner.part, binding.node))
@@ -100,7 +100,9 @@ impl Menus {
                 ..Default::default()
             };
             let is_transparent_wrapper = is_display_contents(tree, wrapper)
-                || self.trigger.is_some_and(|trigger| trigger.node != wrapper);
+                || self
+                    .trigger
+                    .is_some_and(|trigger| trigger.node() != wrapper);
             tree.set_control_suppress_default_click(wrapper, is_transparent_wrapper);
             if is_transparent_wrapper {
                 tree.set_control_activation(wrapper, false);
@@ -125,7 +127,7 @@ impl Menus {
                 authored.label.as_deref().is_none_or(str::is_empty)
                     && authored.labelled_by_targets().next().is_none()
             }) {
-                panel.semantics.labelled_by = self.trigger.map(|target| target.node);
+                panel.semantics.labelled_by = self.trigger.map(|target| target.node());
             }
             if self.open.presented && self.opening.as_ref().is_some_and(|opening| opening.instant) {
                 panel.attr("data-instant", "group");
@@ -242,12 +244,11 @@ impl BaseRuntime {
             });
             if !unchanged {
                 let mut semantics = tree.control_semantics(node).cloned().unwrap_or_else(|| {
-                    fret_core::semantics::ControlSemantics {
-                        role: tree
+                    fret_core::semantics::ControlSemantics::default().with(|semantics| {
+                        semantics.role = tree
                             .authored_semantics(node)
-                            .map_or(R::Auto, |authored| authored.role),
-                        ..Default::default()
-                    }
+                            .map_or(R::Auto, |authored| authored.role)
+                    })
                 });
                 semantics.has_popup = Some(HasPopup::Menu);
                 semantics.controls.clear();

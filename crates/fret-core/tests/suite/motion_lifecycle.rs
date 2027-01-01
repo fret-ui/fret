@@ -10,16 +10,15 @@ use fret_core::{
 };
 
 fn slide() -> Animation {
-    Animation {
-        tracks: vec![
+    Animation::default().with(|animation| {
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::TranslateX,
                 vec![(0.0, UiValue::F64(0.0)), (1.0, UiValue::F64(16.0))],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    }
+        ]
+    })
 }
 
 fn transition_opacity(tree: &mut UiTree, id: NodeId, opacity: f32) {
@@ -27,10 +26,7 @@ fn transition_opacity(tree: &mut UiTree, id: NodeId, opacity: f32) {
         id,
         &[(
             MotionProperty::Opacity,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     tree.node_mut(id).unwrap().set_opacity(opacity).unwrap();
@@ -52,20 +48,19 @@ fn keyframe_spring_uses_elapsed_seconds() {
         let id = tree.spawn(NodeKind::Box, NodeStyle::default());
         tree.set_animation(
             id,
-            Some(Animation {
-                duration,
-                curve: Curve::Spring {
+            Some(slide().with(|animation| {
+                animation.duration = duration;
+                animation.curve = Curve::Spring {
                     response: 0.5,
                     damping: 0.65,
-                },
-                ..slide()
-            }),
+                };
+            })),
         );
         assert!(tree.tick_animations(duration * 0.25));
         let mut expected = SpringState::new(0.0, 1.0);
         expected.advance(duration * 0.25, 0.5, 0.65);
         let actual = tree.motion_sample(id, MotionProperty::TranslateX).unwrap()[0];
-        assert_eq!(actual, expected.pos * 16.0, "duration={duration}");
+        assert_eq!(actual, expected.pos() * 16.0, "duration={duration}");
     }
 }
 
@@ -75,10 +70,7 @@ fn stops_override_only_their_outgoing_segment_and_use_its_seconds() {
         response: 0.5,
         damping: 0.65,
     };
-    let timing = TransitionSpec {
-        duration: 0.5,
-        curve: Curve::Linear,
-    };
+    let timing = TransitionSpec::new(0.5, Curve::Linear);
     let track = KeyframeTrack::new(
         MotionProperty::TranslateX,
         vec![(0.0, 0.0.into()), (0.5, 8.0.into()), (1.0, 16.0.into())],
@@ -88,7 +80,10 @@ fn stops_override_only_their_outgoing_segment_and_use_its_seconds() {
     .unwrap();
     let mut spring = SpringState::new(0.0, 1.0);
     spring.advance(0.125, 0.5, 0.65);
-    assert_eq!(track.sample_at(0.25, timing).unwrap()[0], spring.pos * 8.0);
+    assert_eq!(
+        track.sample_at(0.25, timing).unwrap()[0],
+        spring.pos() * 8.0
+    );
     assert_eq!(track.sample_at(0.5, timing).unwrap()[0], 8.0);
     assert_eq!(track.sample_at(0.75, timing).unwrap()[0], 12.0);
 }
@@ -139,26 +134,22 @@ fn large_steps_settle_finite_timelines_and_springs_at_the_exact_target() {
         tree.set_event_actions(spring, &[(EventKind::TransitionEnd, transition_end)]);
         tree.set_animation(
             finite,
-            Some(Animation {
-                fill: AnimationFill::Forwards,
-                markers: vec![AnimationMarker {
-                    offset: 1.0,
-                    event: MarkerEvent::Emit(terminal),
-                }],
-                ..slide()
-            }),
+            Some(slide().with(|animation| {
+                animation.fill = AnimationFill::Forwards;
+                animation.markers = vec![AnimationMarker::new(1.0, MarkerEvent::Emit(terminal))];
+            })),
         );
         tree.set_transitions(
             spring,
             &[(
                 MotionProperty::Opacity,
-                TransitionSpec {
-                    duration: 0.25,
-                    curve: Curve::Spring {
+                TransitionSpec::new(
+                    0.25,
+                    Curve::Spring {
                         response: 0.25,
                         damping: 0.7,
                     },
-                },
+                ),
             )],
         );
         tree.node_mut(spring).unwrap().set_opacity(0.25).unwrap();
@@ -192,10 +183,9 @@ fn recycling_retires_ordinary_timelines_markers_and_transitions() {
     let id = tree.spawn(NodeKind::Box, NodeStyle::default());
     let mut animation = slide();
     let marker = ActionId(3);
-    animation.markers.push(AnimationMarker {
-        offset: 0.75,
-        event: MarkerEvent::Emit(marker),
-    });
+    animation
+        .markers
+        .push(AnimationMarker::new(0.75, MarkerEvent::Emit(marker)));
     tree.set_event_actions(
         id,
         &[
@@ -278,10 +268,9 @@ fn reduced_motion_does_not_emit_terminal_markers_when_rewinding() {
         let mut tree = UiTree::new();
         let id = tree.spawn(NodeKind::Box, NodeStyle::default());
         let mut animation = slide();
-        animation.markers.push(AnimationMarker {
-            offset: 1.0,
-            event: MarkerEvent::Emit(ActionId(1)),
-        });
+        animation
+            .markers
+            .push(AnimationMarker::new(1.0, MarkerEvent::Emit(ActionId(1))));
         tree.set_event_actions(id, &[(EventKind::AnimationEnd, end)]);
         if exit {
             tree.set_exit_animation(id, Some(animation.into()));
@@ -353,13 +342,9 @@ fn closing_a_placed_menu_cancels_its_entrance_and_rearms_it_for_reopen() {
     tree.park_layer(popup).unwrap();
     tree.defer_animation(
         popup,
-        Animation {
-            markers: vec![AnimationMarker {
-                offset: 0.75,
-                event: MarkerEvent::Emit(marker),
-            }],
-            ..Animation::default()
-        },
+        Animation::default().with(|animation| {
+            animation.markers = vec![AnimationMarker::new(0.75, MarkerEvent::Emit(marker))]
+        }),
         ChangeSource::Gamepad,
         SeatId(1),
     );
@@ -434,29 +419,27 @@ fn backwards_fill_entrance_does_not_clobber_mid_exit_reversal_before_placement()
     let layer = Layer::new(popup, LayerKind::Menu).with(|layer| {
         layer.placement_target = Some(PlacementTarget::ViewportCenter);
     });
-    let enter = Animation {
-        duration: 0.4,
-        fill: AnimationFill::Backwards,
-        tracks: vec![
+    let enter = Animation::default().with(|animation| {
+        animation.duration = 0.4;
+        animation.fill = AnimationFill::Backwards;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, UiValue::F64(0.0)), (1.0, UiValue::F64(1.0))],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
-    let exit = Animation {
-        duration: 0.4,
-        tracks: vec![
+        ];
+    });
+    let exit = Animation::default().with(|animation| {
+        animation.duration = 0.4;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, UiValue::F64(1.0)), (1.0, UiValue::F64(0.0))],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
+        ];
+    });
     tree.park_layer(popup).unwrap();
     tree.defer_animation(popup, enter, ChangeSource::Programmatic, SeatId(0));
     tree.set_exit_animation(popup, Some(exit.into()));
@@ -564,31 +547,25 @@ fn recycled_slot_cannot_complete_an_earlier_flip() {
     };
     layout(&mut tree);
     tree.set_event_actions(row, &[(EventKind::TransitionEnd, ActionId(7))]);
-    tree.set_layout_transition(
-        row,
-        Some(TransitionSpec {
-            duration: 0.5,
-            curve: Curve::Linear,
-        }),
-    );
+    tree.set_layout_transition(row, Some(TransitionSpec::new(0.5, Curve::Linear)));
     move_row(&mut tree, 30.0);
     assert!(tree.tick_animations(0.125));
     assert_eq!(
-        tree.surface_wake_demand(surface, 0).demand,
+        tree.surface_wake_demand(surface, 0).demand(),
         WakeDemand::ContinuousFrame
     );
     assert_eq!(
-        tree.surface_wake_demand(unused, 0).demand,
+        tree.surface_wake_demand(unused, 0).demand(),
         WakeDemand::Parked
     );
 
     let middle = tree.retire_occupant(row).unwrap();
     let current = tree.retire_occupant(row).unwrap();
-    assert!(current.get() > middle.get() && middle.get() > original.epoch.get());
+    assert!(current.get() > middle.get() && middle.get() > original.epoch().get());
     assert!(!original.is_live_in(&tree));
     assert!(tree.flip_state(row).is_none());
     assert_eq!(
-        tree.surface_wake_demand(surface, 0).demand,
+        tree.surface_wake_demand(surface, 0).demand(),
         WakeDemand::Parked
     );
     assert!(!tree.tick_animations(0.5));

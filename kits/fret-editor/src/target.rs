@@ -1277,23 +1277,23 @@ impl Publication {
             (0..runs.len()).filter(|&i| !runs[i].placeholder),
             byte,
             affinity,
-            |&i| runs[i].run.bytes.clone(),
+            |&i| runs[i].run.bytes(),
         )
         .or_else(|| {
             runs.iter()
-                .position(|r| r.placeholder && r.run.bytes.start == byte)
+                .position(|r| r.placeholder && r.run.bytes().start == byte)
         })
     }
     fn endpoint(&self, byte: usize, affinity: VisualAffinity) -> Option<(u64, usize)> {
         let r = &self.runs[Self::endpoint_index(&self.ime, &self.runs, byte, affinity)?];
-        let mut at = r.run.bytes.start;
-        for (i, &n) in r.run.lengths.iter().enumerate() {
+        let mut at = r.run.bytes().start;
+        for (i, &n) in r.run.lengths().iter().enumerate() {
             if at >= byte {
                 return Some((r.key, i));
             }
             at += n as usize;
         }
-        Some((r.key, r.run.lengths.len()))
+        Some((r.key, r.run.lengths().len()))
     }
     fn byte(&self, (key, i): (u64, usize)) -> Result<usize, Error> {
         let r = &self
@@ -1307,8 +1307,8 @@ impl Publication {
                 .ok_or(Error::InvalidBoundary);
         }
         let r = &r.run;
-        let p = r.bytes.start
-            + r.lengths
+        let p = r.bytes().start
+            + r.lengths()
                 .get(..i)
                 .ok_or(Error::InvalidBoundary)?
                 .iter()
@@ -1400,7 +1400,7 @@ impl SemanticLine<'_> {
         };
         let end = if fold { start } else { edge(part.end, true) };
         let text = ime.window_text().get(start..end)?;
-        let mut bounds = original.bounds;
+        let mut bounds = original.bounds();
         // When the selection fills the window exactly, a line can touch it
         // at just one endpoint. Keep that caret stop without exporting text
         // from outside the window (including across a hard line break).
@@ -1432,8 +1432,8 @@ impl SemanticLine<'_> {
         let mut widths = Vec::new();
         let mut lengths = Vec::new();
         let mut cursor = start;
-        let mut p = original.bytes.start;
-        for (i, &n) in original.lengths.iter().enumerate() {
+        let mut p = original.bytes().start;
+        for (i, &n) in original.lengths().iter().enumerate() {
             let from = p;
             p += n as usize;
             if p <= part.start || from >= part.end {
@@ -1446,8 +1446,8 @@ impl SemanticLine<'_> {
                 && ime.window_text().is_char_boundary(next)
             {
                 lengths.push((next - cursor) as u8);
-                positions.push(original.positions[i]);
-                widths.push(original.widths[i]);
+                positions.push(original.positions()[i]);
+                widths.push(original.widths()[i]);
                 cursor = next;
             }
         }
@@ -1463,7 +1463,7 @@ impl SemanticLine<'_> {
                 bounds = rect.translated(s.origin);
             }
             widths.push(bounds.width);
-        } else if part != original.bytes && !positions.is_empty() {
+        } else if part != original.bytes() && !positions.is_empty() {
             let left = positions.iter().copied().fold(f32::INFINITY, f32::min);
             let right = positions
                 .iter()
@@ -1481,25 +1481,18 @@ impl SemanticLine<'_> {
             s.line, s.chunk, self.index, &doc, &part, kind as u8, &lengths,
         )
             .hash(&mut identity);
-        let run = SemanticTextRun {
-            bytes: start..end,
-            line: original.line,
-            bounds,
-            direction: original.direction,
-            word_starts: crate::projection::compute_cluster_word_starts(
-                if placeholder { "…" } else { text },
-                &lengths,
-            ),
-            lengths,
-            positions,
-            widths,
-            hard_break: original.hard_break && original.bytes.end == part.end,
-        };
+        let word_starts = crate::projection::compute_cluster_word_starts(
+            if placeholder { "…" } else { text },
+            &lengths,
+        );
+        let run = SemanticTextRun::new(start..end, original.line(), bounds, original.direction())
+            .with_clusters(lengths, word_starts, positions, widths)
+            .with_hard_break(original.hard_break() && original.bytes().end == part.end);
         Some(AccessibleRun {
             key: identity.finish(),
             placeholder,
             line: s.line,
-            visual: s.visual_start + run.line - self.first,
+            visual: s.visual_start + run.line() - self.first,
             doc,
             run,
         })
@@ -1564,16 +1557,18 @@ impl PreparedViewportSnapshot {
                             };
                             let (bounds, row) = s
                                 .caret_line(s.source.start, affinity)
-                                .unwrap_or((original.bounds, 0));
+                                .unwrap_or((original.bounds(), 0));
                             stop.visual = s.visual_start + row;
-                            stop.run.line = first + row;
-                            stop.run.bounds = bounds;
-                            stop.run.bounds.width = 0.;
+                            stop.run = stop.run.with_line(first + row);
+                            stop.run = stop.run.with_bounds(Rect {
+                                width: 0.,
+                                ..bounds
+                            });
                             runs.push(stop);
                         }
                         continue;
                     }
-                    if original.bytes.is_empty()
+                    if original.bytes().is_empty()
                         || !accesskit
                             && !s.map.runs.iter().any(|r| {
                                 matches!(
@@ -1584,18 +1579,18 @@ impl PreparedViewportSnapshot {
                                 )
                             })
                     {
-                        runs.extend(line.fragment(original.bytes.clone(), None));
+                        runs.extend(line.fragment(original.bytes(), None));
                     } else {
                         let from = s
                             .map
                             .runs
-                            .partition_point(|r| r.display.end <= original.bytes.start);
+                            .partition_point(|r| r.display.end <= original.bytes().start);
                         for seg in &s.map.runs[from..] {
-                            if seg.display.start >= original.bytes.end {
+                            if seg.display.start >= original.bytes().end {
                                 break;
                             }
-                            let part = seg.display.start.max(original.bytes.start)
-                                ..seg.display.end.min(original.bytes.end);
+                            let part = seg.display.start.max(original.bytes().start)
+                                ..seg.display.end.min(original.bytes().end);
                             if !part.is_empty() {
                                 runs.extend(line.fragment(part, Some(seg)));
                             }
@@ -1608,7 +1603,7 @@ impl PreparedViewportSnapshot {
         if runs.len() > limit {
             let focus = ime.selection_focus_window_byte().unwrap_or_default();
             let pos = Publication::endpoint_index(&ime, &runs, focus, self.primary.affinity)
-                .unwrap_or_else(|| runs.partition_point(|r| r.run.bytes.end < focus));
+                .unwrap_or_else(|| runs.partition_point(|r| r.run.bytes().end < focus));
             let mut start = pos.saturating_sub(limit / 2).min(runs.len() - limit);
             // Reserve the far edge of the focus window for the anchor. Both
             // endpoints stay addressable even with only two runs available.
@@ -1672,14 +1667,14 @@ impl EditorView {
             if piece.placeholder
                 || piece.doc.end < visible.start
                 || piece.doc.start > visible.end
-                || piece.run.bounds.y + piece.run.bounds.height <= f.regions.code_rect.y
-                || piece.run.bounds.y >= f.regions.code_rect.y + f.regions.code_rect.height
+                || piece.run.bounds().y + piece.run.bounds().height <= f.regions.code_rect.y
+                || piece.run.bounds().y >= f.regions.code_rect.y + f.regions.code_rect.height
             {
                 continue;
             }
             let mut run = piece.run;
-            let text = &p.ime.window_text()[run.bytes.clone()];
-            let Some(mut start) = p.ime.window_to_display_byte(run.bytes.start) else {
+            let text = &p.ime.window_text()[run.bytes()];
+            let Some(mut start) = p.ime.window_to_display_byte(run.bytes().start) else {
                 continue;
             };
             if !mark_visible
@@ -1688,7 +1683,7 @@ impl EditorView {
             {
                 start = start - pre.replace_range().len() + pre.text.len();
             }
-            run.bytes = start..start + text.len();
+            run = run.with_bytes(start..start + text.len());
             remaining -= text.len();
             runs.push((run, text));
         }
@@ -1714,25 +1709,24 @@ impl EditorView {
                 if !endpoints.contains(&Some(index)) {
                     continue;
                 }
-                if pin.placeholder || pin.run.bytes.len() > remaining {
+                if pin.placeholder || pin.run.bytes().len() > remaining {
                     continue;
                 }
-                let Some(start) = pins.ime.window_to_display_byte(pin.run.bytes.start) else {
+                let Some(start) = pins.ime.window_to_display_byte(pin.run.bytes().start) else {
                     continue;
                 };
-                let text = &pins.ime.window_text()[pin.run.bytes.clone()];
+                let text = &pins.ime.window_text()[pin.run.bytes()];
                 let end = start + text.len();
                 if runs.iter().any(|(r, _)| {
-                    r.bytes.start == start || r.bytes.start < end && start < r.bytes.end
+                    r.bytes().start == start || r.bytes().start < end && start < r.bytes().end
                 }) {
                     continue;
                 }
-                let mut run = pin.run;
-                run.bytes = start..end;
+                let run = pin.run.with_bytes(start..end);
                 remaining -= text.len();
                 runs.push((run, text));
             }
-            runs.sort_by_key(|(r, _)| r.bytes.start);
+            runs.sort_by_key(|(r, _)| r.bytes().start);
         }
         for (run, text) in runs {
             visit(run, text);
@@ -1747,18 +1741,24 @@ impl EditorView {
             .into_iter()
             .map(|s| {
                 let r = s.run;
+                let window_bytes = r.bytes();
+                let bounds = r.bounds();
+                let direction = r.direction();
+                let hard_break = r.hard_break();
+                let (character_lengths, word_starts, character_positions, character_widths) =
+                    r.into_clusters();
                 WindowedTextRun {
                     doc_line: s.line,
                     visual_line: s.visual,
-                    window_bytes: r.bytes,
+                    window_bytes,
                     rope_bytes: s.doc,
-                    bounds: r.bounds,
-                    direction: r.direction,
-                    character_lengths: r.lengths,
-                    character_positions: r.positions,
-                    character_widths: r.widths,
-                    word_starts: r.word_starts,
-                    hard_break: r.hard_break,
+                    bounds,
+                    direction,
+                    character_lengths,
+                    character_positions,
+                    character_widths,
+                    word_starts,
+                    hard_break,
                 }
             })
             .collect();
@@ -1795,7 +1795,7 @@ impl TextA11ySource for EditorView {
                 if r.placeholder {
                     "…"
                 } else {
-                    &p.ime.window_text()[r.run.bytes.clone()]
+                    &p.ime.window_text()[r.run.bytes()]
                 },
                 &r.run,
             ));

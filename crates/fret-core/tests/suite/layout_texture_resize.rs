@@ -118,15 +118,14 @@ fn pending_textures_reflow_nested_flex_and_refresh_fixed_box_uvs_on_resize() {
                     let changed = tree
                         .set_texture_resource(
                             node,
-                            TextureResource {
-                                resolution: Some(if ready {
+                            TextureResource::default().with(|resource| {
+                                resource.resolution = Some(if ready {
                                     TextureResolution::Ready(texture)
                                 } else {
                                     TextureResolution::Loading
-                                }),
-                                fallback_color: Some(Color::WHITE),
-                                ..TextureResource::default()
-                            },
+                                });
+                                resource.fallback_color = Some(Color::WHITE);
+                            }),
                         )
                         .unwrap();
                     assert_eq!(

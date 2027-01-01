@@ -962,7 +962,7 @@ impl Sandbox {
             .ok_or_else(bundle_gpu_bounds)
         };
         if let Some(environment) = environment {
-            check(environment.viewport.size, environment.scale)?;
+            check(environment.viewport.size(), environment.scale)?;
         }
         if let Some(mapping) =
             surface.and_then(|surface| tree.surface_mapping(tree.interaction_root(surface)))

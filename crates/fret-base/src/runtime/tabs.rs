@@ -98,7 +98,7 @@ impl TabRuntime {
             let Some(widths) = &tabs.close_widths else {
                 return false;
             };
-            if widths.surface.node != surface {
+            if widths.surface.node() != surface {
                 return true;
             }
             tabs.release_close_widths(tree);
@@ -444,7 +444,7 @@ impl BaseRuntime {
             let Some(widths) = &mut tabs.close_widths else {
                 return false;
             };
-            if widths.surface.node != input.surface {
+            if widths.surface.node() != input.surface {
                 return true;
             }
             let owns_pointer = *device == input.pointer_device;
@@ -716,23 +716,23 @@ impl BaseRuntime {
             }
             let still_owned_here = self
                 .owners
-                .get(&old.node)
+                .get(&old.node())
                 .is_some_and(|owner| owner.control == id && owner.part == PANEL)
-                && self.control(old.node).is_none();
+                && self.control(old.node()).is_none();
             if !still_owned_here {
                 continue;
             }
             if let Some(projector) = &self.projector {
-                projector.clear(tree, old.node);
+                projector.clear(tree, old.node());
             }
             tree.set_panel_presence(old, fret_core::behaviors::PanelPresence::InFlowReveal);
-            tree.set_control_hidden(old.node, false);
-            tree.clear_logical_focus_item(old.node);
-            tree.set_control_focus_mode(old.node, None);
+            tree.set_control_hidden(old.node(), false);
+            tree.clear_logical_focus_item(old.node());
+            tree.set_control_focus_mode(old.node(), None);
             if let Behavior::Tabs(tabs) = &mut self.controls[id].behavior
-                && !tabs.retired_panel_bindings.contains(&old.node)
+                && !tabs.retired_panel_bindings.contains(&old.node())
             {
-                tabs.retired_panel_bindings.push(old.node);
+                tabs.retired_panel_bindings.push(old.node());
             }
         }
         let control = &mut self.controls[id];
@@ -860,7 +860,7 @@ impl BaseRuntime {
                     tree,
                     id,
                     EditOrigin {
-                        target: target.node,
+                        target: target.node(),
                         surface,
                         seat: SeatId::PRIMARY,
                         source: ChangeSource::Programmatic,
@@ -1161,13 +1161,13 @@ impl BaseRuntime {
                 }
             }
             for &panel in &tabs.managed_panels {
-                let selected = Some(panel.node) == active;
+                let selected = Some(panel.node()) == active;
                 let bindings = match tabs.lifecycle {
                     KeepLifecycle::Keep => SubtreeBindings::KeepActive,
                     KeepLifecycle::Release if !selected => SubtreeBindings::Suspend,
                     _ => SubtreeBindings::FollowVisibility,
                 };
-                mount.set_subtree_bindings(store, panel.node, bindings);
+                mount.set_subtree_bindings(store, panel.node(), bindings);
             }
             !structure_published && tabs.lifecycle == KeepLifecycle::Destroy
         });

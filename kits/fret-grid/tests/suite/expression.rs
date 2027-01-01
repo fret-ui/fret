@@ -469,8 +469,8 @@ fn lazy_count_after_ten_thousand_exceptions_shrink_to_one() {
     assert!(grid.set_selection_expr(&GridSelectionExpr::all_except(1, [RowKey::Uint(42)])));
     for seat in [SeatId::PRIMARY, SeatId(2)] {
         assert_eq!(
-            grid.selected().cursor(seat).unwrap().anchor,
-            Some(RowKey::Uint(3))
+            grid.selected().cursor(seat).unwrap().anchor(),
+            Some(&RowKey::Uint(3))
         );
     }
     let check = |grid: &Grid| {
@@ -501,8 +501,8 @@ fn lazy_count_after_ten_thousand_exceptions_shrink_to_one() {
         }
     ));
     assert_eq!(
-        grid.selected().cursor(other).unwrap().range_head,
-        Some(RowKey::Uint(9998))
+        grid.selected().cursor(other).unwrap().range_head(),
+        Some(&RowKey::Uint(9998))
     );
     check(&grid);
 }

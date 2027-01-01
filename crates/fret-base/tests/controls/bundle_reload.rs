@@ -392,7 +392,7 @@ fn mod_ownership_conflict_rejects_reparenting_before_any_live_changes() {
     assert_eq!(scene.store.get(scene.paths[0]), Some(&rows));
     for (occupant, children) in nodes {
         assert!(occupant.is_live_in(&scene.tree));
-        assert_eq!(scene.tree.children(occupant.node), children);
+        assert_eq!(scene.tree.children(occupant.node()), children);
     }
     let delta = scene.base.take_delta();
     assert!(delta.ports.is_empty() && delta.parts.is_empty() && delta.cancelled.is_empty());

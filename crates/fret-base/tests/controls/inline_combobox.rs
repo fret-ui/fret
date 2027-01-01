@@ -690,12 +690,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        fret_core::semantics::SemanticActionRequest {
-            target: clear,
-            action: SemanticsActions::ACTIVATE,
-            semantics_id: clear_sem_id,
-            numeric: None,
-        },
+        fret_core::semantics::SemanticActionRequest::from_parts(
+            clear,
+            SemanticsActions::ACTIVATE,
+            clear_sem_id,
+            None,
+        ),
     );
     assert!(dispatch.edit_key.is_none());
     assert_eq!(store.get(chosen), Some(&UiValue::from("next")));
@@ -770,12 +770,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        fret_core::semantics::SemanticActionRequest {
-            target: input,
-            action: SemanticsActions::EXPAND,
-            semantics_id: input_sem_id,
-            numeric: None,
-        },
+        fret_core::semantics::SemanticActionRequest::from_parts(
+            input,
+            SemanticsActions::EXPAND,
+            input_sem_id,
+            None,
+        ),
     );
     base.flush(&mut tree, &mut store, &mut mounted).unwrap();
     layout(&mut tree);
@@ -793,12 +793,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        fret_core::semantics::SemanticActionRequest {
-            target: input,
-            action: SemanticsActions::COLLAPSE,
-            semantics_id: input_sem_id,
-            numeric: None,
-        },
+        fret_core::semantics::SemanticActionRequest::from_parts(
+            input,
+            SemanticsActions::COLLAPSE,
+            input_sem_id,
+            None,
+        ),
     );
     base.flush(&mut tree, &mut store, &mut mounted).unwrap();
     assert!(tree.layer_surface(content).is_none());

@@ -148,19 +148,63 @@ pub enum TextModifierUnit {
 /// width of the alpha ramp in that same space. Units outside `[start, end]` are unaffected.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextModifierRange {
-    /// Starting position of the affected interval in normalized text coordinates.
-    pub start: f32,
-    /// Ending position of the affected interval in normalized text coordinates.
-    pub end: f32,
-    /// Width of the fading edge in the same normalized coordinate space.
-    pub falloff: f32,
-    /// Reveal progress, from fully hidden at zero to fully visible at one.
-    pub progress: f32,
-    /// Unit used to locate glyphs within the normalized interval.
-    pub unit: TextModifierUnit,
+    pub(crate) start: f32,
+    pub(crate) end: f32,
+    pub(crate) falloff: f32,
+    pub(crate) progress: f32,
+    pub(crate) unit: TextModifierUnit,
 }
 
 impl TextModifierRange {
+    /// Specifies the affected interval, fade and reveal in the selected unit.
+    pub const fn new(
+        start: f32,
+        end: f32,
+        falloff: f32,
+        progress: f32,
+        unit: TextModifierUnit,
+    ) -> Self {
+        Self {
+            start,
+            end,
+            falloff,
+            progress,
+            unit,
+        }
+    }
+
+    /// Starting position of the affected interval in normalized text coordinates.
+    pub const fn start(&self) -> f32 {
+        self.start
+    }
+
+    /// Ending position of the affected interval in normalized text coordinates.
+    pub const fn end(&self) -> f32 {
+        self.end
+    }
+
+    /// Width of the fading edge in the same normalized coordinate space.
+    pub const fn falloff(&self) -> f32 {
+        self.falloff
+    }
+
+    /// Reveal progress, from fully hidden at zero to fully visible at one.
+    pub const fn progress(&self) -> f32 {
+        self.progress
+    }
+
+    /// Unit used to locate glyphs within the normalized interval.
+    pub const fn unit(&self) -> TextModifierUnit {
+        self.unit
+    }
+
+    /// Sets the progress.
+    #[must_use]
+    pub const fn with_progress(mut self, progress: f32) -> Self {
+        self.progress = progress;
+        self
+    }
+
     pub(super) fn alpha(self, position: f32) -> f32 {
         let Self {
             start,

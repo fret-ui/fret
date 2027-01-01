@@ -429,12 +429,12 @@ impl PaintOverlay for TimelineOverlay<'_> {
             && self
                 .panes
                 .dope_sheet
-                .is_some_and(|owner| owner.node == node);
+                .is_some_and(|owner| owner.node() == node);
         let curve = mode != TimelineMode::DopeSheet
             && self
                 .panes
                 .curve_editor
-                .is_some_and(|owner| owner.node == node);
+                .is_some_and(|owner| owner.node() == node);
         ((dope || curve) && valid_pane(bounds)).then_some(bounds)
     }
 
@@ -448,20 +448,20 @@ impl PaintOverlay for TimelineOverlay<'_> {
         if self
             .panes
             .dope_sheet
-            .is_some_and(|owner| owner.node == node && owner.is_live_in(tree))
+            .is_some_and(|owner| owner.node() == node && owner.is_live_in(tree))
         {
             self.renderer
                 .paint_dope_sheet(self.timeline, bounds, opacity, out);
         } else if self
             .panes
             .curve_editor
-            .is_some_and(|owner| owner.node == node && owner.is_live_in(tree))
+            .is_some_and(|owner| owner.node() == node && owner.is_live_in(tree))
         {
             let track_height = if self.timeline.mode() == TimelineMode::Split {
                 self.panes
                     .dope_sheet
                     .filter(|owner| owner.is_live_in(tree))
-                    .and_then(|owner| tree.bounds(owner.node))
+                    .and_then(|owner| tree.bounds(owner.node()))
                     .map_or(bounds.height, |pane| pane.height)
             } else {
                 bounds.height

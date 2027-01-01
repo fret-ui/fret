@@ -376,16 +376,15 @@ fn reopen_mid_exit(tree: &mut UiTree, root: NodeId, popup: NodeId) {
     let layer = Layer::new(popup, LayerKind::Popover);
     tree.set_exit_animation(
         popup,
-        Some(Arc::new(Animation {
-            tracks: vec![
+        Some(Arc::new(Animation::default().with(|animation| {
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Opacity,
                     vec![(0., 1.0.into()), (1., 0.0.into())],
                 )
                 .unwrap(),
-            ],
-            ..Default::default()
-        })),
+            ]
+        }))),
     );
     let old = tree
         .open_presentation(OpenPresentation::surface(root, layer))
@@ -863,7 +862,7 @@ pub(super) fn run_t09() {
     left.flush();
     let announced = left_a11y.pull(&left.ui.tree);
     assert_eq!(announced.len(), 1);
-    assert_eq!(announced[0].text, "1 result available");
+    assert_eq!(announced[0].text(), "1 result available");
     left.flush();
     assert!(left_a11y.pull(&left.ui.tree).is_empty());
 
@@ -949,7 +948,7 @@ pub(super) fn run_t09() {
     left.flush();
     let announced = left_a11y.pull(&left.ui.tree);
     assert_eq!(announced.len(), 1);
-    assert_eq!(announced[0].text, "1 result available");
+    assert_eq!(announced[0].text(), "1 result available");
     assert!(right_a11y.pull(&right.ui.tree).is_empty());
     assert!(right.ui.tree.focused().is_none());
 
@@ -1130,7 +1129,7 @@ pub(super) fn run_t09() {
     ));
     let right_b_announced = right_a11y.pull(&right.ui.tree);
     assert_eq!(right_b_announced.len(), 1, "{right_b_announced:?}");
-    assert_eq!(right_b_announced[0].text, "1 result available");
+    assert_eq!(right_b_announced[0].text(), "1 result available");
     let stamps_after_b = (
         right.ui.store.revision(rev_path),
         right.ui.store.revision(load_path),
@@ -1460,14 +1459,17 @@ pub(super) fn run_t09() {
     let stale_pin = left.request();
     let local_inbox = left.wakes.clone();
     let remote_inbox = right.wakes.clone();
-    let before = left.ui.wake_demand(left.clock.monotonic_ns).demand;
+    let before = left.ui.wake_demand(left.clock.monotonic_ns).demand();
     assert!(publisher.set("caption", "remote B".into()));
     // Only effective changes schedule a pane.
     assert!(!left.ui.store.has_pending_fallback());
     assert!(right.ui.store.has_pending_fallback());
     assert_eq!(local_inbox.load(Ordering::Relaxed), 0);
     assert_eq!(left.ui.store.sync_fallback(), 0);
-    assert_eq!(left.ui.wake_demand(left.clock.monotonic_ns).demand, before);
+    assert_eq!(
+        left.ui.wake_demand(left.clock.monotonic_ns).demand(),
+        before
+    );
     assert!(!left.ui.store.has_pending_fallback());
     assert_eq!(remote_inbox.load(Ordering::Relaxed), 1);
     right.flush();
@@ -1541,7 +1543,7 @@ pub(super) fn run_t09() {
         );
         assert!(!ui.store.has_pending_publication(&ui.tree));
         assert_eq!(
-            ui.wake_demand(clock.monotonic_ns).demand,
+            ui.wake_demand(clock.monotonic_ns).demand(),
             WakeDemand::Parked
         );
         assert!(ui.tree.pending_actions().is_empty());

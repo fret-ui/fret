@@ -160,12 +160,12 @@ impl CapturedPointer {
             && tree
                 .pointer_capture_for_device(self.device, self.id)
                 .is_some_and(|capture| {
-                    capture.target == self.owner.node && capture.button == PointerButton::Primary
+                    capture.target == self.owner.node() && capture.button == PointerButton::Primary
                 })
     }
 
     fn is_live(self, tree: &UiTree) -> bool {
-        let root = tree.interaction_root(self.owner.node);
+        let root = tree.interaction_root(self.owner.node());
         self.owner.is_live_in(tree)
             && tree.is_seat_stamp_live(self.seat)
             && tree.pointer_device_seat(self.device) == self.seat.seat
@@ -173,7 +173,7 @@ impl CapturedPointer {
             && tree.can_interact_for_seat(
                 root,
                 self.seat.seat,
-                self.owner.node,
+                self.owner.node(),
                 Interaction::Pointer,
             )
     }
@@ -186,7 +186,7 @@ impl CapturedPointer {
         // Core retires capture before returning a successful primary release.
         self.is_live(tree)
             && !response.suppressed
-            && response.target == Some(self.owner.node)
+            && response.target == Some(self.owner.node())
             && tree
                 .pointer_capture_for_device(self.device, self.id)
                 .is_none()
@@ -213,7 +213,8 @@ impl CapturedPointer {
 
     fn release(self, tree: &mut UiTree) {
         if self.has_token(tree) {
-            let _ = tree.release_pointer_capture_for_device(self.device, self.id, self.owner.node);
+            let _ =
+                tree.release_pointer_capture_for_device(self.device, self.id, self.owner.node());
         }
     }
 }
@@ -298,10 +299,9 @@ impl Workspace {
         let viewport = find(&primary, "viewport")?;
         primary.tree.set_texture_resource(
             viewport,
-            TextureResource {
-                resolution: Some(TextureResolution::Ready(scene::TEXTURE)),
-                ..Default::default()
-            },
+            TextureResource::default().with(|resource| {
+                resource.resolution = Some(TextureResolution::Ready(scene::TEXTURE))
+            }),
         )?;
         let outliner_parent = find(&primary, "outliner_mount")?;
         let hierarchy = Hierarchy::mount(&mut primary, outliner_parent, outliner, &mut document)?;
@@ -731,7 +731,7 @@ impl Workspace {
                     })
                     .filter_map(|scope| tree.scope_record(scope)?.logical_opener)
                     .filter(|opener| opener.is_live_in(tree))
-                    .find_map(|opener| classify(opener.node))
+                    .find_map(|opener| classify(opener.node()))
                 })
             })
             .unwrap_or(Focus::Scene)

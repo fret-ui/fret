@@ -136,12 +136,12 @@ pub fn inspect_text_contrast(input: TextContrastInput<'_>) -> Option<OracleFindi
     let (text, uniform) = match content {
         TextContent::Plain(text) => (text, true),
         TextContent::Rich(rich) => (
-            rich.text.as_str(),
-            !rich.spans.iter().any(|span| {
-                span.color.is_some()
-                    || span.background_color.is_some()
-                    || span.size.is_some()
-                    || span.weight.is_some()
+            rich.text().as_str(),
+            !rich.spans().iter().any(|span| {
+                span.color().is_some()
+                    || span.background_color().is_some()
+                    || span.size().is_some()
+                    || span.weight().is_some()
             }),
         ),
     };
@@ -160,7 +160,7 @@ pub fn inspect_text_contrast(input: TextContrastInput<'_>) -> Option<OracleFindi
     {
         return None;
     }
-    let sample = tree.box_model(node)?.content.intersection(viewport)?;
+    let sample = tree.box_model(node)?.content().intersection(viewport)?;
     let ratio = paint.ratio(
         node,
         uniform

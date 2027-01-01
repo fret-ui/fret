@@ -356,11 +356,11 @@ fn index(id: SurfaceId) -> usize {
 
 impl PaintOverlay for Editor {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
-        (node == self.panes[self.painting].target.node).then_some(bounds)
+        (node == self.panes[self.painting].target.node()).then_some(bounds)
     }
     fn paint(&mut self, tree: &UiTree, ctx: PaintOverlayContext, out: &mut DrawList) {
         let pane = &mut self.panes[self.painting];
-        if ctx.node == pane.target.node
+        if ctx.node == pane.target.node()
             && let Some(target) = pane.binding.canvas(tree)
             && let Ok(p) = self.session.pane_projection(pane.id)
         {
@@ -416,7 +416,7 @@ impl Editor {
         let s = &mut self.session;
         if let Some(owner) = self.gesture
             && s.active_pane() == pane.id
-            && !owner.owns(tree, pane.target.node)
+            && !owner.owns(tree, pane.target.node())
         {
             self.gesture = None;
             pane.hover = None;
@@ -428,13 +428,13 @@ impl Editor {
         }
         if self.input.captured_pointer(s).is_none() || s.active_pane() == pane.id {
             s.activate_pane(pane.id)?;
-            if let Some(rect) = tree.bounds(pane.target.node)
+            if let Some(rect) = tree.bounds(pane.target.node())
                 && rect.width > 0.
                 && rect.height > 0.
                 && s.viewport().canvas_px != (rect.width, rect.height)
             {
                 if let Some(owner) = self.gesture.take() {
-                    owner.release(tree, pane.target.node);
+                    owner.release(tree, pane.target.node());
                     pane.hover = None;
                     self.input.cancel(s)?;
                     self.wake_peer[i] = true;
@@ -449,7 +449,7 @@ impl Editor {
             publish_tools(s, pane.keys, store);
         }
         if pane.dirty {
-            tree.mark_dirty(pane.target.node, DirtyFlags::PAINT);
+            tree.mark_dirty(pane.target.node(), DirtyFlags::PAINT);
             pane.dirty = false;
         }
         Ok(())
@@ -473,7 +473,7 @@ impl Editor {
             if s.active_pane() != pane.id {
                 return Ok((false, None));
             }
-            if !owner.owns(&ui.tree, target.node) {
+            if !owner.owns(&ui.tree, target.node()) {
                 self.gesture = None;
                 pane.hover = None;
                 self.input.cancel(s)?;
@@ -491,12 +491,12 @@ impl Editor {
         } else {
             let inside = |point: [f32; 2]| {
                 ui.tree
-                    .visual_bounds(target.node)
+                    .visual_bounds(target.node())
                     .is_some_and(|r| r.contains(point[0], point[1]))
             };
             match *event {
                 InputEvent::KeyDown { .. }
-                    if ui.tree.focused_for_seat(seat) == Some(target.node) => {}
+                    if ui.tree.focused_for_seat(seat) == Some(target.node()) => {}
                 InputEvent::Wheel { point, delta, .. }
                 | InputEvent::TrackpadScroll { point, delta, .. }
                     if delta[1] != 0.
@@ -545,7 +545,7 @@ impl Editor {
             Ok(outcome) => outcome,
             Err(error) => {
                 if let Some(owner) = self.gesture.take() {
-                    owner.release(&mut ui.tree, target.node);
+                    owner.release(&mut ui.tree, target.node());
                 }
                 pane.hover = None;
                 self.refresh(i)?;
@@ -558,7 +558,7 @@ impl Editor {
                 if let InputEvent::PointerDown { id, button, .. } = *event {
                     let spec = PointerCapture {
                         id,
-                        target: target.node,
+                        target: target.node(),
                         button,
                         pointer_lock: false,
                         cancel_on_escape: true,
@@ -578,9 +578,11 @@ impl Editor {
                                 token,
                             });
                         } else {
-                            let _ =
-                                ui.tree
-                                    .release_pointer_capture_for_device(device, id, target.node);
+                            let _ = ui.tree.release_pointer_capture_for_device(
+                                device,
+                                id,
+                                target.node(),
+                            );
                         }
                     }
                 }
@@ -591,7 +593,7 @@ impl Editor {
             }
             CaptureEffect::Release(_) => {
                 if let Some(owner) = self.gesture.take() {
-                    owner.release(&mut ui.tree, target.node);
+                    owner.release(&mut ui.tree, target.node());
                 }
                 if !matches!(event, InputEvent::PointerUp { .. }) {
                     pane.hover = None;
@@ -600,10 +602,10 @@ impl Editor {
             _ => {}
         }
         if outcome.consumed && matches!(event, InputEvent::PointerDown { .. }) {
-            let _ = ui.tree.set_focus_for_seat(ui.root, seat, target.node);
+            let _ = ui.tree.set_focus_for_seat(ui.root, seat, target.node());
         }
         if let Some(cursor) = outcome.cursor {
-            ui.tree.node_mut(target.node)?.set_cursor(Some(cursor))?;
+            ui.tree.node_mut(target.node())?.set_cursor(Some(cursor))?;
         }
         if outcome.consumed || blur {
             s.break_history_coalescing();

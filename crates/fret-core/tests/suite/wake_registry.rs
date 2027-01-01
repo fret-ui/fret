@@ -12,11 +12,11 @@ fn a_frame_request_wakes_only_its_presenting_surface_immediately() {
     tree.request_anim_frame(child);
     assert!(!tree.has_dirty_visuals());
     assert_eq!(
-        tree.surface_wake_demand(other, 42).demand,
+        tree.surface_wake_demand(other, 42).demand(),
         WakeDemand::Parked
     );
     assert_eq!(
-        tree.surface_wake_demand(surface, 42).demand,
+        tree.surface_wake_demand(surface, 42).demand(),
         WakeDemand::OneShotDeadline { deadline_ns: 42 },
     );
     assert!(!tree.admit_anim_frame_requests(other));
@@ -24,7 +24,7 @@ fn a_frame_request_wakes_only_its_presenting_surface_immediately() {
     assert!(tree.has_dirty_surface_visuals(surface));
     assert!(!tree.has_anim_frame_request());
     assert_eq!(
-        tree.surface_wake_demand(surface, 42).demand,
+        tree.surface_wake_demand(surface, 42).demand(),
         WakeDemand::Parked
     );
 }
@@ -45,10 +45,10 @@ fn wake_leases_merge_by_surface_and_retire_with_their_occupant() {
 
     let timer = tree.acquire_wake_lease(a, Some(occupant), WakeReason::Toast, first);
     let background = tree.acquire_wake_lease(a, None, WakeReason::Custom("refresh"), later);
-    assert_eq!(tree.surface_wake_demand(a, 100).demand, first);
-    assert_eq!(tree.surface_wake_demand(b, 100).demand, Parked);
+    assert_eq!(tree.surface_wake_demand(a, 100).demand(), first);
+    assert_eq!(tree.surface_wake_demand(b, 100).demand(), Parked);
     assert!(tree.update_wake_lease(timer, ContinuousFrame));
-    assert_eq!(tree.surface_wake_demand(a, 100).demand, ContinuousFrame);
+    assert_eq!(tree.surface_wake_demand(a, 100).demand(), ContinuousFrame);
     let snapshot = tree.wake_leases(a).find(|item| item.id() == timer).unwrap();
     assert_eq!(snapshot.lease().owner(), Some(occupant));
     assert_eq!(snapshot.lease().surface_root(), a);
@@ -59,7 +59,7 @@ fn wake_leases_merge_by_surface_and_retire_with_their_occupant() {
     assert!(!tree.update_wake_lease(timer, ContinuousFrame));
     assert!(!tree.release_wake_lease(timer));
     assert_eq!(tree.wake_leases(a).count(), 1);
-    assert_eq!(tree.surface_wake_demand(a, 100).demand, later);
+    assert_eq!(tree.surface_wake_demand(a, 100).demand(), later);
 
     let invalid =
         tree.acquire_wake_lease(a, Some(occupant), WakeReason::Controller, ContinuousFrame);
@@ -74,9 +74,9 @@ fn wake_leases_merge_by_surface_and_retire_with_their_occupant() {
 
     assert!(tree.remove_subtree(node));
     assert!(!tree.update_wake_lease(current, ContinuousFrame));
-    assert_eq!(tree.surface_wake_demand(a, 100).demand, later);
+    assert_eq!(tree.surface_wake_demand(a, 100).demand(), later);
     assert!(tree.remove_subtree(a));
     assert!(!tree.release_wake_lease(background));
     assert!(tree.wake_leases(a).next().is_none());
-    assert_eq!(tree.surface_wake_demand(a, 100).demand, Parked);
+    assert_eq!(tree.surface_wake_demand(a, 100).demand(), Parked);
 }

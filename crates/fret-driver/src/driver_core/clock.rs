@@ -79,15 +79,12 @@ fn idle_driver_wakeup_advances_existing_real_tracks_to_the_deadline() {
     for node in [real, sim] {
         tree.set_animation(
             node,
-            Some(Animation {
-                delay: 0.5,
-                ..Default::default()
-            }),
+            Some(Animation::default().with(|animation| animation.delay = 0.5)),
         );
     }
     let _ = tree.tick_animations_domains_for_frame(1, 0.0, 0.0);
     assert_eq!(
-        tree.surface_wake_demand(real, 0).demand,
+        tree.surface_wake_demand(real, 0).demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 500_000_000
         }

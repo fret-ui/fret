@@ -28,12 +28,12 @@ pub(super) fn editor_provenance(
     path: PathId,
 ) -> Option<EditorSubmitProvenance> {
     if !editor.is_live_in(tree)
-        || !is_secret_editor(tree, editor.node)
+        || !is_secret_editor(tree, editor.node())
         || store.privacy(path) != Some(PathPrivacy::Secret)
     {
         return None;
     }
-    let edit = tree.text_edit(editor.node)?;
+    let edit = tree.text_edit(editor.node())?;
     if store.secret_str(path)? != edit.draft() {
         return None;
     }

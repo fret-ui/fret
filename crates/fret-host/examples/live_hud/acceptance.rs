@@ -852,7 +852,7 @@ fn verify_inspector(
         .snapshot(SnapshotMode::Public)
         .nodes()
         .iter()
-        .any(|node| node.id == panel)
+        .any(|node| node.id() == panel)
     {
         return Err("inspector leaked into the public snapshot".into());
     }
@@ -930,12 +930,12 @@ fn verify_inspector(
         .into_nodes()
         .into_iter()
         .find(|node| {
-            node.semantics.label.as_deref() == Some("hud.status")
-                && std::iter::successors(Some(node.id), |&node| hud.tree.parent(node))
+            node.semantics().label.as_deref() == Some("hud.status")
+                && std::iter::successors(Some(node.id()), |&node| hud.tree.parent(node))
                     .any(|node| node == panel)
         })
         .ok_or("HUD status path missing from Store view")?;
-    click(hud, row.id, now)?;
+    click(hud, row.id(), now)?;
     frame(hud)?;
     let draft = inspector_control(hud, "store_draft")?;
     replace_text(hud, draft, "DevTools edit", now)?;

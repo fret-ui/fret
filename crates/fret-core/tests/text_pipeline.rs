@@ -65,27 +65,12 @@ fn optical_sizing_tracks_size_clamps_and_respects_explicit_settings() {
 fn rich_size_and_variation_ranges_resolve_optical_size_independently() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "222".into(),
-            spans: vec![
-                TextSpan {
-                    range: 0..1,
-                    size: Some(14.0),
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: 1..3,
-                    size: Some(32.0),
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: 2..3,
-                    font_variations: Some([(*b"opsz", 14.0)].into_iter().collect()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("222".into()).with_spans(vec![
+                TextSpan::new(0..1).with_size(Some(14.0)),
+                TextSpan::new(1..3).with_size(Some(32.0)),
+                TextSpan::new(2..3)
+                    .with_font_variations(Some([(*b"opsz", 14.0)].into_iter().collect())),
+            ]))),
         NodeStyle::default(),
     );
     let mut cache = TextLayoutCache::new();

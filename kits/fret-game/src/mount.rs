@@ -71,12 +71,12 @@ struct SlotText {
 
 impl SlotText {
     fn is_current(&self, tree: &UiTree, value: &str) -> bool {
-        matches!(tree.text_content(self.occupant.node), Some(TextContent::Plain(current)) if current == value)
+        matches!(tree.text_content(self.occupant.node()), Some(TextContent::Plain(current)) if current == value)
     }
 
     fn write(&self, tree: &mut UiTree, value: SmolStr) {
         if tree
-            .set_text_decorative_fixed(self.occupant.node, value)
+            .set_text_decorative_fixed(self.occupant.node(), value)
             .is_ok()
         {
             self.written.store(true, Ordering::Relaxed);
@@ -108,8 +108,8 @@ impl MarkerPaint {
         if !slot.carrier.is_live_in(tree) || !text.occupant.is_live_in(tree) {
             return;
         }
-        let pin = slot.carrier.node;
-        let glyph = text.occupant.node;
+        let pin = slot.carrier.node();
+        let glyph = text.occupant.node();
         let Some(previous) = Self::read(tree, pin, glyph) else {
             return;
         };
@@ -179,7 +179,7 @@ impl PaintParts {
                 resolve(shield)?,
             ];
             let opacity =
-                [fills[2], fills[3]].map(|part| authored_opacity(mounted, store, part.node));
+                [fills[2], fills[3]].map(|part| authored_opacity(mounted, store, part.node()));
             return Ok(Self::Fills(fills, opacity));
         }
         let projects_text =
@@ -219,7 +219,7 @@ impl PaintParts {
                         written: AtomicBool::new(false),
                         is_glyph: spec.tag == WORLD_MARKERS.tag,
                         baseline: if spec.tag == WORLD_MARKERS.tag {
-                            tree.text_content(occupant.node)
+                            tree.text_content(occupant.node())
                                 .map(|text| SmolStr::new(text.as_str()))
                                 .unwrap_or_default()
                         } else {
@@ -232,7 +232,7 @@ impl PaintParts {
             let marker = text
                 .as_ref()
                 .filter(|text| text.is_glyph)
-                .and_then(|text| MarkerPaint::read(tree, node, text.occupant.node));
+                .and_then(|text| MarkerPaint::read(tree, node, text.occupant.node()));
             slots.push(SlotPart {
                 marker,
                 index,
@@ -274,12 +274,12 @@ impl PaintParts {
             };
             if !retained && part.is_live_in(tree) {
                 paint(tree, part, Affine2d::IDENTITY, opacity);
-                tree.clear_state_attr_channel(part.node, channel);
+                tree.clear_state_attr_channel(part.node(), channel);
                 if let Some(hidden) = hidden {
-                    tree.set_aria_hidden(part.node, hidden);
+                    tree.set_aria_hidden(part.node(), hidden);
                 }
                 if projects_semantics {
-                    tree.set_control_semantics(part.node, None);
+                    tree.set_control_semantics(part.node(), None);
                 }
             }
         };
@@ -295,9 +295,9 @@ impl PaintParts {
                 if next.is_none() {
                     for fill in &fills[..2] {
                         if fill.is_live_in(tree)
-                            && let Some(edge) = fill_edge(tree, fill.node)
+                            && let Some(edge) = fill_edge(tree, fill.node())
                         {
-                            let rtl = tree.resolved_layout_direction(fill.node) == Direction::Rtl;
+                            let rtl = tree.resolved_layout_direction(fill.node()) == Direction::Rtl;
                             project_edge(tree, edge, 0., 0., rtl);
                         }
                     }
@@ -327,7 +327,7 @@ impl PaintParts {
                     if label.is_live_in(tree)
                         && !(next.is_some() && occupants.get(&label).is_some_and(|part| part.label))
                     {
-                        tree.set_paint_transform(label.node, None);
+                        tree.set_paint_transform(label.node(), None);
                     }
                 }
                 for text in slots.iter().filter_map(|slot| slot.text.as_ref()) {
@@ -345,11 +345,11 @@ impl PaintParts {
                         continue;
                     }
                     if text.is_glyph {
-                        tree.set_paint_transform(text.occupant.node, None);
+                        tree.set_paint_transform(text.occupant.node(), None);
                     }
                     if written {
                         let _ = tree
-                            .set_text_decorative_fixed(text.occupant.node, text.baseline.clone());
+                            .set_text_decorative_fixed(text.occupant.node(), text.baseline.clone());
                     }
                 }
             }
@@ -530,14 +530,14 @@ impl GameHudMount {
         mounted: &MountedBundle,
         delta: &MountDelta,
     ) -> Result<(), HudMountError> {
-        if self.root.tree != tree.id()
+        if self.root.tree() != tree.id()
             || self.store != store.id()
             || self.instance != mounted.root_instance()
             || mounted.tree_id() != tree.id()
         {
             return Err(HudMountError::WrongMount);
         }
-        let node = self.root.node;
+        let node = self.root.node();
         let Some(root) = tree
             .occupant_id(node)
             .filter(|_| mounted.is_live_node(node) && mounted.tag(node) == Some(self.spec.tag))
@@ -610,7 +610,7 @@ impl GameHudMount {
 
     /// Releases these controller-owned projections, including any parts still in the tree.
     pub fn detach(&mut self, tree: &mut UiTree) {
-        if self.root.tree == tree.id() {
+        if self.root.tree() == tree.id() {
             let channel = self.projector.channel();
             if let Some(parts) = self.paint_parts.take() {
                 parts.release(tree, channel, None, &mut self.slot_occupants, self.spec);
@@ -637,7 +637,7 @@ impl GameHudMount {
             .chain(&delta.reordered)
             .chain(&delta.parts_changed)
             .copied()
-            .any(|node| is_descendant_of(tree, node, self.root.node))
+            .any(|node| is_descendant_of(tree, node, self.root.node()))
     }
 
     /// Samples after the initial layout (or a resize) so the paint carriers have their extents.
@@ -659,12 +659,12 @@ impl GameHudMount {
             sample.preview_span(),
             [0.0, sample.shield],
         ];
-        let rtl = tree.resolved_layout_direction(self.root.node) == Direction::Rtl;
+        let rtl = tree.resolved_layout_direction(self.root.node()) == Direction::Rtl;
         for (fill, fraction, limit) in [
             (fills[0], sample.current, sample.ghost_trail),
             (fills[1], sample.ghost_trail, 1.0),
         ] {
-            if let Some(edge) = fill_edge(tree, fill.node) {
+            if let Some(edge) = fill_edge(tree, fill.node()) {
                 project_edge(tree, edge, fraction, limit, rtl);
             }
         }
@@ -675,7 +675,7 @@ impl GameHudMount {
             (opacity[1] == 0.0).then_some(1.0),
         ]) {
             let start_x = if rtl { 1.0 - end } else { start };
-            let width = tree.local_bounds(part.node).unwrap_or_default().width;
+            let width = tree.local_bounds(part.node()).unwrap_or_default().width;
             paint(
                 tree,
                 part,
@@ -684,17 +684,17 @@ impl GameHudMount {
             );
         }
         let mut projection = Projection::default();
-        projection.semantics.numeric = Some(SemanticsNumeric {
-            value: f64::from(sample.current) * 100.0,
-            min: 0.0,
-            max: 100.0,
-            step: 0.0,
-        });
+        projection.semantics.numeric = Some(SemanticsNumeric::new(
+            f64::from(sample.current) * 100.0,
+            0.0,
+            100.0,
+            0.0,
+        ));
         self.projector.project_part(
             tree,
             &self.parts,
             self.spec.projections(),
-            self.root.node,
+            self.root.node(),
             None,
             projection,
         )
@@ -712,7 +712,7 @@ impl GameHudMount {
         let Some(PaintParts::Slots(slots)) = self.live_parts(tree) else {
             return false;
         };
-        let Some(tape) = tree.bounds(self.root.node) else {
+        let Some(tape) = tree.bounds(self.root.node()) else {
             return false;
         };
         let channel = self.projector.channel();
@@ -720,7 +720,7 @@ impl GameHudMount {
             if !slot.carrier.is_live_in(tree) {
                 continue;
             }
-            let node = slot.carrier.node;
+            let node = slot.carrier.node();
             let marker = markers.get(slot.index).copied().flatten();
             tree.set_aria_hidden(node, marker.is_none());
             let Some(marker) = marker else {
@@ -827,7 +827,7 @@ impl GameHudMount {
         for slot in slots {
             if let Some(sample) = pool.project(slot.index) {
                 let [tx, ty] = tree
-                    .transform(slot.carrier.node)
+                    .transform(slot.carrier.node())
                     .unwrap_or_default()
                     .translate;
                 paint(
@@ -838,10 +838,10 @@ impl GameHudMount {
                 );
                 let desired_critical = sample.event().critical().then_some("true");
                 if slot.carrier.is_live_in(tree)
-                    && tree.state_attr(slot.carrier.node, "data-critical") != desired_critical
+                    && tree.state_attr(slot.carrier.node(), "data-critical") != desired_critical
                 {
                     let _ = tree.set_state_attr(
-                        slot.carrier.node,
+                        slot.carrier.node(),
                         channel,
                         "data-critical",
                         desired_critical,
@@ -860,10 +860,11 @@ impl GameHudMount {
                 paint(tree, slot.carrier, Affine2d::IDENTITY, Some(0.0));
                 if slot.carrier.is_live_in(tree)
                     && tree
-                        .state_attr(slot.carrier.node, "data-critical")
+                        .state_attr(slot.carrier.node(), "data-critical")
                         .is_some()
                 {
-                    let _ = tree.set_state_attr(slot.carrier.node, channel, "data-critical", None);
+                    let _ =
+                        tree.set_state_attr(slot.carrier.node(), channel, "data-critical", None);
                 }
             }
         }
@@ -910,7 +911,7 @@ impl GameHudMount {
                 };
                 let formatted = std::str::from_utf8(&buf[..valid_len]).unwrap_or("");
                 let value = tree
-                    .control_semantics(slot.carrier.node)
+                    .control_semantics(slot.carrier.node())
                     .and_then(|semantics| semantics.label.as_ref())
                     .filter(|label| label.as_str() == formatted)
                     .cloned()
@@ -942,12 +943,12 @@ impl GameHudMount {
         let palette = self
             .marker_palette
             .filter(|part| part.is_live_in(tree))
-            .and_then(|part| tree.style(part.node));
+            .and_then(|part| tree.style(part.node()));
         for slot in slots {
             if !slot.carrier.is_live_in(tree) {
                 continue;
             }
-            let node = slot.carrier.node;
+            let node = slot.carrier.node();
             let marker = markers.get(slot.index).copied().flatten();
             let indicator = marker.and_then(|m| match m.placement() {
                 WorldMarkerPlacement::Onscreen(_) => None,
@@ -1008,7 +1009,7 @@ impl GameHudMount {
             if let Some(text) = &slot.text
                 && text.occupant.is_live_in(tree)
             {
-                let glyph = text.occupant.node;
+                let glyph = text.occupant.node();
                 let angle = indicator.map_or(0., |edge| edge.angle_rad())
                     - tree.transform(glyph).unwrap_or_default().rotation;
                 let (sin, cos) = angle.sin_cos();
@@ -1024,8 +1025,8 @@ impl GameHudMount {
                 );
             }
             if let Some(label) = slot.label.filter(|label| label.is_live_in(tree)) {
-                let rect = tree.local_bounds(label.node).unwrap_or_default();
-                let viewport = tree.local_bounds(self.root.node).unwrap_or_default();
+                let rect = tree.local_bounds(label.node()).unwrap_or_default();
+                let viewport = tree.local_bounds(self.root.node()).unwrap_or_default();
                 let left = (x - rect.width * 0.5).clamp(0., (viewport.width - rect.width).max(0.));
                 let gap = cy + 4.;
                 let top = if y > viewport.height * 0.5 {
@@ -1035,7 +1036,7 @@ impl GameHudMount {
                 };
                 let top = top.clamp(0., (viewport.height - rect.height).max(0.));
                 tree.set_paint_transform(
-                    label.node,
+                    label.node(),
                     Some(Affine2d::translation([
                         left - x + cx - rect.x,
                         top - y + cy - rect.y,
@@ -1072,7 +1073,7 @@ impl GameHudMount {
         };
         for slot in slots {
             let (transform, opacity) =
-                sample(tree, slot.index, slot.carrier.node).unwrap_or((Affine2d::IDENTITY, 0.0));
+                sample(tree, slot.index, slot.carrier.node()).unwrap_or((Affine2d::IDENTITY, 0.0));
             paint(tree, slot.carrier, transform, Some(opacity));
         }
         true
@@ -1108,23 +1109,22 @@ fn project_feed_slot(
     active: bool,
     label: Option<SmolStr>,
 ) {
-    tree.set_aria_hidden(part.node, !active);
+    tree.set_aria_hidden(part.node(), !active);
     let (status, opacity) = if active {
         ("active", 1.0)
     } else {
         ("vacant", 0.0)
     };
     paint(tree, part, Affine2d::IDENTITY, Some(opacity));
-    if tree.state_attr(part.node, "data-state") != Some(status) {
-        let _ = tree.set_state_attr(part.node, channel, "data-state", Some(status));
+    if tree.state_attr(part.node(), "data-state") != Some(status) {
+        let _ = tree.set_state_attr(part.node(), channel, "data-state", Some(status));
     }
     tree.set_control_semantics(
-        part.node,
-        (!active || label.is_some()).then_some(ControlSemantics {
-            inert: !active,
-            label,
-            ..ControlSemantics::default()
-        }),
+        part.node(),
+        (!active || label.is_some()).then_some(ControlSemantics::default().with(|semantics| {
+            semantics.inert = !active;
+            semantics.label = label;
+        })),
     );
 }
 
@@ -1132,9 +1132,9 @@ fn paint(tree: &mut UiTree, part: OccupantId, transform: Affine2d, opacity: Opti
     if !part.is_live_in(tree) {
         return;
     }
-    tree.set_paint_transform(part.node, Some(transform));
+    tree.set_paint_transform(part.node(), Some(transform));
     if let Some(opacity) = opacity
-        && let Ok(mut node) = tree.node_mut(part.node)
+        && let Ok(mut node) = tree.node_mut(part.node())
     {
         let _ = node.set_opacity(opacity);
     }
@@ -1182,16 +1182,16 @@ impl CastProgressMount {
         if !self.bar.is_live_in(tree) || !self.fill.is_live_in(tree) {
             return false;
         }
-        let Some(mut semantics) = tree.authored_semantics(self.bar.node).cloned() else {
+        let Some(mut semantics) = tree.authored_semantics(self.bar.node()).cloned() else {
             return false;
         };
         let Some(numeric) = semantics.numeric.as_mut() else {
             return false;
         };
-        numeric.value = f64::from(unit(fraction)) * 100.0;
-        meter_scale(tree, self.fill.node, fraction)
+        *numeric = numeric.with_value(f64::from(unit(fraction)) * 100.0);
+        meter_scale(tree, self.fill.node(), fraction)
             && tree
-                .node_mut(self.bar.node)
+                .node_mut(self.bar.node())
                 .and_then(|mut bar| bar.set_semantics(Some(semantics)))
                 .is_ok()
     }
@@ -1240,7 +1240,7 @@ impl<K: PartialEq> AuraTimerMount<K> {
         // Keep the serial on the retained node, independent of the local aura key.
         let generation = smol_str::format_smolstr!("{}", fret_core::TransactionId::allocate().0);
         let channel = tree.intern_state_attr_channel("game.aura-timer");
-        tree.set_state_attr(timer.node, channel, Self::GENERATION, Some(&generation));
+        tree.set_state_attr(timer.node(), channel, Self::GENERATION, Some(&generation));
         Some(Self {
             key,
             timer,
@@ -1272,8 +1272,9 @@ impl<K: PartialEq> AuraTimerMount<K> {
             || duration <= 0.0
             || !remaining.is_finite()
             || !self.timer.is_live_in(tree)
-            || tree.is_exiting_snapshot(self.timer.node)
-            || tree.state_attr(self.timer.node, Self::GENERATION) != Some(self.generation.as_str())
+            || tree.is_exiting_snapshot(self.timer.node())
+            || tree.state_attr(self.timer.node(), Self::GENERATION)
+                != Some(self.generation.as_str())
             || !self.sweep.is_live_in(tree)
             || !self
                 .digits
@@ -1283,7 +1284,7 @@ impl<K: PartialEq> AuraTimerMount<K> {
         {
             return false;
         }
-        if !meter_scale(tree, self.sweep.node, remaining / duration) {
+        if !meter_scale(tree, self.sweep.node(), remaining / duration) {
             return false;
         }
         let tenths = (f64::from(remaining) * 10.0)
@@ -1293,16 +1294,16 @@ impl<K: PartialEq> AuraTimerMount<K> {
             for (digits, divisor) in self.digits.iter().zip([1000, 100, 10, 1]) {
                 let select = |n: u16| {
                     (divisor <= 10 || n >= divisor)
-                        .then(|| digits[usize::from(n / divisor % 10)].node)
+                        .then(|| digits[usize::from(n / divisor % 10)].node())
                 };
                 let old = self.displayed.and_then(select);
                 let new = select(tenths);
                 if self.displayed.is_none() {
                     // A structural rebind can reuse stacks with a previous sample still visible.
                     for digit in digits {
-                        if let Ok(mut node) = tree.node_mut(digit.node) {
+                        if let Ok(mut node) = tree.node_mut(digit.node()) {
                             let _ =
-                                node.set_opacity(if Some(digit.node) == new { 1.0 } else { 0.0 });
+                                node.set_opacity(if Some(digit.node()) == new { 1.0 } else { 0.0 });
                         }
                     }
                 } else if old != new {
@@ -1357,12 +1358,12 @@ impl HoldProgressMount {
             return false;
         }
         let Some(progress) = tree
-            .state_attr(self.trigger.node, "data-progress")
+            .state_attr(self.trigger.node(), "data-progress")
             .and_then(|value| value.parse::<f32>().ok())
         else {
             return false;
         };
-        fret_base::BaseRuntime::project_hold_fill(tree, self.fill.node, progress)
+        fret_base::BaseRuntime::project_hold_fill(tree, self.fill.node(), progress)
     }
 }
 

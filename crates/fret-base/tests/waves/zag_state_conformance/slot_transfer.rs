@@ -181,7 +181,7 @@ fn slot_transfer_gamepad_pick_preview_drop_and_cancel_preserve_typed_keys() {
     let picked = scene.tree.semantic_node(source).unwrap();
     assert_eq!(picked.pressed, Some(true));
     assert_eq!(picked.description.as_deref(), Some("Picked up"));
-    assert_eq!(announcements.pull(&scene.tree)[0].text, "Item picked up");
+    assert_eq!(announcements.pull(&scene.tree)[0].text(), "Item picked up");
     assert_eq!(scene.tree.state_attr(source, "data-picked"), Some("true"));
     assert_trigger(&mut scene, "picked", seat, UiValue::I64(7));
 
@@ -196,7 +196,7 @@ fn slot_transfer_gamepad_pick_preview_drop_and_cancel_preserve_typed_keys() {
 
     assert!(scene.send(confirm(seat)).consumed);
     assert_trigger(&mut scene, "moved", seat, payload);
-    assert_eq!(announcements.pull(&scene.tree)[0].text, "Item dropped");
+    assert_eq!(announcements.pull(&scene.tree)[0].text(), "Item dropped");
     let after = scene.tree.semantic_node(source).unwrap();
     assert_eq!(after.pressed, Some(false));
     assert_eq!(after.description, None);
@@ -269,12 +269,12 @@ fn slot_transfer_localizes_live_messages_and_refreshes_the_active_description() 
     );
     let picked = cursor.pull(&scene.tree);
     assert_eq!(picked.len(), 1);
-    assert_eq!(picked[0].text, "Objet pris");
-    assert_eq!(picked[0].priority, LiveRegion::Polite);
+    assert_eq!(picked[0].text(), "Objet pris");
+    assert_eq!(picked[0].priority(), LiveRegion::Polite);
     assert!(scene.send(cancel(seat)).consumed);
     let cancelled = cursor.pull(&scene.tree);
     assert_eq!(cancelled.len(), 1);
-    assert_eq!(cancelled[0].text, "Transfert annulé");
+    assert_eq!(cancelled[0].text(), "Transfert annulé");
 
     for (rejected, expected) in [(true, "Dépôt refusé"), (false, "Objet déposé")] {
         focus(&mut scene, seat, source);
@@ -295,10 +295,7 @@ fn slot_transfer_localizes_live_messages_and_refreshes_the_active_description() 
         assert!(scene.send(confirm(seat)).consumed);
         let messages = cursor.pull(&scene.tree);
         assert_eq!(
-            messages
-                .iter()
-                .map(|msg| msg.text.as_str())
-                .collect::<Vec<_>>(),
+            messages.iter().map(|msg| msg.text()).collect::<Vec<_>>(),
             ["Objet pris", expected]
         );
         assert!(
@@ -323,7 +320,7 @@ fn slot_transfer_localizes_live_messages_and_refreshes_the_active_description() 
     );
     focus(&mut scene, seat, source);
     assert!(scene.send(confirm(seat)).consumed);
-    assert_eq!(cursor.pull(&scene.tree)[0].text, "Item picked up");
+    assert_eq!(cursor.pull(&scene.tree)[0].text(), "Item picked up");
 }
 
 #[test]
@@ -455,7 +452,7 @@ fn slot_transfer_releases_drag_capture_and_projection_on_escape_and_rekey() {
         assert_eq!(after.pressed, Some(false));
         assert_eq!(after.description, None);
         assert_eq!(
-            announcements.pull(&scene.tree).last().unwrap().text,
+            announcements.pull(&scene.tree).last().unwrap().text(),
             "Transfer cancelled"
         );
         assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), None);
@@ -538,12 +535,12 @@ fn slot_transfer_semantic_drop_cancels_a_recycled_source_with_the_same_node_and_
     assert!(scene.tree.retire_occupant(source).is_some());
     assert_eq!(scene.node("source"), source);
     assert!(!occupant.is_live_in(&scene.tree));
-    let request = SemanticActionRequest {
-        semantics_id: scene.tree.semantics_id(text),
-        target: text,
-        action: SemanticsActions::ACTIVATE,
-        numeric: None,
-    };
+    let request = SemanticActionRequest::from_parts(
+        text,
+        SemanticsActions::ACTIVATE,
+        scene.tree.semantics_id(text),
+        None,
+    );
     let result = scene.base.dispatch_semantic_detailed(
         &mut scene.tree,
         &mut scene.store,
@@ -657,7 +654,7 @@ fn slot_transfer_projects_host_refusal_and_can_retry_after_it_clears() {
         assert!(scene.send(confirm(seat)).consumed);
         assert_trigger(&mut scene, "cancelled", seat, UiValue::I64(7));
         assert_eq!(
-            announcements.pull(&scene.tree).last().unwrap().text,
+            announcements.pull(&scene.tree).last().unwrap().text(),
             "Drop rejected"
         );
         assert_eq!(
@@ -701,7 +698,7 @@ fn slot_transfer_blur_clears_accessible_pickup_state() {
     assert_eq!(after.pressed, Some(false));
     assert_eq!(after.description, None);
     assert_eq!(
-        announcements.pull(&scene.tree).last().unwrap().text,
+        announcements.pull(&scene.tree).last().unwrap().text(),
         "Transfer cancelled"
     );
 }
@@ -736,7 +733,7 @@ fn tap_picks_once_after_release_and_a_second_tap_drops() {
         messages
             .pull(&scene.tree)
             .iter()
-            .map(|m| m.text.as_str())
+            .map(|m| m.text())
             .collect::<Vec<_>>(),
         ["Item picked up"]
     );

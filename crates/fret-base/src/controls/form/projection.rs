@@ -148,7 +148,7 @@ impl FormBehavior {
             Self::Group(_) | Self::PinInput(_) => None,
         };
         for (node, part) in std::iter::once((control.root, None))
-            .chain(input_projection.map(|(_, target)| (target.node, Some(INPUT))))
+            .chain(input_projection.map(|(_, target)| (target.node(), Some(INPUT))))
             .chain(error.map(|node| (node, Some(ERROR))))
         {
             let mut projection = status.projection();

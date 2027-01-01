@@ -31,7 +31,7 @@ impl BaseRuntime {
         selection: Option<MenuSelection>,
     ) -> Option<EditKey> {
         let selection = selection?;
-        if self.floating.opening(tree, selection.opening.root().node) != Some(selection.opening) {
+        if self.floating.opening(tree, selection.opening.root().node()) != Some(selection.opening) {
             return None;
         }
         self.close_menu_chain(
@@ -524,7 +524,7 @@ impl BaseRuntime {
 
     fn menu_close_is_current(&self, tree: &UiTree, close: &MenuClose) -> bool {
         close.dismiss.is_none_or(|intent| {
-            self.part_owner(intent.dismissal.opening.root().node)
+            self.part_owner(intent.dismissal.opening.root().node())
                 .and_then(|owner| self.controls.get(owner.control))
                 .is_some_and(|control| intent.is_current(tree, control.generation))
         }) && close.steps.iter().all(|&step| {
@@ -535,7 +535,7 @@ impl BaseRuntime {
 
     pub(super) fn abort_menu_close(&mut self, tree: &mut UiTree, close: MenuClose) {
         if let Some(intent) = close.dismiss {
-            let root = intent.dismissal.opening.root().node;
+            let root = intent.dismissal.opening.root().node();
             if let Some(owner) = self.part_owner(root)
                 && self.floating.opening(tree, root) == Some(intent.dismissal.opening)
                 && !intent.is_current(tree, self.controls[owner.control].generation)

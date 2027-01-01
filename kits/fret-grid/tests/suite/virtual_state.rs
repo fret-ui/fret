@@ -137,8 +137,8 @@ fn interleaved_shift_navigation_uses_each_seats_own_range() {
             let cursor = grid.selected().cursor(seat).unwrap();
             assert_eq!(
                 (
-                    cursor.anchor.as_ref().and_then(RowKey::as_str),
-                    cursor.range_head.as_ref().and_then(RowKey::as_str)
+                    cursor.anchor().and_then(RowKey::as_str),
+                    cursor.range_head().and_then(RowKey::as_str)
                 ),
                 (Some(anchor), Some(head))
             );
@@ -177,8 +177,7 @@ fn shift_range_uses_live_disabled_state_and_reanchors_in_presentation_order() {
         grid.selected()
             .cursor(SeatId::PRIMARY)
             .unwrap()
-            .anchor
-            .as_ref()
+            .anchor()
             .and_then(RowKey::as_str),
         Some("c")
     );
@@ -193,8 +192,7 @@ fn shift_range_uses_live_disabled_state_and_reanchors_in_presentation_order() {
         grid.selected()
             .cursor(SeatId::PRIMARY)
             .unwrap()
-            .anchor
-            .as_ref()
+            .anchor()
             .and_then(RowKey::as_str),
         Some("c")
     );
@@ -540,14 +538,14 @@ fn passive_scroll_does_not_reveal_or_settle_a_stale_focus_request() {
     assert_eq!(grid.scroll_offset(), [180.0; 2]);
     assert_eq!(
         grid.node(&GridSlot::Item("last".into())),
-        Some(original.node)
+        Some(original.node())
     );
     assert_eq!(active(&tree, owner), None);
 
     grid.scroll_to([0.0; 2]);
     sync(&mut grid, &mut tree, owner);
     grid.settle_focus(&mut tree);
-    assert_eq!(grid.node(&slot), Some(original.node));
+    assert_eq!(grid.node(&slot), Some(original.node()));
     assert!(!original.is_live_in(&tree));
     assert_eq!(tree.focused(), Some(owner));
     assert_eq!(grid.selection_cursor(), None);
@@ -707,8 +705,7 @@ fn shrinking_and_canceling_a_marquee_preserves_pre_gesture_selection() {
         grid.selected()
             .cursor(seat)
             .unwrap()
-            .anchor
-            .as_ref()
+            .anchor()
             .and_then(RowKey::as_str),
         Some("first")
     );
@@ -1019,8 +1016,8 @@ fn resize_preserves_keyed_range_and_focus_in_flow_and_matrix() {
         assert!(grid.select_item(&"k06".into(), shift()));
         assert_selected(&grid, &["k02", "k03", "k04", "k05", "k06"]);
         assert_eq!(
-            grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor,
-            Some("k02".into())
+            grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor(),
+            Some(&"k02".into())
         );
     }
 }
@@ -1112,8 +1109,8 @@ fn scrolling_marquee_recycles_origin_and_rejects_reassigned_device_in_flow_and_m
             if reassign {
                 assert_selected(&grid, &["k02"]);
                 assert_eq!(
-                    grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor,
-                    Some("k02".into())
+                    grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor(),
+                    Some(&"k02".into())
                 );
             } else {
                 assert_selected(

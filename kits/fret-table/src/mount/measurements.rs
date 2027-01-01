@@ -113,7 +113,7 @@ impl MountedTable {
                 .reduce(f32::max);
             if let Some(height) = height {
                 let chrome = tree.layout_box_model(node).map_or(0.0, |boxes| {
-                    (boxes.border.height - boxes.content.height).max(0.0)
+                    (boxes.border().height - boxes.content().height).max(0.0)
                 });
                 let height = if height + chrome > 0.0 {
                     height + chrome

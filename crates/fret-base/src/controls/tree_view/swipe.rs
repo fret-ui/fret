@@ -220,7 +220,7 @@ impl BaseRuntime {
         };
         let Some(swipe) = rows.swipe.as_ref().filter(|swipe| {
             swipe.lease.matches_input(input.pointer_route())
-                && swipe.lease.owner().node == capture.target
+                && swipe.lease.owner().node() == capture.target
                 && !swipe
                     .lease
                     .is_stale_termination(input.tree, input.pointer_route())

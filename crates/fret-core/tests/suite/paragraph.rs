@@ -211,21 +211,19 @@ fn oversized_graphemes_retain_every_source_byte() {
         p.collect_semantic_runs([8.0, 2.0], &mut runs);
         assert_eq!(runs.len(), if len == 257 { 1 } else { 2 });
         assert_eq!(
-            runs.iter()
-                .map(|r| &value[r.bytes.clone()])
-                .collect::<String>(),
+            runs.iter().map(|r| &value[r.bytes()]).collect::<String>(),
             value
         );
         assert!(
             runs.iter()
-                .flat_map(|r| &r.lengths)
+                .flat_map(|r| r.lengths())
                 .copied()
                 .map(usize::from)
                 .eq(value.chars().map(char::len_utf8))
         );
         assert!(
             runs.iter()
-                .flat_map(|r| &r.widths)
+                .flat_map(|r| r.widths())
                 .skip(1)
                 .all(|&w| w == 0.0)
         );
@@ -450,7 +448,7 @@ fn collapsed_spaces_preserve_source_coordinates_without_allocating() {
     );
     let mut runs = vec![];
     p.collect_semantic_runs([0.; 2], &mut runs);
-    assert_eq!(runs.last().unwrap().bytes.end, 4);
+    assert_eq!(runs.last().unwrap().bytes().end, 4);
     let width = Some(p.width() * 0.7);
     p.reflow_width(width, Alignment::Start, 0.);
     reference.reflow_width(width, Alignment::Start, 0.);

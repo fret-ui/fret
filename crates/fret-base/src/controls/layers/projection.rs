@@ -126,10 +126,10 @@ impl Layers {
 
     fn retained_inside_wrapper(tree: &UiTree, wrapper: NodeId, prev: OccupantId) -> bool {
         prev.is_live_in(tree)
-            && prev.node != wrapper
-            && within(tree, prev.node, wrapper)
-            && !Self::is_display_contents(tree, prev.node)
-            && !std::iter::successors(Some(prev.node), |&node| {
+            && prev.node() != wrapper
+            && within(tree, prev.node(), wrapper)
+            && !Self::is_display_contents(tree, prev.node())
+            && !std::iter::successors(Some(prev.node()), |&node| {
                 (node != wrapper).then(|| tree.parent(node)).flatten()
             })
             .any(|node| tree.layers().is_layer_root(node))
@@ -148,7 +148,7 @@ impl Layers {
         if let Some(prev) = retained
             && Self::retained_inside_wrapper(tree, part_node, prev)
         {
-            return prev.node;
+            return prev.node();
         }
         if is_trigger
             && let Some(wrapped) = self
@@ -158,9 +158,9 @@ impl Layers {
                         .then(|| Self::first_focusable_descendant(tree, part_node, true))
                         .flatten()
                 })
-            && Self::is_laid_out_node(tree, wrapped.node)
+            && Self::is_laid_out_node(tree, wrapped.node())
         {
-            return wrapped.node;
+            return wrapped.node();
         }
         if let Some(live) = find_in_subtree(tree, part_node, |node| {
             if tree.layers().is_layer_root(node) || !tree.is_available(node) {
@@ -178,9 +178,9 @@ impl Layers {
         // instead of falling back to the Display::Contents wrapper.
         if is_trigger
             && let Some(structural) = Self::first_focusable_descendant(tree, part_node, false)
-            && !Self::is_display_contents(tree, structural.node)
+            && !Self::is_display_contents(tree, structural.node())
         {
-            return structural.node;
+            return structural.node();
         }
         find_in_subtree(tree, part_node, |node| {
             if tree.layers().is_layer_root(node) {
@@ -294,7 +294,7 @@ impl Layers {
                 tree,
                 content,
                 if trigger_wrapper {
-                    self.wrapped_trigger.map(|target| target.node)
+                    self.wrapped_trigger.map(|target| target.node())
                 } else {
                     control.part(TRIGGER)
                 }
@@ -476,11 +476,11 @@ impl BaseRuntime {
                 .filter(|&id| match &self.controls[id].behavior {
                     Behavior::Layers(layers) => layers
                         .wrapped_trigger
-                        .is_some_and(|target| target.node == anchor && target.is_live_in(tree)),
+                        .is_some_and(|target| target.node() == anchor && target.is_live_in(tree)),
                     Behavior::Collection(collection) => {
                         collection.is_palette()
                             && collection.wrapped_trigger().is_some_and(|target| {
-                                target.node == anchor && target.is_live_in(tree)
+                                target.node() == anchor && target.is_live_in(tree)
                             })
                     }
                     _ => false,
@@ -554,7 +554,7 @@ impl BaseRuntime {
             }
             if let Some(target) = next
                 && (previous != Some(target)
-                    || !self.wrapped_popup_matches_current(tree, target.node))
+                    || !self.wrapped_popup_matches_current(tree, target.node()))
             {
                 self.reproject_wrapped_popup(tree, target, Some(id));
             }
@@ -579,15 +579,15 @@ impl BaseRuntime {
             return;
         }
         if let Some(owner) = self
-            .part_owner(target.node)
+            .part_owner(target.node())
             .map(|owner| owner.control)
-            .or_else(|| self.control(target.node))
+            .or_else(|| self.control(target.node()))
             .filter(|&owner| Some(owner) != except)
         {
             self.project_synced_control(tree, owner);
         } else {
-            tree.set_control_semantics(target.node, None);
-            self.project_decorator_anchor(tree, target.node);
+            tree.set_control_semantics(target.node(), None);
+            self.project_decorator_anchor(tree, target.node());
         }
     }
 
@@ -656,7 +656,7 @@ impl BaseRuntime {
                     && !layers.hover_kind()
                     && layers
                         .wrapped_trigger
-                        .is_some_and(|wrapped| wrapped.node == anchor && wrapped.is_live_in(tree))
+                        .is_some_and(|wrapped| wrapped.node() == anchor && wrapped.is_live_in(tree))
                     && !tree
                         .semantic_flags(layer.root)
                         .intersects(Flags::HIDDEN | Flags::DISABLED)
@@ -711,7 +711,7 @@ impl BaseRuntime {
                     if matches!(btn.spec.kind, ControlKind::Button | ControlKind::HoldButton)
                         && owner.part == TRIGGER
                         && collection.wrapped_trigger().is_some_and(|wrapped| {
-                            wrapped.node == anchor && wrapped.is_live_in(tree)
+                            wrapped.node() == anchor && wrapped.is_live_in(tree)
                         })
                     {
                         return true;
@@ -744,11 +744,11 @@ impl BaseRuntime {
                 .filter(|&id| match &self.controls[id].behavior {
                     Behavior::Layers(layers) => layers
                         .wrapped_trigger
-                        .is_some_and(|target| target.node == anchor && target.is_live_in(tree)),
+                        .is_some_and(|target| target.node() == anchor && target.is_live_in(tree)),
                     Behavior::Collection(collection) => {
                         collection.is_palette()
                             && collection.wrapped_trigger().is_some_and(|target| {
-                                target.node == anchor && target.is_live_in(tree)
+                                target.node() == anchor && target.is_live_in(tree)
                             })
                     }
                     _ => false,
@@ -818,27 +818,26 @@ impl BaseRuntime {
         let existing_label = tree
             .control_semantics(anchor)
             .and_then(|sem| sem.label.clone());
-        let next = fret_core::semantics::ControlSemantics {
-            role: primary.role,
-            actions: primary.actions | activatable(extra_activate),
-            numeric: primary.numeric,
-            pressed: primary.pressed,
-            orientation: primary.orientation,
-            active_descendant: primary.active_descendant,
-            live: primary.live,
-            level: primary.level,
-            position_in_set: primary.position_in_set,
-            size_of_set: primary.size_of_set,
-            multiselectable: primary.multiselectable,
-            properties: primary.properties,
-            label: existing_label,
-            controls,
-            has_popup: Some(HasPopup::Dialog),
-            aria_disabled: primary.flags.contains(Flags::DISABLED),
-            owned,
-            state,
-            ..Default::default()
-        };
+        let next = fret_core::semantics::ControlSemantics::default().with(|semantics| {
+            semantics.role = primary.role;
+            semantics.actions = primary.actions | activatable(extra_activate);
+            semantics.numeric = primary.numeric;
+            semantics.pressed = primary.pressed;
+            semantics.orientation = primary.orientation;
+            semantics.active_descendant = primary.active_descendant;
+            semantics.live = primary.live;
+            semantics.level = primary.level;
+            semantics.position_in_set = primary.position_in_set;
+            semantics.size_of_set = primary.size_of_set;
+            semantics.multiselectable = primary.multiselectable;
+            semantics.properties = primary.properties;
+            semantics.label = existing_label;
+            semantics.controls = controls;
+            semantics.has_popup = Some(HasPopup::Dialog);
+            semantics.aria_disabled = primary.flags.contains(Flags::DISABLED);
+            semantics.owned = owned;
+            semantics.state = state;
+        });
         tree.set_control_semantics(anchor, Some(next));
     }
 }

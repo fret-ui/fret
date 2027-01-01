@@ -519,7 +519,10 @@ export component App() {
         let semantic = tree.authored_semantics(node).unwrap();
         let range = semantic.numeric.unwrap();
         assert_eq!(semantic.role, SemanticsRole::ProgressIndicator);
-        assert_eq!((range.min, range.value, range.max), (5.0, expected, 50.0));
+        assert_eq!(
+            (range.min(), range.value(), range.max()),
+            (5.0, expected, 50.0)
+        );
         assert_eq!(
             semantic.properties.as_ref().unwrap().valuetext.as_deref(),
             Some("Working")

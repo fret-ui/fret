@@ -1374,7 +1374,7 @@ export component Main() {
     );
     assert_eq!(
         tree.surface_wake_demand(root, elapsed_ms * 1_000_000)
-            .demand,
+            .demand(),
         fret_core::WakeDemand::Parked
     );
 
@@ -1401,7 +1401,7 @@ export component Main() {
     );
     assert_eq!(
         tree.surface_wake_demand(root, elapsed_ms * 1_000_000)
-            .demand,
+            .demand(),
         fret_core::WakeDemand::Parked,
         "tree must reach WakeDemand::Parked immediately after all 6 collections settle"
     );

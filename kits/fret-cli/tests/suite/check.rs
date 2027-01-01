@@ -850,7 +850,10 @@ fn skins_apply_through_a_reexported_part_and_forwarded_root_props() {
         fret_render::Color::from_srgb8(0x12, 0x34, 0x56, 0xff)
     );
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 80.0])));
-    assert_eq!(tree.layout_box_model(forwarded).unwrap().border.width, 32.0);
+    assert_eq!(
+        tree.layout_box_model(forwarded).unwrap().border().width,
+        32.0
+    );
 }
 
 #[test]

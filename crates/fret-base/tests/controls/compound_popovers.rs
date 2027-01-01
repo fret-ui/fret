@@ -63,12 +63,7 @@ fn semantic_activate(
         store,
         surface,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target,
-            semantics_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(target, SemanticsActions::ACTIVATE, semantics_id, None),
     )
 }
 

@@ -457,7 +457,7 @@ fn publish_virtual_viewport_summary(
     let mut focused_row: Option<(usize, fret_core::NodeId)> = None;
     let mut rows_hash = 0x517c_c1b7_2722_0a95_u64;
     summary.visit_mounted_rows(|index, _, row_node| {
-        let occ = tree.occupant_id(row_node).map_or(0, |id| id.epoch.get());
+        let occ = tree.occupant_id(row_node).map_or(0, |id| id.epoch().get());
         rows_hash = mix_u64(rows_hash, index as u64);
         rows_hash = mix_u64(rows_hash, occ);
         rows_hash = mix_u64(rows_hash, tree.semantics_id(row_node));
@@ -470,12 +470,12 @@ fn publish_virtual_viewport_summary(
     });
     let mut children_hash = 0x2545_f491_4f6c_dd1d_u64;
     for &child in tree.children(container) {
-        let occ = tree.occupant_id(child).map_or(0, |id| id.epoch.get());
+        let occ = tree.occupant_id(child).map_or(0, |id| id.epoch().get());
         children_hash = mix_u64(children_hash, occ);
         children_hash = mix_u64(children_hash, tree.semantics_id(child));
     }
     let visible = summary.visible();
-    let owner_occ = tree.occupant_id(container).map_or(0, |id| id.epoch.get());
+    let owner_occ = tree.occupant_id(container).map_or(0, |id| id.epoch().get());
     let focus_hash = focused_row.map_or(0, |(idx, node)| {
         mix_u64(idx as u64 + 1, tree.semantics_id(node))
     });

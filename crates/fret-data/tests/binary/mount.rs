@@ -569,7 +569,7 @@ fn verified_bundle_row_pool_reuses_slots_and_revokes_old_occupants() {
     )
     .unwrap();
     let reused = pool.slot_token(&3).unwrap();
-    assert_eq!(reused.occupant().node, retired.occupant().node);
+    assert_eq!(reused.occupant().node(), retired.occupant().node());
     assert_ne!(reused.generation, retired.generation);
     assert!(!pool.accepts_slot_token_in(&tree, retired));
     let path = pool.row_path(&3, "label").unwrap();
@@ -584,6 +584,6 @@ fn verified_bundle_row_pool_reuses_slots_and_revokes_old_occupants() {
     );
     assert_eq!(
         tree.children(container),
-        [survivor.occupant().node, reused.occupant().node]
+        [survivor.occupant().node(), reused.occupant().node()]
     );
 }

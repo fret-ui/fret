@@ -828,10 +828,7 @@ fn fit_flips_then_measures_at_the_anchor_width_and_available_height() {
     assert_eq!(placed.available_size, [300.0, 92.0]);
     assert_eq!(
         placed.arrow,
-        Some(ArrowLayout {
-            offset: 56.0,
-            edge: PlacementSide::Below,
-        })
+        Some(ArrowLayout::new(56.0, PlacementSide::Below))
     );
     assert_eq!(tree.visual_bounds(popup), Some(placed.bounds));
     measured_widths.dedup();
@@ -886,13 +883,12 @@ fn fit_caps_menu_scrollports_without_stretching_short_content() {
                 surface,
                 layer(menu, LayerKind::Menu).with(|layer| {
                     layer.anchor = Some(anchor);
-                    layer.placement = Some(Placement {
-                        side,
-                        margin: 10.0,
-                        gap: 5.0,
-                        adjustments: Fit::SLIDE_Y,
-                        ..Placement::default()
-                    });
+                    layer.placement = Some(Placement::default().with(|placement| {
+                        placement.side = side;
+                        placement.margin = 10.0;
+                        placement.gap = 5.0;
+                        placement.adjustments = Fit::SLIDE_Y;
+                    }));
                     layer.placement_size = fit;
                 }),
             ))
@@ -968,10 +964,7 @@ fn clipped_anchor_changes_flip_and_available_space_but_keeps_its_width() {
         layer(popup, LayerKind::Menu).with(|layer| {
             layer.anchor = Some(anchor);
             layer.hide_when_detached = true;
-            layer.placement = Some(Placement {
-                gap: 5.0,
-                ..Placement::default()
-            });
+            layer.placement = Some(Placement::default().with(|placement| placement.gap = 5.0));
             layer.placement_size =
                 PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN;
         }),
@@ -1044,10 +1037,8 @@ fn point_alignment_uses_panel_direction_inside_mixed_direction_surfaces() {
                 surface,
                 layer(popup, LayerKind::Menu).with(|layer| {
                     layer.placement_target = Some(PlacementTarget::Point([120.0, 40.0]));
-                    layer.placement = Some(Placement {
-                        align,
-                        ..Placement::default()
-                    });
+                    layer.placement =
+                        Some(Placement::default().with(|placement| placement.align = align));
                 }),
             ))
             .unwrap();
@@ -1074,10 +1065,9 @@ fn anchored_rtl_start_aligns_to_the_right_edge_and_points_toward_the_anchor() {
         surface,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
-            layer.placement = Some(Placement {
-                align: PlacementAlign::Start,
-                ..Placement::default()
-            });
+            layer.placement = Some(
+                Placement::default().with(|placement| placement.align = PlacementAlign::Start),
+            );
         }),
     ))
     .unwrap();
@@ -1095,9 +1085,9 @@ fn anchored_rtl_start_aligns_to_the_right_edge_and_points_toward_the_anchor() {
     );
     assert_eq!(tree.state_attr(popup, "data-align"), Some("start"));
     let arrow = placed.arrow.unwrap();
-    assert_eq!(arrow.edge, PlacementSide::Above);
+    assert_eq!(arrow.edge(), PlacementSide::Above);
     assert_eq!(
-        placed.bounds.x + arrow.offset,
+        placed.bounds.x + arrow.offset(),
         trigger.x + trigger.width / 2.0
     );
 
@@ -1109,7 +1099,9 @@ fn anchored_rtl_start_aligns_to_the_right_edge_and_points_toward_the_anchor() {
         })
         .unwrap();
     assert_eq!(
-        tree.world_affine(popup).unwrap().point([arrow.offset, 0.0]),
+        tree.world_affine(popup)
+            .unwrap()
+            .point([arrow.offset(), 0.0]),
         [trigger.x + trigger.width / 2.0, placed.bounds.y]
     );
 }
@@ -1123,11 +1115,10 @@ fn projected_arrow_and_pivot_follow_the_final_flipped_and_slid_rect() {
         surface,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(trigger);
-            layer.placement = Some(Placement {
-                gap: 4.0,
-                margin: 8.0,
-                ..Placement::default()
-            });
+            layer.placement = Some(Placement::default().with(|placement| {
+                placement.gap = 4.0;
+                placement.margin = 8.0;
+            }));
         }),
     ))
     .unwrap();
@@ -1145,10 +1136,7 @@ fn projected_arrow_and_pivot_follow_the_final_flipped_and_slid_rect() {
     assert_eq!(placed.available_size, [184.0, 103.0]);
     assert_eq!(
         placed.arrow,
-        Some(ArrowLayout {
-            offset: 54.0,
-            edge: PlacementSide::Below,
-        })
+        Some(ArrowLayout::new(54.0, PlacementSide::Below))
     );
     assert_eq!(tree.state_attr(popup, "data-side"), Some("top"));
     assert_eq!(tree.state_attr(popup, "data-align"), Some("end"));
@@ -1178,7 +1166,7 @@ fn projected_arrow_and_pivot_follow_the_final_flipped_and_slid_rect() {
     tree.reconcile_pointer_hover(surface);
     let clamped = tree.layer_placement(popup).unwrap();
     assert_eq!(clamped.bounds, placed.bounds);
-    assert_eq!(clamped.arrow.unwrap().offset, 60.0);
+    assert_eq!(clamped.arrow.unwrap().offset(), 60.0);
     assert_eq!(
         tree.visual_bounds(popup),
         Some(Rect::new(162.0, 91.0, 30.0, 20.0))
@@ -1223,10 +1211,8 @@ fn placement_channels_follow_open_exit_and_live_reconfiguration() {
     assert!(tree.state_attr_matches(popup, "data-side", Some("controller")));
 
     let new_side = popover.with(|layer| {
-        layer.placement = Some(Placement {
-            side: PlacementSide::Right,
-            ..Placement::default()
-        });
+        layer.placement =
+            Some(Placement::default().with(|placement| placement.side = PlacementSide::Right));
     });
     assert!(tree.update_open_layer(surface, new_side).unwrap());
     assert_eq!(tree.layer_placement(popup), None);
@@ -1295,10 +1281,7 @@ fn authored_origins_override_the_placement_pivot_without_rewriting_motion_channe
     .unwrap();
     tree.set_animation(
         popup,
-        Some(Animation {
-            tracks: vec![origin_x],
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| animation.tracks = vec![origin_x])),
     );
     let _ = tree.tick_animations(0.25);
     assert_eq!(tree.transform(popup).unwrap().origin, [0.25, 0.5]);
@@ -1569,10 +1552,7 @@ fn clicking_a_popover_can_take_focus_from_a_non_modal_trap() {
     let popup = boxed(&mut tree, None, Rect::new(35.0, 35.0, 40.0, 40.0));
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     assert!(tree.set_focus_in(root, inside));
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -1926,10 +1906,9 @@ fn menu_chain_exit_retains_ending_layers_until_they_settle() {
             tree.set_event_actions(panel, &[(EventKind::AnimationEnd, action)]);
             tree.set_exit_animation(
                 panel,
-                Some(std::sync::Arc::new(Animation {
-                    duration,
-                    ..Animation::default()
-                })),
+                Some(std::sync::Arc::new(
+                    Animation::default().with(|animation| animation.duration = duration),
+                )),
             );
             tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
                 surface,
@@ -2436,10 +2415,7 @@ fn positioned_popover_uses_measured_content_and_follows_scroll_transform_and_res
         root,
         layer(popup, LayerKind::Popover).with(|layer| {
             layer.anchor = Some(anchor);
-            layer.placement = Some(Placement {
-                gap: 5.0,
-                ..Default::default()
-            });
+            layer.placement = Some(Placement::default().with(|placement| placement.gap = 5.0));
         }),
     ))
     .unwrap();
@@ -2510,30 +2486,27 @@ fn positioned_popover_uses_measured_content_and_follows_scroll_transform_and_res
 fn placement_can_flip_both_axes_and_fit_with_a_margin_and_cross_alignment() {
     let area = Rect::new(-100.0, 15.0, 100.0, 80.0);
     let anchor = Rect::new(-20.0, 70.0, 10.0, 10.0);
-    let fit = Placement {
-        side: PlacementSide::Right,
-        margin: 5.0,
-        gap: 2.0,
-        ..Default::default()
-    };
+    let fit = Placement::default().with(|placement| {
+        placement.side = PlacementSide::Right;
+        placement.margin = 5.0;
+        placement.gap = 2.0;
+    });
     assert_eq!(
         compute_placement(anchor, [20.0, 30.0], area, fit),
         (Rect::new(-42.0, 50.0, 20.0, 30.0), PlacementSide::Left)
     );
-    let centered = Placement {
-        align: PlacementAlign::Center,
-        adjustments: Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_X | Fit::RESIZE_Y,
-        ..fit
-    };
+    let centered = fit.with(|placement| {
+        placement.align = PlacementAlign::Center;
+        placement.adjustments = Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_X | Fit::RESIZE_Y;
+    });
     let (rect, side) = compute_placement(anchor, [180.0, 120.0], area, centered);
     assert_eq!(side, PlacementSide::Right);
     assert_eq!(rect, Rect::new(-95.0, 20.0, 90.0, 70.0));
-    let aligned = Placement {
-        side: PlacementSide::Below,
-        align: PlacementAlign::End,
-        adjustments: Fit::empty(),
-        ..fit
-    };
+    let aligned = fit.with(|placement| {
+        placement.side = PlacementSide::Below;
+        placement.align = PlacementAlign::End;
+        placement.adjustments = Fit::empty();
+    });
     assert_eq!(
         compute_placement(anchor, [20.0, 10.0], area, aligned).0,
         Rect::new(-30.0, 82.0, 20.0, 10.0)
@@ -2548,21 +2521,15 @@ fn tooltip_waits_through_jitter_transfers_warm_and_cancels_without_stealing_hove
     let b = boxed(&mut tree, Some(root), Rect::new(45.0, 0.0, 50.0, 22.0));
     let popup_a = boxed(&mut tree, None, Rect::new(0.0, 0.0, 45.0, 20.0));
     let popup_b = boxed(&mut tree, None, Rect::new(0.0, 0.0, 50.0, 20.0));
-    tree.set_tooltip(
-        a,
-        Some(Tooltip {
-            dwell_seconds: 0.5,
-            ..Tooltip::new(popup_a)
-        }),
-    )
-    .unwrap();
+    tree.set_tooltip(a, Some(Tooltip::new(popup_a).with_dwell_seconds(0.5)))
+        .unwrap();
     tree.set_tooltip(b, Some(Tooltip::new(popup_b))).unwrap();
     assert!(!tree.has_active_animations());
     let mv = PointerPhase::Move([12.0, 0.0]);
     let hovered = |tree: &UiTree, id| tree.pseudo_state(id).contains(PseudoState::HOVERED);
     send(&mut tree, root, mv, [5.0, 5.0]);
     assert_eq!(
-        tree.surface_wake_demand(root, 1_000_000_000).demand,
+        tree.surface_wake_demand(root, 1_000_000_000).demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 1_500_000_000
         }
@@ -2572,7 +2539,7 @@ fn tooltip_waits_through_jitter_transfers_warm_and_cancels_without_stealing_hove
     assert!(!tree.tick_tooltips(root, 0.375));
     send(&mut tree, root, mv, [13.0, 5.0]);
     assert_eq!(
-        tree.surface_wake_demand(root, 1_675_000_000).demand,
+        tree.surface_wake_demand(root, 1_675_000_000).demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 1_800_000_000
         }
@@ -2761,15 +2728,16 @@ fn modal_scrim_follows_entrance_exit_and_swipe_presence() {
     };
     let lower_layer = layer(lower, 0.25, 4.0);
     let mut upper_layer = layer(upper, 0.75, 12.0);
-    let animation = |from, to| Animation {
-        tracks: vec![
-            KeyframeTrack::new(
-                MotionProperty::Opacity,
-                vec![(0.0, UiValue::I64(from)), (1.0, UiValue::I64(to))],
-            )
-            .unwrap(),
-        ],
-        ..Animation::default()
+    let animation = |from, to| {
+        Animation::default().with(|animation| {
+            animation.tracks = vec![
+                KeyframeTrack::new(
+                    MotionProperty::Opacity,
+                    vec![(0.0, UiValue::I64(from)), (1.0, UiValue::I64(to))],
+                )
+                .unwrap(),
+            ]
+        })
     };
     let mut text = TextLayoutCache::new();
     let mut cache = PaintCache::new();
@@ -2903,10 +2871,8 @@ fn floating_exit_cannot_return_an_evicted_ticket_or_restart_the_displaced_parent
         let surface = boxed(&mut tree, None, bounds);
         let parent = boxed(&mut tree, Some(surface), bounds);
         let child = boxed(&mut tree, None, bounds);
-        let animation = std::sync::Arc::new(Animation {
-            duration: 1.,
-            ..Default::default()
-        });
+        let animation =
+            std::sync::Arc::new(Animation::default().with(|animation| animation.duration = 1.));
         tree.set_exit_animation(parent, Some(animation.clone()));
         tree.set_exit_animation(child, Some(animation));
         tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(

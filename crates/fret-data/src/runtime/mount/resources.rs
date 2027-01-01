@@ -332,10 +332,7 @@ impl BackgroundImage {
         );
         tree.set_node_themed_background(
             node,
-            fret_core::ThemedBackground {
-                image: Some(template),
-                ..Default::default()
-            },
+            fret_core::ThemedBackground::new(None, Some(template)),
         );
     }
 }
@@ -368,7 +365,7 @@ impl NodeTextures {
 
 impl TextureBinding {
     fn refresh(&mut self, tree: &mut UiTree, store: &DataStore) -> bool {
-        let node = self.occupant.node;
+        let node = self.occupant.node();
         let Some(kind) = tree.kind(node) else {
             return false;
         };

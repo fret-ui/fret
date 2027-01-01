@@ -373,12 +373,12 @@ export component Main() {
     let target = PlacementTarget::Point([30.0, 25.0]);
     let layer = Layer::new(popup, LayerKind::Persistent)
         .with(|layer| layer.placement_target = Some(target));
-    let mut request = OpenPresentation::portal_panel(
+    let request = OpenPresentation::portal_panel(
         host,
         layer,
         tree.capture_presentation_seat(SeatId::PRIMARY),
-    );
-    request.source = PresentationSource::DomainHit(&hit);
+    )
+    .with_source(PresentationSource::DomainHit(&hit));
     let opening = tree.open_presentation(request).unwrap();
     tree.layout(layout());
     assert_eq!(tree.opening_id(popup), Some(opening));

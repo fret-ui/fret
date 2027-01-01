@@ -1356,7 +1356,7 @@ fn exit_watchers_receive_one_final_boundary_state_per_transition() {
     assert_eq!(
         pending
             .iter()
-            .map(|change| change.state)
+            .map(|change| change.state())
             .collect::<Vec<_>>(),
         [exiting, final_state]
     );
@@ -1698,15 +1698,8 @@ fn projected_outline_and_shadow_keep_the_leaf_theme() {
     assert!(tree.set_node_text_leaf_options(
         fill,
         TextLeafPayload::default().with(|payload| {
-            payload.text_outline = Some(TextOutline {
-                width: 2.,
-                color: token_ink(),
-            });
-            payload.text_shadow = Some(TextShadow {
-                offset: [1., 1.],
-                blur: 0.,
-                color: token_ink(),
-            });
+            payload.text_outline = Some(TextOutline::new(2., token_ink()));
+            payload.text_shadow = Some(TextShadow::new([1., 1.], 0., token_ink()));
         })
     ));
     let mut text = TextLayoutCache::new();

@@ -511,7 +511,7 @@ export component Scene() {
     for (label, expected) in [("Position X", 3.), ("Position Y", 6.), ("Position Z", 9.)] {
         let input = only(&ui, Finder::Label(label));
         assert_eq!(
-            ui.tree.semantic_node(input).unwrap().numeric.unwrap().value,
+            ui.tree.semantic_node(input).unwrap().numeric.unwrap().value(),
             expected,
             "{label}"
         );

@@ -449,7 +449,7 @@ impl BaseRuntime {
             .branch_hovers
             .iter()
             .copied()
-            .filter(|entry| entry.surface.node == surface && entry.is_eligible_in(tree))
+            .filter(|entry| entry.surface.node() == surface && entry.is_eligible_in(tree))
             .last();
         if !focused {
             menu.branch_hovers.clear_surface(surface);
@@ -463,7 +463,7 @@ impl BaseRuntime {
                     .is_some_and(|hit| trigger.is_some_and(|trigger| within(tree, hit, trigger)))
             };
             menu.branch_hovers.retain_live(tree, |entry, _| {
-                entry.surface.node == surface && in_branch(entry.contact)
+                entry.surface.node() == surface && in_branch(entry.contact)
             });
             for contact in tree
                 .pointer_contacts_in(surface)
@@ -624,7 +624,7 @@ impl BaseRuntime {
                 .menu_switch_at(
                     tree,
                     (surface, seat, contact),
-                    rest.opening.root().node,
+                    rest.opening.root().node(),
                     hit,
                 )
                 .filter(|(_, target)| matches!(target.scope, MenuSwitchScope::Bar(_)));
@@ -666,7 +666,7 @@ impl BaseRuntime {
             && self.open_menu_content(tree, id).is_some()
             && matches!(&self.controls[id].behavior, Behavior::Menus(menu)
                 if !menu.closing && menu.branch_hovers.is_empty())
-            && self.floating.opening(tree, leave.opening.root().node) == Some(leave.opening)
+            && self.floating.opening(tree, leave.opening.root().node()) == Some(leave.opening)
             && leave.hover.is_eligible_in(tree)
         {
             self.close_menu(
@@ -674,7 +674,7 @@ impl BaseRuntime {
                 store,
                 id,
                 MenuClose {
-                    surface: leave.hover.surface.node,
+                    surface: leave.hover.surface.node(),
                     seat: leave.hover.seat.seat,
                     source: leave.hover.contact.1.source(),
                     reason: ChangeReason::Blur,

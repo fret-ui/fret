@@ -123,11 +123,10 @@ fn assert_submenu_corridor_retires_on_modality_change(modality: ActiveInputDevic
             layer(submenu, LayerKind::Menu).with(|layer| {
                 layer.parent_layer = Some(menu);
                 layer.anchor = Some(anchor);
-                layer.placement = Some(Placement {
-                    side: PlacementSide::Right,
-                    gap: 56.0,
-                    ..Default::default()
-                });
+                layer.placement = Some(Placement::default().with(|placement| {
+                    placement.side = PlacementSide::Right;
+                    placement.gap = 56.0;
+                }));
             }),
         ))
         .unwrap();
@@ -404,10 +403,7 @@ fn layout_animation_and_availability_update_hover_until_the_pointer_leaves() {
         first,
         &[(
             MotionProperty::TranslateX,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     tree.node_mut(first)

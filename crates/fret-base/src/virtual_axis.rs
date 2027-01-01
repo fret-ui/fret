@@ -744,13 +744,13 @@ pub struct VirtualFocusRequest<K> {
 
 impl<K> VirtualFocusRequest<K> {
     pub(crate) fn owner(&self) -> NodeId {
-        self.owner.node
+        self.owner.node()
     }
 
     /// Verifies the owner occupant, seat focus, and surface before using the request.
     pub fn is_current(&self, tree: &UiTree, owner: NodeId) -> bool {
         !self.invalidated
-            && self.owner.node == owner
+            && self.owner.node() == owner
             && self.owner.is_live_in(tree)
             && tree.is_seat_stamp_live(self.seat_stamp)
             && self.focus_revision == tree.focus_revision_for_seat(self.seat)
@@ -776,21 +776,21 @@ impl<K> VirtualFocusRequest<K> {
         viewport: f64,
         insets: [f64; 2],
     ) -> Option<f64> {
-        self.is_current(tree, self.owner.node).then_some(())?;
+        self.is_current(tree, self.owner.node()).then_some(())?;
         axis.scroll_to_index_with_insets(index, ScrollAlign::Nearest, offset, viewport, insets)
     }
 
     /// Validates a resident item before publishing focus for this request.
     pub fn resolve_occupant(&self, tree: &UiTree, item: OccupantId) -> Option<NodeId> {
-        (self.is_current(tree, self.owner.node)
+        (self.is_current(tree, self.owner.node())
             && item.is_live_in(tree)
-            && presenting_root(tree, item.node) == self.presenting
+            && presenting_root(tree, item.node()) == self.presenting
             && ControlAdmission::Routed(self.surface, self.seat).allows(
                 tree,
-                item.node,
+                item.node(),
                 Interaction::Activate,
             ))
-        .then_some(item.node)
+        .then_some(item.node())
     }
 
     pub(crate) fn resolve_candidate(
@@ -802,7 +802,7 @@ impl<K> VirtualFocusRequest<K> {
             Some(item) => self
                 .resolve_occupant(tree, item)
                 .map_or(VirtualFocusOutcome::Rejected, VirtualFocusOutcome::Ready),
-            None if self.is_current(tree, self.owner.node) => VirtualFocusOutcome::Pending,
+            None if self.is_current(tree, self.owner.node()) => VirtualFocusOutcome::Pending,
             None => VirtualFocusOutcome::Rejected,
         }
     }
@@ -818,7 +818,7 @@ impl<K> VirtualFocusRequest<K> {
     where
         K: Eq + Hash,
     {
-        (self.owner.node == owner).then_some(())?;
+        (self.owner.node() == owner).then_some(())?;
         pool.resolve_slot(tree, &self.key, token)?;
         self.resolve_occupant(tree, token.occupant())
     }
@@ -1474,7 +1474,7 @@ pub struct NodeSlotToken(OccupantId);
 impl NodeSlotToken {
     /// Returns the captured occupant generation, which changes when the node is recycled.
     pub fn generation(self) -> u64 {
-        self.0.epoch.get()
+        self.0.epoch().get()
     }
 
     /// Returns the captured tree, node, and occupant epoch.
@@ -1542,17 +1542,15 @@ impl<K: Eq + Hash> NodePool<K> {
     /// Capture this with the logical key when scheduling dwell, edits, or a deferred drop.
     pub fn slot_token(&self, key: &K) -> Option<NodeSlotToken> {
         let slot = self.live.get(key)?;
-        Some(NodeSlotToken(OccupantId {
-            tree: self.tree?,
-            node: slot.node,
-            epoch: slot.epoch,
-        }))
+        Some(NodeSlotToken(OccupantId::from_parts(
+            self.tree?, slot.node, slot.epoch,
+        )))
     }
 
     /// Returns the still-live node for a captured binding. For work spanning multiple
     /// slots, resolve each endpoint before applying any effects.
     pub fn resolve_slot(&self, tree: &UiTree, key: &K, token: NodeSlotToken) -> Option<NodeId> {
-        (self.slot_token(key) == Some(token) && token.0.is_live_in(tree)).then_some(token.0.node)
+        (self.slot_token(key) == Some(token) && token.0.is_live_in(tree)).then_some(token.0.node())
     }
 
     /// Publishes the role and set position of a resident item and returns its node.

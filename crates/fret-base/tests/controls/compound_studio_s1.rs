@@ -147,7 +147,7 @@ impl Workbench {
     fn wake_demand(&self) -> WakeDemand {
         self.tree
             .surface_wake_demand(self.mount.root(), self.now_ns)
-            .demand
+            .demand()
     }
 
     fn click(&mut self, target: NodeId) {
@@ -200,7 +200,7 @@ impl Workbench {
         let timers = self
             .base
             .surface_timer_wake_demand(&self.tree, self.mount.root(), self.now_ns)
-            .demand;
+            .demand();
         assert_eq!(self.wake_demand().combine(timers), WakeDemand::Parked);
     }
 }

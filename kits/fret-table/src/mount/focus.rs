@@ -29,9 +29,9 @@ impl TableInteraction<'_> {
         let node = match pool.slot_token(key).map(NodeSlotToken::occupant) {
             Some(occupant)
                 if occupant.is_live_in(self.tree)
-                    && within(self.tree, occupant.node, self.root) =>
+                    && within(self.tree, occupant.node(), self.root) =>
             {
-                occupant.node
+                occupant.node()
             }
             Some(_) => return false,
             None => {
@@ -362,7 +362,7 @@ impl MountedTable {
             ) else {
                 continue;
             };
-            let node = occupant.node;
+            let node = occupant.node();
             let already_laid_out = existing.contains(&(request.seat, occupant))
                 && tree.settled_layout_revision() != 0
                 && tree

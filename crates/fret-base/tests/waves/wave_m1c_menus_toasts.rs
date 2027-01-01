@@ -776,8 +776,8 @@ fn toast_settlement_retains_the_card_restarts_its_timer_and_announces_once() {
         assert_eq!(ui.tree.state_attr(slot, "data-tone"), Some(tone));
         assert_eq!(ui.tree.semantic_node(slot).unwrap().live, None);
         let [announcement]: [_; 1] = announcements.pull(&ui.tree).try_into().unwrap();
-        assert_eq!(announcement.text, "Finished");
-        assert_eq!(announcement.priority, priority);
+        assert_eq!(announcement.text(), "Finished");
+        assert_eq!(announcement.priority(), priority);
         assert!(
             !ui.base
                 .settle_toast(&mut ui.tree, deck, id, outcome, settled.clone())
@@ -843,7 +843,7 @@ fn toast_swipe_rebounds_with_release_velocity_and_parks() {
         assert_eq!(
             ui.base
                 .surface_timer_wake_demand(&ui.tree, ui.root(), 0)
-                .demand,
+                .demand(),
             WakeDemand::Parked
         );
     }
@@ -933,7 +933,7 @@ export component Main",
         let demand = |ui: &Scene| {
             ui.base
                 .surface_timer_wake_demand(&ui.tree, ui.root(), 0)
-                .demand
+                .demand()
         };
         ui.layout();
         ui.hover("front");
@@ -1159,7 +1159,7 @@ fn controlled_carousel_autoplay_gives_the_accepted_page_a_full_interval() {
     assert_eq!(
         ui.base
             .surface_timer_wake_demand(&ui.tree, ui.root(), 100_000_000)
-            .demand,
+            .demand(),
         WakeDemand::Parked
     );
 
@@ -1169,7 +1169,7 @@ fn controlled_carousel_autoplay_gives_the_accepted_page_a_full_interval() {
     assert_eq!(
         ui.base
             .surface_timer_wake_demand(&ui.tree, ui.root(), 185_000_000)
-            .demand,
+            .demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 285_000_000
         }

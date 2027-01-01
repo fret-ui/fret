@@ -440,10 +440,10 @@ pub struct DopesheetOverlay<'a> {
 
 impl PaintOverlay for DopesheetOverlay<'_> {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
-        (node == self.target.node && valid(bounds)).then_some(bounds)
+        (node == self.target.node() && valid(bounds)).then_some(bounds)
     }
     fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
-        if context.node == self.target.node && self.target.is_live_in(tree) {
+        if context.node == self.target.node() && self.target.is_live_in(tree) {
             self.renderer.render_snapshot(
                 self.snapshot,
                 self.doc,

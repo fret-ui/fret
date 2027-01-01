@@ -398,7 +398,7 @@ fn recycling_a_b_a_retires_actions_and_run_ids_from_both_prior_occupants() {
 
         let previous = editor.tree.occupant_id(editor.id).unwrap();
         let next = editor.tree.retire_occupant(editor.id).unwrap();
-        assert_ne!(next, previous.epoch);
+        assert_ne!(next, previous.epoch());
         assert!(!previous.is_live_in(&editor.tree));
         for request in &retired {
             editor.reject(request.clone());
@@ -539,12 +539,7 @@ fn password_projection_is_identical_across_secret_values_and_rejects_edits() {
         .unwrap()
         .set_semantics(Some(SemanticsNode::default().with(|node| {
             node.flags = SemanticsFlags::SECRET;
-            node.numeric = Some(SemanticsNumeric {
-                value: 9.0,
-                min: 0.0,
-                max: 10.0,
-                step: 1.0,
-            });
+            node.numeric = Some(SemanticsNumeric::new(9.0, 0.0, 10.0, 1.0));
         })))
         .unwrap();
     editor.reject(stale.clone());

@@ -362,10 +362,10 @@ impl MountedTable {
         match &gesture.kind {
             GestureKind::Column(column) => self
                 .header_targets
-                .get(&lease.owner().node)
+                .get(&lease.owner().node())
                 .is_some_and(|target| target == column),
             GestureKind::Marquee(_) => {
-                gesture.drag.is_active() || within(tree, gesture.origin.node, self.root)
+                gesture.drag.is_active() || within(tree, gesture.origin.node(), self.root)
             }
         }
     }
@@ -378,7 +378,7 @@ impl MountedTable {
         match &mut gesture.kind {
             GestureKind::Column(column) => {
                 self.drop_slot = self.drop_slot_at(column, point[0]);
-                self.paint_drop_slot(tree, lease.owner().node);
+                self.paint_drop_slot(tree, lease.owner().node());
             }
             GestureKind::Marquee(rect) => {
                 let Some(viewport) = &self.gesture_viewport else {
@@ -621,7 +621,7 @@ impl Resize {
     }
 
     pub(super) fn divider(&self) -> NodeId {
-        self.lease.owner().node
+        self.lease.owner().node()
     }
 
     fn update(&mut self, tree: &UiTree, table: &mut Table, root: NodeId, point: [f32; 2]) {
@@ -869,7 +869,7 @@ fn released_to_owner(
     route: PointerRoute<'_>,
     capture_before: Option<PointerCapture>,
 ) -> bool {
-    lease.accepts_release(route, capture_before, lease.owner().node)
+    lease.accepts_release(route, capture_before, lease.owner().node())
         && tree
             .pointer_capture_for_device(lease.device(), lease.pointer())
             .is_none()

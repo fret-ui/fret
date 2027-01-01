@@ -593,7 +593,7 @@ col() {
         assert_eq!(meter.max_numeric_value(), Some(100.0));
         assert_eq!(meter.value(), Some(reading));
         assert!(ui.snapshot().nodes().iter().any(|node| matches!(
-            ui.tree.text_content(node.id),
+            ui.tree.text_content(node.id()),
             Some(fret_core::text::TextContent::Plain(value)) if value == reading
         )));
     }
@@ -847,7 +847,7 @@ fn virtual_reveal_resolves_an_offscreen_accesskit_key_before_rebinding_focus() {
         pool.slot_token(&index).unwrap().occupant()
     };
     let old = bind(&mut ui, 0);
-    assert!(ui.tree.set_focus_in(owner, old.node));
+    assert!(ui.tree.set_focus_in(owner, old.node()));
     let mut bridge = bridge();
     let publish = |bridge: &mut Accessibility, ui: &FretTester, index, node| {
         bridge.set_virtual_viewport(
@@ -862,7 +862,7 @@ fn virtual_reveal_resolves_an_offscreen_accesskit_key_before_rebinding_focus() {
         );
         project(bridge, ui)
     };
-    let update = publish(&mut bridge, &ui, 0, old.node);
+    let update = publish(&mut bridge, &ui, 0, old.node());
     let offscreen = update
         .nodes
         .iter()
@@ -890,7 +890,7 @@ fn virtual_reveal_resolves_an_offscreen_accesskit_key_before_rebinding_focus() {
         ));
         let key = bridge.virtual_reveal_key(&ui.tree, reveal).unwrap();
         index = Some(key.parse::<usize>().unwrap());
-        assert_eq!(ui.tree.focused(), Some(old.node));
+        assert_eq!(ui.tree.focused(), Some(old.node()));
     }
     let index = index.unwrap();
     assert_eq!(index, 8);
@@ -899,15 +899,15 @@ fn virtual_reveal_resolves_an_offscreen_accesskit_key_before_rebinding_focus() {
         .request_logical_focus(owner, SeatId::PRIMARY, owner, index.to_string().into())
         .unwrap();
     let new = bind(&mut ui, index);
-    assert_eq!(old.node, new.node);
+    assert_eq!(old.node(), new.node());
     assert!(!old.is_live_in(&ui.tree));
     assert!(
         ui.tree
             .complete_logical_focus(owner, SeatId::PRIMARY, request, new)
     );
-    let update = publish(&mut bridge, &ui, index, new.node);
+    let update = publish(&mut bridge, &ui, index, new.node());
     assert_eq!(update.focus, offscreen);
-    assert_eq!(access_id(&bridge, new.node), offscreen);
+    assert_eq!(access_id(&bridge, new.node()), offscreen);
 }
 
 #[test]

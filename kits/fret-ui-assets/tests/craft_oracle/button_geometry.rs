@@ -359,11 +359,11 @@ export component Scene() {
                 let label = required_bounds(&ui, id);
                 let (tree, cache) = ui.tree_and_text_cache();
                 let metrics = cache.full_text_metrics(tree, id).unwrap();
-                assert_eq!(metrics.lines > 1, wrapping, "{caption}");
+                assert_eq!(metrics.lines() > 1, wrapping, "{caption}");
                 let lines = if key == "switch_track" {
                     1
                 } else {
-                    metrics.lines
+                    metrics.lines()
                 };
                 let center = label.y + label.height / (2.0 * lines as f32);
                 assert!(

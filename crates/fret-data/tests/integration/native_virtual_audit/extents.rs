@@ -289,14 +289,14 @@ export component Main() {
     let mut viewport = ViewportMetrics::new([100.0, 30.0]);
     for font_size in [None, Some(32.0)] {
         if let Some(font_size) = font_size {
-            viewport.root_font_size = font_size;
+            viewport = viewport.with_root_font_size(font_size);
             mount.set_surface_environment(SurfaceEnvironment::new(viewport, 1.0, 1.0));
         }
         mount.flush(&mut tree, &mut store).unwrap();
         tree.layout(LayoutPass::new(viewport));
         let visible = rows(&tree, list);
         assert_eq!(visible.len(), 3);
-        let extent = (1.4 * viewport.root_font_size + 6.0).max(24.0);
+        let extent = (1.4 * viewport.root_font_size() + 6.0).max(24.0);
         assert!((tree.local_bounds(visible[2].1).unwrap().y - 2.0 * extent).abs() < 0.01);
     }
 

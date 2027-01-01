@@ -77,11 +77,11 @@ fn run_epoch_tracks_reflow_bidi_and_text_with_stable_geometry_refreshes() {
     cache.refresh_editor(&mut tree, id, id).unwrap();
     let wide = epoch(&tree);
     let runs = cache.semantic_runs(&tree, id).unwrap();
-    assert!(runs.iter().any(|run| run.direction == TextDirection::Rtl));
-    assert!(runs.iter().any(|run| run.direction == TextDirection::Ltr));
+    assert!(runs.iter().any(|run| run.direction() == TextDirection::Rtl));
+    assert!(runs.iter().any(|run| run.direction() == TextDirection::Ltr));
     assert_eq!(
         runs.iter()
-            .map(|run| &value[run.bytes.clone()])
+            .map(|run| &value[run.bytes()])
             .collect::<String>(),
         value
     );
@@ -96,7 +96,7 @@ fn run_epoch_tracks_reflow_bidi_and_text_with_stable_geometry_refreshes() {
             .semantic_runs(&tree, id)
             .unwrap()
             .iter()
-            .any(|run| run.line > 0)
+            .any(|run| run.line() > 0)
     );
     assert!(
         tree.node_mut(id)
@@ -218,12 +218,11 @@ fn long_relations_preserve_the_first_occurrence_for_authored_and_overlay_targets
         .unwrap();
     tree.set_control_semantics(
         root,
-        Some(ControlSemantics {
-            role: SemanticsRole::Button,
-            labelled_by: Some(preferred),
-            additional_labels: [ids[0], extra, ids[256], extra].into_iter().collect(),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::Button;
+            semantics.labelled_by = Some(preferred);
+            semantics.additional_labels = [ids[0], extra, ids[256], extra].into_iter().collect();
+        })),
     );
     let semantic = tree.semantic_node(root).unwrap();
     assert!(

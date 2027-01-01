@@ -1506,14 +1506,14 @@ export component Scene() {
         let label_bounds = required_bounds(&ui, label);
         let (tree, text) = ui.tree_and_text_cache();
         let full = text.full_text_metrics(tree, label).unwrap();
-        assert_eq!(full.max_lines, Some(1));
+        assert_eq!(full.max_lines(), Some(1));
         assert_eq!(
-            full.lines, 1,
+            full.lines(), 1,
             "{}: {full:?}, {label_bounds:?} in {row:?}",
             captions[i]
         );
         assert!(
-            full.size[1] > 30.0 && full.size[1] <= label_bounds.height + 0.5,
+            full.size()[1] > 30.0 && full.size()[1] <= label_bounds.height + 0.5,
             "{full:?}, {label_bounds:?}"
         );
         assert!(

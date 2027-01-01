@@ -537,7 +537,7 @@ export component Scene() { Bag() }"#;
     );
     let messages = cursor.pull(&ui.tree);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text, "Gegenstand aufgenommen");
+    assert_eq!(messages[0].text(), "Gegenstand aufgenommen");
     assert_eq!(
         ui.tree.semantic_node(slot).unwrap().description.as_deref(),
         Some("Aufgenommen")
@@ -803,13 +803,12 @@ export component Main() {
             }),
         )
         .unwrap();
-    let mut pane_metrics = ViewportMetrics::new([320.0, 320.0]);
-    pane_metrics.safe_area = Edges {
+    let pane_metrics = ViewportMetrics::new([320.0, 320.0]).with_safe_area(Edges {
         left: 40.0,
         right: 4.0,
         top: 24.0,
         bottom: 16.0,
-    };
+    });
     let hud = HudRoot::new(0.8).unwrap();
     let local = hud
         .apply_layout(&mut ui.tree, content, pane_metrics)

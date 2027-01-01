@@ -68,7 +68,7 @@ impl Grid {
         let items = self.items(tree, seat);
         let current = self
             .selection_cursor_for_seat(seat)
-            .or_else(|| self.selected().cursor(seat)?.range_head.as_ref())
+            .or_else(|| self.selected().cursor(seat)?.range_head())
             .filter(|key| self.locations.contains_key(*key));
         let key = match current {
             Some(current) => match items.neighbor(current, direction, &mut desired) {
@@ -99,7 +99,7 @@ impl Grid {
         let focused_item = tree
             .focused_for_seat(seat)
             .and_then(|node| self.item_at_node(tree, parent, node))
-            .and_then(|occupant| self.resident_item(tree, occupant.node))
+            .and_then(|occupant| self.resident_item(tree, occupant.node()))
             .filter(|key| self.selection_cursor_for_seat(seat) != Some(key))
             .cloned();
         if let Some(key) = focused_item {

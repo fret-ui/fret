@@ -222,10 +222,10 @@ fn wake_inspection_is_read_only_and_attributes_active_animation() {
     tree.clear_dirty();
     tree.set_animation(
         node,
-        Some(Animation {
-            iterations: AnimationIterations::Infinite,
-            ..Animation::default()
-        }),
+        Some(
+            Animation::default()
+                .with(|animation| animation.iterations = AnimationIterations::Infinite),
+        ),
     );
     tree.request_anim_frame(node);
     let active = WakeObservation::capture(&tree, root, true, true);
@@ -314,7 +314,7 @@ fn layout_oracle_skips_the_boxless_contents_wrapper() {
 fn layout_oracle_reports_a_real_zero_size_box() {
     let (tree, root, result) = inspect_contents_fixture("col(key: \"empty\", w: 12dp, h: .fit)");
     let empty = tree.find_by_key(root, "empty").unwrap();
-    assert_eq!(tree.layout_box_model(empty).unwrap().border.height, 0.0);
+    assert_eq!(tree.layout_box_model(empty).unwrap().border().height, 0.0);
     assert!(
         result
             .issues()
@@ -333,7 +333,7 @@ fn layout_oracle_reports_a_zero_size_child_inside_contents() {
     let wrapper = tree.find_by_key(root, "wrapper").unwrap();
     let empty = tree.find_by_key(wrapper, "empty").unwrap();
     assert!(tree.layout_box_model(wrapper).is_none());
-    assert_eq!(tree.layout_box_model(empty).unwrap().border.height, 0.0);
+    assert_eq!(tree.layout_box_model(empty).unwrap().border().height, 0.0);
     assert!(!result.issues().iter().any(|issue| issue.node() == wrapper));
     assert!(
         result
@@ -465,10 +465,9 @@ fn clipping_a_retained_exit_is_not_a_settled_layout_failure() {
     assert_eq!(inspect(&tree).verdict(), OracleVerdict::Fail);
     tree.set_exit_animation(
         retiring,
-        Some(std::sync::Arc::new(Animation {
-            duration: 4.0,
-            ..Animation::default()
-        })),
+        Some(std::sync::Arc::new(
+            Animation::default().with(|animation| animation.duration = 4.0),
+        )),
     );
     assert!(tree.start_branch_exit(retiring));
     assert!(tree.tick_animations(0.016 * 120.0));
@@ -506,8 +505,7 @@ fn double_text_scale_checks_each_equal_sized_label() {
                 assert!(label.apply_property("opacity", &UiValue::F64(0.0)));
             }
         }
-        let mut viewport = ViewportMetrics::new([200.0, 80.0]);
-        viewport.root_font_size = root_font_size;
+        let viewport = ViewportMetrics::new([200.0, 80.0]).with_root_font_size(root_font_size);
         let mut text = TextLayoutCache::new();
         assert!(
             text.register_font_bytes(include_bytes!(
@@ -594,8 +592,8 @@ fn double_text_scale_fails_when_an_ancestor_scrolls_one_label_out_of_view() {
             sized(80.0, 100.0).with(|style| style.flex_shrink = 0.0),
         )
         .unwrap();
-        let mut viewport = ViewportMetrics::new([surface.width, surface.height]);
-        viewport.root_font_size = root_font_size;
+        let viewport = ViewportMetrics::new([surface.width, surface.height])
+            .with_root_font_size(root_font_size);
         let mut text = TextLayoutCache::new();
         assert!(
             text.register_font_bytes(include_bytes!(
@@ -702,8 +700,7 @@ fn scaled_overlay_glyph_coverage_measures_clipped_ink_in_a_reached_item() {
             Layer::new(overlay, LayerKind::Popover),
         ))
         .unwrap();
-        let mut viewport = ViewportMetrics::new([160.0, 100.0]);
-        viewport.root_font_size = font_size;
+        let viewport = ViewportMetrics::new([160.0, 100.0]).with_root_font_size(font_size);
         let mut text = TextLayoutCache::new();
         assert!(
             text.register_font_bytes(include_bytes!(
@@ -786,8 +783,7 @@ fn text_scale_2x_accepts_rows_scrolled_below_scrollport_fold_and_rejects_static_
                     .apply_property("font-size", &UiValue::Length(Length::Rem(0.75)))
             );
         }
-        let mut viewport = ViewportMetrics::new([160.0, 60.0]);
-        viewport.root_font_size = font_size;
+        let viewport = ViewportMetrics::new([160.0, 60.0]).with_root_font_size(font_size);
         let mut text = TextLayoutCache::new();
         assert!(
             text.register_font_bytes(include_bytes!(

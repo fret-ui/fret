@@ -149,7 +149,7 @@ impl Grid {
         let occupant = self
             .slots
             .item_occupant(tree, key, self.locations.get(key)?.place)?;
-        let resident = self.slots.targets.get(&occupant.node)?;
+        let resident = self.slots.targets.get(&occupant.node())?;
         (resident.tile.cell == cell
             && resident.tile.rect.y + resident.tile.rect.height > window.sticky_bottom)
             .then_some(occupant)
@@ -190,7 +190,7 @@ impl Grid {
                 let GridSlot::Item(item) = &resident.tile.slot else {
                     return None;
                 };
-                let current = self.resident_item(tree, resident.token.occupant().node);
+                let current = self.resident_item(tree, resident.token.occupant().node());
                 let stays = current.is_some()
                     && self.cell_of(item).is_some_and(|cell| {
                         (plan.rows.contains(&cell.row) && plan.columns.contains(&cell.column))
@@ -244,7 +244,7 @@ impl Grid {
     ) {
         self.slots.focus_ready = self.slots.focus.first().and_then(|request| {
             let occupant = self.visible_occupant(tree, &request.key)?;
-            let token = self.slots.targets.get(&occupant.node)?.token;
+            let token = self.slots.targets.get(&occupant.node())?.token;
             if self
                 .slots
                 .focus_ready
@@ -256,9 +256,9 @@ impl Grid {
             let already_laid_out = focused_before == Some(occupant)
                 && tree
                     .bounds(parent)
-                    .zip(tree.bounds(occupant.node))
+                    .zip(tree.bounds(occupant.node()))
                     .is_some_and(|(parent, bounds)| {
-                        let rect = pixel_rect(&self.slots.targets[&occupant.node].tile);
+                        let rect = pixel_rect(&self.slots.targets[&occupant.node()].tile);
                         [
                             bounds.x - parent.x,
                             bounds.y - parent.y,

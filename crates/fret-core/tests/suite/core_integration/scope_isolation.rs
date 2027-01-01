@@ -705,12 +705,12 @@ fn a_late_inner_mount_retires_an_independent_cross_mount_geometric_anchor() {
     let lifetime = Arc::new(());
     tree.set_mount_interaction_limits(outer, Arc::downgrade(&lifetime), 1, 0)
         .unwrap();
-    let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Popover));
-    request.source = PresentationSource::Anchor(opener);
-    request.floating = Some(FloatingSpec::new(
-        PlacementTarget::Anchor(anchor),
-        AnchorPlacement::BottomStart,
-    ));
+    let request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Popover))
+        .with_source(PresentationSource::Anchor(opener))
+        .with_floating(FloatingSpec::new(
+            PlacementTarget::Anchor(anchor),
+            AnchorPlacement::BottomStart,
+        ));
     let opening = tree.open_presentation(request.clone()).unwrap();
     assert_eq!(tree.layer_logical_opener(popup), tree.occupant_id(opener));
     assert_eq!(tree.opening_id(popup), Some(opening));
@@ -760,15 +760,15 @@ fn explicit_portal_command_requires_the_host_owner_even_when_targeting_the_paren
             .unwrap();
         let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
         let mut request =
-            OpenPresentation::portal_overlay(host, Layer::new(popup, LayerKind::Popover), seat);
-        request.parent_opening = Some(parent_opening);
+            OpenPresentation::portal_overlay(host, Layer::new(popup, LayerKind::Popover), seat)
+                .with_parent_opening(Some(parent_opening));
         let implicit = request.clone();
         let opener = tree
             .capture_command_context(surface, seat.seat(), Some(parent))
             .unwrap();
         assert!(opener.is_valid_in(&tree));
         assert_eq!(opener.target(), parent);
-        request.source = PresentationSource::CommandContext(Arc::new(opener));
+        request = request.with_source(PresentationSource::CommandContext(Arc::new(opener)));
 
         if owner_changes_after_open {
             let opening = tree.open_presentation(request).unwrap();
@@ -1099,15 +1099,15 @@ fn late_sibling_mounts_retire_cross_mount_parent_and_opener_links() {
             .open_presentation(OpenPresentation::surface(surface, parent_layer))
             .unwrap();
         assert!(tree.set_focus_in(surface, opener));
-        let mut request = OpenPresentation::surface(
+        let request = OpenPresentation::surface(
             surface,
             Layer::new(child, LayerKind::Menu).with(|layer| {
                 layer.dismiss_on_blur = true;
                 layer.initial_focus = Some(child);
             }),
-        );
-        request.parent_opening = Some(first);
-        request.source = PresentationSource::Anchor(opener);
+        )
+        .with_parent_opening(Some(first))
+        .with_source(PresentationSource::Anchor(opener));
         let second = tree.open_presentation(request).unwrap();
         let linked = Layer::new(opener_only, LayerKind::Persistent)
             .with(|layer| layer.anchor = Some(opener));
@@ -1210,10 +1210,8 @@ fn restricted_dismiss_binding_targets_are_validated_on_open_and_update() {
     assert_eq!(
         tree.update_presentation(
             opening,
-            PresentationUpdate {
-                dismiss_open_target: Some(Some(foreign)),
-                ..Default::default()
-            }
+            PresentationUpdate::default()
+                .with(|update| update.dismiss_open_target = Some(Some(foreign)))
         ),
         Err(TreeError::InvalidLayer)
     );
@@ -1257,13 +1255,13 @@ fn an_intermediate_presentation_can_link_an_in_mount_opener_to_its_host_modal() 
     let host_opening = tree
         .open_presentation(OpenPresentation::surface(surface, modal(host)))
         .unwrap();
-    let mut branch = OpenPresentation::surface(surface, Layer::new(middle, LayerKind::Persistent));
-    branch.parent_opening = Some(host_opening);
+    let branch = OpenPresentation::surface(surface, Layer::new(middle, LayerKind::Persistent))
+        .with_parent_opening(Some(host_opening));
     let middle_opening = tree.open_presentation(branch).unwrap();
     assert!(tree.set_focus_in(surface, opener));
-    let mut request = OpenPresentation::surface(surface, modal(nested));
-    request.parent_opening = Some(host_opening);
-    request.source = PresentationSource::Anchor(opener);
+    let request = OpenPresentation::surface(surface, modal(nested))
+        .with_parent_opening(Some(host_opening))
+        .with_source(PresentationSource::Anchor(opener));
     let opening = tree.open_presentation(request).unwrap();
     assert_eq!(tree.layer_logical_opener(nested), tree.occupant_id(opener));
     assert_eq!(tree.layers().open_child_layers(host), 2);
@@ -1290,11 +1288,11 @@ fn a_restricted_surface_opening_cannot_present_on_another_surface() {
     let lifetime = Arc::new(());
     restrict(&mut tree, mount, &lifetime);
     for (node, allowed) in [(restricted, false), (trusted, true)] {
-        let mut request = OpenPresentation::surface(foreign, Layer::new(node, LayerKind::Popover));
-        request.floating = Some(FloatingSpec::new(
-            PlacementTarget::Point([20.0, 20.0]),
-            AnchorPlacement::BottomStart,
-        ));
+        let request = OpenPresentation::surface(foreign, Layer::new(node, LayerKind::Popover))
+            .with_floating(FloatingSpec::new(
+                PlacementTarget::Point([20.0, 20.0]),
+                AnchorPlacement::BottomStart,
+            ));
         let result = tree.open_presentation(request);
         if allowed {
             assert_eq!(tree.opening_id(node), Some(result.unwrap()));
@@ -1348,11 +1346,10 @@ fn modal_shortcuts_and_traps_follow_the_logical_portal_inside_a_mount() {
     }
     tree.set_focus_scope(
         dialog,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+        })),
     );
     tree.open_presentation(OpenPresentation::surface(
         surface,
@@ -1481,10 +1478,7 @@ fn check_stationary_hover(mut tree: UiTree, surface: NodeId, container: NodeId) 
     let sibling = box_at(&mut tree, Some(surface), RIGHT, true);
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
     );
     let point = [80.0, 50.0];
     let _ = tree.dispatch(

@@ -1181,16 +1181,15 @@ fn wake_view_uses_the_injected_clock_and_attributes_builtin_work() {
         .unwrap();
     scene.tree.set_animation(
         owner,
-        Some(Animation {
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Opacity,
                     vec![(0.0, 1.into()), (1.0, 0.into())],
                 )
                 .unwrap(),
-            ],
-            ..Default::default()
-        }),
+            ]
+        })),
     );
     scene.tree.request_anim_frame(owner);
     scene.sync();

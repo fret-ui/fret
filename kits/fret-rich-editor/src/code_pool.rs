@@ -587,7 +587,7 @@ impl RichEditorView {
                     });
                     slot.view
                         .visit_viewport_text_runs(separate, |mut run, text| {
-                            run.bounds = run.bounds.translated([-r.x, -r.y]);
+                            run.set_layout(run.line(), run.bounds().translated([-r.x, -r.y]));
                             window.texts.push(text.into());
                             e.runs.push(run);
                         });

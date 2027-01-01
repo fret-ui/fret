@@ -157,7 +157,7 @@ impl TimelineController {
             && let InputEvent::PointerUp { button, point, .. } = *route.event()
             && button == lease.button()
         {
-            if lease.accepts_release(route, capture_before, lease.owner().node) {
+            if lease.accepts_release(route, capture_before, lease.owner().node()) {
                 self.pointer = None;
                 lease.release(tree);
                 return TimelinePointerOutcome::Release { id, point };

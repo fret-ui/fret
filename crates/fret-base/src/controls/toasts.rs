@@ -326,7 +326,7 @@ impl RetainedSlot {
             translation.channel.release(tree);
         }
         if self.exit_hold {
-            tree.set_exit_transition(self.owner.node, false);
+            tree.set_exit_transition(self.owner.node(), false);
         }
         if let Some(ticket) = self.exit {
             tree.cancel_panel_exit(ticket);
@@ -378,8 +378,8 @@ impl RetainedSlot {
             };
         }
         if self.exit_hold && !self.in_motion() {
-            tree.set_exit_transition(self.owner.node, false);
-            tree.finish_exit_transition(self.owner.node);
+            tree.set_exit_transition(self.owner.node(), false);
+            tree.finish_exit_transition(self.owner.node());
             self.exit_hold = false;
         }
     }
@@ -420,7 +420,7 @@ struct SwipeTranslation {
 
 impl SwipeTranslation {
     fn node(self) -> NodeId {
-        self.channel.lease.occupant().node
+        self.channel.lease.occupant().node()
     }
 }
 
@@ -513,10 +513,10 @@ struct CardPaint {
 
 impl CardPaint {
     fn new(tree: &mut UiTree, owner: OccupantId, target: [f32; 4], reused: bool) -> Self {
-        let authored_z = tree.style(owner.node).map_or(0, |style| style.z_index);
+        let authored_z = tree.style(owner.node()).map_or(0, |style| style.z_index);
         Self {
             owner,
-            channels: STACK_CHANNELS.map(|prop| SampleChannel::acquire(tree, owner.node, prop)),
+            channels: STACK_CHANNELS.map(|prop| SampleChannel::acquire(tree, owner.node(), prop)),
             pose: target.map(|value| ValueSmoother::new(value, STACK_RESPONSE)),
             target,
             measured: true,
@@ -536,7 +536,7 @@ impl CardPaint {
             }
         }
         self.measured = true;
-        if let Some(current) = tree.style(self.owner.node).map(|style| style.z_index) {
+        if let Some(current) = tree.style(self.owner.node()).map(|style| style.z_index) {
             if current != self.applied_z {
                 self.authored_z = current;
             }
@@ -544,7 +544,7 @@ impl CardPaint {
                 .authored_z
                 .saturating_sub(i32::try_from(depth).unwrap_or(i32::MAX));
             if current != z
-                && let Ok(mut node) = tree.node_mut(self.owner.node)
+                && let Ok(mut node) = tree.node_mut(self.owner.node())
             {
                 let _ = node.apply_property("z-index", &UiValue::I64(i64::from(z)));
             }
@@ -567,7 +567,7 @@ impl CardPaint {
     }
 
     fn paint(&self, tree: &mut UiTree, swipe_y: f32, fade: f32) {
-        let Some(bounds) = tree.bounds(self.owner.node) else {
+        let Some(bounds) = tree.bounds(self.owner.node()) else {
             return;
         };
         let [center, scale_x, scale_y, opacity] = self.pose.map(|value| value.value());
@@ -592,9 +592,9 @@ impl CardPaint {
         if self.owner.is_live_in(tree)
             && self.applied_z != self.authored_z
             && tree
-                .style(self.owner.node)
+                .style(self.owner.node())
                 .is_some_and(|style| style.z_index == self.applied_z)
-            && let Ok(mut node) = tree.node_mut(self.owner.node)
+            && let Ok(mut node) = tree.node_mut(self.owner.node())
         {
             let _ = node.apply_property("z-index", &UiValue::I64(i64::from(self.authored_z)));
         }
@@ -622,7 +622,7 @@ impl StackPaint {
                 .cards
                 .iter()
                 .filter(|card| {
-                    card.measured && slots.iter().any(|slot| slot.node == card.owner.node)
+                    card.measured && slots.iter().any(|slot| slot.node == card.owner.node())
                 })
                 .any(|card| {
                     card.entering < STACK_FADE_SECONDS
@@ -661,7 +661,7 @@ impl SlotRow {
 
     fn apply(&mut self, tree: &mut UiTree, row: i16) {
         if self.applied != row
-            && let Ok(mut node) = tree.node_mut(self.owner.node)
+            && let Ok(mut node) = tree.node_mut(self.owner.node())
         {
             let _ = node.apply_property("grid-row", &UiValue::I64(i64::from(row)));
             self.applied = row;
@@ -669,7 +669,8 @@ impl SlotRow {
     }
 
     fn restore(&mut self, tree: &mut UiTree) {
-        if self.owner.is_live_in(tree) && Self::read(tree, self.owner.node) == Some(self.applied) {
+        if self.owner.is_live_in(tree) && Self::read(tree, self.owner.node()) == Some(self.applied)
+        {
             self.apply(tree, self.authored);
         }
     }
@@ -763,7 +764,7 @@ impl Deck {
                 let authored = self
                     .grid_rows
                     .iter()
-                    .find(|row| row.owner.node == node && row.applied == actual)
+                    .find(|row| row.owner.node() == node && row.applied == actual)
                     .map_or(actual, |row| row.authored);
                 (tree.parent(node) == parent).then_some(SlotRow {
                     owner,
@@ -816,7 +817,10 @@ impl Deck {
                 .copied()
                 .filter(|node| !self.slots.iter().any(|slot| slot.node == *node)),
         ) {
-            if let Some(row) = self.grid_rows.iter_mut().find(|row| row.owner.node == node)
+            if let Some(row) = self
+                .grid_rows
+                .iter_mut()
+                .find(|row| row.owner.node() == node)
                 && !self.retained.iter().any(|slot| slot.owner == row.owner)
                 && let Some(next) = free.next()
             {
@@ -1038,11 +1042,11 @@ impl Deck {
     ) -> bool {
         entry
             .metadata
-            .is_some_and(|owner| owner.node == root && owner.is_live_in(tree))
+            .is_some_and(|owner| owner.node() == root && owner.is_live_in(tree))
             && Self::in_viewport(
                 tree,
                 root,
-                entry.surface.node,
+                entry.surface.node(),
                 entry.seat.seat,
                 entry.contact,
                 point,
@@ -1190,7 +1194,7 @@ impl Deck {
             if !slot.owner.is_live_in(tree) {
                 return false;
             }
-            let node = slot.owner.node;
+            let node = slot.owner.node();
             let deferred = slot.deferred.is_some_and(|held| holds_slot(held.contact));
             if nodes.contains(&node) && slot.sync(tree, deferred) {
                 return true;
@@ -1268,7 +1272,7 @@ impl Deck {
             }
         }
         self.retained.sort_unstable_by_key(|slot| slot.stack_depth);
-        let held = |node| self.retained.iter().any(|slot| slot.owner.node == node);
+        let held = |node| self.retained.iter().any(|slot| slot.owner.node() == node);
         let visible = self.visible_count.min(nodes.len()).saturating_sub(
             self.retained
                 .iter()
@@ -1337,7 +1341,7 @@ impl Deck {
         if !recycled.is_empty() {
             if let Some(stack) = &mut self.stack {
                 stack.cards.retain(|card| {
-                    if recycled.contains(&card.owner.node) {
+                    if recycled.contains(&card.owner.node()) {
                         card.restore(tree);
                         false
                     } else {
@@ -1411,7 +1415,7 @@ impl Deck {
         if let Some(held) = self.held_swipe.take().filter(|held| {
             !tree.reduced_motion()
                 && held.owner.is_live_in(tree)
-                && self.slots.iter().any(|slot| slot.node == held.owner.node)
+                && self.slots.iter().any(|slot| slot.node == held.owner.node())
         }) {
             let mut spring = held.spring;
             if now.saturating_sub(held.sample_at) > SWIPE_SAMPLE_WINDOW {
@@ -1445,7 +1449,7 @@ impl Deck {
             .or_else(|| {
                 self.recovery
                     .filter(|swipe| swipe.owner.is_live_in(tree))
-                    .map(|swipe| (swipe.owner.node, swipe.direction, swipe.spring.position()))
+                    .map(|swipe| (swipe.owner.node(), swipe.direction, swipe.spring.position()))
             })
     }
 
@@ -1475,7 +1479,7 @@ impl Deck {
     fn sync_stack_geometry(&mut self, tree: &mut UiTree, root: NodeId, trigger: Option<NodeId>) {
         let Some(stack) = &mut self.stack else { return };
         stack.cards.retain(|card| {
-            let assigned = self.slots.iter().any(|slot| slot.node == card.owner.node)
+            let assigned = self.slots.iter().any(|slot| slot.node == card.owner.node())
                 || self.retained.iter().any(|slot| slot.owner == card.owner);
             if !assigned || !card.owner.is_live_in(tree) {
                 card.restore(tree);
@@ -1489,7 +1493,7 @@ impl Deck {
                 .filter(|bounds| bounds.height > 0.0 && bounds.width > 0.0)
         };
         for card in &mut stack.cards {
-            if measured(card.owner.node).is_none() {
+            if measured(card.owner.node()).is_none() {
                 card.measured = false;
                 card.advance(0.0, true);
             }
@@ -1611,7 +1615,7 @@ impl Deck {
         }
         stack.retarget = false;
         if stack.trigger_y.is_some_and(|channel| {
-            trigger != Some(channel.lease.occupant().node)
+            trigger != Some(channel.lease.occupant().node())
                 || !tree.motion_sample_lease_live(channel.lease)
         }) && let Some(channel) = stack.trigger_y.take()
         {
@@ -1630,7 +1634,7 @@ impl Deck {
         let swipe = self.swipe_paint(tree, root);
         let mut rim: Option<f32> = None;
         for card in &stack.cards {
-            let node = card.owner.node;
+            let node = card.owner.node();
             let retained = self.retained.iter().find(|slot| slot.owner == card.owner);
             if !card.measured
                 || !card.owner.is_live_in(tree)
@@ -1664,7 +1668,7 @@ impl Deck {
             }
         }
         if let Some((channel, rim)) = stack.trigger_y.zip(rim)
-            && let Some(bounds) = tree.bounds(channel.lease.occupant().node)
+            && let Some(bounds) = tree.bounds(channel.lease.occupant().node())
         {
             let y = if stack.trigger_above {
                 rim - stack.trigger_gap - bounds.height
@@ -1745,10 +1749,8 @@ impl Deck {
         if self.tab_order != order {
             tree.set_focus_scope(
                 root,
-                (!order.is_empty()).then(|| FocusScope {
-                    tab_order: order.to_vec(),
-                    ..Default::default()
-                }),
+                (!order.is_empty())
+                    .then(|| FocusScope::default().with(|scope| scope.tab_order = order.to_vec())),
             );
             self.tab_order = order;
         }
@@ -1783,7 +1785,7 @@ impl Deck {
             if self
                 .retained
                 .iter()
-                .any(|slot| within(tree, node, slot.owner.node))
+                .any(|slot| within(tree, node, slot.owner.node()))
             {
                 continue;
             }
@@ -2393,7 +2395,7 @@ impl BaseRuntime {
                 self.toast_deck(id).is_some_and(|deck| {
                     deck.grid_rows.iter().any(|row| {
                         !row.owner.is_live_in(tree)
-                            || SlotRow::read(tree, row.owner.node) != Some(row.applied)
+                            || SlotRow::read(tree, row.owner.node()) != Some(row.applied)
                     })
                 })
             })
@@ -2529,7 +2531,7 @@ impl BaseRuntime {
                 self.toast_deck(id).is_some_and(|deck| {
                     deck.hover
                         .iter()
-                        .any(|entry| entry.surface.node == input.surface)
+                        .any(|entry| entry.surface.node() == input.surface)
                 })
             })
             .collect();
@@ -2620,7 +2622,7 @@ impl BaseRuntime {
                     && !input.tree.reduced_motion()
                     && let Some(swipe) = &mut deck.swipe
                     && let Some(recovery) = deck.recovery
-                    && recovery.owner.node == swipe.owner()
+                    && recovery.owner.node() == swipe.owner()
                     && recovery.owner.is_live_in(input.tree)
                     && swipe_axis(recovery.direction) == swipe_axis(direction)
                 {
@@ -2769,7 +2771,7 @@ impl BaseRuntime {
         }
         if let Some(stack) = &mut deck.stack {
             for card in &mut stack.cards {
-                if deck.slots.iter().any(|slot| slot.node == card.owner.node) {
+                if deck.slots.iter().any(|slot| slot.node == card.owner.node()) {
                     card.advance(seconds, reduced);
                 }
             }
@@ -2777,7 +2779,9 @@ impl BaseRuntime {
         if deck.needs_geometry_sync(tree, root)
             || deck.next_deadline().is_some_and(|deadline| deadline <= now)
             || deck.retained.iter().any(|slot| {
-                slot.exit.is_some() && !slot.in_motion() && !tree.animation_running(slot.owner.node)
+                slot.exit.is_some()
+                    && !slot.in_motion()
+                    && !tree.animation_running(slot.owner.node())
             })
         {
             self.project(tree, id);

@@ -227,7 +227,7 @@ fn touch_scroll_and_palm_rejection_close_the_child_press_once() {
         );
         assert!(!tree.pseudo_state(child).contains(PseudoState::ACTIVE));
         assert_eq!(
-            tree.surface_wake_demand(scroller, base).demand,
+            tree.surface_wake_demand(scroller, base).demand(),
             WakeDemand::OneShotDeadline {
                 deadline_ns: base + 60_000_000
             }

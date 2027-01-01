@@ -321,8 +321,8 @@ export component Scene() {{
                     let metrics = text.full_text_metrics(&ui.tree, chip).unwrap();
                     let available = ui.tree.content_bounds(sector).unwrap();
                     assert!(
-                        metrics.size[0] <= available.width + 0.5
-                            && metrics.size[1] <= available.height + 0.5,
+                        metrics.size()[0] <= available.width + 0.5
+                            && metrics.size()[1] <= available.height + 0.5,
                         "{fixture} {caption}: {metrics:?} in {available:?}"
                     );
                 }
@@ -396,10 +396,10 @@ export component Scene() {{
                 let mut text = std::mem::take(ui.text_cache());
                 let metrics = text.full_text_metrics(&ui.tree, caption).unwrap();
                 *ui.text_cache() = text;
-                assert_eq!(metrics.lines, 2);
+                assert_eq!(metrics.lines(), 2);
                 assert!(
-                    metrics.size[0] <= hub_bounds.width + 0.5
-                        && metrics.size[1] <= hub_bounds.height + 0.5,
+                    metrics.size()[0] <= hub_bounds.width + 0.5
+                        && metrics.size()[1] <= hub_bounds.height + 0.5,
                     "{fixture}: {metrics:?} in {hub_bounds:?}"
                 );
                 assert!(
@@ -592,15 +592,12 @@ export component Scene() {
 
 #[test]
 fn hud_safe_frame_insets_preserve_physical_edges_with_asymmetric_safe_areas() {
-    let viewport = ViewportMetrics {
-        safe_area: Edges {
+    let viewport = ViewportMetrics::new([480.0, 300.0]).with_safe_area(Edges {
             left: 43.0,
             right: 9.0,
             top: 21.0,
             bottom: 37.0,
-        },
-        ..ViewportMetrics::new([480.0, 300.0])
-    };
+        });
     let cases = CraftMatrix::product(&[[480, 300]], &[Direction::Ltr, Direction::Rtl], &[1.0]);
     CraftMatrix::new(&cases).run_with_setup(
         &[
@@ -641,9 +638,9 @@ export component Scene() {{
                 }
                 let safe = only(&ui, Finder::Key("game-safe-inner"));
                 let actual = required_bounds(&ui, safe);
-                let [w, h] = viewport.size;
+                let [w, h] = viewport.size();
                 let area = if physical {
-                    viewport.safe_area
+                    viewport.safe_area()
                 } else {
                     Edges::default()
                 };
@@ -2130,7 +2127,7 @@ export component Scene() {
                 .unwrap()
                 .localize(&mut messages);
             assert_eq!(
-                messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+                messages.iter().map(|m| m.text()).collect::<Vec<_>>(),
                 [picked, end]
             );
             assert!(!cursor.has_pending(&ui.tree));

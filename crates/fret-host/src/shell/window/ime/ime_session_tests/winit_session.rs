@@ -26,17 +26,17 @@ fn mapping(dpi: f32, scale: f32) -> SurfaceMapping {
 fn winit_cursor_intersects_pane_and_letterbox_before_dpi_conversion() {
     let mut cache = ImeCache::default();
     // The pane clips the left and top. The content edge clips the right.
-    let query = ImeQuery {
-        node: NodeId::default(),
-        purpose: ImePurpose::Normal,
-        cursor_area: Rect::new(4., 4., 40., 30.),
-        clipped: false,
-        marked_range_utf16: None,
-    };
+    let query = ImeQuery::new(
+        NodeId::default(),
+        ImePurpose::Normal,
+        Rect::new(4., 4., 40., 30.),
+        false,
+        None,
+    );
     for (dpi, scale) in [(1., 1.), (1.25, 1.25), (1.5, 1.5), (2., 2.), (1.25, 2.)] {
         let map = mapping(dpi, scale);
         let clipped = winit_cursor_query(query.clone(), map, Some(pane()));
-        assert!(!clipped.clipped);
+        assert!(!clipped.clipped());
         let physical = [
             8. + 48. * scale,
             12. + 28. * scale,
@@ -82,15 +82,15 @@ fn winit_cursor_matches_desktop_bounds_at_content_and_pane_edges() {
                 Rect::new(2., 1., 6., 12.),
                 Rect::new(80., 0., 1., 12.),
             ] {
-                let query = ImeQuery {
-                    node: NodeId::default(),
-                    purpose: ImePurpose::Normal,
+                let query = ImeQuery::new(
+                    NodeId::default(),
+                    ImePurpose::Normal,
                     cursor_area,
-                    clipped: false,
-                    marked_range_utf16: None,
-                };
+                    false,
+                    None,
+                );
                 let clipped = winit_cursor_query(query, map, placement);
-                let visible = (!clipped.clipped).then_some(clipped.cursor_area);
+                let visible = (!clipped.clipped()).then_some(clipped.cursor_area());
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 assert_eq!(
                     visible,
@@ -134,13 +134,13 @@ fn fractional_ime_updates_fit_inside_both_pane_and_content_edges() {
             };
             // Each corner leaves just a quarter of a physical pixel visible.
             for (dx, dy) in [(0.125, 0.125), (2., 0.125), (0.125, 2.)] {
-                let query = ImeQuery {
-                    node: NodeId::default(),
-                    purpose: ImePurpose::Normal,
-                    cursor_area: Rect::new(right - 40. - dx, bottom - 20. - dy, 4., 4.),
-                    clipped: false,
-                    marked_range_utf16: None,
-                };
+                let query = ImeQuery::new(
+                    NodeId::default(),
+                    ImePurpose::Normal,
+                    Rect::new(right - 40. - dx, bottom - 20. - dy, 4., 4.),
+                    false,
+                    None,
+                );
                 cache.sync_for_window(Some(query), geometry(), |update| {
                     updates.push(update);
                     true
@@ -184,13 +184,13 @@ fn winit_pane_occlusion_retains_preedit_and_republishes_on_reveal() {
     let platform = FakeWindow::default();
     let map = mapping(1.5, 1.5);
     let publish = |cache: &mut ImeCache, y, clipped| {
-        let query = ImeQuery {
+        let query = ImeQuery::new(
             node,
-            purpose: ImePurpose::Normal,
-            cursor_area: Rect::new(10., y, 2., 12.),
+            ImePurpose::Normal,
+            Rect::new(10., y, 2., 12.),
             clipped,
-            marked_range_utf16: Some(mark),
-        };
+            Some(mark),
+        );
         cache.settle_target(
             Some((SURFACE, &ui)),
             Some(query),

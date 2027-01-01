@@ -24,7 +24,7 @@ fn reapplying_a_zoomed_mapping_preserves_text_size_and_published_scales() {
     let env = SurfaceEnvironment::for_mapping(mapping).with_font_scale(1.25);
     let input = SurfaceFrameInput::new(root, env.viewport, 1.0, 0.0).with_mapping(mapping);
     for frame in [input, input.with_mapping(mapping)] {
-        assert_eq!(frame.viewport.root_font_size, 20.0);
+        assert_eq!(frame.viewport.root_font_size(), 20.0);
         assert_eq!(frame.scale_factor(), mapping.scale());
         frame.publish_metrics(&tree, &mut store);
         for (name, value) in [("$env.dpi", 1.5), ("$env.scale", 3.0)] {
@@ -65,7 +65,7 @@ export component Main() {
             Default::default(),
         );
         let env = SurfaceEnvironment::for_mapping(mapping);
-        assert_eq!(env.viewport.size, [1220.0, 860.0]);
+        assert_eq!(env.viewport.size(), [1220.0, 860.0]);
         assert_eq!([env.hud_scale, env.scale, env.dpi], [1.0, dpi, dpi]);
         for density in [1.0, 1.5] {
             store.set_surface_environment(&tree, root, env.with_hud_scale(density));
@@ -228,7 +228,9 @@ export component Main() {
     assert_eq!(tree.style(contrast).unwrap().background, Color::WHITE);
     assert_eq!(width(&mut tree, environment), 200.0);
 
-    environment.viewport.size[0] = 300.0;
+    environment.viewport = environment
+        .viewport
+        .with_size([300.0, environment.viewport.size()[1]]);
     store.set_surface_environment(&tree, mount.root(), environment);
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(mount.last_flush_node_count(), 1);
@@ -953,10 +955,7 @@ fn presenting_two_roots_advances_motion_once_per_tree_and_epoch() {
             root,
             &[(
                 MotionProperty::Opacity,
-                TransitionSpec {
-                    duration: 1.0,
-                    curve: Curve::Linear,
-                },
+                TransitionSpec::new(1.0, Curve::Linear),
             )],
         );
         assert!(
@@ -997,7 +996,7 @@ fn presenting_two_roots_advances_motion_once_per_tree_and_epoch() {
                 opacity,
                 "root {index}, epoch {epoch}"
             );
-            assert_eq!(tree.bounds(root).unwrap().width, viewport.size[0]);
+            assert_eq!(tree.bounds(root).unwrap().width, viewport.size()[0]);
             assert!(!draw_list.commands().is_empty());
         };
         present(&mut shared, 0);

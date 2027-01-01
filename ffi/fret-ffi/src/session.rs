@@ -111,7 +111,7 @@ impl Exposures {
 
     fn find(&self, node: NodeId) -> Option<usize> {
         self.by_node.find(self.by_node.hash(node), |index| {
-            matches!(self.slots[index], Exposure::Live { occupant, .. } if occupant.node == node)
+            matches!(self.slots[index], Exposure::Live { occupant, .. } if occupant.node() == node)
         })
     }
 
@@ -119,7 +119,8 @@ impl Exposures {
         if let Exposure::Live { occupant, .. } = self.slots[index]
             && !occupant.is_live_in(tree)
         {
-            self.by_node.remove(self.by_node.hash(occupant.node), index);
+            self.by_node
+                .remove(self.by_node.hash(occupant.node()), index);
             self.slots[index] = Exposure::Free(self.free);
             self.free = Some(index);
         }
@@ -209,7 +210,7 @@ impl Exposures {
                 generation: issued,
             }) if generation == issued
                 && occupant.is_live_in(tree)
-                && !tree.is_exiting_snapshot(occupant.node) =>
+                && !tree.is_exiting_snapshot(occupant.node()) =>
             {
                 Ok(occupant)
             }
@@ -1108,7 +1109,7 @@ impl Session {
     }
 
     pub(crate) fn focus(&mut self, node: FretNodeHandle) -> FretResult<()> {
-        let node = self.resolve(node)?.node;
+        let node = self.resolve(node)?.node();
         if self.suspended {
             return Err(FRET_ERR_BUSY);
         }
@@ -1258,7 +1259,7 @@ impl Session {
         }
         for receipt in batch.settlements() {
             remove_leases(&mut self.pending, |lease| {
-                lease.tx == receipt.tx().0 && lease.source == receipt.occupant().node
+                lease.tx == receipt.tx().0 && lease.source == receipt.occupant().node()
             });
             let (status, revision) = match receipt.outcome() {
                 SettlementOutcome::Applied { revision } => (FRET_OK, revision),
@@ -1269,7 +1270,7 @@ impl Session {
             self.actions.actions.push_reserved(FretActionPod {
                 kind: FRET_ACTION_SETTLEMENT,
                 tx: receipt.tx().0,
-                source_identity: self.ui.tree.semantics_id(receipt.occupant().node),
+                source_identity: self.ui.tree.semantics_id(receipt.occupant().node()),
                 revision,
                 status,
                 ..Default::default()
@@ -1508,7 +1509,7 @@ impl A11yStream {
         };
         let label = focus
             .filter(|_| focus != self.focus)
-            .and_then(|current| ui.tree.semantic_node(current.node))
+            .and_then(|current| ui.tree.semantic_node(current.node()))
             .filter(|node| {
                 NodeEligibility::projects_semantics(node.flags)
                     && !node.flags.contains(SemanticsFlags::SECRET)
@@ -1519,14 +1520,14 @@ impl A11yStream {
         let messages = cursor.pull(&ui.tree);
         let size = messages
             .iter()
-            .filter(|msg| msg.priority != LiveRegion::Off)
+            .filter(|msg| msg.priority() != LiveRegion::Off)
             .try_fold(
                 label.as_ref().map_or(0, |label| label.len()),
-                |bytes, msg| bytes.checked_add(msg.text.len()).ok_or(FRET_ERR_CAPACITY),
+                |bytes, msg| bytes.checked_add(msg.text().len()).ok_or(FRET_ERR_CAPACITY),
             )?;
         let message_count = messages
             .iter()
-            .filter(|msg| msg.priority != LiveRegion::Off)
+            .filter(|msg| msg.priority() != LiveRegion::Off)
             .count();
         self.alerts
             .reserve(message_count + usize::from(label.is_some()))?;
@@ -1535,12 +1536,12 @@ impl A11yStream {
             self.push(FRET_A11Y_FOCUS, &label)?;
         }
         for message in messages {
-            let kind = match message.priority {
+            let kind = match message.priority() {
                 LiveRegion::Off => continue,
                 LiveRegion::Polite => FRET_A11Y_POLITE,
                 LiveRegion::Assertive => FRET_A11Y_ASSERTIVE,
             };
-            self.push(kind, &message.text)?;
+            self.push(kind, message.text())?;
         }
         self.focus = focus;
         ui.announcements = cursor;
@@ -1606,15 +1607,15 @@ mod tests {
         let recycled = session.expose(first, || Ok(4)).unwrap();
         assert_eq!(split_handle(recycled.id), Ok((4, 0)));
         assert_eq!(session.resolve(old), Err(FRET_ERR_STALE_HANDLE));
-        assert_eq!(session.resolve(recycled).unwrap().node, first);
+        assert_eq!(session.resolve(recycled).unwrap().node(), first);
 
         assert!(session.track_occupants(|session| session.ui.tree.remove_subtree(first)));
         let replacement = spawn(&mut session);
         let current = session.expose(replacement, || Ok(5)).unwrap();
         assert_eq!(split_handle(current.id), Ok((5, 0)));
         assert_eq!(session.resolve(recycled), Err(FRET_ERR_STALE_HANDLE));
-        assert_eq!(session.resolve(current).unwrap().node, replacement);
-        assert_eq!(session.resolve(survivor).unwrap().node, second);
+        assert_eq!(session.resolve(current).unwrap().node(), replacement);
+        assert_eq!(session.resolve(survivor).unwrap().node(), second);
     }
 
     #[test]
@@ -1661,7 +1662,7 @@ mod tests {
             }
         });
         assert_eq!(measured.count_total, 0);
-        assert_eq!(session.resolve(old).unwrap().node, recycled);
+        assert_eq!(session.resolve(old).unwrap().node(), recycled);
 
         session.track_occupants(|session| {
             session.ui.tree.retire_occupant(recycled).unwrap();
@@ -1675,8 +1676,8 @@ mod tests {
         let replacement = session.expose(recycled, || Ok(3)).unwrap();
         assert_eq!(split_handle(replacement.id), Ok((3, 0)));
         assert_eq!(session.resolve(old), Err(FRET_ERR_STALE_HANDLE));
-        assert_eq!(session.resolve(replacement).unwrap().node, recycled);
-        assert_eq!(session.resolve(live).unwrap().node, moving);
+        assert_eq!(session.resolve(replacement).unwrap().node(), recycled);
+        assert_eq!(session.resolve(live).unwrap().node(), moving);
     }
 
     #[test]
@@ -1691,7 +1692,7 @@ mod tests {
             let generation = index as u32 + 1;
             let handle = session.expose(node, || Ok(generation)).unwrap();
             assert_eq!(split_handle(handle.id), Ok((generation, index)));
-            assert_eq!(session.resolve(handle).unwrap().node, node);
+            assert_eq!(session.resolve(handle).unwrap().node(), node);
         }
         for (index, &node) in nodes.iter().enumerate().rev() {
             let handle = session.expose(node, || Err(FRET_ERR_CAPACITY)).unwrap();

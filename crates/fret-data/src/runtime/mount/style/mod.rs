@@ -420,7 +420,7 @@ impl<'a> Inputs<'a> {
         (
             vm::UnitScale::new(self.environment, self.hud_factor),
             self.environment
-                .map_or(16., |env| positive(env.viewport.root_font_size, 16.)),
+                .map_or(16., |env| positive(env.viewport.root_font_size(), 16.)),
         )
     }
 
@@ -959,7 +959,7 @@ impl vm::VmInputs for Inputs<'_> {
 
     fn root_font_size(&self) -> Option<f32> {
         self.viewport_override
-            .map(|viewport| viewport.root_font_size)
+            .map(|viewport| viewport.root_font_size())
             .or_else(|| {
                 super::queries::extent_root_font_size(
                     self.environment,

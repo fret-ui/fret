@@ -73,7 +73,7 @@ impl Editor {
     fn flush(&mut self, rt: &mut UiSurfaceRuntime<'_>) -> Result<()> {
         let pane = &mut self.panes[0];
         let tree = &mut *rt.frame.tree;
-        let target = pane.target.node;
+        let target = pane.target.node();
         let size = tree
             .bounds(target)
             .filter(|r| r.width > 0. && r.height > 0.)
@@ -432,7 +432,7 @@ impl DopesheetWeb {
             .map_err(|e| e.to_string())?;
         let pane = &mut self.app.panes[0];
         if let Some(owner) = self.app.gesture.take() {
-            owner.release(&mut self.ui.tree, pane.target.node);
+            owner.release(&mut self.ui.tree, pane.target.node());
         }
         self.app.input = DopesheetInput::new();
         pane.id = session.active_pane();
@@ -502,7 +502,7 @@ impl DopesheetWeb {
         repeat: bool,
     ) -> Result<bool, String> {
         if bits == 0
-            && self.ui.tree.focused() == Some(self.app.panes[0].target.node)
+            && self.ui.tree.focused() == Some(self.app.panes[0].target.node())
             && let Some(command) = match key {
                 "1" => Some("sheet"),
                 "2" => Some("curve"),
@@ -527,7 +527,7 @@ impl DopesheetWeb {
             let _ = self.ui.tree.set_focus_for_seat(
                 self.ui.root,
                 SeatId::PRIMARY,
-                self.app.panes[0].target.node,
+                self.app.panes[0].target.node(),
             );
         }
         Ok(())

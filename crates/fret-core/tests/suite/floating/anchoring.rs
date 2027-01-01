@@ -39,13 +39,7 @@ fn flip_samples_refresh_an_overlay_anchored_to_the_animated_node() {
     let root = surface(&mut tree);
     let (anchor, popup) = anchored_popup(&mut tree, root);
     tree.layout(full_pass());
-    tree.set_layout_transition(
-        anchor,
-        Some(TransitionSpec {
-            duration: 1.0,
-            curve: Curve::Linear,
-        }),
-    );
+    tree.set_layout_transition(anchor, Some(TransitionSpec::new(1.0, Curve::Linear)));
     tree.node_mut(anchor)
         .unwrap()
         .set_style(fixed([60.0, 20.0, 30.0, 10.0]))
@@ -90,13 +84,12 @@ fn portal_panel_uses_explicit_geometry_with_a_live_domain_invocation() {
     let hit = registration.hit();
     let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
     let request = |popup, target| {
-        let mut request = OpenPresentation::portal_panel(
+        OpenPresentation::portal_panel(
             host,
             positioned_layer(popup, LayerKind::Persistent, target),
             seat,
-        );
-        request.source = PresentationSource::DomainHit(&hit);
-        request
+        )
+        .with_source(PresentationSource::DomainHit(&hit))
     };
     for (target, bounds) in [
         (
@@ -176,10 +169,8 @@ fn legacy_portal_reference_update_supersedes_the_opener_or_domain_hit() {
         let target = PlacementTarget::Rect(Rect::new(72.0, 42.0, 9.0, 6.0));
         tree.update_presentation(
             opening,
-            PresentationUpdate {
-                placement_target: Some(Some(target)),
-                ..Default::default()
-            },
+            PresentationUpdate::default()
+                .with(|update| update.placement_target = Some(Some(target))),
         )
         .unwrap();
         tree.layout(pass(root));
@@ -200,10 +191,7 @@ fn legacy_portal_reference_update_supersedes_the_opener_or_domain_hit() {
         ] {
             tree.update_presentation(
                 opening,
-                PresentationUpdate {
-                    placement_target: Some(target),
-                    ..Default::default()
-                },
+                PresentationUpdate::default().with(|update| update.placement_target = Some(target)),
             )
             .unwrap();
             tree.layout(pass(root));

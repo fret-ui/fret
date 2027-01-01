@@ -1124,7 +1124,7 @@ export component Root() {
             panic!("expected one receipt: {batch:?}");
         };
         assert_eq!(receipt.tx().0, key.tx());
-        assert_eq!(receipt.occupant().node, node);
+        assert_eq!(receipt.occupant().node(), node);
         assert!(if applied {
             matches!(receipt.outcome(), SettlementOutcome::Applied { .. })
         } else {

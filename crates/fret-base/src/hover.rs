@@ -15,7 +15,7 @@ impl<T> HoverEntry<T> {
     pub(crate) fn is_eligible_in(&self, tree: &UiTree) -> bool {
         let (device, pointer) = self.contact;
         self.surface.is_live_in(tree)
-            && tree.window_has_focus(self.surface.node)
+            && tree.window_has_focus(self.surface.node())
             && tree.pointer_device_seat(device) == self.seat.seat
             && tree.is_seat_stamp_live(self.seat)
             && tree.pointer_hover_eligible_for_device(device, pointer)
@@ -24,7 +24,7 @@ impl<T> HoverEntry<T> {
     pub(crate) fn live_position(&self, tree: &UiTree) -> Option<[f32; 2]> {
         let (device, pointer) = self.contact;
         self.is_eligible_in(tree)
-            .then(|| tree.pointer_position_in_for_device(self.surface.node, device, pointer))?
+            .then(|| tree.pointer_position_in_for_device(self.surface.node(), device, pointer))?
     }
 }
 
@@ -106,7 +106,7 @@ impl<T> HoverTracker<T> {
     }
 
     pub(crate) fn clear_surface(&mut self, surface: NodeId) -> bool {
-        self.retain(|entry| entry.surface.node != surface)
+        self.retain(|entry| entry.surface.node() != surface)
     }
 
     pub(crate) fn clear(&mut self) {

@@ -457,7 +457,7 @@ impl BaseRuntime {
                     if owner.part == TRIGGER
                         && !layers.hover_kind()
                         && layers.wrapped_trigger.is_some_and(|wrapped| {
-                            wrapped.node == origin.target && wrapped.is_live_in(tree)
+                            wrapped.node() == origin.target && wrapped.is_live_in(tree)
                         })
                     {
                         hit = Some(owner.control);
@@ -478,7 +478,7 @@ impl BaseRuntime {
                     }
                     if owner.part == TRIGGER
                         && collection.wrapped_trigger().is_some_and(|wrapped| {
-                            wrapped.node == origin.target && wrapped.is_live_in(tree)
+                            wrapped.node() == origin.target && wrapped.is_live_in(tree)
                         })
                     {
                         collection_hit = Some((owner.control, node));
@@ -543,7 +543,7 @@ impl BaseRuntime {
                     && !layers.hover_kind()
                     && layers
                         .wrapped_trigger
-                        .is_some_and(|wrapped| wrapped.node == target && wrapped.is_live_in(tree))
+                        .is_some_and(|wrapped| wrapped.node() == target && wrapped.is_live_in(tree))
                     && !tree
                         .semantic_flags(layer.root)
                         .intersects(Flags::HIDDEN | Flags::DISABLED)
@@ -579,7 +579,7 @@ impl BaseRuntime {
                     }
                     if owner.part == TRIGGER
                         && collection.wrapped_trigger().is_some_and(|wrapped| {
-                            wrapped.node == target && wrapped.is_live_in(tree)
+                            wrapped.node() == target && wrapped.is_live_in(tree)
                         })
                     {
                         return true;

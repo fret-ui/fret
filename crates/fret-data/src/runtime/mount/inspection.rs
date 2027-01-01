@@ -733,7 +733,7 @@ impl MountedBundle {
                 .node_write_bindings(source)
                 .any(|binding| binding.path == path))
         .then_some(())?;
-        let row = self.virtual_row_root(tree, lease.occupant().node)?;
+        let row = self.virtual_row_root(tree, lease.occupant().node())?;
         let snapshot = self.host.virtual_adapters.get(&row.adapter)?.as_window()?;
         let fields = &snapshot.item(row.occupant.row, row.occupant.column)?.fields;
         crate::patch::VirtualWriteScope::capture(
@@ -850,10 +850,10 @@ impl MountedBundle {
                 .lifecycle
                 .tables
                 .properties
-                .remove(&previous.node);
+                .remove(&previous.node());
         }
         if let Some(occupant) = occupant {
-            self.capture_inspected_node(tree, store, occupant.node)?;
+            self.capture_inspected_node(tree, store, occupant.node())?;
         }
         self.finish_control_update(store);
         Ok(())

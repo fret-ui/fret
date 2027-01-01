@@ -324,7 +324,7 @@ fn option_key<'a>(ui: &FretTester, mount: &'a MountedBundle, node: NodeId) -> &'
         .expect("retained option lease");
     assert!(mount.accepts_virtual_row_lease(&ui.tree, lease));
     let Some(VirtualItemKey::Row(ValueKey::Str(key))) =
-        mount.virtual_item_key(&ui.tree, lease.occupant().node)
+        mount.virtual_item_key(&ui.tree, lease.occupant().node())
     else {
         panic!("option must have a string business key: {lease:?}");
     };

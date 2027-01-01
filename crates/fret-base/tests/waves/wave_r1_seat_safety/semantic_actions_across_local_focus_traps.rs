@@ -178,10 +178,7 @@ fn prepare(ui: &mut Ui, target: NodeId, focus: NodeId, effect: &Effect, row: Row
     }
     ui.tree.set_focus_scope(
         ui.node("scope"),
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     ui.tree
         .set_pointer_device_seat(InputDeviceId::DEFAULT, OTHER);

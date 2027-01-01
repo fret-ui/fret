@@ -135,7 +135,7 @@ fn snapshot_queries_are_repeatable_with_more_rows_than_cache_slots() {
     let a = v.a11y_selection().unwrap();
     let runs = || {
         let mut keys = vec![];
-        v.visit_a11y_runs(&mut |r| keys.push((r.run_key(), r.run().line, r.run().bounds)));
+        v.visit_a11y_runs(&mut |r| keys.push((r.run_key(), r.run().line(), r.run().bounds())));
         keys
     };
     let original = runs();

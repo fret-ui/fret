@@ -335,7 +335,7 @@ impl GraphBinding {
         mounted: &MountedBundle,
     ) -> bool {
         let root = self.parts.root();
-        if bridge.pane.node != root
+        if bridge.pane.node() != root
             || !bridge.is_live(tree)
             || store.id() != self.store
             || mounted.root_instance() != self.mount

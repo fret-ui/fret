@@ -41,8 +41,8 @@ impl HudRoot {
 
     /// Computes pane-local HUD bounds from logical viewport dimensions and safe insets.
     pub fn safe_rect_for_viewport(self, viewport: ViewportMetrics) -> Option<Rect> {
-        let [width, height] = viewport.size;
-        self.safe_rect(Rect::new(0.0, 0.0, width, height), viewport.safe_area)
+        let [width, height] = viewport.size();
+        self.safe_rect(Rect::new(0.0, 0.0, width, height), viewport.safe_area())
     }
 
     /// Places the HUD content in its containing pane. Supply that pane's logical size

@@ -131,7 +131,7 @@ pub(crate) fn text_probes(tree: &UiTree, root: NodeId) -> Vec<FitProbe> {
         };
         let chrome = chrome
             + tree.layout_box_model(node).map_or(0.0, |model| {
-                (model.margin.width - model.content.width).max(0.0)
+                (model.margin().width - model.content().width).max(0.0)
             });
         if kind.text_content().is_some() {
             let direction = std::iter::successors(Some(node), |&id| tree.parent(id))

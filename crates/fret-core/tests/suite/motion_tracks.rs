@@ -14,19 +14,14 @@ use fret_core::{
 use fret_render::{BlendMode, Color};
 
 fn timeline(property: MotionProperty, from: f64, to: f64) -> Animation {
-    Animation {
-        tracks: vec![
-            KeyframeTrack::new(property, vec![(0.0, from.into()), (1.0, to.into())]).unwrap(),
-        ],
-        ..Animation::default()
-    }
+    Animation::default().with(|animation| {
+        animation.tracks =
+            vec![KeyframeTrack::new(property, vec![(0.0, from.into()), (1.0, to.into())]).unwrap()]
+    })
 }
 
 fn emit_at(offset: f32, action: ActionId) -> AnimationMarker {
-    AnimationMarker {
-        offset,
-        event: MarkerEvent::Emit(action),
-    }
+    AnimationMarker::new(offset, MarkerEvent::Emit(action))
 }
 
 fn opacity(tree: &UiTree, id: NodeId) -> f32 {
@@ -42,10 +37,7 @@ fn opacity_transition(tree: &mut UiTree, id: NodeId) {
         id,
         &[(
             MotionProperty::Opacity,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
 }
@@ -61,13 +53,13 @@ fn critically_damped_color_transition_sanitizes_all_channels() {
         node,
         &[(
             MotionProperty::Background,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Spring {
+            TransitionSpec::new(
+                1.0,
+                Curve::Spring {
                     response: 0.5,
                     damping: 1.0,
                 },
-            },
+            ),
         )],
     );
     for a in [1.0, f32::NAN] {
@@ -110,13 +102,7 @@ fn invalid_or_extremely_low_spring_damping_cannot_hold_a_frame_wake() {
         };
         tree.set_transitions(
             node,
-            &[(
-                MotionProperty::Opacity,
-                TransitionSpec {
-                    duration: 0.1,
-                    curve,
-                },
-            )],
+            &[(MotionProperty::Opacity, TransitionSpec::new(0.1, curve))],
         );
         tree.node_mut(node)
             .unwrap()
@@ -124,18 +110,21 @@ fn invalid_or_extremely_low_spring_damping_cannot_hold_a_frame_wake() {
             .unwrap();
         if damping > 0.0 {
             assert_eq!(
-                tree.surface_wake_demand(node, 0).demand,
+                tree.surface_wake_demand(node, 0).demand(),
                 WakeDemand::ContinuousFrame
             );
         } else {
             assert!(!curve.is_valid());
             assert_eq!(opacity(&tree, node), 0.0);
-            assert_eq!(tree.surface_wake_demand(node, 0).demand, WakeDemand::Parked);
+            assert_eq!(
+                tree.surface_wake_demand(node, 0).demand(),
+                WakeDemand::Parked
+            );
         }
         let _ = tree.tick_animations(60.0);
         assert_eq!(opacity(&tree, node), 0.0);
         assert_eq!(
-            tree.surface_wake_demand(node, 60_000_000_000).demand,
+            tree.surface_wake_demand(node, 60_000_000_000).demand(),
             WakeDemand::Parked
         );
     }
@@ -149,10 +138,8 @@ fn real_timeline_wakes_once_at_the_delay_boundary() {
         let now = 5_000_000_000;
         let deadline_ns = now + 500_000_000;
         tree.sample_frame_time(now);
-        let delayed = Animation {
-            delay: 0.5,
-            ..timeline(MotionProperty::Opacity, 1.0, 0.0)
-        };
+        let delayed =
+            timeline(MotionProperty::Opacity, 1.0, 0.0).with(|animation| animation.delay = 0.5);
         if exiting {
             tree.set_exit_animation(node, Some(Arc::new(delayed)));
             assert!(tree.start_exit(node));
@@ -166,19 +153,19 @@ fn real_timeline_wakes_once_at_the_delay_boundary() {
         assert!(tree.tick_animations_for_frame(1, 0.25));
         for sampled in [now, now + 250_000_000, deadline_ns - 1] {
             assert_eq!(
-                tree.surface_wake_demand(node, sampled).demand,
+                tree.surface_wake_demand(node, sampled).demand(),
                 WakeDemand::OneShotDeadline { deadline_ns }
             );
         }
         assert_eq!(
-            tree.surface_wake_demand(node, deadline_ns).demand,
+            tree.surface_wake_demand(node, deadline_ns).demand(),
             WakeDemand::ContinuousFrame
         );
         tree.sample_frame_time(deadline_ns);
         assert!(tree.catch_up_animations(0.25, 0.0));
         assert_eq!(opacity(&tree, node), 1.0);
         assert_eq!(
-            tree.surface_wake_demand(node, deadline_ns).demand,
+            tree.surface_wake_demand(node, deadline_ns).demand(),
             WakeDemand::ContinuousFrame
         );
         assert!(tree.tick_animations_domains(0.25, 0.0));
@@ -194,13 +181,10 @@ fn catch_up_advances_each_clock_before_the_new_tracks_exist() {
     tree.set_animation(real, Some(timeline(MotionProperty::Opacity, 0.0, 1.0)));
     tree.set_animation(
         sim,
-        Some(Animation {
-            delay: 0.125,
-            ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-        }),
+        Some(timeline(MotionProperty::Opacity, 0.0, 1.0).with(|animation| animation.delay = 0.125)),
     );
     assert_eq!(
-        tree.surface_wake_demand(sim, 0).demand,
+        tree.surface_wake_demand(sim, 0).demand(),
         WakeDemand::ContinuousFrame
     );
 
@@ -220,10 +204,10 @@ fn marker_budget_is_shared_across_catch_up_and_publication_in_one_epoch() {
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.set_animation(
         node,
-        Some(Animation {
-            markers: vec![emit_at(0.5, ActionId(1)); 2048],
-            ..Animation::default()
-        }),
+        Some(
+            Animation::default()
+                .with(|animation| animation.markers = vec![emit_at(0.5, ActionId(1)); 2048]),
+        ),
     );
     assert!(tree.catch_up_animations(0.5, 0.0));
     assert_eq!(tree.drain_actions().count(), 1024);
@@ -246,11 +230,12 @@ fn frozen_and_hidden_delays_reanchor_without_continuous_frames() {
         tree.sample_frame_time(0);
         tree.set_animation(
             node,
-            Some(Animation {
-                delay: 1.0,
-                iterations: AnimationIterations::Infinite,
-                ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-            }),
+            Some(
+                timeline(MotionProperty::Opacity, 0.0, 1.0).with(|animation| {
+                    animation.delay = 1.0;
+                    animation.iterations = AnimationIterations::Infinite;
+                }),
+            ),
         );
         tree.sample_frame_time(250_000_000);
         let _ = tree.tick_animations(0.25);
@@ -261,7 +246,7 @@ fn frozen_and_hidden_delays_reanchor_without_continuous_frames() {
         }
         tree.sample_frame_time(3_000_000_000);
         assert_eq!(
-            tree.surface_wake_demand(parent, 3_000_000_000).demand,
+            tree.surface_wake_demand(parent, 3_000_000_000).demand(),
             WakeDemand::Parked
         );
         if frozen {
@@ -271,7 +256,7 @@ fn frozen_and_hidden_delays_reanchor_without_continuous_frames() {
         }
         for now in [3_000_000_000, 3_500_000_000] {
             assert_eq!(
-                tree.surface_wake_demand(parent, now).demand,
+                tree.surface_wake_demand(parent, now).demand(),
                 WakeDemand::OneShotDeadline {
                     deadline_ns: 3_750_000_000
                 }
@@ -295,12 +280,10 @@ fn a_single_zero_stop_exit_can_fade_in_from_an_invisible_live_sample() {
     .unwrap();
     tree.set_exit_animation(
         popover,
-        Some(Arc::new(Animation {
-            tracks: vec![
-                KeyframeTrack::new(MotionProperty::Opacity, vec![(0.0, 1.0.into())]).unwrap(),
-            ],
-            ..Animation::default()
-        })),
+        Some(Arc::new(Animation::default().with(|animation| {
+            animation.tracks =
+                vec![KeyframeTrack::new(MotionProperty::Opacity, vec![(0.0, 1.0.into())]).unwrap()]
+        }))),
     );
     assert!(tree.retire_layer(popover));
     assert!(tree.tick_animations(0.001));
@@ -337,16 +320,15 @@ fn exit_retirement_keeps_destination_masks_and_inline_slots() {
         .unwrap();
         tree.set_exit_animation(
             popover,
-            Some(Arc::new(Animation {
-                tracks: vec![
+            Some(Arc::new(Animation::default().with(|animation| {
+                animation.tracks = vec![
                     KeyframeTrack::new(
                         MotionProperty::Opacity,
                         vec![(0.0, 1.0.into()), (0.1, 0.002.into())],
                     )
                     .unwrap(),
-                ],
-                ..Animation::default()
-            })),
+                ]
+            }))),
         );
         assert!(tree.retire_layer(popover));
         assert!(tree.tick_animations(0.2));
@@ -369,25 +351,23 @@ fn completed_entrance_registration_allows_invisible_exit_retirement() {
     .unwrap();
     tree.set_animation(
         popover,
-        Some(Animation {
-            duration: 0.1,
-            ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-        }),
+        Some(
+            timeline(MotionProperty::Opacity, 0.0, 1.0).with(|animation| animation.duration = 0.1),
+        ),
     );
     let _ = tree.tick_animations(0.2);
     assert!(!tree.animation_running(popover));
     tree.set_exit_animation(
         popover,
-        Some(Arc::new(Animation {
-            tracks: vec![
+        Some(Arc::new(Animation::default().with(|animation| {
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Opacity,
                     vec![(0.0, 1.0.into()), (0.1, 0.0.into())],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        })),
+            ]
+        }))),
     );
     assert!(tree.retire_layer(popover));
     assert!(tree.tick_animations(0.2));
@@ -402,17 +382,14 @@ fn switching_to_real_time_anchors_the_remaining_delay() {
     tree.set_motion_clock_domain(node, ClockDomain::Sim);
     tree.set_animation(
         node,
-        Some(Animation {
-            delay: 1.0,
-            ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-        }),
+        Some(timeline(MotionProperty::Opacity, 0.0, 1.0).with(|animation| animation.delay = 1.0)),
     );
     let now = 5_000_000_000;
     tree.sample_frame_time(now);
     assert!(tree.catch_up_animations(4.0, 0.25));
     tree.set_motion_clock_domain(node, ClockDomain::Real);
     assert_eq!(
-        tree.surface_wake_demand(node, now).demand,
+        tree.surface_wake_demand(node, now).demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: now + 750_000_000,
         }
@@ -442,7 +419,7 @@ fn an_invisible_exit_tail_completes_its_branch_epoch_at_effective_opacity() {
     assert!(opacity(&tree, node) > 1.0 / 255.0);
     assert!(!tree.animation_running(node));
     assert_eq!(
-        tree.surface_wake_demand(parent, 1_000_000_000).demand,
+        tree.surface_wake_demand(parent, 1_000_000_000).demand(),
         WakeDemand::Parked
     );
     assert!(matches!(
@@ -509,10 +486,10 @@ fn an_exit_keeps_future_visibility_markers_and_unrelated_descendant_motion() {
                 .unwrap();
             tree.set_animation(
                 child,
-                Some(Animation {
-                    duration: 2.0,
-                    ..timeline(MotionProperty::Opacity, 1.0, 0.0)
-                }),
+                Some(
+                    timeline(MotionProperty::Opacity, 1.0, 0.0)
+                        .with(|animation| animation.duration = 2.0),
+                ),
             );
         }
         tree.set_exit_animation(node, Some(Arc::new(exit)));
@@ -548,15 +525,12 @@ fn hidden_repeating_animation_stops_waking_and_resumes_from_its_sample() {
         .unwrap();
     tree.set_animation(
         spinner,
-        Some(Animation {
-            iterations: AnimationIterations::Infinite,
-            ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-        }),
+        Some(
+            timeline(MotionProperty::Opacity, 0.0, 1.0)
+                .with(|animation| animation.iterations = AnimationIterations::Infinite),
+        ),
     );
-    let wake = WakeSource {
-        kind: WakeSourceKind::RepeatingAnimation,
-        node: Some(spinner),
-    };
+    let wake = WakeSource::new(WakeSourceKind::RepeatingAnimation, Some(spinner));
     let set_hidden = |tree: &mut UiTree, target, semantic, hidden: bool| {
         let mut node = tree.node_mut(target).unwrap();
         if semantic {
@@ -581,7 +555,7 @@ fn hidden_repeating_animation_stops_waking_and_resumes_from_its_sample() {
         assert!(tree.has_active_animations());
         assert!(tree.active_wake_sources(surface).contains(&wake));
         assert_eq!(
-            tree.surface_wake_demand(surface, 0).demand,
+            tree.surface_wake_demand(surface, 0).demand(),
             WakeDemand::ContinuousFrame
         );
         assert_eq!(opacity(&tree, spinner), sample);
@@ -590,7 +564,7 @@ fn hidden_repeating_animation_stops_waking_and_resumes_from_its_sample() {
         assert!(!tree.has_active_animations());
         assert!(!tree.active_wake_sources(surface).contains(&wake));
         assert_eq!(
-            tree.surface_wake_demand(surface, 0).demand,
+            tree.surface_wake_demand(surface, 0).demand(),
             WakeDemand::Parked
         );
         assert!(tree.animation_running(spinner));
@@ -619,10 +593,10 @@ fn a_hidden_repeating_track_does_not_block_a_finite_track_on_the_same_node() {
         &mut tree,
         node,
         "repeat",
-        Some(Animation {
-            iterations: AnimationIterations::Infinite,
-            ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-        }),
+        Some(
+            timeline(MotionProperty::Opacity, 0.0, 1.0)
+                .with(|animation| animation.iterations = AnimationIterations::Infinite),
+        ),
     );
     set_track(
         &mut tree,
@@ -635,10 +609,7 @@ fn a_hidden_repeating_track_does_not_block_a_finite_track_on_the_same_node() {
     assert!(tree.has_active_animations());
     assert_eq!(
         tree.active_wake_sources(node),
-        [WakeSource {
-            kind: WakeSourceKind::Animation,
-            node: Some(node),
-        }]
+        [WakeSource::new(WakeSourceKind::Animation, Some(node))]
     );
     assert!(tree.tick_animations(0.5));
     assert_eq!(tree.transform(node).unwrap().translate[0], 10.0);
@@ -767,10 +738,10 @@ fn a_keyframed_exit_holds_its_last_frame_until_ending_transitions_settle() {
     tree.set_exit_transition(popup, true);
     tree.set_exit_animation(
         popup,
-        Some(Arc::new(Animation {
-            duration: 0.5,
-            ..timeline(MotionProperty::TranslateX, 0.0, 20.0)
-        })),
+        Some(Arc::new(
+            timeline(MotionProperty::TranslateX, 0.0, 20.0)
+                .with(|animation| animation.duration = 0.5),
+        )),
     );
     assert!(tree.start_exit(popup));
     opacity_transition(&mut tree, popup);
@@ -802,10 +773,10 @@ fn reopening_restores_an_ending_transition_that_settled_before_the_exit_timeline
     tree.set_exit_transition(popup, true);
     tree.set_exit_animation(
         popup,
-        Some(Arc::new(Animation {
-            duration: 2.0,
-            ..timeline(MotionProperty::TranslateX, 0.0, 20.0)
-        })),
+        Some(Arc::new(
+            timeline(MotionProperty::TranslateX, 0.0, 20.0)
+                .with(|animation| animation.duration = 2.0),
+        )),
     );
     assert!(tree.start_exit(popup));
     opacity_transition(&mut tree, popup);
@@ -909,10 +880,10 @@ fn named_tracks_compose_by_registration_order_and_restore_the_latest_base() {
         &mut tree,
         node,
         "shift",
-        Some(Animation {
-            delay: 0.25,
-            ..timeline(MotionProperty::TranslateX, 0.0, 16.0)
-        }),
+        Some(
+            timeline(MotionProperty::TranslateX, 0.0, 16.0)
+                .with(|animation| animation.delay = 0.25),
+        ),
     );
     set_track(
         &mut tree,
@@ -957,10 +928,8 @@ fn restarting_a_track_keeps_its_priority_below_a_later_track() {
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
     let (start, end) = (ActionId(1), ActionId(2));
-    let lower = Animation {
-        markers: vec![emit_at(0.0, start), emit_at(1.0, end)],
-        ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-    };
+    let lower = timeline(MotionProperty::Opacity, 0.0, 1.0)
+        .with(|animation| animation.markers = vec![emit_at(0.0, start), emit_at(1.0, end)]);
     let restart = |tree: &mut UiTree| {
         tree.restart_animation_track(
             node,
@@ -981,10 +950,10 @@ fn restarting_a_track_keeps_its_priority_below_a_later_track() {
         &mut tree,
         node,
         "upper",
-        Some(Animation {
-            duration: 4.0,
-            ..timeline(MotionProperty::Opacity, 0.75, 0.75)
-        }),
+        Some(
+            timeline(MotionProperty::Opacity, 0.75, 0.75)
+                .with(|animation| animation.duration = 4.0),
+        ),
     );
     let _ = tree.tick_animations(0.75);
 
@@ -1009,12 +978,11 @@ fn an_essential_restart_blends_only_its_first_iteration_under_reduced_motion() {
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.set_reduced_motion(true);
-    let animation = Animation {
-        essential: true,
-        delay: 0.25,
-        iterations: AnimationIterations::Count(NonZeroU32::new(2).unwrap()),
-        ..timeline(MotionProperty::Opacity, 0.25, 0.75)
-    };
+    let animation = timeline(MotionProperty::Opacity, 0.25, 0.75).with(|animation| {
+        animation.essential = true;
+        animation.delay = 0.25;
+        animation.iterations = AnimationIterations::Count(NonZeroU32::new(2).unwrap());
+    });
     let restart = |tree: &mut UiTree| {
         tree.restart_animation_track(
             node,
@@ -1047,11 +1015,12 @@ fn a_completed_forward_fill_survives_until_the_next_underlying_edit() {
         &mut tree,
         node,
         "fill",
-        Some(Animation {
-            duration: 0.25,
-            fill: AnimationFill::Forwards,
-            ..timeline(MotionProperty::Opacity, 0.25, 0.75)
-        }),
+        Some(
+            timeline(MotionProperty::Opacity, 0.25, 0.75).with(|animation| {
+                animation.duration = 0.25;
+                animation.fill = AnimationFill::Forwards;
+            }),
+        ),
     );
     let _ = tree.tick_animations(0.25);
     assert_eq!(opacity(&tree, node), 0.25);
@@ -1069,11 +1038,12 @@ fn delayed_exit_honors_backwards_fill_without_starting_early() {
     tree.set_event_actions(node, &[(fret_core::EventKind::AnimationStart, start)]);
     tree.set_exit_animation(
         node,
-        Some(Arc::new(Animation {
-            delay: 0.5,
-            fill: AnimationFill::Backwards,
-            ..timeline(MotionProperty::Opacity, 0.25, 0.75)
-        })),
+        Some(Arc::new(
+            timeline(MotionProperty::Opacity, 0.25, 0.75).with(|animation| {
+                animation.delay = 0.5;
+                animation.fill = AnimationFill::Backwards;
+            }),
+        )),
     );
 
     assert!(tree.start_exit(node));
@@ -1104,10 +1074,9 @@ fn delayed_exit_freezes_the_interrupted_pose_until_its_own_clock_starts() {
     assert_eq!(opacity(&tree, node), 0.5);
     tree.set_exit_animation(
         node,
-        Some(Arc::new(Animation {
-            delay: 0.5,
-            ..timeline(MotionProperty::Opacity, 1.0, 0.0)
-        })),
+        Some(Arc::new(
+            timeline(MotionProperty::Opacity, 1.0, 0.0).with(|animation| animation.delay = 0.5),
+        )),
     );
 
     assert!(tree.start_exit(node));
@@ -1134,16 +1103,14 @@ fn zero_duration_snaps_at_the_delay_boundary() {
     );
     tree.set_animation(
         node,
-        Some(Animation {
-            duration: 0.0,
-            delay: 0.5,
-            fill: AnimationFill::Both,
-            markers: vec![AnimationMarker {
-                offset: 0.0,
-                event: MarkerEvent::Emit(marker),
-            }],
-            ..timeline(MotionProperty::Opacity, 0.25, 0.75)
-        }),
+        Some(
+            timeline(MotionProperty::Opacity, 0.25, 0.75).with(|animation| {
+                animation.duration = 0.0;
+                animation.delay = 0.5;
+                animation.fill = AnimationFill::Both;
+                animation.markers = vec![AnimationMarker::new(0.0, MarkerEvent::Emit(marker))];
+            }),
+        ),
     );
     assert_eq!(opacity(&tree, node), 0.25);
     let _ = tree.tick_animations(0.25);
@@ -1185,13 +1152,15 @@ fn authored_reverse_directions_sample_delay_turns_and_finite_fill() {
         let node = tree.spawn(NodeKind::Box, NodeStyle::default());
         tree.set_animation(
             node,
-            Some(Animation {
-                delay: 0.5,
-                fill: AnimationFill::Both,
-                iterations: AnimationIterations::Count(NonZeroU32::new(turns).unwrap()),
-                direction,
-                ..timeline(MotionProperty::Opacity, 0.25, 0.75)
-            }),
+            Some(
+                timeline(MotionProperty::Opacity, 0.25, 0.75).with(|animation| {
+                    animation.delay = 0.5;
+                    animation.fill = AnimationFill::Both;
+                    animation.iterations =
+                        AnimationIterations::Count(NonZeroU32::new(turns).unwrap());
+                    animation.direction = direction;
+                }),
+            ),
         );
         assert_eq!(opacity(&tree, node), expected[0]);
         for (dt, sample) in [0.5, 0.25, 0.75, 0.25, turns as f32 - 1.25]
@@ -1228,12 +1197,11 @@ fn placed_reverse_entrance_holds_its_initial_pose_until_its_delay_elapses() {
     tree.set_event_actions(popup, &[(EventKind::AnimationStart, ActionId(1))]);
     tree.defer_animation(
         popup,
-        Animation {
-            delay: 0.5,
-            direction: AnimationDirection::Reverse,
-            fill: AnimationFill::Forwards,
-            ..timeline(MotionProperty::Opacity, 0.25, 0.75)
-        },
+        timeline(MotionProperty::Opacity, 0.25, 0.75).with(|animation| {
+            animation.delay = 0.5;
+            animation.direction = AnimationDirection::Reverse;
+            animation.fill = AnimationFill::Forwards;
+        }),
         ChangeSource::Programmatic,
         SeatId::PRIMARY,
     );
@@ -1289,30 +1257,26 @@ fn placement_keeps_the_restart_origin_and_rearms_the_entrance_on_reopen() {
     tree.defer_animation_track(
         popup,
         Some("entrance"),
-        Animation {
-            markers: vec![emit_at(0.0, entrance)],
-            ..Animation::default()
-        },
+        Animation::default().with(|animation| animation.markers = vec![emit_at(0.0, entrance)]),
         ChangeSource::Programmatic,
         SeatId::PRIMARY,
     );
     tree.restart_animation_track(
         popup,
         Some("pulse"),
-        Animation {
-            markers: vec![
-                AnimationMarker {
-                    offset: 0.0,
-                    event: MarkerEvent::Cue(CueSpec {
+        Animation::default().with(|animation| {
+            animation.markers = vec![
+                AnimationMarker::new(
+                    0.0,
+                    MarkerEvent::Cue(CueSpec {
                         cue: CueId("pulse".into()),
                         haptic: HapticKind::Light,
                         param: None,
                     }),
-                },
+                ),
                 emit_at(1.0, end),
-            ],
-            ..Animation::default()
-        },
+            ]
+        }),
         ChangeSource::Gamepad,
         restart_seat,
         true,
@@ -1368,21 +1332,14 @@ fn a_restart_drops_pending_output_when_its_seat_generation_retires() {
             haptic: HapticKind::Light,
             param: None,
         });
-        let animation = Animation {
-            delay,
-            markers: vec![
-                AnimationMarker {
-                    offset: 0.0,
-                    event: cue.clone(),
-                },
-                AnimationMarker {
-                    offset: 1.0,
-                    event: cue,
-                },
+        let animation = Animation::default().with(|animation| {
+            animation.delay = delay;
+            animation.markers = vec![
+                AnimationMarker::new(0.0, cue.clone()),
+                AnimationMarker::new(1.0, cue),
                 emit_at(1.0, ActionId(3)),
-            ],
-            ..Animation::default()
-        };
+            ];
+        });
         tree.set_event_actions(
             node,
             &[
@@ -1445,18 +1402,16 @@ fn alternate_reverse_markers_keep_time_and_source_order_at_turns() {
         &mut tree,
         node,
         "markers",
-        Some(Animation {
-            direction: AnimationDirection::AlternateReverse,
-            iterations: AnimationIterations::Count(NonZeroU32::new(2).unwrap()),
-            markers: [(0.0, 1), (0.25, 2), (0.75, 3), (0.75, 4), (1.0, 5)]
+        Some(Animation::default().with(|animation| {
+            animation.direction = AnimationDirection::AlternateReverse;
+            animation.iterations = AnimationIterations::Count(NonZeroU32::new(2).unwrap());
+            animation.markers = [(0.0, 1), (0.25, 2), (0.75, 3), (0.75, 4), (1.0, 5)]
                 .into_iter()
-                .map(|(offset, action)| AnimationMarker {
-                    offset,
-                    event: MarkerEvent::Emit(ActionId(action)),
+                .map(|(offset, action)| {
+                    AnimationMarker::new(offset, MarkerEvent::Emit(ActionId(action)))
                 })
-                .collect(),
-            ..Animation::default()
-        }),
+                .collect();
+        })),
     );
     let assert_actions = |tree: &mut UiTree, expected: &[u32]| {
         assert!(
@@ -1495,10 +1450,9 @@ fn reverse_exit_blends_from_live_and_reopen_rewinds_without_completion() {
     tree.set_event_actions(popup, &[(fret_core::EventKind::AnimationEnd, ActionId(1))]);
     tree.set_exit_animation(
         popup,
-        Some(Arc::new(Animation {
-            direction: AnimationDirection::Reverse,
-            ..timeline(MotionProperty::Opacity, 0.0, 1.0)
-        })),
+        Some(Arc::new(timeline(MotionProperty::Opacity, 0.0, 1.0).with(
+            |animation| animation.direction = AnimationDirection::Reverse,
+        ))),
     );
 
     assert!(tree.start_exit(popup));
@@ -1555,16 +1509,14 @@ fn reverse_playback_emits_crossed_markers_in_order_and_seek_is_silent() {
         &mut tree,
         node,
         "markers",
-        Some(Animation {
-            markers: [(0.0, 1), (0.25, 2), (0.75, 3), (0.75, 4), (1.0, 5)]
+        Some(Animation::default().with(|animation| {
+            animation.markers = [(0.0, 1), (0.25, 2), (0.75, 3), (0.75, 4), (1.0, 5)]
                 .into_iter()
-                .map(|(offset, action)| AnimationMarker {
-                    offset,
-                    event: MarkerEvent::Emit(ActionId(action)),
+                .map(|(offset, action)| {
+                    AnimationMarker::new(offset, MarkerEvent::Emit(ActionId(action)))
                 })
-                .collect(),
-            ..Animation::default()
-        }),
+                .collect()
+        })),
     );
     assert_eq!(tree.drain_actions().count(), 1);
     assert!(tree.seek_animation(node, Some("markers"), 1.0));

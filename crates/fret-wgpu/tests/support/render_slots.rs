@@ -41,10 +41,7 @@ fn glide_keeps_the_only_inline_slot_of_a_translucent_container_in_the_root_pass(
         root,
         &[(
             MotionProperty::TranslateX,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     assert!(

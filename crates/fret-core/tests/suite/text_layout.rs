@@ -45,15 +45,10 @@ fn fractional_fit_labels_only_wrap_or_elide_when_constrained() {
                     }),
                 );
                 let kind = if case == "rich" {
-                    NodeKind::RichText(Arc::new(RichText {
-                        text: text.into(),
-                        spans: vec![TextSpan {
-                            range: 0..3,
-                            size: Some(15.0),
-                            ..Default::default()
-                        }],
-                        inline_boxes: Vec::new(),
-                    }))
+                    NodeKind::RichText(Arc::new(
+                        RichText::new(text.into())
+                            .with_spans(vec![TextSpan::new(0..3).with_size(Some(15.0))]),
+                    ))
                 } else {
                     NodeKind::Text(text.into())
                 };
@@ -126,12 +121,12 @@ fn fractional_fit_labels_only_wrap_or_elide_when_constrained() {
                     let context = (case, text, scale, outer);
                     assert!(!draw.glyphs().is_empty(), "{context:?}");
                     if !constrained {
-                        assert_eq!(metrics.lines, 1, "{context:?}");
+                        assert_eq!(metrics.lines(), 1, "{context:?}");
                         assert!(!elided && !clipped, "{context:?}");
                     } else if case == "truncate" {
                         assert!(elided && clipped, "{context:?}");
                     } else {
-                        assert!(metrics.lines > 1, "{context:?}");
+                        assert!(metrics.lines() > 1, "{context:?}");
                     }
                 }
             }
@@ -544,15 +539,9 @@ fn stylistic_features_stop_at_the_resolved_family_boundary() {
 
         style.font_family = "Inter Variable, JetBrains Mono".into();
         style.font_size = Length::Px(16.0);
-        let rich = Arc::new(RichText {
-            text: text.into(),
-            spans: vec![TextSpan {
-                range: 0..1,
-                font_family: Some("JetBrains Mono".into()),
-                ..Default::default()
-            }],
-            inline_boxes: Vec::new(),
-        });
+        let rich = Arc::new(RichText::new(text.into()).with_spans(vec![
+            TextSpan::new(0..1).with_font_family(Some("JetBrains Mono".into())),
+        ]));
         let rich_node = tree.spawn(NodeKind::RichText(rich), NodeStyle::default());
         let mut node = tree.node_mut(rich_node).unwrap();
         node.set_bounds(Rect::new(0.0, 0.0, 100.0, 40.0)).unwrap();

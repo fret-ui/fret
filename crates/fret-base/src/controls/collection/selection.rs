@@ -768,17 +768,11 @@ pub(in crate::runtime) fn prepare_range_cursor(
     }
     if selection
         .cursor(seat)
-        .and_then(|cursor| cursor.anchor.as_ref())
+        .and_then(|cursor| cursor.anchor())
         .is_none()
         && let Some(anchor) = fallback.filter(|key| live.eligibility(key).is_selectable())
     {
-        selection.set_cursor(
-            seat,
-            SeatSelectionCursor {
-                anchor: Some(anchor),
-                range_head: None,
-            },
-        );
+        selection.set_cursor(seat, SeatSelectionCursor::new(Some(anchor), None));
     }
 }
 

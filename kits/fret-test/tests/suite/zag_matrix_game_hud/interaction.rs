@@ -707,7 +707,7 @@ fn typewriter_live_reduced_motion_finishes_once_discards_wakes_and_does_not_rewi
     assert!(matches!(
         ui.base
             .surface_timer_wake_demand(&ui.tree, ui.root(), ui.tree.frame_monotonic_ns())
-            .demand,
+            .demand(),
         fret_core::WakeDemand::OneShotDeadline { .. }
     ));
 

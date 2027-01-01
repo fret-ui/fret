@@ -775,7 +775,12 @@ impl Readers {
         }
         let unit_values = |env| {
             let (view, density) = queries::query_units(env);
-            [view.size[0], view.size[1], density, view.root_font_size]
+            [
+                view.size()[0],
+                view.size()[1],
+                density,
+                view.root_font_size(),
+            ]
         };
         let old = unit_values(before);
         let new = unit_values(after);
@@ -4804,7 +4809,7 @@ fn environment_partitions_units_and_tokens() {
         .push(Target::node(518));
     let before = SurfaceEnvironment::new(ViewportMetrics::new([200.0, 100.0]), 1.0, 1.0);
     let mut after = before;
-    after.viewport.size[0] = 300.0;
+    after.viewport = after.viewport.with_size([300.0, after.viewport.size()[1]]);
     let mut work = Vec::new();
     readers.environment_changed(Some(before), Some(after), |targets| {
         work.extend(targets.iter().map(|t| t.index()))

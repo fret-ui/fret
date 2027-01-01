@@ -80,7 +80,10 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
     tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 200.0])));
 
     // Idle state has no edge scroll work and parks cleanly.
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
     assert!(!tree.set_capture_edge_scroll_target(
         InputDeviceId::DEFAULT,
         PointerId::Mouse,
@@ -118,7 +121,10 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         Default::default(),
     );
     // Without target override, capture stays pinned to Column A (pointer x=220 is outside Col A).
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     // Override capture edge-scroll target to Column B with custom edge_zone + max_speed.
     assert!(
@@ -133,7 +139,7 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         )
     );
     assert_eq!(
-        tree.surface_wake_demand(root, 0).demand,
+        tree.surface_wake_demand(root, 0).demand(),
         WakeDemand::ContinuousFrame
     );
 
@@ -170,7 +176,10 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         },
         Default::default(),
     );
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     // Explicitly disabling capture edge scroll keeps WakeDemand::Parked even inside the edge band.
     let _ = tree.dispatch(
@@ -183,7 +192,7 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         Default::default(),
     );
     assert_eq!(
-        tree.surface_wake_demand(root, 0).demand,
+        tree.surface_wake_demand(root, 0).demand(),
         WakeDemand::ContinuousFrame
     );
     assert!(tree.set_capture_edge_scroll_target(
@@ -191,7 +200,10 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         PointerId::Mouse,
         Some(CaptureEdgeScrollOverride::disabled()),
     ));
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     // Releasing pointer cleans up capture and stays Parked.
     let _ = tree.dispatch(
@@ -203,7 +215,10 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         },
         Default::default(),
     );
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 }
 
 #[test]
@@ -278,7 +293,10 @@ fn capture_edge_scroll_override_retires_lease_on_hide_remove_recycle_and_reparen
         tree.scroll_write_lease(col_b, 1).is_none(),
         "hiding override target must retire scroll_write_lease immediately"
     );
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
     let before = tree.scroll_offset(col_b)[1];
     assert!(!tree.tick_animations(0.016));
     assert_eq!(tree.scroll_offset(col_b)[1], before);
@@ -297,7 +315,10 @@ fn capture_edge_scroll_override_retires_lease_on_hide_remove_recycle_and_reparen
         tree.scroll_write_lease(col_b, 1).is_none(),
         "recycling override target occupant must retire scroll_write_lease"
     );
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     // 3. Target removal: immediately retires scroll_write_lease while col_b survives.
     assert!(tree.set_capture_edge_scroll_target(
@@ -312,7 +333,10 @@ fn capture_edge_scroll_override_retires_lease_on_hide_remove_recycle_and_reparen
         tree.scroll_write_lease(col_b, 1).is_none(),
         "removing override target must clear held scroll_write_lease on surviving col_b"
     );
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     // 4. Reparenting override target to another surface retires lease immediately.
     assert!(tree.set_capture_edge_scroll_target(
@@ -327,7 +351,10 @@ fn capture_edge_scroll_override_retires_lease_on_hide_remove_recycle_and_reparen
         tree.scroll_write_lease(col_b, 1).is_none(),
         "reparenting override target to another surface must retire scroll_write_lease"
     );
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 }
 
 #[test]
@@ -385,7 +412,7 @@ fn implicit_press_edge_scroll_override_obeys_non_selection_edge_zone_bounds() {
         Default::default(),
     );
     assert_eq!(
-        tree.surface_wake_demand(root, 0).demand,
+        tree.surface_wake_demand(root, 0).demand(),
         WakeDemand::Parked,
         "non-selection implicit press override must not scroll far outside viewport"
     );
@@ -403,7 +430,7 @@ fn implicit_press_edge_scroll_override_obeys_non_selection_edge_zone_bounds() {
         Default::default(),
     );
     assert_eq!(
-        tree.surface_wake_demand(root, 0).demand,
+        tree.surface_wake_demand(root, 0).demand(),
         WakeDemand::ContinuousFrame
     );
     assert!(tree.tick_animations(0.016));
@@ -494,12 +521,12 @@ fn surface_edge_scroll_wake_demand_is_isolated_per_surface() {
     );
 
     assert_eq!(
-        tree.surface_wake_demand(surface_b, 0).demand,
+        tree.surface_wake_demand(surface_b, 0).demand(),
         WakeDemand::ContinuousFrame,
         "Surface B must request frames for its active edge scroll"
     );
     assert_eq!(
-        tree.surface_wake_demand(surface_a, 0).demand,
+        tree.surface_wake_demand(surface_a, 0).demand(),
         WakeDemand::Parked,
         "Surface A with disabled edge scroll must remain Parked while Surface B scrolls"
     );

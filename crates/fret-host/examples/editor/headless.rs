@@ -441,7 +441,9 @@ impl Gpu {
             .and_then(|path| ui.store.get(path))
             .and_then(fret_core::UiValue::as_f64)
         {
-            input.viewport.root_font_size *= scale as f32;
+            input.viewport = input
+                .viewport
+                .with_root_font_size(input.viewport.root_font_size() * scale as f32);
         }
         input.delta_seconds = 1.0 / 60.0;
         self.step_editor(editor, id, ui, input, &mut encoder)?;
@@ -3643,12 +3645,12 @@ mod tests {
         assert_eq!(grid.selection_cursor(), Some(&RowKey::Uint(0)));
         assert!(grid.selected().contains(&RowKey::Uint(1)));
         assert_eq!(
-            grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor,
-            Some(RowKey::Uint(0))
+            grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor(),
+            Some(&RowKey::Uint(0))
         );
         assert_eq!(
-            grid.selected().cursor(seat).unwrap().anchor,
-            Some(RowKey::Uint(last))
+            grid.selected().cursor(seat).unwrap().anchor(),
+            Some(&RowKey::Uint(last))
         );
         assert_eq!(
             grid.selection_cursor_for_seat(seat),
@@ -4191,8 +4193,8 @@ mod tests {
         let Some(fret_core::NodeKind::RichText(highlight)) = scene.tree.kind(label) else {
             return Err("Filtered row is missing highlight spans".into());
         };
-        assert_eq!(highlight.text.as_str(), "Sector 0001");
-        assert!(!highlight.spans.is_empty());
+        assert_eq!(highlight.text().as_str(), "Sector 0001");
+        assert!(!highlight.spans().is_empty());
         click(editor, SCENE, scene, label)?;
         key(
             editor,
@@ -4228,9 +4230,9 @@ mod tests {
         };
         assert!(
             restored
-                .spans
+                .spans()
                 .iter()
-                .all(|span| span.color.is_none() && span.weight.is_none())
+                .all(|span| span.color().is_none() && span.weight().is_none())
         );
         click(editor, SCENE, scene, label)?;
         assert_eq!(

@@ -653,7 +653,7 @@ fn tooltip_peer_close_veto_blocks_handoff_without_scheduling_a_retry() {
         scene
             .tree
             .surface_wake_demand(scene.mount.root(), 500_000_000)
-            .demand,
+            .demand(),
         WakeDemand::Parked,
         "{:?}",
         scene
@@ -667,17 +667,16 @@ fn controlled_tooltip_handoff_commits_instant_close_only_on_accept_and_rolls_bac
     use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
     use std::sync::Arc;
 
-    let fade_out = Arc::new(Animation {
-        duration: 0.12,
-        tracks: vec![
+    let fade_out = Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.12;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
 
     // 1) Controlled reject: A stays open with NO leaked `data-instant="group"`, and a later
     // normal close runs A's full exit animation instead of snapping instantaneously!

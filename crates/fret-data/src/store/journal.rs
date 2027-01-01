@@ -367,7 +367,7 @@ impl DataStore {
             batch.row_owners.push((anchor, None));
             batch.row_owners.extend(
                 rows.into_iter()
-                    .map(|(row, token)| (row, Some((anchor.node, token)))),
+                    .map(|(row, token)| (row, Some((anchor.node(), token)))),
             );
         }
     }
@@ -377,10 +377,10 @@ impl DataStore {
             return Ok(());
         };
         if batch.row_owners.iter().any(|(occupant, attachment)| {
-            occupant.tree == tree.id()
+            occupant.tree() == tree.id()
                 && (!occupant.is_live_in(tree)
                     || attachment.is_some_and(|(parent, token)| {
-                        tree.parent(occupant.node) != Some(parent)
+                        tree.parent(occupant.node()) != Some(parent)
                             || self.mount_changes(token).is_none()
                     }))
         }) {
@@ -586,7 +586,7 @@ impl DataStore {
         tx: TransactionId,
     ) -> Option<crate::frame::EditSettlement> {
         self.local_receipts
-            .get(&occupant.tree)?
+            .get(&occupant.tree())?
             .iter()
             .copied()
             .find(|receipt| receipt.tx() == tx && receipt.occupant() == occupant)
@@ -598,7 +598,7 @@ impl DataStore {
         occupant: OccupantId,
         tx: TransactionId,
     ) -> Option<crate::frame::EditSettlement> {
-        let receipts = self.local_receipts.get_mut(&occupant.tree)?;
+        let receipts = self.local_receipts.get_mut(&occupant.tree())?;
         let index = receipts
             .iter()
             .position(|receipt| receipt.tx() == tx && receipt.occupant() == occupant)?;
@@ -614,7 +614,7 @@ impl DataStore {
             || self
                 .confirmation_decisions
                 .iter()
-                .any(|(request, _)| request.event.source_occupant().tree == tree.id())
+                .any(|(request, _)| request.event.source_occupant().tree() == tree.id())
             || self.published_begins.iter().any(|(&(owner, _), begins)| {
                 owner == tree.id() && begins.iter().any(|begin| !begin.is_live(tree))
             })

@@ -618,8 +618,8 @@ impl Session {
 
     pub(crate) fn editor_info(&mut self) -> Option<Editor> {
         let query = self.tree.ime_query(self.root()?, &mut self.text)?;
-        let edit = self.tree.text_edit(query.node)?;
-        let purpose = match query.purpose {
+        let edit = self.tree.text_edit(query.node())?;
+        let purpose = match query.purpose() {
             ImePurpose::Number => "numeric",
             ImePurpose::Decimal => "decimal",
             ImePurpose::Email => "email",
@@ -631,17 +631,17 @@ impl Session {
         Some(Editor {
             token: format!(
                 "{}:{}:{}",
-                query.node.semantics_id(),
+                query.node().semantics_id(),
                 edit.editor_incarnation(),
-                self.tree.text_ime_epoch(query.node)?
+                self.tree.text_ime_epoch(query.node())?
             ),
             rect: [
-                query.cursor_area.x,
-                query.cursor_area.y,
-                query.cursor_area.height,
+                query.cursor_area().x,
+                query.cursor_area().y,
+                query.cursor_area().height,
             ],
             purpose,
-            marked: query.marked_range_utf16.is_some(),
+            marked: query.marked_range_utf16().is_some(),
         })
     }
 

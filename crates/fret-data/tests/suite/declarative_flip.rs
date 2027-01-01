@@ -213,11 +213,11 @@ fn rapid_reversal_keeps_position_and_velocity_then_parks_without_allocations() {
     scene.frame(0.0);
     scene.frame(0.04);
     let before = scene.tree.paint_bounds(node).unwrap();
-    let velocity = scene.tree.flip_state(node).unwrap().velocity;
+    let velocity = scene.tree.flip_state(node).unwrap().velocity();
     scene.set("offset", Length::Px(0.0));
     scene.frame(0.0);
     close(scene.tree.paint_bounds(node).unwrap(), before);
-    assert_eq!(scene.tree.flip_state(node).unwrap().velocity, velocity);
+    assert_eq!(scene.tree.flip_state(node).unwrap().velocity(), velocity);
     scene.tree.track_layout_solves(true);
     scene.frame(0.01);
     let allocations = allocation_counter::measure(|| {

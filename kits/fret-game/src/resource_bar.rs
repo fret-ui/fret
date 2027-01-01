@@ -244,14 +244,14 @@ pub(crate) fn project_edge(
     if !edge.is_live_in(tree) {
         return false;
     }
-    let mut transform = tree.transform(edge.node).unwrap_or_default();
+    let mut transform = tree.transform(edge.node()).unwrap_or_default();
     transform.origin = [if rtl { 0. } else { 1. }, 0.5];
     transform.scale[0] = if current >= 0.03 && trail > current {
         1. / current.max(0.1)
     } else {
         0.
     };
-    tree.node_mut(edge.node)
+    tree.node_mut(edge.node())
         .and_then(|mut part| part.set_transform(transform))
         .is_ok()
 }
@@ -299,22 +299,22 @@ impl VitalBarFills {
         {
             return false;
         }
-        let Some(mut semantics) = tree.authored_semantics(self.root.node).cloned() else {
+        let Some(mut semantics) = tree.authored_semantics(self.root.node()).cloned() else {
             return false;
         };
         let Some(numeric) = semantics.numeric.as_mut() else {
             return false;
         };
         let current = unit(current);
-        numeric.value = f64::from(current) * 100.;
-        let rtl = tree.resolved_layout_direction(self.root.node) == fret_core::Direction::Rtl;
+        *numeric = numeric.with_value(f64::from(current) * 100.);
+        let rtl = tree.resolved_layout_direction(self.root.node()) == fret_core::Direction::Rtl;
         let trail = unit(trail).max(current);
         if let Some(edge) = self.edge
             && !project_edge(tree, edge, current, trail, rtl)
         {
             return false;
         }
-        for (node, fraction) in [(self.current.node, current), (self.trail.node, trail)] {
+        for (node, fraction) in [(self.current.node(), current), (self.trail.node(), trail)] {
             let mut transform = tree.transform(node).unwrap_or_default();
             transform.origin = [if rtl { 1. } else { 0. }, 0.5];
             transform.scale[0] = fraction;
@@ -326,7 +326,7 @@ impl VitalBarFills {
                 return false;
             }
         }
-        tree.node_mut(self.root.node)
+        tree.node_mut(self.root.node())
             .and_then(|mut bar| bar.set_semantics(Some(semantics)))
             .is_ok()
     }

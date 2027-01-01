@@ -381,10 +381,10 @@ fn cmdk_groups_auto_hide_highlights_keywords_and_always_visible_fallback() {
     );
     match scene.tree.text_content(scene.node("lbl_theme")) {
         Some(TextContent::Rich(rich)) => {
-            assert_eq!(rich.text.as_str(), "切换深色主题");
-            assert_eq!(rich.spans.len(), 1);
-            assert_eq!(&rich.text[rich.spans[0].range.clone()], "主题");
-            assert_eq!(rich.spans[0].weight, Some(FontWeight::new(700.0)));
+            assert_eq!(rich.text().as_str(), "切换深色主题");
+            assert_eq!(rich.spans().len(), 1);
+            assert_eq!(&rich.text()[rich.spans()[0].range()], "主题");
+            assert_eq!(rich.spans()[0].weight(), Some(FontWeight::new(700.0)));
         }
         other => panic!("expected bold RichText highlight, got {other:?}"),
     }

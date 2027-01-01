@@ -379,7 +379,7 @@ fn modifier_selection_survives_reflow_and_extends_through_offscreen_sections() {
     assert_eq!(
         grid.selected()
             .cursor(fret_core::SeatId::PRIMARY)
-            .and_then(|cursor| cursor.anchor.as_ref())
+            .and_then(|cursor| cursor.anchor())
             .and_then(RowKey::as_str),
         Some("4")
     );
@@ -412,7 +412,7 @@ fn modifier_selection_survives_reflow_and_extends_through_offscreen_sections() {
     assert_eq!(
         grid.selected()
             .cursor(fret_core::SeatId::PRIMARY)
-            .and_then(|cursor| cursor.anchor.as_ref())
+            .and_then(|cursor| cursor.anchor())
             .and_then(RowKey::as_str),
         Some("5")
     );

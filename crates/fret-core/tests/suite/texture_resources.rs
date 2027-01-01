@@ -6,11 +6,11 @@ fn resource_resolution_and_fallback_are_independent() {
     let direct = Some(TextureId(1));
     let fallback = TextureId(2);
     let ready = TextureId(3);
-    let mut resource = TextureResource {
-        resolution: None,
-        fallback_texture: Some(fallback),
-        fallback_color: Some(Color::WHITE),
-    };
+    let mut resource = TextureResource::default().with(|resource| {
+        resource.resolution = None;
+        resource.fallback_texture = Some(fallback);
+        resource.fallback_color = Some(Color::WHITE);
+    });
     assert_eq!(resource.status(), None);
     assert_eq!(resource.effective_texture(direct), direct);
 

@@ -29,8 +29,8 @@ fn closing_a_source_opening_revokes_commands_in_derived_openings() {
             .unwrap(),
     );
     let open = |tree: &mut UiTree, node, context| {
-        let mut request = OpenPresentation::surface(root, Layer::new(node, LayerKind::Popover));
-        request.source = PresentationSource::CommandContext(context);
+        let request = OpenPresentation::surface(root, Layer::new(node, LayerKind::Popover))
+            .with_source(PresentationSource::CommandContext(context));
         tree.open_presentation(request)
     };
     let source_opening = open(&mut tree, source, Arc::clone(&original)).unwrap();

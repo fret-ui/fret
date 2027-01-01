@@ -210,7 +210,7 @@ impl SceneBuilder {
         let mut ui = FretTester::mount_compiled(
             module,
             "Scene",
-            environment.viewport.size.into(),
+            environment.viewport.size().into(),
             store,
             MountOptions::default()
                 .with(|options| options.environment = EnvironmentScope::Initial(environment)),
@@ -814,7 +814,7 @@ pub fn capture_fixture(ui: &mut FretTester, name: &str) {
         #[cfg(feature = "registry-goldens")]
         let image = fret_test::golden::GoldenRenderer::new()
             .unwrap()
-            .capture(ui, ui.viewport().size.map(|n| n as u32))
+            .capture(ui, ui.viewport().size().map(|n| n as u32))
             .unwrap()
             .image;
         #[cfg(not(feature = "registry-goldens"))]
@@ -967,7 +967,7 @@ impl<'a> CraftMatrix<'a> {
                         case.viewport,
                         &context,
                         env.high_contrast,
-                        env.viewport.root_font_size,
+                        env.viewport.root_font_size(),
                     );
                 }
                 check(fixture, case, ui, &context);

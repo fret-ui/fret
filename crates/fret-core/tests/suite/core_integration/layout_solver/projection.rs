@@ -13,13 +13,7 @@ fn portal_position_follows_anchor_transforms_and_retires_with_the_anchor() {
             tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
         )
         .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
-            AnchorPlacementSpec {
-                target: anchor,
-                placement: AnchorPlacement::Bottom,
-                offset: [0.; 2],
-                flip: false,
-                clamp_to_viewport: false,
-            },
+            AnchorPlacementSpec::new(anchor, AnchorPlacement::Bottom).with_offset([0.; 2]),
         )),
     )
     .unwrap();
@@ -63,13 +57,7 @@ fn unprojectable_anchor_hides_a_portal_until_the_anchor_returns() {
             tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
         )
         .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
-            AnchorPlacementSpec {
-                target: anchor,
-                placement: AnchorPlacement::Bottom,
-                offset: [0.; 2],
-                flip: false,
-                clamp_to_viewport: false,
-            },
+            AnchorPlacementSpec::new(anchor, AnchorPlacement::Bottom).with_offset([0.; 2]),
         )),
     )
     .unwrap();
@@ -153,13 +141,9 @@ fn projective_portal_clamp_contains_the_reprojected_overlay() {
             tree.capture_presentation_seat(fret_core::SeatId::PRIMARY),
         )
         .with_floating(fret_core::behaviors::FloatingSpec::from_anchor(
-            AnchorPlacementSpec {
-                target: anchor,
-                placement: AnchorPlacement::End,
-                offset: [0.; 2],
-                flip: false,
-                clamp_to_viewport: true,
-            },
+            AnchorPlacementSpec::new(anchor, AnchorPlacement::End)
+                .with_offset([0.; 2])
+                .with_clamp_to_viewport(true),
         )),
     )
     .unwrap();
@@ -228,13 +212,7 @@ fn rotated_perspective_portal_clamps_to_a_feasible_origin_and_keeps_its_local_pi
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    let spec = AnchorPlacementSpec {
-        target: anchor,
-        placement: AnchorPlacement::BottomStart,
-        offset: [0.; 2],
-        flip: false,
-        clamp_to_viewport: false,
-    };
+    let spec = AnchorPlacementSpec::new(anchor, AnchorPlacement::BottomStart).with_offset([0.; 2]);
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::portal_overlay(
             host,
@@ -259,14 +237,8 @@ fn rotated_perspective_portal_clamps_to_a_feasible_origin_and_keeps_its_local_pi
     close(before.local_bounds().y, 70.);
     assert!(before.overflowed_viewport());
 
-    tree.set_anchor_placement(
-        overlay,
-        Some(AnchorPlacementSpec {
-            clamp_to_viewport: true,
-            ..spec
-        }),
-    )
-    .unwrap();
+    tree.set_anchor_placement(overlay, Some(spec.with_clamp_to_viewport(true)))
+        .unwrap();
     tree.layout(pass(200., 160.));
     let placed = tree.layer_placement(overlay).unwrap();
     let local = placed.local_bounds();
@@ -290,10 +262,10 @@ fn rotated_perspective_portal_clamps_to_a_feasible_origin_and_keeps_its_local_pi
     assert_eq!(tree.state_attr(overlay, "data-side"), Some("bottom"));
     assert_eq!(tree.state_attr(overlay, "data-align"), Some("start"));
     let arrow = placed.arrow.unwrap();
-    assert_eq!(arrow.edge, PlacementSide::Left);
-    assert!((0. ..12.).contains(&arrow.offset));
-    assert_eq!(placed.transform_origin(), [0., arrow.offset / 12.]);
-    let pivot = [0., arrow.offset];
+    assert_eq!(arrow.edge(), PlacementSide::Left);
+    assert!((0. ..12.).contains(&arrow.offset()));
+    assert_eq!(placed.transform_origin(), [0., arrow.offset() / 12.]);
+    let pivot = [0., arrow.offset()];
     let [pivot_x, pivot_y] = world.point(pivot).unwrap();
     close(pivot_x, 40.);
     tree.node_mut(overlay)

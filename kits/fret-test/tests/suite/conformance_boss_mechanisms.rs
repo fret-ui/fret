@@ -161,21 +161,21 @@ export component Main() {
     let ime = ui
         .ime_query()
         .expect("focused text_input must publish ImeQuery");
-    assert_eq!(ime.node, rich);
-    assert_eq!(ime.purpose, ImePurpose::Normal);
+    assert_eq!(ime.node(), rich);
+    assert_eq!(ime.purpose(), ImePurpose::Normal);
     assert!(
-        ime.marked_range_utf16.is_some(),
+        ime.marked_range_utf16().is_some(),
         "active IME preedit must expose marked UTF-16 range"
     );
     let rich_bounds = ui.tree.visual_bounds(rich).unwrap();
     assert!(
-        ime.cursor_area.x.is_finite()
-            && ime.cursor_area.y.is_finite()
-            && ime.cursor_area.height > 0.0
-            && ime.cursor_area.y >= rich_bounds.y - 2.0
-            && ime.cursor_area.y <= rich_bounds.y + rich_bounds.height + 2.0,
+        ime.cursor_area().x.is_finite()
+            && ime.cursor_area().y.is_finite()
+            && ime.cursor_area().height > 0.0
+            && ime.cursor_area().y >= rich_bounds.y - 2.0
+            && ime.cursor_area().y <= rich_bounds.y + rich_bounds.height + 2.0,
         "IME cursor_area {:?} out of editor bounds {:?}",
-        ime.cursor_area,
+        ime.cursor_area(),
         rich_bounds
     );
 
@@ -193,7 +193,7 @@ export component Main() {
     assert!(ui.tree.set_focus_in(ui.root(), password));
     ui.pump(FRAME).unwrap();
     let pw_ime = ui.ime_query().expect("password ImeQuery");
-    assert_eq!(pw_ime.purpose, ImePurpose::Password);
+    assert_eq!(pw_ime.purpose(), ImePurpose::Password);
     let _ = key_stroke(&mut ui, KeyCode::Character("a".into()), primary);
     ui.pump(FRAME).unwrap();
     assert_eq!(

@@ -417,7 +417,7 @@ impl FastChannelBindings {
             binding.occupant == target
                 && binding.target == FastTarget::Translation
                 && binding.occupant.is_live_in(tree)
-                && !tree.is_exiting_snapshot(binding.occupant.node)
+                && !tree.is_exiting_snapshot(binding.occupant.node())
         })
     }
 
@@ -437,7 +437,7 @@ impl FastChannelBindings {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
         if target == FastTarget::MaterialVec4
-            && !matches!(tree.kind(occupant.node), Some(NodeKind::Custom { .. }))
+            && !matches!(tree.kind(occupant.node()), Some(NodeKind::Custom { .. }))
         {
             return Err(FRET_ERR_INVALID_ARGUMENT);
         }
@@ -446,7 +446,7 @@ impl FastChannelBindings {
         for slot in &mut self.bindings[..lane_count as usize] {
             if let Some(existing) = slot
                 && (!existing.occupant.is_live_in(tree)
-                    || tree.is_exiting_snapshot(existing.occupant.node))
+                    || tree.is_exiting_snapshot(existing.occupant.node()))
             {
                 *slot = None;
             }
@@ -474,7 +474,7 @@ impl FastChannelBindings {
         {
             return Err(FRET_ERR_BUSY);
         }
-        let (mut applied, has_applied) = initial_value(tree, occupant.node, target);
+        let (mut applied, has_applied) = initial_value(tree, occupant.node(), target);
         normalize_target_values(target, &mut applied);
         let last_words = applied.map(f32::to_bits);
         // Snapshot the lane's current sequence so pre-bind samples written for a previous
@@ -523,7 +523,8 @@ impl FastChannelBindings {
             let Some(binding) = slot else {
                 continue;
             };
-            if !binding.occupant.is_live_in(tree) || tree.is_exiting_snapshot(binding.occupant.node)
+            if !binding.occupant.is_live_in(tree)
+                || tree.is_exiting_snapshot(binding.occupant.node())
             {
                 *slot = None;
                 continue;
@@ -573,7 +574,7 @@ impl FastChannelBindings {
             // overwritten by projection is never skipped and deadzone measures true delta.
             if binding.applied_epoch != projection_epoch {
                 let (mut live, has_live) =
-                    initial_value(tree, binding.occupant.node, binding.target);
+                    initial_value(tree, binding.occupant.node(), binding.target);
                 normalize_target_values(binding.target, &mut live);
                 binding.applied = live;
                 binding.last_words = live.map(f32::to_bits);
@@ -595,7 +596,7 @@ impl FastChannelBindings {
                     continue;
                 }
             }
-            match apply_target(tree, binding.occupant.node, binding.target, next) {
+            match apply_target(tree, binding.occupant.node(), binding.target, next) {
                 ApplyOutcome::Changed => {
                     binding.applied = next;
                     binding.last_words = norm_words;

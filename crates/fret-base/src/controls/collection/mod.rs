@@ -1100,10 +1100,10 @@ impl Collection {
         if Self::is_display_contents(tree, wrapper) {
             self.wrapped_trigger
                 .filter(|target| target.is_live_in(tree))
-                .map(|target| target.node)
+                .map(|target| target.node())
                 .or_else(|| {
                     crate::runtime::layers::Layers::first_focusable_descendant(tree, wrapper, false)
-                        .map(|target| target.node)
+                        .map(|target| target.node())
                 })
         } else {
             Some(wrapper)

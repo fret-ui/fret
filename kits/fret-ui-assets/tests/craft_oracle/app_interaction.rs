@@ -18,14 +18,14 @@ fn semantic(ui: &mut FretTester, target: NodeId, action: SemanticsActions) {
         value.role
     );
     assert!(
-        ui.run_semantic_action(SemanticActionRequest {
+        ui.run_semantic_action(SemanticActionRequest::from_parts(
             target,
             action,
-            semantics_id: ui.tree.semantics_id(target),
-            numeric: value
+            ui.tree.semantics_id(target),
+            value
                 .numeric
-                .and_then(|range| range.action_value(action, None)),
-        })
+                .and_then(|range| range.action_value(action, None))
+        ))
     );
     ui.pump(Duration::ZERO).unwrap();
 }
@@ -81,7 +81,7 @@ export component Scene() {
             .unwrap()
             .numeric
             .unwrap()
-            .value
+            .value()
     };
     assert_eq!(
         ui.tree.semantic_node(numeric).unwrap().label.as_deref(),

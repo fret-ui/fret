@@ -357,9 +357,9 @@ impl BaseRuntime {
             }
         }
         if let Some((target, trigger)) = self.index.authored_cues.remove(&id)
-            && tree.kind(target.node).is_some()
+            && tree.kind(target.node()).is_some()
         {
-            tree.set_cue(target.node, trigger, None);
+            tree.set_cue(target.node(), trigger, None);
         }
         let control = self.controls.remove(id).expect("attached control");
         if self.controls.is_empty() {
@@ -414,13 +414,23 @@ impl BaseRuntime {
         match behavior {
             Behavior::Disclosure(mut disclosure) => {
                 for (wrapper, target) in disclosure.take_wrapped_triggers() {
-                    self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
+                    self.cancel_delegated_gestures_for_target(
+                        tree,
+                        id,
+                        wrapper,
+                        Some(target.node()),
+                    );
                     self.reproject_wrapped_disclosure_target(tree, target, id, None);
                 }
             }
             Behavior::Choices(mut choices) if choices.is_toggle_group() => {
                 for (wrapper, target) in choices.take_wrapped_items() {
-                    self.cancel_delegated_gestures_for_target(tree, id, wrapper, Some(target.node));
+                    self.cancel_delegated_gestures_for_target(
+                        tree,
+                        id,
+                        wrapper,
+                        Some(target.node()),
+                    );
                     self.reproject_wrapped_toggle_item(tree, target, id, None);
                 }
             }

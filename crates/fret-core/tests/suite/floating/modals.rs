@@ -60,9 +60,9 @@ fn a_live_panel_contains_an_unprojectable_modal_and_an_exiting_parent_rejects_ne
     tree.layout(pass(surface));
     assert!(tree.reserve_exit_snapshots(1));
     let snapshot_id = tree.begin_exit_snapshot(parent, 1).unwrap();
-    let mut child_request =
-        OpenPresentation::surface(surface, Layer::new(candidate, LayerKind::Popover));
-    child_request.parent_opening = Some(parent_opening);
+    let child_request =
+        OpenPresentation::surface(surface, Layer::new(candidate, LayerKind::Popover))
+            .with_parent_opening(Some(parent_opening));
     let before = snapshot(&tree);
     assert_eq!(
         tree.open_presentation(child_request),
@@ -74,7 +74,7 @@ fn a_live_panel_contains_an_unprojectable_modal_and_an_exiting_parent_rejects_ne
     let host = host(&tree, surface, panel);
     assert!(tree.set_focus_in(surface, anchor));
     let scrim = Color::from_linear(0.0, 0.0, 0.0, 0.3);
-    let mut request = overlay(
+    let request = overlay(
         &tree,
         host,
         Layer::new(modal, LayerKind::Modal).with(|layer| {
@@ -83,8 +83,8 @@ fn a_live_panel_contains_an_unprojectable_modal_and_an_exiting_parent_rejects_ne
             layer.initial_focus = Some(modal);
             layer.hide_when_detached = true;
         }),
-    );
-    request.floating = Some(floating(anchor));
+    )
+    .with_floating(floating(anchor));
     let opening = tree.open_presentation(request).unwrap();
     tree.layout(pass(surface));
     assert!(tree.layer_placement(modal).is_some());
@@ -220,9 +220,9 @@ fn a_modal_with_a_virtual_floating_reference_survives_opener_retirement() {
         let root = surface(&mut tree);
         let invoker = child(&mut tree, root, [0.0, 0.0, 30.0, 30.0]);
         let modal = child(&mut tree, root, [0.0, 0.0, 30.0, 25.0]);
-        let mut request = OpenPresentation::surface(root, Layer::new(modal, LayerKind::Modal));
-        request.source = PresentationSource::Anchor(invoker);
-        request.floating = Some(FloatingSpec::new(target, AnchorPlacement::BottomStart));
+        let request = OpenPresentation::surface(root, Layer::new(modal, LayerKind::Modal))
+            .with_source(PresentationSource::Anchor(invoker))
+            .with_floating(FloatingSpec::new(target, AnchorPlacement::BottomStart));
         let opening = tree.open_presentation(request).unwrap();
         tree.layout(pass(root));
         let placed = tree.layer_placement(modal).unwrap();

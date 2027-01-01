@@ -183,10 +183,7 @@ impl PhantomStage {
             transition,
             &[(
                 MotionProperty::MaterialParam(phase),
-                TransitionSpec {
-                    duration: RAMP_MS as f32 / 1_000.0,
-                    curve: Curve::Linear,
-                },
+                TransitionSpec::new(RAMP_MS as f32 / 1_000.0, Curve::Linear),
             )],
         );
 
@@ -209,22 +206,20 @@ impl PhantomStage {
         let rich_text = child(
             &mut tree,
             caption,
-            NodeKind::RichText(Arc::new(RichText {
-                text: label.into(),
-                spans: vec![TextSpan {
-                    range: 0..label.len(),
-                    color: Some(Color::WHITE),
-                    ..Default::default()
-                }],
-                inline_boxes: vec![InlineBox {
-                    id: PROMPT_ID,
-                    index: 1,
-                    width: 12.0,
-                    height: 10.0,
-                    baseline: None,
-                    vertical_align: Default::default(),
-                }],
-            })),
+            NodeKind::RichText(Arc::new(
+                RichText::new(label.into())
+                    .with_spans(vec![
+                        TextSpan::new(0..label.len()).with_color(Some(Color::WHITE)),
+                    ])
+                    .with_inline_boxes(vec![InlineBox {
+                        id: PROMPT_ID,
+                        index: 1,
+                        width: 12.0,
+                        height: 10.0,
+                        baseline: None,
+                        vertical_align: Default::default(),
+                    }]),
+            )),
             CAPTION,
             NodeStyle::default(),
         );

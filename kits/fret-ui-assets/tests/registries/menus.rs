@@ -830,12 +830,12 @@ export component Fixture() {{
                     key(&mut ui, KeyCode::Home);
                     key(&mut ui, KeyCode::Enter);
                 }
-                _ => assert!(ui.run_semantic_action(SemanticActionRequest {
-                    target: option,
-                    semantics_id: ui.tree.semantics_id(option),
-                    action: SemanticsActions::ACTIVATE,
-                    numeric: None
-                })),
+                _ => assert!(ui.run_semantic_action(SemanticActionRequest::from_parts(
+                    option,
+                    SemanticsActions::ACTIVATE,
+                    ui.tree.semantics_id(option),
+                    None
+                ))),
             }
             ui.pump(Duration::ZERO).unwrap();
             let actions = ui.take_output().into_actions();

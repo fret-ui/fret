@@ -176,12 +176,8 @@ impl Meter {
             next
         };
         let mut next = projection();
-        next.semantics.numeric = valid.then_some(SemanticsNumeric {
-            value,
-            min: self.min,
-            max: self.max,
-            step: 0.0,
-        });
+        next.semantics.numeric =
+            valid.then_some(SemanticsNumeric::new(value, self.min, self.max, 0.0));
         let mut properties = SemanticsProperties::default();
         properties.valuetext = if valid {
             tree.authored_semantics(control.root)

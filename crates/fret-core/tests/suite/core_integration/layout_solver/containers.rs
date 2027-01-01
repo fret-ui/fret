@@ -100,22 +100,18 @@ fn fractional_grid_tracks_keep_zero_minima_and_supply_automatic_slots() {
     let item = child(&mut tree, slot, fixed(5., 10.));
     tree.set_container_query_scope(
         slot,
-        Some(ContainerQueryScope {
-            breakpoints: vec![ContainerBreakpoint {
-                predicate: ContainerPredicate {
-                    axis: LayoutAxis::X,
-                    comparison: ContainerComparison::AtLeast,
-                    threshold: 60.,
-                },
-                and: None,
-            }],
-            rules: vec![ContainerQueryRule {
-                breakpoint: 0,
-                priority: 0,
-                target: item,
-                layout: query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(18.)))),
-            }],
-        }),
+        Some(ContainerQueryScope::new(
+            vec![ContainerBreakpoint::new(
+                ContainerPredicate::new(LayoutAxis::X, ContainerComparison::AtLeast, 60.),
+                None,
+            )],
+            vec![ContainerQueryRule::new(
+                0,
+                item,
+                0,
+                query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(18.)))),
+            )],
+        )),
     )
     .unwrap();
     tree.layout(pass(120., 40.));

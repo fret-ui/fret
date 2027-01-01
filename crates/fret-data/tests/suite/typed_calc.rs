@@ -41,7 +41,7 @@ export component Main() {
     assert_eq!(mount.named_node("leaf"), Some(leaf));
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(tree.bounds(leaf).unwrap().width, 84.0);
-    metrics.size[0] = 800.0;
+    metrics = metrics.with_size([800.0, metrics.size()[1]]);
     tree.layout(LayoutPass::new(metrics));
     assert_eq!(tree.bounds(leaf).unwrap().width, 92.0);
 }

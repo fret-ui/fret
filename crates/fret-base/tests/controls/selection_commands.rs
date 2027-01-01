@@ -1055,7 +1055,11 @@ export component Spindle() {
             )
             .is_none()
     );
-    assert!(ui.tree.node_for_semantics_id(stale.semantics_id).is_none());
+    assert!(
+        ui.tree
+            .node_for_semantics_id(stale.semantics_id())
+            .is_none()
+    );
     for offset in 2..=ROWS - SLOTS {
         window(&mut ui, &mut pool, offset);
         assert_eq!(pool.resident_slots(), SLOTS);

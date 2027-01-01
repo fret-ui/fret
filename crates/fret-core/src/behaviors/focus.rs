@@ -61,6 +61,7 @@ records! {
     }
     #[derive(Default, Clone, Copy)]
     /// Preferred recovery when a focused occupant becomes unavailable.
+    #[non_exhaustive]
     pub struct FocusRecovery {
         /// Explicit fallback target to try when still live and eligible.
         pub target: Option<NodeId>,
@@ -84,6 +85,7 @@ records! {
     }
     #[derive(Default, Clone, PartialEq, Eq)]
     /// Per-direction overrides. Unspecified directions use spatial navigation.
+    #[non_exhaustive]
     pub struct NavNeighbors {
         /// Override for upward navigation.
         pub up: NavTarget,
@@ -104,6 +106,7 @@ records! {
     }
     #[derive(Default)]
     /// Sequential navigation and focus recovery rules for a retained subtree.
+    #[non_exhaustive]
     pub struct FocusScope {
         /// Confines sequential navigation to this scope while it owns focus.
         pub trap: bool,
@@ -137,6 +140,31 @@ records! {
         logical_requests: FxHashMap<SeatId, LogicalFocusRequest>,
         restores: SmallVec<[LogicalFocusRestore; 1]>,
         space_presses: SmallVec<[SpacePress; 2]>,
+    }
+}
+
+impl FocusRecovery {
+    /// Selects an optional fallback focus target.
+    pub const fn new(target: Option<NodeId>) -> Self {
+        Self { target }
+    }
+}
+
+impl FocusScope {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+}
+
+impl NavNeighbors {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
     }
 }
 
@@ -194,12 +222,38 @@ struct LogicalFocusRequest {
 /// Stable identity and position of a row that may be recycled by a virtual collection.
 #[derive(Debug, Clone)]
 pub struct LogicalFocusRow {
+    pub(crate) key: SmolStr,
+    pub(crate) index: usize,
+    pub(crate) parent: Option<SmolStr>,
+}
+
+impl LogicalFocusRow {
+    /// Identifies a row at its current index in a logical collection.
+    pub const fn new(key: SmolStr, index: usize, parent: Option<SmolStr>) -> Self {
+        Self { key, index, parent }
+    }
+
     /// Row key independent of the current retained node.
-    pub key: SmolStr,
+    pub const fn key(&self) -> &SmolStr {
+        &self.key
+    }
+
     /// Current zero-based index in the collection order.
-    pub index: usize,
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
     /// Logical parent row key for hierarchical collections.
-    pub parent: Option<SmolStr>,
+    pub const fn parent(&self) -> Option<&SmolStr> {
+        self.parent.as_ref()
+    }
+
+    /// Sets the parent.
+    #[must_use]
+    pub fn with_parent(mut self, parent: Option<SmolStr>) -> Self {
+        self.parent = parent;
+        self
+    }
 }
 
 #[derive(Debug, Default)]
@@ -315,10 +369,25 @@ pub enum FocusDirection {
 /// Rules for a single step through an ordered set of focus candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusStep {
+    pub(crate) direction: FocusDirection,
+    pub(crate) wrap: bool,
+}
+
+impl FocusStep {
+    /// Chooses the traversal direction and whether to wrap at the boundary.
+    pub const fn new(direction: FocusDirection, wrap: bool) -> Self {
+        Self { direction, wrap }
+    }
+
     /// Direction to move through the list.
-    pub direction: FocusDirection,
+    pub const fn direction(&self) -> FocusDirection {
+        self.direction
+    }
+
     /// Continue from the opposite end when stepping past a boundary.
-    pub wrap: bool,
+    pub const fn wrap(&self) -> bool {
+        self.wrap
+    }
 }
 
 impl RovingFocus {

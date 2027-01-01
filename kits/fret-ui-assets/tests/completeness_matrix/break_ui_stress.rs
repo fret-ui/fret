@@ -505,7 +505,7 @@ export component Scene() {
             &format!("{trigger_label} mounted open before mid-animation Escape"),
         );
         let now_ns = ui.tree.frame_monotonic_ns();
-        let demand = ui.tree.surface_wake_demand(ui.root(), now_ns).demand;
+        let demand = ui.tree.surface_wake_demand(ui.root(), now_ns).demand();
         assert_ne!(
             demand,
             WakeDemand::Parked,

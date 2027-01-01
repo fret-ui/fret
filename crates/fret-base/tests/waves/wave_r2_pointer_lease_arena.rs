@@ -214,7 +214,7 @@ impl Scene {
     fn wake(&self, millis: u64) -> WakeDemand {
         self.base
             .surface_timer_wake_demand(&self.tree, self.root(), millis * 1_000_000)
-            .demand
+            .demand()
     }
 
     fn drawer_offset(&self) -> f32 {
@@ -1080,10 +1080,9 @@ fn descendant_hover_lock_parks_the_parent_until_the_lock_clears() {
             Layer::new(child, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(anchor);
                 layer.placement_target = Some(PlacementTarget::Point([300.0, 136.0]));
-                layer.placement = Some(Placement {
-                    side: PlacementSide::Right,
-                    ..Default::default()
-                });
+                layer.placement = Some(
+                    Placement::default().with(|placement| placement.side = PlacementSide::Right),
+                );
             }),
         ))
         .unwrap();
@@ -1145,10 +1144,10 @@ fn final_non_looping_autoplay_page_is_silent_and_manual_navigation_announces_onc
     assert_eq!(scene.page(), 2);
     assert_eq!(
         announcements.pull(&scene.tree),
-        [LiveAnnouncement {
-            text: "Page 2 of 3".into(),
-            priority: LiveRegion::Polite,
-        }]
+        [LiveAnnouncement::new(
+            "Page 2 of 3".into(),
+            LiveRegion::Polite
+        )]
     );
     scene.at(301);
     assert!(announcements.pull(&scene.tree).is_empty());

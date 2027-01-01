@@ -463,16 +463,16 @@ impl MountedBundle {
                                             .collect()
                                     };
                                     for marker in animation.markers {
-                                        let MarkerEvent::Emit(action) = marker.event else {
+                                        let MarkerEvent::Emit(action) = marker.event() else {
                                             continue;
                                         };
-                                        if let Some(name) = store.action_interner().resolve(action)
+                                        if let Some(name) = store.action_interner().resolve(*action)
                                         {
                                             linked.markers.push(Marker::new(
                                                 Some(linked.tracks.len()),
-                                                duration.mul_f32(marker.offset),
+                                                duration.mul_f32(marker.offset()),
                                                 AuthoredMarkerEvent::Emit(Arc::from(name)),
-                                                marker.offset == 1.0,
+                                                marker.offset() == 1.0,
                                             ));
                                         }
                                     }
@@ -923,19 +923,19 @@ impl Playback {
                         && let Some(id) = self.nodes.get(&generation)
                     {
                         tree.set_pseudo_state(
-                            id.node,
+                            id.node(),
                             PseudoState::EXITING | PseudoState::ENDING,
                             false,
                         );
-                        tree.resume_motion_samples(id.node);
+                        tree.resume_motion_samples(id.node());
                     }
                 }
                 for generation in next.retiring() {
                     if let Some(id) = self.nodes.get(&generation) {
                         self.exits.insert(generation);
-                        tree.freeze_motion_samples(id.node);
+                        tree.freeze_motion_samples(id.node());
                         tree.set_pseudo_state(
-                            id.node,
+                            id.node(),
                             PseudoState::EXITING | PseudoState::ENDING,
                             true,
                         );
@@ -1148,7 +1148,7 @@ impl Output<'_> {
         self.nodes
             .get(&generation)
             .filter(|id| id.is_live_in(self.tree))
-            .map(|id| id.node)
+            .map(|id| id.node())
     }
 
     fn apply(&mut self, event: Event<'_>, clock: ClockDomain) -> bool {
@@ -1190,7 +1190,7 @@ impl Output<'_> {
             } if origin.privacy_generation == self.privacy => {
                 let id = target
                     .and_then(|target| self.nodes.get(&target))
-                    .map_or(origin.node, |node| node.node);
+                    .map_or(origin.node, |node| node.node());
                 let marker = match event {
                     AuthoredMarkerEvent::Cue(spec) => MarkerEvent::Cue(spec.clone()),
                     AuthoredMarkerEvent::Emit(name) => {

@@ -168,10 +168,7 @@ export component Row() {
     let old_session = native_ime.admit_event(SURFACE, &ui, &late_ime).unwrap();
     assert_eq!(old_session.ime_session_epoch, enabled.ime_session_epoch);
     assert_ne!(old_session.doc_revision, enabled.doc_revision);
-    let spec = TransitionSpec {
-        duration: 0.4,
-        curve: Curve::Linear,
-    };
+    let spec = TransitionSpec::new(0.4, Curve::Linear);
     ui.tree.set_layout_transition(row, Some(spec));
     let before = ui.tree.bounds(row).unwrap();
 
@@ -203,7 +200,9 @@ export component Row() {
         ui.tree
             .active_wake_sources(root)
             .into_iter()
-            .filter(|wake| wake.node == Some(row) && wake.kind == WakeSourceKind::LayoutTransition)
+            .filter(|wake| {
+                wake.node() == Some(row) && wake.kind() == WakeSourceKind::LayoutTransition
+            })
             .count()
     };
     assert_eq!(wake_sources(&ui), 1);
@@ -283,13 +282,7 @@ export component Row() {
     assert!(ui.tree.start_branch_exit(button));
     ui.tree.set_transitions(
         button,
-        &[(
-            MotionProperty::Opacity,
-            TransitionSpec {
-                duration: 0.03,
-                ..spec
-            },
-        )],
+        &[(MotionProperty::Opacity, spec.with_duration(0.03))],
     );
     ui.tree.node_mut(button).unwrap().set_opacity(0.5).unwrap();
     ui.tree.finish_exit_transition(button);
@@ -314,7 +307,7 @@ export component Row() {
     ui.tree.request_anim_frame(row);
     assert!(ui.tree.has_anim_frame_request());
 
-    let mut epochs = vec![old_occupants[0].epoch];
+    let mut epochs = vec![old_occupants[0].epoch()];
     for (key, label) in [("B", "intermediate B"), ("A", "replacement A")] {
         rebind(&mut ui, &mut pool, key, label);
         let mount = pool.row_mount(&key).unwrap();
@@ -403,7 +396,7 @@ export component Row() {
     let _ = ui.tree.tick_animations_for_frame(3, 0.5);
     assert_eq!(wake_sources(&ui), 0);
     assert_eq!(
-        ui.tree.surface_wake_demand(root, 1_000_000_000).demand,
+        ui.tree.surface_wake_demand(root, 1_000_000_000).demand(),
         WakeDemand::Parked
     );
     assert_eq!(ui.tree.text_edit(editor).unwrap().doc_revision(), revision);
@@ -426,8 +419,8 @@ export component Row() {
     );
     assert!(native_ime.admit_event(SURFACE, &ui, &late_ime).is_none());
     let new_session = enable(&mut native_ime, &mut ui);
-    assert_eq!(new_session.occupant.node, old_session.occupant.node);
-    assert_ne!(new_session.occupant.epoch, old_session.occupant.epoch);
+    assert_eq!(new_session.occupant.node(), old_session.occupant.node());
+    assert_ne!(new_session.occupant.epoch(), old_session.occupant.epoch());
     assert_ne!(native_ime.stamp(SURFACE, &ui), Some(old_session));
     assert_eq!(ui.tree.text_edit(editor).unwrap().doc_revision(), revision);
 

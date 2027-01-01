@@ -1331,14 +1331,14 @@ export component Main() {
     let Some(NodeKind::RichText(rich)) = scene.tree.kind(label) else {
         panic!("expected retained rich text")
     };
-    assert_eq!(rich.text, "hi");
-    let [span] = rich.spans.as_slice() else {
+    assert_eq!(rich.text(), "hi");
+    let [span] = rich.spans() else {
         panic!("expected one retained span")
     };
-    assert_eq!(span.range, 0..2);
-    assert_eq!(span.color, Some(color("#f00")));
-    assert_eq!(span.weight, Some(FontWeight::new(650.0)));
-    assert_eq!(span.font_style, Some(FontStyle::Italic));
+    assert_eq!(span.range(), 0..2);
+    assert_eq!(span.color(), Some(color("#f00")));
+    assert_eq!(span.weight(), Some(FontWeight::new(650.0)));
+    assert_eq!(span.font_style(), Some(FontStyle::Italic));
 
     let mut text = text_cache();
     scene
@@ -1960,8 +1960,7 @@ export component Main() {
     for (viewport, root_font, expected) in
         [(400.0, 16.0, [184.0, 232.0]), (600.0, 20.0, [284.0, 340.0])]
     {
-        let mut metrics = ViewportMetrics::new([viewport, 200.0]);
-        metrics.root_font_size = root_font;
+        let metrics = ViewportMetrics::new([viewport, 200.0]).with_root_font_size(root_font);
         scene.tree.layout(LayoutPass::new(metrics));
         assert_eq!(
             ["relative", "surface"].map(|name| scene.tree.bounds(scene.node(name)).unwrap().width),
@@ -2088,10 +2087,7 @@ export component Main() {
         ["editor", "label", "hint", "hidden"].map(|name| mount.named_node(name).unwrap());
     let enabled = mount.state_path(None, "enabled").unwrap();
     let sample = mount.state_path(None, "sample").unwrap();
-    let feedback = ControlSemantics {
-        controls: vec![hint],
-        ..Default::default()
-    };
+    let feedback = ControlSemantics::default().with(|semantics| semantics.controls = vec![hint]);
     tree.set_control_semantics(editor, Some(feedback.clone()));
     let assert_author = |tree: &UiTree| {
         let view = tree.authored_semantics(editor).unwrap();
@@ -2106,7 +2102,10 @@ export component Main() {
         assert_eq!(view.live, Some(LiveRegion::Polite));
         assert_eq!(view.orientation, Some(Orientation::Vertical));
         let numeric = view.numeric.unwrap();
-        assert_eq!([numeric.value, numeric.min, numeric.max], [6.0, 2.0, 10.0]);
+        assert_eq!(
+            [numeric.value(), numeric.min(), numeric.max()],
+            [6.0, 2.0, 10.0]
+        );
         assert!(
             view.flags
                 .contains(SemanticsFlags::INVALID | SemanticsFlags::COLLAPSED)

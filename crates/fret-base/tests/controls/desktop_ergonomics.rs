@@ -766,7 +766,7 @@ export component Main() {"#,
         scene
             .base
             .surface_timer_wake_demand(&scene.tree, scene.root(), 161_000_000)
-            .demand,
+            .demand(),
         WakeDemand::Parked
     );
     assert!(
@@ -1134,14 +1134,17 @@ export component Main() {"#,
     assert!(!scene.tree.pseudo_state(a).contains(PseudoState::EXITING));
     let now_ns = scene.tree.frame_monotonic_ns();
     assert_eq!(
-        scene.tree.surface_wake_demand(scene.root(), now_ns).demand,
+        scene
+            .tree
+            .surface_wake_demand(scene.root(), now_ns)
+            .demand(),
         WakeDemand::Parked
     );
     assert_eq!(
         scene
             .base
             .surface_timer_wake_demand(&scene.tree, scene.root(), now_ns)
-            .demand,
+            .demand(),
         WakeDemand::Parked
     );
 }

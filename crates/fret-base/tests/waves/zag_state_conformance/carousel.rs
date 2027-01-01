@@ -46,7 +46,7 @@ fn wake(scene: &Scene, ms: u64) -> WakeDemand {
     scene
         .base
         .surface_timer_wake_demand(&scene.tree, scene.mount.root(), ms * 1_000_000)
-        .demand
+        .demand()
 }
 
 fn hover(scene: &mut Scene, key: &str) {

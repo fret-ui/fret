@@ -148,12 +148,7 @@ impl Limits {
     }
 
     fn numeric(self, size: f64, step: f64) -> SemanticsNumeric {
-        SemanticsNumeric {
-            min: self.min,
-            max: self.max,
-            value: self.clamp(size),
-            step,
-        }
+        SemanticsNumeric::new(self.clamp(size), self.min, self.max, step)
     }
 
     fn feasible_first(self, second: Self, total: f64) -> Option<Self> {
@@ -597,7 +592,7 @@ impl SplitPane {
                     bindings
                         .iter()
                         .flat_map(|binding| binding.handle_before.into_iter().chain([binding.node]))
-                        .all(|occupant| children.any(|&child| child == occupant.node))
+                        .all(|occupant| children.any(|&child| child == occupant.node()))
                 })
                 .unwrap_or_default(),
         }
@@ -614,11 +609,11 @@ impl SplitPane {
     pub(crate) fn handles(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.bindings
             .iter()
-            .filter_map(|pane| Some(pane.handle_before?.node))
+            .filter_map(|pane| Some(pane.handle_before?.node()))
     }
 
     pub(crate) fn controlled_pane(&self, handle: NodeId) -> Option<NodeId> {
-        Some(self.bindings[self.divider(handle)? - 1].node.node)
+        Some(self.bindings[self.divider(handle)? - 1].node.node())
     }
 
     fn divider(&self, node: NodeId) -> Option<usize> {
@@ -627,7 +622,7 @@ impl SplitPane {
             .position(|binding| {
                 binding
                     .handle_before
-                    .is_some_and(|handle| handle.node == node)
+                    .is_some_and(|handle| handle.node() == node)
             })
             .filter(|&index| index > 0)
     }
@@ -668,7 +663,7 @@ impl SplitPane {
                 self.last_expanded = None;
             }
             self.observed = Some((generation, value));
-            self.at_minimum = value <= config.numeric(self.extent, value, step).min;
+            self.at_minimum = value <= config.numeric(self.extent, value, step).min();
             if !self.at_minimum {
                 self.last_expanded = Some((generation, value));
             }
@@ -691,7 +686,7 @@ impl SplitPane {
     pub(crate) fn logical_values(&self, value: &UiValue, step: f64) -> Sizes {
         match &self.config {
             Config::Pair(config) => {
-                SmallVec::from_slice(&[self.pair_numeric(config, value, step).value])
+                SmallVec::from_slice(&[self.pair_numeric(config, value, step).value()])
             }
             Config::Group(group) => group.sizes(value, self.extent),
         }
@@ -712,7 +707,7 @@ impl SplitPane {
         match &self.config {
             Config::Pair(_) => {
                 let numeric = self.numeric(node, previous, step)?;
-                Some(UiValue::F64(size.clamp(numeric.min, numeric.max)))
+                Some(UiValue::F64(size.clamp(numeric.min(), numeric.max())))
             }
             Config::Group(group) => group.adjust(
                 index,
@@ -740,37 +735,41 @@ impl SplitPane {
         let index = self.divider(node)?;
         let value = match &self.config {
             Config::Pair(config) => {
-                if numeric.value > numeric.min {
-                    numeric.min
+                if numeric.value() > numeric.min() {
+                    numeric.min()
                 } else {
                     self.last_expanded
                         .map(|(_, size)| size)
-                        .filter(|size| *size > numeric.min)
-                        .or_else(|| (config.reset > numeric.min).then_some(config.reset))
-                        .unwrap_or(numeric.max)
+                        .filter(|size| *size > numeric.min())
+                        .or_else(|| (config.reset > numeric.min()).then_some(config.reset))
+                        .unwrap_or(numeric.max())
                 }
             }
             Config::Group(group) => {
                 let panel = &group.panels[index - 1];
-                if !panel.collapsible || numeric.min != 0.0 {
+                if !panel.collapsible || numeric.min() != 0.0 {
                     return None;
                 }
-                if numeric.value > 0.0 {
+                if numeric.value() > 0.0 {
                     0.0
                 } else {
                     let default = panel.default_size.max(panel.limits.min);
-                    if default > 0.0 { default } else { numeric.max }
+                    if default > 0.0 {
+                        default
+                    } else {
+                        numeric.max()
+                    }
                 }
             }
         };
-        self.adjust(node, previous, value, numeric.step, true)
+        self.adjust(node, previous, value, numeric.step(), true)
     }
 
     fn pair_numeric(&self, config: &PairConfig, value: &UiValue, step: f64) -> SemanticsNumeric {
         let size = scalar(value).unwrap_or_else(|| config.default_size());
         let mut numeric = config.numeric(self.extent, size, step);
         if self.at_minimum && self.observed.is_some_and(|(_, accepted)| accepted == size) {
-            numeric.value = numeric.min;
+            numeric = numeric.with_value(numeric.min());
         }
         numeric
     }
@@ -780,7 +779,7 @@ impl SplitPane {
             && self
                 .bindings
                 .get(1)
-                .is_some_and(|pane| tree.children(pane.node.node).is_empty())
+                .is_some_and(|pane| tree.children(pane.node.node()).is_empty())
     }
 
     pub(crate) fn measure(&mut self, tree: &UiTree, root: NodeId, axis: Orientation) -> bool {
@@ -795,13 +794,13 @@ impl SplitPane {
                 let mut tracks = 0_usize;
                 let mut handles = 0.0_f64;
                 for binding in &self.bindings {
-                    tracks += usize::from(generates_box(tree, binding.node.node));
+                    tracks += usize::from(generates_box(tree, binding.node.node()));
                     if let Some(handle) = binding
                         .handle_before
-                        .filter(|handle| generates_box(tree, handle.node))
+                        .filter(|handle| generates_box(tree, handle.node()))
                     {
                         tracks += 1;
-                        if let Some(rect) = tree.bounds(handle.node) {
+                        if let Some(rect) = tree.bounds(handle.node()) {
                             handles += f64::from(match axis {
                                 Orientation::Horizontal => rect.width,
                                 Orientation::Vertical => rect.height,
@@ -849,7 +848,7 @@ impl SplitPane {
             && first.node.is_live_in(tree)
         {
             reveal.advance(Duration::MAX, Duration::ZERO);
-            reveal.apply(tree, first.node.node, axis, true);
+            reveal.apply(tree, first.node.node(), axis, true);
         }
     }
 
@@ -890,9 +889,10 @@ impl SplitPane {
                     hidden.extend(second.handle_before);
                 }
                 let second_visible = self.bindings.get(1).is_some_and(|pane| {
-                    hidden.is_empty() && tree.layout_display(pane.node.node) != Some(Display::None)
+                    hidden.is_empty()
+                        && tree.layout_display(pane.node.node()) != Some(Display::None)
                 });
-                let size = self.pair_numeric(config, value, step).value;
+                let size = self.pair_numeric(config, value, step).value();
                 if !second_visible {
                     sizing.extend([AxisSizing::Fr(1.0), fixed(0.0)]);
                 } else if let Some(extent) = self.extent {
@@ -959,7 +959,7 @@ impl SplitPane {
             }
             if let Some(reveal) = &mut self.reveal {
                 let natural = reveal.natural_extent();
-                reveal.apply(tree, first.node.node, axis, true);
+                reveal.apply(tree, first.node.node(), axis, true);
                 if reveal.moving() {
                     // Keep the first subtree at its natural size. Only its clip and the
                     // remaining space allocated to the second pane change each tick.
@@ -979,7 +979,7 @@ impl SplitPane {
                 && !config.duration.is_zero()
                 && let [AxisSizing::Length(_), _] = sizing.as_slice()
             {
-                let min = config.numeric(Some(extent), base, step).min;
+                let min = config.numeric(Some(extent), base, step).min();
                 if base < min && sample < min {
                     let live = config.pixels(sample, extent);
                     sizing[0] = fixed(live);
@@ -1036,7 +1036,7 @@ impl SplitPane {
     fn clear_cursors(&self, tree: &mut UiTree) {
         for handle in self.bindings.iter().filter_map(|pane| pane.handle_before) {
             if handle.is_live_in(tree)
-                && let Ok(mut node) = tree.node_mut(handle.node)
+                && let Ok(mut node) = tree.node_mut(handle.node())
             {
                 let _ = node.set_cursor(None);
             }
@@ -1118,12 +1118,12 @@ impl SplitLayout {
         }
         for pane in &self.hidden {
             if !hidden.contains(pane) && pane.is_live_in(tree) {
-                tree.set_control_hidden(pane.node, false);
+                tree.set_control_hidden(pane.node(), false);
             }
         }
         for pane in hidden {
             if !self.hidden.contains(pane) && pane.is_live_in(tree) {
-                tree.set_control_hidden(pane.node, true);
+                tree.set_control_hidden(pane.node(), true);
             }
         }
         self.hidden.clear();

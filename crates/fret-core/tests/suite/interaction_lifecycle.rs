@@ -235,12 +235,7 @@ fn effective_focus_revocation_recovers_both_seats() {
                 NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
             )
             .unwrap();
-        tree.set_focus_recovery(
-            target,
-            FocusRecovery {
-                target: Some(fallback),
-            },
-        );
+        tree.set_focus_recovery(target, FocusRecovery::new(Some(fallback)));
         if controller_override {
             tree.set_control_focus_mode(target, Some(FocusMode::All));
         } else {
@@ -290,12 +285,7 @@ fn revoking_only_the_parent_focus_policy_recovers_to_its_focusable_child() {
             }),
         )
         .unwrap();
-    tree.set_focus_recovery(
-        parent,
-        FocusRecovery {
-            target: Some(child),
-        },
-    );
+    tree.set_focus_recovery(parent, FocusRecovery::new(Some(child)));
     tree.set_control_focus_mode(parent, Some(FocusMode::All));
     let seat = SeatId(2);
     assert!(tree.set_focus_for_seat(surface, seat, parent));
@@ -552,7 +542,7 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
                 .register_hold(
                     OwnerStamp {
                         node: editor,
-                        occupant: owner.epoch,
+                        occupant: owner.epoch(),
                         registration_gen: 1,
                     },
                     2,
@@ -667,7 +657,7 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
         now += 1_000_000_000;
         let _ = tree.advance_gestures(now);
         assert_eq!(
-            tree.surface_wake_demand(surface, now).demand,
+            tree.surface_wake_demand(surface, now).demand(),
             WakeDemand::Parked
         );
     }
@@ -677,7 +667,7 @@ fn settle_until_parked(tree: &mut UiTree, surface: NodeId, now: &mut u64) {
     use fret_core::WakeDemand;
 
     for _ in 0..64 {
-        let next = match tree.surface_wake_demand(surface, *now).demand {
+        let next = match tree.surface_wake_demand(surface, *now).demand() {
             WakeDemand::Parked => return,
             WakeDemand::OneShotDeadline { deadline_ns } => deadline_ns.max(*now),
             WakeDemand::ContinuousFrame => *now + 16_000_000,

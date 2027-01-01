@@ -223,7 +223,7 @@ impl Scene {
     pub fn parked(&self) -> bool {
         self.ui
             .wake_demand(self.ui.tree.frame_monotonic_ns())
-            .demand
+            .demand()
             == WakeDemand::Parked
     }
 }

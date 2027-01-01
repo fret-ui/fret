@@ -459,7 +459,9 @@ impl NativeWindow {
             .mapping_with_safe_area(safe_area);
         let mut input = frame_input(ui.root, mapping.render_surface(), dt).with_mapping(mapping);
         if let Some(environment) = environment {
-            input.viewport.root_font_size = environment.root_font_size;
+            input.viewport = input
+                .viewport
+                .with_root_font_size(environment.root_font_size);
         }
         if self.popup.is_some() {
             input.root_sizing = fret_core::layout::RootSizing::Pane;
@@ -513,7 +515,9 @@ impl NativeWindow {
     ) -> SurfaceFrameInput {
         let mut input = pane_frame_input(pane, ui, dt, mapping);
         if let Some(environment) = self.applied_environment(ui) {
-            input.viewport.root_font_size = environment.root_font_size;
+            input.viewport = input
+                .viewport
+                .with_root_font_size(environment.root_font_size);
         }
         input
     }
@@ -575,7 +579,7 @@ impl NativeWindow {
             window: self.window.id(),
             generation: self.environment_sync.generation(),
             safe_area,
-            root_font_size: input.viewport.root_font_size,
+            root_font_size: input.viewport.root_font_size(),
         });
     }
 

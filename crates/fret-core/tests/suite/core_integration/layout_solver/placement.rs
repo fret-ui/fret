@@ -25,13 +25,7 @@ fn anchored_portal_uses_all_eight_viewport_placements_and_hit_order() {
     ] {
         tree.set_anchor_placement(
             overlay,
-            Some(AnchorPlacementSpec {
-                target: anchor,
-                placement,
-                offset: [0.; 2],
-                flip: false,
-                clamp_to_viewport: false,
-            }),
+            Some(AnchorPlacementSpec::new(anchor, placement).with_offset([0.; 2])),
         )
         .unwrap();
         tree.layout(pass(200., 160.));
@@ -186,13 +180,7 @@ fn anchored_portal_has_twelve_logical_placements_in_both_direction_islands() {
             );
             tree.set_anchor_placement(
                 overlay,
-                Some(AnchorPlacementSpec {
-                    target: anchor,
-                    placement: logical,
-                    offset: [-3., 4.],
-                    flip: false,
-                    clamp_to_viewport: false,
-                }),
+                Some(AnchorPlacementSpec::new(anchor, logical).with_offset([-3., 4.])),
             )
             .unwrap();
             tree.layout(pass(200., 160.));
@@ -245,7 +233,7 @@ fn virtual_caret_layers_use_popup_direction_without_a_live_anchor() {
     assert_eq!(placed.target, PlacementTarget::Rect(caret));
     assert_eq!(placed.bounds, Rect::new(90., 64., 20., 12.));
     assert_eq!(placed.anchor_point, [110., 64.]);
-    assert_eq!(placed.arrow.unwrap().offset, 20.);
+    assert_eq!(placed.arrow.unwrap().offset(), 20.);
     assert_eq!(
         (placed.side, placed.align),
         (PlacementSide::Below, PlacementAlign::Start)
@@ -281,25 +269,23 @@ fn floating_legacy_resize_caps_local_layout_in_a_scaled_portal() {
         let host = tree
             .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
             .unwrap();
-        let mut spec = FloatingSpec::new(
+        let spec = FloatingSpec::new(
             PlacementTarget::Point([0., 0.]),
             AnchorPlacement::BottomStart,
-        );
-        spec.measurement = measurement;
-        spec.policy.pipeline = PlacementPipeline::from_placement(
-            Placement {
-                adjustments: PlacementAdjustments::RESIZE_X,
-                ..Placement::default()
-            },
+        )
+        .with_measurement(measurement)
+        .with_pipeline(PlacementPipeline::from_placement(
+            Placement::default()
+                .with(|placement| placement.adjustments = PlacementAdjustments::RESIZE_X),
             PlacementSize::empty(),
             false,
-        );
-        let mut request = OpenPresentation::portal_overlay(
+        ));
+        let request = OpenPresentation::portal_overlay(
             host,
             Layer::new(popup, LayerKind::Persistent),
             tree.capture_presentation_seat(SeatId::PRIMARY),
-        );
-        request.floating = Some(spec);
+        )
+        .with_floating(spec);
         tree.open_presentation(request).unwrap();
         tree.layout(pass(100., 80.));
         let placed = tree.layer_placement(popup).unwrap();
@@ -322,11 +308,10 @@ fn floating_hide_reports_an_unclipped_anchor_outside_the_surface_viewport() {
         }),
     );
     let popup = child(&mut tree, surface, fixed(20., 12.));
-    let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    request.floating = Some(bottom_start_floating(
-        PlacementTarget::Anchor(anchor),
-        &[PlacementStep::Hide],
-    ));
+    let request =
+        OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent)).with_floating(
+            bottom_start_floating(PlacementTarget::Anchor(anchor), &[PlacementStep::Hide]),
+        );
     let opening = tree.open_presentation(request).unwrap();
 
     tree.layout(pass(100., 80.));
@@ -336,7 +321,7 @@ fn floating_hide_reports_an_unclipped_anchor_outside_the_surface_viewport() {
     );
     assert_eq!(tree.opening_id(popup), Some(opening));
     let placed = tree.layer_placement(popup).unwrap();
-    assert!(placed.visibility().reference_hidden);
+    assert!(placed.visibility().reference_hidden());
 }
 
 #[test]
@@ -382,12 +367,12 @@ fn panel_local_floating_hide_and_flip_respect_the_inner_scrollport() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
         .unwrap();
-    let mut request = OpenPresentation::portal_panel(
+    let request = OpenPresentation::portal_panel(
         host,
         Layer::new(popup, LayerKind::Persistent),
         tree.capture_presentation_seat(SeatId::PRIMARY),
-    );
-    request.floating = Some(bottom_start_floating(
+    )
+    .with_floating(bottom_start_floating(
         PlacementTarget::Anchor(anchor),
         &[
             PlacementStep::Flip {
@@ -405,7 +390,7 @@ fn panel_local_floating_hide_and_flip_respect_the_inner_scrollport() {
         Some(Rect::new(45., 75., 12., 20.))
     );
     let placed = tree.layer_placement(popup).unwrap();
-    assert!(placed.visibility().reference_hidden);
+    assert!(placed.visibility().reference_hidden());
 
     tree.node_mut(anchor)
         .unwrap()
@@ -413,7 +398,7 @@ fn panel_local_floating_hide_and_flip_respect_the_inner_scrollport() {
         .unwrap();
     tree.layout(pass(220., 160.));
     let placed = tree.layer_placement(popup).unwrap();
-    assert!(!placed.visibility().reference_hidden);
+    assert!(!placed.visibility().reference_hidden());
     assert_eq!(placed.side, PlacementSide::Below);
     assert_eq!(placed.local_bounds(), Rect::new(25., 50., 20., 45.));
     assert_eq!(placed.surface_bounds(), Rect::new(45., 60., 20., 45.));
@@ -444,12 +429,12 @@ fn scaled_overlay_panel_matches_the_surface_anchor_in_popup_local_units() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    let mut request = OpenPresentation::portal_overlay(
+    let request = OpenPresentation::portal_overlay(
         host,
         Layer::new(popup, LayerKind::Persistent),
         tree.capture_presentation_seat(SeatId::PRIMARY),
-    );
-    request.floating = Some(bottom_start_floating(
+    )
+    .with_floating(bottom_start_floating(
         PlacementTarget::Anchor(anchor),
         &[PlacementStep::Size(PlacementSize::MATCH_ANCHOR_WIDTH)],
     ));
@@ -471,7 +456,7 @@ fn centered_floating_remeasures_to_fit_around_its_offset_center() {
     let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let popup = child(&mut tree, surface, fixed(30., 80.));
     let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    let mut spec = bottom_start_floating(
+    let spec = bottom_start_floating(
         PlacementTarget::ViewportCenter,
         &[
             PlacementStep::Offset {
@@ -480,9 +465,9 @@ fn centered_floating_remeasures_to_fit_around_its_offset_center() {
             },
             PlacementStep::Size(PlacementSize::FIT_AVAILABLE_MAIN),
         ],
-    );
-    spec.measurement = MeasurementPolicy::FitAvailable;
-    request.floating = Some(spec);
+    )
+    .with_measurement(MeasurementPolicy::FitAvailable);
+    request = request.with_floating(spec);
     tree.open_presentation(request).unwrap();
 
     tree.layout(pass(100., 100.));
@@ -535,13 +520,10 @@ fn portal_mirrors_logical_alignment_and_flips_or_clamps_once() {
     let host = tree
         .capture_portal_host(surface, panel, PortalClip::Surface, PortalModal::Local)
         .unwrap();
-    let spec = AnchorPlacementSpec {
-        target: anchor,
-        placement: BottomStart,
-        offset: [3., 0.],
-        flip: true,
-        clamp_to_viewport: true,
-    };
+    let spec = AnchorPlacementSpec::new(anchor, BottomStart)
+        .with_offset([3., 0.])
+        .with_flip(true)
+        .with_clamp_to_viewport(true);
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::portal_overlay(
             host,
@@ -573,27 +555,15 @@ fn portal_mirrors_logical_alignment_and_flips_or_clamps_once() {
         .unwrap()
         .edit_style(|s| s.offset_x = Some(Px(169.)))
         .unwrap();
-    tree.set_anchor_placement(
-        overlay,
-        Some(AnchorPlacementSpec {
-            flip: false,
-            ..spec
-        }),
-    )
-    .unwrap();
+    tree.set_anchor_placement(overlay, Some(spec.with_flip(false)))
+        .unwrap();
     tree.layout(pass(200., 160.));
     assert_eq!(
         tree.visual_bounds(overlay),
         Some(Rect::new(180., 148., 20., 12.))
     );
     assert_eq!(
-        tree.set_anchor_placement(
-            overlay,
-            Some(AnchorPlacementSpec {
-                target: overlay,
-                ..spec
-            })
-        ),
+        tree.set_anchor_placement(overlay, Some(spec.with_target(overlay))),
         Err(TreeError::InvalidLayer)
     );
 }

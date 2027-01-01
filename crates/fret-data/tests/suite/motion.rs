@@ -513,7 +513,7 @@ fn start_layout_flip(
     });
     let spacer = tree.spawn_child(root, NodeKind::Box, tile.clone()).unwrap();
     let moving = tree.spawn_child(root, NodeKind::Box, tile).unwrap();
-    tree.set_layout_transition(moving, Some(TransitionSpec { curve, duration }));
+    tree.set_layout_transition(moving, Some(TransitionSpec::new(duration, curve)));
     let viewport = ViewportMetrics::new([200.0, 100.0]);
     tree.layout(LayoutPass::new(viewport));
     tree.node_mut(spacer)
@@ -1171,7 +1171,10 @@ export component Main() {
     layout(&mut tree, [320.0, 320.0]);
     assert_eq!(tree.children(list).len(), 2);
     assert!((tree.paint_bounds(item_c).unwrap().y - 48.0).abs() < 0.05);
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 }
 
 #[test]

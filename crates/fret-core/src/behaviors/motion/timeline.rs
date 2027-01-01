@@ -13,6 +13,7 @@ use std::sync::Arc;
 records! {
     #[derive(Clone, PartialEq)]
     /// Playback configuration for a set of paint-only keyframes.
+    #[non_exhaustive]
     pub struct Animation {
         /// Duration of one iteration in seconds.
         pub duration: f32,
@@ -66,6 +67,15 @@ records! {
         Count(NonZeroU32),
         /// Repeats until replaced or stopped by the runtime.
         Infinite,
+    }
+}
+
+impl Animation {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
     }
 }
 

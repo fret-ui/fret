@@ -33,7 +33,7 @@ fn retiring_either_the_target_or_captured_focus_invalidates_the_context() {
 
         let retired = if retire_focus { focus } else { target };
         let old = tree.occupant_id(retired).unwrap();
-        assert_ne!(tree.retire_occupant(retired), Some(old.epoch));
+        assert_ne!(tree.retire_occupant(retired), Some(old.epoch()));
         assert_eq!(tree.parent(retired), Some(surface));
         assert!(!context.is_valid_in(&tree));
         assert!(capture(&tree).is_valid_in(&tree));

@@ -159,7 +159,7 @@ fn live_splitter_requests_preserve_logical_direction_constraints_and_pane_focus(
         send(&mut driver, node, Action::Focus, None);
         assert_eq!(focused(&driver), None);
         let dock = driver.session.dock.as_ref().unwrap();
-        assert_eq!(dock.saved_focus.unwrap().1.node, before);
+        assert_eq!(dock.saved_focus.unwrap().1.node(), before);
         assert!(dock.input.focused_splitter().is_some());
         assert_eq!(dock.titles.splitter_focus, dock.input.focused_splitter());
         send(&mut driver, node, Action::Increment, None);

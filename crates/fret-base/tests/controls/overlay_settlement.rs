@@ -949,7 +949,7 @@ fn toast_resumes_between_frames_from_the_input_clock_sample() {
             scene
                 .base
                 .surface_timer_wake_demand(&scene.tree, scene.root(), sample)
-                .demand,
+                .demand(),
             WakeDemand::OneShotDeadline {
                 deadline_ns: 20 * SECOND + 600_000_000
             }
@@ -1025,7 +1025,7 @@ fn toast_wake_deadline_survives_duplicate_frames_and_advances_to_the_next_card()
             scene
                 .base
                 .surface_timer_wake_demand(&scene.tree, scene.root(), sample * SECOND)
-                .demand,
+                .demand(),
             deadline.map_or(WakeDemand::Parked, |seconds| WakeDemand::OneShotDeadline {
                 deadline_ns: seconds * SECOND,
             })
@@ -1241,7 +1241,7 @@ fn surface_advances_toast_deadlines_before_the_authored_cascade() {
         scene
             .base
             .surface_timer_wake_demand(&scene.tree, scene.root(), 8 * SECOND + SECOND / 2)
-            .demand,
+            .demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 9 * SECOND
         },

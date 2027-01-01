@@ -199,8 +199,8 @@ fn environment_changes_restyle_a_mounted_surface_and_preserve_a_wayland_theme_ev
     );
     assert_eq!(ui.tree.root_direction(), Direction::Rtl);
     assert!(ui.tree.reduced_motion());
-    assert_eq!(input.viewport.safe_area.top, 8.0);
-    assert_eq!(input.viewport.root_font_size, 24.0);
+    assert_eq!(input.viewport.safe_area().top, 8.0);
+    assert_eq!(input.viewport.root_font_size(), 24.0);
     assert_eq!(ui.tree.bounds(content).unwrap().width, 48.0);
     let token = |ui: &HostedSurface, name| {
         ui.store
@@ -229,7 +229,7 @@ fn environment_changes_restyle_a_mounted_surface_and_preserve_a_wayland_theme_ev
             .repainted
     );
     assert_eq!(token(&ui, "$env.color-scheme"), Some("dark".into()));
-    assert_eq!(input.viewport.root_font_size, 24.0);
+    assert_eq!(input.viewport.root_font_size(), 24.0);
 
     assert!(environment.refresh(
         HostEnvironment {

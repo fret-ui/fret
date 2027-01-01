@@ -312,7 +312,7 @@ impl ActivatableStack {
             .actions
             .as_mut()?
             .iter_mut()
-            .find(|(root, _)| root.node == layer)?;
+            .find(|(root, _)| root.node() == layer)?;
         Some(&mut actions.bindings)
     }
 
@@ -375,7 +375,7 @@ impl ActivatableStack {
         event: &InputEvent,
     ) -> Result<ActionDispatchOutcome, StackError> {
         self.refresh(tree)?;
-        let surface = tree.interaction_root(self.hud.node);
+        let surface = tree.interaction_root(self.hud.node());
         if tree.ime_composing_for_seat(surface, seat) {
             return Ok(ActionDispatchOutcome::Unmatched);
         }
@@ -489,7 +489,7 @@ impl ActivatableStack {
         action: Option<ActionId>,
         mut claim: impl FnMut(NodeId, &'a LayerActionBinding) -> bool,
     ) -> ActionDispatchOutcome {
-        let surface = tree.interaction_root(self.hud.node);
+        let surface = tree.interaction_root(self.hud.node());
         if tree.ime_composing_for_seat(surface, seat) {
             return ActionDispatchOutcome::Unmatched;
         }
@@ -530,9 +530,9 @@ impl ActivatableStack {
                 .and_then(|registry| registry.get(&root));
             if let Some(actions) = actions {
                 for binding in &actions.bindings {
-                    if binding.enabled && claim(root.node, binding) {
+                    if binding.enabled && claim(root.node(), binding) {
                         return ActionDispatchOutcome::Matched {
-                            layer: root.node,
+                            layer: root.node(),
                             action: binding.action,
                             device: binding.trigger.device(),
                         };
@@ -540,9 +540,9 @@ impl ActivatableStack {
                 }
             }
             let policy = actions.map(|actions| actions.policy).unwrap_or_default();
-            if policy.blocks(tree, root.node, route.mode) {
+            if policy.blocks(tree, root.node(), route.mode) {
                 return ActionDispatchOutcome::Suppressed {
-                    by_layer: root.node,
+                    by_layer: root.node(),
                 };
             }
         }

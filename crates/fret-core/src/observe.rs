@@ -81,24 +81,83 @@ records! {
     #[derive(Clone, PartialEq)]
     /// Node and its effective semantics copied into a snapshot.
     pub struct SnapshotNode {
-        /// Retained node ID in the source tree.
-        pub id: NodeId,
-        /// Parent in snapshot traversal, if present.
-        pub parent: Option<NodeId>,
-        /// Optional retained lookup key.
-        pub key: Option<SmolStr>,
-        /// Resolved visual bounds in logical pixels.
-        pub bounds: Rect,
-        /// Effective state used by runtime selectors.
-        pub state: PseudoState,
-        /// Projected semantics subject to the snapshot's exposure and privacy rules.
-        pub semantics: SemanticsNode,
+        pub(crate) id: NodeId,
+        pub(crate) parent: Option<NodeId>,
+        pub(crate) key: Option<SmolStr>,
+        pub(crate) bounds: Rect,
+        pub(crate) state: PseudoState,
+        pub(crate) semantics: SemanticsNode,
     }
     #[derive(Clone, Default, PartialEq)]
     /// Detached semantic and visual observation of the retained tree.
     pub struct UiSnapshot {
         nodes: Vec<SnapshotNode>,
         focused: Option<NodeId>,
+    }
+}
+
+impl SnapshotNode {
+    /// Sets the lookup key of this detached snapshot node.
+    pub fn set_key(&mut self, key: Option<SmolStr>) {
+        self.key = key;
+    }
+    /// Edits projected semantics without changing the retained tree.
+    pub fn semantics_mut(&mut self) -> &mut SemanticsNode {
+        &mut self.semantics
+    }
+
+    /// Takes the projected semantics without cloning labels or relation buffers.
+    pub fn into_semantics(self) -> SemanticsNode {
+        self.semantics
+    }
+
+    /// Captures one node and its effective semantics in traversal order.
+    pub const fn new(
+        id: NodeId,
+        parent: Option<NodeId>,
+        key: Option<SmolStr>,
+        bounds: Rect,
+        state: PseudoState,
+        semantics: SemanticsNode,
+    ) -> Self {
+        Self {
+            id,
+            parent,
+            key,
+            bounds,
+            state,
+            semantics,
+        }
+    }
+
+    /// Retained node ID in the source tree.
+    pub const fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// Parent in snapshot traversal, if present.
+    pub const fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+
+    /// Optional retained lookup key.
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// Resolved visual bounds in logical pixels.
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    /// Effective state used by runtime selectors.
+    pub const fn state(&self) -> PseudoState {
+        self.state
+    }
+
+    /// Projected semantics subject to the snapshot's exposure and privacy rules.
+    pub const fn semantics(&self) -> &SemanticsNode {
+        &self.semantics
     }
 }
 

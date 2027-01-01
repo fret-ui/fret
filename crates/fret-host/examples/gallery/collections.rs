@@ -320,7 +320,7 @@ impl GalleryCollections {
             table
                 .table
                 .row_height()
-                .max(1.4 * input.viewport.root_font_size + 8.0),
+                .max(1.4 * input.viewport.root_font_size() + 8.0),
         ) {
             self.table_window = None;
         }
@@ -349,7 +349,7 @@ impl GalleryCollections {
                 &mut table.table,
                 runtime.frame.text,
                 input.scale_factor(),
-                input.viewport.root_font_size,
+                input.viewport.root_font_size(),
             ) && let Some(split) = couple_export_widths(&mut table.table, width, before)
             {
                 self.export_split = Some(split);

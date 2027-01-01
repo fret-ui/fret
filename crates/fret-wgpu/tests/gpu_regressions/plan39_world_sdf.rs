@@ -461,12 +461,7 @@ fn world_rich_inline_rtl_matches_cpu_sprite_icon_and_hold_pixels() {
                 uv: UvRect::FULL,
                 tint: Color::WHITE,
                 mirror: MirrorPolicy::Directional,
-                hold: Some(HoldAction {
-                    texture: HOLD,
-                    uv: UvRect::FULL,
-                    tint: Color::WHITE,
-                    progress: 0.25,
-                }),
+                hold: Some(HoldAction::new(HOLD, UvRect::FULL, Color::WHITE, 0.25)),
             },
         )
         .unwrap(),

@@ -98,18 +98,13 @@ fn semantic_action(
         store,
         surface,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target,
-            semantics_id,
-            action,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(target, action, semantics_id, None),
     )
 }
 
 fn wake_demand(tree: &UiTree, root: NodeId) -> WakeDemand {
     tree.surface_wake_demand(root, tree.frame_monotonic_ns())
-        .demand
+        .demand()
 }
 
 fn advance_until_settled(

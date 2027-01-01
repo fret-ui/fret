@@ -54,10 +54,7 @@ fn held_outside_press_cannot_cross_dismissal_policy_revisions() {
     for allowed in [false, true] {
         tree.update_presentation(
             opening,
-            PresentationUpdate {
-                dismiss_on_backdrop: Some(allowed),
-                ..Default::default()
-            },
+            PresentationUpdate::default().with(|update| update.dismiss_on_backdrop = Some(allowed)),
         )
         .unwrap();
     }
@@ -103,11 +100,11 @@ fn menu_blur_receipts_are_revoked_when_the_only_authorizing_submenu_changes() {
                     managed(menu, LayerKind::Menu),
                 ))
                 .unwrap();
-            let mut request = OpenPresentation::surface(
+            let request = OpenPresentation::surface(
                 root,
                 Layer::new(submenu, LayerKind::Menu).with(|layer| layer.dismiss_on_blur = true),
-            );
-            request.parent_opening = Some(parent);
+            )
+            .with_parent_opening(Some(parent));
             let member = tree.open_presentation(request.clone()).unwrap();
             tree.layout(pass(root));
             assert!(
@@ -120,10 +117,8 @@ fn menu_blur_receipts_are_revoked_when_the_only_authorizing_submenu_changes() {
                 assert_eq!((attempt.root, attempt.reason), (menu, DismissReason::Blur));
                 attempt
             });
-            let disable = PresentationUpdate {
-                dismiss_on_blur: Some(false),
-                ..Default::default()
-            };
+            let disable =
+                PresentationUpdate::default().with(|update| update.dismiss_on_blur = Some(false));
             let mut snapshot = None;
             let replacement = match revoke {
                 Revoke::Disable => {
@@ -147,8 +142,9 @@ fn menu_blur_receipts_are_revoked_when_the_only_authorizing_submenu_changes() {
                     None
                 }
                 Revoke::Replace => {
-                    let mut next = request.clone();
-                    next.layer.dismiss_on_blur = false;
+                    let next = request
+                        .clone()
+                        .with_layer(|layer| layer.dismiss_on_blur = false);
                     Some(tree.replace_presentation(member, next).unwrap())
                 }
             };
@@ -156,10 +152,8 @@ fn menu_blur_receipts_are_revoked_when_the_only_authorizing_submenu_changes() {
             if let Some(replacement) = replacement {
                 tree.update_presentation(
                     replacement,
-                    PresentationUpdate {
-                        dismiss_on_blur: Some(true),
-                        ..Default::default()
-                    },
+                    PresentationUpdate::default()
+                        .with(|update| update.dismiss_on_blur = Some(true)),
                 )
                 .unwrap();
             } else if matches!(revoke, Revoke::Exit) {
@@ -370,10 +364,8 @@ fn a_fresh_receipt_can_write_to_an_open_binding_adopted_with_its_layer() {
         if update {
             tree.update_presentation(
                 opening,
-                PresentationUpdate {
-                    dismiss_open_target: Some(Some(target)),
-                    ..Default::default()
-                },
+                PresentationUpdate::default()
+                    .with(|update| update.dismiss_open_target = Some(Some(target))),
             )
             .unwrap();
         }

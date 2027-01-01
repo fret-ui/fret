@@ -545,7 +545,7 @@ fn assert_idle(ui: &mut FretTester, host: &mut fret_base::navigation::RouteBranc
             let wake = ui
                 .tree
                 .surface_wake_demand(root, ui.tree.frame_monotonic_ns());
-            assert_eq!(wake.demand, WakeDemand::Parked);
+            assert_eq!(wake.demand(), WakeDemand::Parked);
         }
     });
     assert_eq!(allocations, 0);

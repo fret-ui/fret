@@ -1948,14 +1948,47 @@ pub struct TextLayoutCache {
 /// Full text metrics at the node's laid-out width, before display clipping and elision.
 #[derive(Debug, Clone, Copy)]
 pub struct FullTextMetrics {
+    pub(crate) size: [f32; 2],
+    pub(crate) lines: usize,
+    pub(crate) max_lines: Option<usize>,
+    pub(crate) overflow: TextOverflow,
+}
+
+impl FullTextMetrics {
+    /// Records the measured block and its resolved overflow settings.
+    pub const fn new(
+        size: [f32; 2],
+        lines: usize,
+        max_lines: Option<usize>,
+        overflow: TextOverflow,
+    ) -> Self {
+        Self {
+            size,
+            lines,
+            max_lines,
+            overflow,
+        }
+    }
+
     /// Logical width and height, including the active text box trim.
-    pub size: [f32; 2],
+    pub const fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
     /// Number of shaped lines before application of the line limit.
-    pub lines: usize,
+    pub const fn lines(&self) -> usize {
+        self.lines
+    }
+
     /// Maximum number of displayed lines.
-    pub max_lines: Option<usize>,
+    pub const fn max_lines(&self) -> Option<usize> {
+        self.max_lines
+    }
+
     /// Resolved text overflow policy, including leaf options.
-    pub overflow: TextOverflow,
+    pub const fn overflow(&self) -> TextOverflow {
+        self.overflow
+    }
 }
 
 impl Default for TextLayoutCache {

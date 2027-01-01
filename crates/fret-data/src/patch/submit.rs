@@ -92,7 +92,7 @@ impl SubmitPermit {
         node: NodeId,
     ) -> Option<SubmitStamp> {
         if self.generation != generation
-            || self.occupant.node != node
+            || self.occupant.node() != node
             || !self.occupant.is_live_in(tree)
             || store.privacy(self.path) != Some(PathPrivacy::Secret)
         {
@@ -301,7 +301,7 @@ impl SubmitGrant {
     ) -> Result<SubmitStamp, SubmitReceiptError> {
         let route = &self.route;
         let permit = self.permit.as_ref().ok_or(SubmitReceiptError::Expired)?;
-        let node = route.occupant.node;
+        let node = route.occupant.node();
         if mount.ensure_mounted(store).is_err()
             || route.store != store.id()
             || !mount.owns_live_node(tree, node)
@@ -311,8 +311,8 @@ impl SubmitGrant {
                 .unwrap_or_else(|| mount.root_instance())
                 != route.instance
             || permit.editor.is_some_and(|editor| {
-                !mount.owns_live_node(tree, editor.editor.node)
-                    || !editor_matches_path(mount, editor.editor.node, route.path)
+                !mount.owns_live_node(tree, editor.editor.node())
+                    || !editor_matches_path(mount, editor.editor.node(), route.path)
             })
         {
             return Err(SubmitReceiptError::Expired);

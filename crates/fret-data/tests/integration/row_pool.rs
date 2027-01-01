@@ -31,8 +31,8 @@ export component Row() {
     .unwrap();
     let first = pool.slot_token(&1).unwrap();
     let second = pool.slot_token(&2).unwrap();
-    let first_text = tree.children(first.occupant().node)[0];
-    let second_text = tree.children(second.occupant().node)[0];
+    let first_text = tree.children(first.occupant().node())[0];
+    let second_text = tree.children(second.occupant().node())[0];
     assert!(matches!(
         pool.reconcile_authoritative(
             &mut tree,
@@ -90,17 +90,16 @@ fn a_recycled_row_reinstalls_unchanged_focus_policies_for_the_new_occupant() {
         }
         let Some(key) = key else { continue };
         let token = pool.slot_token(&key).unwrap();
-        let row = tree.children(token.occupant().node)[0];
+        let row = tree.children(token.occupant().node())[0];
         let button = tree.children(row)[0];
         if previous.is_none() {
             tree.set_focus_scope(
                 row,
-                Some(FocusScope {
-                    trap: true,
-                    trap_pointer: true,
-                    remember_last: true,
-                    ..Default::default()
-                }),
+                Some(FocusScope::default().with(|scope| {
+                    scope.trap = true;
+                    scope.trap_pointer = true;
+                    scope.remember_last = true;
+                })),
             );
             tree.set_nav_trap(row, NavTrap::VERTICAL);
         }
@@ -156,7 +155,9 @@ export component Row() {
     )
     .unwrap();
     let slot_a = pool.slot_token(&"A").unwrap();
-    let pin_ed = tree.find_by_key(slot_a.occupant().node, "pin_ed").unwrap();
+    let pin_ed = tree
+        .find_by_key(slot_a.occupant().node(), "pin_ed")
+        .unwrap();
     let pin_path = pool
         .row_mount(&"A")
         .unwrap()
@@ -196,7 +197,9 @@ export component Row() {
     )
     .unwrap();
     let slot_b = pool.slot_token(&"B").unwrap();
-    let pin_ed_b = tree.find_by_key(slot_b.occupant().node, "pin_ed").unwrap();
+    let pin_ed_b = tree
+        .find_by_key(slot_b.occupant().node(), "pin_ed")
+        .unwrap();
     let pin_path_b = pool
         .row_mount(&"B")
         .unwrap()

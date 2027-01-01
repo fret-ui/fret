@@ -1450,12 +1450,12 @@ impl Preview {
                         &mut ui.controls,
                         catalog,
                         *seat,
-                        SemanticActionRequest {
-                            target: *source,
+                        SemanticActionRequest::from_parts(
+                            *source,
+                            SemanticsActions::ACTIVATE,
                             semantics_id,
-                            action: SemanticsActions::ACTIVATE,
-                            numeric: None,
-                        },
+                            None,
+                        ),
                     );
                     request = super::take_new_trigger(&mut ui.tree, start, |action| {
                         matches!(action, UiAction::Trigger { source, .. } if *source == self.picker.parts().results())

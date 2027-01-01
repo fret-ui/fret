@@ -905,7 +905,7 @@ export component Scene() {
                 .filter_map(|id| ui.tree.semantic_node(id))
                 .find(|s| s.role == SemanticsRole::ProgressIndicator)
                 .unwrap();
-            assert_eq!(bar.numeric.unwrap().value, 100.);
+            assert_eq!(bar.numeric.unwrap().value(), 100.);
             let before = ids.map(|id| ui.tree.bounds(id).unwrap().y);
             let swap = ui.store.path("swap");
             let _ = ui.store.set(swap, true.into());

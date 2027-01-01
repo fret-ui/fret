@@ -573,7 +573,7 @@ impl LayoutBlame {
                         && let Some(rect) = projection.bounds(local)
                         && let Some(clip) = tree
                             .scroll_viewport_rect(by)
-                            .or_else(|| inverse.bounds(tree.box_model(by)?.padding))
+                            .or_else(|| inverse.bounds(tree.box_model(by)?.padding()))
                     {
                         let outside = outside_axes(rect, clip);
                         let axes = [outside[0] && clip_axes[0], outside[1] && clip_axes[1]];
@@ -776,7 +776,7 @@ impl WakeDiagnostics {
         Some(Self {
             surface,
             monotonic_ns: snapshot.monotonic_ns,
-            demand: snapshot.wake.demand,
+            demand: snapshot.wake.demand(),
             sources: snapshot.sources,
             leases: snapshot.leases,
         })
@@ -811,7 +811,7 @@ impl WakeDiagnostics {
 fn wake_source_model(owner: Option<OccupantId>, reason: WakeReason, demand: WakeDemand) -> UiValue {
     let (kind, deadline) = wake_demand_fields(demand);
     object([
-        ("owner", node_value(owner.map(|owner| owner.node))),
+        ("owner", node_value(owner.map(|owner| owner.node()))),
         ("reason", wake_reason_name(reason).into()),
         ("demand", kind.into()),
         ("deadline_ns", deadline),

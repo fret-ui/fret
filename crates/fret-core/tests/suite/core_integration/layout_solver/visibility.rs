@@ -57,7 +57,7 @@ fn disjoint_ancestor_polygons_hide_the_reference_and_retire_the_detached_popup()
             .layer_placement(popup)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
     assert!(tree.opening_id(auto_close).is_some());
 
@@ -70,7 +70,7 @@ fn disjoint_ancestor_polygons_hide_the_reference_and_retire_the_detached_popup()
         tree.layer_placement(popup)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
     assert_eq!(tree.opening_id(auto_close), None);
     let warmed = measure(|| {
@@ -133,8 +133,8 @@ fn panel_local_hide_uses_rounded_and_polygonal_ancestor_contours() {
         tree.layout(pass(100., 100.));
         assert_eq!(tree.visual_bounds(anchor), Some(Rect::new(2., 2., 2., 2.)));
         let visibility = tree.layer_placement(popup).unwrap().visibility();
-        assert!(visibility.reference_hidden, "rounded={rounded}");
-        assert!(!visibility.escaped, "rounded={rounded}");
+        assert!(visibility.reference_hidden(), "rounded={rounded}");
+        assert!(!visibility.escaped(), "rounded={rounded}");
     }
 }
 
@@ -184,7 +184,7 @@ fn editing_a_warm_clip_refreshes_visibility_and_detachment_during_hover() {
                 .layer_placement(popup)
                 .unwrap()
                 .visibility()
-                .reference_hidden
+                .reference_hidden()
         );
         assert!(tree.layer_placement(auto_close).is_some());
 
@@ -200,7 +200,7 @@ fn editing_a_warm_clip_refreshes_visibility_and_detachment_during_hover() {
             tree.layer_placement(popup)
                 .unwrap()
                 .visibility()
-                .reference_hidden
+                .reference_hidden()
         );
         assert!(tree.opening_id(auto_close).is_none());
         assert_eq!(tree.layout_solve_count(), 0);
@@ -262,7 +262,7 @@ fn a_deep_panel_with_identity_screen_projection_keeps_its_reference_visible() {
             Some(PlacementStatus::Placed(placed))
         );
         assert!(
-            !placed.visibility().reference_hidden,
+            !placed.visibility().reference_hidden(),
             "panel-local={}",
             host.is_some()
         );
@@ -336,7 +336,7 @@ fn a_panel_local_popup_accepts_a_sibling_anchor_at_a_different_projective_depth(
             tree.placement_status(popup)
         );
     };
-    assert!(!placed.visibility().reference_hidden);
+    assert!(!placed.visibility().reference_hidden());
     assert_eq!(placed.local_bounds(), Rect::new(0., 10., 20., 12.));
     assert_eq!(placed.surface_bounds(), placed.local_bounds());
 
@@ -357,7 +357,7 @@ fn a_panel_local_popup_accepts_a_sibling_anchor_at_a_different_projective_depth(
         [[1., 0., 0.], [0., 1., 0.], [20., 20., 1.]]
     );
     let placed = tree.layer_placement(popup).unwrap();
-    assert!(!placed.visibility().reference_hidden);
+    assert!(!placed.visibility().reference_hidden());
     assert_eq!(placed.surface_bounds(), Rect::new(20., 30., 20., 12.));
 }
 
@@ -374,11 +374,11 @@ fn hide_when_detached_keeps_a_zero_width_caret_inside_the_viewport_and_on_its_ed
         }),
     );
     let popup = child(&mut tree, surface, fixed(20., 12.));
-    let mut request = OpenPresentation::surface(
+    let request = OpenPresentation::surface(
         surface,
         Layer::new(popup, LayerKind::Persistent).with(|layer| layer.hide_when_detached = true),
-    );
-    request.floating = Some(bottom_start_floating(
+    )
+    .with_floating(bottom_start_floating(
         PlacementTarget::Anchor(caret),
         &[PlacementStep::Hide],
     ));
@@ -405,7 +405,7 @@ fn hide_when_detached_keeps_a_zero_width_caret_inside_the_viewport_and_on_its_ed
         assert_eq!(tree.opening_id(popup), Some(opening));
         let placed = tree.layer_placement(popup).unwrap();
         assert_eq!(placed.anchor_point, [x, 42.]);
-        assert!(!placed.visibility().reference_hidden);
+        assert!(!placed.visibility().reference_hidden());
     }
 }
 
@@ -463,7 +463,7 @@ fn mixed_polygon_and_rounded_ancestor_clips_hide_and_retire_disjoint_anchor() {
         tree.layer_placement(popup)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
     assert_eq!(tree.opening_id(auto_close), None);
 }
@@ -537,7 +537,7 @@ fn disjoint_nested_rounded_circles_with_polygon_clip_hide_and_retire_anchor() {
         tree.layer_placement(popup)
             .unwrap()
             .visibility()
-            .reference_hidden
+            .reference_hidden()
     );
     assert_eq!(tree.opening_id(auto_close), None);
 }
@@ -595,7 +595,7 @@ fn polygonal_visibility_uses_smoothed_corner_boundaries() {
             tree.layer_placement(popup)
                 .unwrap()
                 .visibility()
-                .reference_hidden,
+                .reference_hidden(),
             !visible
         );
     }

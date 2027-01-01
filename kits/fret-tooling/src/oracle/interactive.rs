@@ -1257,7 +1257,7 @@ pub fn inspect_dual_seat_modals(
     actions: &[UiAction],
     expected_action_seat: Option<SeatId>,
 ) -> OracleFinding {
-    let expected = panes.map(|pane| tree.box_model(pane.panel).map(|boxes| boxes.padding));
+    let expected = panes.map(|pane| tree.box_model(pane.panel).map(|boxes| boxes.padding()));
     inspect_seat_modal_frame(
         tree,
         surface,
@@ -1334,7 +1334,7 @@ fn inspect_seat_modal_frame(
                 && expected.height > 1.0
                 && tree
                     .box_model(pane.panel)
-                    .is_some_and(|actual| close_rect(actual.padding, expected))
+                    .is_some_and(|actual| close_rect(actual.padding(), expected))
         });
         if !pane_bounds_match {
             guards.push(format!("pane_{index}_host_bounds"));
@@ -1843,7 +1843,7 @@ pub fn inspect_validation_persistence(
         Measurements::Constraints { guards },
     );
     if let Some(target) = fixed.target.filter(|target| target.is_live_in(tree)) {
-        finding = finding.at(tree, target.node);
+        finding = finding.at(tree, target.node());
     }
     if missing_paint {
         finding.coverage_limit = Some(CoverageLimit::HostFixtureIncomplete);
@@ -2804,11 +2804,10 @@ mod tests {
                 }),
             )
             .unwrap();
-        let semantics = fret_core::semantics::ControlSemantics {
-            role: SemanticsRole::ListBox,
-            active_descendant: Some(row),
-            ..Default::default()
-        };
+        let semantics = fret_core::semantics::ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::ListBox;
+            semantics.active_descendant = Some(row);
+        });
         tree.set_control_semantics(list, Some(semantics));
         tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
         let tab = InputEvent::KeyDown {

@@ -676,10 +676,7 @@ fn picker_uses_the_originating_seat_inside_local_traps_and_respects_global_modal
     let results = ui.picker.parts().results();
     ui.tree.set_focus_scope(
         search,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     ui.focus(ui.node("phrase"));
     assert!(ui.tree.set_focus_for_seat(root, seat, results));
@@ -827,10 +824,7 @@ fn picker_drop_uses_the_dragging_seat_outside_a_local_trap() {
     let mut ui = Cabinet::new(inventory(), "archive/missing", false);
     ui.tree.set_focus_scope(
         ui.picker.parts().search(),
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     ui.focus(ui.node("phrase"));
     let seat = SeatId(2);

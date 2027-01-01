@@ -485,8 +485,8 @@ pub(super) fn set_text(
             .any(|candidate| candidate.text.inline_slot() == Some(slot))
     }
     if let Some(NodeKind::RichText(current)) = tree.kind(node)
-        && current.inline_boxes.is_empty()
-        && current.spans.len() == count
+        && current.inline_boxes().is_empty()
+        && current.spans().len() == count
         && matches_existing(tree, bundle, current, value, single, count, units)
     {
         return Ok(());
@@ -572,11 +572,6 @@ pub(super) fn set_text(
     }
     let alternate =
         alternate.and_then(|text| fret_core::text::RichInlineAlt::with_slots(text, slots));
-    let mut rich = RichText {
-        text: text.into(),
-        spans: styles,
-        inline_boxes,
-    };
     let current = match tree.kind(node) {
         Some(NodeKind::RichText(current)) => Some(current.as_ref()),
         _ => None,
@@ -584,9 +579,9 @@ pub(super) fn set_text(
     // Keep host placement for stable slots across label and locale updates
     // while each slot retains its identity and logical dimensions.
     if let Some(current) = current {
-        for new in &mut rich.inline_boxes {
+        for new in &mut inline_boxes {
             if let Some(old) = current
-                .inline_boxes
+                .inline_boxes()
                 .iter()
                 .find(|old| old.id == new.id && old.width == new.width && old.height == new.height)
             {
@@ -595,6 +590,9 @@ pub(super) fn set_text(
             }
         }
     }
+    let rich = RichText::new(text.into())
+        .with_spans(styles)
+        .with_inline_boxes(inline_boxes);
     let different = current != Some(&rich);
     let mut target = tree.node_mut(node).map_err(tree_error)?;
     if different {
@@ -639,7 +637,7 @@ fn matches_rich<'a>(
     units: PixelUnits,
 ) -> bool {
     let mut end = 0;
-    for (old, span) in current.spans.iter().zip(spans) {
+    for (old, span) in current.spans().iter().zip(spans) {
         let Some(span) = span else {
             return false;
         };
@@ -648,14 +646,14 @@ fn matches_rich<'a>(
         };
         let range = end..end + text.len();
         if span.inline_size.is_some()
-            || current.text.get(range.clone()) != Some(text)
+            || current.text().get(range.clone()) != Some(text)
             || *old != span_style(span, range.clone(), tree, bundle, units)
         {
             return false;
         }
         end = range.end;
     }
-    end == current.text.len()
+    end == current.text().len()
 }
 
 fn span_style(
@@ -665,10 +663,7 @@ fn span_style(
     bundle: &FretBundle,
     units: PixelUnits,
 ) -> TextSpan {
-    let mut style = TextSpan {
-        range,
-        ..TextSpan::default()
-    };
+    let mut style = TextSpan::new(range);
     use rich_span_fields as fields;
     for value in span
         .style
@@ -677,21 +672,21 @@ fn span_style(
         .filter(|value| value.len() == Some(fields::CANONICAL_LEN))
     {
         if let Some(color) = value.field(fields::COLOR).and_then(vm::ValueRef::as_color) {
-            style.color = Some(color);
+            style = style.with_color(Some(color));
         }
         if let Some(family) = value
             .field(fields::FONT_FAMILY)
             .and_then(vm::ValueRef::as_text)
             .and_then(|text| text.resolve(tree, bundle.text_bytes()))
         {
-            style.font_family = Some(family.into());
+            style = style.with_font_family(Some(family.into()));
         }
         if let Some(lang) = value
             .field(fields::LANG)
             .and_then(vm::ValueRef::as_text)
             .and_then(|text| text.resolve(tree, bundle.text_bytes()))
         {
-            style.lang = Some(lang.into());
+            style = style.with_lang(Some(lang.into()));
         }
         if let Some(numeric) = value
             .field(fields::FONT_NUMERIC)
@@ -699,36 +694,36 @@ fn span_style(
             .and_then(FontNumericKeyword::from_hash)
         {
             let tabular = u16::from(numeric == FontNumericKeyword::Tabular);
-            style.font_features = Some(
+            style = style.with_font_features(Some(
                 [(*b"tnum", tabular), (*b"pnum", 1 - tabular)]
                     .into_iter()
                     .collect(),
-            );
+            ));
         }
         if let Some(size) = value
             .field(fields::FONT_SIZE)
             .and_then(|field| units.for_font().value_pixels(field))
         {
-            style.size = Some(size.max(1.0));
+            style = style.with_size(Some(size.max(1.0)));
         }
         if let Some(slant) = value
             .field(fields::FONT_STYLE)
             .and_then(vm::ValueRef::as_u64)
             .and_then(FontStyleKeyword::from_hash)
         {
-            style.font_style = Some(match slant {
+            style = style.with_font_style(Some(match slant {
                 FontStyleKeyword::Normal => FontStyle::Normal,
                 FontStyleKeyword::Italic => FontStyle::Italic,
-            });
+            }));
         }
         if let Some(weight) = value.field(fields::FONT_WEIGHT).and_then(span_weight) {
-            style.weight = Some(weight);
+            style = style.with_weight(Some(weight));
         }
         if let Some(spacing) = value
             .field(fields::LETTER_SPACING)
             .and_then(|field| units.for_font().value_pixels(field))
         {
-            style.letter_spacing = Some(spacing);
+            style = style.with_letter_spacing(Some(spacing));
         }
     }
     style

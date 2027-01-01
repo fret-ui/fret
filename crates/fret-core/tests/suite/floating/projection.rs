@@ -178,10 +178,7 @@ fn a_flow_layers_detach_check_can_read_its_positioned_dependent() {
 
     tree.update_presentation(
         flow_opening,
-        PresentationUpdate {
-            hide_when_detached: Some(true),
-            ..Default::default()
-        },
+        PresentationUpdate::default().with(|update| update.hide_when_detached = Some(true)),
     )
     .unwrap();
     tree.layout(full_pass());
@@ -230,10 +227,7 @@ fn a_virtual_popup_checks_detachment_after_its_positioned_anchor_settles() {
 
     tree.update_presentation(
         opening,
-        PresentationUpdate {
-            hide_when_detached: Some(true),
-            ..Default::default()
-        },
+        PresentationUpdate::default().with(|update| update.hide_when_detached = Some(true)),
     )
     .unwrap();
     move_node(&mut tree, trigger, [-240.0, 0.0]);
@@ -248,10 +242,8 @@ fn a_virtual_popup_checks_detachment_after_its_positioned_anchor_settles() {
     assert_eq!(
         tree.update_presentation(
             upstream_opening,
-            PresentationUpdate {
-                floating: Some(Some(floating(popup))),
-                ..Default::default()
-            },
+            PresentationUpdate::default()
+                .with(|update| update.floating = Some(Some(floating(popup)))),
         ),
         Err(TreeError::InvalidLayer)
     );
@@ -277,10 +269,7 @@ fn enabling_hide_when_detached_schedules_a_visibility_check() {
 
     tree.update_presentation(
         opening,
-        PresentationUpdate {
-            hide_when_detached: Some(true),
-            ..Default::default()
-        },
+        PresentationUpdate::default().with(|update| update.hide_when_detached = Some(true)),
     )
     .unwrap();
     assert!(tree.needs_layout(&full_pass()));
@@ -302,8 +291,8 @@ fn an_unprojectable_surface_popup_neither_paints_nor_hits_but_a_frozen_popup_sti
             .unwrap()
             .edit_style(|style| style.background = color)
             .unwrap();
-        let mut request = OpenPresentation::surface(root, Layer::new(node, LayerKind::Popover));
-        request.floating = Some(floating(anchor));
+        let request = OpenPresentation::surface(root, Layer::new(node, LayerKind::Popover))
+            .with_floating(floating(anchor));
         tree.open_presentation(request).unwrap();
     }
     tree.layout(pass(root));

@@ -953,7 +953,10 @@ fn tree_gpu_admission_parks_and_recovers_when_another_mount_releases_its_budget(
     for _ in 0..2 {
         assert!(!scene.frame());
         assert_eq!(
-            scene.tree.surface_wake_demand(scene.mount.root(), 0).demand,
+            scene
+                .tree
+                .surface_wake_demand(scene.mount.root(), 0)
+                .demand(),
             fret_core::WakeDemand::Parked
         );
         assert!(scene.view().accepts_slot_token(token));

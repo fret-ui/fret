@@ -65,7 +65,7 @@ fn scroll_area_uses_the_viewport_offset_for_wheel_drag_keys_and_semantics() {
     let numeric = ui.tree.semantic_node(vertical).unwrap();
     assert_eq!(numeric.role, SemanticsRole::ScrollBar);
     assert_eq!(numeric.controls, [viewport]);
-    near(numeric.numeric.unwrap().value, f64::from(limit[1]));
+    near(numeric.numeric.unwrap().value(), f64::from(limit[1]));
     assert_eq!(ui.tree.state_attr(vertical, "data-overflow-end"), None);
     ui.focus("longitude-grip");
     assert!(ui.key(KeyCode::End, Modifiers::default()));
@@ -613,7 +613,7 @@ fn continuous_wheel_and_thumb_drag_publish_new_offsets_without_allocations() {
         assert!(after > before);
         let projection = ui.tree.control_semantics(thumb).unwrap();
         assert_eq!(projection.controls, [viewport]);
-        near(projection.numeric.unwrap().value, after.into());
+        near(projection.numeric.unwrap().value(), after.into());
         if frame >= 2 {
             assert_eq!(stats.bytes_total, 0, "wheel frame {frame}: {stats:?}");
         }

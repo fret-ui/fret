@@ -359,7 +359,7 @@ export component Scene() {
 }"#;
     let mut ui = SceneBuilder::new(source, [680, 800]).mount();
     let mut metrics = ViewportMetrics::new([680., 800.]);
-    metrics.root_font_size *= 2.;
+    metrics = metrics.with_root_font_size(metrics.root_font_size() * 2.);
     ui.set_viewport(metrics);
     ui.pump_until_settled().unwrap();
     let mut rows: Vec<_> = package_fixtures::parts(&ui, "option")

@@ -491,10 +491,9 @@ impl Compare {
                 Some(TRIGGER),
                 Projection {
                     pseudo,
-                    semantics: ControlSemantics {
-                        actions: SemanticsActions::ACTIVATE,
-                        ..Default::default()
-                    },
+                    semantics: ControlSemantics::default().with(|semantics| {
+                        semantics.actions = SemanticsActions::ACTIVATE;
+                    }),
                     ..Default::default()
                 },
             );

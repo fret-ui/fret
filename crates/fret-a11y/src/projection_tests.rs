@@ -79,12 +79,11 @@ fn ordered_relations_export_authored_and_controller_targets() {
     );
     tree.set_control_semantics(
         field,
-        Some(ControlSemantics {
-            role: SemanticsRole::TextInput,
-            additional_labels: [first].into_iter().collect(),
-            additional_descriptions: [error, description].into_iter().collect(),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::TextInput;
+            semantics.additional_labels = [first].into_iter().collect();
+            semantics.additional_descriptions = [error, description].into_iter().collect();
+        })),
     );
     tree.set_control_description_anchor(tooltip, Some(field));
     let mut bridge = active_bridge();
@@ -146,18 +145,16 @@ fn inline_boxes_never_publish_replacement_characters() {
 
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let rich = Arc::new(RichText {
-        text: "Open \u{fffc}settings".into(),
-        inline_boxes: vec![InlineBox {
+    let rich = Arc::new(
+        RichText::new("Open \u{fffc}settings".into()).with_inline_boxes(vec![InlineBox {
             id: 1,
             index: 5,
             width: 12.0,
             height: 12.0,
             baseline: None,
             vertical_align: Default::default(),
-        }],
-        ..Default::default()
-    });
+        }]),
+    );
     let label = tree
         .spawn_child(
             root,
@@ -255,12 +252,7 @@ fn properties_project_and_controller_overrides_preserve_editable_text() {
         .unwrap();
     tree.set_text_input(input, Some(Default::default()));
 
-    let numeric = SemanticsNumeric {
-        value: 60.0,
-        min: 0.0,
-        max: 100.0,
-        step: 1.0,
-    };
+    let numeric = SemanticsNumeric::new(60.0, 0.0, 100.0, 1.0);
     set_semantics(
         &mut tree,
         meter,
@@ -304,7 +296,7 @@ fn properties_project_and_controller_overrides_preserve_editable_text() {
     let initial = window_update(&mut bridge, &tree, root);
     let range = node(&initial, bridge.published_id(meter).unwrap());
     assert_eq!(range.value(), Some("3 out of 5"));
-    assert_eq!(range.numeric_value(), Some(numeric.value));
+    assert_eq!(range.numeric_value(), Some(numeric.value()));
     assert!(range.is_busy());
     let editor = node(&initial, bridge.published_id(input).unwrap());
     assert_eq!(editor.value(), Some("Editable"));
@@ -322,11 +314,10 @@ fn properties_project_and_controller_overrides_preserve_editable_text() {
     assert_eq!(link_node.keyboard_shortcut(), Some("Control+G"));
     assert_eq!(link_node.aria_current(), Some(accesskit::AriaCurrent::Page));
 
-    let mut managed = ControlSemantics {
-        role: SemanticsRole::Meter,
-        numeric: Some(numeric),
-        ..Default::default()
-    };
+    let mut managed = ControlSemantics::default().with(|semantics| {
+        semantics.role = SemanticsRole::Meter;
+        semantics.numeric = Some(numeric);
+    });
     managed.properties_mut().valuetext = Some("60 of 100".into());
     managed.properties_mut().busy = Some(false);
     tree.set_control_semantics(meter, Some(managed));
@@ -426,10 +417,8 @@ fn private_editor_tracks_merged_error_message_while_the_target_is_private() {
             semantics.properties_mut().error_message = Some(authored);
         }),
     );
-    let mut control = ControlSemantics {
-        role: SemanticsRole::TextInput,
-        ..Default::default()
-    };
+    let mut control =
+        ControlSemantics::default().with(|semantics| semantics.role = SemanticsRole::TextInput);
     control.properties_mut().error_message = Some(controlled);
     tree.set_control_semantics(editor, Some(control));
     let mut feedback = ControlSemantics::default();

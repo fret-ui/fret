@@ -202,7 +202,7 @@ export component Main() {
 }
 
 /// Godot Balloon spatial scoring + Flutter `FocusScopeNode` remember-last + behind-camera cull:
-/// 1. Re-entering a non-roving `FocusScope { remember_last: true }` container dives directly
+/// 1. Re-entering a non-roving `FocusScope::default().with(|scope| scope.remember_last = true)` container dives directly
 ///    to the previously focused child instead of resetting to child 0;
 /// 2. A behind-camera node whose `Homography2d` projects `w <= 0` is culled cleanly instead of
 ///    collapsing to `(0, 0)` and hijacking spatial navigation.
@@ -266,10 +266,7 @@ fn spatial_nav_remember_last_scope_and_behind_camera_homography_cull() {
         .unwrap();
     tree.set_focus_scope(
         remembered_scope,
-        Some(FocusScope {
-            remember_last: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.remember_last = true)),
     );
     let _scope_a = make_btn(&mut tree, remembered_scope, "Scope A");
     let scope_b = make_btn(&mut tree, remembered_scope, "Scope B");

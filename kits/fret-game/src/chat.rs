@@ -387,14 +387,14 @@ impl ChatScrollState {
                     *parent == log
                         && *rev == revision
                         && id.is_live_in(tree)
-                        && tree.is_available(id.node)
+                        && tree.is_available(id.node())
                 })
                 .map(|(_, id, _)| id)
                 .or_else(|| find_message_row(tree, log, key, &mut self.scratch))
         });
         if let Some(id) = row
             && let Some(log_bounds) = tree.bounds(log)
-            && let Some(bounds) = tree.bounds(id.node)
+            && let Some(bounds) = tree.bounds(id.node())
         {
             self.anchor_row = Some((log, id, revision));
             let target =
@@ -696,7 +696,7 @@ impl ChatOverlay {
         ChatProjection {
             opacity: self.opacity as f32,
             open,
-            pointer_filter: if open && stack.active_node_for_seat(seat) == self.root.node {
+            pointer_filter: if open && stack.active_node_for_seat(seat) == self.root.node() {
                 PointerFilter::Pass
             } else {
                 PointerFilter::IgnoreTree
@@ -722,7 +722,7 @@ impl ChatOverlay {
     fn log_node(&self, tree: &UiTree) -> Option<NodeId> {
         self.root
             .is_live_in(tree)
-            .then(|| tree.find_by_key(self.root.node, CHAT_LOG_KEY))
+            .then(|| tree.find_by_key(self.root.node(), CHAT_LOG_KEY))
             .flatten()
     }
 

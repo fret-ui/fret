@@ -202,12 +202,12 @@ impl Scene {
             &mut self.store,
             root,
             SeatId::PRIMARY,
-            SemanticActionRequest {
+            SemanticActionRequest::from_parts(
                 target,
+                SemanticsActions::ACTIVATE,
                 semantics_id,
-                action: SemanticsActions::ACTIVATE,
-                numeric: None,
-            },
+                None,
+            ),
         );
         let fallback = !outcome.consumed_activate && self.tree.activate_semantic(root, target);
         assert!(outcome.handled || fallback);

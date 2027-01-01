@@ -545,7 +545,7 @@ export component Scene() {
             );
             let semantics = ui.tree.semantic_node(node).unwrap();
             assert_eq!(semantics.label.as_deref(), Some(name));
-            assert_eq!(semantics.numeric.unwrap().value, value);
+            assert_eq!(semantics.numeric.unwrap().value(), value);
         }
         let diagnostic = required_text(&ui, DIAGNOSTIC);
         assert!(ui.tree.is_text_selectable(diagnostic));

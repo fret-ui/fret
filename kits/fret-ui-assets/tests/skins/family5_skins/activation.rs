@@ -216,9 +216,9 @@ fn studio_parts_keep_activation_projection_styling_and_tab_order() {
     );
     let toggle_style = ui.tree.box_model(toggle).unwrap();
     let body = crate::package_fixtures::part(&ui, "content");
-    assert_eq!(toggle_style.content.x - toggle_style.padding.x, 9.0);
+    assert_eq!(toggle_style.content().x - toggle_style.padding().x, 9.0);
     let body_style = ui.tree.box_model(body).unwrap();
-    assert_eq!(body_style.content.y - body_style.padding.y, 13.0);
+    assert_eq!(body_style.content().y - body_style.padding().y, 13.0);
     assert_eq!(native.node(toggle).data().is_expanded(), Some(true));
     focus(&mut ui, toggle);
     tap(&mut ui, KeyCode::Enter);

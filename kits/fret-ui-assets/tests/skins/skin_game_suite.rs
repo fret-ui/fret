@@ -277,7 +277,7 @@ fn game_stories_keep_party_members_and_touch_controls_reachable_at_double_text_s
         ("combat_and_rpg", "combat-and-rpg-scroll", ["Iris", "Moss"]),
     ] {
         let viewport = ViewportMetrics::new([720.0, 480.0]);
-        let mut ui = mount_game_story(story, viewport.size.into());
+        let mut ui = mount_game_story(story, viewport.size().into());
         let environment = SurfaceEnvironment::new(viewport, 1.0, 1.0).with_font_scale(2.0);
         ui.set_viewport(environment.viewport);
         publish_environment(&mut ui, environment);
@@ -1248,7 +1248,7 @@ fn story_chat_incoming_during_preedit_preserves_editor_draft_and_anchor() {
         .consumed
     );
     ui.pump(Duration::ZERO).unwrap();
-    let marked = ui.ime_query().unwrap().marked_range_utf16.unwrap();
+    let marked = ui.ime_query().unwrap().marked_range_utf16().unwrap();
     let before = ui.tree.text_content(editor).unwrap().as_str().to_owned();
     assert!(before.contains("draft"));
     scroll.observe_and_notify_incoming(&ui.tree, log, fret_base::RowKey::Uint(18), true);
@@ -1265,7 +1265,7 @@ fn story_chat_incoming_during_preedit_preserves_editor_draft_and_anchor() {
         Some(editor)
     );
     assert_eq!(ui.tree.focused(), Some(editor));
-    assert_eq!(ui.ime_query().unwrap().marked_range_utf16, Some(marked));
+    assert_eq!(ui.ime_query().unwrap().marked_range_utf16(), Some(marked));
     assert_eq!(ui.tree.text_for_range_utf16(editor, marked), Some("你好"));
     assert_eq!(ui.tree.text_content(editor).unwrap().as_str(), before);
     assert_eq!(scroll.anchor_message_id(), Some(&anchor));

@@ -268,11 +268,11 @@ impl FretTester {
 
 fn assert_occupant_transition(previous: (OccupantId, u64), current: (OccupantId, u64)) {
     assert!(
-        current.0.epoch >= previous.0.epoch,
+        current.0.epoch() >= previous.0.epoch(),
         "occupant epoch regressed"
     );
     assert_eq!(
-        current.0.epoch == previous.0.epoch,
+        current.0.epoch() == previous.0.epoch(),
         current.1 == previous.1,
         "occupant epoch and semantic ID must rotate together"
     );
@@ -457,7 +457,7 @@ impl Announcements {
             self.assertive = None;
         }
         for message in self.cursor.as_mut().unwrap().1.pull(tree) {
-            let (lane, interval) = match message.priority {
+            let (lane, interval) = match message.priority() {
                 LiveRegion::Off => continue,
                 LiveRegion::Polite => (&mut self.polite, Duration::from_secs(1)),
                 LiveRegion::Assertive => (&mut self.assertive, Duration::from_millis(400)),
@@ -474,7 +474,7 @@ impl Announcements {
 }
 
 fn append_announcement(updates: &mut [TreeUpdate], message: LiveAnnouncement) {
-    let (role, live) = match message.priority {
+    let (role, live) = match message.priority() {
         LiveRegion::Off => return,
         LiveRegion::Polite => (Role::Status, Live::Polite),
         LiveRegion::Assertive => (Role::Alert, Live::Assertive),
@@ -482,7 +482,7 @@ fn append_announcement(updates: &mut [TreeUpdate], message: LiveAnnouncement) {
     let mut node = Node::new(role);
     node.set_live(live);
     node.set_live_atomic();
-    node.set_label(message.text.replace('\u{fffc}', ""));
+    node.set_label(message.text().replace('\u{fffc}', ""));
     let update = updates
         .iter_mut()
         .find(|update| update.tree_id == GRAFT)

@@ -544,10 +544,10 @@ fn continuous_animation_respects_the_settle_step_budget() {
     let node = ui.tree.find_by_key(ui.root, "save").unwrap();
     ui.tree.set_animation(
         node,
-        Some(Animation {
-            iterations: AnimationIterations::Infinite,
-            ..Animation::default()
-        }),
+        Some(
+            Animation::default()
+                .with(|animation| animation.iterations = AnimationIterations::Infinite),
+        ),
     );
     let mut driver = ExternalDriverExecutor::default();
     let response = exchange(

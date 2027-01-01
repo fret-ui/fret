@@ -475,10 +475,7 @@ export component Main() {
         let scope = ui.node("scope");
         ui.tree.set_focus_scope(
             scope,
-            Some(FocusScope {
-                trap: true,
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| scope.trap = true)),
         );
         ui.focus(trapped, ui.node("anchor"));
         ui.tree.set_pointer_device_seat(MOUSE, SECONDARY);

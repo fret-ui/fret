@@ -120,16 +120,84 @@ impl AnchorPlacement {
 /// Placement of a retained `@portal` root relative to an anchor on the same surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnchorPlacementSpec {
+    pub(crate) target: NodeId,
+    pub(crate) placement: AnchorPlacement,
+    pub(crate) offset: [f32; 2],
+    pub(crate) flip: bool,
+    pub(crate) clamp_to_viewport: bool,
+}
+
+impl AnchorPlacementSpec {
+    /// Attaches to a target without translation, flipping or clamping.
+    pub const fn new(target: NodeId, placement: AnchorPlacement) -> Self {
+        Self {
+            target,
+            placement,
+            offset: [0.0; 2],
+            flip: false,
+            clamp_to_viewport: false,
+        }
+    }
+
     /// Live target supplying the viewport-space anchor rectangle.
-    pub target: NodeId,
+    pub const fn target(&self) -> NodeId {
+        self.target
+    }
+
     /// Preferred logical attachment.
-    pub placement: AnchorPlacement,
+    pub const fn placement(&self) -> AnchorPlacement {
+        self.placement
+    }
+
     /// Pre-placement reference translation in logical `[inline, block]` viewport pixels.
-    pub offset: [f32; 2],
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
     /// Use the opposite side when it has less primary-axis overflow.
-    pub flip: bool,
+    pub const fn flip(&self) -> bool {
+        self.flip
+    }
+
     /// Slide the placed rectangle inside the viewport on both axes.
-    pub clamp_to_viewport: bool,
+    pub const fn clamp_to_viewport(&self) -> bool {
+        self.clamp_to_viewport
+    }
+
+    /// Sets the target.
+    #[must_use]
+    pub const fn with_target(mut self, target: NodeId) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets the placement.
+    #[must_use]
+    pub const fn with_placement(mut self, placement: AnchorPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Sets the offset.
+    #[must_use]
+    pub const fn with_offset(mut self, offset: [f32; 2]) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Allows flipping to the opposite side when it fits better.
+    #[must_use]
+    pub const fn with_flip(mut self, flip: bool) -> Self {
+        self.flip = flip;
+        self
+    }
+
+    /// Controls whether the popup stays inside the viewport.
+    #[must_use]
+    pub const fn with_clamp_to_viewport(mut self, clamp_to_viewport: bool) -> Self {
+        self.clamp_to_viewport = clamp_to_viewport;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -152,7 +152,8 @@ impl Binding {
     }
 
     pub(super) fn is_current(self, tree: &UiTree) -> bool {
-        self.occupant.is_live_in(tree) && self.semantics_id == tree.semantics_id(self.occupant.node)
+        self.occupant.is_live_in(tree)
+            && self.semantics_id == tree.semantics_id(self.occupant.node())
     }
 }
 
@@ -379,7 +380,9 @@ impl Window {
                 })
                 .filter(|previous| !previous.revoked && !(withheld && previous.binding.is_some()))
                 .filter(|previous| match (previous.binding, binding) {
-                    (Some(old), Some(new)) if old.occupant.node == new.occupant.node => old == new,
+                    (Some(old), Some(new)) if old.occupant.node() == new.occupant.node() => {
+                        old == new
+                    }
                     _ => true,
                 })
                 .map_or_else(next_exposure, |previous| previous.id);
@@ -425,7 +428,7 @@ impl Window {
     pub(super) fn exposure_dependencies(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.items()
             .filter(|item| !item.revoked && (item.pinned || item.overscan))
-            .filter_map(|item| Some(item.binding?.occupant.node))
+            .filter_map(|item| Some(item.binding?.occupant.node()))
     }
 
     pub(super) fn slot(&self, node: NodeId) -> Option<&WindowItem> {
@@ -438,7 +441,7 @@ impl Window {
 
     pub(super) fn branch_for(&self, mut node: NodeId) -> Option<NodeId> {
         while let Some(&parent) = self.parents.get(&node) {
-            if parent == self.owner.occupant.node {
+            if parent == self.owner.occupant.node() {
                 return Some(node);
             }
             node = parent;
@@ -455,14 +458,14 @@ impl Window {
             children.clear();
         }
         self.parents.clear();
-        let container = self.owner.occupant.node;
+        let container = self.owner.occupant.node();
         self.branches
             .entry(container)
             .or_insert_with(|| scratch.pop().unwrap_or_default());
         let admitted = self.fixed_nodes.iter().copied().chain(
             self.items
                 .iter()
-                .filter_map(|item| (!item.revoked).then_some(item.binding?.occupant.node)),
+                .filter_map(|item| (!item.revoked).then_some(item.binding?.occupant.node())),
         );
         for node in admitted.filter(|&node| within(tree, node, container)) {
             for child in ancestors(tree, node).take_while(|&node| node != container) {
@@ -502,7 +505,7 @@ impl Window {
             self.mark_dirty(dirty);
             return;
         }
-        dirty.insert(self.owner.occupant.node);
+        dirty.insert(self.owner.occupant.node());
         for (current, old) in [(self, previous), (previous, self)] {
             dirty.extend(current.branches.iter().filter_map(|(&parent, children)| {
                 (old.branches.get(&parent) != Some(children)).then_some(parent)
@@ -514,7 +517,7 @@ impl Window {
     }
 
     fn is_current(&self, tree: &UiTree) -> bool {
-        self.owner.is_current(tree) && self.opening == opening(tree, self.owner.occupant.node)
+        self.owner.is_current(tree) && self.opening == opening(tree, self.owner.occupant.node())
     }
 
     pub(super) fn describe(&self, node: &mut Node) {
@@ -727,7 +730,7 @@ impl VirtualWindows {
     /// Retire exposures affected by discrete retained changes before constructing the delta.
     pub(super) fn revoke_stale(&mut self, tree: &UiTree, scope: &SemanticPresentation) {
         self.windows.retain(|&container, window| {
-            if window.owner.occupant.tree != tree.id() || tree.kind(container).is_none() {
+            if window.owner.occupant.tree() != tree.id() || tree.kind(container).is_none() {
                 window.mark_dirty(&mut self.dirty);
                 return false;
             }
@@ -741,7 +744,7 @@ impl VirtualWindows {
                     && !item.revoked
                     && let Some(binding) = item.binding
                 {
-                    let node = binding.occupant.node;
+                    let node = binding.occupant.node();
                     if !within(tree, node, container) || !is_public(tree, node) {
                         // Keep the logical focus without reusing the retained row's address.
                         item.binding = None;
@@ -754,7 +757,7 @@ impl VirtualWindows {
                 if !item.revoked
                     && (!live
                         || item.binding.is_some_and(|binding| {
-                            let node = binding.occupant.node;
+                            let node = binding.occupant.node();
                             !binding.is_current(tree)
                                 || !within(tree, node, container)
                                 || !is_public(tree, node)
@@ -865,7 +868,7 @@ impl VirtualWindows {
             return None;
         }
         if let Some(binding) = item.binding {
-            let node = binding.occupant.node;
+            let node = binding.occupant.node();
             if !binding.is_current(tree)
                 || !within(tree, node, container)
                 || !self.allows_path(tree, node)

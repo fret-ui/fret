@@ -232,7 +232,7 @@ impl HostedSurface {
                     item.edit_phase()
                         .is_none_or(|phase| phase == EditPhase::Cancel)
                         || item.occupant.is_none_or(|source| {
-                            source.node != root && !mount.is_live_node(source.node)
+                            source.node() != root && !mount.is_live_node(source.node())
                         })
                 });
             }
@@ -326,7 +326,7 @@ impl HostInspector {
         let Some(owner) = self.owner.as_ref() else {
             return false;
         };
-        let same_tree = owner.root.tree == tree.id();
+        let same_tree = owner.root.tree() == tree.id();
         let same_store = owner.store == store.id();
         if same_tree && same_store {
             if tree.occupant_id(root) == Some(owner.root) {

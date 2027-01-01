@@ -313,7 +313,7 @@ export component Main() {
     let go = tree.find_by_key(mounted.root(), "go").unwrap();
     for (width, white, high_contrast, step) in [(640.0, 1.0, false, 17), (800.0, 1.75, true, 5)] {
         let mut env = env;
-        env.viewport.size[0] = width;
+        env.viewport = env.viewport.with_size([width, env.viewport.size()[1]]);
         env.sdr_white_scale = white;
         env.high_contrast = high_contrast;
         store.set_surface_environment(&tree, mounted.root(), env);

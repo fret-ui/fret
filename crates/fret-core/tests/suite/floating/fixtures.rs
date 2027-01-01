@@ -56,13 +56,7 @@ pub(super) fn overlay(tree: &UiTree, host: PortalHost, layer: Layer) -> OpenPres
 }
 
 pub(super) fn anchor_spec(target: NodeId, placement: AnchorPlacement) -> AnchorPlacementSpec {
-    AnchorPlacementSpec {
-        target,
-        placement,
-        offset: [0.0; 2],
-        flip: false,
-        clamp_to_viewport: false,
-    }
+    AnchorPlacementSpec::new(target, placement)
 }
 
 pub(super) fn floating(target: NodeId) -> FloatingSpec {
@@ -77,9 +71,7 @@ pub(super) fn floating_layer(
     layer: Layer,
     spec: FloatingSpec,
 ) -> OpenPresentation<'static> {
-    let mut request = OpenPresentation::surface(surface, layer);
-    request.floating = Some(spec);
-    request
+    OpenPresentation::surface(surface, layer).with_floating(spec)
 }
 
 pub(super) fn positioned_layer(root: NodeId, kind: LayerKind, target: PlacementTarget) -> Layer {

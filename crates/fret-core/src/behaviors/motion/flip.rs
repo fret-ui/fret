@@ -237,10 +237,25 @@ fn map_own_transform_inverse_velocity(transform: Transform2d, vel: [f32; 4]) -> 
 /// A FLIP sample in the layout parent's coordinates, before inherited transforms.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlipState {
+    pub(crate) bounds: Rect,
+    pub(crate) velocity: [f32; 4],
+}
+
+impl FlipState {
+    /// Captures the current rectangle and its edge velocities.
+    pub const fn new(bounds: Rect, velocity: [f32; 4]) -> Self {
+        Self { bounds, velocity }
+    }
+
     /// Sampled border box in the layout parent's logical coordinates.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Velocity of x, y, width, and height in logical pixels per second.
-    pub velocity: [f32; 4],
+    pub const fn velocity(&self) -> [f32; 4] {
+        self.velocity
+    }
 }
 
 /// Caller-ticked FLIP for a decorative box measured by a controller.

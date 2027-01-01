@@ -281,11 +281,10 @@ fn native_scroll_factory_retries_due_work_and_keeps_discrete_updates_urgent() {
         .unwrap();
     tree.set_control_semantics(
         button,
-        Some(ControlSemantics {
-            role: SemanticsRole::Button,
-            label: Some("Current control".into()),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::Button;
+            semantics.label = Some("Current control".into());
+        })),
     );
     assert_eq!(scroll(&mut bridge, &tree, &mut consumer, 1, false), (1, 0));
     assert_eq!(bridge.published_id(button), None);
@@ -869,12 +868,7 @@ fn value_lanes_use_focus_threshold_and_exact_edges() {
         .unwrap();
     let write = |tree: &mut UiTree, numeric, private| {
         let mut semantics = SemanticsNode::new(SemanticsRole::Meter);
-        semantics.numeric = Some(SemanticsNumeric {
-            value: numeric,
-            min: 0.0,
-            max: 100.0,
-            step: 1.0,
-        });
+        semantics.numeric = Some(SemanticsNumeric::new(numeric, 0.0, 100.0, 1.0));
         semantics.flags.set(SemanticsFlags::SECRET, private);
         set_semantics(tree, value, semantics);
     };

@@ -191,7 +191,7 @@ export component Main() { col {
         );
         let scope = value.then(|| tree.find_by_key(mounted.root(), "scope").unwrap());
         assert_eq!(tree.seat_default_scope(seat), scope);
-        assert_eq!(base.owned_seat_scopes.get(&seat).map(|o| o.node), scope);
+        assert_eq!(base.owned_seat_scopes.get(&seat).map(|o| o.node()), scope);
     }
 }
 
@@ -315,10 +315,8 @@ export component Main() {
         .unwrap()
         .edit_style(|style| style.pointer_filter = pointer_filter)
         .unwrap();
-    let semantics = fret_core::semantics::ControlSemantics {
-        focus_when_disabled: true,
-        ..Default::default()
-    };
+    let semantics = fret_core::semantics::ControlSemantics::default()
+        .with(|semantics| semantics.focus_when_disabled = true);
     let previous = tree.control_semantics(target).cloned();
     tree.set_control_semantics(branch, Some(semantics.clone()));
     // Disabled is inherited, so the descendant also has to opt into disabled focus.
@@ -353,10 +351,7 @@ export component Main() {
     assert!(tree.cancel_exit_snapshot(exit));
     tree.set_focus_scope(
         node("scope"),
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     assert!(tree.set_focus_for_seat(surface, SeatId::PRIMARY, node("anchor")));
     check(&tree, primary, [true, false, false, false]);
@@ -813,7 +808,7 @@ export component Main() {
         base.sample_timer_time(&tree, now);
         assert_eq!(
             base.surface_timer_wake_demand(&tree, mounted.root(), now)
-                .demand,
+                .demand(),
             fret_core::WakeDemand::OneShotDeadline {
                 deadline_ns: 10_750_000_000
             }

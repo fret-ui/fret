@@ -10,10 +10,7 @@ use fret_data::{DataStore, PathPrivacy, ScrubTrackError, UiValue};
 
 use fret_data::expr::CompiledExpr;
 
-const TIMING: TransitionSpec = TransitionSpec {
-    duration: 1.0,
-    curve: Curve::Linear,
-};
+const TIMING: TransitionSpec = TransitionSpec::new(1.0, Curve::Linear);
 
 fn opacity_track() -> KeyframeTrack {
     KeyframeTrack::new(
@@ -197,10 +194,9 @@ fn scrub_rejects_writers_in_both_orders_and_across_component_aliases() {
     ));
     tree.set_animation(
         material,
-        Some(Animation {
-            tracks: vec![KeyframeTrack::new(lane, vec![(1.0, 0.0.into())]).unwrap()],
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| {
+            animation.tracks = vec![KeyframeTrack::new(lane, vec![(1.0, 0.0.into())]).unwrap()]
+        })),
     );
     assert!(!tree.animation_running(material));
     assert_eq!(tree.motion_sample(material, vector), Some([1.0; 4]));

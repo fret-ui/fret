@@ -39,40 +39,38 @@ fn typed_portal_and_legacy_policies_agree_on_rtl_attachment_and_sizing() {
             .unwrap()
             .edit_style(|style| style.direction = LayoutDirection::Rtl)
             .unwrap();
-        let legacy = Placement {
-            gap: 5.0,
-            margin: 7.0,
-            adjustments: PlacementAdjustments::empty(),
-            ..Placement::default()
-        };
+        let legacy = Placement::default().with(|placement| {
+            placement.gap = 5.0;
+            placement.margin = 7.0;
+            placement.adjustments = PlacementAdjustments::empty();
+        });
         let mut outcomes = Vec::new();
         for entry in ["typed", "portal", "legacy"] {
             let popup = child(&mut tree, root, [0.0, 0.0, width, height]);
             let mut layer = Layer::new(popup, LayerKind::Persistent);
-            let mut spec = floating(anchor);
-            spec.measurement = MeasurementPolicy::FitAvailable;
+            let mut spec = floating(anchor).with_measurement(MeasurementPolicy::FitAvailable);
             let request = match entry {
                 "typed" => {
-                    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[
-                        PlacementStep::Offset {
-                            main: legacy.gap,
-                            cross: 0.0,
-                        },
-                        PlacementStep::Size(sizing),
-                        PlacementStep::Arrow { padding: 0.0 },
-                    ])
-                    .unwrap()
-                    .try_with_margin(legacy.margin)
-                    .unwrap();
+                    spec = spec.with_pipeline(
+                        PlacementPipeline::try_from_steps(&[
+                            PlacementStep::Offset {
+                                main: legacy.gap,
+                                cross: 0.0,
+                            },
+                            PlacementStep::Size(sizing),
+                            PlacementStep::Arrow { padding: 0.0 },
+                        ])
+                        .unwrap()
+                        .try_with_margin(legacy.margin)
+                        .unwrap(),
+                    );
                     super::fixtures::floating_layer(root, layer, spec)
                 }
                 "portal" => {
                     layer.placement = Some(legacy);
                     layer.placement_size = sizing;
-                    spec.policy = spec.policy.with_collision(CollisionPolicy::None);
-                    let mut request = overlay(&tree, host(&tree, root, root), layer);
-                    request.floating = Some(spec);
-                    request
+                    spec = spec.with_policy(spec.policy().with_collision(CollisionPolicy::None));
+                    overlay(&tree, host(&tree, root, root), layer).with_floating(spec)
                 }
                 _ => {
                     layer.anchor = Some(anchor);
@@ -114,21 +112,19 @@ fn controlled_portal_commits_fit_on_first_frame_and_reuses_warmed_measurements()
     let root = surface(&mut tree);
     let anchor = child(&mut tree, root, [30.0, 126.0, 42.0, 18.0]);
     let popup = child(&mut tree, root, [0.0, 0.0, 80.0, 110.0]);
-    let mut spec = floating(anchor);
-    spec.measurement = MeasurementPolicy::FitAvailable;
-    spec.policy.placement = Some(AnchorPlacement::BottomStart);
+    let spec = floating(anchor)
+        .with_measurement(MeasurementPolicy::FitAvailable)
+        .with_placement(Some(AnchorPlacement::BottomStart));
     let layer = Layer::new(popup, LayerKind::Persistent).with(|layer| {
-        layer.placement = Some(Placement {
-            gap: 5.0,
-            margin: 7.0,
-            adjustments: PlacementAdjustments::empty(),
-            ..Placement::default()
-        });
+        layer.placement = Some(Placement::default().with(|placement| {
+            placement.gap = 5.0;
+            placement.margin = 7.0;
+            placement.adjustments = PlacementAdjustments::empty();
+        }));
         layer.placement_size =
             PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN;
     });
-    let mut request = overlay(&tree, host(&tree, root, root), layer);
-    request.floating = Some(spec);
+    let request = overlay(&tree, host(&tree, root, root), layer).with_floating(spec);
     let opening = tree.open_presentation(request).unwrap();
     assert_eq!(tree.placement_status(popup), Some(PlacementStatus::Pending));
     tree.track_layout_solves(true);

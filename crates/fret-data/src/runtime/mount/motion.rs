@@ -204,10 +204,7 @@ impl Projection {
                     Some(SharedElementKey::new(u64::from_le_bytes(prefix)))
                 };
                 self.flip = Some(LayoutFlip {
-                    spec: TransitionSpec {
-                        duration: timing.duration,
-                        curve: timing.curve,
-                    },
+                    spec: TransitionSpec::new(timing.duration, timing.curve),
                     mode: track.flip_mode(),
                     key,
                 });
@@ -228,10 +225,10 @@ impl Projection {
         }
         if track.transition() {
             if let Some(prop) = AnimProp::from_dot_hash(track.key) {
-                let spec = TransitionSpec {
-                    duration: if timing.snap { 0.0 } else { timing.duration },
-                    curve: timing.curve,
-                };
+                let spec = TransitionSpec::new(
+                    if timing.snap { 0.0 } else { timing.duration },
+                    timing.curve,
+                );
                 for &lane in lanes(prop) {
                     self.effects.transition(lane, spec);
                 }
@@ -262,7 +259,7 @@ impl Projection {
             generation: input.mount.bundle.motion_generation,
             density,
             font,
-            viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size),
+            viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size()),
             timing,
         };
         let previous = node
@@ -426,12 +423,11 @@ pub(super) fn choreography_animation(
     if track.transition() {
         let lanes = lanes(AnimProp::from_dot_hash(track.key).ok_or(rom::INVALID)?);
         return Ok((
-            Animation {
-                duration: if timing.snap { 0.0 } else { timing.duration },
-                delay: (timing.delay_ms / 1000.0) as f32,
-                curve: timing.curve,
-                ..Default::default()
-            },
+            Animation::default().with(|animation| {
+                animation.duration = if timing.snap { 0.0 } else { timing.duration };
+                animation.delay = (timing.delay_ms / 1000.0) as f32;
+                animation.curve = timing.curve;
+            }),
             lanes,
         ));
     }
@@ -448,7 +444,7 @@ pub(super) fn choreography_animation(
         generation: 0,
         density,
         font,
-        viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size),
+        viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size()),
         timing,
     };
     let mut animation = animation(bundle, frames, track, &key, input, tree)?;
@@ -605,8 +601,7 @@ fn animation(
     let mut samples = BTreeMap::<MotionProperty, Vec<(f32, UiValue)>>::new();
     let mut markers = Vec::new();
     let is_mod = bundle.header().role == BundleRole::Mod;
-    let mut view = fret_core::layout::ViewportMetrics::new(key.viewport);
-    view.root_font_size = key.font;
+    let view = fret_core::layout::ViewportMetrics::new(key.viewport).with_root_font_size(key.font);
     let units = PixelUnits {
         density: key.density,
         view,
@@ -622,10 +617,7 @@ fn animation(
                     .string(record.symbol)
                     .and_then(|name| input.mount.bundle.bus.marker_action(name))
             {
-                markers.push(AnimationMarker {
-                    offset: point.position,
-                    event: MarkerEvent::Emit(id),
-                });
+                markers.push(AnimationMarker::new(point.position, MarkerEvent::Emit(id)));
             }
             if record.tag != rom::PROPERTY {
                 continue;
@@ -681,32 +673,31 @@ fn animation(
         curve,
         snap,
     } = key.timing;
-    Ok(Animation {
-        duration: if snap
-            && (iterations >= 1.0 && iterations.fract() == 0.0 || iterations.is_infinite())
-        {
+    let mut animation = Animation::default();
+    animation.duration =
+        if snap && (iterations >= 1.0 && iterations.fract() == 0.0 || iterations.is_infinite()) {
             0.0
         } else {
             duration
-        },
-        delay: (delay_ms / 1000.0) as f32,
-        iterations: if iterations.is_infinite() && !snap {
-            AnimationIterations::Infinite
+        };
+    animation.delay = (delay_ms / 1000.0) as f32;
+    animation.iterations = if iterations.is_infinite() && !snap {
+        AnimationIterations::Infinite
+    } else {
+        let count = if iterations.is_infinite() {
+            1
         } else {
-            let count = if iterations.is_infinite() {
-                1
-            } else {
-                iterations.max(1.0) as u32
-            };
-            AnimationIterations::Count(NonZeroU32::new(count).ok_or(rom::INVALID)?)
-        },
-        curve,
-        fill,
-        direction,
-        essential: track.flags & rom::MOTION_KEEP != 0,
-        tracks,
-        markers,
-    })
+            iterations.max(1.0) as u32
+        };
+        AnimationIterations::Count(NonZeroU32::new(count).ok_or(rom::INVALID)?)
+    };
+    animation.curve = curve;
+    animation.fill = fill;
+    animation.direction = direction;
+    animation.essential = track.flags & rom::MOTION_KEEP != 0;
+    animation.tracks = tracks;
+    animation.markers = markers;
+    Ok(animation)
 }
 
 fn verify_frame_value(bundle: &FretBundle, binding: rom::Binding) -> Result<(), LoadError> {
@@ -737,9 +728,9 @@ fn fractional_animation(base: &Animation, timing: &Timing) -> Result<Animation, 
             };
             let marker = &base.markers[index];
             let at = if reverse {
-                1.0 - marker.offset
+                1.0 - marker.offset()
             } else {
-                marker.offset
+                marker.offset()
             };
             if at == 0.0
                 && cycle > 0
@@ -752,10 +743,10 @@ fn fractional_animation(base: &Animation, timing: &Timing) -> Result<Animation, 
             }
             let time = f64::from(cycle) + f64::from(at);
             if time <= iterations {
-                markers.push(AnimationMarker {
-                    offset: (time / iterations) as f32,
-                    event: marker.event.clone(),
-                });
+                markers.push(AnimationMarker::new(
+                    (time / iterations) as f32,
+                    marker.event().clone(),
+                ));
             }
         }
     }
@@ -764,20 +755,19 @@ fn fractional_animation(base: &Animation, timing: &Timing) -> Result<Animation, 
         .iter()
         .map(|track| fractional_track(track, base, iterations))
         .collect::<Result<_, _>>()?;
-    Ok(Animation {
-        duration: if snap {
+    Ok(Animation::default().with(|animation| {
+        animation.duration = if snap {
             0.0
         } else {
             (f64::from(base.duration) * iterations) as f32
-        },
-        delay: base.delay,
-        curve: Curve::Linear,
-        fill: base.fill,
-        essential: base.essential,
-        tracks,
-        markers,
-        ..Animation::default()
-    })
+        };
+        animation.delay = base.delay;
+        animation.curve = Curve::Linear;
+        animation.fill = base.fill;
+        animation.essential = base.essential;
+        animation.tracks = tracks;
+        animation.markers = markers;
+    }))
 }
 
 fn reversed(direction: AnimationDirection, cycle: u32) -> bool {
@@ -801,8 +791,8 @@ fn translation_stop(track: &KeyframeTrack, at: f32, timing: TransitionSpec) -> O
     };
     let span = end - start;
     let t = timing
-        .curve
-        .sample_with_duration((at - start) / span, timing.duration * span);
+        .curve()
+        .sample_with_duration((at - start) / span, timing.duration() * span);
     let weighted = |value: &UiValue, factor: f32| {
         let length = match value {
             UiValue::F64(px) => UiValue::Length(Length::Px(*px as f32)),
@@ -818,10 +808,7 @@ fn fractional_track(
     base: &Animation,
     iterations: f64,
 ) -> Result<KeyframeTrack, BundleError> {
-    let timing = TransitionSpec {
-        duration: base.duration,
-        curve: base.curve,
-    };
+    let timing = TransitionSpec::new(base.duration, base.curve);
     let property = track.property();
     let sample = |at| {
         if matches!(

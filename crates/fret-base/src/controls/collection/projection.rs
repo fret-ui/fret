@@ -574,11 +574,8 @@ impl Collection {
         if self.external
             && let Some(owner) = self.editor_owner(control)
         {
-            let row = |index: usize| LogicalFocusRow {
-                key: self.items[index].key.focus_key(),
-                index,
-                parent: None,
-            };
+            let row =
+                |index: usize| LogicalFocusRow::new(self.items[index].key.focus_key(), index, None);
             let default = self
                 .selected_index(tree, &control.accepted)
                 .or_else(|| self.initial_active(tree))
@@ -1038,36 +1035,21 @@ fn apply_match_highlight(
     }
     let bold = Some(FontWeight::new(700.0));
     if let Some(NodeKind::RichText(current)) = tree.kind(node)
-        && current.text == label
-        && current.inline_boxes.is_empty()
-        && current.spans.len() == valid_ranges.clone().count()
+        && current.text() == label
+        && current.inline_boxes().is_empty()
+        && current.spans().len() == valid_ranges.clone().count()
         && current
-            .spans
+            .spans()
             .iter()
             .zip(valid_ranges.clone())
-            .all(|(span, range)| {
-                *span
-                    == TextSpan {
-                        range: range.clone(),
-                        weight: bold,
-                        ..TextSpan::default()
-                    }
-            })
+            .all(|(span, range)| *span == TextSpan::new(range.clone()).with_weight(bold))
     {
         return;
     }
     let spans: Vec<TextSpan> = valid_ranges
-        .map(|range| TextSpan {
-            range: range.clone(),
-            weight: bold,
-            ..TextSpan::default()
-        })
+        .map(|range| TextSpan::new(range.clone()).with_weight(bold))
         .collect();
-    let rich = RichText {
-        text: SmolStr::new(label),
-        spans,
-        inline_boxes: Vec::new(),
-    };
+    let rich = RichText::new(SmolStr::new(label)).with_spans(spans);
     let _ = tree.set_rich_inline_text(node, rich, label, Vec::new());
 }
 

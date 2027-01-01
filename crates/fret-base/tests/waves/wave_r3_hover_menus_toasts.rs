@@ -552,11 +552,10 @@ fn a_primary_only_focus_trap_allows_secondary_seat_menu_input() {
         let surface = scene.root();
         scene.tree.set_focus_scope(
             trap,
-            Some(FocusScope {
-                trap: true,
-                trap_pointer: false,
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| {
+                scope.trap = true;
+                scope.trap_pointer = false;
+            })),
         );
         assert!(
             scene
@@ -947,10 +946,7 @@ fn nested_slot_transfer_keeps_capture_and_hits_with_the_pressing_seat_and_filter
         let primary = scene.node("primary-focus");
         scene.tree.set_focus_scope(
             trap,
-            Some(FocusScope {
-                trap_pointer: true,
-                ..Default::default()
-            }),
+            Some(FocusScope::default().with(|scope| scope.trap_pointer = true)),
         );
         assert!(scene.tree.set_focus_in(root, primary));
         scene.tree.set_pointer_device_seat(MOUSE_B, SECONDARY);
@@ -1138,7 +1134,7 @@ fn hidden_or_disabled_ancestor_preserves_and_resumes_the_toast_deadline() {
             scene
                 .base
                 .surface_timer_wake_demand(&scene.tree, scene.root(), 3_000_000_000)
-                .demand,
+                .demand(),
             WakeDemand::Parked
         );
 

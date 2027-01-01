@@ -432,7 +432,7 @@ impl HostApp for Dashboard {
             && let Some(occupant) = tree.occupant_id(button)
         {
             receipt
-                .bind_modal_opening(opening.root().node, opening.generation())
+                .bind_modal_opening(opening.root().node(), opening.generation())
                 .bind_confirm_occupant(occupant);
             self.prompt = Some(*receipt);
         }

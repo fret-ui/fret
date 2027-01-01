@@ -994,7 +994,7 @@ export component Main() { col &panel }
             .contains("theme anchor is inside an exiting snapshot"),
         "{error}"
     );
-    assert_eq!(tree.children(container), [first.occupant().node]);
+    assert_eq!(tree.children(container), [first.occupant().node()]);
     assert_eq!(resident.pool.slot_token(&1), Some(first));
     assert!(resident.pool.slot_token(&2).is_none());
     assert!(tree.is_exiting_snapshot(container));
@@ -1009,7 +1009,7 @@ export component Main() { col &panel }
     let second = resident.pool.row_mount(&2).unwrap();
     assert_eq!(
         tree.children(container),
-        [first.occupant().node, second.root()]
+        [first.occupant().node(), second.root()]
     );
     assert!(
         tree.node_theme_scope(second.named_node("card").unwrap())
@@ -2026,8 +2026,8 @@ fn direct_bundle_batch_keeps_the_frame_mod_quota_diagnostic() {
         .unwrap();
     let diagnostics = tree.last_mod_frame_diagnostics();
     assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].mod_id, mod_id);
-    assert_eq!(diagnostics[0].diagnostic.code, "W603");
+    assert_eq!(diagnostics[0].mod_id(), mod_id);
+    assert_eq!(diagnostics[0].diagnostic().code(), "W603");
     assert!(tree.kind(first.root()).is_some());
     assert!(tree.kind(second.root()).is_some());
 }
@@ -2136,7 +2136,7 @@ export component Row() {
         pool.reconcile_authoritative(&mut tree, &mut store, container, [(7, initial.as_slice())])
             .unwrap();
         let token = pool.slot_token(&7).unwrap();
-        let root = token.occupant().node;
+        let root = token.occupant().node();
         let keyed_node = tree.find_by_key(root, "alpha").unwrap();
         let label = if root_key {
             tree.children(keyed_node)[0]

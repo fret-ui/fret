@@ -166,12 +166,12 @@ fn cross_surface_direction_fixture() -> (UiTree, NodeId, NodeId, NodeId, NodeId)
     );
     let first = child(&mut tree, popup, fixed(10., 10.));
     child(&mut tree, popup, fixed(20., 10.));
-    let mut request =
-        OpenPresentation::surface(presenting_surface, Layer::new(popup, LayerKind::Persistent));
-    request.floating = Some(bottom_start_floating(
-        PlacementTarget::Point([80., 30.]),
-        &[],
-    ));
+    let request =
+        OpenPresentation::surface(presenting_surface, Layer::new(popup, LayerKind::Persistent))
+            .with_floating(bottom_start_floating(
+                PlacementTarget::Point([80., 30.]),
+                &[],
+            ));
     tree.open_presentation(request).unwrap();
     tree.layout(directional_surface_pass(lexical_surface, Direction::Ltr));
     tree.layout(directional_surface_pass(presenting_surface, Direction::Rtl));

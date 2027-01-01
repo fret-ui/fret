@@ -134,7 +134,7 @@ fn append_announcements(
     let mut id = update.nodes.iter().map(|(id, _)| id.0).max().unwrap_or(0);
     let mut nodes = Vec::with_capacity(messages.len());
     for message in messages {
-        let (role, live) = match message.priority {
+        let (role, live) = match message.priority() {
             LiveRegion::Off => continue,
             LiveRegion::Polite => (Role::Status, Live::Polite),
             LiveRegion::Assertive => (Role::Alert, Live::Assertive),
@@ -142,7 +142,7 @@ fn append_announcements(
         let mut node = Node::new(role);
         node.set_live(live);
         node.set_live_atomic();
-        node.set_label(message.text.replace('\u{fffc}', ""));
+        node.set_label(message.text().replace('\u{fffc}', ""));
         id += 1;
         nodes.push((AccessId(id), node));
     }

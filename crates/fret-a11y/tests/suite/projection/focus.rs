@@ -29,7 +29,7 @@ fn native_root_revokes_actions_when_the_source_tree_changes_or_the_bridge_resets
     let original = request(&consumer, projection.id(button), Action::Click);
     assert!(matches!(
         projection.bridge.action(&mut first, original.clone()),
-        ActionResult::Widget(action) if action.target == button
+        ActionResult::Widget(action) if action.target() == button
     ));
     assert_eq!(
         projection.bridge.action(&mut second, original.clone()),
@@ -50,7 +50,7 @@ fn native_root_revokes_actions_when_the_source_tree_changes_or_the_bridge_resets
     let swapped = request(&consumer, projection.id(next_button), Action::Click);
     assert!(matches!(
         projection.bridge.action(&mut second, swapped.clone()),
-        ActionResult::Widget(action) if action.target == next_button
+        ActionResult::Widget(action) if action.target() == next_button
     ));
 
     projection.bridge.reset();
@@ -72,7 +72,7 @@ fn native_root_revokes_actions_when_the_source_tree_changes_or_the_bridge_resets
     let fresh = request(&consumer, projection.id(next_button), Action::Click);
     assert!(matches!(
         projection.bridge.action(&mut second, fresh),
-        ActionResult::Widget(action) if action.target == next_button
+        ActionResult::Widget(action) if action.target() == next_button
     ));
 }
 
@@ -101,7 +101,7 @@ fn reopening_a_retained_dialog_revokes_actions_from_the_previous_opening() {
     assert_eq!(projection.id(button), stale.target_node);
     assert!(matches!(
         projection.bridge.action(&mut tree, stale.clone()),
-        ActionResult::Widget(action) if action.target == button
+        ActionResult::Widget(action) if action.target() == button
     ));
 
     assert!(tree.close_layer(dialog));
@@ -134,7 +134,7 @@ fn reopening_a_retained_dialog_revokes_actions_from_the_previous_opening() {
     let fresh = request(&consumer, projection.id(button), Action::Click);
     assert!(matches!(
         projection.bridge.action(&mut tree, fresh),
-        ActionResult::Widget(action) if action.target == button
+        ActionResult::Widget(action) if action.target() == button
     ));
 }
 
@@ -221,10 +221,7 @@ fn projected_focus_falls_back_through_eligible_containers_before_emission() {
     ] {
         tree.set_control_semantics(
             disabled,
-            Some(ControlSemantics {
-                aria_disabled: true,
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| semantics.aria_disabled = true)),
         );
         assert_eq!(tree.focused(), Some(target));
         let update = projection.update(&mut tree, root);
@@ -435,7 +432,7 @@ fn modal_scope_blocks_stale_background_requests_and_keeps_its_descendant_overlay
         );
     }
     assert!(
-        matches!(projection.act(&mut tree, nested_button, Action::Click, None), ActionResult::Widget(request) if request.target == nested_button)
+        matches!(projection.act(&mut tree, nested_button, Action::Click, None), ActionResult::Widget(request) if request.target() == nested_button)
     );
 
     let old_nested = projection.id(nested);
@@ -504,7 +501,7 @@ fn mount_modal_suppresses_its_background_and_preserves_sibling_actions() {
     );
     assert!(matches!(
         activate(&projection, &mut tree, right_button),
-        ActionResult::Widget(request) if request.target == right_button
+        ActionResult::Widget(request) if request.target() == right_button
     ));
 
     let opened = projection.update(&mut tree, root);
@@ -521,7 +518,7 @@ fn mount_modal_suppresses_its_background_and_preserves_sibling_actions() {
     for button in [dialog_button, right_button] {
         assert!(matches!(
             activate(&projection, &mut tree, button),
-            ActionResult::Widget(request) if request.target == button
+            ActionResult::Widget(request) if request.target() == button
         ));
     }
 

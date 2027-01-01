@@ -188,31 +188,32 @@ impl FretTester {
         let mut depths = HashMap::new();
         let mut output = String::new();
         for node in snapshot.nodes() {
-            let depth =
-                if node.id == self.root || self.tree.layer_surface(node.id) == Some(self.root) {
-                    0
-                } else if let Some(depth) = node.parent.and_then(|parent| depths.get(&parent)) {
-                    *depth + 1
-                } else {
-                    continue;
-                };
-            depths.insert(node.id, depth);
-            let bounds = self.tree.bounds(node.id).unwrap_or_default();
+            let depth = if node.id() == self.root
+                || self.tree.layer_surface(node.id()) == Some(self.root)
+            {
+                0
+            } else if let Some(depth) = node.parent().and_then(|parent| depths.get(&parent)) {
+                *depth + 1
+            } else {
+                continue;
+            };
+            depths.insert(node.id(), depth);
+            let bounds = self.tree.bounds(node.id()).unwrap_or_default();
             let [x, y, w, h] = [bounds.x, bounds.y, bounds.width, bounds.height].map(|value| {
                 let quantized = (f64::from(value) * 2.0).round() * 0.5;
                 quantized + 0.0
             });
             let indent = depth * 2;
-            let _ = write!(output, "{:indent$}{:?}", "", node.semantics.role);
+            let _ = write!(output, "{:indent$}{:?}", "", node.semantics().role);
             if !node
-                .semantics
+                .semantics()
                 .flags
                 .contains(fret_core::semantics::SemanticsFlags::SECRET)
             {
                 for (field, value) in [
-                    ("key", node.key.as_deref()),
-                    ("id", node.semantics.test_id.as_deref()),
-                    ("label", node.semantics.label.as_deref()),
+                    ("key", node.key()),
+                    ("id", node.semantics().test_id.as_deref()),
+                    ("label", node.semantics().label.as_deref()),
                 ] {
                     if let Some(value) = value {
                         let _ = write!(output, " {field}={value:?}");

@@ -75,6 +75,7 @@ impl TextureResolution {
 
 /// Optional resource resolution and fallback for a sprite or viewport.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct TextureResource {
     /// `None` leaves the primitive's ordinary texture binding in control.
     pub resolution: Option<TextureResolution>,
@@ -85,6 +86,13 @@ pub struct TextureResource {
 }
 
 impl TextureResource {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Returns the reported status of an explicit resolution.
     pub fn status(&self) -> Option<ResourceStatus> {
         self.resolution.map(TextureResolution::status)

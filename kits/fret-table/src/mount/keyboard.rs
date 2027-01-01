@@ -544,18 +544,18 @@ impl MountedTable {
         surface: NodeId,
         request: SemanticActionRequest,
     ) -> bool {
-        if tree.semantics_id(request.target) != request.semantics_id
-            || !tree.semantic_action_allowed(surface, request.target, request.action)
+        if tree.semantics_id(request.target()) != request.semantics_id()
+            || !tree.semantic_action_allowed(surface, request.target(), request.action())
         {
             return false;
         }
-        if request.action == SemanticsActions::ACTIVATE {
-            if let Some(column) = self.sort_targets.get(&request.target).cloned() {
+        if request.action() == SemanticsActions::ACTIVATE {
+            if let Some(column) = self.sort_targets.get(&request.target()).cloned() {
                 return self.sort_header(&column, false);
             }
-            if let Some(key) = slot_target(&self.cell_targets, tree, request.target).cloned() {
+            if let Some(key) = slot_target(&self.cell_targets, tree, request.target()).cloned() {
                 if !self.cells.slot_token(&key).is_some_and(|token| {
-                    token.occupant().node == request.target && token.occupant().is_live_in(tree)
+                    token.occupant().node() == request.target() && token.occupant().is_live_in(tree)
                 }) {
                     return false;
                 }
@@ -566,14 +566,14 @@ impl MountedTable {
                 );
             }
         }
-        let Some(key) = slot_target(&self.row_targets, tree, request.target).cloned() else {
+        let Some(key) = slot_target(&self.row_targets, tree, request.target()).cloned() else {
             return false;
         };
         self.table.prepare_rows();
-        if !within(tree, request.target, self.root) || self.table.row_index(&key).is_none() {
+        if !within(tree, request.target(), self.root) || self.table.row_index(&key).is_none() {
             return false;
         }
-        match (request.action, key) {
+        match (request.action(), key) {
             (SemanticsActions::ACTIVATE, TableRowKey::Data(key)) => self.select_row_for_seat(
                 self.interaction(tree, surface, SeatId::PRIMARY),
                 &key,

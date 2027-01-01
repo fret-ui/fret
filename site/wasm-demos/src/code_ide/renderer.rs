@@ -100,7 +100,7 @@ impl Renderer {
         size: Size,
         now: u64,
     ) -> Result<Option<u64>, String> {
-        let [w, h] = size.viewport().size;
+        let [w, h] = size.viewport().size();
         self.sidebar = if scene.mode == Mode::Ghost && w >= 1120. && h >= 510. {
             PANEL
         } else {

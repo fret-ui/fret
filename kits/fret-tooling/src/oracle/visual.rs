@@ -388,7 +388,7 @@ fn clipped_box(
         if (x || y)
             && let Some(boxes) = tree.box_model(parent)
         {
-            let rect = boxes.padding;
+            let rect = boxes.padding();
             let [left, width] = if x {
                 [rect.x, rect.width]
             } else {

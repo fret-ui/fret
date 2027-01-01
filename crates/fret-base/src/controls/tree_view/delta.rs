@@ -683,7 +683,7 @@ impl TreeView {
                 self.selection
                     .cursors()
                     .chain(self.pending_cursor.iter().map(|(_, cursor)| cursor))
-                    .flat_map(|cursor| cursor.anchor.iter().chain(&cursor.range_head)),
+                    .flat_map(|cursor| cursor.anchor().into_iter().chain(cursor.range_head())),
             )
             .filter_map(|key| Some((key.clone(), self.model.get(key)?.visible?.index)))
             .collect()

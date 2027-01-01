@@ -684,34 +684,28 @@ impl Hierarchy {
                 let editing = tree.state_attr(item, "data-editing") == Some("true");
                 tree.set_control_hidden(node, editing);
                 if let Some(matched) = info.matched {
-                    let spans = matched.byte_ranges().iter().cloned().map(|range| TextSpan {
-                        range,
-                        color: Some(ink),
-                        weight: Some(FontWeight::SEMI_BOLD),
-                        ..Default::default()
+                    let spans = matched.byte_ranges().iter().cloned().map(|range| {
+                        TextSpan::new(range)
+                            .with_color(Some(ink))
+                            .with_weight(Some(FontWeight::SEMI_BOLD))
                     });
                     if !matches!(tree.kind(node), Some(NodeKind::RichText(old))
-                        if &old.text == info.row.label() && old.spans.iter().cloned().eq(spans.clone()))
+                        if old.text() == info.row.label() && old.spans().iter().cloned().eq(spans.clone()))
                     {
-                        tree.node_mut(node)?
-                            .set_kind(NodeKind::RichText(Arc::new(RichText {
-                                text: info.row.label().clone(),
-                                spans: spans.collect(),
-                                inline_boxes: Vec::new(),
-                            })))?;
+                        tree.node_mut(node)?.set_kind(NodeKind::RichText(Arc::new(
+                            RichText::new(info.row.label().clone()).with_spans(spans.collect()),
+                        )))?;
                     }
                 } else if let Some(NodeKind::RichText(old)) = tree.kind(node)
                     // The template also owns an unstyled span. Clearing that span on
                     // every flush invalidates the retained text and glyph uploads.
-                    && old.spans.iter().any(|span| span.weight == Some(FontWeight::SEMI_BOLD) && span.color.is_some())
+                    && old.spans().iter().any(|span| span.weight() == Some(FontWeight::SEMI_BOLD) && span.color().is_some())
                 {
                     // Keep the authored rich-text node kind so pooled rows remain compatible.
                     tree.node_mut(node)?
-                        .set_kind(NodeKind::RichText(Arc::new(RichText {
-                            text: info.row.label().clone(),
-                            spans: Vec::new(),
-                            inline_boxes: Vec::new(),
-                        })))?;
+                        .set_kind(NodeKind::RichText(Arc::new(RichText::new(
+                            info.row.label().clone(),
+                        ))))?;
                 }
             }
         }

@@ -63,8 +63,8 @@ fn refresh_and_mixed_publication_keep_quota_diagnostics_for_one_tree_epoch() {
             let diagnostics = tree.last_mod_frame_diagnostics();
             if epoch == 12 {
                 assert_eq!(diagnostics.len(), 1);
-                assert_eq!(diagnostics[0].mod_id, mod_id);
-                assert_eq!(diagnostics[0].diagnostic.code, "W603");
+                assert_eq!(diagnostics[0].mod_id(), mod_id);
+                assert_eq!(diagnostics[0].diagnostic().code(), "W603");
             } else {
                 assert!(diagnostics.is_empty());
             }

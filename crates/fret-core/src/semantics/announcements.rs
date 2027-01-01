@@ -17,10 +17,30 @@ const HISTORY_LIMIT: usize = 32;
 /// A public, transient message for assistive technology.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveAnnouncement {
+    pub(crate) text: SmolStr,
+    pub(crate) priority: LiveRegion,
+}
+
+impl LiveAnnouncement {
+    /// Pairs public text with its announcement priority.
+    pub const fn new(text: SmolStr, priority: LiveRegion) -> Self {
+        Self { text, priority }
+    }
+
     /// Public text to announce after semantic publication.
-    pub text: SmolStr,
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Transfers the announcement text to a platform adapter.
+    pub fn into_text(self) -> SmolStr {
+        self.text
+    }
+
     /// Priority hint for the native accessibility adapter.
-    pub priority: LiveRegion,
+    pub const fn priority(&self) -> LiveRegion {
+        self.priority
+    }
 }
 
 #[derive(Default)]

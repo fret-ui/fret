@@ -657,7 +657,7 @@ impl TimelineController {
     }
 
     fn invalidate_selected_rows(&mut self) {
-        for id in &self.selection_delta.removed {
+        for id in self.selection_delta.removed() {
             if let Some(index) = self.snapshot.index(id.track())
                 && let Some(count) = self.selected_tracks.get_mut(&index)
             {
@@ -667,7 +667,7 @@ impl TimelineController {
                 }
             }
         }
-        for id in &self.selection_delta.added {
+        for id in self.selection_delta.added() {
             if let Some(index) = self.snapshot.index(id.track()) {
                 *self.selected_tracks.entry(index).or_default() += 1;
             }
@@ -677,9 +677,9 @@ impl TimelineController {
         }
         if self
             .selection_delta
-            .added
+            .added()
             .iter()
-            .chain(&self.selection_delta.removed)
+            .chain(self.selection_delta.removed())
             .any(|id| matches!(id, TimelineSelectId::Track(_)))
         {
             self.rows_revision = TransactionId::allocate();

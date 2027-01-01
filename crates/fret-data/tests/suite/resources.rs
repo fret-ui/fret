@@ -428,11 +428,11 @@ fn sprite_and_viewport_paint_loading_ready_and_error_without_unresolved_handles(
             tree.set_texture_asset_resource(
                 id,
                 Some(image.as_str()),
-                TextureResource {
-                    resolution: Some(resolution),
-                    fallback_texture,
-                    fallback_color,
-                },
+                TextureResource::default().with(|resource| {
+                    resource.resolution = Some(resolution);
+                    resource.fallback_texture = fallback_texture;
+                    resource.fallback_color = fallback_color;
+                }),
             )
             .unwrap();
             assert_eq!(tree.resource_status(id), Some(resolution.status()));

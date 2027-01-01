@@ -264,7 +264,7 @@ export component Main() {
                 .unwrap();
             let received = messages.pull(&ui.tree);
             assert_eq!(received.len(), 1, "{received:?}");
-            assert_eq!(received[0].text, "Failed to load results");
+            assert_eq!(received[0].text(), "Failed to load results");
             ui.step_with_app(SurfaceId::ROOT, frame(ui.root), &mut text, &mut app)
                 .unwrap();
             assert!(messages.pull(&ui.tree).is_empty());

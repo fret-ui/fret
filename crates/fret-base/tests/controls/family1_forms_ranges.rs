@@ -920,7 +920,7 @@ fn mixed_number_exposes_numeric_actions_and_accepts_precomputed_results() {
     let sem = ui.tree.semantic_node(target).unwrap();
     let numeric = sem.numeric.unwrap();
     assert!(numeric.is_valid());
-    assert_eq!([numeric.min, numeric.max], [0.0, 100.0]);
+    assert_eq!([numeric.min(), numeric.max()], [0.0, 100.0]);
     assert_eq!(sem.properties.unwrap().valuetext.as_deref(), Some("Mixed"));
     for (action, numeric, expected) in [
         (SemanticsActions::INCREMENT, None, 1.0),
@@ -935,12 +935,7 @@ fn mixed_number_exposes_numeric_actions_and_accepts_precomputed_results() {
                     &mut ui.store,
                     surface,
                     SeatId::PRIMARY,
-                    SemanticActionRequest {
-                        target,
-                        semantics_id,
-                        action,
-                        numeric
-                    },
+                    SemanticActionRequest::from_parts(target, action, semantics_id, numeric),
                 )
                 .is_some()
         );
@@ -1404,12 +1399,15 @@ export component Main() {
     let divider = ui.node("divider");
     let semantic = ui.tree.semantic_node(divider).unwrap();
     let numeric = semantic.numeric.unwrap();
-    assert_eq!(numeric.min, numeric.max);
+    assert_eq!(numeric.min(), numeric.max());
     assert!(!semantic.actions.contains(SemanticsActions::SET_VALUE));
     ui.set("resized_width", 100.into());
     let semantic = ui.tree.semantic_node(divider).unwrap();
     let numeric = semantic.numeric.unwrap();
-    assert_eq!([numeric.min, numeric.max, numeric.value], [0.0, 1.0, 0.6]);
+    assert_eq!(
+        [numeric.min(), numeric.max(), numeric.value()],
+        [0.0, 1.0, 0.6]
+    );
     assert!(semantic.actions.contains(SemanticsActions::SET_VALUE));
 }
 

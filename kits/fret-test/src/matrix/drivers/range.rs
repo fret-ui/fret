@@ -17,7 +17,7 @@ impl RangeDriver<'_> {
             .tree
             .semantic_node(handle)
             .and_then(|node| node.numeric)
-            .map(|numeric| numeric.value)
+            .map(|numeric| numeric.value())
             .ok_or_else(|| {
                 StepError::contract(format!("{} has no numeric projection", self.handle))
             })

@@ -85,28 +85,154 @@ impl PortalHost {
 /// A mounted declarative portal's resolved destination and authored presentation policy.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortalSpec {
+    pub(crate) host: PortalHost,
+    pub(crate) seat: PresentationSeat,
+    pub(crate) anchor: Option<OccupantId>,
+    pub(crate) floating: Option<FloatingSpec>,
+    pub(crate) kind: Option<LayerKind>,
+    pub(crate) initial_focus: Option<NodeId>,
+    pub(crate) dismiss_on_escape: Option<bool>,
+    pub(crate) dismiss_on_backdrop: Option<bool>,
+    pub(crate) dismiss_on_blur: Option<bool>,
+    pub(crate) dismiss_on_wheel: Option<bool>,
+    pub(crate) command: Option<Arc<CommandContext>>,
+}
+
+impl PortalSpec {
+    /// Uses the admitted host and seat without overriding the layer policy.
+    pub const fn new(host: PortalHost, seat: PresentationSeat) -> Self {
+        Self {
+            host,
+            seat,
+            anchor: None,
+            floating: None,
+            kind: None,
+            initial_focus: None,
+            dismiss_on_escape: None,
+            dismiss_on_backdrop: None,
+            dismiss_on_blur: None,
+            dismiss_on_wheel: None,
+            command: None,
+        }
+    }
+
     /// Admitted host, including its clip and modal extent.
-    pub host: PortalHost,
+    pub const fn host(&self) -> PortalHost {
+        self.host
+    }
+
     /// Seat configured by the mount for authored openings.
-    pub seat: PresentationSeat,
+    pub const fn seat(&self) -> PresentationSeat {
+        self.seat
+    }
+
     /// Retained geometric anchor, if declared.
-    pub anchor: Option<OccupantId>,
+    pub const fn anchor(&self) -> Option<OccupantId> {
+        self.anchor
+    }
+
     /// Logical placement and collision/projection policies.
-    pub floating: Option<FloatingSpec>,
+    pub const fn floating(&self) -> Option<FloatingSpec> {
+        self.floating
+    }
+
     /// Layer category selected by an explicit `layer` property or semantic anatomy.
-    pub kind: Option<LayerKind>,
+    pub const fn kind(&self) -> Option<LayerKind> {
+        self.kind
+    }
+
     /// Authored safe focus endpoint, if one was resolved.
-    pub initial_focus: Option<NodeId>,
+    pub const fn initial_focus(&self) -> Option<NodeId> {
+        self.initial_focus
+    }
+
     /// Explicit Escape policy, if authored.
-    pub dismiss_on_escape: Option<bool>,
+    pub const fn dismiss_on_escape(&self) -> Option<bool> {
+        self.dismiss_on_escape
+    }
+
     /// Explicit outside-press policy, if authored.
-    pub dismiss_on_backdrop: Option<bool>,
+    pub const fn dismiss_on_backdrop(&self) -> Option<bool> {
+        self.dismiss_on_backdrop
+    }
+
     /// Explicit focus-blur dismissal policy, if authored.
-    pub dismiss_on_blur: Option<bool>,
+    pub const fn dismiss_on_blur(&self) -> Option<bool> {
+        self.dismiss_on_blur
+    }
+
     /// Explicit outside-wheel dismissal policy, if authored.
-    pub dismiss_on_wheel: Option<bool>,
+    pub const fn dismiss_on_wheel(&self) -> Option<bool> {
+        self.dismiss_on_wheel
+    }
+
     /// Command invocation associated with the declared anchor and seat.
-    pub command: Option<Arc<CommandContext>>,
+    pub const fn command(&self) -> Option<&Arc<CommandContext>> {
+        self.command.as_ref()
+    }
+
+    /// Sets the anchor.
+    #[must_use]
+    pub const fn with_anchor(mut self, anchor: Option<OccupantId>) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
+    /// Configures independent placement for the portal.
+    #[must_use]
+    pub const fn with_floating(mut self, floating: Option<FloatingSpec>) -> Self {
+        self.floating = floating;
+        self
+    }
+
+    /// Overrides the portal's layer category.
+    #[must_use]
+    pub const fn with_kind(mut self, kind: Option<LayerKind>) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Sets the initial focus.
+    #[must_use]
+    pub const fn with_initial_focus(mut self, initial_focus: Option<NodeId>) -> Self {
+        self.initial_focus = initial_focus;
+        self
+    }
+
+    /// Overrides dismissal on Escape.
+    #[must_use]
+    pub const fn with_dismiss_on_escape(mut self, dismiss_on_escape: Option<bool>) -> Self {
+        self.dismiss_on_escape = dismiss_on_escape;
+        self
+    }
+
+    /// Overrides dismissal on an outside press.
+    #[must_use]
+    pub const fn with_dismiss_on_backdrop(mut self, dismiss_on_backdrop: Option<bool>) -> Self {
+        self.dismiss_on_backdrop = dismiss_on_backdrop;
+        self
+    }
+
+    /// Overrides dismissal on focus loss.
+    #[must_use]
+    pub const fn with_dismiss_on_blur(mut self, dismiss_on_blur: Option<bool>) -> Self {
+        self.dismiss_on_blur = dismiss_on_blur;
+        self
+    }
+
+    /// Overrides dismissal on an outside wheel event.
+    #[must_use]
+    pub const fn with_dismiss_on_wheel(mut self, dismiss_on_wheel: Option<bool>) -> Self {
+        self.dismiss_on_wheel = dismiss_on_wheel;
+        self
+    }
+
+    /// Attaches the command route associated with the anchor and seat.
+    #[must_use]
+    pub fn with_command(mut self, command: Option<Arc<CommandContext>>) -> Self {
+        self.command = command;
+        self
+    }
 }
 
 #[derive(Debug)]

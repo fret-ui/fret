@@ -346,28 +346,11 @@ fn overlapping_rich_spans_keep_fill_and_decoration_properties_independent() {
     let blue = Color::from_srgb8(0, 0, 255, 255);
     let mut tree = UiTree::new();
     let label = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: "ABCD".into(),
-            spans: vec![
-                TextSpan {
-                    range: 0..3,
-                    color: Some(blue),
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: 1..4,
-                    strikethrough: true,
-                    ..Default::default()
-                },
-                TextSpan {
-                    range: 2..3,
-                    overline: true,
-                    decoration_color: Some(red),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("ABCD".into()).with_spans(vec![
+                TextSpan::new(0..3).with_color(Some(blue)),
+                TextSpan::new(1..4).with_strikethrough(true),
+                TextSpan::new(2..3).with_overline(true).with_decoration_color(Some(red)),
+            ]))),
         NodeStyle::default().with(|style| style.text_color = Color::WHITE),
     );
     let mut cache = font_cache(AHEM);
@@ -412,16 +395,11 @@ fn painting_a_rich_span_reuses_the_shape_but_changing_its_size_reshapes() {
 
     let mut cache = font_cache(AHEM);
     let mut tree = UiTree::new();
-    let mut rich = RichText {
-        text: "AB".into(),
-        spans: vec![TextSpan {
-            range: 0..1,
-            underline: true,
-            link_id: Some("article".into()),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
+    let mut rich = RichText::new("AB".into()).with_spans(vec![
+        TextSpan::new(0..1)
+            .with_underline(true)
+            .with_link_id(Some("article".into())),
+    ]);
     let node = tree.spawn(
         NodeKind::RichText(Arc::new(rich.clone())),
         NodeStyle::default(),
@@ -444,9 +422,11 @@ fn painting_a_rich_span_reuses_the_shape_but_changing_its_size_reshapes() {
     let link = Color::from_srgb8(0, 120, 255, 255);
     let highlight = Color::from_srgb8(255, 210, 0, 255);
     let underline = Color::from_srgb8(200, 0, 100, 255);
-    rich.spans[0].color = Some(link);
-    rich.spans[0].background_color = Some(highlight);
-    rich.spans[0].decoration_color = Some(underline);
+    let span = &mut rich.spans_mut()[0];
+    *span = std::mem::take(span)
+        .with_color(Some(link))
+        .with_background_color(Some(highlight))
+        .with_decoration_color(Some(underline));
     tree.node_mut(node)
         .unwrap()
         .set_kind(NodeKind::RichText(Arc::new(rich.clone())))
@@ -461,7 +441,8 @@ fn painting_a_rich_span_reuses_the_shape_but_changing_its_size_reshapes() {
     let mark = commands.iter().position(|cmd| matches!(cmd, DrawCmd::SdfQuad { bounds, fill, .. } if *fill == underline && bounds.width == 16.0)).unwrap();
     assert!(bg < fg && fg < mark);
 
-    rich.spans[0].size = Some(28.0);
+    let span = &mut rich.spans_mut()[0];
+    *span = std::mem::take(span).with_size(Some(28.0));
     tree.node_mut(node)
         .unwrap()
         .set_kind(NodeKind::RichText(Arc::new(rich)))
@@ -749,10 +730,8 @@ fn ellipsis_preserves_the_position_of_visible_inline_boxes() {
     let mut tree = UiTree::new();
     let value = "A\u{fffc}BCD";
     let node = tree.spawn(
-        NodeKind::RichText(Arc::new(RichText {
-            text: value.into(),
-            spans: Vec::new(),
-            inline_boxes: vec![InlineBox {
+        NodeKind::RichText(Arc::new(RichText::new(value.into()).with_inline_boxes(
+            vec![InlineBox {
                 id: 42,
                 index: 1,
                 width: 10.0,
@@ -760,7 +739,7 @@ fn ellipsis_preserves_the_position_of_visible_inline_boxes() {
                 baseline: None,
                 vertical_align: VerticalAlign::default(),
             }],
-        })),
+        ))),
         NodeStyle::default().with(|style| style.width = Length::Px(42.0)),
     );
     let mut cache = font_cache(AHEM);
@@ -833,7 +812,7 @@ fn multiline_editor_still_paints_and_positions_the_caret_in_full_text() {
     assert!(tree.set_focus_in(node, node));
     solve(&mut tree, &mut cache);
     let bounds = tree.bounds(node).unwrap();
-    let caret = tree.ime_query(node, &mut cache).unwrap().cursor_area;
+    let caret = tree.ime_query(node, &mut cache).unwrap().cursor_area();
     assert!(caret.y >= bounds.y && caret.y + caret.height <= bounds.y + bounds.height);
     assert_eq!(tree.text_edit(node).unwrap().draft(), value);
     assert_eq!(cache.semantic_lines(&tree, node).count(), 3);
@@ -991,10 +970,7 @@ fn plain_and_rich_leaf_glyphs_respect_axis_overflow() {
     let mut cache = font_cache(AHEM);
     for kind in [
         NodeKind::Text("ABCDEF".into()),
-        NodeKind::RichText(Arc::new(RichText {
-            text: "ABCDEF".into(),
-            ..Default::default()
-        })),
+        NodeKind::RichText(Arc::new(RichText::new("ABCDEF".into()))),
     ] {
         let mut tree = UiTree::new();
         let node = tree.spawn(
@@ -1176,10 +1152,7 @@ fn controller_roles_remeasure_existing_labels_on_attach_and_detach() {
     ] {
         tree.set_control_semantics(
             parent,
-            Some(ControlSemantics {
-                role,
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| semantics.role = role)),
         );
         assert_optical_label(&mut tree, &mut cache, parent, label);
         tree.set_control_semantics(parent, None);
@@ -1405,9 +1378,8 @@ fn leaf_roles_remeasure_and_reposition_under_an_optical_owner() {
         for role in [Some(boundary), Some(Role::Text), Some(boundary), None] {
             tree.set_control_semantics(
                 label,
-                role.map(|role| ControlSemantics {
-                    role,
-                    ..Default::default()
+                role.map(|role| {
+                    ControlSemantics::default().with(|semantics| semantics.role = role)
                 }),
             );
             check(&mut tree, role != Some(boundary));
@@ -1416,10 +1388,7 @@ fn leaf_roles_remeasure_and_reposition_under_an_optical_owner() {
         check(&mut tree, false);
         tree.set_control_semantics(
             label,
-            Some(ControlSemantics {
-                role: Role::Text,
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| semantics.role = Role::Text)),
         );
         check(&mut tree, true);
         tree.set_control_semantics(label, None);
@@ -1443,10 +1412,7 @@ fn inherited_trim_and_own_center_alignment_change_independently() {
     for (role, baseline) in [(None, 12.0), (Some(Role::Button), 22.0), (None, 12.0)] {
         tree.set_control_semantics(
             label,
-            role.map(|role| ControlSemantics {
-                role,
-                ..Default::default()
-            }),
+            role.map(|role| ControlSemantics::default().with(|semantics| semantics.role = role)),
         );
         solve(&mut tree, &mut cache);
         extract_draw_list(
@@ -1480,10 +1446,7 @@ fn optical_scope_switch_skips_independent_subtrees_without_warmed_allocations() 
             tree.clear_dirty();
             tree.set_control_semantics(
                 parent,
-                Some(ControlSemantics {
-                    role,
-                    ..Default::default()
-                }),
+                Some(ControlSemantics::default().with(|semantics| semantics.role = role)),
             );
             assert!(
                 tree.dirty_flags(label)
@@ -1702,10 +1665,7 @@ fn exiting_tab_label_freezes_optical_trim_and_vertical_alignment_across_semantic
         .unwrap();
     tree.set_control_semantics(
         tab,
-        Some(ControlSemantics {
-            role: Role::Tab,
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| semantics.role = Role::Tab)),
     );
     let label = tree
         .spawn_child(
@@ -1723,17 +1683,16 @@ fn exiting_tab_label_freezes_optical_trim_and_vertical_alignment_across_semantic
         assert!(node.apply_property("line-height", &UiValue::I64(30)));
         assert!(node.apply_property("max-lines", &UiValue::I64(1)));
     }
-    let fade = Arc::new(Animation {
-        duration: 0.2,
-        tracks: vec![
+    let fade = Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
     tree.set_exit_animation(tab, Some(fade));
 
     solve(&mut tree, &mut cache);

@@ -49,7 +49,7 @@ macro_rules! node_tables {
                 if !self.pseudo_previews.is_empty() {
                     self.pseudo_previews.remove(&node);
                 }
-                self.inspected_node = self.inspected_node.filter(|id| id.node != node);
+                self.inspected_node = self.inspected_node.filter(|id| id.node() != node);
                 if !self.drag.is_empty() && let Some(config) = self.drag.remove(&node) {
                     DragConfig::default().apply(tree, node, &config, Arc::downgrade(owner));
                 }
@@ -72,7 +72,7 @@ macro_rules! node_tables {
                     ("drag", self.drag.contains_key(&node)),
                     ("portal_bindings", self.portal_bindings.contains_key(&node)),
                     ("pseudo_previews", self.pseudo_previews.contains_key(&node)),
-                    ("inspected_node", self.inspected_node.is_some_and(|id| id.node == node)),
+                    ("inspected_node", self.inspected_node.is_some_and(|id| id.node() == node)),
                 ]
                 .into_iter()
                 .filter_map(|(name, present)| present.then_some(name))
@@ -124,7 +124,7 @@ impl MountNodeTables {
     // state belonging to the previous occupant, keeping the new visual values.
     pub(super) fn recycle(&mut self, node: NodeId) {
         self.pseudo_previews.remove(&node);
-        self.inspected_node = self.inspected_node.filter(|id| id.node != node);
+        self.inspected_node = self.inspected_node.filter(|id| id.node() != node);
         self.preview_properties.remove(&node);
         self.focus_observations.remove(&node);
         self.frozen_bindings.remove(&node);
@@ -154,7 +154,7 @@ impl MountNodeTables {
                 .inspected_node
                 .filter(|id| window_only && id.is_live_in(tree));
             self.properties
-                .retain(|&node, _| inspected.is_some_and(|id| id.node == node));
+                .retain(|&node, _| inspected.is_some_and(|id| id.node() == node));
         }
         if !window_only {
             self.computed_styles.clear();

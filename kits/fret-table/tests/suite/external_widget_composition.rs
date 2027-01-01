@@ -210,7 +210,12 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
     );
     assert_eq!(table.table.column("name").unwrap().size(), 88.0);
     assert_eq!(
-        ui.tree.semantic_node(field).unwrap().numeric.unwrap().value,
+        ui.tree
+            .semantic_node(field)
+            .unwrap()
+            .numeric
+            .unwrap()
+            .value(),
         14.0
     );
 

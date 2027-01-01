@@ -68,8 +68,13 @@ export component Main() {
         layout(tree);
         let boxes = tree.box_model(card).unwrap();
         assert_eq!(
-            boxes.content,
-            Rect::new(boxes.border.x + 4.0, boxes.border.y + top, 67.0, 34.0 - top)
+            boxes.content(),
+            Rect::new(
+                boxes.border().x + 4.0,
+                boxes.border().y + top,
+                67.0,
+                34.0 - top
+            )
         );
         extract_draw_list(tree, root, &mut text, &mut paint_cache, 1.0, &mut list);
         let [
@@ -143,10 +148,10 @@ export component Main() {
         );
         let boxes = tree.box_model(child).unwrap();
         assert_eq!(
-            boxes.margin,
+            boxes.margin(),
             Rect::new(
-                boxes.border.x - margin_x,
-                boxes.border.y - 9.0,
+                boxes.border().x - margin_x,
+                boxes.border().y - 9.0,
                 10.0 + 2.0 * margin_x,
                 23.0,
             )

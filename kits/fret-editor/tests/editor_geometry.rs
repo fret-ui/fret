@@ -43,24 +43,16 @@ fn text_layout(value: &str, width: f32) -> MountedLeafGeometry {
 
 fn assert_document(host: &Host, title: &str, body: &str) {
     let doc = &host.document;
-    assert_eq!(doc.title.text, title);
-    assert_eq!(doc.body.text, body);
+    assert_eq!(doc.title.text(), title);
+    assert_eq!(doc.body.text(), body);
     assert_eq!(doc.mention, CHIP);
     assert_eq!(
-        doc.title.spans,
-        [TextSpan {
-            range: 0..title.len(),
-            weight: Some(FontWeight::BOLD),
-            ..Default::default()
-        }]
+        doc.title.spans(),
+        [TextSpan::new(0..title.len()).with_weight(Some(FontWeight::BOLD))]
     );
     assert_eq!(
-        doc.body.spans,
-        [TextSpan {
-            range: 0..body.len(),
-            font_style: Some(FontStyle::Italic),
-            ..Default::default()
-        }]
+        doc.body.spans(),
+        [TextSpan::new(0..body.len()).with_font_style(Some(FontStyle::Italic))]
     );
 }
 
@@ -384,7 +376,7 @@ fn mounted_preedit_matches_core_and_masked_text_exposes_no_stops() {
     tree.layout(LayoutPass::new(ViewportMetrics::new([70.0, 240.0])).with_text(&mut cache, 1.0));
     let query = tree.ime_query(node, &mut cache).unwrap();
     assert_eq!(
-        query.marked_range_utf16,
+        query.marked_range_utf16(),
         Some(Utf16Range::new(0, value.len()))
     );
     let mut builder = MountedLeafGeometryBuilder::new(REV);

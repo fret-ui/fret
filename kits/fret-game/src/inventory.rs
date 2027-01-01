@@ -861,12 +861,11 @@ impl CompareTooltip {
                 anchor,
                 size,
                 viewport,
-                Placement {
-                    side,
-                    gap,
-                    adjustments,
-                    ..Placement::default()
-                },
+                Placement::default().with(|placement| {
+                    placement.side = side;
+                    placement.gap = gap;
+                    placement.adjustments = adjustments;
+                }),
             );
             let primary = Rect::new(
                 if rtl {

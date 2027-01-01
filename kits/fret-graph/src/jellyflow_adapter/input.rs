@@ -48,7 +48,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 && tree.focused_for_seat(seat) == Some(editor));
         if restore
             && tree.window_has_focus(self.surface)
-            && tree.set_focus_for_seat(self.surface, seat, self.pane.node)
+            && tree.set_focus_for_seat(self.surface, seat, self.pane.node())
         {
             self.focus = Some(seat);
             effects.focus = FocusEffect::RequestCanvas;
@@ -118,7 +118,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                     && !lease.accepts_release(
                         route,
                         response.released_pointer_capture(),
-                        self.pane.node,
+                        self.pane.node(),
                     ))
                 || (!terminal && !lease.has_capture(tree))
             {
@@ -127,10 +127,10 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             }
         }
 
-        let targets_pane = route.target() == Some(self.pane.node)
+        let targets_pane = route.target() == Some(self.pane.node())
             || self
                 .minimap_hit
-                .is_some_and(|hit| hit.is_live_in(tree) && route.target() == Some(hit.node));
+                .is_some_and(|hit| hit.is_live_in(tree) && route.target() == Some(hit.node()));
         let keyboard = context.has_keyboard_focus && !editing && !route.is_cleanup_only();
         let modifiers = tree.input_modifiers_for_seat(surface, route.seat());
         let size = ViewSize::new(self.bounds.width, self.bounds.height);
@@ -151,7 +151,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         };
 
         let claimed_tab = matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Tab)
-            && tree.input_control_key() == Some(self.pane.node)
+            && tree.input_control_key() == Some(self.pane.node())
             && keyboard;
         let input = match *event {
             InputEvent::PointerDown { id, point, button }
@@ -164,7 +164,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                     return result;
                 };
                 let Some(mut lease) =
-                    PointerLease::new_pointer_with_button(tree, route, self.pane.node, button)
+                    PointerLease::new_pointer_with_button(tree, route, self.pane.node(), button)
                 else {
                     return result;
                 };
@@ -278,7 +278,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                         .pointer_capture_for_device(route.device(), pointer)
                         .is_none()
                     && response.verdict != InputRoutingVerdict::Capture
-                    && (!response.consumed || passive_pinch_stop(tree, self.pane.node));
+                    && (!response.consumed || passive_pinch_stop(tree, self.pane.node()));
                 if terminal {
                     if self.pinch != Some(contact) {
                         return result;
@@ -305,7 +305,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             }
             InputEvent::KeyDown { ref stroke, repeat }
                 if keyboard
-                    && (!response.consumed || tree.input_control_key() == Some(self.pane.node)) =>
+                    && (!response.consumed
+                        || tree.input_control_key() == Some(self.pane.node())) =>
             {
                 let mods = canvas_modifiers(platform, stroke.modifiers);
                 if let Some(key) = logical_key(&stroke.key) {
@@ -349,7 +350,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         }
         if effects.focus == FocusEffect::RequestCanvas
             && !editing
-            && tree.set_focus_for_seat(surface, route.seat(), self.pane.node)
+            && tree.set_focus_for_seat(surface, route.seat(), self.pane.node())
         {
             self.focus = Some(route.seat());
         }
@@ -380,7 +381,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             && if matches!(phase, ScrollPhase::Started | ScrollPhase::Moved) {
                 !route.is_cleanup_only()
                     && !response.consumed
-                    && (route.target() == Some(self.pane.node) || pane_contains(self.bounds, point))
+                    && (route.target() == Some(self.pane.node())
+                        || pane_contains(self.bounds, point))
             } else {
                 !response.suppressed
             }

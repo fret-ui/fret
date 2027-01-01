@@ -67,7 +67,7 @@ fn lazy_selection_stores_only_exceptions_and_projects_live_keys() {
         assert!(delta.is_empty());
     }
     selection.select(seat, &4, SelectionOp::Toggle, &rows, &mut delta);
-    assert_eq!(delta.removed, [4]);
+    assert_eq!(delta.removed(), [4]);
     assert!(!selection.contains(&4));
     assert_eq!(
         selection
@@ -78,12 +78,12 @@ fn lazy_selection_stores_only_exceptions_and_projects_live_keys() {
         [0, 1, 5]
     );
     selection.select(seat, &4, SelectionOp::Toggle, &rows, &mut delta);
-    assert_eq!(delta.added, [4]);
+    assert_eq!(delta.added(), [4]);
     for key in [8, 4, 1] {
         selection.select(seat, &key, SelectionOp::Toggle, &rows, &mut delta);
     }
     selection.select(seat, &5, SelectionOp::Extend, &rows, &mut delta);
-    assert_eq!(delta.added, [1, 4]);
+    assert_eq!(delta.added(), [1, 4]);
     assert_eq!(selection.exceptions().unwrap().len(), 1);
     assert!(!selection.contains(&8));
     assert_eq!(selection.selected_count(&rows), 99_997);
@@ -118,8 +118,11 @@ fn lazy_retention_prunes_exclusions_and_reanchors_each_seat() {
         selection.select(seat, &key, SelectionOp::Toggle, &before, &mut delta);
     }
     selection.retain_with_topology(&before, &after, &mut delta, |_, _| true);
-    assert_eq!(selection.cursor(primary).unwrap().anchor, Some(5));
-    assert_eq!(selection.cursor(other).unwrap().anchor, Some(1));
+    assert_eq!(
+        selection.cursor(primary).unwrap().anchor().copied(),
+        Some(5)
+    );
+    assert_eq!(selection.cursor(other).unwrap().anchor().copied(), Some(1));
     assert_eq!(selection.exceptions().unwrap().len(), 1);
     assert_eq!(
         selection
@@ -134,12 +137,12 @@ fn lazy_retention_prunes_exclusions_and_reanchors_each_seat() {
     selection.apply_range_contribution(primary, [], &after, &mut delta);
     assert!(selection.contains(&1));
     selection.apply_range_contribution(other, [], &after, &mut delta);
-    assert_eq!(delta.removed, [1]);
+    assert_eq!(delta.removed(), [1]);
     selection.add(&1, &after, &mut delta);
-    assert_eq!(delta.added, [1]);
+    assert_eq!(delta.added(), [1]);
     selection.remove(&1, &mut delta);
     selection.select_all(&after, &mut delta);
-    assert_eq!(delta.added, [1]);
+    assert_eq!(delta.added(), [1]);
     assert_eq!(selection.len(), 4);
     assert!(!selection.is_all_except());
 }

@@ -504,9 +504,9 @@ impl<A: HostApp> Driver<A> {
         } else if let Some((surface, target)) = dock.saved_focus.take()
             && let Some((ui, _)) = self.session.surfaces.get_mut(&surface)
             && ui.tree.focused().is_none()
-            && ui.tree.occupant_id(target.node) == Some(target)
+            && ui.tree.occupant_id(target.node()) == Some(target)
         {
-            let _ = ui.tree.set_focus_in(ui.root, target.node);
+            let _ = ui.tree.set_focus_in(ui.root, target.node());
         }
     }
 

@@ -329,7 +329,7 @@ fn recycled_row_revokes_consumer_actions_and_replaces_incremental_references() {
     let ActionResult::Widget(action) = projection.bridge.action(&mut tree, fresh) else {
         panic!("expected the replacement editor's activation");
     };
-    assert!(tree.activate_semantic(root, action.target));
+    assert!(tree.activate_semantic(root, action.target()));
     assert!(
         matches!(tree.drain_actions().collect::<Vec<_>>().as_slice(),
             [UiAction::Trigger { source, action: ActionId(4), .. }] if *source == editor
@@ -442,7 +442,7 @@ fn lifecycle_transitions_keep_input_paint_and_accessibility_in_sync() {
         );
         layout(&mut tree, &mut projection.text);
         assert_eq!(
-            tree.ime_query(root, &mut projection.text).unwrap().node,
+            tree.ime_query(root, &mut projection.text).unwrap().node(),
             editor
         );
         assert!(tree.marked_range_utf16(editor).is_some());

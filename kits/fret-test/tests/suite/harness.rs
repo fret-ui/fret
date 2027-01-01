@@ -124,22 +124,22 @@ fn a11y_checks_the_targets_of_public_relationships() {
     let target_index = snapshot
         .nodes()
         .iter()
-        .position(|node| node.id == target)
+        .position(|node| node.id() == target)
         .unwrap();
-    let owner = snapshot.nodes()[target_index].parent.unwrap();
+    let owner = snapshot.nodes()[target_index].parent().unwrap();
     let owner_index = snapshot
         .nodes()
         .iter()
-        .position(|node| node.id == owner)
+        .position(|node| node.id() == owner)
         .unwrap();
-    let semantics = &mut snapshot.nodes_mut()[owner_index].semantics;
+    let semantics = snapshot.nodes_mut()[owner_index].semantics_mut();
     semantics.described_by = Some(target);
     semantics.controls = vec![target];
     semantics.active_descendant = Some(target);
     check_a11y_invariants(&snapshot).unwrap();
 
     let mut invalid = snapshot.clone();
-    let semantics = &mut invalid.nodes_mut()[owner_index].semantics;
+    let semantics = invalid.nodes_mut()[owner_index].semantics_mut();
     semantics.described_by = Some(NodeId::default());
     semantics.active_descendant = Some(owner);
     semantics.controls.extend([target, NodeId::default()]);
@@ -157,10 +157,10 @@ fn a11y_checks_the_targets_of_public_relationships() {
     }
 
     snapshot.nodes_mut()[target_index]
-        .semantics
+        .semantics_mut()
         .flags
         .insert(SemanticsFlags::DISABLED);
-    snapshot.nodes_mut()[target_index].semantics.actions = Default::default();
+    snapshot.nodes_mut()[target_index].semantics_mut().actions = Default::default();
     let errors = check_a11y_invariants(&snapshot).unwrap_err();
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("invalid active_descendant"));
@@ -205,18 +205,18 @@ export component Test() {
     let secret = snapshot
         .nodes()
         .iter()
-        .position(|node| node.semantics.flags.contains(SemanticsFlags::SECRET))
+        .position(|node| node.semantics().flags.contains(SemanticsFlags::SECRET))
         .unwrap();
     let label = Finder::Key("label").find(&snapshot)[0];
     let hint = Finder::Key("hint").find(&snapshot)[0];
-    let semantics = &snapshot.nodes()[secret].semantics;
+    let semantics = snapshot.nodes()[secret].semantics();
     assert_eq!(semantics.labelled_by, Some(label));
     assert_eq!(semantics.described_by, Some(hint));
     assert!(!format!("{snapshot:?}").contains("private draft"));
     check_a11y_invariants(&snapshot).unwrap();
 
     let mut leaked = snapshot.clone();
-    leaked.nodes_mut()[secret].semantics.value = Some("private draft".into());
+    leaked.nodes_mut()[secret].semantics_mut().value = Some("private draft".into());
     let errors = check_a11y_invariants(&leaked).unwrap_err();
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("unredacted SECRET"));
@@ -226,12 +226,12 @@ export component Test() {
     let target = invalid
         .nodes_mut()
         .iter_mut()
-        .find(|node| node.id == label)
+        .find(|node| node.id() == label)
         .unwrap();
-    target.key = None;
-    target.semantics.label = None;
-    target.semantics.flags.insert(SemanticsFlags::SECRET);
-    invalid.nodes_mut().retain(|node| node.id != hint);
+    target.set_key(None);
+    target.semantics_mut().label = None;
+    target.semantics_mut().flags.insert(SemanticsFlags::SECRET);
+    invalid.nodes_mut().retain(|node| node.id() != hint);
     let errors = check_a11y_invariants(&invalid).unwrap_err();
     assert_eq!(errors.len(), 2);
     assert!(
@@ -251,37 +251,20 @@ fn a11y_checks_unique_test_ids_and_finite_numeric_ranges() {
     let mut ui = tester();
     ui.pump(Duration::ZERO).unwrap();
     let mut snapshot = ui.snapshot();
-    let valid = SemanticsNumeric {
-        min: 2.0,
-        max: 2.0,
-        value: 2.0,
-        step: 0.0,
-    };
-    snapshot.nodes_mut()[0].semantics.numeric = Some(valid);
-    snapshot.nodes_mut()[0].semantics.test_id = Some("first".into());
-    snapshot.nodes_mut()[1].semantics.test_id = Some("second".into());
+    let valid = SemanticsNumeric::new(2.0, 2.0, 2.0, 0.0);
+    snapshot.nodes_mut()[0].semantics_mut().numeric = Some(valid);
+    snapshot.nodes_mut()[0].semantics_mut().test_id = Some("first".into());
+    snapshot.nodes_mut()[1].semantics_mut().test_id = Some("second".into());
     check_a11y_invariants(&snapshot).unwrap();
 
     for numeric in [
-        SemanticsNumeric {
-            value: f64::NAN,
-            ..valid
-        },
-        SemanticsNumeric {
-            max: f64::INFINITY,
-            ..valid
-        },
-        SemanticsNumeric { min: 3.0, ..valid },
-        SemanticsNumeric {
-            value: 3.0,
-            ..valid
-        },
-        SemanticsNumeric {
-            step: -1.0,
-            ..valid
-        },
+        valid.with_value(f64::NAN),
+        valid.with_max(f64::INFINITY),
+        valid.with_min(3.0),
+        valid.with_value(3.0),
+        valid.with_step(-1.0),
     ] {
-        snapshot.nodes_mut()[0].semantics.numeric = Some(numeric);
+        snapshot.nodes_mut()[0].semantics_mut().numeric = Some(numeric);
         let errors = check_a11y_invariants(&snapshot).unwrap_err();
         assert!(
             errors
@@ -290,8 +273,8 @@ fn a11y_checks_unique_test_ids_and_finite_numeric_ranges() {
             "{numeric:?}: {errors:?}"
         );
     }
-    snapshot.nodes_mut()[0].semantics.numeric = Some(valid);
-    snapshot.nodes_mut()[1].semantics.test_id = Some("first".into());
+    snapshot.nodes_mut()[0].semantics_mut().numeric = Some(valid);
+    snapshot.nodes_mut()[1].semantics_mut().test_id = Some("first".into());
     let errors = check_a11y_invariants(&snapshot).unwrap_err();
     assert!(
         errors
@@ -505,10 +488,7 @@ export component Test() {
     let label = ui.tree.children(node)[0];
     let bounds = ui.tree.bounds(label);
     assert_eq!(ui.draw_list().glyphs()[0].key.size_px_q4, 16 * 16);
-    ui.set_viewport(ViewportMetrics {
-        root_font_size: 20.0,
-        ..viewport
-    });
+    ui.set_viewport(viewport.with_root_font_size(20.0));
     assert!(ui.pump(Duration::ZERO).unwrap().repainted());
     assert_eq!(ui.tree.bounds(label), bounds);
     assert_eq!(ui.draw_list().glyphs()[0].key.size_px_q4, 20 * 16);
@@ -616,9 +596,11 @@ export component Test() {
         .unwrap();
     assert!(ui.store.set(theme, "dark".into()));
     assert_eq!(Finder::Label("Compact").find(&ui.snapshot()).len(), 1);
-    let mut viewport = ViewportMetrics::new([640.0, 100.0]);
-    viewport.safe_area.top = 4.0;
-    viewport.safe_area.left = 8.0;
+    let viewport = ViewportMetrics::new([640.0, 100.0]).with_safe_area(fret_core::layout::Edges {
+        top: 4.,
+        left: 8.,
+        ..Default::default()
+    });
     ui.set_viewport(viewport);
     ui.set_scale_factor(1.5).unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -824,9 +806,12 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
         SurfaceEnvironment,
         patch::{EnvironmentScope, MountOptions},
     };
-    let mut viewport = ViewportMetrics::new([320.0, 240.0]);
-    viewport.safe_area.top = 12.0;
-    viewport.root_font_size = 22.0;
+    let mut viewport = ViewportMetrics::new([320.0, 240.0])
+        .with_safe_area(fret_core::layout::Edges {
+            top: 12.,
+            ..Default::default()
+        })
+        .with_root_font_size(22.);
     let surface = SurfaceEnvironment::new(viewport, 144.0, 2.0).with(|env| {
         env.pointer_coarse = true;
         env.keyboard_inset_bottom = 42.0;
@@ -856,9 +841,13 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
             .unwrap();
         }
         if frame == 2 {
-            viewport.size[0] = 280.0;
-            viewport.root_font_size = 19.0;
-            viewport.safe_area.top = 7.0;
+            viewport = viewport
+                .with_size([280., viewport.size()[1]])
+                .with_root_font_size(19.)
+                .with_safe_area(fret_core::layout::Edges {
+                    top: 7.,
+                    ..viewport.safe_area()
+                });
             ui.set_viewport(viewport);
             ui.store
                 .set_system_locale(Some("en-US"), fret_core::Direction::Ltr);
@@ -872,10 +861,13 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
         let bounds = ui.tree.bounds(ui.tree.children(ui.root())[0]).unwrap();
         assert_eq!(
             [bounds.width, bounds.height],
-            [viewport.size[0], viewport.root_font_size]
+            [viewport.size()[0], viewport.root_font_size()]
         );
         for (key, expected) in [
-            ("$env.safe-top", UiValue::F64(viewport.safe_area.top.into())),
+            (
+                "$env.safe-top",
+                UiValue::F64(viewport.safe_area().top.into()),
+            ),
             ("$env.pointer-coarse", UiValue::Bool(true)),
             ("$env.dpi", UiValue::F64(144.0)),
             ("$env.scale", UiValue::F64(2.0)),

@@ -1195,10 +1195,9 @@ fn replay_library_windows(module: Arc<CompiledModule>, direction: Direction) {
     ui.pump_until_settled().unwrap();
     assert!(realized(&ui) < 200);
     assert!(
-        ui.snapshot()
-            .nodes()
-            .iter()
-            .all(|node| node.id != first || node.semantics.label.as_deref() != Some("Preview 1"))
+        ui.snapshot().nodes().iter().all(
+            |node| node.id() != first || node.semantics().label.as_deref() != Some("Preview 1")
+        )
     );
     let last = label(&ui, Role::Option, "Preview 10000");
     assert_ne!(last, list);

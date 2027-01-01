@@ -116,10 +116,10 @@ impl EditPin {
         self.editor.is_live_in(tree)
             && (tree
                 .active_ime_editors_by_seat()
-                .any(|owner| owner == (self.seat, self.editor.node))
-                || (tree.focused_for_seat(self.seat) == Some(self.editor.node)
+                .any(|owner| owner == (self.seat, self.editor.node()))
+                || (tree.focused_for_seat(self.seat) == Some(self.editor.node())
                     && tree
-                        .text_edit(self.editor.node)
+                        .text_edit(self.editor.node())
                         .is_some_and(|edit| edit.config().is_some())))
     }
 
@@ -199,7 +199,7 @@ impl MountedBundle {
                     if ime {
                         ime_seats.push(seat);
                     }
-                    if ime && tree.focused_for_seat(seat) == Some(editor.node) {
+                    if ime && tree.focused_for_seat(seat) == Some(editor.node()) {
                         continue;
                     }
                     let value = next
@@ -711,8 +711,8 @@ fn resolve_extent(
         .map(|env| env.viewport)
         .or_else(|| (size != [0.0; 2]).then(|| fret_core::layout::ViewportMetrics::new(size)));
     let root_font_size = Some(environment.map_or_else(
-        || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
-        |env| env.viewport.root_font_size,
+        || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size(),
+        |env| env.viewport.root_font_size(),
     ));
     let length = match extent {
         super::build::VirtualExtent::Static(length) => length,
@@ -808,7 +808,7 @@ impl Constraints {
                     env.scale, // Text shaping quantizes row heights in physical pixels.
                     env.effective_hud_scale(),
                     env.font_scale,
-                    env.viewport.root_font_size,
+                    env.viewport.root_font_size(),
                 ]
             }),
             estimate,

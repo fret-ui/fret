@@ -446,11 +446,10 @@ fn unresolved_textures_paint_fallbacks_and_do_not_emit_missing_handles() {
         ] {
             tree.set_texture_resource(
                 node,
-                TextureResource {
-                    resolution: Some(resource),
-                    fallback_color: Some(Color::WHITE),
-                    ..Default::default()
-                },
+                TextureResource::default().with(|options| {
+                    options.resolution = Some(resource);
+                    options.fallback_color = Some(Color::WHITE);
+                }),
             )
             .unwrap();
             extract_draw_list(&tree, node, &mut text, &mut cache, 1.0, &mut list);

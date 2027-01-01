@@ -162,7 +162,7 @@ fn assert_parity(prior: &str) {
             let host = mount.named_node("host").unwrap();
             assert_eq!(tree.portal_host(popup.root).unwrap().panel(), host);
             assert_eq!(
-                tree.declarative_portal_spec(popup.root).unwrap().anchor,
+                tree.declarative_portal_spec(popup.root).unwrap().anchor(),
                 tree.occupant_id(editor)
             );
             let [red, blue] = if shown { [0.0, 1.0] } else { [1.0, 0.0] };

@@ -12,24 +12,166 @@ use crate::{NodeId, UiTree};
 /// A directional span of a laid-out line in logical text order.
 #[derive(Debug)]
 pub struct SemanticTextRun {
+    pub(crate) bytes: Range<usize>,
+    pub(crate) line: usize,
+    pub(crate) bounds: Rect,
+    pub(crate) direction: TextDirection,
+    pub(crate) lengths: Vec<u8>,
+    pub(crate) word_starts: Vec<u8>,
+    pub(crate) positions: Vec<f32>,
+    pub(crate) widths: Vec<f32>,
+    pub(crate) hard_break: bool,
+}
+
+impl SemanticTextRun {
+    /// Rebases the run's byte range in a larger document.
+    pub fn set_bytes(&mut self, bytes: Range<usize>) {
+        self.bytes = bytes;
+    }
+
+    /// Updates the line and rectangle when positioning an existing run in a viewport.
+    pub fn set_layout(&mut self, line: usize, bounds: Rect) {
+        self.line = line;
+        self.bounds = bounds;
+    }
+
+    /// Copies a run into retained storage, reusing the cluster buffers and rebasing its source range.
+    pub fn copy_from_run(&mut self, source: &Self, bytes: Range<usize>) {
+        let Self {
+            bytes: _,
+            line,
+            bounds,
+            direction,
+            lengths,
+            word_starts,
+            positions,
+            widths,
+            hard_break,
+        } = source;
+        self.bytes = bytes;
+        self.line = *line;
+        self.bounds = *bounds;
+        self.direction = *direction;
+        self.lengths.clone_from(lengths);
+        self.word_starts.clone_from(word_starts);
+        self.positions.clone_from(positions);
+        self.widths.clone_from(widths);
+        self.hard_break = *hard_break;
+    }
+
+    /// Transfers the parallel cluster buffers to an accessibility adapter without cloning.
+    pub fn into_clusters(self) -> (Vec<u8>, Vec<u8>, Vec<f32>, Vec<f32>) {
+        (self.lengths, self.word_starts, self.positions, self.widths)
+    }
+
+    /// Positions this run in logical pixels.
+    #[must_use]
+    pub fn with_bounds(mut self, bounds: Rect) -> Self {
+        self.bounds = bounds;
+        self
+    }
+
+    /// Sets the zero-based visual line index.
+    #[must_use]
+    pub fn with_line(mut self, line: usize) -> Self {
+        self.line = line;
+        self
+    }
+
+    /// Rebases the source byte range without changing cluster data.
+    #[must_use]
+    pub fn with_bytes(mut self, bytes: Range<usize>) -> Self {
+        self.bytes = bytes;
+        self
+    }
+
+    /// Starts a directional run with no cluster data or explicit line break.
+    pub const fn new(
+        bytes: Range<usize>,
+        line: usize,
+        bounds: Rect,
+        direction: TextDirection,
+    ) -> Self {
+        Self {
+            bytes,
+            line,
+            bounds,
+            direction,
+            lengths: Vec::new(),
+            word_starts: Vec::new(),
+            positions: Vec::new(),
+            widths: Vec::new(),
+            hard_break: false,
+        }
+    }
+
     /// Half-open source byte range in logical reading order.
-    pub bytes: Range<usize>,
+    pub const fn bytes(&self) -> Range<usize> {
+        self.bytes.start..self.bytes.end
+    }
+
     /// Zero-based index of the laid-out line.
-    pub line: usize,
+    pub const fn line(&self) -> usize {
+        self.line
+    }
+
     /// Run rectangle in logical pixels relative to the node's layout box.
-    pub bounds: Rect,
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Resolved reading direction of this run.
-    pub direction: TextDirection,
+    pub const fn direction(&self) -> TextDirection {
+        self.direction
+    }
+
     /// UTF-8 byte lengths in reading order, usually one entry per shaped cluster.
-    pub lengths: Vec<u8>,
+    pub const fn lengths(&self) -> &[u8] {
+        self.lengths.as_slice()
+    }
+
     /// Indices into `lengths` at which Unicode words start.
-    pub word_starts: Vec<u8>,
+    pub const fn word_starts(&self) -> &[u8] {
+        self.word_starts.as_slice()
+    }
+
     /// Logical-pixel offsets from the run's leading edge, corresponding to `lengths`.
-    pub positions: Vec<f32>,
+    pub const fn positions(&self) -> &[f32] {
+        self.positions.as_slice()
+    }
+
     /// Logical-pixel widths corresponding to `lengths`.
-    pub widths: Vec<f32>,
+    pub const fn widths(&self) -> &[f32] {
+        self.widths.as_slice()
+    }
+
     /// Whether this run ends its line at an explicit line break.
-    pub hard_break: bool,
+    pub const fn hard_break(&self) -> bool {
+        self.hard_break
+    }
+
+    /// Indicates whether the run ends with an explicit line break.
+    #[must_use]
+    pub const fn with_hard_break(mut self, hard_break: bool) -> Self {
+        self.hard_break = hard_break;
+        self
+    }
+
+    /// Replaces the parallel cluster arrays in logical reading order.
+    #[must_use]
+    pub fn with_clusters(
+        mut self,
+        lengths: Vec<u8>,
+        word_starts: Vec<u8>,
+        positions: Vec<f32>,
+        widths: Vec<f32>,
+    ) -> Self {
+        self.lengths = lengths;
+        self.word_starts = word_starts;
+        self.positions = positions;
+        self.widths = widths;
+        self
+    }
 }
 
 impl super::TextEditState {

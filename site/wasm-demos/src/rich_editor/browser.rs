@@ -170,7 +170,7 @@ impl RichDocumentWeb {
         self.selecting = false;
         self.follow_tail = false;
         self.reveal_caret = false;
-        let [width, height] = self.size.viewport().size;
+        let [width, height] = self.size.viewport().size();
         if width > 1. && height > 1. {
             self.prepare_viewport(Rect::new(0., 0., width, height), false);
         }
@@ -181,7 +181,7 @@ impl RichDocumentWeb {
         if scale == self.size.scale {
             return;
         }
-        let [width, height] = self.size.viewport().size;
+        let [width, height] = self.size.viewport().size();
         self.size = Size::with_max_edge(width, height, scale, 4096);
         self.view.set_scale_factor(scale);
         if let Some(cards) = &self.cards {
@@ -226,7 +226,7 @@ impl RichDocumentWeb {
             self.size.scale,
             4096,
         );
-        let [w, h] = self.size.viewport().size;
+        let [w, h] = self.size.viewport().size();
         let bounds = Rect::new(0., 0., w, h);
         let v = &mut self.view;
         if self.follow_tail && !v.is_composing() {
@@ -379,7 +379,7 @@ impl RichDocumentWeb {
             "Undo" => Undo,
             "Redo" => Redo,
             "PageUp" | "PageDown" => {
-                let delta = f64::from(self.size.viewport().size[1]);
+                let delta = f64::from(self.size.viewport().size()[1]);
                 return Ok(self.scroll_by(if name == "PageUp" { -delta } else { delta }));
             }
             "SelectAll" => {

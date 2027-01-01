@@ -73,7 +73,10 @@ fn a_short_tree_below_a_header_settles_an_unreachable_reading_anchor() {
     for _ in 0..2 {
         assert!(!scene.frame());
         assert_eq!(
-            scene.tree.surface_wake_demand(scene.mount.root(), 0).demand,
+            scene
+                .tree
+                .surface_wake_demand(scene.mount.root(), 0)
+                .demand(),
             fret_core::WakeDemand::Parked
         );
         assert_eq!(scene.tree.scroll_offset(scene.viewport)[1], 0.0);

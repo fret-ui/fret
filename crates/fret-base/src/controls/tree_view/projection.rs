@@ -122,11 +122,11 @@ impl TreeView {
             .is_some_and(|style| style.opacity > 0.0);
         let tree_focused = focus_seat.is_some();
         let cursor = |entry: &Entry| {
-            Some(LogicalFocusRow {
-                key: entry.row.key.clone(),
-                index: entry.visible?.index,
-                parent: entry.row.parent.clone(),
-            })
+            Some(LogicalFocusRow::new(
+                entry.row.key.clone(),
+                entry.visible?.index,
+                entry.row.parent.clone(),
+            ))
         };
         tree.set_logical_focus_cursors(
             control.root,

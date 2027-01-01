@@ -703,8 +703,8 @@ impl SnapPoints {
             && pending.port_generation == self.port_generation
             && pending.root.is_live_in(tree)
             && pending.content.is_live_in(tree)
-            && Some(pending.content.node) == content
-            && tree.layer_open_generation(pending.content.node) == Some(pending.opening)
+            && Some(pending.content.node()) == content
+            && tree.layer_open_generation(pending.content.node()) == Some(pending.opening)
             && self
                 .fractions
                 .iter()
@@ -943,24 +943,23 @@ impl Layers {
 
     pub(super) fn resolved_placement(&self, rtl: bool) -> Placement {
         self.anchor_props.resolve(
-            Placement {
-                side: if self.kind == ControlKind::Sheet {
+            Placement::default().with(|placement| {
+                placement.side = if self.kind == ControlKind::Sheet {
                     PlacementSide::Right
                 } else {
                     PlacementSide::Below
-                },
-                gap: if self.modal() || self.at_edge() {
+                };
+                placement.gap = if self.modal() || self.at_edge() {
                     0.0
                 } else {
                     8.0
-                },
-                margin: if self.modal() || self.at_edge() {
+                };
+                placement.margin = if self.modal() || self.at_edge() {
                     0.0
                 } else {
                     4.0
-                },
-                ..Default::default()
-            },
+                };
+            }),
             rtl,
         )
     }

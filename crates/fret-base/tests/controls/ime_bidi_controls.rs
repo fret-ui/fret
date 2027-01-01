@@ -659,15 +659,29 @@ fn combobox_bidi_arrow_moves_visually_and_delete_uses_the_logical_successor() {
                 .set_visual_text_selection_utf16(editor, [(unit, Affinity::Downstream); 2])
         );
         ui.assert_caret(editor, byte, unit);
-        let left = ui.tree.ime_query(root, &mut ui.text).unwrap().cursor_area.x;
+        let left = ui
+            .tree
+            .ime_query(root, &mut ui.text)
+            .unwrap()
+            .cursor_area()
+            .x;
         assert!(ui.key(KeyCode::Arrow(NavDirection::Right)).consumed);
         ui.assert_caret(editor, right_byte, right_unit);
-        let right = ui.tree.ime_query(root, &mut ui.text).unwrap().cursor_area.x;
+        let right = ui
+            .tree
+            .ime_query(root, &mut ui.text)
+            .unwrap()
+            .cursor_area()
+            .x;
         assert!(left < right, "visual right moved from {left} to {right}");
         assert!(ui.key(KeyCode::Arrow(NavDirection::Left)).consumed);
         ui.assert_caret(editor, byte, unit);
         assert_eq!(
-            ui.tree.ime_query(root, &mut ui.text).unwrap().cursor_area.x,
+            ui.tree
+                .ime_query(root, &mut ui.text)
+                .unwrap()
+                .cursor_area()
+                .x,
             left
         );
     }

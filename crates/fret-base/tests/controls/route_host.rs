@@ -823,7 +823,7 @@ export component Main() {
             .pending_receipt_mut()
             .unwrap()
             .bind_confirm_occupant(occupant)
-            .bind_modal_opening(opening.root().node, opening.generation());
+            .bind_modal_opening(opening.root().node(), opening.generation());
         base.reload(
             &mut tree,
             &mut store,

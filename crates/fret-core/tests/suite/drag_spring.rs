@@ -335,9 +335,9 @@ fn spring_spec_and_oscillator_unify_period_bounds_and_stable_overdamped_root() {
     let mut state = SpringState::new(0.0, 1.0);
     state.advance(dt as f32, spec.response, spec.damping);
     assert!(
-        (f64::from(state.pos) - expected).abs() < 1e-4,
+        (f64::from(state.pos()) - expected).abs() < 1e-4,
         "oscillator progress {} drifted from analytical {}",
-        state.pos,
+        state.pos(),
         expected
     );
 

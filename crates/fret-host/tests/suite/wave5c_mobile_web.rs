@@ -241,7 +241,7 @@ fn proxy_uses_synchronous_hit_testing_and_css_geometry_at_high_dpi() {
         snapshot.caret_css,
         tree.ime_query(root, &mut text)
             .unwrap()
-            .cursor_area
+            .cursor_area()
             .translated([17.0, 24.0])
     );
     assert_eq!(ImeProxySnapshot::FONT_SIZE_PX, 16);
@@ -546,11 +546,10 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
     let (mut tree, root, editor, _) = editor_fixture("", TextEditConfig::default());
     tree.set_control_semantics(
         editor,
-        Some(ControlSemantics {
-            role: SemanticsRole::TextInput,
-            label: Some("Name".into()),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::TextInput;
+            semantics.label = Some("Name".into());
+        })),
     );
     let first = tree
         .spawn_child(root, NodeKind::Box, NodeStyle::default())
@@ -590,7 +589,7 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
             .as_deref(),
         Some("Name")
     );
-    assert!(!before.nodes.iter().any(|node| node.target.node == editor));
+    assert!(!before.nodes.iter().any(|node| node.target.node() == editor));
     assert_eq!(before.nodes[0].css_transform(), "translate3d(5px, 8px, 0)");
     let first_target = tree.occupant_id(first).unwrap();
     let first_node = before
@@ -605,7 +604,7 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
         moved
             .nodes
             .iter()
-            .find(|node| node.target.node == second)
+            .find(|node| node.target.node() == second)
             .unwrap()
             .id,
         first_id
@@ -615,7 +614,7 @@ fn aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity() {
         reused
             .nodes
             .iter()
-            .find(|node| node.target.node == first)
+            .find(|node| node.target.node() == first)
             .unwrap()
             .id,
         first_id
@@ -769,7 +768,7 @@ export component Main() {{
             projection
                 .nodes
                 .iter()
-                .position(|entry| entry.target.node == node)
+                .position(|entry| entry.target.node() == node)
         };
         let initial = project(&mut browser, &tree);
         let updates = update(&mut bridge, &tree);
@@ -833,7 +832,7 @@ export component Main() {{
             let ActionResult::Widget(request) = bridge.action(tree, focus_request(id)) else {
                 panic!("expected a Tabs focus continuation");
             };
-            assert_eq!(request.action, SemanticsActions::FOCUS);
+            assert_eq!(request.action(), SemanticsActions::FOCUS);
             assert!(
                 controls
                     .dispatch_semantic_detailed(tree, store, root, SeatId::PRIMARY, request)
@@ -1023,7 +1022,7 @@ fn native_and_browser_share_virtual_viewport_membership() {
                 projected
                     .nodes
                     .iter()
-                    .any(|entry| entry.target.node == node),
+                    .any(|entry| entry.target.node() == node),
                 exposed,
                 "browser exposure for {node:?}"
             );
@@ -1037,7 +1036,7 @@ fn native_and_browser_share_virtual_viewport_membership() {
         let row = projected
             .nodes
             .iter()
-            .find(|row| row.target.node == visible)
+            .find(|row| row.target.node() == visible)
             .unwrap();
         assert!(matches!(row.id, AriaId::VirtualItem { .. }));
         previous = Some((row.action_target, bridge.published_id(visible).unwrap()));
@@ -1050,9 +1049,14 @@ fn native_and_browser_share_virtual_viewport_membership() {
         ordinary
             .nodes
             .iter()
-            .any(|entry| entry.target.node == first)
+            .any(|entry| entry.target.node() == first)
     );
-    assert!(ordinary.nodes.iter().any(|entry| entry.target.node == last));
+    assert!(
+        ordinary
+            .nodes
+            .iter()
+            .any(|entry| entry.target.node() == last)
+    );
 }
 
 #[test]
@@ -1761,14 +1765,14 @@ fn browser_aria_rejects_stale_projection_callbacks() {
         .project(&tree, root, Default::default(), None, |_| None)
         .nodes
         .into_iter()
-        .find(|node| node.target.node == editor)
+        .find(|node| node.target.node() == editor)
         .unwrap()
         .action_target;
     let current = projector
         .project(&tree, root, Default::default(), None, |_| None)
         .nodes
         .into_iter()
-        .find(|node| node.target.node == editor)
+        .find(|node| node.target.node() == editor)
         .unwrap()
         .action_target;
     assert!(!projector.focus_from_dom(
@@ -1827,10 +1831,7 @@ fn secondary_aria_focus_escapes_primary_focus_trap() {
         .unwrap();
     tree.set_focus_scope(
         trap,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     assert!(tree.set_focus_in(root, inside));
     let seat = SeatId(7);
@@ -1842,7 +1843,7 @@ fn secondary_aria_focus_escapes_primary_focus_trap() {
         .project(&tree, root, Default::default(), None, |_| None)
         .nodes
         .into_iter()
-        .find(|node| node.target.node == outside)
+        .find(|node| node.target.node() == outside)
         .unwrap()
         .action_target;
     assert!(projector.focus_from_dom(
@@ -1886,12 +1887,11 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
         .unwrap();
     tree.set_control_semantics(
         second,
-        Some(ControlSemantics {
-            role: SemanticsRole::TextInput,
-            active_descendant: Some(stop),
-            live: Some(LiveRegion::Polite),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::TextInput;
+            semantics.active_descendant = Some(stop);
+            semantics.live = Some(LiveRegion::Polite);
+        })),
     );
     let seat = SeatId(7);
     assert!(tree.set_focus_for_seat(root, seat, second));
@@ -1912,7 +1912,7 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
             .focus_on_pointer_down(&tree, root, point, |_| unreachable!())
     );
     assert!(b.ime.focus_on_pointer_down(&tree, root, point, |target| {
-        assert_eq!(target.node, second);
+        assert_eq!(target.node(), second);
     }));
     assert_eq!(
         SemanticPresentation::logical_focus(&tree, root),
@@ -1922,9 +1922,11 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
         SemanticPresentation::logical_focus_for_seat(&tree, root, seat),
         Some(second)
     );
-    assert_eq!(tree.ime_query(root, &mut text).unwrap().node, first);
+    assert_eq!(tree.ime_query(root, &mut text).unwrap().node(), first);
     assert_eq!(
-        tree.ime_query_for_seat(root, seat, &mut text).unwrap().node,
+        tree.ime_query_for_seat(root, seat, &mut text)
+            .unwrap()
+            .node(),
         second
     );
     for (input, node) in [(&mut a, first), (&mut b, second)] {
@@ -1933,7 +1935,7 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
             .ime
             .synchronize(&tree, root, &mut text, Default::default())
             .unwrap();
-        assert_eq!(snapshot.target.node, node);
+        assert_eq!(snapshot.target.node(), node);
         let projection = input.aria.project(
             &tree,
             root,
@@ -1942,7 +1944,7 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
             |_| None,
         );
         assert_eq!(projection.focus, Some(AriaId::ImeProxy));
-        assert_eq!(projection.ime_proxy.unwrap().target.node, node);
+        assert_eq!(projection.ime_proxy.unwrap().target.node(), node);
         assert!(input.ime.composition_start(&mut tree, root));
     }
     assert!(a.ime.composition_update(&mut tree, root, "あ", None));
@@ -1998,7 +2000,7 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
         projection
             .nodes
             .iter()
-            .find(|entry| entry.target.node == node)
+            .find(|entry| entry.target.node() == node)
             .unwrap()
     }
     assert_eq!(primary.focus.as_ref(), Some(&find(&primary, first).id));
@@ -2036,7 +2038,7 @@ fn browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus() {
             .synchronize(&tree, root, &mut text, Default::default())
             .unwrap()
             .target
-            .node,
+            .node(),
         first
     );
     assert_eq!(b.aria.seat(), SeatId::PRIMARY);

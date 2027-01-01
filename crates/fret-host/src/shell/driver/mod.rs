@@ -2627,8 +2627,8 @@ mod workspace_tests {
         modal_ui.tree.retire_occupant(opener).unwrap();
         let replacement = modal_ui.tree.occupant_id(opener).unwrap();
         assert_ne!(
-            replacement.epoch,
-            p_edge.presentation.logical_opener().epoch
+            replacement.epoch(),
+            p_edge.presentation.logical_opener().epoch()
         );
         assert!(blocked(q, &modal_ui, p_edge, q_edge));
         let reissued = credential(p, &parent_ui, &modal_ui, opener);

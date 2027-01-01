@@ -264,14 +264,49 @@ pub enum MirrorPolicy {
 /// Optional progress sweep over a prompt, sampling a transparent ring from an atlas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HoldAction {
+    pub(crate) texture: TextureId,
+    pub(crate) uv: UvRect,
+    pub(crate) tint: Color,
+    pub(crate) progress: f32,
+}
+
+impl HoldAction {
+    /// Uses the supplied texture region and progress for the hold indicator.
+    pub const fn new(texture: TextureId, uv: UvRect, tint: Color, progress: f32) -> Self {
+        Self {
+            texture,
+            uv,
+            tint,
+            progress,
+        }
+    }
+
     /// Atlas texture containing the transparent progress ring.
-    pub texture: TextureId,
+    pub const fn texture(&self) -> TextureId {
+        self.texture
+    }
+
     /// Normalized subregion for the ring image.
-    pub uv: UvRect,
+    pub const fn uv(&self) -> UvRect {
+        self.uv
+    }
+
     /// Color multiplied into the sampled ring.
-    pub tint: Color,
+    pub const fn tint(&self) -> Color {
+        self.tint
+    }
+
     /// Completed fraction of the sweep, clamped to `0..=1` for paint.
-    pub progress: f32,
+    pub const fn progress(&self) -> f32 {
+        self.progress
+    }
+
+    /// Sets the progress.
+    #[must_use]
+    pub const fn with_progress(mut self, progress: f32) -> Self {
+        self.progress = progress;
+        self
+    }
 }
 
 /// Paint data for a slot, in its existing layout bounds.
@@ -326,10 +361,25 @@ pub enum RichTokenVisual {
 /// Paint data associated with a rich-text inline slot by its retained ID.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichTokenPaint {
+    pub(crate) slot: u64,
+    pub(crate) visual: RichTokenVisual,
+}
+
+impl RichTokenPaint {
+    /// Binds a frame visual to an existing inline slot.
+    pub const fn new(slot: u64, visual: RichTokenVisual) -> Self {
+        Self { slot, visual }
+    }
+
     /// ID matching the inline box in the source layout.
-    pub slot: u64,
+    pub const fn slot(&self) -> u64 {
+        self.slot
+    }
+
     /// Frame paint for the existing slot bounds.
-    pub visual: RichTokenVisual,
+    pub const fn visual(&self) -> &RichTokenVisual {
+        &self.visual
+    }
 }
 
 /// Reusable geometry, accessible text, and paint for a named inline visual.
@@ -584,22 +634,55 @@ impl RichInlineCatalog {
 /// A link projected from a styled text span, resolved to a logical source range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RichSpan {
+    pub(crate) range: Range<usize>,
+    pub(crate) link_id: SmolStr,
+}
+
+impl RichSpan {
+    /// Identifies a link in the source text by its UTF-8 byte range.
+    pub const fn new(range: Range<usize>, link_id: SmolStr) -> Self {
+        Self { range, link_id }
+    }
+
     /// Half-open UTF-8 source range of the link.
-    pub range: Range<usize>,
+    pub const fn range(&self) -> Range<usize> {
+        self.range.start..self.range.end
+    }
+
     /// Link identifier from the authored span.
-    pub link_id: SmolStr,
+    pub const fn link_id(&self) -> &SmolStr {
+        &self.link_id
+    }
 }
 
 /// A hit on a rich-text link with geometry for the shaped fragment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RichSpanHit {
-    /// Logical link identity and source range.
-    pub span: RichSpan,
-    /// Shaped cluster bounds in node-local logical pixels, suitable as a tooltip anchor.
-    pub bounds: Rect,
+    pub(crate) span: RichSpan,
+    pub(crate) bounds: Rect,
 }
 
 impl RichSpanHit {
+    /// Takes the hit link identifier without cloning its text.
+    pub fn into_link_id(self) -> SmolStr {
+        self.span.link_id
+    }
+
+    /// Pairs a link with its shaped fragment bounds.
+    pub const fn new(span: RichSpan, bounds: Rect) -> Self {
+        Self { span, bounds }
+    }
+
+    /// Logical link identity and source range.
+    pub const fn span(&self) -> &RichSpan {
+        &self.span
+    }
+
+    /// Shaped cluster bounds in node-local logical pixels, suitable as a tooltip anchor.
+    pub const fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     /// Projects the hit rectangle into the surface's logical coordinates for overlay placement.
     pub fn surface_bounds(&self, tree: &UiTree, node: NodeId) -> Option<Rect> {
         let bounds = tree.bounds(node)?;

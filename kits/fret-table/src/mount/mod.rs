@@ -483,7 +483,7 @@ impl MountedTable {
         modifiers: Modifiers,
     ) -> bool {
         let Some(key @ TableRowKey::Data(row)) =
-            slot_target(&self.row_targets, tree, token.occupant().node)
+            slot_target(&self.row_targets, tree, token.occupant().node())
         else {
             return false;
         };

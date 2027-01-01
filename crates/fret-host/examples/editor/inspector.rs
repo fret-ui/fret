@@ -699,7 +699,7 @@ impl WorkbenchInspector {
             && ui.tree.can_interact_for_seat(
                 ui.root,
                 origin.seat.seat,
-                origin.plane.node,
+                origin.plane.node(),
                 Interaction::Edit,
             )
         {

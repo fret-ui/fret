@@ -37,20 +37,17 @@ fn surface(kind: ContainerTopology, main: LayoutAxis, stretch: bool) -> NodeStyl
 }
 
 fn watch(tree: &mut UiTree, host: NodeId, expected: [f32; 2]) {
-    let predicate = |axis, threshold| ContainerPredicate {
-        axis,
-        comparison: ContainerComparison::Equal,
-        threshold,
-    };
+    let predicate =
+        |axis, threshold| ContainerPredicate::new(axis, ContainerComparison::Equal, threshold);
     tree.set_container_query_scope(
         host,
-        Some(ContainerQueryScope {
-            breakpoints: vec![ContainerBreakpoint {
-                predicate: predicate(X, expected[0]),
-                and: Some(predicate(Y, expected[1])),
-            }],
-            rules: vec![],
-        }),
+        Some(ContainerQueryScope::new(
+            vec![ContainerBreakpoint::new(
+                predicate(X, expected[0]),
+                Some(predicate(Y, expected[1])),
+            )],
+            vec![],
+        )),
     )
     .unwrap();
 }
@@ -211,7 +208,8 @@ fn changing_stretch_basis_updates_nested_queries_in_the_same_layout() {
             item,
             query_layout(|l| l.h = Some(Len(Px(260.)))),
         );
-        scope.breakpoints[0].predicate.axis = Y;
+        scope.breakpoints[0] =
+            scope.breakpoints[0].with_predicate(scope.breakpoints[0].predicate().with_axis(Y));
         tree.set_container_query_scope(nested, Some(scope)).unwrap();
         for width in [300., 297., 300., 360., 240.] {
             tree.layout(pass(width, 600.));
@@ -324,7 +322,8 @@ fn self_padding_cannot_feed_back_into_a_derived_height() {
                     });
                 }),
             );
-            scope.breakpoints[0].predicate.axis = Y;
+            scope.breakpoints[0] =
+                scope.breakpoints[0].with_predicate(scope.breakpoints[0].predicate().with_axis(Y));
             tree.set_container_query_scope(host, Some(scope)).unwrap();
             for width in [300., 303., 300., 330., 300.] {
                 tree.layout(pass(width, 600.));
@@ -507,7 +506,7 @@ fn ancestor_padding_sets_the_floor_even_when_self_padding_wins_inside() {
             host,
             query_layout(|l| l.padding = Some(vertical_padding(Px(40.)))),
         );
-        outer.rules[0].priority = priority;
+        outer.rules[0] = outer.rules[0].with_priority(priority);
         tree.set_container_query_scope(root, Some(outer)).unwrap();
         tree.set_container_query_scope(
             host,
@@ -584,9 +583,11 @@ fn self_padding_preserves_external_unit_dependencies() {
             (24., 480., 18.),
             (16., 320., 2.),
         ] {
-            let mut metrics = ViewportMetrics::new([width, 300.]);
-            metrics.root_font_size = font;
-            metrics.safe_area.top = safe;
+            let mut metrics = ViewportMetrics::new([width, 300.]).with_root_font_size(font);
+            metrics = metrics.with_safe_area(fret_core::layout::Edges {
+                top: safe,
+                ..metrics.safe_area()
+            });
             tree.layout(LayoutPass::new(metrics));
             let (mut cold, id) = fixture(pad);
             cold.layout(LayoutPass::new(metrics));
@@ -601,7 +602,7 @@ fn self_padding_preserves_external_unit_dependencies() {
                 tree.container_query_extents(host),
                 [Some(100.), Some(height)]
             );
-            assert_eq!(tree.layout_box_model(host).unwrap().content.y, 0.);
+            assert_eq!(tree.layout_box_model(host).unwrap().content().y, 0.);
         }
     }
 }
@@ -772,12 +773,11 @@ fn nonfinite_auto_is_cleared_before_deferred_ratio_returns() {
             for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
                 let mut known = [None; 2];
                 known[usize::from(external_axis == X)] = Some(value);
-                let sizing = AspectRatioSizing {
-                    ratio: Some(2.),
-                    external_axis,
-                    pending_flex_main_fraction: pending,
-                    ..Default::default()
-                };
+                let sizing = AspectRatioSizing::default().with(|sizing| {
+                    sizing.ratio = Some(2.);
+                    sizing.external_axis = external_axis;
+                    sizing.pending_flex_main_fraction = pending;
+                });
                 derive_aspect_ratio_known_dimensions(
                     sizing,
                     [pending.then_some(300.); 2],
@@ -1143,14 +1143,10 @@ fn contained_named_grid_item_crosses_breakpoints_without_allocating() {
     tree.layout(pass(300., 160.));
     let cross = || {
         for threshold in [130., 100.] {
-            let breakpoint = ContainerBreakpoint {
-                predicate: ContainerPredicate {
-                    axis: X,
-                    comparison: ContainerComparison::AtLeast,
-                    threshold,
-                },
-                and: None,
-            };
+            let breakpoint = ContainerBreakpoint::new(
+                ContainerPredicate::new(X, ContainerComparison::AtLeast, threshold),
+                None,
+            );
             assert!(
                 tree.update_container_query_breakpoints(host, &[breakpoint])
                     .unwrap()

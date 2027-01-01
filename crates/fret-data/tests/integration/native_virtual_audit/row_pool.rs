@@ -500,12 +500,12 @@ fn check_far_jump(
         tree.occupant_id(node).unwrap()
     };
     let first = row(tree, 0);
-    assert!(tree.set_focus_in(surface, first.node));
+    assert!(tree.set_focus_in(surface, first.node()));
     let request = tree
         .request_logical_focus(surface, seat, owner, "7420".into())
         .unwrap();
     let target = row(tree, 7420);
-    assert_eq!(first.node, target.node);
+    assert_eq!(first.node(), target.node());
     assert!(!first.is_live_in(tree));
     assert_eq!(
         tree.pending_logical_focus(surface, seat, owner),
@@ -517,7 +517,7 @@ fn check_far_jump(
     );
     assert!(!tree.complete_logical_focus(surface, seat, request, first));
     assert!(tree.complete_logical_focus(surface, seat, request, target));
-    assert_eq!(tree.focused(), Some(target.node));
+    assert_eq!(tree.focused(), Some(target.node()));
     assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
 }
 

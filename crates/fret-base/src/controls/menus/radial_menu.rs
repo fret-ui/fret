@@ -1074,7 +1074,7 @@ impl std::ops::Deref for RadialPointer {
 
 impl RadialPointer {
     pub(super) fn release(self, tree: &mut UiTree, root: NodeId) {
-        if self.owner().node == root {
+        if self.owner().node() == root {
             self.0.release(tree);
         }
     }

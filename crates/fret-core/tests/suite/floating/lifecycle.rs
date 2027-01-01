@@ -21,17 +21,16 @@ fn named_exit_tracks_finish_together_at_the_last_timeline() {
     let root = surface(&mut tree);
     let popup = child(&mut tree, root, [10.0, 10.0, 40.0, 30.0]);
     let animation = |property, end, duration| {
-        Arc::new(Animation {
-            duration,
-            tracks: vec![
+        Arc::new(Animation::default().with(|animation| {
+            animation.duration = duration;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     property,
                     vec![(0.0, UiValue::F64(1.0)), (1.0, UiValue::F64(end))],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        })
+            ];
+        }))
     };
     tree.set_exit_animation(popup, Some(animation(MotionProperty::Opacity, 0.8, 0.50)));
     tree.set_named_exit_animation(
@@ -135,8 +134,7 @@ fn parent_exit_retires_a_mixed_layer_chain_and_keeps_its_exit_paint() {
             tree.layout(pass(surface));
             let host = host(&tree, surface, surface);
             let open_tip = |tree: &mut UiTree| {
-                let mut request = overlay(tree, host, tip_layer);
-                request.floating = Some(floating(option));
+                let request = overlay(tree, host, tip_layer).with_floating(floating(option));
                 tree.open_presentation(request).unwrap()
             };
             let tip_opening = open_tip(&mut tree);
@@ -144,10 +142,9 @@ fn parent_exit_retires_a_mixed_layer_chain_and_keeps_its_exit_paint() {
             for (id, duration) in [(modal, 0.10), (select, 0.18), (tooltip, 0.30)] {
                 tree.set_exit_animation(
                     id,
-                    Some(Arc::new(Animation {
-                        duration,
-                        ..Animation::default()
-                    })),
+                    Some(Arc::new(
+                        Animation::default().with(|animation| animation.duration = duration),
+                    )),
                 );
             }
             assert!(tree.set_focus_in(surface, option));
@@ -223,10 +220,9 @@ fn cancel_exit_restores_declarative_anchor_and_revokes_old_receipts() {
     let seat = SeatId(3);
     assert!(tree.set_focus_for_seat(root, seat, opener));
     let stamp = tree.capture_presentation_seat(seat);
-    let mut request =
-        OpenPresentation::portal_overlay(host, managed(popup, LayerKind::Popover), stamp);
-    request.floating = Some(floating(opener));
-    request.source = PresentationSource::Anchor(opener);
+    let request = OpenPresentation::portal_overlay(host, managed(popup, LayerKind::Popover), stamp)
+        .with_floating(floating(opener))
+        .with_source(PresentationSource::Anchor(opener));
     let first = tree.open_presentation(request).unwrap();
     tree.layout(pass(root));
     let initial = tree.layer_placement(popup).unwrap();
@@ -351,9 +347,9 @@ fn seeded_lifecycle_keeps_openings_scopes_and_placement_consistent() {
         let operation = seed as usize % saw.len();
         let root = nodes[i];
         let parented = seed & 0x8000 != 0;
-        let mut request = overlay(&tree, host, Layer::new(root, LayerKind::Popover));
-        request.floating = Some(floating(anchor));
-        request.parent_opening = parented.then_some(parent_id);
+        let request = overlay(&tree, host, Layer::new(root, LayerKind::Popover))
+            .with_floating(floating(anchor))
+            .with_parent_opening(parented.then_some(parent_id));
         match (operation, model[i]) {
             (0, ModelOpening::Closed) => {
                 let id = tree.open_presentation(request).unwrap();
@@ -367,11 +363,10 @@ fn seeded_lifecycle_keeps_openings_scopes_and_placement_consistent() {
             (1, ModelOpening::Live { id, .. }) => tree
                 .update_presentation(
                     id,
-                    PresentationUpdate {
-                        placement_size: Some(PlacementSize::empty()),
-                        scrim_opacity: Some(if parented { 0.4 } else { 0.9 }),
-                        ..Default::default()
-                    },
+                    PresentationUpdate::default().with(|update| {
+                        update.placement_size = Some(PlacementSize::empty());
+                        update.scrim_opacity = Some(if parented { 0.4 } else { 0.9 });
+                    }),
                 )
                 .unwrap(),
             (2, ModelOpening::Live { id, .. }) => {
@@ -444,7 +439,7 @@ fn seeded_lifecycle_keeps_openings_scopes_and_placement_consistent() {
                             .find(|layer| layer.root == node)
                             .unwrap()
                             .parent_layer,
-                        parent.then_some(parent_id.root().node)
+                        parent.then_some(parent_id.root().node())
                     );
                     assert!(record.active);
                     let status = tree.placement_status(node).unwrap();

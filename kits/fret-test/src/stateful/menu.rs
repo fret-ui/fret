@@ -360,7 +360,7 @@ fn reload(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {
     let now = ui.tree.frame_monotonic_ns();
     let wake = ui.base.surface_timer_wake_demand(&ui.tree, surface, now);
     assert!(
-        matches!(wake.demand, WakeDemand::OneShotDeadline { deadline_ns } if deadline_ns > now)
+        matches!(wake.demand(), WakeDemand::OneShotDeadline { deadline_ns } if deadline_ns > now)
     );
 
     frames.at("reload a menu with pending submenu hover");

@@ -225,7 +225,7 @@ export component Main() {
         panic!("rich text")
     };
     assert_eq!(
-        rich.inline_boxes
+        rich.inline_boxes()
             .iter()
             .map(|slot| slot.id)
             .collect::<Vec<_>>(),
@@ -264,7 +264,7 @@ export component Main() {
         panic!("rich text")
     };
     assert_eq!(
-        rich.inline_boxes
+        rich.inline_boxes()
             .iter()
             .map(|slot| slot.id)
             .collect::<Vec<_>>(),
@@ -280,7 +280,7 @@ export component Main() {
         panic!("rich text")
     };
     assert_eq!(
-        rich.inline_boxes
+        rich.inline_boxes()
             .iter()
             .map(|slot| slot.id)
             .collect::<Vec<_>>(),

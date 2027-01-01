@@ -91,8 +91,7 @@ fn programmatic_row_selection_respects_cached_disabled_rows() {
             .row_selection()
             .cursor(SeatId::PRIMARY)
             .unwrap()
-            .anchor
-            .as_deref(),
+            .anchor().map(|key| key.as_str()),
         Some("A")
     );
     assert!(!table.row_selection_view().contains("B"));
@@ -134,7 +133,7 @@ fn native_cell_activation_selects_only_a_live_cell_occupant() {
     let original = SemanticActionRequest::new(&ui.tree, node, SemanticsActions::ACTIVATE, None);
     assert!(
         ui.tree
-            .semantic_action_allowed(surface, node, original.action)
+            .semantic_action_allowed(surface, node, original.action())
     );
     assert!(table.handle_row_action(&ui.tree, surface, original));
     assert!(table.table.cell_selected("A", "name"));
@@ -150,7 +149,7 @@ fn native_cell_activation_selects_only_a_live_cell_occupant() {
     reconcile(&mut ui.tree, table, &second);
     layout_and_settle(&mut ui.tree, table);
     assert_eq!(table.cell_node(&cell("B")), Some(node));
-    assert_ne!(ui.tree.semantics_id(node), original.semantics_id);
+    assert_ne!(ui.tree.semantics_id(node), original.semantics_id());
     assert!(!table.handle_row_action(&ui.tree, surface, original));
     assert!(table.table.cell_selected("A", "name"));
     let current = SemanticActionRequest::new(&ui.tree, node, SemanticsActions::ACTIVATE, None);
@@ -268,11 +267,11 @@ fn seats_extend_from_independent_anchors_and_skip_live_disabled_rows() {
 
     let selection = table.table.row_selection();
     assert_eq!(
-        selection.cursor(primary).unwrap().anchor.as_deref(),
+        selection.cursor(primary).unwrap().anchor().map(|key| key.as_str()),
         Some("A")
     );
     assert_eq!(
-        selection.cursor(secondary).unwrap().anchor.as_deref(),
+        selection.cursor(secondary).unwrap().anchor().map(|key| key.as_str()),
         Some("D")
     );
     assert!(table.handle_row_key_for_seat(

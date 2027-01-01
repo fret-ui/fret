@@ -219,7 +219,7 @@ fn resize() -> Report {
         960.0
     };
     let metrics = ViewportMetrics::new([width, 768.0]);
-    let style = text_style.resolve(Direction::Ltr, None, metrics.root_font_size);
+    let style = text_style.resolve(Direction::Ltr, None, metrics.root_font_size());
     let tree_id = tree.id();
     report.resize_probes = Some(["changed width", "retained width"].map(|phase| {
         let mut probe = ResizeProbe {

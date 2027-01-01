@@ -1068,7 +1068,7 @@ fn grid_spring_hover_fires_once_and_retracts_its_deadline_on_leave() {
     let (slot, event) = grid.take_spring_load(&mut tree).unwrap();
     assert_eq!(slot, folder);
     assert_eq!(event.drag_id, drag);
-    assert_eq!(event.target.node, grid.node(&slot).unwrap());
+    assert_eq!(event.target.node(), grid.node(&slot).unwrap());
     assert_eq!(wake(&tree), None);
     hover(&mut tree, folder_point);
     tick(&mut tree, 150);

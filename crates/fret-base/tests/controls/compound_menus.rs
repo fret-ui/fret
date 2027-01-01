@@ -202,7 +202,7 @@ impl AppScene {
     fn wake_demand(&self) -> WakeDemand {
         self.tree
             .surface_wake_demand(self.mount.root(), self.now_ns)
-            .demand
+            .demand()
     }
 
     fn click(&mut self, target: NodeId) {
@@ -233,12 +233,7 @@ impl AppScene {
             &mut self.store,
             root,
             SeatId::PRIMARY,
-            SemanticActionRequest {
-                target,
-                semantics_id,
-                action,
-                numeric: None,
-            },
+            SemanticActionRequest::from_parts(target, action, semantics_id, None),
         );
         self.flush();
         outcome
@@ -1195,12 +1190,12 @@ export component Main() {
     let box_rect = scene.tree.visual_bounds(prog_box).unwrap();
     assert!(box_rect.width >= 199.0 && box_rect.height >= 79.0);
     let root = scene.mount.root();
-    let req = SemanticActionRequest {
-        target: prog_box,
-        semantics_id: scene.tree.semantics_id(prog_box),
-        action: SemanticsActions::SHOW_CONTEXT_MENU,
-        numeric: None,
-    };
+    let req = SemanticActionRequest::from_parts(
+        prog_box,
+        SemanticsActions::SHOW_CONTEXT_MENU,
+        scene.tree.semantics_id(prog_box),
+        None,
+    );
     assert!(scene.base.show_context_menu(
         &mut scene.tree,
         &mut scene.store,

@@ -133,10 +133,25 @@ pub struct PlacedLayer {
 /// Border-box constraints in the popup's local layout units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacementConstraints {
+    pub(crate) max: [Option<f32>; 2],
+    pub(crate) width: Option<f32>,
+}
+
+impl PlacementConstraints {
+    /// Sets the maximum dimensions and optional reference-based width.
+    pub const fn new(max: [Option<f32>; 2], width: Option<f32>) -> Self {
+        Self { max, width }
+    }
+
     /// Maximum width and height, when constrained.
-    pub max: [Option<f32>; 2],
+    pub const fn max(&self) -> [Option<f32>; 2] {
+        self.max
+    }
+
     /// Width requested by matching or raising the intrinsic width to the reference width.
-    pub width: Option<f32>,
+    pub const fn width(&self) -> Option<f32> {
+        self.width
+    }
 }
 
 /// Physical side of the placement reference on which the layer opens.
@@ -240,6 +255,7 @@ bitflags! {
 
 /// Positions measured popup content relative to an anchor rectangle.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Placement {
     /// Preferred side before overflow adjustments.
     pub side: PlacementSide,
@@ -251,6 +267,15 @@ pub struct Placement {
     pub margin: f32,
     /// Permitted responses to overflow at the preferred position.
     pub adjustments: PlacementAdjustments,
+}
+
+impl Placement {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl Default for Placement {

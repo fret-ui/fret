@@ -271,12 +271,7 @@ impl RaidUnit {
             self.meter,
             SemanticsNode::new(SemanticsRole::Meter).with(|node| {
                 node.label = Some("Health".into());
-                node.numeric = Some(SemanticsNumeric {
-                    value: health,
-                    min: 0.0,
-                    max: 100.0,
-                    step: 1.0,
-                });
+                node.numeric = Some(SemanticsNumeric::new(health, 0.0, 100.0, 1.0));
             }),
         );
         assert_eq!(

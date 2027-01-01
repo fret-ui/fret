@@ -227,8 +227,8 @@ impl Browser {
         tree: &'a UiTree,
     ) -> impl Iterator<Item = (NodeId, AssetId)> + 'a {
         self.rows.iter().filter_map(|&(occupant, id)| {
-            (occupant.is_live_in(tree) && tree.parent(occupant.node) == Some(self.content))
-                .then_some((occupant.node, id))
+            (occupant.is_live_in(tree) && tree.parent(occupant.node()) == Some(self.content))
+                .then_some((occupant.node(), id))
         })
     }
 
@@ -511,8 +511,8 @@ impl Browser {
                 if let Some((owner, occupant)) = pressed
                     && owner == stamp
                     && occupant.is_live_in(tree)
-                    && target == Some(occupant.node)
-                    && let Some(id) = self.activate(tree, surface, seat, occupant.node)
+                    && target == Some(occupant.node())
+                    && let Some(id) = self.activate(tree, surface, seat, occupant.node())
                 {
                     self.click(id, stamp, tree.input_modifiers_for_seat(surface, seat));
                 }
@@ -785,15 +785,14 @@ impl Browser {
             .and_then(|&id| self.row(tree, id));
         tree.set_control_semantics(
             self.root,
-            Some(ControlSemantics {
-                role: SemanticsRole::Tree,
-                active_descendant: active,
-                multiselectable: true,
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| {
+                semantics.role = SemanticsRole::Tree;
+                semantics.active_descendant = active;
+                semantics.multiselectable = true;
+            })),
         );
         for &(occupant, id) in &self.rows {
-            let node = occupant.node;
+            let node = occupant.node();
             let Some(&index) =
                 self.visible.indices.get(&id).filter(|_| {
                     occupant.is_live_in(tree) && tree.parent(node) == Some(self.content)
@@ -805,21 +804,20 @@ impl Browser {
             tree.set_control_focus_mode(node, Some(FocusMode::Accessibility));
             tree.set_control_semantics(
                 node,
-                Some(ControlSemantics {
-                    role: SemanticsRole::TreeItem,
-                    actions: SemanticsActions::ACTIVATE,
-                    owned: PseudoState::SELECTED,
-                    state: if self.selection.contains(&id) {
+                Some(ControlSemantics::default().with(|semantics| {
+                    semantics.role = SemanticsRole::TreeItem;
+                    semantics.actions = SemanticsActions::ACTIVATE;
+                    semantics.owned = PseudoState::SELECTED;
+                    semantics.state = if self.selection.contains(&id) {
                         PseudoState::SELECTED
                     } else {
                         PseudoState::empty()
-                    },
-                    label: Some(self.visible.labels[index].clone()),
-                    level: Some(0),
-                    position_in_set: Some(index + 1),
-                    size_of_set: Some(self.count()),
-                    ..Default::default()
-                }),
+                    };
+                    semantics.label = Some(self.visible.labels[index].clone());
+                    semantics.level = Some(0);
+                    semantics.position_in_set = Some(index + 1);
+                    semantics.size_of_set = Some(self.count());
+                })),
             );
         }
     }
@@ -884,7 +882,10 @@ mod tests {
         assert_eq!(browser.selection.len(), 2);
         assert!(browser.selection.contains(&before));
         assert!(browser.selection.contains(&removed));
-        assert_eq!(browser.selection.cursor(other).unwrap().anchor, Some(after));
+        assert_eq!(
+            browser.selection.cursor(other).unwrap().anchor().copied(),
+            Some(after)
+        );
 
         browser.update_inventory(
             &mut tree,
@@ -894,7 +895,7 @@ mod tests {
             |id| id != removed,
         );
         assert_eq!(
-            browser.selection.cursor(primary).unwrap().anchor,
+            browser.selection.cursor(primary).unwrap().anchor().copied(),
             Some(after)
         );
         assert!(browser.selection.contains(&before));

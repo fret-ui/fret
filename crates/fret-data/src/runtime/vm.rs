@@ -159,7 +159,7 @@ pub(super) trait VmInputs {
 
     /// Supplies root font size (`rem`) independently of known viewport dimensions.
     fn root_font_size(&self) -> Option<f32> {
-        self.viewport().map(|viewport| viewport.root_font_size)
+        self.viewport().map(|viewport| viewport.root_font_size())
     }
 
     fn density(&self) -> UnitScale {

@@ -291,7 +291,7 @@ impl Overlays {
 fn clip_bounds(tree: &UiTree, node: NodeId, axes: [bool; 2], viewport: Rect) -> Option<Rect> {
     match axes {
         [false, false] => None,
-        [true, true] => Some(tree.box_model(node)?.padding),
+        [true, true] => Some(tree.box_model(node)?.padding()),
         [x, y] => {
             let bounds = tree.local_bounds(node)?;
             let world = tree.world_homography(node)?;

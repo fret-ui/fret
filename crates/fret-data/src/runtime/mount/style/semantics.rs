@@ -291,13 +291,15 @@ fn numeric(
         Some(value) => value.or_else(|| baseline.map(field)),
         None => current.or(baseline).map(field),
     };
-    let value = resolve(value, |range| range.value)?;
-    let min = resolve(min, |range| range.min).unwrap_or(0.0);
-    let max = resolve(max, |range| range.max).unwrap_or(100.0);
-    (min <= max).then(|| SemanticsNumeric {
-        value: value.clamp(min, max),
-        min,
-        max,
-        step: current.or(baseline).map_or(0.0, |range| range.step),
+    let value = resolve(value, |range| range.value())?;
+    let min = resolve(min, |range| range.min()).unwrap_or(0.0);
+    let max = resolve(max, |range| range.max()).unwrap_or(100.0);
+    (min <= max).then(|| {
+        SemanticsNumeric::new(
+            value.clamp(min, max),
+            min,
+            max,
+            current.or(baseline).map_or(0.0, |range| range.step()),
+        )
     })
 }

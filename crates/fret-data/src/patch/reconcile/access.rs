@@ -69,7 +69,7 @@ impl MountedBundle {
 
     /// Checks the captured occupant immediately before routing a deferred operation.
     pub fn accepts_virtual_row_lease(&self, tree: &UiTree, lease: VirtualRowLease) -> bool {
-        self.virtual_row_lease(tree, lease.occupant().node) == Some(lease)
+        self.virtual_row_lease(tree, lease.occupant().node()) == Some(lease)
     }
 
     /// Captures the current occupant owning an endpoint, such as an editor or drop target.

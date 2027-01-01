@@ -47,10 +47,8 @@ export component Main() {
         tree.set_texture_asset_resource(
             node,
             Some(uri.as_str()),
-            TextureResource {
-                resolution: Some(TextureResolution::Loading),
-                ..Default::default()
-            },
+            TextureResource::default()
+                .with(|resource| resource.resolution = Some(TextureResolution::Loading)),
         )
         .unwrap();
         let target = store.path(&format!("$asset::{uri}"));
@@ -216,10 +214,8 @@ export component Main() {
             tree.set_texture_asset_resource(
                 node,
                 Some(uri.as_str()),
-                TextureResource {
-                    resolution: Some(TextureResolution::Loading),
-                    ..Default::default()
-                },
+                TextureResource::default()
+                    .with(|resource| resource.resolution = Some(TextureResolution::Loading)),
             )
             .unwrap();
             let target = store.path(&format!("$asset::{uri}"));

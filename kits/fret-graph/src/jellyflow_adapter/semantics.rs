@@ -91,10 +91,10 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
 
     fn can_label_child(&self, tree: &UiTree, child: NodeId) -> bool {
         self.is_live(tree)
-            && child != self.pane.node
+            && child != self.pane.node()
             && admits_label(tree, child)
             && std::iter::successors(tree.parent(child), |&node| tree.parent(node))
-                .any(|node| node == self.pane.node)
+                .any(|node| node == self.pane.node())
     }
 
     pub(super) fn announce_selection(&self, tree: &mut UiTree, events: &[CanvasEvent]) {
@@ -102,8 +102,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             .iter()
             .any(|event| matches!(event, CanvasEvent::SelectionChanged { .. }))
             || !self.is_live(tree)
-            || !admits_label(tree, self.pane.node)
-            || std::iter::successors(Some(self.pane.node), |&node| tree.parent(node))
+            || !admits_label(tree, self.pane.node())
+            || std::iter::successors(Some(self.pane.node()), |&node| tree.parent(node))
                 .any(|node| tree.semantic_flags(node).contains(SemanticsFlags::LIVE_OFF))
         {
             return;

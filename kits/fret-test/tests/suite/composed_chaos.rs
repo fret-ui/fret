@@ -637,7 +637,7 @@ fn toast_timer(ui: &FretTester, deck: ControlId) -> ToastTimer {
 
 fn assert_wake(ui: &FretTester, demand: WakeDemand) {
     let now = u64::try_from(ui.elapsed().as_nanos()).unwrap();
-    assert_eq!(ui.tree.surface_wake_demand(ui.root(), now).demand, demand);
+    assert_eq!(ui.tree.surface_wake_demand(ui.root(), now).demand(), demand);
 }
 
 fn modal_and_toast(tag: &str) {

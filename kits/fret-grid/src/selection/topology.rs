@@ -239,7 +239,7 @@ impl CollectionTopology<RowKey> for Items<'_> {
         }) = self.live
         {
             if let Some(occupant) = slots.item_occupant(tree, key, location.place) {
-                let node = occupant.node;
+                let node = occupant.node();
                 let semantics = tree.semantic_flags(node);
                 flags.set(
                     ItemEligibility::VISIBLE,

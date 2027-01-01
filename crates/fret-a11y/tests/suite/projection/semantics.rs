@@ -500,10 +500,7 @@ fn explicit_column_counts_survive_empty_or_unmounted_rows() {
         replay(&mut consumer, projection.update(&mut tree, root));
         assert_eq!(columns(&consumer), Some(8));
 
-        let mut semantic = ControlSemantics {
-            role,
-            ..Default::default()
-        };
+        let mut semantic = ControlSemantics::default().with(|semantics| semantics.role = role);
         semantic.properties_mut().column_count = Some(10);
         tree.set_control_semantics(table, Some(semantic));
         assert!(tree.remove_subtree(row));
@@ -535,11 +532,10 @@ fn button_press_state_is_explicit_in_consumer_replay() {
     let set_pressed = |tree: &mut UiTree, pressed: Option<bool>| {
         tree.set_control_semantics(
             toggle,
-            Some(ControlSemantics {
-                role: R::Button,
-                pressed,
-                ..Default::default()
-            }),
+            Some(ControlSemantics::default().with(|semantics| {
+                semantics.role = R::Button;
+                semantics.pressed = pressed;
+            })),
         );
     };
     let projected = |consumer: &Tree, id| {
@@ -694,12 +690,9 @@ fn editable_spin_button_preserves_explicit_value_text_and_numeric_value() {
         tree.node_mut(editor)
             .unwrap()
             .set_semantics(Some(SemanticsNode::new(R::SpinButton).with(|sem| {
-                sem.numeric = Some(fret_core::semantics::SemanticsNumeric {
-                    value: 12.0,
-                    min: 0.0,
-                    max: 24.0,
-                    step: 1.0,
-                });
+                sem.numeric = Some(fret_core::semantics::SemanticsNumeric::new(
+                    12.0, 0.0, 24.0, 1.0,
+                ));
                 sem.properties_mut().valuetext = value.map(Into::into);
             })))
             .unwrap();
@@ -769,7 +762,7 @@ fn flat_tree_item_keeps_model_metadata_and_rejects_a_recycled_disclosure_id() {
     };
     assert!(matches!(
         projection.bridge.action(&mut tree, request.clone()),
-        ActionResult::Widget(request) if request.target == row && request.action == A::EXPAND
+        ActionResult::Widget(request) if request.target() == row && request.action() == A::EXPAND
     ));
 
     tree.retire_occupant(row).unwrap();
@@ -896,18 +889,18 @@ fn password_recovers_controller_and_feedback_relations_after_privacy_changes() {
         .unwrap();
     tree.set_control_semantics(
         password,
-        Some(ControlSemantics {
-            role: R::TextInput,
-            labelled_by: Some(label),
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| {
+            semantics.role = R::TextInput;
+            semantics.labelled_by = Some(label);
+        })),
     );
     tree.set_control_semantic_feedback(
         password,
-        Some(ControlSemantics {
-            additional_descriptions: [label].into_iter().collect(),
-            ..Default::default()
-        }),
+        Some(
+            ControlSemantics::default().with(|semantics| {
+                semantics.additional_descriptions = [label].into_iter().collect()
+            }),
+        ),
     );
     let mut projection = Projection::new(TreeId::ROOT);
     for hidden in [true, false, true, false] {

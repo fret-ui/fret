@@ -184,9 +184,9 @@ impl Scene {
         let controls = self
             .base
             .surface_timer_wake_demand(&self.tree, self.root(), now)
-            .demand;
+            .demand();
         assert_eq!(
-            self.tree.surface_wake_demand(self.root(), now).demand,
+            self.tree.surface_wake_demand(self.root(), now).demand(),
             controls
         );
         controls
@@ -463,17 +463,16 @@ fn both_root_orders_share_one_clock_and_each_surface_publishes_its_own_wake() {
         for node in [b, hidden] {
             scene.tree.set_animation(
                 node,
-                Some(Animation {
-                    iterations: AnimationIterations::Infinite,
-                    tracks: vec![
+                Some(Animation::default().with(|animation| {
+                    animation.iterations = AnimationIterations::Infinite;
+                    animation.tracks = vec![
                         KeyframeTrack::new(
                             MotionProperty::Opacity,
                             vec![(0.0, 0.0.into()), (1.0, 1.0.into())],
                         )
                         .unwrap(),
-                    ],
-                    ..Default::default()
-                }),
+                    ];
+                })),
             );
         }
         let deck = scene.control("deck");
@@ -517,7 +516,7 @@ fn both_root_orders_share_one_clock_and_each_surface_publishes_its_own_wake() {
                     WakeDemand::Parked
                 };
                 assert_eq!(frame.motion_busy, root == b);
-                assert_eq!(scene.tree.surface_wake_demand(root, now).demand, expected);
+                assert_eq!(scene.tree.surface_wake_demand(root, now).demand(), expected);
                 decisions.push((epoch, root, expected));
                 assert_eq!(scene.tree.animation_tick_count(), ticks + epoch);
                 assert_eq!(scene.base.frame_counter(), base_frame + epoch);
@@ -727,9 +726,9 @@ fn transformed_tab_indicator_tracks_an_animated_header_without_layout() {
     scene.tree.set_observer(Some(probe.clone()));
     scene.tree.set_animation(
         header,
-        Some(Animation {
-            duration: 1.0,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 1.0;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::TranslateX,
                     vec![(0.0, 0.0.into()), (1.0, 80.0.into())],
@@ -740,9 +739,8 @@ fn transformed_tab_indicator_tracks_an_animated_header_without_layout() {
                     vec![(0.0, 1.0.into()), (1.0, 1.5.into())],
                 )
                 .unwrap(),
-            ],
-            ..Default::default()
-        }),
+            ];
+        })),
     );
     for epoch in 2..=5 {
         probe.dirty_flags.store(0, Ordering::Relaxed);
@@ -1088,12 +1086,12 @@ fn accessibility_tab_selection_replaces_the_rejected_draft_for_another_occupant(
     assert!(scene.actions().is_empty());
 
     assert!(scene.tree.set_accessibility_focus(root, c));
-    let focus = SemanticActionRequest {
-        target: c,
-        semantics_id: scene.tree.semantics_id(c),
-        action: SemanticsActions::FOCUS,
-        numeric: None,
-    };
+    let focus = SemanticActionRequest::from_parts(
+        c,
+        SemanticsActions::FOCUS,
+        scene.tree.semantics_id(c),
+        None,
+    );
     let dispatch = |scene: &mut Scene| {
         scene.base.dispatch_semantic_detailed(
             &mut scene.tree,

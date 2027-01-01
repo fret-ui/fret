@@ -4038,8 +4038,8 @@ fn validate_virtual_extent_length(
     if !has_viewport || environment.is_some() {
         let viewport = environment.map(|env| env.viewport);
         let root_font_size = Some(environment.map_or_else(
-            || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
-            |env| env.viewport.root_font_size,
+            || fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size(),
+            |env| env.viewport.root_font_size(),
         ));
         let density = vm::UnitScale::new(environment, factor);
         let pixels = length

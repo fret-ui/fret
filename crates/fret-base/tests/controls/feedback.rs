@@ -553,11 +553,11 @@ impl Harness {
                 deadline_ns: NOW + ms * 1_000_000,
             }
         });
-        assert_eq!(self.tree.surface_wake_demand(root, NOW).demand, expected);
+        assert_eq!(self.tree.surface_wake_demand(root, NOW).demand(), expected);
         assert_eq!(
             self.runtime
                 .surface_timer_wake_demand(&self.tree, root, NOW)
-                .demand,
+                .demand(),
             expected
         );
     }
@@ -1082,8 +1082,8 @@ fn toast_deck_is_bounded_and_resumes_timers_without_reusing_live_identity() {
         let urgent_card = ui.toast(viewport, urgent).node().unwrap();
         let action_card = ui.toast(viewport, actionable).node().unwrap();
         assert_eq!(action_card, front);
-        assert_ne!(ui.tree.semantics_id(dismiss_first), stale.semantics_id);
-        assert_eq!(ui.tree.node_for_semantics_id(stale.semantics_id), None);
+        assert_ne!(ui.tree.semantics_id(dismiss_first), stale.semantics_id());
+        assert_eq!(ui.tree.node_for_semantics_id(stale.semantics_id()), None);
         assert!(
             ui.runtime
                 .dispatch_semantic(&mut ui.tree, &mut ui.store, root, SeatId::PRIMARY, stale)
@@ -1326,7 +1326,7 @@ export component Main() {
         assert_eq!(ui.tree.semantics_id(dismiss), identity);
         let _ = ui.tree.tick_animations(0.06);
         ui.advance(60);
-        assert_eq!(ui.tree.node_for_semantics_id(stale.semantics_id), None);
+        assert_eq!(ui.tree.node_for_semantics_id(stale.semantics_id()), None);
         assert!(!ui.tree.pseudo_state(slot).contains(PseudoState::EXITING));
         assert_eq!(ui.toast(viewport, replacement).node(), Some(slot));
         assert_eq!(ui.tree.state_attr(slot, "data-tone"), None);
@@ -1364,7 +1364,7 @@ fn meter_projects_clamped_range_and_thresholds_without_edit_semantics() {
         let semantics = ui.tree.semantic_node(meter).unwrap();
         let numeric = semantics.numeric.unwrap();
         assert_eq!(
-            (numeric.value, numeric.min, numeric.max),
+            (numeric.value(), numeric.min(), numeric.max()),
             (100.0, 0.0, 100.0)
         );
         assert!(

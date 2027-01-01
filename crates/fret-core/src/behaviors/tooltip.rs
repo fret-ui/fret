@@ -25,19 +25,67 @@ fn seconds_to_ns(seconds: f32) -> u64 {
 /// A retained content subtree and its hover timing in seconds and logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tooltip {
-    /// Retained root presented when the tooltip is shown.
-    pub content: NodeId,
-    /// Hover time in seconds before a cold tooltip appears.
-    pub dwell_seconds: f32,
-    /// Pointer travel in logical pixels allowed during the hover dwell.
-    pub jitter: f32,
-    /// Positioning relative to the tooltip anchor.
-    pub placement: Placement,
-    /// Lets pointer input reach the tooltip and preserves hover during travel from the anchor.
-    pub interactive: bool,
+    pub(crate) content: NodeId,
+    pub(crate) dwell_seconds: f32,
+    pub(crate) jitter: f32,
+    pub(crate) placement: Placement,
+    pub(crate) interactive: bool,
 }
 
 impl Tooltip {
+    /// Retained root presented when the tooltip is shown.
+    pub const fn content(&self) -> NodeId {
+        self.content
+    }
+
+    /// Hover time in seconds before a cold tooltip appears.
+    pub const fn dwell_seconds(&self) -> f32 {
+        self.dwell_seconds
+    }
+
+    /// Pointer travel in logical pixels allowed during the hover dwell.
+    pub const fn jitter(&self) -> f32 {
+        self.jitter
+    }
+
+    /// Positioning relative to the tooltip anchor.
+    pub const fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    /// Lets pointer input reach the tooltip and preserves hover during travel from the anchor.
+    pub const fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// Sets the hover delay in seconds for a cold tooltip.
+    #[must_use]
+    pub const fn with_dwell_seconds(mut self, dwell_seconds: f32) -> Self {
+        self.dwell_seconds = dwell_seconds;
+        self
+    }
+
+    /// Sets the allowed pointer travel during hover in logical pixels.
+    #[must_use]
+    pub const fn with_jitter(mut self, jitter: f32) -> Self {
+        self.jitter = jitter;
+        self
+    }
+
+    /// Sets the placement.
+    #[must_use]
+    pub const fn with_placement(mut self, placement: Placement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Controls whether the tooltip accepts pointer input.
+    #[must_use]
+    pub const fn with_interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
     /// Creates a passive tooltip with a 0.45-second dwell and five logical pixels of hover tolerance.
     pub fn new(content: NodeId) -> Self {
         Self {

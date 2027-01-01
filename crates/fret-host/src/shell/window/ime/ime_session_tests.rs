@@ -58,7 +58,7 @@ fn settle(cache: &mut ImeCache, ui: &HostedSurface, text: &mut TextLayoutCache) 
 
 fn enable(cache: &mut ImeCache, ui: &mut HostedSurface) -> ImeSessionStamp {
     let stamp = cache.admit_event(SURFACE, ui, &Ime::Enabled).unwrap();
-    builtin::resume(ui, stamp.occupant.node);
+    builtin::resume(ui, stamp.occupant.node());
     stamp
 }
 
@@ -1239,7 +1239,7 @@ fn platform_ime_handoff_drains_the_retired_editor_before_enabling_the_next() {
         platform.ime.borrow_mut().drain(..).next(),
         Some(ImeUpdate::Enable(_))
     ));
-    assert_eq!(enable(&mut cache, &mut ui).occupant.node, first);
+    assert_eq!(enable(&mut cache, &mut ui).occupant.node(), first);
 
     assert!(ui.tree.set_focus_in(ui.root, next));
     assert!(cache.validate_target(Some((SURFACE, &mut ui)), |update| {
@@ -1262,7 +1262,7 @@ fn platform_ime_handoff_drains_the_retired_editor_before_enabling_the_next() {
             ImeUpdate::Surrounding { .. }
         ]
     ));
-    assert_eq!(enable(&mut cache, &mut ui).occupant.node, next);
+    assert_eq!(enable(&mut cache, &mut ui).occupant.node(), next);
 }
 
 #[test]
@@ -1321,7 +1321,7 @@ fn native_ime_rejects_passwords_including_after_switching_from_a_public_editor()
             .iter()
             .any(|update| matches!(update, ImeUpdate::Enable(_)))
     );
-    assert_eq!(enable(&mut cache, &mut ui).occupant.node, public);
+    assert_eq!(enable(&mut cache, &mut ui).occupant.node(), public);
 }
 
 #[test]
@@ -1472,7 +1472,7 @@ fn changing_editors_and_refocusing_retires_admitted_and_unstamped_commits() {
         assert!(cache.admit_event(SURFACE, &ui, &late_preedit).is_none());
         assert!(cache.admit_event(SURFACE, &ui, &late).is_none());
         let stamp = enable(&mut cache, &mut ui);
-        assert_eq!(stamp.occupant.node, target);
+        assert_eq!(stamp.occupant.node(), target);
         assert_ne!(cache.stamp(SURFACE, &ui), Some(initial));
     }
 
@@ -1518,7 +1518,7 @@ fn failed_disable_fences_old_events_until_retry_and_drain() {
         Some(ImeUpdate::Enable(_))
     ));
     assert!(cache.admit_event(SURFACE, &ui, &late).is_none());
-    assert_eq!(enable(&mut cache, &mut ui).occupant.node, second);
+    assert_eq!(enable(&mut cache, &mut ui).occupant.node(), second);
 }
 
 #[test]
@@ -1562,7 +1562,7 @@ fn initial_enable_failure_wakes_an_idle_editor_and_blur_cancels_the_retry() {
         Some(ImeUpdate::Enable(_))
     ));
     assert_eq!(cache.enable_wake(due, || unreachable!()), None);
-    assert_eq!(enable(&mut cache, &mut ui).occupant.node, first);
+    assert_eq!(enable(&mut cache, &mut ui).occupant.node(), first);
 
     assert!(cache.admit_event(SURFACE, &ui, &Ime::Disabled).is_some());
     platform.fail_ime_enable.set(true);
@@ -1610,8 +1610,8 @@ fn recycled_editor_slot_rejects_its_previous_occupants_commit() {
     assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "first");
 
     let current = enable(&mut cache, &mut ui);
-    assert_eq!(current.occupant.node, initial.occupant.node);
-    assert_ne!(current.occupant.epoch, initial.occupant.epoch);
+    assert_eq!(current.occupant.node(), initial.occupant.node());
+    assert_ne!(current.occupant.epoch(), initial.occupant.epoch());
     assert!(current.ime_session_epoch > initial.ime_session_epoch);
     assert_ne!(cache.stamp(SURFACE, &ui), Some(initial));
     let fresh = Ime::Commit("replacement".into());
@@ -1764,7 +1764,7 @@ fn custom_editor_ime_target_admits_cjk_composition_commit_cancel_and_focus_hando
     }));
 
     let stamp = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
-    assert_eq!(stamp.occupant.node, slot);
+    assert_eq!(stamp.occupant.node(), slot);
     assert_eq!(
         cache.admit_event(SURFACE, &ui, &Ime::Preedit("nihao".into(), Some((0, 5)))),
         Some(stamp)

@@ -33,7 +33,7 @@ fn slider_projects_the_canonical_receipt_before_store_readback() {
             .unwrap()
             .numeric
             .unwrap()
-            .value,
+            .value(),
         25.0
     );
     let _ = ui.runtime.take_delta();
@@ -65,7 +65,7 @@ fn slider_collision_modes_keep_the_gap_and_one_host_transaction() {
             .numeric
             .unwrap();
         assert_eq!(
-            first.max,
+            first.max(),
             match mode {
                 "none" => 40.0,
                 "push" => 80.0,
@@ -172,7 +172,7 @@ fn slider_collisions_respect_protected_peers_across_input_routes() {
                         .unwrap()
                         .numeric
                         .unwrap();
-                    assert_eq!(numeric.max, 40.0);
+                    assert_eq!(numeric.max(), 40.0);
                 }
                 assert_eq!(ui.tree.focused(), Some(ui.node("peg-a")));
                 assert_eq!(
@@ -181,7 +181,7 @@ fn slider_collisions_respect_protected_peers_across_input_routes() {
                         .unwrap()
                         .numeric
                         .unwrap()
-                        .value,
+                        .value(),
                     50.0
                 );
             }
@@ -462,7 +462,7 @@ fn slider_keyboard_semantics_and_cancel_share_the_authored_thumbs() {
     for (thumb, value) in [("peg-a", 0.0), ("peg-b", 50.0), ("peg-c", 100.0)] {
         let node = ui.tree.semantic_node(ui.node(thumb)).unwrap();
         assert_eq!(node.role, SemanticsRole::Slider);
-        assert_eq!(node.numeric.unwrap().value, value);
+        assert_eq!(node.numeric.unwrap().value(), value);
     }
     ui.focus("peg-b");
     assert!(ui.key(KeyCode::Arrow(NavDirection::Right), Modifiers::default()));

@@ -130,28 +130,19 @@ fn query_crosses_breakpoint_in_preorder_and_reveals_hidden_subscribers() {
     );
     let item = child(&mut tree, group, fixed(30., 20.));
     let tail = child(&mut tree, host, fixed(20., 20.));
-    let rule = |target, layout| ContainerQueryRule {
-        breakpoint: 0,
-        priority: 0,
-        target,
-        layout,
-    };
+    let rule = |target, layout| ContainerQueryRule::new(0, target, 0, layout);
     tree.set_container_query_scope(
         host,
-        Some(ContainerQueryScope {
-            breakpoints: vec![ContainerBreakpoint {
-                predicate: ContainerPredicate {
-                    axis: LayoutAxis::X,
-                    comparison: ContainerComparison::AtLeast,
-                    threshold: 150.,
-                },
-                and: Some(ContainerPredicate {
-                    axis: LayoutAxis::Y,
-                    comparison: ContainerComparison::AtLeast,
-                    threshold: 60.,
-                }),
-            }],
-            rules: vec![
+        Some(ContainerQueryScope::new(
+            vec![ContainerBreakpoint::new(
+                ContainerPredicate::new(LayoutAxis::X, ContainerComparison::AtLeast, 150.),
+                Some(ContainerPredicate::new(
+                    LayoutAxis::Y,
+                    ContainerComparison::AtLeast,
+                    60.,
+                )),
+            )],
+            vec![
                 rule(
                     item,
                     query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(45.)))),
@@ -162,7 +153,7 @@ fn query_crosses_breakpoint_in_preorder_and_reveals_hidden_subscribers() {
                 ),
                 rule(host, query_layout(|layout| layout.gap = Some(Px(9.)))),
             ],
-        }),
+        )),
     )
     .unwrap();
     for (width, active) in [
@@ -202,23 +193,16 @@ fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
         ),
     );
     let item = child(&mut tree, nested, fixed(12., 10.));
-    let scope = |threshold, rules| ContainerQueryScope {
-        breakpoints: vec![ContainerBreakpoint {
-            predicate: ContainerPredicate {
-                axis: LayoutAxis::X,
-                comparison: ContainerComparison::AtLeast,
-                threshold,
-            },
-            and: None,
-        }],
-        rules,
+    let scope = |threshold, rules| {
+        ContainerQueryScope::new(
+            vec![ContainerBreakpoint::new(
+                ContainerPredicate::new(LayoutAxis::X, ContainerComparison::AtLeast, threshold),
+                None,
+            )],
+            rules,
+        )
     };
-    let rule = |target, layout| ContainerQueryRule {
-        breakpoint: 0,
-        priority: 0,
-        target,
-        layout,
-    };
+    let rule = |target, layout| ContainerQueryRule::new(0, target, 0, layout);
     tree.set_container_query_scope(
         nested,
         Some(scope(
@@ -324,7 +308,7 @@ fn self_query_padding_does_not_oscillate_the_host_breakpoint() {
             );
             let shift = if active == 1 { 70. } else { 0. };
             assert_eq!(geometry(&tree, item).x, shift);
-            assert_eq!(tree.layout_box_model(host).unwrap().content.x, shift);
+            assert_eq!(tree.layout_box_model(host).unwrap().content().x, shift);
         }
     }
 }

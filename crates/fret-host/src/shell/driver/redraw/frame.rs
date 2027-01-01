@@ -223,7 +223,7 @@ pub(super) fn redraw_after_frame(
         || policy == RedrawPolicy::Continuous
         || frame.motion_busy
         || ui.tree.has_active_animations()
-        || ui.wake_demand(0).demand == WakeDemand::ContinuousFrame
+        || ui.wake_demand(0).demand() == WakeDemand::ContinuousFrame
 }
 
 impl<A: HostApp> Driver<A> {

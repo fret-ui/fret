@@ -348,17 +348,17 @@ impl SemanticTarget {
         seat: SeatId,
         windows: &VirtualWindows,
     ) -> Option<SemanticFocus> {
-        if self.surface.node != surface
+        if self.surface.node() != surface
             || !self.surface.is_live_in(tree)
             || !self.occupant.is_live_in(tree)
             || !tree.window_has_focus(surface)
-            || !windows.allows_path(tree, self.occupant.node)
+            || !windows.allows_path(tree, self.occupant.node())
         {
             return None;
         }
         let mut semantics = tree.semantics_projection();
         let scope = SemanticPresentation::new(tree, surface, &mut semantics);
-        let id = self.occupant.node;
+        let id = self.occupant.node();
         (scope
             .target(tree, id, &mut semantics)?
             .same_presentation(self))
@@ -420,11 +420,8 @@ fn apply_focus_for_seat(
         && tree
             .control_semantics(id)
             .is_some_and(|control| control.role == SemanticsRole::Tab))
-    .then(|| SemanticActionRequest {
-        target: id,
-        semantics_id: tree.semantics_id(id),
-        action: SemanticsActions::FOCUS,
-        numeric: None,
+    .then(|| {
+        SemanticActionRequest::from_parts(id, SemanticsActions::FOCUS, tree.semantics_id(id), None)
     });
     Some(SemanticFocus { surface, widget })
 }

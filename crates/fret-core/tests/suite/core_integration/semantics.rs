@@ -77,15 +77,13 @@ fn authored_metadata_survives_resolution_and_changes_the_semantic_fingerprint() 
 fn single_target_semantics_reuses_storage_and_notifies_only_real_changes() {
     let mut tree = UiTree::new();
     let [handle, first, second] = [(); 3].map(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
-    let projection = |value| ControlSemantics {
-        role: R::Splitter,
-        numeric: Some(fret_core::semantics::SemanticsNumeric {
-            min: 0.,
-            max: 100.,
-            step: 1.,
-            value,
-        }),
-        ..Default::default()
+    let projection = |value| {
+        ControlSemantics::default().with(|options| {
+            options.role = R::Splitter;
+            options.numeric = Some(fret_core::semantics::SemanticsNumeric::new(
+                value, 0., 100., 1.,
+            ));
+        })
     };
     let mut cursor = tree.subscribe_a11y();
     // Warm the opt-in accessibility history through a full rotation, including
@@ -114,7 +112,7 @@ fn single_target_semantics_reuses_storage_and_notifies_only_real_changes() {
         assert_eq!(stats.bytes_total, 0);
         let actual = tree.control_semantics(handle).unwrap();
         assert_eq!(actual.controls.as_slice(), target.as_slice());
-        assert_eq!(actual.numeric.unwrap().value, value);
+        assert_eq!(actual.numeric.unwrap().value(), value);
         assert!(
             cursor
                 .changes(&tree)
@@ -141,10 +139,11 @@ fn descriptions_compose_and_retire_independently_of_primary_semantics() {
             node.set_labelled_by_targets([description, tooltip, tooltip]);
         })))
         .unwrap();
-    let controller = || ControlSemantics {
-        role: R::TextInput,
-        additional_descriptions: [error, description].into_iter().collect(),
-        ..Default::default()
+    let controller = || {
+        ControlSemantics::default().with(|semantics| {
+            semantics.role = R::TextInput;
+            semantics.additional_descriptions = [error, description].into_iter().collect();
+        })
     };
     tree.set_control_semantics(editor, Some(controller()));
     tree.set_control_description_anchor(tooltip, Some(editor));
@@ -173,9 +172,9 @@ fn descriptions_compose_and_retire_independently_of_primary_semantics() {
     let resolved = &snapshot
         .nodes()
         .iter()
-        .find(|node| node.id == editor)
+        .find(|node| node.id() == editor)
         .unwrap()
-        .semantics;
+        .semantics();
     assert_eq!(resolved.described_by, Some(error));
     assert!(
         resolved
@@ -218,18 +217,16 @@ fn validation_feedback_composes_with_the_focus_owners_semantics() {
         tree.spawn_child(root, NodeKind::Box, NodeStyle::default())
             .unwrap()
     });
-    let mut projection = ControlSemantics {
-        role: R::ComboBox,
-        actions: A::ACTIVATE,
-        described_by: Some(own_hint),
-        ..Default::default()
-    };
+    let mut projection = ControlSemantics::default().with(|semantics| {
+        semantics.role = R::ComboBox;
+        semantics.actions = A::ACTIVATE;
+        semantics.described_by = Some(own_hint);
+    });
     tree.set_control_semantics(editor, Some(projection.clone()));
-    let mut feedback = ControlSemantics {
-        additional_descriptions: [field_hint, error].into_iter().collect(),
-        state: PseudoState::INVALID,
-        ..Default::default()
-    };
+    let mut feedback = ControlSemantics::default().with(|semantics| {
+        semantics.additional_descriptions = [field_hint, error].into_iter().collect();
+        semantics.state = PseudoState::INVALID;
+    });
     feedback.properties_mut().required = Some(true);
     feedback.properties_mut().error_message = Some(error);
     tree.set_control_semantic_feedback(editor, Some(feedback));
@@ -277,9 +274,9 @@ fn public_snapshots_clear_validation_links_to_private_targets() {
         tree.snapshot(SnapshotMode::Public)
             .into_nodes()
             .into_iter()
-            .find(|node| node.id == control)
+            .find(|node| node.id() == control)
             .unwrap()
-            .semantics
+            .into_semantics()
     };
     assert_eq!(
         snapshot(&tree).properties.unwrap().error_message,
@@ -718,7 +715,7 @@ fn announcement_history_is_bounded_per_surface_and_leaves_node_state_untouched()
         let message = index.to_string();
         tree.announce(first, &message, LiveRegion::Polite);
         let [announcement]: [LiveAnnouncement; 1] = fast.pull(&tree).try_into().unwrap();
-        assert_eq!(announcement.text, message);
+        assert_eq!(announcement.text(), message);
     }
     let mut late = tree.subscribe_a11y_announcements(first);
     assert!(late.pull(&tree).is_empty());
@@ -727,13 +724,13 @@ fn announcement_history_is_bounded_per_surface_and_leaves_node_state_untouched()
     let latest = lagged.pull(&tree);
     assert_eq!(latest.len(), 32);
     for (announcement, index) in latest.iter().zip(8..40) {
-        assert_eq!(announcement.text, index.to_string());
+        assert_eq!(announcement.text(), index.to_string());
     }
     assert!(lagged.pull(&tree).is_empty());
     let other = other.pull(&tree);
     assert_eq!(other.len(), 1);
-    assert_eq!(other[0].text, "Unrelated surface");
-    assert_eq!(other[0].priority, LiveRegion::Assertive);
+    assert_eq!(other[0].text(), "Unrelated surface");
+    assert_eq!(other[0].priority(), LiveRegion::Assertive);
     assert!(!node_cursor.has_pending(&tree));
     assert!(tree.dirty_nodes().is_empty());
     assert_eq!(
@@ -767,7 +764,7 @@ fn announcements_discard_private_hidden_and_recycled_surface_messages() {
     tree.rotate_semantic_ids(surface);
     assert!(cursor.pull(&tree).is_empty());
     tree.announce(surface, "After identity rotation", LiveRegion::Assertive);
-    assert_eq!(cursor.pull(&tree)[0].text, "After identity rotation");
+    assert_eq!(cursor.pull(&tree)[0].text(), "After identity rotation");
     drop(cursor);
     assert_eq!(
         measure(|| tree.announce(
@@ -805,9 +802,9 @@ fn inherited_hidden_headers_and_parents_leave_no_snapshot_relations() {
         let sem = &snapshot
             .nodes()
             .iter()
-            .find(|n| n.id == cell)
+            .find(|n| n.id() == cell)
             .unwrap()
-            .semantics;
+            .semantics();
         for node in [sem, &tree.semantic_node(cell).unwrap()] {
             assert_eq!(
                 node.column_header_targets().next(),
@@ -840,10 +837,7 @@ fn display_contents_click_keeps_button_semantics_unless_controller_suppresses_de
     let mut cursor = tree.subscribe_a11y();
     tree.set_control_semantics(
         wrapper,
-        Some(ControlSemantics {
-            role: R::Box,
-            ..Default::default()
-        }),
+        Some(ControlSemantics::default().with(|semantics| semantics.role = R::Box)),
     );
     tree.set_control_suppress_default_click(wrapper, true);
     assert!(

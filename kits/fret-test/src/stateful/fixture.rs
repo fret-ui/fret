@@ -157,7 +157,7 @@ pub(super) fn assert_no_timers(ui: &FretTester) {
     assert_eq!(
         ui.base
             .surface_timer_wake_demand(&ui.tree, root, now)
-            .demand,
+            .demand(),
         WakeDemand::Parked
     );
 }

@@ -640,12 +640,12 @@ impl SamplingSession {
                 tree.layer_open_generation(layer) == Some(generation)
             })
             && !tree
-                .semantic_flags(self.picker.node)
+                .semantic_flags(self.picker.node())
                 .intersects(SemanticsFlags::READ_ONLY | SemanticsFlags::DISABLED)
             && tree.can_interact_for_seat(
-                self.surface.node,
+                self.surface.node(),
                 self.seat.seat,
-                self.plane.node,
+                self.plane.node(),
                 Interaction::Edit,
             )
     }
@@ -1399,12 +1399,12 @@ impl ColorPickerController {
             || !self.parts.live(tree, store)
             || self.has_active_edit()
             || surface != tree.interaction_root(self.parts.root)
-            || request.semantics_id != tree.semantics_id(request.target)
-            || !matches!(request.action, A::INCREMENT | A::DECREMENT | A::SET_VALUE)
+            || request.semantics_id() != tree.semantics_id(request.target())
+            || !matches!(request.action(), A::INCREMENT | A::DECREMENT | A::SET_VALUE)
         {
             return Ok(false);
         }
-        let target = request.target;
+        let target = request.target();
         let track = self
             .parts
             .tracks
@@ -1421,16 +1421,16 @@ impl ColorPickerController {
             surface,
             tree.event_seat(),
             target,
-            request.action,
+            request.action(),
         ) {
             return Ok(false);
         }
-        let action = if request.numeric.is_some() {
+        let action = if request.numeric().is_some() {
             A::SET_VALUE
         } else {
-            request.action
+            request.action()
         };
-        let Some(value) = numeric.action_value(action, request.numeric) else {
+        let Some(value) = numeric.action_value(action, request.numeric()) else {
             return Ok(false);
         };
         let before = self.picker.working;
@@ -1452,13 +1452,12 @@ impl ColorPickerController {
             if let Some((_, numeric)) = track.slider_numeric(&self.picker) {
                 tree.set_control_semantics(
                     node,
-                    Some(ControlSemantics {
-                        role: SemanticsRole::Slider,
-                        actions: A::INCREMENT | A::DECREMENT | A::SET_VALUE,
-                        orientation: Some(Orientation::Horizontal),
-                        numeric: Some(numeric),
-                        ..Default::default()
-                    }),
+                    Some(ControlSemantics::default().with(|semantics| {
+                        semantics.role = SemanticsRole::Slider;
+                        semantics.actions = A::INCREMENT | A::DECREMENT | A::SET_VALUE;
+                        semantics.orientation = Some(Orientation::Horizontal);
+                        semantics.numeric = Some(numeric);
+                    })),
                 );
             }
         }
@@ -1466,13 +1465,12 @@ impl ColorPickerController {
             tree.set_control_focus_mode(node, Some(FocusMode::Accessibility));
             tree.set_control_semantics(
                 node,
-                Some(ControlSemantics {
-                    role: SemanticsRole::SpinButton,
-                    actions: A::INCREMENT | A::DECREMENT | A::SET_VALUE,
-                    numeric: Some(axis.numeric(&self.picker)),
-                    label: Some(axis.label(&self.picker).into()),
-                    ..Default::default()
-                }),
+                Some(ControlSemantics::default().with(|semantics| {
+                    semantics.role = SemanticsRole::SpinButton;
+                    semantics.actions = A::INCREMENT | A::DECREMENT | A::SET_VALUE;
+                    semantics.numeric = Some(axis.numeric(&self.picker));
+                    semantics.label = Some(axis.label(&self.picker).into());
+                })),
             );
         }
         for &(command, node) in &self.parts.mode_buttons {
@@ -1484,11 +1482,10 @@ impl ColorPickerController {
             };
             tree.set_control_semantics(
                 node,
-                Some(ControlSemantics {
-                    role: SemanticsRole::Button,
-                    pressed: Some(pressed),
-                    ..Default::default()
-                }),
+                Some(ControlSemantics::default().with(|semantics| {
+                    semantics.role = SemanticsRole::Button;
+                    semantics.pressed = Some(pressed);
+                })),
             );
         }
     }
@@ -1562,8 +1559,8 @@ impl ColorPickerController {
                 .and_then(|stamp| stamp.edit.as_ref())
                 .and_then(|proposal| proposal.writer())
                 .unwrap_or_else(|| store.writer_authority(path));
-            if editor.node != source
-                || surface_occupant.node != surface.root
+            if editor.node() != source
+                || surface_occupant.node() != surface.root
                 || writer != WriterAuthority::MountedLocalPath(path)
             {
                 continue;
@@ -1620,7 +1617,7 @@ impl ColorPickerController {
                 || store.writer_authority(port.path) != commit.writer
                 || store.revision(port.path) != Some(revision)
                 || !tree.can_interact_for_seat(
-                    commit.surface.node,
+                    commit.surface.node(),
                     commit.seat,
                     port.node,
                     Interaction::Edit,
@@ -1808,15 +1805,15 @@ impl ColorPickerController {
                 && press.accepts_release(
                     route,
                     response.released_pointer_capture(),
-                    press.owner().node,
+                    press.owner().node(),
                 )
             {
-                if let Some([x, y]) = track_position(tree, gesture.press.owner().node, point) {
+                if let Some([x, y]) = track_position(tree, gesture.press.owner().node(), point) {
                     let _ = gesture.track.apply_point(
                         &mut self.picker,
                         x,
                         y,
-                        tree.resolved_layout_direction(gesture.press.owner().node)
+                        tree.resolved_layout_direction(gesture.press.owner().node())
                             .is_rtl(),
                     );
                 }
@@ -2134,14 +2131,14 @@ impl ColorPickerController {
         point: [f32; 2],
     ) -> Result<(), ColorSkinError> {
         let before = self.picker.working;
-        if let Some([x, y]) = track_position(tree, gesture.press.owner().node, point)
+        if let Some([x, y]) = track_position(tree, gesture.press.owner().node(), point)
             && gesture
                 .track
                 .apply_point(
                     &mut self.picker,
                     x,
                     y,
-                    tree.resolved_layout_direction(gesture.press.owner().node)
+                    tree.resolved_layout_direction(gesture.press.owner().node())
                         .is_rtl(),
                 )
                 .is_ok()
@@ -2601,12 +2598,7 @@ impl PlaneAxis {
         } else {
             (0.0, 1.0)
         };
-        SemanticsNumeric {
-            value: picker.number(self.field()),
-            min,
-            max,
-            step: 0.01,
-        }
+        SemanticsNumeric::new(picker.number(self.field()), min, max, 0.01)
     }
 }
 
@@ -2676,15 +2668,7 @@ impl Track {
     fn slider_numeric(self, picker: &ColorPicker) -> Option<(ColorNumber, SemanticsNumeric)> {
         let (field, [min, max], step) = self.slider_range()?;
         let value = picker.number(field).clamp(min, max);
-        Some((
-            field,
-            SemanticsNumeric {
-                value,
-                min,
-                max,
-                step,
-            },
-        ))
+        Some((field, SemanticsNumeric::new(value, min, max, step)))
     }
 
     fn apply_key(

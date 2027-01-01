@@ -813,7 +813,7 @@ impl DateTimeMount {
         let reset_endpoint = next
             .iter()
             .flatten()
-            .any(|part| delta.sessions_reset.contains(&part.node));
+            .any(|part| delta.sessions_reset.contains(&part.node()));
         let tracks_endpoints = matches!(self.spec.tag, "date_field" | "date_time_picker");
         if !tracks_endpoints || self.edit_parts != next || reset_endpoint {
             self.edit_parts = next;
@@ -1201,12 +1201,11 @@ impl DateTimeMount {
                         let mut projection = Projection::default();
                         projection.pseudo = pseudo;
                         projection.state = Some(if open { "open" } else { "closed" });
-                        projection.semantics = ControlSemantics {
-                            has_popup: Some(HasPopup::Grid),
-                            controls: open.then_some(grid_node).into_iter().collect(),
-                            actions: SemanticsActions::ACTIVATE,
-                            ..Default::default()
-                        };
+                        projection.semantics = ControlSemantics::default().with(|semantics| {
+                            semantics.has_popup = Some(HasPopup::Grid);
+                            semantics.controls = open.then_some(grid_node).into_iter().collect();
+                            semantics.actions = SemanticsActions::ACTIVATE;
+                        });
                         projection
                     },
                 );
@@ -1364,10 +1363,10 @@ impl DateTimeMount {
         mount: &MountedBundle,
         request: SemanticActionRequest,
     ) -> Option<CalendarTarget> {
-        if request.action != SemanticsActions::ACTIVATE || !self.valid_action(tree, request) {
+        if request.action() != SemanticsActions::ACTIVATE || !self.valid_action(tree, request) {
             return None;
         }
-        self.calendar_target(tree, store, mount, request.target)
+        self.calendar_target(tree, store, mount, request.target())
     }
 
     /// The editor text after Core has applied a text, IME commit, or paste event.
@@ -1391,7 +1390,7 @@ impl DateTimeMount {
         if !open {
             self.project_dialog_visibility(tree, dialog, false);
         }
-        let dialog = dialog.map(|dialog| dialog.node);
+        let dialog = dialog.map(|dialog| dialog.node());
         if let Some(dialog) = dialog {
             let mut semantics = semantics::date_picker_dialog();
             semantics.label = fallback_label(tree, dialog, "Choose a date");
@@ -1466,7 +1465,7 @@ impl DateTimeMount {
         if self.spec.tag != DATE_PICKER_TAG.tag
             || state.open_binding() != Some(self.edit_binding)
             || !state.is_open()
-            || attempt.root != dialog.node
+            || attempt.root != dialog.node()
             || !matches!(
                 attempt.reason,
                 DismissReason::Escape
@@ -1580,12 +1579,11 @@ impl DateTimeMount {
             tree,
             root,
             None,
-            ControlSemantics {
-                label: fallback_label(tree, root, label),
-                state,
-                owned: PseudoState::INVALID,
-                ..Default::default()
-            },
+            ControlSemantics::default().with(|semantics| {
+                semantics.label = fallback_label(tree, root, label);
+                semantics.state = state;
+                semantics.owned = PseudoState::INVALID;
+            }),
         );
     }
 
@@ -1650,7 +1648,7 @@ impl DateTimeMount {
             let (Some(occupant), Some(value)) = (occupant, value) else {
                 continue;
             };
-            let node = occupant.node;
+            let node = occupant.node();
             let mut semantics = semantics::time_segment(&value);
             semantics.label = fallback_label(tree, node, segment.label());
             if invalid && tree.focused() == Some(node) {
@@ -1965,21 +1963,21 @@ impl DateTimeMount {
         if !self.valid_picker_action(tree, request, state.edit_binding()) {
             return PickerUpdate::ignored();
         }
-        if self.parts.part(TRIGGER) == Some(request.target) && request.action == A::ACTIVATE {
+        if self.parts.part(TRIGGER) == Some(request.target()) && request.action() == A::ACTIVATE {
             return if state.is_open() {
                 state.close_popup()
             } else {
                 state.open_calendar()
             };
         }
-        if self.parts.part(INPUT) != Some(request.target) {
+        if self.parts.part(INPUT) != Some(request.target()) {
             return PickerUpdate::ignored();
         }
-        match request.action {
+        match request.action() {
             A::EDIT_TEXT => self
                 .editor_text(tree)
                 .map_or_else(PickerUpdate::ignored, |text| {
-                    if tree.focused_for_seat(tree.event_seat()) == Some(request.target) {
+                    if tree.focused_for_seat(tree.event_seat()) == Some(request.target()) {
                         state.input(text)
                     } else {
                         state.commit_semantic_text(text)
@@ -2003,14 +2001,14 @@ impl DateTimeMount {
         {
             return PickerUpdate::ignored();
         }
-        let Some(segment) = self.time_segment(tree, request.target) else {
+        let Some(segment) = self.time_segment(tree, request.target()) else {
             return PickerUpdate::ignored();
         };
         edit_time_segment(
             state,
             segment,
             request,
-            tree.focused_for_seat(tree.event_seat()) != Some(request.target),
+            tree.focused_for_seat(tree.event_seat()) != Some(request.target()),
         )
     }
 
@@ -2026,14 +2024,14 @@ impl DateTimeMount {
         {
             return PickerUpdate::ignored();
         }
-        let Some(segment) = self.date_segment(tree, request.target) else {
+        let Some(segment) = self.date_segment(tree, request.target()) else {
             return PickerUpdate::ignored();
         };
         edit_date_segment(
             state,
             segment,
             request,
-            tree.focused_for_seat(tree.event_seat()) != Some(request.target),
+            tree.focused_for_seat(tree.event_seat()) != Some(request.target()),
         )
     }
 
@@ -2054,13 +2052,13 @@ impl DateTimeMount {
         let standalone = tree
             .focused_for_seat(tree.event_seat())
             .is_none_or(|node| !self.parts.owns(tree, node));
-        if let Some(segment) = self.date_segment(tree, request.target) {
+        if let Some(segment) = self.date_segment(tree, request.target()) {
             return state.apply_date_segment(
                 |date| edit_date_segment(date, segment, request, false),
                 standalone,
             );
         }
-        if let Some(segment) = self.time_segment(tree, request.target) {
+        if let Some(segment) = self.time_segment(tree, request.target()) {
             return state.apply_time_segment(
                 |time| edit_time_segment(time, segment, request, false),
                 standalone,
@@ -2077,13 +2075,13 @@ impl DateTimeMount {
     }
 
     fn valid_action(&self, tree: &UiTree, request: SemanticActionRequest) -> bool {
-        self.parts.owns(tree, request.target)
-            && tree.semantics_id(request.target) == request.semantics_id
+        self.parts.owns(tree, request.target())
+            && tree.semantics_id(request.target()) == request.semantics_id()
             && tree.semantic_action_allowed_for_seat(
-                tree.interaction_root(request.target),
+                tree.interaction_root(request.target()),
                 tree.event_seat(),
-                request.target,
-                request.action,
+                request.target(),
+                request.action(),
             )
     }
 
@@ -2124,7 +2122,7 @@ impl DateTimeMount {
 
     fn project_dialog_visibility(&self, tree: &mut UiTree, dialog: Option<OccupantId>, open: bool) {
         // Authored layers retain their paint while Presence retires input and semantics.
-        let next = dialog.filter(|dialog| !open && !tree.layers().is_layer_root(dialog.node));
+        let next = dialog.filter(|dialog| !open && !tree.layers().is_layer_root(dialog.node()));
         let mut hidden = self
             .hidden_dialog
             .lock()
@@ -2150,7 +2148,7 @@ impl DateTimeMount {
             if let Some(trigger) = trigger {
                 let seat = tree
                     .focused_seats()
-                    .find_map(|(seat, focused)| (focused == trigger.node).then_some(seat))
+                    .find_map(|(seat, focused)| (focused == trigger.node()).then_some(seat))
                     .unwrap_or_else(|| tree.event_seat());
                 if tree.navigate_focus_for_seat(tree.interaction_root(grid), seat, grid) {
                     *focus = Some(JumpFocus {
@@ -2166,7 +2164,7 @@ impl DateTimeMount {
                 .focused_for_seat(previous.seat)
                 .is_none_or(|node| node == grid)
         {
-            let node = previous.trigger.node;
+            let node = previous.trigger.node();
             let _ = tree.navigate_focus_for_seat(tree.interaction_root(node), previous.seat, node);
         }
     }
@@ -2183,9 +2181,9 @@ impl DateTimeMount {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(dialog) = dialog
-            && let Some(opening) = tree.opening_id(dialog.node)
+            && let Some(opening) = tree.opening_id(dialog.node())
             && let Some(mut layer) = tree.presentation_layer(opening)
-            && let Some(surface) = tree.layer_surface(dialog.node)
+            && let Some(surface) = tree.layer_surface(dialog.node())
         {
             let previous = layer;
             layer.managed_dismissal |= state.open_binding().is_some();
@@ -2193,13 +2191,13 @@ impl DateTimeMount {
             layer.auto_focus = true;
             let opened = !matches!(*focus, Some(DialogFocus::Layer(id)) if id == opening);
             if opened && layer.initial_focus.is_none() {
-                layer.initial_focus = dialog_grid(tree, dialog.node);
+                layer.initial_focus = dialog_grid(tree, dialog.node());
             }
             if previous != layer {
                 let _ = tree.update_open_layer(surface, layer);
             }
             if opened {
-                tree.settle_popover_autofocus(dialog.node);
+                tree.settle_popover_autofocus(dialog.node());
                 *focus = Some(DialogFocus::Layer(opening));
             }
             return;
@@ -2216,15 +2214,15 @@ impl DateTimeMount {
             if invoker.is_live_in(tree)
                 && tree.focused().is_none_or(|node| {
                     std::iter::successors(Some(node), |&node| tree.parent(node))
-                        .any(|node| node == previous.node)
+                        .any(|node| node == previous.node())
                 })
             {
-                let _ = tree.set_focus_in(tree.interaction_root(input), invoker.node);
+                let _ = tree.set_focus_in(tree.interaction_root(input), invoker.node());
             }
         }
         *focus = None;
-        if let Some(dialog) = dialog.filter(|dialog| !tree.layers().is_layer_root(dialog.node))
-            && let Some(grid) = dialog_grid(tree, dialog.node)
+        if let Some(dialog) = dialog.filter(|dialog| !tree.layers().is_layer_root(dialog.node()))
+            && let Some(grid) = dialog_grid(tree, dialog.node())
         {
             let target = self
                 .parts
@@ -2244,16 +2242,16 @@ impl DateTimeMount {
         hidden: &mut Option<OccupantId>,
         next: Option<OccupantId>,
     ) {
-        if *hidden == next || hidden.is_some_and(|previous| previous.tree != tree.id()) {
+        if *hidden == next || hidden.is_some_and(|previous| previous.tree() != tree.id()) {
             return;
         }
         if let Some(previous) = std::mem::replace(hidden, next)
             && previous.is_live_in(tree)
         {
-            tree.set_control_hidden(previous.node, false);
+            tree.set_control_hidden(previous.node(), false);
         }
         if let Some(part) = next {
-            tree.set_control_hidden(part.node, true);
+            tree.set_control_hidden(part.node(), true);
         }
     }
 
@@ -2294,11 +2292,10 @@ impl DateTimeMount {
         let mut state = PseudoState::empty();
         state.set(PseudoState::DISABLED, disabled);
         state.set(PseudoState::OPEN, open == Some(true));
-        let semantics = ControlSemantics {
-            label,
-            actions: SemanticsActions::ACTIVATE,
-            ..Default::default()
-        };
+        let semantics = ControlSemantics::default().with(|semantics| {
+            semantics.label = label;
+            semantics.actions = SemanticsActions::ACTIVATE;
+        });
         self.projector.configure_activation(
             tree,
             &self.parts,
@@ -2368,12 +2365,12 @@ fn edit_date_segment(
     commit: bool,
 ) -> PickerUpdate<Option<Date>> {
     use SemanticsActions as A;
-    match request.action {
+    match request.action() {
         A::INCREMENT | A::DECREMENT => {
-            state.step_segment(segment, request.action == A::INCREMENT, commit)
+            state.step_segment(segment, request.action() == A::INCREMENT, commit)
         }
         A::SET_VALUE => request
-            .numeric
+            .numeric()
             .filter(|value| {
                 value.fract() == 0.0
                     && (f64::from(Date::MIN.year())..=f64::from(Date::MAX.year())).contains(value)
@@ -2392,12 +2389,12 @@ fn edit_time_segment(
     commit: bool,
 ) -> PickerUpdate<Time> {
     use SemanticsActions as A;
-    match request.action {
+    match request.action() {
         A::INCREMENT | A::DECREMENT => {
-            state.step_segment(segment, request.action == A::INCREMENT, commit)
+            state.step_segment(segment, request.action() == A::INCREMENT, commit)
         }
         A::SET_VALUE => request
-            .numeric
+            .numeric()
             .filter(|value| value.fract() == 0.0 && (0.0..=59.0).contains(value))
             .map_or_else(PickerUpdate::ignored, |value| {
                 state.edit_segment_value(segment, value as i8, commit)

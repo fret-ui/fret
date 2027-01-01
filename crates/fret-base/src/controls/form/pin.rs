@@ -83,7 +83,7 @@ impl PinInput {
                 !editor.added_secret
                     && editor.occupant.is_live_in(tree)
                     && tree
-                        .semantic_flags(editor.occupant.node)
+                        .semantic_flags(editor.occupant.node())
                         .contains(SemanticsFlags::SECRET)
             })
     }
@@ -122,7 +122,7 @@ impl PinInput {
 
     fn input(&self, tree: &UiTree) -> Option<NodeId> {
         let editor = self.editor?.occupant;
-        editor.is_live_in(tree).then_some(editor.node)
+        editor.is_live_in(tree).then_some(editor.node())
     }
 
     fn input_projection(
@@ -280,7 +280,7 @@ impl PinInput {
         paste: PinPasteSnapshot,
         previous: Option<&str>,
     ) {
-        let node = paste.editor.node;
+        let node = paste.editor.node();
         let Some(edit) = tree.text_edit(node).filter(|edit| {
             self.input(tree) == Some(node)
                 && paste.editor.is_live_in(tree)
@@ -465,7 +465,7 @@ fn set_pin_secret(tree: &mut UiTree, input: NodeId, secret: bool) {
 
 pub(super) fn restore_pin_editor(tree: &mut UiTree, editor: PinEditor) {
     if editor.added_secret {
-        set_pin_secret(tree, editor.occupant.node, false);
+        set_pin_secret(tree, editor.occupant.node(), false);
     }
 }
 
@@ -500,7 +500,7 @@ impl BaseRuntime {
         }
         pin.private_editor = tree.semantic_flags(root).contains(SemanticsFlags::SECRET);
         if let Some((occupant, config)) = bound {
-            let input = occupant.node;
+            let input = occupant.node();
             let previous = previous.filter(|editor| editor.occupant == occupant);
             let authored_secret = mount
                 .active_prop(store, input, "secret")
@@ -681,7 +681,7 @@ impl BaseRuntime {
             .as_mut()
             .filter(|editor| editor.occupant.is_live_in(tree))
         {
-            let input = editor.occupant.node;
+            let input = editor.occupant.node();
             let mask = pin.mask || private;
             if mask && !tree.semantic_flags(input).contains(SemanticsFlags::SECRET) {
                 set_pin_secret(tree, input, true);
@@ -1087,7 +1087,7 @@ impl BaseRuntime {
             return;
         };
         if !queued.is_live(tree)
-            || pin.input(tree) != Some(queued.target.node)
+            || pin.input(tree) != Some(queued.target.node())
             || private
             || control.accepted_value().as_str() == Some(queued.payload.text.as_str())
         {
@@ -1101,8 +1101,8 @@ impl BaseRuntime {
             store,
             key.control(),
             EditOrigin {
-                target: queued.target.node,
-                surface: queued.surface.node,
+                target: queued.target.node(),
+                surface: queued.surface.node(),
                 seat: key.seat(),
                 source: queued.payload.source,
             },

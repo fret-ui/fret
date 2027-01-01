@@ -211,7 +211,7 @@ fn submenu_safe_corridor_tracks_flipped_geometry_and_parks_after_stall() {
         );
         if enabled {
             assert!(matches!(
-                chain.tree.surface_wake_demand(surface, 0).demand,
+                chain.tree.surface_wake_demand(surface, 0).demand(),
                 WakeDemand::OneShotDeadline { .. }
             ));
         }
@@ -223,7 +223,10 @@ fn submenu_safe_corridor_tracks_flipped_geometry_and_parks_after_stall() {
         );
         assert_eq!(chain.tree.safe_corridor_wake(surface, 110_000_000), None);
         assert_eq!(
-            chain.tree.surface_wake_demand(surface, 110_000_000).demand,
+            chain
+                .tree
+                .surface_wake_demand(surface, 110_000_000)
+                .demand(),
             WakeDemand::Parked
         );
     }
@@ -270,10 +273,9 @@ fn selecting_a_leaf_plays_each_exit_while_unmount_terminates_them() {
         for (panel, duration) in [(first, 0.25), (second, 0.5), (third, 1.0)] {
             chain.tree.set_exit_animation(
                 panel,
-                Some(Arc::new(Animation {
-                    duration,
-                    ..Animation::default()
-                })),
+                Some(Arc::new(
+                    Animation::default().with(|animation| animation.duration = duration),
+                )),
             );
         }
         chain.activate("leaf");

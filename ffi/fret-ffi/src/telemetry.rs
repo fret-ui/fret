@@ -161,7 +161,7 @@ impl TelemetryBindings {
         self.bindings.iter().flatten().any(|binding| {
             binding.occupant == target
                 && binding.occupant.is_live_in(tree)
-                && !tree.is_exiting_snapshot(binding.occupant.node)
+                && !tree.is_exiting_snapshot(binding.occupant.node())
         })
     }
 
@@ -173,7 +173,7 @@ impl TelemetryBindings {
         for slot in &mut self.bindings {
             if let Some(binding) = slot
                 && (!binding.occupant.is_live_in(tree)
-                    || tree.is_exiting_snapshot(binding.occupant.node))
+                    || tree.is_exiting_snapshot(binding.occupant.node()))
             {
                 *slot = None;
             }
@@ -192,7 +192,7 @@ impl TelemetryBindings {
         }
         self.bindings[index] = Some(Binding {
             occupant: target,
-            applied: tree.transform(target.node).unwrap_or_default().translate,
+            applied: tree.transform(target.node()).unwrap_or_default().translate,
             needs_sample: true,
         });
         self.refresh = true;
@@ -223,7 +223,7 @@ impl TelemetryBindings {
             if !next.into_iter().all(f32::is_finite) || dx * dx + dy * dy < DEADZONE * DEADZONE {
                 continue;
             }
-            let id = binding.occupant.node;
+            let id = binding.occupant.node();
             let mut transform: Transform2d = tree.transform(id).unwrap_or_default();
             transform.translate = next;
             // The public geometry path invalidates both paint and hit geometry.

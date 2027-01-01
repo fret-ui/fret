@@ -631,7 +631,7 @@ export component Main() {
             (first.height, next.height)
         };
         let (command_height, _) = row_bounds(&ui, "option");
-        assert!((command_height - 4.25 * env.viewport.root_font_size).abs() < 0.25);
+        assert!((command_height - 4.25 * env.viewport.root_font_size()).abs() < 0.25);
         let mut options: Vec<_> = crate::package_fixtures::parts(&ui, "option").collect();
         options.sort_by(|&a, &b| {
             ui.tree
@@ -655,10 +655,10 @@ export component Main() {
             );
             let secondary_box = ui.tree.bounds(secondary).unwrap();
             let content = ui.tree.content_bounds(command).unwrap();
-            assert!(secondary_box.height > 2.0 * min_line_em * env.viewport.root_font_size);
+            assert!(secondary_box.height > 2.0 * min_line_em * env.viewport.root_font_size());
             assert!(secondary_box.y + secondary_box.height <= content.y + content.height + 0.25);
         }
-        let expected = 47.0_f32.max(0.875 * 1.4 * env.viewport.root_font_size + 8.0);
+        let expected = 47.0_f32.max(0.875 * 1.4 * env.viewport.root_font_size() + 8.0);
         assert_eq!(row_bounds(&ui, "row"), (expected, expected));
         assert!(ui.store.set(row_height, 59i64.into()));
         ui.pump_until_settled().unwrap();

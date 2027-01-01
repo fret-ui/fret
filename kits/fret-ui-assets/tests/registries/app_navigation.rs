@@ -639,7 +639,7 @@ export component Fixture() {
         DataStore::new(),
     );
     let mut viewport = fret_core::layout::ViewportMetrics::new([180.0, 260.0]);
-    viewport.root_font_size *= 2.0;
+    viewport = viewport.with_root_font_size(viewport.root_font_size() * 2.0);
     narrow.set_viewport(viewport);
     narrow.pump(Duration::ZERO).unwrap();
 

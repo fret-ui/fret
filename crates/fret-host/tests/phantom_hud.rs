@@ -209,16 +209,16 @@ fn deterministic_smoke() {
         .snapshot(fret_core::observe::SnapshotMode::Public)
         .nodes()
     {
-        if let Some(value) = hud.tree.text_content(node.id)
-            && let Some(runs) = hud.text.semantic_runs(&hud.tree, node.id)
+        if let Some(value) = hud.tree.text_content(node.id())
+            && let Some(runs) = hud.text.semantic_runs(&hud.tree, node.id())
         {
             assert!(
                 runs.iter()
-                    .all(|run| value.as_str().get(run.bytes.clone()).is_some()),
+                    .all(|run| value.as_str().get(run.bytes().clone()).is_some()),
                 "text geometry does not match node {:?} key {:?} kind {:?}: {:?}",
-                node.id,
-                hud.tree.key(node.id),
-                hud.tree.kind(node.id),
+                node.id(),
+                hud.tree.key(node.id()),
+                hud.tree.kind(node.id()),
                 runs
             );
         }

@@ -565,8 +565,8 @@ impl DevTools {
             return Ok(false);
         };
         session.check_owner(tree, store)?;
-        if request.semantics_id != tree.semantics_id(request.target)
-            || !std::iter::successors(Some(request.target), |&node| tree.parent(node))
+        if request.semantics_id() != tree.semantics_id(request.target())
+            || !std::iter::successors(Some(request.target()), |&node| tree.parent(node))
                 .any(|node| node == session.panel.mount.root())
         {
             return Ok(false);
@@ -578,16 +578,16 @@ impl DevTools {
             seat,
             request,
         );
-        let activated = request.action == SemanticsActions::ACTIVATE
+        let activated = request.action() == SemanticsActions::ACTIVATE
             && !result.consumed_activate
-            && tree.activate_semantic(session.surface, request.target);
+            && tree.activate_semantic(session.surface, request.target());
         session.sync_panel_view(tree, store);
         Ok(result.handled || result.consumed_activate || activated)
     }
 
     /// Returns the inspected subject node if there is a selection.
     pub fn selected(&self) -> Option<NodeId> {
-        Some(self.session.as_ref()?.observed()?.selected?.node)
+        Some(self.session.as_ref()?.observed()?.selected?.node())
     }
 
     /// Borrows the projected hierarchy rows, including those outside the resident pool.
@@ -1006,7 +1006,7 @@ impl DevTools {
             }
             Some(actions::SELECT_ELEMENT) if session.view == DevToolsView::Elements => {
                 if let Some(owner) = row.filter(|owner| owner.is_live_in(tree)) {
-                    session.select(tree, store, mounts, Some(owner.node))?;
+                    session.select(tree, store, mounts, Some(owner.node()))?;
                 }
             }
             Some(actions::TOGGLE_BRANCH) if session.view == DevToolsView::Elements => {
@@ -1123,8 +1123,8 @@ impl Session {
 
     fn selected_subject(&self, tree: &UiTree) -> Option<NodeId> {
         self.selected_occupant()
-            .filter(|owner| owner.is_live_in(tree) && is_subject(tree, self.surface, owner.node))
-            .map(|owner| owner.node)
+            .filter(|owner| owner.is_live_in(tree) && is_subject(tree, self.surface, owner.node()))
+            .map(|owner| owner.node())
     }
 
     fn selected_occupant(&self) -> Option<OccupantId> {
@@ -1222,7 +1222,7 @@ impl Session {
         mounts: &mut [&mut MountedBundle],
         next: Option<NodeId>,
     ) -> Result<(), DevToolsError> {
-        let previous = self.selected_occupant().map(|id| id.node);
+        let previous = self.selected_occupant().map(|id| id.node());
         let owner = tree.id();
         for mount in mounts.iter_mut().filter(|mount| mount.tree_id() == owner) {
             let selected = next.filter(|&node| mount.is_live_node(node));
@@ -1315,7 +1315,7 @@ impl Session {
             .selected_subject(tree)
             .and_then(|id| tree.occupant_id(id))
             .ok_or(DevToolsError::ForeignElement)?;
-        let node = owner.node;
+        let node = owner.node();
         let mount = mounts
             .iter_mut()
             .find(|mount| mount.tree_id() == self.tree && mount.is_live_node(node))
@@ -1371,7 +1371,7 @@ impl Session {
                 .iter_mut()
                 .find(|mount| mount.tree_id() == self.tree && mount.root() == preview.mount)
                 .ok_or(DevToolsError::MissingSubjectMount)?;
-            if !mount.force_pseudo(tree, store, preview.owner.node, None)? {
+            if !mount.force_pseudo(tree, store, preview.owner.node(), None)? {
                 return Err(DevToolsError::MissingSubjectMount);
             }
         }
@@ -1686,12 +1686,12 @@ export component Row() {
 
         let perf = tab(DevToolsView::Perf);
         assert!(tree.semantic_action_allowed(surface, perf, SemanticsActions::ACTIVATE));
-        let request = SemanticActionRequest {
-            target: perf,
-            action: SemanticsActions::ACTIVATE,
-            semantics_id: tree.semantics_id(perf),
-            numeric: None,
-        };
+        let request = SemanticActionRequest::from_parts(
+            perf,
+            SemanticsActions::ACTIVATE,
+            tree.semantics_id(perf),
+            None,
+        );
         assert!(
             tools
                 .route_semantic(&mut tree, &mut store, SeatId::PRIMARY, request)
@@ -1723,12 +1723,7 @@ export component Row() {
         tree.node_mut(slider)
             .unwrap()
             .set_semantics(Some(SemanticsNode::default().with(|semantics| {
-                semantics.numeric = Some(SemanticsNumeric {
-                    value: 1.0,
-                    min: 0.0,
-                    max: 2.0,
-                    step: 1.0,
-                });
+                semantics.numeric = Some(SemanticsNumeric::new(1.0, 0.0, 2.0, 1.0));
             })))
             .unwrap();
         let mut tools = DevTools::default();

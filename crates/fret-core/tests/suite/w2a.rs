@@ -184,9 +184,9 @@ fn skew_keyframes_and_rotate_y_spring_update_geometry_together() {
     set_rect(&mut tree, root, Rect::new(0.0, 0.0, 100.0, 60.0));
     tree.set_animation(
         root,
-        Some(Animation {
-            fill: AnimationFill::Forwards,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.fill = AnimationFill::Forwards;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::SkewX,
                     vec![
@@ -195,9 +195,8 @@ fn skew_keyframes_and_rotate_y_spring_update_geometry_together() {
                     ],
                 )
                 .unwrap(),
-            ],
-            ..Default::default()
-        }),
+            ];
+        })),
     );
     assert!(tree.tick_animations(0.5));
     let shear = tree.transform(root).unwrap();
@@ -209,13 +208,13 @@ fn skew_keyframes_and_rotate_y_spring_update_geometry_together() {
         root,
         &[(
             MotionProperty::RotateY,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Spring {
+            TransitionSpec::new(
+                1.0,
+                Curve::Spring {
                     response: 0.35,
                     damping: 0.9,
                 },
-            },
+            ),
         )],
     );
     let _ = tree

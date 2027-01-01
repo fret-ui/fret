@@ -219,10 +219,10 @@ impl LayoutWork {
         let Some(mut span) = spans.next() else { return };
         let mut first = out.len();
         for run in &slot.mark_runs {
-            let line = &slot.paragraph.visual_lines()[run.line];
-            let mut byte = run.bytes.start;
-            let rtl = run.direction == fret_core::text::TextDirection::Rtl;
-            for (i, &len) in run.lengths.iter().enumerate() {
+            let line = &slot.paragraph.visual_lines()[run.line()];
+            let mut byte = run.bytes().start;
+            let rtl = run.direction() == fret_core::text::TextDirection::Rtl;
+            for (i, &len) in run.lengths().iter().enumerate() {
                 #[cfg(test)]
                 {
                     self.cluster_visits += 1;
@@ -234,17 +234,17 @@ impl LayoutWork {
                     span = next;
                     first = out.len();
                 }
-                let width = run.widths[i];
+                let width = run.widths()[i];
                 if byte <= span.0.start || width <= 0. {
                     continue;
                 }
                 let x = if rtl {
-                    run.bounds.width - run.positions[i] - width
+                    run.bounds().width - run.positions()[i] - width
                 } else {
-                    run.positions[i]
+                    run.positions()[i]
                 };
                 let y = &line.y_range;
-                let rect = Rect::new(run.bounds.x + x, y.start, width, y.end - y.start)
+                let rect = Rect::new(run.bounds().x + x, y.start, width, y.end - y.start)
                     .translated(slot.origin);
                 if out.len() > first
                     && let Some(prev) = out.last_mut()

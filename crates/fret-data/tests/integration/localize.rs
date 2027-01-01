@@ -82,9 +82,9 @@ export component Main() {
         panic!("rich prompt")
     };
     let initial = Arc::clone(initial);
-    assert_eq!(initial.inline_boxes[0].baseline, Some(7.0));
+    assert_eq!(initial.inline_boxes()[0].baseline, Some(7.0));
     assert_eq!(
-        initial.inline_boxes[0].vertical_align,
+        initial.inline_boxes()[0].vertical_align,
         VerticalAlign::MIDDLE
     );
     assert_eq!(
@@ -118,8 +118,8 @@ export component Main() {
         panic!("rich prompt")
     };
     assert!(!initial.same_shape(resized));
-    assert_eq!(resized.inline_boxes[0].width, 24.0);
-    assert_eq!(resized.inline_boxes[0].baseline, Some(7.0));
+    assert_eq!(resized.inline_boxes()[0].width, 24.0);
+    assert_eq!(resized.inline_boxes()[0].baseline, Some(7.0));
     assert_eq!(
         tree.semantic_node(node).unwrap().label.as_deref(),
         Some("Press Enter to open")
@@ -217,9 +217,9 @@ export component Main() {
     let Some(NodeKind::RichText(english)) = tree.kind(node) else {
         panic!("rich prompt")
     };
-    assert_eq!(english.inline_boxes.len(), 2);
-    let accept_slot = english.inline_boxes[0].id;
-    let cancel_slot = english.inline_boxes[1].id;
+    assert_eq!(english.inline_boxes().len(), 2);
+    let accept_slot = english.inline_boxes()[0].id;
+    let cancel_slot = english.inline_boxes()[1].id;
     assert_eq!((accept_slot, cancel_slot), (0, 1));
     assert!(
         tree.bind_rich_inline_slot(node, accept_slot, &accept)
@@ -244,16 +244,19 @@ export component Main() {
     let Some(NodeKind::RichText(japanese)) = tree.kind(node) else {
         panic!("rich prompt")
     };
-    assert_eq!(japanese.inline_boxes.len(), 2);
-    assert_eq!(japanese.inline_boxes[0].id, cancel_slot);
-    assert_eq!(japanese.inline_boxes[0].baseline, Some(9.5));
+    assert_eq!(japanese.inline_boxes().len(), 2);
+    assert_eq!(japanese.inline_boxes()[0].id, cancel_slot);
+    assert_eq!(japanese.inline_boxes()[0].baseline, Some(9.5));
     assert_eq!(
-        japanese.inline_boxes[0].vertical_align,
+        japanese.inline_boxes()[0].vertical_align,
         VerticalAlign::MIDDLE
     );
-    assert_eq!(japanese.inline_boxes[1].id, accept_slot);
-    assert_eq!(japanese.inline_boxes[1].baseline, Some(6.0));
-    assert_eq!(japanese.inline_boxes[1].vertical_align, VerticalAlign::TOP);
+    assert_eq!(japanese.inline_boxes()[1].id, accept_slot);
+    assert_eq!(japanese.inline_boxes()[1].baseline, Some(6.0));
+    assert_eq!(
+        japanese.inline_boxes()[1].vertical_align,
+        VerticalAlign::TOP
+    );
     assert_eq!(
         tree.semantic_node(node).unwrap().label.as_deref(),
         Some("Back か Confirm を押す")
@@ -279,15 +282,15 @@ export component Main() {
     assert_eq!(
         paints
             .iter()
-            .find(|paint| paint.slot == accept_slot)
-            .map(|paint| &paint.visual),
+            .find(|paint| paint.slot() == accept_slot)
+            .map(|paint| paint.visual()),
         Some(accept.visual())
     );
     assert_eq!(
         paints
             .iter()
-            .find(|paint| paint.slot == cancel_slot)
-            .map(|paint| &paint.visual),
+            .find(|paint| paint.slot() == cancel_slot)
+            .map(|paint| paint.visual()),
         Some(cancel.visual())
     );
 }
@@ -314,7 +317,7 @@ export component Main() {
     let Some(NodeKind::RichText(rich)) = tree.kind(id) else {
         panic!()
     };
-    let slot = rich.inline_boxes[0].id;
+    let slot = rich.inline_boxes()[0].id;
     assert_ne!(slot & (1 << 63), 0);
     assert!(
         tree.bind_rich_inline_slot(id, slot, &binding(18., "Enter"))

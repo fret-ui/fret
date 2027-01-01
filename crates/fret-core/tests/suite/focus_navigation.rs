@@ -112,10 +112,7 @@ fn gamepad_reveal_uses_its_seat_and_respects_explicit_spatial_links() {
         assert!(tree.set_focus_for_seat(surface, seat, from));
         tree.set_nav_neighbors(
             from,
-            Some(NavNeighbors {
-                down: link,
-                ..Default::default()
-            }),
+            Some(NavNeighbors::default().with(|neighbors| neighbors.down = link)),
         );
         assert!(tree.dispatch(surface, down(), Default::default()).consumed);
         assert_eq!(tree.focused_for_seat(seat), Some(expected));

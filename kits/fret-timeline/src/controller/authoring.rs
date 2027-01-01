@@ -264,13 +264,8 @@ impl TimelineController {
         };
         self.selection
             .select_all(&topology, &mut self.selection_delta);
-        self.selection.set_cursor(
-            input.seat,
-            SeatSelectionCursor {
-                anchor,
-                range_head: anchor,
-            },
-        );
+        self.selection
+            .set_cursor(input.seat, SeatSelectionCursor::new(anchor, anchor));
         self.invalidate_selected_rows();
     }
 

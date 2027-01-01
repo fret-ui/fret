@@ -64,12 +64,11 @@ fn tooltip_uses_an_absolute_wake_deadline_without_continuous_frames() {
     let mut tree = UiTree::new();
     let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 140.0, 100.0), false);
     let (anchor, content) = tooltip(&mut tree, root, 24.0);
-    let mut spec = Tooltip::new(content);
-    spec.dwell_seconds = 0.5;
+    let spec = Tooltip::new(content).with_dwell_seconds(0.5);
     tree.set_tooltip(anchor, Some(spec)).unwrap();
     tree.sample_frame_time(1_000_000_000);
     assert_eq!(hover(&mut tree, root, [30.0, 20.0]).target, Some(anchor));
-    let wake_at = |tree: &UiTree, now| tree.surface_wake_demand(root, now).demand.deadline_ns();
+    let wake_at = |tree: &UiTree, now| tree.surface_wake_demand(root, now).demand().deadline_ns();
     assert_eq!(wake_at(&tree, 1_000_000_000), Some(1_500_000_000));
     assert_eq!(wake_at(&tree, 1_250_000_000), Some(1_500_000_000));
     assert!(!tree.has_active_animations());
@@ -184,7 +183,7 @@ fn tooltip_transfers_across_a_six_pixel_gap_within_the_warm_window() {
     assert!(!tree.layers().contains(right_tip));
     assert!(
         tree.surface_wake_demand(root, tree.frame_monotonic_ns())
-            .demand
+            .demand()
             .deadline_ns()
             .is_some()
     );
@@ -209,8 +208,7 @@ fn an_interactive_tooltip_keeps_its_layer_when_its_body_is_pressed() {
     let mut tree = UiTree::new();
     let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 140.0, 100.0), false);
     let (anchor, content) = tooltip(&mut tree, root, 24.0);
-    let mut spec = Tooltip::new(content);
-    spec.interactive = true;
+    let spec = Tooltip::new(content).with_interactive(true);
     tree.set_tooltip(anchor, Some(spec)).unwrap();
 
     assert!(key(&mut tree, root, KeyCode::Tab, false).consumed);
@@ -253,8 +251,7 @@ fn a_hover_tooltip_only_treats_its_own_pointer_press_as_inside() {
     let mut tree = UiTree::new();
     let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 140.0, 100.0), false);
     let (anchor, content) = tooltip(&mut tree, root, 24.0);
-    let mut spec = Tooltip::new(content);
-    spec.interactive = true;
+    let spec = Tooltip::new(content).with_interactive(true);
     tree.set_tooltip(anchor, Some(spec)).unwrap();
     let owner = InputDeviceId(7);
     let dispatch = |tree: &mut UiTree, device, phase: PointerPhase, point| {
@@ -309,8 +306,7 @@ fn touching_a_focusable_tooltip_button_completes_its_click_without_mouse_hover()
         true,
     );
     tree.set_event_actions(button, &[(EventKind::Click, ActionId(7))]);
-    let mut spec = Tooltip::new(content);
-    spec.interactive = true;
+    let spec = Tooltip::new(content).with_interactive(true);
     tree.set_tooltip(anchor, Some(spec)).unwrap();
 
     assert!(key(&mut tree, root, KeyCode::Tab, false).consumed);
@@ -388,8 +384,7 @@ fn an_already_warm_group_marks_a_zero_delay_tooltip_as_instant() {
     let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 140.0, 100.0), false);
     let (_, left_tip) = tooltip(&mut tree, root, 12.0);
     let (right, right_tip) = tooltip(&mut tree, root, 46.0);
-    let mut spec = Tooltip::new(right_tip);
-    spec.dwell_seconds = 0.0;
+    let spec = Tooltip::new(right_tip).with_dwell_seconds(0.0);
     tree.set_tooltip(right, Some(spec)).unwrap();
     let _ = hover(&mut tree, root, [25.0, 20.0]);
     assert!(tree.tick_tooltips(root, 0.5));
@@ -590,7 +585,7 @@ fn a_focused_tooltip_parks_until_its_mount_has_overlay_capacity() {
     let _ = tree.tick_tooltips(root, 0.0);
     assert!(!tree.layers().contains(content));
     assert_eq!(
-        tree.surface_wake_demand(root, 10).demand,
+        tree.surface_wake_demand(root, 10).demand(),
         WakeDemand::Parked
     );
     assert!(!tree.has_active_animations());
@@ -600,14 +595,14 @@ fn a_focused_tooltip_parks_until_its_mount_has_overlay_capacity() {
     tree.set_mount_interaction_limits(root, Arc::downgrade(&lifetime), 1, 1)
         .unwrap();
     assert_eq!(
-        tree.surface_wake_demand(root, 30).demand,
+        tree.surface_wake_demand(root, 30).demand(),
         WakeDemand::OneShotDeadline { deadline_ns: 30 }
     );
     assert!(tree.tick_tooltips(root, 0.0));
     assert!(tree.layers().contains(content));
     assert_eq!(tree.effective_layout_display(content), Some(Display::Grid));
     assert_eq!(
-        tree.surface_wake_demand(root, 30).demand,
+        tree.surface_wake_demand(root, 30).demand(),
         WakeDemand::Parked
     );
 }
@@ -698,7 +693,7 @@ fn tooltip_registration_and_release_preserve_authored_box_generation() {
         tree.set_tooltip(anchor, Some(spec)).unwrap();
         assert_eq!(tree.layout_display(content), Some(display));
         assert_eq!(tree.effective_layout_display(content), Some(Display::None));
-        spec.interactive = true;
+        spec = spec.with_interactive(true);
         tree.set_tooltip(anchor, Some(spec)).unwrap();
         assert_eq!(tree.style(content).unwrap().display, display);
         assert!(key(&mut tree, root, KeyCode::Tab, false).consumed);
@@ -804,22 +799,13 @@ fn removing_the_anchor_reveals_the_latest_query_display_of_borrowed_content() {
     layout.display = Some(DisplayMode::Auto);
     tree.set_container_query_scope(
         host,
-        Some(ContainerQueryScope {
-            breakpoints: vec![ContainerBreakpoint {
-                predicate: ContainerPredicate {
-                    axis: LayoutAxis::X,
-                    comparison: ContainerComparison::AtLeast,
-                    threshold: 100.,
-                },
-                and: None,
-            }],
-            rules: vec![ContainerQueryRule {
-                target: content,
-                breakpoint: 0,
-                priority: 0,
-                layout,
-            }],
-        }),
+        Some(ContainerQueryScope::new(
+            vec![ContainerBreakpoint::new(
+                ContainerPredicate::new(LayoutAxis::X, ContainerComparison::AtLeast, 100.),
+                None,
+            )],
+            vec![ContainerQueryRule::new(0, content, 0, layout)],
+        )),
     )
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([240., 120.])));

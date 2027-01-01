@@ -114,16 +114,16 @@ fn shaped_clusters<'a>(
     lines: &'a [ShapedVisualLineMetrics],
 ) -> impl Iterator<Item = (Range<usize>, Rect)> + 'a {
     runs.iter().flat_map(move |run| {
-        let mut start = run.bytes.start;
-        let y = &lines[run.line].y_range;
-        run.lengths.iter().enumerate().map(move |(i, &len)| {
+        let mut start = run.bytes().start;
+        let y = &lines[run.line()].y_range;
+        run.lengths().iter().enumerate().map(move |(i, &len)| {
             let end = start + usize::from(len);
-            let width = run.widths[i];
-            let offset = run.positions[i];
-            let x = if run.direction == fret_core::text::TextDirection::Rtl {
-                run.bounds.x + run.bounds.width - offset - width
+            let width = run.widths()[i];
+            let offset = run.positions()[i];
+            let x = if run.direction() == fret_core::text::TextDirection::Rtl {
+                run.bounds().x + run.bounds().width - offset - width
             } else {
-                run.bounds.x + offset
+                run.bounds().x + offset
             };
             let range = start..end;
             start = end;
@@ -1445,7 +1445,7 @@ impl PlaygroundEditor {
     }
 
     fn update_bounds(&mut self) {
-        let [width, height] = self.size.viewport().size;
+        let [width, height] = self.size.viewport().size();
         self.bounds = Rect::new(0., 0., width, height);
         self.surface.set_bounds(self.bounds);
         self.invalidate();

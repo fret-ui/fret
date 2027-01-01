@@ -22,16 +22,17 @@ fn idle_wakeup_catches_up_real_tracks_before_a_new_target_and_caps_sim_independe
         tree.spawn_child(root, NodeKind::Box, NodeStyle::default())
             .unwrap()
     });
-    let animation = |delay| Animation {
-        delay,
-        tracks: vec![
-            KeyframeTrack::new(
-                MotionProperty::Opacity,
-                vec![(0.0, 0.25.into()), (1.0, 1.0.into())],
-            )
-            .unwrap(),
-        ],
-        ..Animation::default()
+    let animation = |delay| {
+        Animation::default().with(|animation| {
+            animation.delay = delay;
+            animation.tracks = vec![
+                KeyframeTrack::new(
+                    MotionProperty::Opacity,
+                    vec![(0.0, 0.25.into()), (1.0, 1.0.into())],
+                )
+                .unwrap(),
+            ];
+        })
     };
     let mut caches = (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
     let mut step =
@@ -85,17 +86,16 @@ fn idle_wakeup_catches_up_real_tracks_before_a_new_target_and_caps_sim_independe
             assert_eq!(tree.motion_time_in(ClockDomain::Sim).as_secs_f32(), 0.1);
             tree.set_animation(
                 new,
-                Some(Animation {
-                    duration: 0.05,
-                    tracks: vec![
+                Some(Animation::default().with(|animation| {
+                    animation.duration = 0.05;
+                    animation.tracks = vec![
                         KeyframeTrack::new(
                             MotionProperty::Opacity,
                             vec![(0.0, 0.25.into()), (1.0, 1.0.into())],
                         )
                         .unwrap(),
-                    ],
-                    ..Animation::default()
-                }),
+                    ];
+                })),
             );
         },
     );
@@ -269,7 +269,7 @@ fn frame_admission_keeps_requests_made_after_publication_and_on_other_surfaces()
         .step(input, [], |tree| {
             assert_eq!(tree.frame_monotonic_ns(), monotonic_ns);
             assert_eq!(
-                tree.surface_wake_demand(root, monotonic_ns).demand,
+                tree.surface_wake_demand(root, monotonic_ns).demand(),
                 WakeDemand::Parked
             );
             if frame_epoch == 1 {
@@ -281,11 +281,11 @@ fn frame_admission_keeps_requests_made_after_publication_and_on_other_surfaces()
             deadline_ns: monotonic_ns,
         };
         assert_eq!(
-            tree.surface_wake_demand(other, monotonic_ns).demand,
+            tree.surface_wake_demand(other, monotonic_ns).demand(),
             requested
         );
         assert_eq!(
-            tree.surface_wake_demand(root, monotonic_ns).demand,
+            tree.surface_wake_demand(root, monotonic_ns).demand(),
             if frame_epoch == 1 {
                 requested
             } else {

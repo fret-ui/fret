@@ -142,7 +142,7 @@ fn hover_card(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     assert!(
         ui.base
             .surface_timer_wake_demand(&ui.tree, ui.root(), ui.tree.frame_monotonic_ns())
-            .demand
+            .demand()
             .deadline_ns()
             .is_some()
     );

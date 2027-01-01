@@ -502,10 +502,9 @@ impl Workbench {
             .ok_or("missing preview")?;
         tree.set_texture_resource(
             sphere,
-            fret_core::TextureResource {
-                resolution: Some(fret_core::TextureResolution::Ready(SPHERE)),
-                ..Default::default()
-            },
+            fret_core::TextureResource::default().with(|resource| {
+                resource.resolution = Some(fret_core::TextureResolution::Ready(SPHERE))
+            }),
         )?;
         let wake = tree.acquire_wake_lease(
             mount.root(),

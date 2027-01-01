@@ -77,8 +77,8 @@ fn sibling_eviction_and_revoked_domain_hits_fail_before_mutation() {
         tree.check_mount_interaction_limits(mount, 2, 2),
         Err(TreeError::MountOverlayLimit(2))
     );
-    let mut request = overlay(&tree, host, Layer::new(next, LayerKind::Popover));
-    request.source = PresentationSource::DomainHit(&hit);
+    let request = overlay(&tree, host, Layer::new(next, LayerKind::Popover))
+        .with_source(PresentationSource::DomainHit(&hit));
     assert_eq!(
         tree.open_presentation(request),
         Err(TreeError::InvalidLayer)
@@ -132,8 +132,8 @@ fn portal_updates_preserve_credentials_and_replace_validates_the_new_opening_ato
     let seat = SeatId(7);
     let first_seat = tree.capture_presentation_seat(seat);
     let mut layer = managed(root, LayerKind::Popover);
-    let mut request = OpenPresentation::portal_overlay(host_a, layer, first_seat);
-    request.parent_opening = Some(a);
+    let request =
+        OpenPresentation::portal_overlay(host_a, layer, first_seat).with_parent_opening(Some(a));
     let opening = tree.open_presentation(request).unwrap();
     assert_eq!(opening.root(), tree.occupant_id(root).unwrap());
     tree.layout(pass(surface));
@@ -150,11 +150,11 @@ fn portal_updates_preserve_credentials_and_replace_validates_the_new_opening_ato
     assert_eq!(attempt.root, root);
     tree.update_presentation(
         opening,
-        PresentationUpdate {
-            placement_target: Some(Some(PlacementTarget::Rect(Rect::new(12.0, 20.0, 4.0, 2.0)))),
-            scrim_opacity: Some(0.5),
-            ..Default::default()
-        },
+        PresentationUpdate::default().with(|update| {
+            update.placement_target =
+                Some(Some(PlacementTarget::Rect(Rect::new(12.0, 20.0, 4.0, 2.0))));
+            update.scrim_opacity = Some(0.5);
+        }),
     )
     .unwrap();
     layer.safe_corridor = true;
@@ -171,17 +171,17 @@ fn portal_updates_preserve_credentials_and_replace_validates_the_new_opening_ato
     tree.retire_input_seat(second_seat);
     assert!(tree.set_seat_default_scope(second_seat, Some(panel_b)));
     let before = snapshot(&tree);
-    let mut request = OpenPresentation::portal_panel(host_b, layer, stale);
-    request.parent_opening = Some(b);
+    let mut request =
+        OpenPresentation::portal_panel(host_b, layer, stale).with_parent_opening(Some(b));
     assert_eq!(
         tree.replace_presentation(opening, request.clone()),
         Err(TreeError::InvalidLayer)
     );
     assert_eq!(snapshot(&tree), before);
-    request.destination = PresentationDestination::PortalPanel {
+    request = request.with_destination(PresentationDestination::PortalPanel {
         host: host_b,
         seat: tree.capture_presentation_seat(second_seat),
-    };
+    });
     let replacement = tree.replace_presentation(opening, request).unwrap();
     assert_eq!(replacement.root(), opening.root());
     assert_ne!(replacement.generation(), opening.generation());
@@ -201,10 +201,8 @@ fn portal_updates_preserve_credentials_and_replace_validates_the_new_opening_ato
     assert_eq!(
         tree.update_presentation(
             replacement,
-            PresentationUpdate {
-                layer: Some(Layer::new(root, LayerKind::Menu)),
-                ..Default::default()
-            }
+            PresentationUpdate::default()
+                .with(|update| update.layer = Some(Layer::new(root, LayerKind::Menu)))
         ),
         Err(TreeError::InvalidLayer)
     );
@@ -221,9 +219,9 @@ fn retiring_the_owner_seat_leaves_a_surface_global_opening_reopenable() {
     let context = tree
         .capture_command_context(root, seat, Some(opener))
         .unwrap();
-    let mut request = OpenPresentation::surface(root, managed(popup, LayerKind::Popover));
-    request.seat = Some(tree.capture_presentation_seat(seat));
-    request.source = PresentationSource::CommandContext(Arc::new(context));
+    let request = OpenPresentation::surface(root, managed(popup, LayerKind::Popover))
+        .with_seat(tree.capture_presentation_seat(seat))
+        .with_source(PresentationSource::CommandContext(Arc::new(context)));
     let opening = tree.open_presentation(request).unwrap();
     tree.layout(pass(root));
     assert_eq!(tree.presentation_seat(popup), Some(stamp));
@@ -271,8 +269,7 @@ fn typed_openings_reject_a_retired_seat_from_another_tree() {
     let local = tree.capture_presentation_seat(seat);
     assert_eq!(local.stamp(), stale.stamp());
     assert!(!tree.is_presentation_seat_live(stale));
-    let mut surface_request = OpenPresentation::surface(root, layer);
-    surface_request.seat = Some(stale);
+    let surface_request = OpenPresentation::surface(root, layer).with_seat(stale);
     let before = snapshot(&tree);
     for request in [
         surface_request,

@@ -603,14 +603,14 @@ impl BaseRuntime {
                 KeyCode::End => order.last().copied(),
                 _ => horizontal.and_then(|direction| {
                     let step = inline_step(direction, is_rtl(input.tree, self.controls[bar].root))?;
-                    let step = fret_core::behaviors::FocusStep {
-                        direction: if step > 0 {
+                    let step = fret_core::behaviors::FocusStep::new(
+                        if step > 0 {
                             fret_core::behaviors::FocusDirection::Forward
                         } else {
                             fret_core::behaviors::FocusDirection::Backward
                         },
-                        wrap: true,
-                    };
+                        true,
+                    );
                     fret_core::behaviors::RovingFocus::step(&order, current, step)
                 }),
             };

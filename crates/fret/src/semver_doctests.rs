@@ -43,7 +43,29 @@ mod compiler {}
 /// let _ = (label, retire);
 /// ```
 ///
+/// ```
+/// use fret::core::{behaviors::FocusScope, semantics::SemanticsNumeric};
+/// let scope = FocusScope::default().with(|scope| scope.trap = true);
+/// assert!(scope.trap);
+/// let range = SemanticsNumeric::new(2., 0., 5., 1.).with_value(3.);
+/// assert_eq!(range.value(), 3.);
+/// fn owner(id: fret::core::OccupantId) -> fret::core::NodeId { id.node() }
+/// let _ = owner;
+/// ```
+///
 /// Downstream literals cannot assume a fixed set of configuration fields.
+///
+/// ```compile_fail,E0639
+/// let _ = fret::core::behaviors::FocusScope { ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(id: fret::core::OccupantId) { let _ = id.node; }
+/// ```
+///
+/// ```compile_fail,E0451
+/// let _ = fret::core::semantics::SemanticsNumeric { value: 1., min: 0., max: 2., step: 1. };
+/// ```
 ///
 /// ```compile_fail,E0639
 /// let _ = fret::core::NodeStyle { ..Default::default() };

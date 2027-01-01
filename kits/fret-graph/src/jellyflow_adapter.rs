@@ -414,7 +414,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         }
         self.feedback_slot = match slot {
             None => None,
-            Some(id) if id != self.pane.node && tree.interaction_root(id) == self.surface => {
+            Some(id) if id != self.pane.node() && tree.interaction_root(id) == self.surface => {
                 let Some(slot) = tree.occupant_id(id) else {
                     return false;
                 };
@@ -530,8 +530,8 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     ) -> CanvasEffects {
         if mounted.tree_id() == tree.id()
             && self.mount == mounted.root_instance()
-            && (delta.sessions_reset.contains(&self.pane.node)
-                || !mounted.is_live_node(self.pane.node)
+            && (delta.sessions_reset.contains(&self.pane.node())
+                || !mounted.is_live_node(self.pane.node())
                 || !self.is_live(tree))
         {
             return self.retire(tree);
@@ -541,12 +541,12 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
 
     /// Releases this pane's lease and stops its wakes before the host discards the bridge.
     pub fn retire(&mut self, tree: &mut UiTree) -> CanvasEffects {
-        if self.retired || self.pane.tree != tree.id() {
+        if self.retired || self.pane.tree() != tree.id() {
             return CanvasEffects::default();
         }
         let effects = self.window_blur(tree);
         if self.pane.is_live_in(tree) {
-            tree.set_control_keys(self.pane.node, Default::default());
+            tree.set_control_keys(self.pane.node(), Default::default());
         }
         self.retired = true;
         self.pending = false;
@@ -839,11 +839,11 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     fn is_live(&self, tree: &UiTree) -> bool {
         !self.retired
             && self.pane.is_live_in(tree)
-            && tree.interaction_root(self.pane.node) == self.surface
+            && tree.interaction_root(self.pane.node()) == self.surface
     }
 
     fn reconcile(&mut self, tree: &mut UiTree, now_ns: u64) -> Option<CanvasEffects> {
-        if self.pane.tree != tree.id() || self.retired {
+        if self.pane.tree() != tree.id() || self.retired {
             return None;
         }
         self.now_ns = self.now_ns.max(now_ns);
@@ -871,7 +871,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
     }
 
     fn has_focus(&self, tree: &UiTree, seat: SeatId) -> bool {
-        tree.window_has_focus(self.surface) && tree.focused_for_seat(seat) == Some(self.pane.node)
+        tree.window_has_focus(self.surface) && tree.focused_for_seat(seat) == Some(self.pane.node())
     }
 
     fn window_blur(&mut self, tree: &mut UiTree) -> CanvasEffects {
@@ -949,7 +949,7 @@ enum Pass {
 
 impl<N: Clone, E: Clone + Default, P: Clone> PaintOverlay for JellyflowFretBridge<N, E, P> {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
-        ((node == self.pane.node || self.feedback_slot.is_some_and(|s| s.node == node))
+        ((node == self.pane.node() || self.feedback_slot.is_some_and(|s| s.node() == node))
             && self.frame().is_some())
         .then_some(bounds)
     }
@@ -960,11 +960,11 @@ impl<N: Clone, E: Clone + Default, P: Clone> PaintOverlay for JellyflowFretBridg
         }
         let slot = self
             .feedback_slot
-            .filter(|s| s.is_live_in(tree) && tree.interaction_root(s.node) == self.surface);
+            .filter(|s| s.is_live_in(tree) && tree.interaction_root(s.node()) == self.surface);
         let pass = match slot {
-            Some(slot) if slot.node == context.node => Pass::Feedback,
-            Some(_) if context.node == self.pane.node => Pass::Underlay,
-            None if context.node == self.pane.node => Pass::Both,
+            Some(slot) if slot.node() == context.node => Pass::Feedback,
+            Some(_) if context.node == self.pane.node() => Pass::Underlay,
+            None if context.node == self.pane.node() => Pass::Both,
             _ => return,
         };
         self.record(out, context.bounds, context.opacity, pass, |_, _, _| {});

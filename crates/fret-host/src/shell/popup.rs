@@ -379,16 +379,16 @@ impl Target {
             self.anchor.width / self.scale,
             self.anchor.height / self.scale,
         );
-        let mut input = GeometryInput::new(
+        let input = GeometryInput::new(
             NodeId::default(),
             PlacementTarget::Rect(anchor),
             Rect::new(0.0, 0.0, width, height),
             size,
-        );
-        input.rtl = self.rtl;
+        )
+        .with_rtl(self.rtl);
         let pipeline = PlacementPipeline::from_placement(placement, PlacementSize::empty(), true);
         let plan = FloatingEngine::resolve(input, &pipeline);
-        let caps = plan.constraints().max;
+        let caps = plan.constraints().max();
         let fitted = std::array::from_fn(|axis| size[axis].min(caps[axis].unwrap_or(f32::MAX)));
         let rect = FloatingEngine::finish(&plan, fitted).placed()?.bounds;
         let [width, height] =
@@ -699,7 +699,7 @@ impl NativePopupHop {
 
     fn opener_is_current(self, parent: &HostedSurface) -> bool {
         let occupant = self.presentation.logical_opener();
-        popup_opener(parent, occupant.node) == Some((occupant, self.owner_opening))
+        popup_opener(parent, occupant.node()) == Some((occupant, self.owner_opening))
     }
 }
 
@@ -843,7 +843,7 @@ struct InTreePopup {
 
 impl InTreePopup {
     fn root(&self) -> NodeId {
-        self.opening.root().node
+        self.opening.root().node()
     }
 
     fn is_presented(&self, ui: &HostedSurface) -> bool {
@@ -1661,7 +1661,7 @@ impl<A: HostApp> Driver<A> {
         {
             let _ = ui
                 .tree
-                .set_focus_in(ui.root, popup.hop.presentation.logical_opener().node);
+                .set_focus_in(ui.root, popup.hop.presentation.logical_opener().node());
             if activate && !window.window.focused() {
                 window.focus_popup_family();
             }
@@ -1679,7 +1679,7 @@ impl<A: HostApp> Driver<A> {
             if let Some((ui, _)) = self.session.surfaces.get_mut(&popup.owner_surface) {
                 let _ = ui
                     .tree
-                    .set_focus_in(ui.root, popup.hop.presentation.logical_opener().node);
+                    .set_focus_in(ui.root, popup.hop.presentation.logical_opener().node());
             }
             if let Some(window) = super::window::live_window(&mut self.session.windows, owner) {
                 if activate && !window.window.focused() {
@@ -2112,7 +2112,9 @@ impl<A: HostApp> Driver<A> {
             popup.request.placement,
             || {
                 let mut input = popup.request.frame_input(ui.root, target, 0.0);
-                input.viewport.root_font_size = window.frame_input(ui, 0.0).viewport.root_font_size;
+                input.viewport = input
+                    .viewport
+                    .with_root_font_size(window.frame_input(ui, 0.0).viewport.root_font_size());
                 let frame = popup.request.measure_published(
                     ui,
                     &mut self.app,

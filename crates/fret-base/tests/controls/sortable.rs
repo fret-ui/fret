@@ -99,7 +99,7 @@ fn step_frame(
 
 fn wake_demand(tree: &UiTree, root: NodeId) -> WakeDemand {
     tree.surface_wake_demand(root, tree.frame_monotonic_ns())
-        .demand
+        .demand()
 }
 
 fn press_key(
@@ -832,12 +832,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: wrapped_trigger,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(
+            wrapped_trigger,
+            SemanticsActions::ACTIVATE,
+            sem_id,
+            None,
+        ),
     );
     assert!(lift_dispatch.handled);
     assert_eq!(base.sortable_active_key(list_id), Some("i1"));
@@ -857,12 +857,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: wrapped_trigger,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(
+            wrapped_trigger,
+            SemanticsActions::ACTIVATE,
+            sem_id,
+            None,
+        ),
     );
     assert!(commit_dispatch.handled);
     let actions = flush_all(&mut base, &mut tree, &mut store, &mut mounted);
@@ -1044,7 +1044,7 @@ export component Main() {
     let new_announcements: Vec<_> = ann_cursor
         .pull(&tree)
         .into_iter()
-        .map(|a| (a.priority, a.text.as_str().to_owned()))
+        .map(|a| (a.priority(), a.text().to_owned()))
         .collect();
     assert!(
         new_announcements
@@ -1162,12 +1162,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: alpha_handle_after,
-            semantics_id: sem_id,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(
+            alpha_handle_after,
+            SemanticsActions::ACTIVATE,
+            sem_id,
+            None,
+        ),
     );
     assert!(dispatch.handled);
     assert!(base.sortable_is_dragging(kanban_id));
@@ -2770,12 +2770,12 @@ export component Main() {
         &mut store,
         root,
         SeatId::PRIMARY,
-        SemanticActionRequest {
-            target: inner_trigger,
-            semantics_id: inner_sem,
-            action: SemanticsActions::ACTIVATE,
-            numeric: None,
-        },
+        SemanticActionRequest::from_parts(
+            inner_trigger,
+            SemanticsActions::ACTIVATE,
+            inner_sem,
+            None,
+        ),
     );
     assert!(resp.handled);
     let actions = flush_all(&mut base, &mut tree, &mut store, &mut mounted);

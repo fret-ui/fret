@@ -14,11 +14,10 @@ fn a_scoped_pass_settles_a_layer_presented_on_an_ordinary_child_surface() {
         ),
     );
     let popup = child(&mut tree, surface, fixed(30., 12.));
-    let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    request.floating = Some(bottom_start_floating(
-        PlacementTarget::Point([20., 30.]),
-        &[],
-    ));
+    let request =
+        OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent)).with_floating(
+            bottom_start_floating(PlacementTarget::Point([20., 30.]), &[]),
+        );
     tree.open_presentation(request).unwrap();
     assert_eq!(tree.placement_status(popup), Some(PlacementStatus::Pending));
 
@@ -41,14 +40,14 @@ fn a_full_pass_uses_its_shorter_viewport_instead_of_the_previous_scoped_viewport
         }),
     );
     let popup = child(&mut tree, surface, fixed(30., 40.));
-    let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    request.floating = Some(bottom_start_floating(
-        PlacementTarget::Anchor(anchor),
-        &[PlacementStep::Flip {
-            cross_axis: false,
-            fallback: FallbackStrategy::OppositeOnly,
-        }],
-    ));
+    let request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent))
+        .with_floating(bottom_start_floating(
+            PlacementTarget::Anchor(anchor),
+            &[PlacementStep::Flip {
+                cross_axis: false,
+                fallback: FallbackStrategy::OppositeOnly,
+            }],
+        ));
     tree.open_presentation(request).unwrap();
 
     tree.layout(pass(160., 200.).for_root(surface, RootSizing::Surface));
@@ -102,16 +101,13 @@ fn full_layout_replaces_scoped_letterbox_geometry_even_when_the_viewport_is_unch
             tree.layer_placement(popup)
                 .unwrap()
                 .visibility()
-                .reference_hidden,
+                .reference_hidden(),
             width == 100.
         );
         assert!(tree.needs_layout(&pass(200., 100.)));
         tree.update_presentation(
             opening,
-            PresentationUpdate {
-                hide_when_detached: Some(true),
-                ..Default::default()
-            },
+            PresentationUpdate::default().with(|update| update.hide_when_detached = Some(true)),
         )
         .unwrap();
 
@@ -123,7 +119,7 @@ fn full_layout_replaces_scoped_letterbox_geometry_even_when_the_viewport_is_unch
                 .layer_placement(popup)
                 .unwrap()
                 .visibility()
-                .reference_hidden
+                .reference_hidden()
         );
         assert!(!tree.needs_layout(&pass(200., 100.)));
     }
@@ -162,10 +158,8 @@ fn clean_layout_oracle_uses_floating_specs_and_fresh_geometry_in_dependency_orde
 
     tree.update_presentation(
         opening,
-        PresentationUpdate {
-            floating: Some(Some(upstream_spec(80.))),
-            ..PresentationUpdate::default()
-        },
+        PresentationUpdate::default()
+            .with(|update| update.floating = Some(Some(upstream_spec(80.)))),
     )
     .unwrap();
     let mut text = TextLayoutCache::new();

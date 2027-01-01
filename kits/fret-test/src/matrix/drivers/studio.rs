@@ -35,7 +35,7 @@ impl<'a> ScrubberDriver<'a> {
             .tree
             .semantic_node(node)
             .and_then(|node| node.numeric)
-            .map(|numeric| numeric.value)
+            .map(|numeric| numeric.value())
             .ok_or_else(|| {
                 StepError::contract(format!("{:?} has no numeric semantics", self.input))
             })

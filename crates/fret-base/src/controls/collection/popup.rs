@@ -31,9 +31,9 @@ pub(super) struct CollectionOpenRequest {
 impl CollectionOpenRequest {
     pub(super) fn is_live(&self, tree: &UiTree, trigger: NodeId) -> bool {
         self.root.is_live_in(tree)
-            && self.origin.target.node == trigger
+            && self.origin.target.node() == trigger
             && self.origin.is_live(tree)
-            && tree.interaction_root(trigger) == self.origin.surface.node
+            && tree.interaction_root(trigger) == self.origin.surface.node()
     }
 
     pub(super) fn focus_is_current(&self, tree: &UiTree) -> bool {
@@ -45,7 +45,7 @@ impl CollectionOpenRequest {
     }
 
     pub(super) fn typeahead_focus_is_current(&self, tree: &UiTree) -> bool {
-        self.focus_is_current(tree) && tree.window_has_focus(self.origin.surface.node)
+        self.focus_is_current(tree) && tree.window_has_focus(self.origin.surface.node())
     }
 
     pub(super) fn has_typeahead(&self) -> bool {
@@ -81,7 +81,7 @@ impl Collection {
         self.palette()
             && self.open_request.as_ref().is_some_and(|request| {
                 !request.open
-                    && request.is_live(tree, request.origin.target.node)
+                    && request.is_live(tree, request.origin.target.node())
                     && request.dismissal.is_some_and(|pending| {
                         self.content.and_then(|node| tree.opening_id(node)) == Some(pending.opening)
                     })
@@ -139,13 +139,13 @@ impl Collection {
         };
         self.delegated_dismissal = None;
         let surface = tree
-            .layer_surface(pending.opening.root().node)
+            .layer_surface(pending.opening.root().node())
             .unwrap_or_default();
         let accepted = pending.settle(
             tree,
             surface,
             self.open_writer_generation,
-            self.content == Some(pending.opening.root().node),
+            self.content == Some(pending.opening.root().node()),
         );
         if accepted && let Some(attempt) = pending.attempt {
             menus.popup_dismissed(attempt);
@@ -406,10 +406,9 @@ impl BaseRuntime {
             overlay::layer(content, LayerKind::Popover).with(|layer| {
                 layer.anchor = Some(logical_opener);
                 layer.placement_target = Some(PlacementTarget::Anchor(anchor));
-                layer.placement = Some(Placement {
-                    gap: collection.placement_gap,
-                    ..Placement::default()
-                });
+                layer.placement = Some(
+                    Placement::default().with(|placement| placement.gap = collection.placement_gap),
+                );
                 layer.placement_size =
                     PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN;
                 layer.entrance_slide_px = 4.0;
@@ -825,11 +824,11 @@ impl BaseRuntime {
         };
         let tx = TransactionId::allocate();
         let value = UiValue::Bool(open);
-        let origin = tree.surface_origin(surface.node);
+        let origin = tree.surface_origin(surface.node());
         let command_context = (open && collection.palette())
             .then(|| {
                 let fallback = collection.palette_fallback_anchor(tree, seat);
-                tree.capture_command_context(surface.node, seat, fallback)
+                tree.capture_command_context(surface.node(), seat, fallback)
                     .map(Arc::new)
             })
             .flatten();
@@ -864,13 +863,13 @@ impl BaseRuntime {
             WriteRoute::AuthoredRequest { event, generation } => EventRoute::Authored(generation)
                 .dispatch_proposal(
                     tree,
-                    root.node,
-                    trigger.node,
+                    root.node(),
+                    trigger.node(),
                     &EventKind::named(event),
                     request,
                     proposal.with_occupant(root),
                 ),
-            _ => route.dispatch_request(tree, root.node, request),
+            _ => route.dispatch_request(tree, root.node(), request),
         };
         if queued {
             collection.open_request = Some(CollectionOpenRequest {
@@ -915,7 +914,7 @@ impl BaseRuntime {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return false;
         }
-        let Some(id) = self.control(occupant.node) else {
+        let Some(id) = self.control(occupant.node()) else {
             return false;
         };
         let Some(collection) = self.collection_mut(id) else {
@@ -931,7 +930,7 @@ impl BaseRuntime {
             return false;
         };
         if matches!(outcome, SettlementOutcome::Applied { .. })
-            && (request.open && (palette || request.is_live(tree, request.origin.target.node))
+            && (request.open && (palette || request.is_live(tree, request.origin.target.node()))
                 || !request.open)
         {
             request.applied = true;
@@ -995,11 +994,11 @@ impl Collection {
         let seat = self.opening_seat;
         if let Some((opener, intent)) = self.select_opener.take()
             && !opener.is_live_in(tree)
-            && tree.focused_for_seat(seat) == Some(opener.node)
+            && tree.focused_for_seat(seat) == Some(opener.node())
             && tree.focus_intent_revision_for_seat(seat) == intent
         {
             tree.clear_focus_for_seat(seat);
-            tree.recover_reset_focus(seat, opener.node, |node| node == opener.node);
+            tree.recover_reset_focus(seat, opener.node(), |node| node == opener.node());
         }
         self.open.set_requested_open(false);
         self.remote.failure_pending = false;

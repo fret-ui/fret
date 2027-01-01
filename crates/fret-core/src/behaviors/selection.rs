@@ -39,10 +39,45 @@ impl ItemEligibility {
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Seat-local endpoints for extending selection across a keyed collection.
 pub struct SeatSelectionCursor<K> {
+    pub(crate) anchor: Option<K>,
+    pub(crate) range_head: Option<K>,
+}
+
+impl<K> SeatSelectionCursor<K> {
+    /// Restores both endpoints of a seat's current range.
+    pub const fn new(anchor: Option<K>, range_head: Option<K>) -> Self {
+        Self { anchor, range_head }
+    }
+
     /// Starting key retained across successive range operations.
-    pub anchor: Option<K>,
+    pub const fn anchor(&self) -> Option<&K> {
+        self.anchor.as_ref()
+    }
+
     /// Current end of the most recent range operation.
-    pub range_head: Option<K>,
+    pub const fn range_head(&self) -> Option<&K> {
+        self.range_head.as_ref()
+    }
+
+    /// Sets the anchor.
+    #[must_use]
+    pub fn with_anchor(mut self, anchor: Option<K>) -> Self {
+        self.anchor = anchor;
+        self
+    }
+
+    /// Sets the range head.
+    #[must_use]
+    pub fn with_range_head(mut self, range_head: Option<K>) -> Self {
+        self.range_head = range_head;
+        self
+    }
+
+    /// Returns the anchor and range head without cloning either key.
+    pub fn into_parts(self) -> (Option<K>, Option<K>) {
+        let Self { anchor, range_head } = self;
+        (anchor, range_head)
+    }
 }
 
 impl<K> Default for SeatSelectionCursor<K> {
@@ -61,10 +96,31 @@ impl<K> Default for SeatSelectionCursor<K> {
 /// implicit members. Within either model edits report individual changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionDelta<K> {
+    pub(crate) added: Vec<K>,
+    pub(crate) removed: Vec<K>,
+}
+
+impl<K> SelectionDelta<K> {
+    /// Takes ownership of the added and removed key buffers.
+    pub const fn new(added: Vec<K>, removed: Vec<K>) -> Self {
+        Self { added, removed }
+    }
+
     /// Keys that joined the selection in this update.
-    pub added: Vec<K>,
+    pub const fn added(&self) -> &[K] {
+        self.added.as_slice()
+    }
+
     /// Keys that left the selection in this update.
-    pub removed: Vec<K>,
+    pub const fn removed(&self) -> &[K] {
+        self.removed.as_slice()
+    }
+
+    /// Returns both buffers in added, removed order.
+    pub fn into_parts(self) -> (Vec<K>, Vec<K>) {
+        let Self { added, removed } = self;
+        (added, removed)
+    }
 }
 
 impl<K> Default for SelectionDelta<K> {

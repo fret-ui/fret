@@ -1131,15 +1131,9 @@ mod system {
             let han = font_test_data::AHEM;
             assert_eq!(cache.register_font_bytes(han), 1);
 
-            let rich = Arc::new(RichText {
-                text: sample.into(),
-                spans: vec![TextSpan {
-                    range: 0..sample.len(),
-                    font_family: Some("sans-serif".into()),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            });
+            let rich = Arc::new(RichText::new(sample.into()).with_spans(vec![
+                TextSpan::new(0..sample.len()).with_font_family(Some("sans-serif".into())),
+            ]));
             let mut tree = UiTree::new();
             let root = tree.spawn(NodeKind::RichText(rich), NodeStyle::default());
             let mut draw = DrawList::new();

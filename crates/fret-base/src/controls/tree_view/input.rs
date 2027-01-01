@@ -361,20 +361,20 @@ impl BaseRuntime {
         seat: SeatId,
         request: SemanticActionRequest,
     ) -> Option<EditKey> {
-        let id = self.part_owner(request.target)?.control;
-        let expanded = match request.action {
+        let id = self.part_owner(request.target())?.control;
+        let expanded = match request.action() {
             SemanticsActions::EXPAND => true,
             SemanticsActions::COLLAPSE => false,
             _ => return None,
         };
         if !ControlAdmission::Routed(surface, seat).allows(
             tree,
-            request.target,
+            request.target(),
             Interaction::Activate,
         ) {
             return None;
         }
-        let key = self.tree_view(id)?.row_typed_key(request.target)?.clone();
+        let key = self.tree_view(id)?.row_typed_key(request.target())?.clone();
         self.expand_tree_from_input(
             tree,
             store,
@@ -645,9 +645,8 @@ impl BaseRuntime {
             let cursor = view
                 .active_entry(input.tree, &control.value_state.accepted, seat)
                 .filter(|entry| topology.focusable(&entry.key))
-                .map(|entry| SeatSelectionCursor {
-                    anchor: Some(entry.key.clone()),
-                    range_head: Some(entry.key.clone()),
+                .map(|entry| {
+                    SeatSelectionCursor::new(Some(entry.key.clone()), Some(entry.key.clone()))
                 });
             let value = crate::runtime::collection::propose_select_all(
                 &mut selection,

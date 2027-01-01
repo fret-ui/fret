@@ -37,8 +37,8 @@ fn payload_animation() -> Animation {
         )
         .unwrap()
     };
-    Animation {
-        tracks: vec![
+    Animation::default().with(|animation| {
+        animation.tracks = vec![
             float(0),
             float(4),
             KeyframeTrack::new(
@@ -49,9 +49,8 @@ fn payload_animation() -> Animation {
                 ],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    }
+        ]
+    })
 }
 
 #[test]
@@ -140,10 +139,7 @@ fn canceling_keyframes_reveals_the_live_underlying_material_transition() {
         id,
         &[(
             MotionProperty::MaterialParam(param),
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     assert!(tree.set_material_parameter(id, param, &UiValue::F64(8.0)));
@@ -176,17 +172,11 @@ fn material_ticks_and_paint_allocate_zero_with_float_vec4_and_spring_tracks() {
         &[
             (
                 MotionProperty::MaterialParam(timed),
-                TransitionSpec {
-                    duration: 1.0,
-                    curve: Curve::Linear,
-                },
+                TransitionSpec::new(1.0, Curve::Linear),
             ),
             (
                 MotionProperty::MaterialParam(spring),
-                TransitionSpec {
-                    duration: 1.0,
-                    curve: Curve::Spring { response, damping },
-                },
+                TransitionSpec::new(1.0, Curve::Spring { response, damping }),
             ),
         ],
     );
@@ -195,8 +185,8 @@ fn material_ticks_and_paint_allocate_zero_with_float_vec4_and_spring_tracks() {
     assert!(tree.set_material_parameter(id, spring, &UiValue::Vec4(spring_target)));
     tree.set_animation(
         id,
-        Some(Animation {
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::MaterialParam(keyframed_float),
                     vec![(0.0, UiValue::F64(4.0)), (1.0, UiValue::F64(8.0))],
@@ -210,9 +200,8 @@ fn material_ticks_and_paint_allocate_zero_with_float_vec4_and_spring_tracks() {
                     ],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        }),
+            ]
+        })),
     );
 
     let mut text = TextLayoutCache::new();
@@ -243,7 +232,7 @@ fn material_ticks_and_paint_allocate_zero_with_float_vec4_and_spring_tracks() {
     for (index, target) in spring_target.into_iter().enumerate() {
         let mut state = SpringState::new(0.0, target);
         state.advance(0.25, response, damping);
-        assert!((channel(payload, 16 + index * 4) - state.pos).abs() < 0.0001);
+        assert!((channel(payload, 16 + index * 4) - state.pos()).abs() < 0.0001);
     }
 }
 
@@ -253,16 +242,7 @@ fn a_new_material_track_allocates_storage_before_its_first_tick() {
     let id = tree.spawn(NodeKind::custom(MaterialId(1)), NodeStyle::default());
     let param = MaterialParam::vec4(16).unwrap();
     let property = MotionProperty::MaterialParam(param);
-    tree.set_transitions(
-        id,
-        &[(
-            property,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
-        )],
-    );
+    tree.set_transitions(id, &[(property, TransitionSpec::new(1.0, Curve::Linear))]);
     assert!(tree.set_material_parameter(id, param, &UiValue::Vec4([1.0; 4])));
     assert_eq!(
         measure(|| {
@@ -275,9 +255,9 @@ fn a_new_material_track_allocates_storage_before_its_first_tick() {
     let next = tree.spawn(NodeKind::custom(MaterialId(1)), NodeStyle::default());
     tree.set_animation(
         next,
-        Some(Animation {
-            delay: 0.25,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.delay = 0.25;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     property,
                     vec![
@@ -286,9 +266,8 @@ fn a_new_material_track_allocates_storage_before_its_first_tick() {
                     ],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        }),
+            ];
+        })),
     );
     assert_eq!(
         measure(|| {

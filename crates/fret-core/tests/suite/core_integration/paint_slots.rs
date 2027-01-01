@@ -69,13 +69,9 @@ fn extraction_resolves_lexical_paint_and_keeps_exiting_paint_frozen() {
     let image = PaintTemplateId(1);
     tree.set_bg_image_template(image, BgImageRomTemplate::new(1, INK, 0, 0, 0, 0, [0.0; 4]));
     for (node, image) in [(light, Some(image)), (dark, None)] {
-        assert!(tree.set_node_themed_background(
-            node,
-            ThemedBackground {
-                gradient: Some(GRADIENT),
-                image,
-            }
-        ));
+        assert!(
+            tree.set_node_themed_background(node, ThemedBackground::new(Some(GRADIENT), image))
+        );
     }
 
     let view = ViewportMetrics::new([100.0, 60.0]);
@@ -177,34 +173,32 @@ fn partial_themes_share_local_inks_and_resolve_each_ancestor_ink() {
         image,
         BgImageRomTemplate::new(1, inherited_ink, 0, 0, 0, 0, [0.0; 4]),
     );
-    let scopes = [day, night].map(|context| {
-        let parent = tree
-            .spawn_child(root, NodeKind::Box, NodeStyle::default())
-            .unwrap();
-        let scope = tree
-            .mount_theme_scope(parent, context, [1 << inherited.0, 0, 0, 0])
-            .unwrap();
-        let child = tree
-            .spawn_child(
-                parent,
-                NodeKind::Box,
-                NodeStyle::default().with(|style| {
-                    style.width = Length::Px(24.0);
-                    style.height = Length::Px(20.0);
-                }),
-            )
-            .unwrap();
-        tree.mount_theme_scope(child, accent, [1 << local.0, 0, 0, 0])
-            .unwrap();
-        assert!(tree.set_node_themed_background(
-            child,
-            ThemedBackground {
-                gradient: Some(GRADIENT),
-                image: Some(image),
-            }
-        ));
-        scope
-    });
+    let scopes =
+        [day, night].map(|context| {
+            let parent = tree
+                .spawn_child(root, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            let scope = tree
+                .mount_theme_scope(parent, context, [1 << inherited.0, 0, 0, 0])
+                .unwrap();
+            let child = tree
+                .spawn_child(
+                    parent,
+                    NodeKind::Box,
+                    NodeStyle::default().with(|style| {
+                        style.width = Length::Px(24.0);
+                        style.height = Length::Px(20.0);
+                    }),
+                )
+                .unwrap();
+            tree.mount_theme_scope(child, accent, [1 << local.0, 0, 0, 0])
+                .unwrap();
+            assert!(tree.set_node_themed_background(
+                child,
+                ThemedBackground::new(Some(GRADIENT), Some(image))
+            ));
+            scope
+        });
     tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 60.0])));
     let mut text = TextLayoutCache::new();
     let mut paint = PaintCache::new();
@@ -288,10 +282,7 @@ fn inherited_ink_and_font_size_are_projected_to_glyphs_and_frozen_during_exit() 
     assert!(tree.set_node_text_leaf_options(
         text_node,
         TextLeafPayload::default().with(|payload| {
-            payload.text_outline = Some(TextOutline {
-                width: 2.0,
-                color: foreground,
-            });
+            payload.text_outline = Some(TextOutline::new(2.0, foreground));
         })
     ));
 
@@ -372,13 +363,7 @@ fn every_warmed_numeric_hud_frame_formats_lays_out_and_extracts_without_allocati
         .unwrap();
     register_gradient(&mut tree);
     tree.set_themed_paint_ink(None, INK, Color::from_linear(0.2, 0.3, 0.4, 1.0));
-    assert!(tree.set_node_themed_background(
-        label,
-        ThemedBackground {
-            gradient: Some(GRADIENT),
-            image: None,
-        }
-    ));
+    assert!(tree.set_node_themed_background(label, ThemedBackground::new(Some(GRADIENT), None)));
     let mut text = TextLayoutCache::new();
     assert_eq!(text.register_font_bytes(font_test_data::AHEM), 1);
     let mut paint = PaintCache::new();

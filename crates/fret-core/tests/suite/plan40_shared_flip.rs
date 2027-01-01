@@ -13,17 +13,14 @@ use fret_render::{Rect, UiSurface};
 
 const TAB_PILL: SharedElementKey = SharedElementKey::from_str_hash("tabs.indicator");
 const PARENT_CARD: SharedElementKey = SharedElementKey::from_str_hash("card.container");
-const LINEAR: TransitionSpec = TransitionSpec {
-    duration: 1.0,
-    curve: Curve::Linear,
-};
-const PILL_SPRING: TransitionSpec = TransitionSpec {
-    duration: 0.16,
-    curve: Curve::Spring {
+const LINEAR: TransitionSpec = TransitionSpec::new(1.0, Curve::Linear);
+const PILL_SPRING: TransitionSpec = TransitionSpec::new(
+    0.16,
+    Curve::Spring {
         response: 0.105,
         damping: 1.0,
     },
-};
+);
 const TRANSITION_END: ActionId = ActionId(40);
 
 fn pass() -> LayoutPass<'static> {
@@ -123,7 +120,7 @@ fn tab_pill_handoff_projects_across_parents_and_finishes_in_both_modes() {
 
         assert_eq!(tree.animation_tick_count(), 0);
         assert_eq!(
-            tree.flip_state(incoming).unwrap().bounds,
+            tree.flip_state(incoming).unwrap().bounds(),
             from.translated([-200.0, -80.0]),
         );
         assert_rect(tree.paint_bounds(incoming).unwrap(), from);
@@ -139,7 +136,7 @@ fn tab_pill_handoff_projects_across_parents_and_finishes_in_both_modes() {
 
         for fraction in [0.25, 0.5, 0.75] {
             assert_eq!(
-                tree.surface_wake_demand(root, 0).demand,
+                tree.surface_wake_demand(root, 0).demand(),
                 WakeDemand::ContinuousFrame
             );
             assert!(tree.tick_animations(0.25));
@@ -154,7 +151,10 @@ fn tab_pill_handoff_projects_across_parents_and_finishes_in_both_modes() {
         assert!(tree.tick_animations(0.25));
         assert_eq!(tree.flip_state(incoming), None);
         assert_eq!(tree.paint_bounds(incoming), Some(target));
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
         assert!(!tree.tick_animations(0.25));
         assert!(matches!(
             tree.pending_actions(),
@@ -183,21 +183,21 @@ fn reversing_a_handoff_keeps_the_live_rectangle_and_velocity() {
         let original = tree.paint_bounds(first).unwrap();
         assert_eq!(tree.remove_children(list).unwrap(), 1);
         let second = box_at(&mut tree, details, Rect::new(8.0, 10.0, 92.0, 64.0));
-        let spec = TransitionSpec { curve, ..LINEAR };
+        let spec = LINEAR.with_curve(curve);
         tree.set_shared_element_transition(second, TAB_PILL, spec, FlipMode::Scale);
         tree.layout(pass());
         assert!(tree.tick_animations(0.25));
         let departing_paint = tree.paint_bounds(second).unwrap();
         let departing = tree.flip_state(second).unwrap();
-        assert!(departing.velocity.into_iter().all(|v| v > 0.0));
+        assert!(departing.velocity().into_iter().all(|v| v > 0.0));
         assert!(tree.remove_subtree(second));
 
         let returned = box_at(&mut tree, list, card);
         tree.set_shared_element_transition(returned, TAB_PILL, spec, FlipMode::Redraw);
         tree.layout(pass());
         let resumed = tree.flip_state(returned).unwrap();
-        assert_eq!(resumed.velocity, departing.velocity);
-        assert_rect(resumed.bounds, departing_paint.translated([-20.0, -30.0]));
+        assert_eq!(resumed.velocity(), departing.velocity());
+        assert_rect(resumed.bounds(), departing_paint.translated([-20.0, -30.0]));
         let resumed_paint = tree.paint_bounds(returned).unwrap();
         assert_rect(resumed_paint, departing_paint);
 
@@ -207,7 +207,7 @@ fn reversing_a_handoff_keeps_the_live_rectangle_and_velocity() {
         for ((before, after), velocity) in rect_values(resumed_paint)
             .into_iter()
             .zip(rect_values(advanced))
-            .zip(departing.velocity)
+            .zip(departing.velocity())
         {
             let sampled_velocity = (after - before) / dt;
             assert!(
@@ -219,7 +219,10 @@ fn reversing_a_handoff_keeps_the_live_rectangle_and_velocity() {
         assert!(tree.paint_bounds(returned).unwrap().x < resumed_paint.x);
         let _ = tree.tick_animations(64.0);
         assert_eq!(tree.paint_bounds(returned), Some(original));
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
     }
 }
 
@@ -276,7 +279,10 @@ fn reduced_motion_snaps_and_consumes_the_departure() {
     tree.layout(pass());
     assert_eq!(tree.flip_state(arriving), None);
     assert_eq!(tree.paint_bounds(arriving), Some(target));
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
     assert!(!tree.has_active_animations());
 
     tree.set_reduced_motion(false);
@@ -296,7 +302,10 @@ fn departures_survive_two_ticks_and_expire_on_the_third() {
         tree.set_shared_element_key(outgoing, Some(TAB_PILL));
         tree.layout(pass());
         assert!(tree.remove_subtree(outgoing));
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
         for _ in 0..ticks {
             assert!(!tree.tick_animations(0.0));
         }
@@ -411,7 +420,10 @@ fn a_display_none_branch_and_a_zero_width_node_resume_from_the_live_box() {
         tree.layout(pass());
         assert_eq!(tree.local_bounds(node).unwrap().width, 0.0);
         assert!(!tree.capture_shared_element_departure(node));
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
 
         if hide_branch {
             set_display(&mut tree, parent, Display::Flex);
@@ -494,7 +506,10 @@ fn a_measured_indicator_yields_its_paint_to_declarative_flip() {
         let _ = tree.tick_animations(0.008);
     }
     assert_rect(tree.paint_bounds(pill).unwrap(), end);
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 }
 
 #[test]
@@ -549,7 +564,10 @@ fn shared_pill_retargets_live_width_and_position_with_allocation_free_frames() {
         }
         assert_eq!(tree.flip_state(pills[active]), None);
         assert_rect(tree.paint_bounds(pills[active]).unwrap(), boxes[active]);
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
     };
     cycle(&mut tree, false);
     cycle(&mut tree, true);
@@ -652,10 +670,10 @@ fn scaled_affine_parent_handoff_preserves_paint_bounds_and_velocity() {
     let departing_paint = tree.paint_bounds(source).unwrap();
     let departing_local = tree.flip_state(source).unwrap();
     let surface_velocity = [
-        departing_local.velocity[0] * 2.0,
-        departing_local.velocity[1] * 3.0,
-        departing_local.velocity[2] * 2.0,
-        departing_local.velocity[3] * 3.0,
+        departing_local.velocity()[0] * 2.0,
+        departing_local.velocity()[1] * 3.0,
+        departing_local.velocity()[2] * 2.0,
+        departing_local.velocity()[3] * 3.0,
     ];
     assert_rect(departing_paint, Rect::new(55.0, 50.0, 50.0, 37.5));
     assert!(tree.remove_subtree(source));
@@ -670,18 +688,15 @@ fn scaled_affine_parent_handoff_preserves_paint_bounds_and_velocity() {
         })
         .unwrap();
     let target = box_at(&mut tree, target_parent, Rect::new(20.0, 15.0, 60.0, 20.0));
-    let spring = TransitionSpec {
-        curve: Curve::Spring {
-            response: 0.85,
-            damping: 0.85,
-        },
-        ..LINEAR
-    };
+    let spring = LINEAR.with_curve(Curve::Spring {
+        response: 0.85,
+        damping: 0.85,
+    });
     tree.set_shared_element_transition(target, TAB_PILL, spring, FlipMode::Redraw);
     tree.layout(pass());
     assert_rect(tree.paint_bounds(target).unwrap(), departing_paint);
     let resumed = tree.flip_state(target).unwrap();
-    for (actual, expected) in resumed.velocity.into_iter().zip([
+    for (actual, expected) in resumed.velocity().into_iter().zip([
         surface_velocity[0] / 0.5,
         surface_velocity[1] / 2.0,
         surface_velocity[2] / 0.5,
@@ -765,7 +780,10 @@ fn nested_parent_and_child_flip_simultaneously_without_jump() {
             tree.paint_bounds(new_child).unwrap(),
             Rect::new(200.0, 120.0, 60.0, 28.0),
         );
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
     }
 }
 
@@ -815,7 +833,10 @@ fn clean_layout_rebind_triggers_shared_flight_in_both_call_orders_and_reduced_mo
     tree.set_shared_element_transition(b, TAB_PILL, LINEAR, FlipMode::Redraw);
     tree.layout(pass());
     assert_eq!(tree.flip_state(b), None);
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     tree.set_reduced_motion(false);
     tree.set_shared_element_transition(c, TAB_PILL, LINEAR, FlipMode::Redraw);
@@ -881,7 +902,10 @@ fn semantics_hidden_and_parked_panels_capture_departures_and_defer_hidden_target
             .set_semantics(Some(hidden_semantics.clone()))
             .unwrap();
         assert_eq!(tree.flip_state(node), None);
-        assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+        assert_eq!(
+            tree.surface_wake_demand(root, 0).demand(),
+            WakeDemand::Parked
+        );
         tree.layout(pass());
         assert_eq!(tree.flip_state(node), None);
 
@@ -1029,10 +1053,10 @@ fn reparenting_mid_flight_rebases_on_same_surface_and_retires_across_surfaces() 
     let before_paint = tree.paint_bounds(node).unwrap();
     let before_local = tree.flip_state(node).unwrap();
     let before_surface_vel = [
-        before_local.velocity[0] * 2.0,
-        before_local.velocity[1],
-        before_local.velocity[2] * 2.0,
-        before_local.velocity[3],
+        before_local.velocity()[0] * 2.0,
+        before_local.velocity()[1],
+        before_local.velocity()[2] * 2.0,
+        before_local.velocity()[3],
     ];
     assert_rect(before_paint, Rect::new(50.0, 45.0, 50.0, 18.0));
 
@@ -1040,7 +1064,7 @@ fn reparenting_mid_flight_rebases_on_same_surface_and_retires_across_surfaces() 
     tree.append_child(parent_b, node).unwrap();
     assert_rect(tree.paint_bounds(node).unwrap(), before_paint);
     let rebased = tree.flip_state(node).unwrap();
-    for (actual, expected) in rebased.velocity.into_iter().zip(before_surface_vel) {
+    for (actual, expected) in rebased.velocity().into_iter().zip(before_surface_vel) {
         assert!((actual - expected).abs() < 0.01, "{actual} vs {expected}");
     }
 
@@ -1065,11 +1089,11 @@ fn reparenting_mid_flight_rebases_on_same_surface_and_retires_across_surfaces() 
     tree.append_child(surface_b, node).unwrap();
     assert_eq!(tree.flip_state(node), None);
     assert_eq!(
-        tree.surface_wake_demand(surface_a, 0).demand,
+        tree.surface_wake_demand(surface_a, 0).demand(),
         WakeDemand::Parked
     );
     assert_eq!(
-        tree.surface_wake_demand(surface_b, 0).demand,
+        tree.surface_wake_demand(surface_b, 0).demand(),
         WakeDemand::Parked
     );
 }
@@ -1112,7 +1136,10 @@ fn batch_remove_children_handles_many_shared_elements_deterministically() {
 
     assert_eq!(tree.remove_children(container).unwrap(), count);
     assert!(!tree.has_active_animations());
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 
     let arrivals: Vec<_> = (0..count)
         .map(|index| {
@@ -1182,17 +1209,16 @@ fn poplayout_mid_flight_exit_freezes_live_flip_bounds_retires_track_and_paints_b
         Color::from_srgb8(40, 100, 220, 255),
     ];
     let flip_spec = SpringSpec::from_visual_duration_bounce(0.20, 0.0).to_transition(0.20);
-    let fade_out = std::sync::Arc::new(Animation {
-        duration: 0.25,
-        tracks: vec![
+    let fade_out = std::sync::Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.25;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
     let mut items = Vec::new();
     let mut cards = Vec::new();
     for color in colors {
@@ -1317,7 +1343,10 @@ fn poplayout_mid_flight_exit_freezes_live_flip_bounds_retires_track_and_paints_b
     for _ in 0..60 {
         let _ = tree.tick_animations(0.016);
     }
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 }
 
 #[test]
@@ -1348,17 +1377,16 @@ fn bottom_anchored_parent_shrink_suppresses_false_flip_and_flips_on_bottom_dismi
         )
         .unwrap();
     let flip_spec = SpringSpec::from_visual_duration_bounce(0.22, 0.0).to_transition(0.22);
-    let fade_out = std::sync::Arc::new(Animation {
-        duration: 0.2,
-        tracks: vec![
+    let fade_out = std::sync::Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
     let mut items = Vec::new();
     let mut cards = Vec::new();
     for _ in 0..3 {
@@ -1431,10 +1459,7 @@ fn monotone_timed_flip_retarget_never_overshoots_target() {
     let mut tree = UiTree::new();
     let root = surface(&mut tree);
     let node = box_at(&mut tree, root, Rect::new(0.0, 20.0, 40.0, 40.0));
-    let ease_out = TransitionSpec {
-        duration: 0.25,
-        curve: Curve::CubicBezier(0.0, 0.0, 0.58, 1.0),
-    };
+    let ease_out = TransitionSpec::new(0.25, Curve::CubicBezier(0.0, 0.0, 0.58, 1.0));
     tree.set_layout_transition(node, Some(ease_out));
     tree.layout(pass());
 
@@ -1456,7 +1481,10 @@ fn monotone_timed_flip_retarget_never_overshoots_target() {
             "monotone ease_out retarget overshot target {close_target}: x={x}"
         );
     }
-    assert_eq!(tree.surface_wake_demand(root, 0).demand, WakeDemand::Parked);
+    assert_eq!(
+        tree.surface_wake_demand(root, 0).demand(),
+        WakeDemand::Parked
+    );
 }
 
 #[test]
@@ -1562,17 +1590,16 @@ fn pop_layout_anchor_compensates_after_scroll_anchor_restore_and_respects_surfac
     use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
     use std::sync::Arc;
 
-    let fade = Arc::new(Animation {
-        duration: 0.25,
-        tracks: vec![
+    let fade = Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.25;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
 
     let mut tree = UiTree::new();
     // Surface A: scrollable list with non-zero scroll offset + scroll anchoring.
@@ -1668,17 +1695,16 @@ fn exit_snapshot_freezes_active_ancestor_scale_and_descendant_flips_and_thaws_cl
     use fret_core::behaviors::{Animation, KeyframeTrack, MotionProperty};
     use std::sync::Arc;
 
-    let fade = Arc::new(Animation {
-        duration: 0.3,
-        tracks: vec![
+    let fade = Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.3;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
 
     // 1) Active ancestor FLIP (translate): parent moves 0 -> 100, currently at x=40;
     // child at local x=10 (live screen x=50) exits -> stays pinned at x=50 throughout!
@@ -1806,17 +1832,16 @@ fn stationary_flip_ancestor_does_not_suppress_moving_intermediate_container_flip
             }),
         )
         .unwrap();
-    let fade = Arc::new(Animation {
-        duration: 0.2,
-        tracks: vec![
+    let fade = Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
     let mut items = Vec::new();
     for _ in 0..2 {
         let item = tree
@@ -1862,30 +1887,28 @@ fn layer_entrance_slide_is_paint_only_continuous_on_reversal_and_ignores_ordinar
     };
     use std::sync::Arc;
 
-    let enter_anim = Animation {
-        duration: 0.2,
-        fill: AnimationFill::Both,
-        tracks: vec![
+    let enter_anim = Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.fill = AnimationFill::Both;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 0.0.into()), (1.0, 1.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
-    let exit_anim = Arc::new(Animation {
-        duration: 0.2,
-        fill: AnimationFill::Both,
-        tracks: vec![
+        ];
+    });
+    let exit_anim = Arc::new(Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.fill = AnimationFill::Both;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 1.0.into()), (1.0, 0.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    });
+        ];
+    }));
 
     // 1) Paint-only check across all 4 PlacementSides: Paint shifts by 4px while Border & Hit stay unshifted!
     let expected_deltas = [
@@ -1901,11 +1924,10 @@ fn layer_entrance_slide_is_paint_only_continuous_on_reversal_and_ignores_ordinar
         let panel = box_at(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
         let mut layer = Layer::new(panel, LayerKind::Popover);
         layer.anchor = Some(anchor);
-        layer.placement = Some(Placement {
-            side,
-            align: PlacementAlign::Center,
-            ..Placement::default()
-        });
+        layer.placement = Some(Placement::default().with(|placement| {
+            placement.side = side;
+            placement.align = PlacementAlign::Center;
+        }));
         layer.entrance_slide_px = 4.0;
         tree.defer_animation_track(
             panel,
@@ -1955,11 +1977,10 @@ fn layer_entrance_slide_is_paint_only_continuous_on_reversal_and_ignores_ordinar
     let panel = box_at(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
     let mut layer = Layer::new(panel, LayerKind::Popover);
     layer.anchor = Some(anchor);
-    layer.placement = Some(Placement {
-        side: PlacementSide::Below,
-        align: PlacementAlign::Center,
-        ..Placement::default()
-    });
+    layer.placement = Some(Placement::default().with(|placement| {
+        placement.side = PlacementSide::Below;
+        placement.align = PlacementAlign::Center;
+    }));
     layer.entrance_slide_px = 4.0;
     tree.defer_animation_track(
         panel,
@@ -2011,18 +2032,17 @@ fn layer_entrance_slide_is_paint_only_continuous_on_reversal_and_ignores_ordinar
     assert!((tree.paint_bounds(panel).unwrap().y - rest_y).abs() < 1e-4);
 
     // Post-entrance Restart & Infinite emphasis animations must NOT move paint_bounds!
-    let loop_anim = Animation {
-        duration: 0.2,
-        iterations: AnimationIterations::Infinite,
-        tracks: vec![
+    let loop_anim = Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.iterations = AnimationIterations::Infinite;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 0.5.into()), (1.0, 1.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
+        ];
+    });
     tree.restart_animation_track(
         panel,
         Some("pulse"),
@@ -2072,17 +2092,16 @@ fn park_layer_cancels_started_timeline_preserving_origin_and_replays_cleanly() {
     );
 
     let seat = SeatId(7);
-    let anim = Animation {
-        duration: 0.2,
-        tracks: vec![
+    let anim = Animation::default().with(|animation| {
+        animation.duration = 0.2;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::Opacity,
                 vec![(0.0, 0.0.into()), (1.0, 1.0.into())],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
+        ];
+    });
 
     let trigger_info = |tree: &mut UiTree| -> Vec<(ActionId, ChangeSource, SeatId)> {
         tree.drain_actions()

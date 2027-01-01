@@ -100,7 +100,7 @@ impl PendingDismiss {
         surface: NodeId,
         generation: u32,
     ) -> Option<DismissalInvalidation> {
-        let root = self.opening.root().node;
+        let root = self.opening.root().node();
         if tree.opening_id(root) != Some(self.opening)
             || tree.layer_surface(root) != Some(surface)
             || !tree.is_presentation_seat_live(self.seat)
@@ -312,7 +312,7 @@ impl OverlayRequests {
                 && entry.kind == kind
                 && entry.group == *group
                 && entry.is_live(tree, now)
-                && tree.same_interaction_mount(entry.owner.node, owner)
+                && tree.same_interaction_mount(entry.owner.node(), owner)
         })
     }
 
@@ -333,7 +333,7 @@ impl OverlayRequests {
                 && !(entry.surface == surface
                     && entry.kind == kind
                     && entry.group == *group
-                    && tree.same_interaction_mount(entry.owner.node, owner.node))
+                    && tree.same_interaction_mount(entry.owner.node(), owner.node()))
         });
         if !delay.is_zero() {
             self.warm_hover.push(WarmHover {
@@ -472,9 +472,10 @@ impl OverlayRequests {
         if self.is_suspended(tree, root) {
             return self.openings[&root].request.seat;
         }
-        tree.controlled_portal(root)
-            .flatten()
-            .map_or_else(|| tree.capture_presentation_seat(default), |spec| spec.seat)
+        tree.controlled_portal(root).flatten().map_or_else(
+            || tree.capture_presentation_seat(default),
+            |spec| spec.seat(),
+        )
     }
 
     pub(crate) fn is_suspended(&self, tree: &UiTree, root: NodeId) -> bool {
@@ -488,8 +489,8 @@ impl OverlayRequests {
         // dismissal on an unchanged destination must stay closed.
         if let RequestState::Expected { portal_host, .. } = entry.state {
             let declaration = tree.controlled_portal(root);
-            let host_changed =
-                portal_host.is_some() && declaration.flatten().map(|spec| spec.host) != portal_host;
+            let host_changed = portal_host.is_some()
+                && declaration.flatten().map(|spec| spec.host()) != portal_host;
             if declaration != Some(None) && !host_changed {
                 return false;
             }
@@ -497,7 +498,7 @@ impl OverlayRequests {
         occupant.is_live_in(tree)
             && tree.retained_opening_id(root).is_none()
             && tree.is_presentation_seat_live(entry.request.seat)
-            && parent.is_none_or(|parent| tree.opening_id(parent.root().node) == Some(parent))
+            && parent.is_none_or(|parent| tree.opening_id(parent.root().node()) == Some(parent))
     }
 
     pub(crate) fn present(
@@ -539,27 +540,27 @@ impl OverlayRequests {
             .get(&root)
             .map(|(_, placement)| *placement);
         let (destination, surface) = if let Some(spec) = portal {
-            if let Some(kind) = spec.kind {
+            if let Some(kind) = spec.kind() {
                 layer.kind = kind;
             }
-            layer.initial_focus = spec.initial_focus.or(layer.initial_focus);
-            layer.dismiss_on_escape = spec.dismiss_on_escape.unwrap_or(layer.dismiss_on_escape);
+            layer.initial_focus = spec.initial_focus().or(layer.initial_focus);
+            layer.dismiss_on_escape = spec.dismiss_on_escape().unwrap_or(layer.dismiss_on_escape);
             layer.dismiss_on_backdrop = spec
-                .dismiss_on_backdrop
+                .dismiss_on_backdrop()
                 .unwrap_or(layer.dismiss_on_backdrop);
-            layer.dismiss_on_blur = spec.dismiss_on_blur.unwrap_or(layer.dismiss_on_blur);
-            layer.dismiss_on_wheel = spec.dismiss_on_wheel.unwrap_or(layer.dismiss_on_wheel);
+            layer.dismiss_on_blur = spec.dismiss_on_blur().unwrap_or(layer.dismiss_on_blur);
+            layer.dismiss_on_wheel = spec.dismiss_on_wheel().unwrap_or(layer.dismiss_on_wheel);
             layer.safe_corridor = portal_corridor.unwrap_or(layer.safe_corridor);
-            floating = spec.floating;
+            floating = spec.floating();
             if let (Some(placement), Some(floating)) = (placement, &mut floating) {
                 placement.apply(&mut layer, floating);
             }
             (
                 PresentationDestination::PortalOverlayPlane {
-                    host: spec.host,
+                    host: spec.host(),
                     seat: request.seat,
                 },
-                spec.host.surface(),
+                spec.host().surface(),
             )
         } else {
             (
@@ -571,16 +572,15 @@ impl OverlayRequests {
         let target = source.and_then(|anchor| anchor.target(tree, surface));
         if let Some(anchor) = target {
             if let Some(floating) = &mut floating {
-                floating.target = anchor;
+                *floating = floating.with_target(anchor);
             } else {
                 layer.placement_target = Some(anchor);
             }
         }
-        let portal_host = portal.map(|spec| spec.host);
+        let portal_host = portal.map(|spec| spec.host());
         let command = request.command.as_ref().or_else(|| {
             portal.and_then(|spec| {
-                spec.command
-                    .as_ref()
+                spec.command()
                     .filter(|command| command.seat() == request.seat.seat())
             })
         });
@@ -589,15 +589,13 @@ impl OverlayRequests {
             .and_then(|node| tree.opening_id(node))
             .or_else(|| {
                 if layer.anchor.is_none() && command.is_none() {
-                    tree.containing_opening(surface, portal?.anchor?.node)
+                    tree.containing_opening(surface, portal?.anchor()?.node())
                 } else {
                     None
                 }
             });
-        let typed = OpenPresentation {
-            layer,
-            destination,
-            source: match (command, layer.anchor) {
+        let typed = OpenPresentation::new(destination, layer)
+            .with_source(match (command, layer.anchor) {
                 // A menu's value write may change its invoker's route before presentation.
                 // The retained anchor can still open the menu without carrying that snapshot.
                 (Some(command), Some(anchor)) if !command.is_valid_in(tree) => {
@@ -605,11 +603,10 @@ impl OverlayRequests {
                 }
                 (Some(command), _) => PresentationSource::CommandContext(Arc::clone(command)),
                 (None, _) => PresentationSource::None,
-            },
-            floating,
-            parent_opening: parent,
-            seat: Some(request.seat),
-        };
+            })
+            .with_floating(floating)
+            .with_parent_opening(parent)
+            .with_seat(request.seat);
         let opening = if let Some(live) = live {
             tree.reconcile_presentation(live, typed)?
         } else {
@@ -655,7 +652,7 @@ impl OverlayRequests {
         request: FloatingRequest,
         anchor_override: Option<AnchorSource>,
     ) {
-        let root = occupant.node;
+        let root = occupant.node();
         let (parent, presented_surface, surface_parent) = if let Some(entry) =
             self.openings.get(&root)
             && let Some((owner, parent)) = entry.state.owner()
@@ -816,7 +813,7 @@ pub struct OverlayExitCompleted {
 impl OverlayExitCompleted {
     /// Content node of the original opening.
     pub fn root(self) -> NodeId {
-        self.opening.root().node
+        self.opening.root().node()
     }
     /// Credential of the original opening, never its replacement.
     pub fn opening(self) -> OpeningId {
@@ -841,14 +838,14 @@ impl OverlayExitObserver {
     pub fn take_completed(&mut self, tree: &UiTree) -> Option<OverlayExitCompleted> {
         let Self { pending } = self;
         let opening = (*pending)?;
-        if tree.id() != opening.root().tree {
+        if tree.id() != opening.root().tree() {
             return None;
         }
         let root = opening.root();
         let reason = if !root.is_live_in(tree) {
             OverlayExitReason::Removed
         } else {
-            match tree.retained_opening_id(root.node) {
+            match tree.retained_opening_id(root.node()) {
                 Some(current) if current == opening => return None,
                 Some(_) => OverlayExitReason::Superseded,
                 None => OverlayExitReason::Finished,
@@ -867,7 +864,7 @@ impl crate::BaseRuntime {
         tree: &UiTree,
         opening: OpeningId,
     ) -> Option<OverlayExitObserver> {
-        let root = opening.root().node;
+        let root = opening.root().node();
         (self.floating.tracked(root) == Some(opening)
             && tree.retained_opening_id(root) == Some(opening))
         .then_some(OverlayExitObserver {
@@ -887,7 +884,7 @@ impl crate::BaseRuntime {
         opening: OpeningId,
         anchor: AnchorSource,
     ) -> bool {
-        let root = opening.root().node;
+        let root = opening.root().node();
         if self.floating.opening(tree, root) != Some(opening) {
             return false;
         }
@@ -900,10 +897,8 @@ impl crate::BaseRuntime {
         else {
             return false;
         };
-        let update = PresentationUpdate {
-            placement_target: Some(Some(target)),
-            ..Default::default()
-        };
+        let update = PresentationUpdate::default()
+            .with(|update| update.placement_target = Some(Some(target)));
         if tree.update_presentation(opening, update).is_err() {
             return false;
         }
@@ -931,21 +926,11 @@ mod tests {
     }
 
     fn portal(tree: &UiTree, surface: NodeId, panel: NodeId) -> PortalSpec {
-        PortalSpec {
-            host: tree
-                .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
+        PortalSpec::new(
+            tree.capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
                 .unwrap(),
-            seat: tree.capture_presentation_seat(SeatId::PRIMARY),
-            anchor: None,
-            floating: None,
-            kind: None,
-            initial_focus: None,
-            dismiss_on_escape: None,
-            dismiss_on_backdrop: None,
-            dismiss_on_blur: None,
-            dismiss_on_wheel: None,
-            command: None,
-        }
+            tree.capture_presentation_seat(SeatId::PRIMARY),
+        )
     }
 
     #[test]
@@ -958,7 +943,7 @@ mod tests {
             let anchor = child(&mut tree, parent);
             let content = child(&mut tree, surface);
             let spec = portal(&tree, surface, panel);
-            let seat = spec.seat;
+            let seat = spec.seat();
             let mut requests = OverlayRequests::default();
             let outer = FloatingRequest::new(surface, seat, layer(parent, LayerKind::Popover));
             let original = requests.present(&mut tree, outer.clone()).unwrap();
@@ -998,7 +983,7 @@ mod tests {
             let content = child(&mut tree, surface);
             let spec = portal(&tree, surface, panel);
             let request =
-                FloatingRequest::new(surface, spec.seat, layer(content, LayerKind::Popover));
+                FloatingRequest::new(surface, spec.seat(), layer(content, LayerKind::Popover));
             tree.publish_declarative_portal(surface, content, true, Some(spec));
             let mut requests = OverlayRequests::default();
             let original = requests.present(&mut tree, request).unwrap();
@@ -1015,7 +1000,7 @@ mod tests {
             assert_ne!(resumed, original);
             assert_eq!(
                 tree.portal_host(content),
-                rebind.then_some(replacement.host)
+                rebind.then_some(replacement.host())
             );
             assert_eq!(tree.layer_surface(content), Some(surface));
             assert!(tree.close_presentation(resumed));
@@ -1034,7 +1019,7 @@ mod tests {
         let _ = tree.dispatch(nested, InputEvent::WindowFocus(true), Default::default());
         assert_eq!(tree.interaction_root(trigger), nested);
         let spec = portal(&tree, outer, outer);
-        let request = FloatingRequest::new(nested, spec.seat, layer(content, LayerKind::Popover));
+        let request = FloatingRequest::new(nested, spec.seat(), layer(content, LayerKind::Popover));
         let mut requests = OverlayRequests::default();
         requests.present(&mut tree, request.clone()).unwrap();
         assert!(requests.close(&mut tree, content));
@@ -1053,7 +1038,8 @@ mod tests {
         let surface = tree.spawn(NodeKind::Box, Default::default());
         let content = child(&mut tree, surface);
         let mut spec = portal(&tree, surface, surface);
-        let request = FloatingRequest::new(surface, spec.seat, layer(content, LayerKind::Popover));
+        let request =
+            FloatingRequest::new(surface, spec.seat(), layer(content, LayerKind::Popover));
         tree.publish_declarative_portal(surface, content, true, Some(spec.clone()));
         let mut requests = OverlayRequests::default();
         let opening = requests.present(&mut tree, request).unwrap();
@@ -1074,7 +1060,7 @@ mod tests {
             corridor
         );
         let escape = !tree.presentation_layer(opening).unwrap().dismiss_on_escape;
-        spec.dismiss_on_escape = Some(escape);
+        spec = spec.with_dismiss_on_escape(Some(escape));
         tree.publish_declarative_portal_with_corridor(
             surface,
             content,

@@ -219,7 +219,7 @@ impl FocusRequest {
         self.seat_generation == tree.input_seat_generation(self.seat)
             && self.surface.is_live_in(tree)
             && self.target.is_live_in(tree)
-            && tree.interaction_root(self.target.node) == self.surface.node
+            && tree.interaction_root(self.target.node()) == self.surface.node()
     }
 }
 
@@ -230,12 +230,12 @@ pub(crate) fn settle_focus(
     let mut candidates: SmallVec<[_; 4]> = requests
         .into_iter()
         .filter(|request| {
-            let id = request.target.node;
+            let id = request.target.node();
             request.is_live(tree)
                 && !tree.is_exiting_subtree(id)
                 && tree.focus_mode(id) != fret_core::FocusMode::None
                 && tree.can_interact_for_seat(
-                    request.surface.node,
+                    request.surface.node(),
                     request.seat,
                     id,
                     Interaction::Focus,
@@ -248,7 +248,7 @@ pub(crate) fn settle_focus(
         let mut indexed = FxHashSet::default();
         candidates.sort_by_cached_key(|request| {
             let mut path = SmallVec::<[usize; 8]>::new();
-            let mut child = request.target.node;
+            let mut child = request.target.node();
             while let Some(parent) = tree.parent(child) {
                 if indexed.insert(parent) {
                     ordinals.extend(tree.children(parent).iter().copied().zip(0..));
@@ -271,9 +271,9 @@ pub(crate) fn settle_focus(
         if focused.contains(&seat) {
             continue;
         }
-        let surface = surface.node;
+        let surface = surface.node();
         let previous = tree.focused_for_seat(seat);
-        if tree.set_focus_for_seat(surface, seat, target.node) {
+        if tree.set_focus_for_seat(surface, seat, target.node()) {
             focused.push(seat);
             if let Some(id) = tree
                 .focused_for_seat(seat)

@@ -39,10 +39,7 @@ fn preserves_edges(list: &DrawList) -> bool {
     })
 }
 
-const LINEAR: TransitionSpec = TransitionSpec {
-    duration: 1.0,
-    curve: Curve::Linear,
-};
+const LINEAR: TransitionSpec = TransitionSpec::new(1.0, Curve::Linear);
 
 fn translate_x(tree: &mut UiTree, node: NodeId, value: f64) {
     assert!(
@@ -218,10 +215,7 @@ fn flip_paint_redraws_box_corners_and_border_and_only_translates_children() {
         tree.layout(pass());
         tree.set_layout_transition_with_mode(
             panel,
-            Some(TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            }),
+            Some(TransitionSpec::new(1.0, Curve::Linear)),
             mode,
         );
         tree.node_mut(panel)
@@ -275,10 +269,7 @@ fn translating_quads_keep_fractional_edges_until_the_snapped_rest_pose() {
         node,
         &[(
             fret_core::behaviors::MotionProperty::TranslateX,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     assert!(
@@ -330,10 +321,7 @@ fn a_translation_that_crosses_identity_keeps_its_edge_correction() {
         node,
         &[(
             fret_core::behaviors::MotionProperty::TranslateX,
-            TransitionSpec {
-                duration: 1.0,
-                curve: Curve::Linear,
-            },
+            TransitionSpec::new(1.0, Curve::Linear),
         )],
     );
     assert!(
@@ -576,10 +564,10 @@ fn a_collapsed_redraw_box_still_hits_visible_overflow() {
     tree.layout(pass());
     tree.set_layout_transition(
         panel,
-        Some(TransitionSpec {
-            duration: 1.0,
-            curve: Curve::CubicBezier(0.25, 3.0, 0.75, 3.0),
-        }),
+        Some(TransitionSpec::new(
+            1.0,
+            Curve::CubicBezier(0.25, 3.0, 0.75, 3.0),
+        )),
     );
     tree.node_mut(panel)
         .unwrap()
@@ -587,7 +575,7 @@ fn a_collapsed_redraw_box_still_hits_visible_overflow() {
         .unwrap();
     tree.layout(pass());
     assert!(tree.tick_animations(0.5));
-    assert_eq!(tree.flip_state(panel).unwrap().bounds.width, 0.0);
+    assert_eq!(tree.flip_state(panel).unwrap().bounds().width, 0.0);
     assert_eq!(tree.hit_test(root, [22.0, 4.0]), Some(child));
     assert_eq!(emitted_quad(&draw(&tree, root), Color::WHITE).0.width, 10.0);
 }

@@ -421,9 +421,9 @@ export component Main() {
         mounted
             .portal_spec(popup, &tree, &store)
             .unwrap()
-            .anchor
+            .anchor()
             .unwrap()
-            .node,
+            .node(),
         anchor
     );
     assert!(ingress.is_empty());

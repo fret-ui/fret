@@ -24,12 +24,12 @@ fn sprite(texture: u32, progress: f32) -> RichTokenVisual {
         },
         tint: Color::WHITE,
         mirror: MirrorPolicy::Directional,
-        hold: Some(HoldAction {
-            texture: TextureId(3),
-            uv: UvRect::FULL,
-            tint: Color::WHITE,
+        hold: Some(HoldAction::new(
+            TextureId(3),
+            UvRect::FULL,
+            Color::WHITE,
             progress,
-        }),
+        )),
     }
 }
 
@@ -106,9 +106,9 @@ fn catalog_assembles_sprites_icons_and_keycaps_with_semantic_reading_order() {
     let (rich, alt, paints) = catalog.assemble(parts).unwrap();
     assert_eq!(alt, "Open Map, Next, then press Enter to open Map.");
     assert!(!alt.contains([RichToken::PLACEHOLDER, RichToken::JOINER]));
-    assert_eq!(rich.text.matches(RichToken::PLACEHOLDER).count(), 4);
+    assert_eq!(rich.text().matches(RichToken::PLACEHOLDER).count(), 4);
     assert_eq!(
-        rich.inline_boxes
+        rich.inline_boxes()
             .iter()
             .map(|slot| slot.id)
             .collect::<Vec<_>>(),
@@ -121,7 +121,7 @@ fn catalog_assembles_sprites_icons_and_keycaps_with_semantic_reading_order() {
     let (edited, ..) = catalog
         .assemble([Text("Review the "), Inline("map"), Inline("map")])
         .unwrap();
-    assert_eq!(edited.inline_boxes[1].id, 1);
+    assert_eq!(edited.inline_boxes()[1].id, 1);
     assert!(catalog.assemble([Inline("missing")]).is_none());
 
     let (mut tree, id, mut text) = label(TextDirection::Auto);
@@ -198,8 +198,8 @@ fn inline_baseline_alignment_and_size_invalidate_cached_layout() {
         );
         let (rich, alt, paints) = catalog.assemble(parts).unwrap();
         assert!(!previous.same_shape(&rich));
-        assert_eq!(rich.inline_boxes[0].baseline, Some(baseline));
-        assert_eq!(rich.inline_boxes[0].vertical_align, align);
+        assert_eq!(rich.inline_boxes()[0].baseline, Some(baseline));
+        assert_eq!(rich.inline_boxes()[0].vertical_align, align);
         tree.clear_dirty();
         tree.set_rich_inline_text(id, rich.clone(), alt, paints)
             .unwrap();
@@ -354,7 +354,7 @@ fn swapping_input_devices_refreshes_the_slot_and_derived_label_in_place() {
             Inline("map"),
         ])
         .unwrap();
-    assert_eq!(rich.text.matches(RichToken::JOINED_SLOT).count(), 2);
+    assert_eq!(rich.text().matches(RichToken::JOINED_SLOT).count(), 2);
     let (mut tree, id, mut cache) = label(TextDirection::Ltr);
     tree.set_rich_inline_text(id, rich, alt, paints).unwrap();
     layout(&mut tree, &mut cache);
@@ -382,7 +382,7 @@ fn swapping_input_devices_refreshes_the_slot_and_derived_label_in_place() {
             .inline_token_paints
             .as_deref()
             .unwrap();
-        assert_eq!(&paints[0].visual, binding.visual());
+        assert_eq!(paints[0].visual(), binding.visual());
         layout(&mut tree, &mut cache);
         let rect = cache
             .inline_boxes(&tree, id)
@@ -476,8 +476,8 @@ fn keyed_alt_rewrites_repeated_slots_after_marker_removal_and_locale_reordering(
         assert!(RichInlineAlt::with_slots(&*text, [(high, 0..5)]).is_none());
     }
     let (mut rich, _, _) = catalog().assemble([Inline("next"), Inline("map")]).unwrap();
-    rich.inline_boxes[0].id = other;
-    rich.inline_boxes[1].id = high;
+    rich.inline_boxes_mut()[0].id = other;
+    rich.inline_boxes_mut()[1].id = high;
     let text = format!("{}A/BC/A", RichToken::JOINED_SLOT);
     let slots = [(high, 9..10), (other, 11..13), (high, 14..15)];
     let alt = RichInlineAlt::with_slots(text, slots.clone()).unwrap();
@@ -512,7 +512,7 @@ fn joined_boxes_appear_at_the_same_prefix_before_and_after_shaping() {
             .unwrap();
         assert_eq!(alt.slots(), &[(0, 0..3), (1, 6..10), (2, 10..15)]);
         let ids = [u64::MAX, 1, u64::MAX];
-        for (slot, id) in rich.inline_boxes.iter_mut().zip(ids) {
+        for (slot, id) in rich.inline_boxes_mut().iter_mut().zip(ids) {
             slot.id = id;
         }
         tree.set_rich_inline_text(id, rich, alt, paints).unwrap();

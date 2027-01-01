@@ -93,7 +93,7 @@ fn chord_consume_and_report_blocks_fallthrough_and_formats_zero_alloc_status() {
     assert!(tree.pending_chord_revision() > rev0);
     tree.admit_anim_frame_requests(surface);
     assert_eq!(
-        tree.surface_wake_demand(surface, 1_000_000_000).demand,
+        tree.surface_wake_demand(surface, 1_000_000_000).demand(),
         WakeDemand::OneShotDeadline {
             deadline_ns: 2_000_000_000,
         }
@@ -122,7 +122,7 @@ fn chord_consume_and_report_blocks_fallthrough_and_formats_zero_alloc_status() {
     assert!(tree.pending_key_chord().is_none());
     tree.admit_anim_frame_requests(surface);
     assert_eq!(
-        tree.surface_wake_demand(surface, 1_000_000_000).demand,
+        tree.surface_wake_demand(surface, 1_000_000_000).demand(),
         WakeDemand::Parked
     );
 
@@ -310,7 +310,7 @@ fn chord_steady_state_label_and_feedback_are_zero_alloc_and_parked() {
     let idle = measure(|| {
         assert!(!tree.resolve_keymap_deadlines());
         assert_eq!(
-            tree.surface_wake_demand(surface, 1_000_000_000).demand,
+            tree.surface_wake_demand(surface, 1_000_000_000).demand(),
             WakeDemand::Parked
         );
         let _ = tree.pending_chord_revision();
@@ -347,7 +347,7 @@ fn chord_steady_state_label_and_feedback_are_zero_alloc_and_parked() {
     );
     tree.admit_anim_frame_requests(surface);
     assert_eq!(
-        tree.surface_wake_demand(surface, 1_000_000_000).demand,
+        tree.surface_wake_demand(surface, 1_000_000_000).demand(),
         WakeDemand::Parked
     );
 }

@@ -367,7 +367,7 @@ fn oklch_chroma_set_value_and_fixed_hue_are_stable() {
         })
         .unwrap();
     let numeric = skin.tree.semantic_node(axis).unwrap().numeric.unwrap();
-    assert_eq!((numeric.min, numeric.max), (0., 0.4));
+    assert_eq!((numeric.min(), numeric.max()), (0., 0.4));
     let request = SemanticActionRequest::new(&skin.tree, axis, A::SET_VALUE, Some(0.16));
     let hue = skin.picker.picker().wide_view().oklch().h;
     assert!(

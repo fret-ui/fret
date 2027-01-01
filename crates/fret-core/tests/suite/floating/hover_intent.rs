@@ -102,16 +102,18 @@ fn corridor_rebases_when_scroll_flips_the_open_submenu() {
         let mut spec = FloatingSpec::new(
             PlacementTarget::Anchor(anchor),
             AnchorPlacement::BottomStart,
+        )
+        .with_pipeline(
+            PlacementPipeline::try_from_steps(&[
+                PlacementStep::Offset {
+                    main: 12.0,
+                    cross: 0.0,
+                },
+                PlacementStep::Arrow { padding: 4.0 },
+            ])
+            .unwrap(),
         );
-        spec.policy.pipeline = PlacementPipeline::try_from_steps(&[
-            PlacementStep::Offset {
-                main: 12.0,
-                cross: 0.0,
-            },
-            PlacementStep::Arrow { padding: 4.0 },
-        ])
-        .unwrap();
-        spec.policy = spec.policy.with_collision(CollisionPolicy::Flip);
+        spec = spec.with_policy(spec.policy().with_collision(CollisionPolicy::Flip));
         let layer = Layer::new(popup, LayerKind::Menu).with(|layer| layer.safe_corridor = true);
         let opening = tree
             .open_presentation(floating_layer(root, layer, spec))
@@ -128,7 +130,7 @@ fn corridor_rebases_when_scroll_flips_the_open_submenu() {
             }
         );
         assert_eq!(
-            before.arrow.unwrap().offset,
+            before.arrow.unwrap().offset(),
             if direction == LayoutDirection::Rtl {
                 29.0
             } else {
@@ -144,7 +146,10 @@ fn corridor_rebases_when_scroll_flips_the_open_submenu() {
         let after = tree.layer_placement(popup).unwrap();
         assert_eq!(after.side, PlacementSide::Below);
         assert_eq!(after.bounds.x, before.bounds.x);
-        assert_eq!(after.arrow.unwrap().offset, before.arrow.unwrap().offset);
+        assert_eq!(
+            after.arrow.unwrap().offset(),
+            before.arrow.unwrap().offset()
+        );
         pointer(&mut tree, root, 32, [86.0, 115.0]);
         assert!(tree.floating_hover_held(opening, CONTACT));
         pointer(&mut tree, root, 48, [87.0, 119.0]);
@@ -162,15 +167,17 @@ fn virtual_rect_hover_card_can_cross_its_anchor_gap() {
     let mut tree = UiTree::new();
     let root = surface(&mut tree);
     let popup = child(&mut tree, root, [0.0, 0.0, 38.0, 34.0]);
-    let mut spec = FloatingSpec::new(
+    let spec = FloatingSpec::new(
         PlacementTarget::Rect(Rect::new(20.0, 40.0, 30.0, 20.0)),
         AnchorPlacement::EndStart,
+    )
+    .with_pipeline(
+        PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
+            main: 12.0,
+            cross: 0.0,
+        }])
+        .unwrap(),
     );
-    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
-        main: 12.0,
-        cross: 0.0,
-    }])
-    .unwrap();
     let layer = Layer::new(popup, LayerKind::Popover).with(|layer| layer.safe_corridor = true);
     let opening = tree
         .open_presentation(floating_layer(root, layer, spec))
@@ -252,8 +259,8 @@ fn panel_portal_corridor_follows_the_mirrored_or_rotated_surface_edge() {
             .capture_portal_host(root, panel, PortalClip::Panel, PortalModal::Local)
             .unwrap();
         let layer = Layer::new(popup, LayerKind::Popover).with(|layer| layer.safe_corridor = true);
-        let mut request = overlay(&tree, host, layer);
-        request.floating = Some(right_with_gap(PlacementTarget::Anchor(anchor)));
+        let request = overlay(&tree, host, layer)
+            .with_floating(right_with_gap(PlacementTarget::Anchor(anchor)));
         let opening = tree.open_presentation(request).unwrap();
         tree.layout(pass(root));
 
@@ -334,13 +341,13 @@ fn diagonal_corridor_keeps_target_slack_when_panel_moves_one_pixel() {
 }
 
 fn right_with_gap(target: PlacementTarget) -> FloatingSpec {
-    let mut spec = FloatingSpec::new(target, AnchorPlacement::EndStart);
-    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
-        main: 12.0,
-        cross: 0.0,
-    }])
-    .unwrap();
-    spec
+    FloatingSpec::new(target, AnchorPlacement::EndStart).with_pipeline(
+        PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
+            main: 12.0,
+            cross: 0.0,
+        }])
+        .unwrap(),
+    )
 }
 
 #[test]

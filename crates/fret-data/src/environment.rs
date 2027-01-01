@@ -196,19 +196,19 @@ impl SurfaceEnvironment {
         } else {
             1.0
         };
-        let base = self.viewport.root_font_size / prior_scale;
+        let base = self.viewport.root_font_size() / prior_scale;
         let next_root = base * scale;
         if next_root.is_finite() && next_root > 0.0 {
             self.font_scale = scale;
-            self.viewport.root_font_size = next_root;
+            self.viewport = self.viewport.with_root_font_size(next_root);
         }
         self
     }
 
     pub(crate) fn metrics(self) -> [UiValue; METRIC_COUNT] {
-        let [width, height] = self.viewport.size;
+        let [width, height] = self.viewport.size();
         let breakpoint = self.breakpoints.index(width);
-        let edges = self.viewport.safe_area;
+        let edges = self.viewport.safe_area();
         let safe = [edges.top, edges.right, edges.bottom, edges.left];
         let number = |n| UiValue::F64(f64::from(n));
         [
@@ -231,7 +231,7 @@ impl SurfaceEnvironment {
     pub fn keyboard_inset(self) -> f32 {
         if self.keyboard_inset_bottom.is_finite() {
             self.keyboard_inset_bottom
-                .clamp(0.0, self.viewport.size[1].max(0.0))
+                .clamp(0.0, self.viewport.size()[1].max(0.0))
         } else {
             0.0
         }
@@ -267,12 +267,12 @@ pub(crate) fn builtin_token(
     rtl: bool,
     reduced_motion: bool,
 ) -> Option<u64> {
-    let safe = env.map(|env| env.viewport.safe_area).unwrap_or_default();
+    let safe = env.map(|env| env.viewport.safe_area()).unwrap_or_default();
     let number = |n: f32| f64::from(n).to_bits();
     let length = |n: f32| u64::from(fret_loader::LEN_TAG_PX) << 32 | u64::from(n.to_bits());
     Some(match (schema, slot) {
-        (0, 0) => length(env.map_or(0.0, |env| env.viewport.size[0])),
-        (0, 1) => length(env.map_or(0.0, |env| env.viewport.size[1])),
+        (0, 0) => length(env.map_or(0.0, |env| env.viewport.size()[0])),
+        (0, 1) => length(env.map_or(0.0, |env| env.viewport.size()[1])),
         (0, 2) => length(safe.top),
         (0, 3) => length(safe.bottom),
         (0, 4) => length(if rtl { safe.right } else { safe.left }),

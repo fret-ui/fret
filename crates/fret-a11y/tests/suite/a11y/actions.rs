@@ -105,12 +105,7 @@ fn static_separator_projects_horizontal_without_adjustment_actions() {
             sem.actions = SemanticsActions::SET_VALUE
                 | SemanticsActions::INCREMENT
                 | SemanticsActions::DECREMENT;
-            sem.numeric = Some(SemanticsNumeric {
-                value: 4.0,
-                min: 0.0,
-                max: 10.0,
-                step: 1.0,
-            });
+            sem.numeric = Some(SemanticsNumeric::new(4.0, 0.0, 10.0, 1.0));
         })
     };
     tree.node_mut(separator)
@@ -159,12 +154,7 @@ fn numeric_actions_validate_capabilities_and_publish_programmatic_binding_change
             node.set_semantics(Some(SemanticsNode::new(SemanticsRole::SpinButton).with(
                 |node| {
                     node.actions = SemanticsActions::INCREMENT;
-                    node.numeric = Some(SemanticsNumeric {
-                        value: 9.0,
-                        min: 0.0,
-                        max: 10.0,
-                        step: 2.0,
-                    });
+                    node.numeric = Some(SemanticsNumeric::new(9.0, 0.0, 10.0, 2.0));
                 },
             )))
         })
@@ -202,12 +192,12 @@ fn numeric_actions_validate_capabilities_and_publish_programmatic_binding_change
     else {
         panic!("expected numeric action");
     };
-    assert_eq!(request.target, number);
+    assert_eq!(request.target(), number);
     assert!(tree.edit_semantic_value(
         number,
-        request.target,
-        request.action,
-        UiValue::F64(request.numeric.unwrap())
+        request.target(),
+        request.action(),
+        UiValue::F64(request.numeric().unwrap())
     ));
     assert!(
         matches!(tree.pending_actions(), [UiAction::SetPath { source, path: PathId(7),
@@ -221,20 +211,16 @@ fn spin_button_numeric_actions_do_not_follow_the_text_replacement_path() {
     let mut tree = UiTree::new();
     let root = spawn_box(&mut tree);
     let input = spawn_input(&mut tree, root, "4");
-    let spin = |numeric| fret_core::semantics::ControlSemantics {
-        role: SemanticsRole::SpinButton,
-        actions: SemanticsActions::INCREMENT | SemanticsActions::DECREMENT,
-        numeric,
-        ..Default::default()
+    let spin = |numeric| {
+        fret_core::semantics::ControlSemantics::default().with(|semantics| {
+            semantics.role = SemanticsRole::SpinButton;
+            semantics.actions = SemanticsActions::INCREMENT | SemanticsActions::DECREMENT;
+            semantics.numeric = numeric;
+        })
     };
     tree.set_control_semantics(
         input,
-        Some(spin(Some(SemanticsNumeric {
-            value: 4.0,
-            min: 0.0,
-            max: 10.0,
-            step: 2.0,
-        }))),
+        Some(spin(Some(SemanticsNumeric::new(4.0, 0.0, 10.0, 2.0)))),
     );
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
@@ -311,12 +297,7 @@ fn external_controls_receive_validated_semantic_requests_without_write_bindings(
                         | SemanticsActions::SET_VALUE
                         | SemanticsActions::INCREMENT
                         | SemanticsActions::DECREMENT;
-                    node.numeric = Some(SemanticsNumeric {
-                        value: 6.0,
-                        min: 0.0,
-                        max: 10.0,
-                        step: 1.0,
-                    });
+                    node.numeric = Some(SemanticsNumeric::new(6.0, 0.0, 10.0, 1.0));
                 },
             )))
         })
@@ -348,12 +329,12 @@ fn external_controls_receive_validated_semantic_requests_without_write_bindings(
     ] {
         assert_eq!(
             bridge.action(&mut tree, request(&bridge, number, native, data)),
-            ActionResult::Widget(SemanticActionRequest {
-                target: number,
-                semantics_id: tree.semantics_id(number),
+            ActionResult::Widget(SemanticActionRequest::from_parts(
+                number,
                 action,
+                tree.semantics_id(number),
                 numeric
-            },)
+            ),)
         );
     }
     assert!(tree.pending_actions().is_empty());

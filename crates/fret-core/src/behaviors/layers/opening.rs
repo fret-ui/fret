@@ -100,60 +100,169 @@ pub enum PresentationSource<'a> {
 /// Geometry and measurement policy for an independently placed layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FloatingSpec {
-    /// Retained node or virtual reference in the destination's placement coordinates.
-    pub target: PlacementTarget,
-    /// Logical attachment and placement overrides.
-    pub policy: PlacementPolicy,
-    /// Bounds layout work when fitting the popup to the resolved reference.
-    pub measurement: MeasurementPolicy,
-    /// Overrides the layer's reference visibility behavior.
-    pub reference_visibility: Option<ReferenceVisibilityPolicy>,
+    pub(crate) target: PlacementTarget,
+    pub(crate) policy: PlacementPolicy,
+    pub(crate) measurement: MeasurementPolicy,
+    pub(crate) reference_visibility: Option<ReferenceVisibilityPolicy>,
 }
 
 impl FloatingSpec {
-    /// Starts with one layout solve and the requested logical attachment.
-    pub fn new(target: PlacementTarget, placement: AnchorPlacement) -> Self {
+    /// Replaces the placement stages while preserving the logical attachment.
+    #[must_use]
+    pub fn with_pipeline(mut self, pipeline: PlacementPipeline) -> Self {
+        self.policy.pipeline = pipeline;
+        self
+    }
+
+    /// Changes the logical attachment without changing collision policy.
+    #[must_use]
+    pub fn with_placement(mut self, placement: Option<AnchorPlacement>) -> Self {
+        self.policy.placement = placement;
+        self
+    }
+
+    /// Starts with an explicit placement policy and a single measurement pass.
+    pub const fn from_policy(target: PlacementTarget, policy: PlacementPolicy) -> Self {
         Self {
             target,
-            policy: PlacementPolicy {
-                placement: Some(placement),
-                ..PlacementPolicy::default()
-            },
+            policy,
             measurement: MeasurementPolicy::SinglePass,
             reference_visibility: None,
         }
     }
 
+    /// Retained node or virtual reference in the destination's placement coordinates.
+    pub const fn target(&self) -> PlacementTarget {
+        self.target
+    }
+
+    /// Logical attachment and placement overrides.
+    pub const fn policy(&self) -> PlacementPolicy {
+        self.policy
+    }
+
+    /// Bounds layout work when fitting the popup to the resolved reference.
+    pub const fn measurement(&self) -> MeasurementPolicy {
+        self.measurement
+    }
+
+    /// Overrides the layer's reference visibility behavior.
+    pub const fn reference_visibility(&self) -> Option<ReferenceVisibilityPolicy> {
+        self.reference_visibility
+    }
+
+    /// Sets the target.
+    #[must_use]
+    pub const fn with_target(mut self, target: PlacementTarget) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Sets the policy.
+    #[must_use]
+    pub const fn with_policy(mut self, policy: PlacementPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Selects how many layout passes may be used to fit the popup.
+    #[must_use]
+    pub const fn with_measurement(mut self, measurement: MeasurementPolicy) -> Self {
+        self.measurement = measurement;
+        self
+    }
+
+    /// Overrides the layer's reference visibility policy.
+    #[must_use]
+    pub const fn with_reference_visibility(
+        mut self,
+        reference_visibility: Option<ReferenceVisibilityPolicy>,
+    ) -> Self {
+        self.reference_visibility = reference_visibility;
+        self
+    }
+
+    /// Starts with one layout solve and the requested logical attachment.
+    pub fn new(target: PlacementTarget, placement: AnchorPlacement) -> Self {
+        Self::from_policy(
+            target,
+            PlacementPolicy {
+                placement: Some(placement),
+                ..PlacementPolicy::default()
+            },
+        )
+    }
+
     /// Builds floating geometry from a declarative anchor specification.
     pub fn from_anchor(spec: AnchorPlacementSpec) -> Self {
-        Self {
-            policy: PlacementPolicy {
-                placement: Some(spec.placement),
-                pipeline: PlacementPipeline::from_anchor_spec(spec),
-            },
-            ..Self::new(PlacementTarget::Anchor(spec.target), spec.placement)
-        }
+        Self::new(PlacementTarget::Anchor(spec.target), spec.placement)
+            .with_pipeline(PlacementPipeline::from_anchor_spec(spec))
     }
 }
 
 /// Complete description of a new presentation.
 #[derive(Clone, Debug)]
 pub struct OpenPresentation<'a> {
-    /// Retained root, presentation kind and policy.
-    pub layer: Layer,
-    /// Destination and coordinate plane.
-    pub destination: PresentationDestination,
-    /// Invocation authority.
-    pub source: PresentationSource<'a>,
-    /// Optional independent floating geometry.
-    pub floating: Option<FloatingSpec>,
-    /// Optional credential of the intended parent opening.
-    pub parent_opening: Option<OpeningId>,
-    /// Explicit input seat for a surface opening. Portal destinations carry their own seat.
-    pub seat: Option<PresentationSeat>,
+    pub(crate) layer: Layer,
+    pub(crate) destination: PresentationDestination,
+    pub(crate) source: PresentationSource<'a>,
+    pub(crate) floating: Option<FloatingSpec>,
+    pub(crate) parent_opening: Option<OpeningId>,
+    pub(crate) seat: Option<PresentationSeat>,
 }
 
 impl<'a> OpenPresentation<'a> {
+    /// Edits the layer configuration before opening.
+    #[must_use]
+    pub fn with_layer(mut self, edit: impl FnOnce(&mut Layer)) -> Self {
+        edit(&mut self.layer);
+        self
+    }
+
+    /// Changes the destination before the presentation is opened.
+    #[must_use]
+    pub fn with_destination(mut self, destination: PresentationDestination) -> Self {
+        self.destination = destination;
+        self
+    }
+
+    /// Retained root, presentation kind and policy.
+    pub const fn layer(&self) -> Layer {
+        self.layer
+    }
+
+    /// Destination and coordinate plane.
+    pub const fn destination(&self) -> PresentationDestination {
+        self.destination
+    }
+
+    /// Invocation authority.
+    pub const fn source(&self) -> &PresentationSource<'a> {
+        &self.source
+    }
+
+    /// Optional independent floating geometry.
+    pub const fn floating(&self) -> Option<FloatingSpec> {
+        self.floating
+    }
+
+    /// Optional credential of the intended parent opening.
+    pub const fn parent_opening(&self) -> Option<OpeningId> {
+        self.parent_opening
+    }
+
+    /// Explicit input seat for a surface opening. Portal destinations carry their own seat.
+    pub const fn seat(&self) -> Option<PresentationSeat> {
+        self.seat
+    }
+
+    /// Sets the parent opening.
+    #[must_use]
+    pub const fn with_parent_opening(mut self, parent_opening: Option<OpeningId>) -> Self {
+        self.parent_opening = parent_opening;
+        self
+    }
+
     /// Opens a layer on a surface.
     pub fn surface(surface: NodeId, layer: Layer) -> Self {
         Self::new(PresentationDestination::Surface(surface), layer)
@@ -173,23 +282,27 @@ impl<'a> OpenPresentation<'a> {
     }
 
     /// Sets the explicit seat of a surface opening.
+    #[must_use]
     pub fn with_seat(mut self, seat: PresentationSeat) -> Self {
         self.seat = Some(seat);
         self
     }
 
     /// Sets the invocation authority for an opening.
+    #[must_use]
     pub fn with_source(self, source: PresentationSource<'a>) -> Self {
         OpenPresentation { source, ..self }
     }
 
     /// Sets the floating geometry for an opening.
-    pub fn with_floating(mut self, floating: FloatingSpec) -> Self {
-        self.floating = Some(floating);
+    #[must_use]
+    pub fn with_floating(mut self, floating: impl Into<Option<FloatingSpec>>) -> Self {
+        self.floating = floating.into();
         self
     }
 
-    fn new(destination: PresentationDestination, layer: Layer) -> Self {
+    /// Starts an opening for an already resolved destination.
+    pub fn new(destination: PresentationDestination, layer: Layer) -> Self {
         Self {
             layer,
             destination,
@@ -204,6 +317,7 @@ impl<'a> OpenPresentation<'a> {
 /// Changes geometry and visual or interaction policy within an existing opening.
 /// Use [`UiTree::replace_presentation`] to change its destination or invocation authority.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct PresentationUpdate {
     /// Bulk layer configuration. The root, kind, opener and parent must match the opening.
     pub layer: Option<Layer>,
@@ -262,6 +376,13 @@ pub struct PresentationUpdate {
 }
 
 impl PresentationUpdate {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     fn apply(self, old: Layer) -> Layer {
         let mut next = self.layer.unwrap_or(old);
         macro_rules! apply {

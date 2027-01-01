@@ -552,10 +552,7 @@ fn pointer_focused_popover_handles_clipboard_and_ime_above_a_modal() {
     .unwrap();
     tree.set_focus_scope(
         modal,
-        Some(FocusScope {
-            trap: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| scope.trap = true)),
     );
     let editor = tree.spawn(
         NodeKind::Text("copy".into()),

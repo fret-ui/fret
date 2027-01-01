@@ -177,10 +177,10 @@ fn combobox_autocomplete_and_select_reproject_groups_and_unicode_match_spans() {
         );
         match fixture.tree.text_content(fixture.node("cafe_label")) {
             Some(TextContent::Rich(rich)) => {
-                assert_eq!(rich.text.as_str(), "Café");
-                assert_eq!(rich.spans.len(), 1);
-                assert_eq!(&rich.text[rich.spans[0].range.clone()], "fé");
-                assert_eq!(rich.spans[0].weight, Some(FontWeight::new(700.0)));
+                assert_eq!(rich.text().as_str(), "Café");
+                assert_eq!(rich.spans().len(), 1);
+                assert_eq!(&rich.text()[rich.spans()[0].range()], "fé");
+                assert_eq!(rich.spans()[0].weight(), Some(FontWeight::new(700.0)));
             }
             other => panic!("{kind}: {other:?}"),
         }
@@ -234,8 +234,8 @@ fn option_highlights_use_visible_utf8_and_preserve_authored_rich_text() {
                 let Some(TextContent::Rich(text)) = f.tree.text_content(cafe) else {
                     panic!("missing visible match")
                 };
-                assert_eq!(text.text, "Café");
-                assert_eq!(&text.text[text.spans[0].range.clone()], "fé");
+                assert_eq!(text.text(), "Café");
+                assert_eq!(&text.text()[text.spans()[0].range()], "fé");
             } else {
                 assert!(matches!(
                     f.tree.text_content(cafe),
@@ -256,11 +256,11 @@ fn option_highlights_use_visible_utf8_and_preserve_authored_rich_text() {
             let Some(TextContent::Rich(text)) = f.tree.text_content(silver) else {
                 panic!("authored spans lost")
             };
-            assert_eq!(text.text, "Silver Birch");
+            assert_eq!(text.text(), "Silver Birch");
             assert!(
-                text.spans
+                text.spans()
                     .iter()
-                    .any(|span| span.weight == Some(FontWeight::new(600.0)))
+                    .any(|span| span.weight() == Some(FontWeight::new(600.0)))
             );
         }
     }

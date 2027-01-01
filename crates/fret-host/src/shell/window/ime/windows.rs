@@ -65,7 +65,7 @@ fn candidate_area(
     mapping: SurfaceMapping,
     pane: Option<fret_dockspace::PanePlacement>,
 ) -> Option<PhysicalRect> {
-    if query.clipped {
+    if query.clipped() {
         return None;
     }
     let (rect, _) = desktop::DesktopLayout::new(mapping, pane).bounds(query.ime_anchor_rect())?;
@@ -81,8 +81,8 @@ fn candidate_area(
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn caret_query(ui: &HostedSurface, text: &mut TextLayoutCache) -> Option<fret_core::ImeQuery> {
     let mut query = super::ime_query_for(ui, text)?;
-    if let Some(s) = ui.custom_ime().filter(|s| s.node() == query.node) {
-        query.cursor_area = s.cursor_area();
+    if let Some(s) = ui.custom_ime().filter(|s| s.node() == query.node()) {
+        query = query.with_cursor_area(s.cursor_area());
     }
     Some(query)
 }

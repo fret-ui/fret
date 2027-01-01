@@ -185,11 +185,11 @@ impl<R> RouteHost<R> {
             })
             && r.confirm_action_occupant.is_none_or(|id| {
                 id.is_live_in(tree)
-                    && !tree.is_exiting_subtree(id.node)
-                    && tree.interaction_root(id.node) == r.surface
+                    && !tree.is_exiting_subtree(id.node())
+                    && tree.interaction_root(id.node()) == r.surface
                     && r.modal_opening.is_none_or(|(root, _)| {
                         tree.opening_id(root)
-                            .is_some_and(|opening| tree.opening_contains(opening, id.node))
+                            .is_some_and(|opening| tree.opening_contains(opening, id.node()))
                     })
             })
     }

@@ -373,7 +373,7 @@ impl Sortable {
         if Self::is_display_contents(tree, handle) {
             self.wrapped_handle_for(handle)
                 .filter(|target| target.is_live_in(tree))
-                .map(|target| target.node)
+                .map(|target| target.node())
         } else {
             Some(handle)
         }
@@ -416,21 +416,21 @@ impl Sortable {
         self.logical_focus_nodes.retain(|&n| n != node);
         self.touch_drag_nodes.retain(|&n| n != node);
         if part == SORTABLE_OVERLAY {
-            if let Some(layer) = self.overlay_layer.take_if(|l| l.occupant.node == node) {
+            if let Some(layer) = self.overlay_layer.take_if(|l| l.occupant.node() == node) {
                 Self::release_managed_layer(tree, floating, layer);
             }
         } else if part == SORTABLE_DROP_INDICATOR
-            && let Some(layer) = self.indicator_layer.take_if(|l| l.occupant.node == node)
+            && let Some(layer) = self.indicator_layer.take_if(|l| l.occupant.node() == node)
         {
             self.indicator_rect = None;
             Self::release_managed_layer(tree, floating, layer);
         }
         self.scratch
             .displacements
-            .retain(|entry| entry.occupant.node != node);
+            .retain(|entry| entry.occupant.node() != node);
         if self
             .source_paint_shifted
-            .is_some_and(|occ| occ.node == node)
+            .is_some_and(|occ| occ.node() == node)
         {
             self.source_paint_shifted = None;
         }
@@ -444,7 +444,7 @@ impl Sortable {
         if !layer.occupant.is_live_in(tree) {
             return;
         }
-        let node = layer.occupant.node;
+        let node = layer.occupant.node();
         let owns_opening = layer.opening.is_none()
             || floating.tracked(node) == layer.opening
             || tree.opening_id(node) == layer.opening;
@@ -485,13 +485,13 @@ impl Sortable {
     pub(super) fn clear_displacement_transforms(&mut self, tree: &mut UiTree) {
         for entry in self.scratch.displacements.drain(..) {
             if entry.occupant.is_live_in(tree) {
-                tree.set_paint_transform(entry.occupant.node, None);
+                tree.set_paint_transform(entry.occupant.node(), None);
             }
         }
         if let Some(source) = self.source_paint_shifted.take()
             && source.is_live_in(tree)
         {
-            tree.set_paint_transform(source.node, None);
+            tree.set_paint_transform(source.node(), None);
         }
     }
 
@@ -536,8 +536,8 @@ impl Sortable {
         }
         for &(_, target) in &self.wrapped_handles {
             if target.is_live_in(tree) {
-                tree.clear_logical_focus_item(target.node);
-                tree.set_touch_drag(target.node, false);
+                tree.clear_logical_focus_item(target.node());
+                tree.set_touch_drag(target.node(), false);
             }
         }
     }
@@ -653,7 +653,7 @@ impl Sortable {
             && prev != source_occ
             && prev.is_live_in(tree)
         {
-            tree.set_paint_transform(prev.node, None);
+            tree.set_paint_transform(prev.node(), None);
             self.source_paint_shifted = None;
         }
         if !source_occ.is_live_in(tree) {
@@ -661,7 +661,7 @@ impl Sortable {
         }
         // Always compute translation against live `visual_bounds` (which excludes
         // `paint_transform` and includes live scroll offsets) so scrolling never drifts.
-        let Some(live_bounds) = tree.visual_bounds(source_occ.node) else {
+        let Some(live_bounds) = tree.visual_bounds(source_occ.node()) else {
             return;
         };
         let dx = active_rect.x - live_bounds.x;
@@ -671,7 +671,7 @@ impl Sortable {
         } else {
             None
         };
-        tree.set_paint_transform(source_occ.node, affine);
+        tree.set_paint_transform(source_occ.node(), affine);
         self.source_paint_shifted = affine.map(|_| source_occ);
     }
 
@@ -716,13 +716,13 @@ impl Sortable {
                     let mut layer = overlay::layer(overlay, LayerKind::Persistent);
                     layer.occlude = false;
                     layer.placement_target = Some(PlacementTarget::Point([0.0, 0.0]));
-                    layer.placement = Some(Placement {
-                        side: PlacementSide::Below,
-                        align: PlacementAlign::Start,
-                        gap: 0.0,
-                        margin: 0.0,
-                        adjustments: PlacementAdjustments::empty(),
-                    });
+                    layer.placement = Some(Placement::default().with(|placement| {
+                        placement.side = PlacementSide::Below;
+                        placement.align = PlacementAlign::Start;
+                        placement.gap = 0.0;
+                        placement.margin = 0.0;
+                        placement.adjustments = PlacementAdjustments::empty();
+                    }));
                     let seat = floating.seat_for_request(tree, overlay, drag_seat);
                     if let Ok(opening) =
                         floating.present(tree, FloatingRequest::new(surface, seat, layer))
@@ -750,7 +750,7 @@ impl Sortable {
             if let Some(prev) = self.source_paint_shifted.take()
                 && prev.is_live_in(tree)
             {
-                tree.set_paint_transform(prev.node, None);
+                tree.set_paint_transform(prev.node(), None);
             }
         } else {
             if let Some(old) = self.overlay_layer.take() {
@@ -761,7 +761,7 @@ impl Sortable {
             } else if let Some(prev) = self.source_paint_shifted.take()
                 && prev.is_live_in(tree)
             {
-                tree.set_paint_transform(prev.node, None);
+                tree.set_paint_transform(prev.node(), None);
             }
         }
 
@@ -795,13 +795,13 @@ impl Sortable {
                             let mut layer = overlay::layer(indicator, LayerKind::Persistent);
                             layer.occlude = false;
                             layer.placement_target = Some(PlacementTarget::Point([0.0, 0.0]));
-                            layer.placement = Some(Placement {
-                                side: PlacementSide::Below,
-                                align: PlacementAlign::Start,
-                                gap: 0.0,
-                                margin: 0.0,
-                                adjustments: PlacementAdjustments::empty(),
-                            });
+                            layer.placement = Some(Placement::default().with(|placement| {
+                                placement.side = PlacementSide::Below;
+                                placement.align = PlacementAlign::Start;
+                                placement.gap = 0.0;
+                                placement.margin = 0.0;
+                                placement.adjustments = PlacementAdjustments::empty();
+                            }));
                             let seat = floating.seat_for_request(tree, indicator, drag_seat);
                             if let Ok(opening) =
                                 floating.present(tree, FloatingRequest::new(surface, seat, layer))
@@ -902,7 +902,7 @@ impl Sortable {
             let pos = entry.spring.position();
             let settled = entry.spring.settled();
             if settled && entry.target == [0.0, 0.0] {
-                tree.set_paint_transform(entry.occupant.node, None);
+                tree.set_paint_transform(entry.occupant.node(), None);
                 self.scratch.displacements.swap_remove(idx);
                 continue;
             }
@@ -911,7 +911,7 @@ impl Sortable {
             } else {
                 None
             };
-            tree.set_paint_transform(entry.occupant.node, affine);
+            tree.set_paint_transform(entry.occupant.node(), affine);
             if !settled {
                 moving = true;
             }
@@ -1211,19 +1211,17 @@ impl Sortable {
             }
             projector.project(tree, &SPEC, item_node, Some(SORTABLE_ITEM), item_proj);
 
-            let logical_row =
-                item.key
-                    .as_ref()
-                    .filter(|_| item.key_valid)
-                    .map(|key| LogicalFocusRow {
-                        key: key.focus_key(),
-                        index: item.index_in_list,
-                        parent: if list.explicit_list && list.key_valid {
-                            list.key.as_ref().map(RowKey::focus_key)
-                        } else {
-                            None
-                        },
-                    });
+            let logical_row = item.key.as_ref().filter(|_| item.key_valid).map(|key| {
+                LogicalFocusRow::new(
+                    key.focus_key(),
+                    item.index_in_list,
+                    if list.explicit_list && list.key_valid {
+                        list.key.as_ref().map(RowKey::focus_key)
+                    } else {
+                        None
+                    },
+                )
+            });
 
             if let Some(handle_node) = handle {
                 let is_contents = Self::is_display_contents(tree, handle_node);
@@ -1253,9 +1251,9 @@ impl Sortable {
                         .filter(|occ| occ.is_live_in(tree))
                     {
                         if let Some(row) = logical_row {
-                            tree.set_logical_focus_row(wrapped.node, root, row);
+                            tree.set_logical_focus_row(wrapped.node(), root, row);
                         } else {
-                            tree.clear_logical_focus_item(wrapped.node);
+                            tree.clear_logical_focus_item(wrapped.node());
                         }
                     }
                 } else {
@@ -1298,7 +1296,7 @@ impl Sortable {
         // `sortable_drop_indicator` projection.
         if let Some(indicator) = control.part(SORTABLE_DROP_INDICATOR) {
             let target_orientation = target
-                .map(|t| container_orientation(tree, t.container.identity.node, self.orientation))
+                .map(|t| container_orientation(tree, t.container.identity.node(), self.orientation))
                 .unwrap_or(root_orientation);
             let mut ind_proj = Projection::default();
             ind_proj.semantics.inert = true;
@@ -1693,7 +1691,7 @@ impl Sortable {
         });
         Some(CollisionHit {
             to_list_index,
-            to_list_node: target.container.identity.node,
+            to_list_node: target.container.identity.node(),
             hovered_item_index,
             hovered_item_node: hovered_item_index.map(|idx| self.scratch.items[idx].node),
             to_index: target.to_index,
@@ -1820,7 +1818,7 @@ impl BaseRuntime {
                 && let Behavior::Sortable(sortable) = &control.behavior
                 && sortable
                     .wrapped_handle_for(node)
-                    .is_some_and(|occ| occ.node == target && occ.is_live_in(tree))
+                    .is_some_and(|occ| occ.node() == target && occ.is_live_in(tree))
             {
                 return Some((owner.control, node));
             }
@@ -1915,7 +1913,7 @@ impl BaseRuntime {
                         }
                         if sortable.active.as_ref().is_some_and(|drag| {
                             drag.handle_identity.is_some_and(|hi| {
-                                hi.handle.node == old_wrapper || hi.target == old_target
+                                hi.handle.node() == old_wrapper || hi.target == old_target
                             }) && !desired
                                 .iter()
                                 .any(|&(w, t)| w == old_wrapper && t == old_target)
@@ -1928,7 +1926,7 @@ impl BaseRuntime {
                         && let Some(hi) = drag.handle_identity
                         && desired
                             .iter()
-                            .any(|&(w, t)| w == hi.handle.node && t != hi.target)
+                            .any(|&(w, t)| w == hi.handle.node() && t != hi.target)
                     {
                         delegation_invalidated = true;
                     }
@@ -2064,14 +2062,14 @@ impl BaseRuntime {
             return;
         }
         if expected.is_none() {
-            tree.set_pseudo_state(target.node, P::DRAGGING, false);
-            tree.clear_logical_focus_item(target.node);
-            tree.set_touch_drag(target.node, false);
+            tree.set_pseudo_state(target.node(), P::DRAGGING, false);
+            tree.clear_logical_focus_item(target.node());
+            tree.set_touch_drag(target.node(), false);
         }
         let child_control = self
-            .part_owner(target.node)
+            .part_owner(target.node())
             .map(|o| o.control)
-            .or_else(|| self.control(target.node))
+            .or_else(|| self.control(target.node()))
             .filter(|&child| child != owner_id);
         if let Some(child_id) = child_control {
             if let Some(control) = self.controls.get(child_id)
@@ -2085,13 +2083,13 @@ impl BaseRuntime {
         }
         // Raw focusable node (non-Button/HoldButton) inside a `Display::Contents` handle wrapper.
         let Some(state) = expected else {
-            tree.set_control_semantics(target.node, None);
-            tree.set_control_keys(target.node, ControlKeys::empty());
-            tree.set_control_focus_mode(target.node, None);
+            tree.set_control_semantics(target.node(), None);
+            tree.set_control_keys(target.node(), ControlKeys::empty());
+            tree.set_control_focus_mode(target.node(), None);
             return;
         };
-        tree.set_pseudo_state(target.node, P::DRAGGING, state.dragging);
-        tree.set_control_focus_mode(target.node, Some(FocusMode::All));
+        tree.set_pseudo_state(target.node(), P::DRAGGING, state.dragging);
+        tree.set_control_focus_mode(target.node(), Some(FocusMode::All));
         let mut keys = if state.enabled {
             ControlKeys::SPACE | ControlKeys::ENTER
         } else {
@@ -2100,9 +2098,9 @@ impl BaseRuntime {
         if state.enabled && state.keyboard_dragging {
             keys |= ControlKeys::HORIZONTAL | ControlKeys::VERTICAL | ControlKeys::EDGES;
         }
-        tree.set_control_keys(target.node, keys);
+        tree.set_control_keys(target.node(), keys);
         let mut semantics = tree
-            .control_semantics(target.node)
+            .control_semantics(target.node())
             .cloned()
             .unwrap_or_default();
         if semantics.role == R::Auto {
@@ -2114,7 +2112,7 @@ impl BaseRuntime {
         } else {
             SemanticsActions::empty()
         };
-        tree.set_control_semantics(target.node, Some(semantics));
+        tree.set_control_semantics(target.node(), Some(semantics));
     }
 
     pub(in crate::runtime) fn enclosing_sortable_for_node(

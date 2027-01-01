@@ -640,9 +640,9 @@ fn dispatches_programmatic_actions_and_protects_ime_preedit() {
         panic!("expected widget activation");
     };
     assert!(tree.pending_actions().is_empty());
-    assert_eq!(widget_request.target, button);
-    assert_eq!(widget_request.action, SemanticsActions::ACTIVATE);
-    assert!(tree.activate_semantic(root, widget_request.target));
+    assert_eq!(widget_request.target(), button);
+    assert_eq!(widget_request.action(), SemanticsActions::ACTIVATE);
+    assert!(tree.activate_semantic(root, widget_request.target()));
     assert!(matches!(
         tree.drain_actions().collect::<Vec<_>>().as_slice(),
         [UiAction::Trigger {
@@ -744,10 +744,8 @@ fn password_projection_keeps_public_validation_without_text_actions() {
             },
         )))
         .unwrap();
-    let mut feedback = fret_core::semantics::ControlSemantics {
-        state: PseudoState::INVALID,
-        ..Default::default()
-    };
+    let mut feedback = fret_core::semantics::ControlSemantics::default()
+        .with(|semantics| semantics.state = PseudoState::INVALID);
     feedback.properties_mut().required = Some(true);
     feedback.properties_mut().error_message = Some(message);
     tree.set_control_semantic_feedback(input, Some(feedback));

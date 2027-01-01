@@ -113,6 +113,9 @@ fn public_direction_and_packed_slots_have_stable_representations() {
     assert_eq!(size_of::<LayoutNodeFlags>(), 4);
     assert_eq!(LayoutNodeFlags::all().bits().count_ones(), 20);
     assert_eq!(size_of::<CompactAxisSizing>(), 4);
+    for bits in [0, 0x3ff0_0000, 0xafff_ffff, u32::MAX] {
+        assert_eq!(CompactAxisSizing::from_bits(bits).to_bits(), bits);
+    }
     assert_eq!(size_of::<Option<NonZeroU32>>(), 4);
 }
 
@@ -154,13 +157,13 @@ fn ink_slots_round_trip_four_tags_and_the_gradient_dynamic_bit() {
 }
 
 fn scope(ctx: u16, parent: Option<ThemeScopeId>, overridden_schemas: [u64; 4]) -> ThemeScopeEntry {
-    ThemeScopeEntry {
-        ctx: ThemeContextId(ctx),
+    ThemeScopeEntry::new(
+        ThemeContextId(ctx),
         parent,
         overridden_schemas,
-        theme_baseline: NodeTypographySlots::default(),
-        paint_dynamic_subs: None,
-    }
+        NodeTypographySlots::default(),
+        None,
+    )
 }
 
 #[test]
@@ -183,12 +186,9 @@ fn lexical_frames_switch_nested_themes_without_per_node_state() {
     assert!(pool.get(panel).unwrap().masks_all(&[0, 1 << 1, 0, 0]));
     assert!(!pool.get(panel).unwrap().masks_all(&[0, 1 << 1, 0, 1 << 63]));
 
-    let baseline = NodeTypographySlots {
-        metrics_id: 7,
-        color_ink: InkSlotId::from_static_rgba(9),
-    };
+    let baseline = NodeTypographySlots::new(7, InkSlotId::from_static_rgba(9));
     pool.set_baseline(panel, baseline);
-    assert_eq!(pool.get(panel).unwrap().theme_baseline, baseline);
+    assert_eq!(pool.get(panel).unwrap().theme_baseline(), baseline);
     let work = allocation_counter::measure(|| {
         let body_without_themes = LexicalScopeFrame::new(root);
         assert_eq!(body_without_themes.resolve(0), Some(root));
@@ -256,22 +256,15 @@ fn metrics_inherit_and_deduplicate_with_token_provenance() {
     assert_eq!(pool.get(index), Some(&merged));
     let work = allocation_counter::measure(|| assert_eq!(pool.intern(merged), Some(index)));
     assert_eq!(work.count_total, 0);
-    let parent_slots = NodeTypographySlots {
-        metrics_id: pool.intern(parent).unwrap(),
-        color_ink: InkSlotId::from_static_rgba(2),
-    };
-    let child_slots = NodeTypographySlots {
-        metrics_id: pool.intern(child).unwrap(),
-        color_ink: InkSlotId::from_dynamic_slot(3),
-    };
-    assert_ne!(parent_slots.metrics_id, index);
+    let parent_slots =
+        NodeTypographySlots::new(pool.intern(parent).unwrap(), InkSlotId::from_static_rgba(2));
+    let child_slots =
+        NodeTypographySlots::new(pool.intern(child).unwrap(), InkSlotId::from_dynamic_slot(3));
+    assert_ne!(parent_slots.metrics_id(), index);
     let overrides = LayoutNodeFlags::OVERRIDE_FONT_NUMERIC;
     assert_eq!(
         pool.inherit(child_slots, parent_slots, overrides),
-        Some(NodeTypographySlots {
-            metrics_id: index,
-            color_ink: parent_slots.color_ink,
-        })
+        Some(NodeTypographySlots::new(index, parent_slots.color_ink()))
     );
     assert_eq!(
         pool.inherit(
@@ -279,10 +272,7 @@ fn metrics_inherit_and_deduplicate_with_token_provenance() {
             parent_slots,
             overrides | LayoutNodeFlags::OVERRIDE_COLOR
         ),
-        Some(NodeTypographySlots {
-            metrics_id: index,
-            color_ink: child_slots.color_ink,
-        })
+        Some(NodeTypographySlots::new(index, child_slots.color_ink()))
     );
     assert_eq!(
         pool.intern(TextMetrics {
@@ -330,12 +320,11 @@ fn split_and_axis_helpers_preserve_geometry_and_finite_dimensions() {
         50.0
     );
     let mut known = [None; 2];
-    let sizing = AspectRatioSizing {
-        ratio: Some(2.0),
-        pending_flex_main_fraction: true,
-        preferred_external: Some(30.0),
-        ..Default::default()
-    };
+    let sizing = AspectRatioSizing::default().with(|sizing| {
+        sizing.ratio = Some(2.0);
+        sizing.pending_flex_main_fraction = true;
+        sizing.preferred_external = Some(30.0);
+    });
     derive_aspect_ratio_known_dimensions(sizing, [Some(200.0), None], &mut known);
     assert_eq!(known, [None; 2]);
     known[0] = Some(80.0);
@@ -351,14 +340,11 @@ fn split_and_axis_helpers_preserve_geometry_and_finite_dimensions() {
         0.0
     );
     // Forged raw +Inf / NaN f28 bit pattern must sanitize to 0.0.
-    assert_eq!(CompactAxisSizing(0x3ff0_0000).unpack_f28(), 0.0);
+    assert_eq!(CompactAxisSizing::from_bits(0x3ff0_0000).unpack_f28(), 0.0);
     // NaN on auto axis must not bypass aspect-ratio derivation.
     let mut nan_known = [Some(80.0), Some(f32::NAN)];
     derive_aspect_ratio_known_dimensions(
-        AspectRatioSizing {
-            ratio: Some(2.0),
-            ..Default::default()
-        },
+        AspectRatioSizing::default().with(|sizing| sizing.ratio = Some(2.0)),
         [Some(200.0), None],
         &mut nan_known,
     );
@@ -521,9 +507,9 @@ fn ledger_quarantines_monotonically_and_retries_rollback_at_frame_prepare() {
             .unwrap()
             .unwrap();
         assert!(rolled_back.get());
-        assert_eq!(warning.code, "W603");
-        assert_eq!(warning.usage, breach);
-        assert_eq!(warning.limits, limits);
+        assert_eq!(warning.code(), "W603");
+        assert_eq!(warning.usage(), breach);
+        assert_eq!(warning.limits(), limits);
         assert_eq!(ledger.state(), ModRuntimeState::RolledBack);
         assert_eq!(ledger.record_usage(breach), ModRuntimeState::RolledBack);
         assert_eq!(ledger.prepare_frame(should_not_run), Ok(None));

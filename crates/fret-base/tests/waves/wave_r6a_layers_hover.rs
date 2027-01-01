@@ -165,7 +165,7 @@ impl Scene {
     fn deadline(&self, now: u64) -> Option<u64> {
         self.base
             .surface_timer_wake_demand(&self.tree, self.mount.root(), now)
-            .demand
+            .demand()
             .deadline_ns()
     }
 }
@@ -254,7 +254,7 @@ export component Main() {
             .presentation_layer(child_opening)
             .unwrap()
             .parent_layer,
-        Some(opening.root().node)
+        Some(opening.root().node())
     );
     assert!(scene.tree.opening_contains(opening, child));
 
@@ -269,12 +269,12 @@ export component Main() {
     assert_eq!(scene.tree.hit_test(scene.mount.root(), point), Some(child));
     scene.motion(PRIMARY_MOUSE, point);
     scene.advance(400);
-    assert_eq!(scene.tree.opening_id(opening.root().node), Some(opening));
+    assert_eq!(scene.tree.opening_id(opening.root().node()), Some(opening));
     assert_eq!(scene.tree.opening_id(portal), Some(child_opening));
 
     scene.motion(PRIMARY_MOUSE, [450.0, 350.0]);
     scene.advance(60);
-    assert_eq!(scene.tree.opening_id(opening.root().node), None);
+    assert_eq!(scene.tree.opening_id(opening.root().node()), None);
     assert_eq!(scene.tree.opening_id(portal), None);
 }
 
@@ -313,11 +313,10 @@ export component Main() {
                 Layer::new(secondary_panel, LayerKind::HoverCard).with(|layer| {
                     layer.anchor = Some(secondary_trigger);
                     layer.safe_corridor = true;
-                    layer.placement = Some(Placement {
-                        side: PlacementSide::Below,
-                        gap: 40.0,
-                        ..Default::default()
-                    });
+                    layer.placement = Some(Placement::default().with(|placement| {
+                        placement.side = PlacementSide::Below;
+                        placement.gap = 40.0;
+                    }));
                 }),
             )
             .with_seat(scene.tree.capture_presentation_seat(SECONDARY)),

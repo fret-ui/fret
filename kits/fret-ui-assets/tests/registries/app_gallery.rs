@@ -113,7 +113,7 @@ export component Main() {
                     let node = snapshot
                         .nodes()
                         .iter()
-                        .find(|node| node.id == anomaly.node());
+                        .find(|node| node.id() == anomaly.node());
                     let source = ui.mounted().and_then(|mount| {
                         Some((
                             mount.tag(anomaly.node())?,
@@ -129,7 +129,7 @@ export component Main() {
                             .collect();
                     (
                         ancestry,
-                        node.and_then(|node| node.semantics.label.as_deref()),
+                        node.and_then(|node| node.semantics().label.as_deref()),
                         anomaly.kind(),
                         source,
                     )

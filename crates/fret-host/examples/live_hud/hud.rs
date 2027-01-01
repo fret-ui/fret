@@ -440,7 +440,7 @@ impl Hud {
             self.state.mounted.root(),
             monotonic_ns,
         )
-        .demand;
+        .demand();
         if let (Some(last), Some(clock)) = (self.motion.last_frame, &self.motion.clock)
             && let Some(due) = self.state.next_sample(&self.tree, last)
         {
@@ -662,10 +662,7 @@ impl HudState {
         }
         tree.set_node_themed_background(
             panel,
-            ThemedBackground {
-                image: paint.map(|_| PANEL_IMAGE),
-                gradient: None,
-            },
+            ThemedBackground::new(None, paint.map(|_| PANEL_IMAGE)),
         );
     }
 
@@ -1242,18 +1239,17 @@ fn input_sampling_preserves_sim_steps_frame_count_and_marker_delivery() -> Resul
         hud.tree.set_motion_clock_domain(panel, ClockDomain::Sim);
         hud.tree.set_animation(
             panel,
-            Some(Animation {
-                duration: 0.12,
-                markers: vec![AnimationMarker {
-                    offset: 0.5,
-                    event: MarkerEvent::Cue(CueSpec {
+            Some(Animation::default().with(|animation| {
+                animation.duration = 0.12;
+                animation.markers = vec![AnimationMarker::new(
+                    0.5,
+                    MarkerEvent::Cue(CueSpec {
                         cue: CueId("test/timeline".into()),
                         haptic: HapticKind::None,
                         param: None,
                     }),
-                }],
-                ..Default::default()
-            }),
+                )];
+            })),
         );
         for &ms in input_times {
             let event = PointerPhase::Move([1.0, 0.0]).at(PointerId::Mouse, [ms as f32, 20.0]);
@@ -1548,14 +1544,14 @@ fn clipboard_shortcuts_round_trip_unicode_and_preserve_selection_when_unavailabl
         .0
         .consumed
     );
-    let marked = hud.ime_query().unwrap().marked_range_utf16;
+    let marked = hud.ime_query().unwrap().marked_range_utf16();
     assert!(marked.is_some());
     let calls = (clipboard.reads, clipboard.writes);
     for key in ["x", "c", "v"] {
         assert!(shortcut(&mut hud, &mut clipboard, key)?.consumed);
     }
     assert_eq!((clipboard.reads, clipboard.writes), calls);
-    assert_eq!(hud.ime_query().unwrap().marked_range_utf16, marked);
+    assert_eq!(hud.ime_query().unwrap().marked_range_utf16(), marked);
     Ok(())
 }
 

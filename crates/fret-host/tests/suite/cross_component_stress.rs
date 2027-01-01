@@ -116,7 +116,7 @@ impl Results {
         for (index, key) in self.order.iter().take(WINDOW).enumerate() {
             let slot = pool.slot_token(key).unwrap();
             ui.tree
-                .node_mut(slot.occupant().node)
+                .node_mut(slot.occupant().node())
                 .unwrap()
                 .edit_style(|style| {
                     style.position = Position::Absolute;
@@ -126,8 +126,8 @@ impl Results {
                 })
                 .unwrap();
             ui.tree
-                .set_virtual_offset(slot.occupant().node, [0., index as f32 * 24.]);
-            assert_eq!(ui.tree.children(container)[index], slot.occupant().node);
+                .set_virtual_offset(slot.occupant().node(), [0., index as f32 * 24.]);
+            assert_eq!(ui.tree.children(container)[index], slot.occupant().node());
             assert!(pool.accepts_slot_token_in(&ui.tree, slot));
         }
     }
@@ -222,11 +222,10 @@ fn local_modal(
     assert!(tree.set_focus_for_seat(ui.root, other, timeline));
     tree.set_focus_scope(
         modal,
-        Some(FocusScope {
-            trap: true,
-            trap_pointer: true,
-            ..Default::default()
-        }),
+        Some(FocusScope::default().with(|scope| {
+            scope.trap = true;
+            scope.trap_pointer = true;
+        })),
     );
     let host = tree
         .capture_portal_host(ui.root, panel, PortalClip::Surface, PortalModal::Local)
@@ -607,7 +606,7 @@ fn cross_component_stress() {
         .slots()
         .find_map(|(key, mount)| {
             let key = key?;
-            (mount.root() == selected_slot.occupant().node).then_some((key.clone(), mount))
+            (mount.root() == selected_slot.occupant().node()).then_some((key.clone(), mount))
         })
         .expect("selected recycled slot must remain bound in pool");
     assert_eq!(bound_key, selected_key);
@@ -826,7 +825,7 @@ fn cross_component_stress() {
     assert!(!idle.motion_busy);
     assert_eq!(idle.wake, WakeDemand::Parked);
     assert_eq!(
-        ui.wake_demand(now_ms * 1_000_000).demand,
+        ui.wake_demand(now_ms * 1_000_000).demand(),
         WakeDemand::Parked
     );
     assert_eq!(selection.selected_count(&rows), 998);

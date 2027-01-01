@@ -374,7 +374,7 @@ fn code_fold_minimap_and_wheel_route_through_the_viewport() -> Result<()> {
     settle_headless(&mut gallery, id, &mut ui, SCREEN)?;
     assert_eq!(gallery.app.editors[&id].surface.scroll_offset().1, after);
     assert_eq!(
-        ui.wake_demand(ui.tree.frame_monotonic_ns()).demand,
+        ui.wake_demand(ui.tree.frame_monotonic_ns()).demand(),
         fret_core::WakeDemand::Parked
     );
     Ok(())
@@ -1090,7 +1090,7 @@ fn code_inspector_idle_frame_is_parked_and_allocation_free() -> Result<()> {
             assert!(!ui.tree.has_anim_frame_request());
             assert_eq!(surface.wake_demand(ns), fret_core::WakeDemand::Parked);
             assert_eq!(
-                ui.wake_demand(ns).demand,
+                ui.wake_demand(ns).demand(),
                 fret_core::WakeDemand::Parked,
                 "edited={edited} focused={focused} animations={} tree={:?} controls={:?}",
                 ui.tree.has_active_animations(),

@@ -69,18 +69,17 @@ fn pump_uses_virtual_time_and_reuses_idle_frames() {
 
     ui.tree.set_animation(
         root,
-        Some(Animation {
-            duration: 0.5,
-            fill: fret_core::behaviors::AnimationFill::Forwards,
-            tracks: vec![
+        Some(Animation::default().with(|animation| {
+            animation.duration = 0.5;
+            animation.fill = fret_core::behaviors::AnimationFill::Forwards;
+            animation.tracks = vec![
                 KeyframeTrack::new(
                     MotionProperty::Opacity,
                     vec![(0.0, UiValue::F64(1.0)), (1.0, UiValue::F64(0.5))],
                 )
                 .unwrap(),
-            ],
-            ..Animation::default()
-        }),
+            ];
+        })),
     );
     let step = Duration::from_millis(250);
     let halfway = ui.pump(step);
@@ -110,10 +109,9 @@ fn settling_is_bounded_even_when_looping_motion_leaves_pixels_unchanged() {
     let initial = ui.pump(Duration::ZERO);
     ui.tree.set_animation(
         root,
-        Some(Animation {
-            iterations: fret_core::behaviors::AnimationIterations::Infinite,
-            ..Animation::default()
-        }),
+        Some(Animation::default().with(|animation| {
+            animation.iterations = fret_core::behaviors::AnimationIterations::Infinite
+        })),
     );
     let step = Duration::from_millis(125);
     let error = ui.pump_until_settled(step, 3).unwrap_err();
@@ -360,20 +358,20 @@ fn a11y_invariants_require_an_actionable_label_target_in_the_public_snapshot() {
         .unwrap();
     ui.pump(Duration::ZERO);
     let mut snapshot = ui.snapshot();
-    assert!(!snapshot.nodes().iter().any(|node| node.id == label));
+    assert!(!snapshot.nodes().iter().any(|node| node.id() == label));
     let owner = snapshot
         .nodes()
         .iter()
-        .position(|node| node.id == button)
+        .position(|node| node.id() == button)
         .unwrap();
-    assert_eq!(snapshot.nodes()[owner].semantics.labelled_by, None);
+    assert_eq!(snapshot.nodes()[owner].semantics().labelled_by, None);
     let errors = check_a11y_invariants(&snapshot).unwrap_err();
     assert!(
         errors
             .iter()
             .any(|error| error.contains("need an accessible label"))
     );
-    snapshot.nodes_mut()[owner].semantics.labelled_by = Some(label);
+    snapshot.nodes_mut()[owner].semantics_mut().labelled_by = Some(label);
     assert!(
         check_a11y_invariants(&snapshot)
             .unwrap_err()
@@ -390,9 +388,9 @@ fn a11y_invariants_require_an_actionable_label_target_in_the_public_snapshot() {
     let exposed = snapshot
         .nodes()
         .iter()
-        .find(|node| node.id == button)
+        .find(|node| node.id() == button)
         .unwrap();
-    assert_eq!(exposed.semantics.labelled_by, Some(label));
+    assert_eq!(exposed.semantics().labelled_by, Some(label));
     check_a11y_invariants(&snapshot).unwrap();
 }
 
@@ -434,33 +432,26 @@ fn a11y_invariants_detect_each_unredacted_secret_field_and_edit_action() {
     let index = snapshot
         .nodes()
         .iter()
-        .position(|node| node.id == secret)
+        .position(|node| node.id() == secret)
         .unwrap();
     assert!(
         snapshot.nodes()[index]
-            .semantics
+            .semantics()
             .actions
             .contains(A::FOCUS | A::ACTIVATE)
     );
     let leaks: &[fn(&mut SnapshotNode)] = &[
-        |node| node.key = Some("private key".into()),
-        |node| node.semantics.label = Some("private label".into()),
-        |node| node.semantics.value = Some("private value".into()),
-        |node| node.semantics.description = Some("private description".into()),
-        |node| node.semantics.test_id = Some("private test id".into()),
-        |node| node.semantics.labelled_by = node.parent,
-        |node| {
-            node.semantics.numeric = Some(SemanticsNumeric {
-                value: 1.0,
-                min: 0.0,
-                max: 2.0,
-                step: 1.0,
-            })
-        },
-        |node| node.semantics.actions.insert(A::EDIT_TEXT),
-        |node| node.semantics.actions.insert(A::SET_VALUE),
-        |node| node.semantics.actions.insert(A::INCREMENT),
-        |node| node.semantics.actions.insert(A::DECREMENT),
+        |node| node.set_key(Some("private key".into())),
+        |node| node.semantics_mut().label = Some("private label".into()),
+        |node| node.semantics_mut().value = Some("private value".into()),
+        |node| node.semantics_mut().description = Some("private description".into()),
+        |node| node.semantics_mut().test_id = Some("private test id".into()),
+        |node| node.semantics_mut().labelled_by = node.parent(),
+        |node| node.semantics_mut().numeric = Some(SemanticsNumeric::new(1.0, 0.0, 2.0, 1.0)),
+        |node| node.semantics_mut().actions.insert(A::EDIT_TEXT),
+        |node| node.semantics_mut().actions.insert(A::SET_VALUE),
+        |node| node.semantics_mut().actions.insert(A::INCREMENT),
+        |node| node.semantics_mut().actions.insert(A::DECREMENT),
     ];
     for leak in leaks {
         let mut leaked = snapshot.clone();

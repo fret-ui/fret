@@ -291,10 +291,10 @@ impl BaseRuntime {
     pub(super) fn advance_spring_loads(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         while !self.index.spring_loads.is_empty()
             && let Some(event) = tree.take_spring_load_matching(|event| {
-                self.index.spring_loads.contains_key(&event.target.node)
+                self.index.spring_loads.contains_key(&event.target.node())
             })
         {
-            let id = self.index.spring_loads[&event.target.node];
+            let id = self.index.spring_loads[&event.target.node()];
             let Some(control) = self.controls.get(id) else {
                 continue;
             };
@@ -431,9 +431,6 @@ impl BaseRuntime {
                 }
             }
         }
-        SurfaceWakeDemand {
-            surface_root,
-            demand,
-        }
+        SurfaceWakeDemand::new(surface_root, demand)
     }
 }

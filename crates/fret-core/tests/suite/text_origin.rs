@@ -217,7 +217,7 @@ fn glyph_selection_pointer_and_ime_use_the_same_physical_origin() {
             (optical_center - content_center).abs() <= 0.5,
             "{optical_center} vs {content_center}"
         );
-        let caret = tree.ime_query(field, &mut cache).unwrap().cursor_area;
+        let caret = tree.ime_query(field, &mut cache).unwrap().cursor_area();
         near(caret.x, x);
         near(caret.y, y);
         assert!(
@@ -268,17 +268,17 @@ fn glyph_selection_pointer_and_ime_use_the_same_physical_origin() {
             Default::default(),
         );
         let query = tree.ime_query(field, &mut cache).unwrap();
-        assert_eq!(query.marked_range_utf16, Some(Utf16Range::new(1, 2)));
+        assert_eq!(query.marked_range_utf16(), Some(Utf16Range::new(1, 2)));
         assert_eq!(
             tree.bounds_for_range_utf16(field, Utf16Range::new(1, 2), &mut cache),
             Some(range)
         );
         assert_eq!(
-            query.cursor_area,
+            query.cursor_area(),
             tree.bounds_for_range_utf16(field, Utf16Range::new(2, 2), &mut cache)
                 .unwrap()
         );
-        near(query.cursor_area.x, range.x + range.width);
+        near(query.cursor_area().x, range.x + range.width);
     }
 }
 
@@ -536,25 +536,25 @@ fn active_preedit_tracks_ancestor_scroll_without_repainting_or_layout() {
         Default::default(),
     );
     let before = tree.ime_query(root, &mut cache).unwrap();
-    assert_eq!(before.marked_range_utf16, Some(Utf16Range::new(1, 2)));
+    assert_eq!(before.marked_range_utf16(), Some(Utf16Range::new(1, 2)));
     assert!(tree.set_scroll_offset(root, [0.0, 6.5]));
     let after = tree.ime_query(root, &mut cache).unwrap();
-    assert!((before.cursor_area.y - after.cursor_area.y - 6.5).abs() <= 1.0 / 1.5);
-    assert_eq!(before.marked_range_utf16, after.marked_range_utf16);
+    assert!((before.cursor_area().y - after.cursor_area().y - 6.5).abs() <= 1.0 / 1.5);
+    assert_eq!(before.marked_range_utf16(), after.marked_range_utf16());
     let mark = tree
         .bounds_for_range_utf16(field, Utf16Range::new(1, 2), &mut cache)
         .unwrap();
     assert_eq!(
         (mark.x + mark.width, mark.y, mark.height),
         (
-            after.cursor_area.x,
-            after.cursor_area.y,
-            after.cursor_area.height
+            after.cursor_area().x,
+            after.cursor_area().y,
+            after.cursor_area().height
         )
     );
     assert_eq!(
         tree.bounds_for_range_utf16(field, Utf16Range::new(2, 2), &mut cache),
-        Some(after.cursor_area)
+        Some(after.cursor_area())
     );
 }
 
@@ -593,14 +593,14 @@ fn placeholder_is_muted_paint_and_never_becomes_draft_or_ime_text() {
             .semantic_runs(&tree, id)
             .unwrap()
             .iter()
-            .all(|run| run.bytes.is_empty())
+            .all(|run| run.bytes().is_empty())
     );
     assert_eq!(
         tree.char_index_for_point_utf16(id, [90.0, 22.0], &mut cache),
         Some(0)
     );
     assert_eq!(tree.text_for_range_utf16(id, Utf16Range::new(0, 1)), None);
-    let empty_ime = tree.ime_query(id, &mut cache).unwrap().cursor_area;
+    let empty_ime = tree.ime_query(id, &mut cache).unwrap().cursor_area();
     assert_eq!(empty_ime, Rect::new(0.0, 15.0, 1.0, 16.0));
 
     let _ = tree.dispatch(
@@ -682,7 +682,7 @@ fn centered_multiline_editor_keeps_first_line_reachable_when_overflowing() {
     cache.register_font_bytes(font_test_data::AHEM);
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])).with_text(&mut cache, 1.0));
     assert!(tree.set_focus_in(id, id));
-    let caret = tree.ime_query(id, &mut cache).unwrap().cursor_area;
+    let caret = tree.ime_query(id, &mut cache).unwrap().cursor_area();
     let bounds = tree.bounds(id).unwrap();
     assert!(
         caret.y >= bounds.y && caret.y + caret.height <= bounds.y + bounds.height,
@@ -720,24 +720,24 @@ fn semantic_runs_stay_node_local_during_ancestor_translation_motion() {
 
     let settled_runs = cache.semantic_runs(&tree, label).unwrap();
     assert_eq!(settled_runs.len(), 1);
-    assert!(settled_runs[0].bounds.x.abs() < 1e-3);
+    assert!(settled_runs[0].bounds().x.abs() < 1e-3);
 
-    let slide = Animation {
-        duration: 0.4,
-        tracks: vec![
+    let slide = Animation::default().with(|animation| {
+        animation.duration = 0.4;
+        animation.tracks = vec![
             KeyframeTrack::new(
                 MotionProperty::TranslateX,
                 vec![(0.0, UiValue::F64(40.0)), (1.0, UiValue::F64(0.0))],
             )
             .unwrap(),
-        ],
-        ..Animation::default()
-    };
+        ];
+    });
     tree.set_animation(panel, Some(slide));
     let _ = tree.tick_animations(0.1);
     let moving_runs = cache.semantic_runs(&tree, label).unwrap();
     assert_eq!(
-        moving_runs[0].bounds, settled_runs[0].bounds,
+        moving_runs[0].bounds(),
+        settled_runs[0].bounds(),
         "AccessKit TextRun bounds must remain relative to the text node during ancestor motion"
     );
 }

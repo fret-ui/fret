@@ -396,9 +396,9 @@ fn check_registry_semantics(tester: &FretTester) {
             .filter(|node| {
                 errors
                     .iter()
-                    .any(|error| error.starts_with(&format!("{:?}", node.id)))
+                    .any(|error| error.starts_with(&format!("{:?}", node.id())))
             })
-            .map(|node| (node.id, &node.key, &node.semantics))
+            .map(|node| (node.id(), node.key(), node.semantics()))
             .collect();
         panic!("{errors:?}\nAffected nodes: {nodes:#?}");
     }

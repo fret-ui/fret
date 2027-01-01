@@ -189,16 +189,16 @@ impl TabCloseWidths {
     fn is_current(&self, tree: &UiTree) -> bool {
         self.strip.is_live_in(tree)
             && self.surface.is_live_in(tree)
-            && tree.interaction_root(self.strip.node) == self.surface.node
-            && tree.placement_viewport(self.surface.node) == Some(self.viewport)
-            && tree.window_has_focus(self.surface.node)
-            && tree.is_available(self.strip.node)
+            && tree.interaction_root(self.strip.node()) == self.surface.node()
+            && tree.placement_viewport(self.surface.node()) == Some(self.viewport)
+            && tree.window_has_focus(self.surface.node())
+            && tree.is_available(self.strip.node())
     }
 
     pub fn contains(&self, tree: &UiTree, [x, y]: [f32; 2]) -> bool {
         self.is_current(tree)
             && tree
-                .overlay_anchor_bounds(self.surface.node, self.strip.node)
+                .overlay_anchor_bounds(self.surface.node(), self.strip.node())
                 .is_some_and(|bounds| bounds.contains(x, y))
     }
 }
@@ -219,7 +219,7 @@ enum TabWidth {
 
 impl LockedTabWidth {
     fn apply(&mut self, tree: &mut UiTree, orientation: Orientation, locked: bool) {
-        let node = self.owner.node;
+        let node = self.owner.node();
         if !self.owner.is_live_in(tree) {
             return;
         }
@@ -470,14 +470,14 @@ impl Tabs {
         };
         if !self.lock_close_width
             || widths.orientation != self.orientation
-            || widths.strip.node != strip
+            || widths.strip.node() != strip
             || !widths.is_current(tree)
         {
             self.release_close_widths(tree);
             return;
         }
         widths.headers.retain_mut(|header| {
-            let node = header.owner.node;
+            let node = header.owner.node();
             let keep = header.owner.is_live_in(tree)
                 && is_header(node)
                 && keys.get(&node) == Some(&header.key)
@@ -799,12 +799,11 @@ impl Tabs {
             // sequential entry anchored to the selection while arrows visit every header.
             tree.set_focus_scope(
                 scope,
-                Some(FocusScope {
-                    roving: true,
-                    tab_order: selected.iter().map(|tab| tab.header).collect(),
-                    last_focused: selected.map(|tab| tab.header),
-                    ..Default::default()
-                }),
+                Some(FocusScope::default().with(|scope| {
+                    scope.roving = true;
+                    scope.tab_order = selected.iter().map(|tab| tab.header).collect();
+                    scope.last_focused = selected.map(|tab| tab.header);
+                })),
             );
         }
         for part in &self.duplicate_parts {
@@ -837,11 +836,7 @@ impl Tabs {
                 tree.set_logical_focus_row(
                     node,
                     control.root,
-                    LogicalFocusRow {
-                        key: tab.key.clone(),
-                        index,
-                        parent: Some(part.0.into()),
-                    },
+                    LogicalFocusRow::new(tab.key.clone(), index, Some(part.0.into())),
                 );
             }
             if let Some(close) = tab.close {
@@ -953,10 +948,8 @@ impl Tabs {
                 Some(INDICATOR),
                 Projection {
                     attrs: smallvec::smallvec![("data-orientation", direction.into())],
-                    semantics: fret_core::semantics::ControlSemantics {
-                        inert: true,
-                        ..Default::default()
-                    },
+                    semantics: fret_core::semantics::ControlSemantics::default()
+                        .with(|semantics| semantics.inert = true),
                     ..Default::default()
                 },
             );
@@ -975,10 +968,8 @@ impl Tabs {
             // Non-entry headers remain available to arrow navigation and pointer input.
             tree.set_focus_scope(
                 tab.header,
-                (strip.is_none() && bare_entry != Some(tab.header)).then(|| FocusScope {
-                    roving: true,
-                    ..Default::default()
-                }),
+                (strip.is_none() && bare_entry != Some(tab.header))
+                    .then(|| FocusScope::default().with(|scope| scope.roving = true)),
             );
         }
     }
@@ -1133,14 +1124,14 @@ impl Indicator {
         self.anchor.is_some()
             && self
                 .marker
-                .is_some_and(|marker| marker.node == node && marker.is_live_in(tree))
+                .is_some_and(|marker| marker.node() == node && marker.is_live_in(tree))
     }
 
     pub fn clear(&mut self, tree: &mut UiTree) {
         if let Some(marker) = self.marker.take()
             && marker.is_live_in(tree)
         {
-            tree.set_paint_transform(marker.node, None);
+            tree.set_paint_transform(marker.node(), None);
         }
         self.flight = PaintFlip::default();
         self.elapsed = Duration::ZERO;
@@ -1187,10 +1178,10 @@ impl Indicator {
         self.deadline = self.duration;
         self.flight.update(
             indicator_box(axis, target),
-            (anchor_changed || retime).then_some(TransitionSpec {
-                duration: self.deadline.saturating_sub(self.elapsed).as_secs_f32(),
-                curve: Curve::CubicBezier(0.42, 0.0, 0.58, 1.0),
-            }),
+            (anchor_changed || retime).then_some(TransitionSpec::new(
+                self.deadline.saturating_sub(self.elapsed).as_secs_f32(),
+                Curve::CubicBezier(0.42, 0.0, 0.58, 1.0),
+            )),
         );
         if self.elapsed >= self.deadline || tree.reduced_motion() {
             self.settle();
@@ -1216,10 +1207,10 @@ impl Indicator {
             return None;
         }
         let padding_start = [
-            model.padding.x - model.border.x,
-            model.padding.y - model.border.y,
+            model.padding().x - model.border().x,
+            model.padding().y - model.border().y,
         ][axis];
-        let layout_start = [rect.x - model.border.x, rect.y - model.border.y][axis];
+        let layout_start = [rect.x - model.border().x, rect.y - model.border().y][axis];
         let layout = [layout_start, layout_start + [rect.width, rect.height][axis]];
         let [start, end] = if self.transformed {
             let header_space = tree.world_homography(header)?;
@@ -1249,9 +1240,9 @@ impl Indicator {
         let [start, end] = self.anchor?.projected;
         use fret_core::layout::LayoutAxis;
         let (axis, origin) = if self.axis == 0 {
-            (LayoutAxis::X, parent.padding.x)
+            (LayoutAxis::X, parent.padding().x)
         } else {
-            (LayoutAxis::Y, parent.padding.y)
+            (LayoutAxis::Y, parent.padding().y)
         };
         tree.node_mut(node)
             .ok()?

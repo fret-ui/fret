@@ -63,8 +63,8 @@ impl<'a> SlotTransferCopy<'a> {
             (english.dropped, self.dropped),
         ];
         for message in messages {
-            if let Some((_, text)) = replacements.iter().find(|(old, _)| *old == message.text) {
-                message.text = (*text).into();
+            if let Some((_, text)) = replacements.iter().find(|(old, _)| *old == message.text()) {
+                *message = LiveAnnouncement::new((*text).into(), message.priority());
             }
         }
     }

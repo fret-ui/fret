@@ -60,10 +60,10 @@ pub(super) fn winit_cursor_query(
             .y
             .min(bounds.y + bounds.height - visible.height)
             .max(bounds.y);
-        query.cursor_area = visible;
+        query = query.with_cursor_area(visible);
     } else {
         // A hidden caret still owns its composition. Force a fresh area on reveal.
-        query.clipped = true;
+        query = query.with_clipped(true);
     }
     query
 }
@@ -217,7 +217,7 @@ impl NativeWindow {
         let query = active.and_then(|(surface, ui)| {
             let target = ImeTarget::current(surface, ui);
             ime_query_for(ui, text)
-                .filter(|query| target.is_some() || query.purpose == ImePurpose::Password)
+                .filter(|query| target.is_some() || query.purpose() == ImePurpose::Password)
         });
         self.ime.settle_target(
             active,

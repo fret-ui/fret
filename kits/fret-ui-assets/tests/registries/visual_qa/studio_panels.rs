@@ -144,7 +144,7 @@ fn assert_toolbar(ui: &FretTester, single_row: bool) -> f32 {
     let mut outlines = ScaleContext::new();
     for (index, &(rect, label)) in controls.iter().enumerate() {
         assert!(rect.width > 0.0 && rect.height > 0.0, "{rect:?}");
-        assert!(rect.x >= -0.1 && rect.x + rect.width <= ui.viewport().size[0] + 0.1);
+        assert!(rect.x >= -0.1 && rect.x + rect.width <= ui.viewport().size()[0] + 0.1);
         assert!(
             rect.y >= header.y - 0.1 && rect.y + rect.height <= viewport.y + 0.1,
             "{rect:?} outside toolbar above {viewport:?}"
@@ -530,7 +530,7 @@ export component Scene() {
 fn workspace_image(ui: &FretTester) -> RgbaImage {
     cpu_only! { let image = CpuGoldenRenderer::default().capture(ui).unwrap().into_image(); }
     gpu_only! {
-        let size = ui.viewport().size.map(|size| size as u32);
+        let size = ui.viewport().size().map(|size| size as u32);
         let image = crate::capture_gpu(ui, size).unwrap().image;
     }
     image
@@ -715,7 +715,13 @@ export component Scene() {
     let ramp = visual(&ui, part(&ui, "ramp"));
     for node in ui.find_all(&Finder::Role(SemanticsRole::Slider)) {
         let thumb = visual(&ui, node);
-        let value = ui.tree.semantic_node(node).unwrap().numeric.unwrap().value as f32;
+        let value = ui
+            .tree
+            .semantic_node(node)
+            .unwrap()
+            .numeric
+            .unwrap()
+            .value() as f32;
         let delta = if thumb.width > 12. {
             thumb.x + thumb.width / 2. - (ramp.x + value * ramp.width)
         } else {

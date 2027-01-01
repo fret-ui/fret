@@ -42,9 +42,7 @@ fn resetting_a_table_resets_all_cell_subtrees_before_restoring_focus() {
     let [first, second] = editors;
     ui.tree.set_focus_recovery(
         first,
-        FocusRecovery {
-            target: Some(second),
-        },
+        FocusRecovery::new(Some(second)),
     );
     ui.tree.set_cue(
         second,

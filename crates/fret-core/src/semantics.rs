@@ -271,26 +271,18 @@ records! {
     #[derive(Clone, Copy, PartialEq)]
     /// Current value and bounds of a numeric control's accessibility projection.
     pub struct SemanticsNumeric {
-        /// Value reported by the control.
-        pub value: f64,
-        /// Inclusive lower bound used to resolve numeric requests.
-        pub min: f64,
-        /// Inclusive upper bound used to resolve numeric requests.
-        pub max: f64,
-        /// Positive step required for increment and decrement requests.
-        pub step: f64,
+        pub(crate) value: f64,
+        pub(crate) min: f64,
+        pub(crate) max: f64,
+        pub(crate) step: f64,
     }
     #[derive(Clone, Copy, PartialEq)]
     /// A host-neutral request for an advertised action on a retained node.
     pub struct SemanticActionRequest {
-        /// Node on which the host will attempt the request.
-        pub target: NodeId,
-        /// Advertised action selected by the accessibility client.
-        pub action: SemanticsActions,
-        /// The external identity of `target` when the request was validated.
-        pub semantics_id: u64,
-        /// Proposed absolute result of a numeric action, resolved at request time.
-        pub numeric: Option<f64>,
+        pub(crate) target: NodeId,
+        pub(crate) action: SemanticsActions,
+        pub(crate) semantics_id: u64,
+        pub(crate) numeric: Option<f64>,
     }
     #[derive(Clone, Default, PartialEq)]
     #[non_exhaustive]
@@ -360,6 +352,7 @@ records! {
     }
     #[derive(Clone, Default, PartialEq)]
     /// Controller-owned fields layered over authored labels, descriptions and links.
+    #[non_exhaustive]
     pub struct ControlSemantics {
         /// Role contributed by the controller.
         pub role: SemanticsRole,
@@ -413,6 +406,119 @@ records! {
         pub inert: bool,
         /// Overrides individual authored properties when set.
         pub properties: Option<Arc<SemanticsProperties>>,
+    }
+}
+
+impl ControlSemantics {
+    /// Applies overrides while preserving all other settings.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+}
+
+impl SemanticActionRequest {
+    /// Replaces the numeric operand while retaining the validated target identity.
+    #[must_use]
+    pub const fn with_numeric(mut self, numeric: Option<f64>) -> Self {
+        self.numeric = numeric;
+        self
+    }
+
+    /// Restores an already captured identity without sampling the tree again.
+    pub const fn from_parts(
+        target: NodeId,
+        action: SemanticsActions,
+        semantics_id: u64,
+        numeric: Option<f64>,
+    ) -> Self {
+        Self {
+            target,
+            action,
+            semantics_id,
+            numeric,
+        }
+    }
+
+    /// Node on which the host will attempt the request.
+    pub const fn target(&self) -> NodeId {
+        self.target
+    }
+
+    /// Advertised action selected by the accessibility client.
+    pub const fn action(&self) -> SemanticsActions {
+        self.action
+    }
+
+    /// The external identity of `target` when the request was validated.
+    pub const fn semantics_id(&self) -> u64 {
+        self.semantics_id
+    }
+
+    /// Proposed absolute result of a numeric action, resolved at request time.
+    pub const fn numeric(&self) -> Option<f64> {
+        self.numeric
+    }
+}
+
+impl SemanticsNumeric {
+    /// Records the advertised value, inclusive bounds and step without coercion.
+    pub const fn new(value: f64, min: f64, max: f64, step: f64) -> Self {
+        Self {
+            value,
+            min,
+            max,
+            step,
+        }
+    }
+
+    /// Value reported by the control.
+    pub const fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// Inclusive lower bound used to resolve numeric requests.
+    pub const fn min(&self) -> f64 {
+        self.min
+    }
+
+    /// Inclusive upper bound used to resolve numeric requests.
+    pub const fn max(&self) -> f64 {
+        self.max
+    }
+
+    /// Positive step required for increment and decrement requests.
+    pub const fn step(&self) -> f64 {
+        self.step
+    }
+
+    /// Sets the value.
+    #[must_use]
+    pub const fn with_value(mut self, value: f64) -> Self {
+        self.value = value;
+        self
+    }
+
+    /// Sets the inclusive lower bound.
+    #[must_use]
+    pub const fn with_min(mut self, min: f64) -> Self {
+        self.min = min;
+        self
+    }
+
+    /// Sets the inclusive upper bound.
+    #[must_use]
+    pub const fn with_max(mut self, max: f64) -> Self {
+        self.max = max;
+        self
+    }
+
+    /// Sets the increment used for relative numeric actions.
+    #[must_use]
+    pub const fn with_step(mut self, step: f64) -> Self {
+        self.step = step;
+        self
     }
 }
 
@@ -486,12 +592,7 @@ impl SemanticActionRequest {
         action: SemanticsActions,
         numeric: Option<f64>,
     ) -> Self {
-        Self {
-            target,
-            semantics_id: tree.semantics_id(target),
-            action,
-            numeric,
-        }
+        Self::from_parts(target, action, tree.semantics_id(target), numeric)
     }
 }
 

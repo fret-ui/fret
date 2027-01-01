@@ -341,14 +341,14 @@ fn placement_resizes_do_not_stage_closed_or_open_menus() {
             assert_eq!(mount.structure_generation(), generation);
             assert_eq!(tree.opening_id(popup), opening);
             let spec = mount.portal_spec(popup, &tree, &store).unwrap();
-            assert_eq!(spec.anchor, tree.occupant_id(trigger));
+            assert_eq!(spec.anchor(), tree.occupant_id(trigger));
             let expected = PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
                 main: width / 50.0,
                 cross: 0.0,
             }])
             .unwrap()
             .with_anchor_projection(BehindPolicy::Hide, OffscreenPolicy::Visible);
-            assert_eq!(spec.floating.unwrap().policy.pipeline, expected);
+            assert_eq!(spec.floating().unwrap().policy().pipeline, expected);
         }
     }
 }
@@ -489,14 +489,14 @@ fn viewport_effects_survive_keyed_and_presentation_relinks() {
             }
             assert_eq!(tree.opening_id(popup), opening);
             let spec = mount.portal_spec(popup, &tree, &store).unwrap();
-            assert_eq!(spec.anchor, tree.occupant_id(trigger));
+            assert_eq!(spec.anchor(), tree.occupant_id(trigger));
             let expected = PlacementPipeline::try_from_steps(&[PlacementStep::Offset {
                 main: width / 50.,
                 cross: 0.,
             }])
             .unwrap()
             .with_anchor_projection(BehindPolicy::Hide, OffscreenPolicy::Visible);
-            assert_eq!(spec.floating.unwrap().policy.pipeline, expected);
+            assert_eq!(spec.floating().unwrap().policy().pipeline, expected);
         }
     }
 }

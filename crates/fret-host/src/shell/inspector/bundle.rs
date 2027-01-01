@@ -241,7 +241,7 @@ mod tests {
                 panic!("expected one quota diagnostic")
             };
             assert_eq!(
-                (diagnostic.mod_id, diagnostic.diagnostic.code),
+                (diagnostic.mod_id(), diagnostic.diagnostic().code()),
                 (id, "W603")
             );
         }

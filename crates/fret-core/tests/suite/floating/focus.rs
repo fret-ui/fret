@@ -30,10 +30,8 @@ fn menu_close_checks_the_updated_invoker_focus_preference() {
         assert_eq!(tree.focused(), Some(popup));
         tree.update_presentation(
             opening,
-            PresentationUpdate {
-                prefer_anchor_focus_on_close: Some(prefer_invoker),
-                ..Default::default()
-            },
+            PresentationUpdate::default()
+                .with(|update| update.prefer_anchor_focus_on_close = Some(prefer_invoker)),
         )
         .unwrap();
         assert!(tree.close_presentation(opening));
@@ -57,8 +55,8 @@ fn closing_a_cross_surface_modal_restores_an_idle_seats_route() {
     assert_eq!(tree.focused_for_seat(seat), None);
     assert_eq!(tree.focus_surface(seat), Some(prior));
     let layer = Layer::new(modal, LayerKind::Modal).with(|layer| layer.initial_focus = Some(modal));
-    let mut request = OpenPresentation::surface(destination, layer);
-    request.seat = Some(tree.capture_presentation_seat(seat));
+    let request = OpenPresentation::surface(destination, layer)
+        .with_seat(tree.capture_presentation_seat(seat));
     let opening = tree.open_presentation(request).unwrap();
     assert_eq!(tree.focus_surface(seat), Some(destination));
     assert_eq!(tree.focused_for_seat(seat), Some(modal));
@@ -87,9 +85,8 @@ fn closing_a_local_popover_restores_the_idle_seat_to_its_prior_surface() {
         assert!(tree.set_focus_for_seat(prior, seat, previous));
         tree.clear_focus_for_seat(seat);
         assert_eq!(tree.focus_surface(seat), Some(prior));
-        let mut request =
-            OpenPresentation::surface(destination, Layer::new(popup, LayerKind::Popover));
-        request.seat = Some(tree.capture_presentation_seat(seat));
+        let request = OpenPresentation::surface(destination, Layer::new(popup, LayerKind::Popover))
+            .with_seat(tree.capture_presentation_seat(seat));
         let opening = tree.open_presentation(request).unwrap();
         assert_eq!(
             tree.scope_tree()
@@ -130,19 +127,20 @@ fn submenu_corridor_uses_the_floating_reference_not_the_invoker() {
         let mut request = OpenPresentation::surface(
             root,
             Layer::new(submenu, LayerKind::Menu).with(|layer| layer.safe_corridor = true),
-        );
-        request.parent_opening = Some(parent);
+        )
+        .with_parent_opening(Some(parent));
         if explicit_invoker {
-            request.source = PresentationSource::Anchor(invoker);
+            request = request.with_source(PresentationSource::Anchor(invoker));
         }
         let mut spec =
             FloatingSpec::new(PlacementTarget::Anchor(anchor), AnchorPlacement::EndStart);
-        spec.policy.pipeline = spec
-            .policy
-            .pipeline
-            .try_with_reference_offset([30.0, 0.0])
-            .unwrap();
-        request.floating = Some(spec);
+        spec = spec.with_pipeline(
+            spec.policy()
+                .pipeline
+                .try_with_reference_offset([30.0, 0.0])
+                .unwrap(),
+        );
+        request = request.with_floating(spec);
         tree.open_presentation(request).unwrap();
         tree.layout(pass(root));
         assert_eq!(

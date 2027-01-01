@@ -13,10 +13,7 @@ use fret_data::{
 use super::module;
 
 const IMAGE: &[u8] = include_bytes!("fixtures/computed.fretb");
-const TIMING: TransitionSpec = TransitionSpec {
-    duration: 1.0,
-    curve: Curve::Linear,
-};
+const TIMING: TransitionSpec = TransitionSpec::new(1.0, Curve::Linear);
 
 fn opacity_track() -> KeyframeTrack {
     KeyframeTrack::new(

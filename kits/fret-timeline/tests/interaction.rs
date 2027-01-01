@@ -671,12 +671,12 @@ fn key_drags_use_the_owning_seats_range_anchor_and_escape() {
         .unwrap();
         let cursor = timeline.selection().cursor(owner).unwrap();
         assert_eq!(
-            (cursor.anchor, cursor.range_head),
-            (Some(target), Some(target))
+            (cursor.anchor(), cursor.range_head()),
+            (Some(&target), Some(&target))
         );
         assert_eq!(
-            timeline.selection().cursor(other).unwrap().anchor,
-            Some(previous)
+            timeline.selection().cursor(other).unwrap().anchor(),
+            Some(&previous)
         );
         assert!(timeline.drag_keys(edit, [grab[0] + 25.0, grab[1]]));
         assert_eq!(escape(&mut timeline, other), TimelineKeyOutcome::Ignored);
@@ -930,8 +930,12 @@ fn authoritative_snapshots_project_canonical_values_and_preserve_view_and_select
     assert_eq!(timeline.selection().len(), 1);
     assert!(timeline.selection().contains(&target));
     assert_eq!(
-        timeline.selection().cursor(SeatId::PRIMARY).unwrap().anchor,
-        Some(target)
+        timeline
+            .selection()
+            .cursor(SeatId::PRIMARY)
+            .unwrap()
+            .anchor(),
+        Some(&target)
     );
     assert_eq!(
         (*timeline.time_axis(), *timeline.value_axis()),
@@ -2149,8 +2153,8 @@ fn curve_shortcuts_skip_event_tracks_and_preserve_other_seat_anchors() {
         Ok(TimelineKeyOutcome::Handled)
     );
     assert_eq!(
-        timeline.selection().cursor(SECONDARY).unwrap().anchor,
-        Some(event_id)
+        timeline.selection().cursor(SECONDARY).unwrap().anchor(),
+        Some(&event_id)
     );
     assert_eq!(timeline.selection().len(), 3);
     assert!(!timeline.selection().contains(&event_id));

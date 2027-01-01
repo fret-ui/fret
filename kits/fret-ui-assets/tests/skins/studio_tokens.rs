@@ -161,10 +161,9 @@ export component Fixture() {{
             (160.0, 40.0),
         );
         for (root_font_size, expected) in [(16.0, 11.0), (32.0, 22.0)] {
-            ui.set_viewport(ViewportMetrics {
-                root_font_size,
-                ..ViewportMetrics::new([160.0, 40.0])
-            });
+            ui.set_viewport(
+                ViewportMetrics::new([160.0, 40.0]).with_root_font_size(root_font_size),
+            );
             ui.pump(Duration::ZERO).unwrap();
             let [glyph] = ui.draw_list().glyphs() else {
                 panic!("expected one status-label glyph in {theme}");

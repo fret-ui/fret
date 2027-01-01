@@ -83,14 +83,14 @@ pub(super) fn by_heading(ui: &HostedSurface, text: &str) -> Result<NodeId> {
         .into_nodes()
         .into_iter()
         .find(|node| {
-            node.semantics.role == SemanticsRole::Heading
-                && ui.tree.eligibility(node.id).is_painted()
+            node.semantics().role == SemanticsRole::Heading
+                && ui.tree.eligibility(node.id()).is_painted()
                 && ui
                     .tree
-                    .text_content(node.id)
+                    .text_content(node.id())
                     .is_some_and(|content| content.as_str() == text)
         })
-        .map(|node| node.id)
+        .map(|node| node.id())
         .ok_or_else(|| format!("missing heading {text}").into())
 }
 
@@ -138,25 +138,27 @@ pub(super) fn by_role_label(
     snapshot
         .nodes()
         .iter()
-        .find(|node| node.semantics.role == role && node.semantics.label.as_deref() == Some(label))
-        .map(|node| node.id)
+        .find(|node| {
+            node.semantics().role == role && node.semantics().label.as_deref() == Some(label)
+        })
+        .map(|node| node.id())
         .ok_or_else(|| {
             let matches: Vec<_> = snapshot
                 .nodes()
                 .iter()
                 .filter(|node| {
-                    node.semantics.label.as_deref() == Some(label)
+                    node.semantics().label.as_deref() == Some(label)
                         || ui
                             .tree
-                            .text_content(node.id)
+                            .text_content(node.id())
                             .is_some_and(|text| text.as_str() == label)
                 })
                 .map(|node| {
                     (
-                        node.id,
-                        &node.key,
-                        node.semantics.role,
-                        &node.semantics.label,
+                        node.id(),
+                        node.key(),
+                        node.semantics().role,
+                        &node.semantics().label,
                     )
                 })
                 .collect();
@@ -184,11 +186,11 @@ pub(super) fn text_node(ui: &HostedSurface, text: &str) -> Result<NodeId> {
         .into_iter()
         .find(|node| {
             ui.tree
-                .text_content(node.id)
+                .text_content(node.id())
                 .is_some_and(|content| content.as_str() == text)
-                && ui.tree.eligibility(node.id).is_painted()
+                && ui.tree.eligibility(node.id()).is_painted()
         })
-        .map(|node| node.id)
+        .map(|node| node.id())
         .ok_or_else(|| format!("missing visible text {text:?}").into())
 }
 
@@ -625,9 +627,9 @@ pub(super) fn verify_staples(
             .nodes()
             .iter()
             .any(|node| {
-                node.semantics.role == SemanticsRole::TextInput
-                    && node.semantics.flags.contains(SemanticsFlags::SECRET)
-                    && node.semantics.labelled_by_targets().any(|label| {
+                node.semantics().role == SemanticsRole::TextInput
+                    && node.semantics().flags.contains(SemanticsFlags::SECRET)
+                    && node.semantics().labelled_by_targets().any(|label| {
                         ui.tree
                             .text_content(label)
                             .is_some_and(|text| text.as_str() == "Preview password")
@@ -639,7 +641,7 @@ pub(super) fn verify_staples(
             .snapshot(SnapshotMode::Public)
             .nodes()
             .iter()
-            .any(|node| node.semantics.role == SemanticsRole::Separator)
+            .any(|node| node.semantics().role == SemanticsRole::Separator)
     );
     let click = |gallery: &mut HeadlessGallery, ui: &mut HostedSurface, node| -> Result<()> {
         let _ = ui.tree.scroll_into_view(ui.root, node);
@@ -722,7 +724,7 @@ pub(super) fn verify_staples(
             .snapshot(SnapshotMode::Public)
             .nodes()
             .iter()
-            .any(|node| node.id == empty)
+            .any(|node| node.id() == empty)
     );
     assert!(
         ui.tree
@@ -740,7 +742,7 @@ pub(super) fn verify_staples(
             .snapshot(SnapshotMode::Public)
             .nodes()
             .iter()
-            .any(|node| node.id == empty)
+            .any(|node| node.id() == empty)
     );
     let popup = part(ui, combo, "content")?;
     let high = descendant_with_label(ui, popup, "High")?;

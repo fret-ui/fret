@@ -64,7 +64,7 @@ export component Main() {
         assert_eq!(mount.last_flush_node_count(), count);
         assert_eq!(
             tree.style(responsive).unwrap().border_width,
-            env.viewport.size[0] / 100.
+            env.viewport.size()[0] / 100.
         );
         assert_eq!(tree.children(table).len(), 200);
     }
@@ -135,7 +135,9 @@ export component Main() {
         );
         assert_eq!(
             tree.effective_font_size(mixed),
-            Some(Length::Px(env.viewport.root_font_size + 2. * env.hud_scale))
+            Some(Length::Px(
+                env.viewport.root_font_size() + 2. * env.hud_scale
+            ))
         );
         assert_eq!(tree.style(rule).unwrap().border_width, 2. * env.hud_scale);
     }

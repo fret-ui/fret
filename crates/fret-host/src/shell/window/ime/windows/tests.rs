@@ -103,13 +103,13 @@ fn imm32_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_cl
         [0.0; 4],
     );
     let (_, _, [node, _]) = editors_with_text("editor");
-    let mut query = ImeQuery {
+    let mut query = ImeQuery::new(
         node,
-        purpose: fret_core::ImePurpose::Normal,
-        cursor_area: Rect::new(3.25, 2.0, 0.75, 9.0),
-        clipped: false,
-        marked_range_utf16: None,
-    };
+        fret_core::ImePurpose::Normal,
+        Rect::new(3.25, 2.0, 0.75, 9.0),
+        false,
+        None,
+    );
     let mut pane = fret_dockspace::PanePlacement::new(
         dockspace::SurfaceId::const_new::<1>(),
         dockspace::ItemId::try_new(1).unwrap(),
@@ -130,7 +130,7 @@ fn imm32_candidate_area_uses_fractional_client_mapping_and_the_presented_pane_cl
     pane =
         fret_dockspace::PanePlacement::new(pane.surface(), pane.item(), pane.layout_bounds(), clip);
     assert_eq!(candidate_area(query.clone(), mapping, Some(pane)), None);
-    query.clipped = true;
+    query = query.with_clipped(true);
     assert_eq!(candidate_area(query, mapping, None), None);
 }
 

@@ -178,8 +178,8 @@ impl FileDropTarget {
     }
 
     pub(in crate::session) fn is_live_in(&self, ui: &HostedSurface) -> bool {
-        let node = self.occupant.node;
-        ui.root == self.root.node
+        let node = self.occupant.node();
+        ui.root == self.root.node()
             && self.root.is_live_in(&ui.tree)
             && self.occupant.is_live_in(&ui.tree)
             && self.destination.is_valid_in(&ui.tree)
@@ -188,7 +188,7 @@ impl FileDropTarget {
     }
 
     pub(in crate::session::driver) fn is_current_in(&self, ui: &mut HostedSurface) -> bool {
-        self.is_live_in(ui) && Self::receiver(ui, self.hit.point) == Some(self.occupant.node)
+        self.is_live_in(ui) && Self::receiver(ui, self.hit.point) == Some(self.occupant.node())
     }
 }
 
