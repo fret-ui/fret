@@ -36,7 +36,7 @@ impl HostSession {
                 .iter()
                 .flat_map(|frame| frame.surface.all_panes())
             {
-                if let Some((ui, _)) = self.surfaces.get_mut(&dock.surface(pane.item)) {
+                if let Some((ui, _)) = self.surfaces.get_mut(&dock.surface(pane.item())) {
                     ui.tree.blur_surface_scroll(ui.root);
                 }
             }
