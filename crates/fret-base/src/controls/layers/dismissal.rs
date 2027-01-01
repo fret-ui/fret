@@ -105,9 +105,9 @@ impl BaseRuntime {
             store,
             id,
             EditOrigin {
-                surface: spring.surface,
-                target: spring.target.node(),
-                seat: spring.drag_id.seat,
+                surface: spring.surface(),
+                target: spring.target().node(),
+                seat: spring.drag_id().seat(),
                 source: ChangeSource::Programmatic,
             },
         );

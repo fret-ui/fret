@@ -31,12 +31,49 @@ bitflags! {
 /// A declarative action in the root-to-target capture phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureRule {
+    pub(super) events: CaptureIntercept,
+    pub(super) action: Option<ActionId>,
+    pub(super) stop: bool,
+}
+
+impl CaptureRule {
+    /// Matches the given event classes without invoking an action or stopping propagation.
+    pub const fn new(events: CaptureIntercept) -> Self {
+        Self {
+            events,
+            action: None,
+            stop: false,
+        }
+    }
+
+    /// Selects the action to invoke during capture.
+    #[must_use]
+    pub const fn with_action(mut self, action: Option<ActionId>) -> Self {
+        self.action = action;
+        self
+    }
+
+    /// Controls whether a match stops further routing.
+    #[must_use]
+    pub const fn with_stop(mut self, stop: bool) -> Self {
+        self.stop = stop;
+        self
+    }
+
     /// Event classes that match this rule.
-    pub events: CaptureIntercept,
+    pub const fn events(&self) -> CaptureIntercept {
+        self.events
+    }
+
     /// Action triggered at the capturing node before routing continues.
-    pub action: Option<ActionId>,
+    pub const fn action(&self) -> Option<ActionId> {
+        self.action
+    }
+
     /// Stops the route at this node when the rule matches.
-    pub stop: bool,
+    pub const fn stop(&self) -> bool {
+        self.stop
+    }
 }
 
 impl UiTree {

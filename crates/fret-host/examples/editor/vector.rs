@@ -305,13 +305,9 @@ impl CanvasEditors {
             || !(button == PointerButton::Primary
                 || button == PointerButton::Middle && pane == Pane::Curve)
             || !tree.capture_pointer(
-                CaptureRequest::controller_edit(PointerCapture {
-                    id,
-                    button,
-                    target: node,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                })
+                CaptureRequest::controller_edit(
+                    PointerCapture::new(id, button, node).with_cancel_on_escape(true),
+                )
                 .with_device(device)
                 .with_lock_cursor(PointerLockCursor::Hidden),
             )
@@ -511,7 +507,7 @@ impl CanvasEditors {
     fn lost_capture(&self, tree: &UiTree) -> bool {
         self.capture.is_some_and(|capture| {
             tree.pointer_capture_for_device(capture.device, capture.id)
-                .is_none_or(|owner| owner.target != self.node(capture.drag.pane()))
+                .is_none_or(|owner| owner.target() != self.node(capture.drag.pane()))
         })
     }
 

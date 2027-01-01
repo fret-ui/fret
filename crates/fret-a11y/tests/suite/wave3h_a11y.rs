@@ -633,10 +633,7 @@ fn native_set_value_commits_an_equal_session_draft_and_leaves_an_idle_value_alon
         editor.id,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit: CommitPolicy::Session,
-            },
+            WriteBinding::new(PathId(7), CommitPolicy::Session),
         )],
     );
     let mut consumer = Tree::new(editor.publish(), true);

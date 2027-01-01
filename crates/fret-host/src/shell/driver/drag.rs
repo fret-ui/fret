@@ -161,7 +161,7 @@ impl ActiveDrag {
 
     pub(super) fn is_transferable(&self) -> bool {
         match self.state {
-            Drag::Native { handoff, .. } => handoff.kind != DragKindId::DOCK,
+            Drag::Native { handoff, .. } => handoff.kind() != DragKindId::DOCK,
             #[cfg(test)]
             Drag::Attached { transferable } => transferable,
             #[cfg(test)]
@@ -243,7 +243,7 @@ impl ActiveDrag {
             Drag::Native {
                 handoff, detached, ..
             } => {
-                handoff.effect = session.payload().effect;
+                *handoff = handoff.with_effect(session.payload().effect());
                 *detached = Some(session);
             }
             #[cfg(test)]
@@ -314,9 +314,10 @@ impl ActiveDrag {
         match self.state {
             Drag::Native {
                 handoff, origin, ..
-            } => surfaces
-                .get(&origin)
-                .is_some_and(|(ui, _)| ui.tree.popup_opener_is_authorized(ui.root, handoff.source)),
+            } => surfaces.get(&origin).is_some_and(|(ui, _)| {
+                ui.tree
+                    .popup_opener_is_authorized(ui.root, handoff.source())
+            }),
             #[cfg(test)]
             _ => true,
         }
@@ -490,7 +491,7 @@ impl MouseDrag {
                     ..
                 } => {
                     session.set_modifiers(modifiers);
-                    handoff.effect = session.payload().effect;
+                    *handoff = handoff.with_effect(session.payload().effect());
                 }
                 #[cfg(test)]
                 Drag::Transfer(session) => session.set_modifiers(modifiers),
@@ -583,7 +584,7 @@ impl MouseDrag {
                 || matches!(active.state, Drag::Native { origin, .. } if origin == surface)
                 || active
                     .session(surfaces)
-                    .is_some_and(|session| Some(session.origin().tree) == origin_tree)
+                    .is_some_and(|session| Some(session.origin().tree()) == origin_tree)
         })
     }
 }

@@ -69,7 +69,7 @@ export component Main() {
     let inputs = &direct;
     assert!(inputs.is_live_node(toggle) && inputs.is_live_node(trigger));
     assert!(!inputs.is_live_node(direct.root()));
-    assert_eq!(inputs.write_binding(toggle, "value").unwrap().path, flag);
+    assert_eq!(inputs.write_binding(toggle, "value").unwrap().path(), flag);
     assert_eq!(
         inputs.active_prop(&store, toggle, "value"),
         Some(true.into())

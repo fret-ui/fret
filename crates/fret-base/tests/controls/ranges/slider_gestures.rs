@@ -139,7 +139,7 @@ export component Orrery() {{
         assert_eq!(ui.tree.controller_capture_token(id), None);
         let past_slop = [point[0] + 2.0, point[1] - 35.0];
         ui.dispatch(movement(point, past_slop));
-        assert_eq!(ui.tree.pointer_capture(id).unwrap().target, viewport);
+        assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), viewport);
         assert_eq!(ui.tree.scroll_offset(viewport)[1], 35.0);
         ui.dispatch(up(past_slop));
         assert_eq!(ui.state("beam").accepted_value(), &accepted);
@@ -161,7 +161,7 @@ export component Orrery() {{
         let past_slop = [point[0] + 45.0, point[1] - 5.0];
         ui.dispatch(movement(below_slop, past_slop));
         assert!(ui.tree.controller_capture_token(id).is_some());
-        assert_eq!(ui.tree.pointer_capture(id).unwrap().target, thumb);
+        assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), thumb);
         assert_eq!(ui.tree.scroll_offset(viewport)[1], 0.0);
         ui.dispatch(up(past_slop));
         assert!(ui.state("beam").accepted_value().as_f64().unwrap() > 50.0);
@@ -193,7 +193,7 @@ export component Orrery() {{
     assert_eq!(ui.tree.controller_capture_token(id), None);
     let pan = [point[0] - 35.0, point[1]];
     ui.dispatch(movement(point, pan));
-    assert_eq!(ui.tree.pointer_capture(id).unwrap().target, viewport);
+    assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), viewport);
     assert_eq!(ui.tree.scroll_offset(viewport)[0], 35.0);
     ui.dispatch(up(pan));
     assert_eq!(ui.state("beam").accepted_value().as_f64(), Some(50.0));
@@ -204,7 +204,7 @@ export component Orrery() {{
     ui.dispatch(down(point));
     let drag = [point[0], point[1] - 35.0];
     ui.dispatch(movement(point, drag));
-    assert_eq!(ui.tree.pointer_capture(id).unwrap().target, thumb);
+    assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), thumb);
     assert!(ui.tree.controller_capture_token(id).is_some());
     ui.dispatch(up(drag));
     assert!(ui.state("beam").accepted_value().as_f64().unwrap() > 50.0);

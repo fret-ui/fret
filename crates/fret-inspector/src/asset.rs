@@ -43,10 +43,10 @@ pub struct AssetId(pub u64);
 
 impl AssetId {
     fn from_drag_payload(payload: &DragPayload) -> Option<Self> {
-        let [handle] = *payload.handles.as_slice() else {
+        let [handle] = *payload.handles().as_slice() else {
             return None;
         };
-        (payload.kind == ASSET_DRAG).then_some(Self(handle))
+        (payload.kind() == ASSET_DRAG).then_some(Self(handle))
     }
 
     fn from_key(key: &str) -> Option<Self> {
@@ -56,10 +56,7 @@ impl AssetId {
 
 /// Creates a link payload that can transfer between surfaces of the same project.
 pub fn asset_drag_payload(id: AssetId) -> DragPayload {
-    DragPayload {
-        effect: DragEffect::Link,
-        ..DragPayload::new(ASSET_DRAG, id.0)
-    }
+    DragPayload::new(ASSET_DRAG, id.0).with_effect(DragEffect::Link)
 }
 
 /// Inventory record used to validate assignments and display picker results.

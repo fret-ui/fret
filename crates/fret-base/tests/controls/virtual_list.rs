@@ -78,13 +78,11 @@ fn recycling_suspends_input_before_binding_the_next_key() {
     );
     assert!(tree.marked_range_utf16(node).is_some());
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            button: PointerButton::Primary,
-            target: node,
-            cancel_on_escape: true,
-            pointer_lock: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, node)
+                .with_cancel_on_escape(true)
+                .with_pointer_lock(true)
+        ))
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     pool.reconcile(&mut tree, [2], |tree, change| {
@@ -173,10 +171,7 @@ fn recycling_a_container_cancels_descendant_blur_edits_and_clears_nested_scroll(
         field,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(0),
-                commit: CommitPolicy::Blur,
-            },
+            WriteBinding::new(PathId(0), CommitPolicy::Blur),
         )],
     );
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 100.0])));

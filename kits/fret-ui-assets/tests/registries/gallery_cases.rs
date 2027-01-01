@@ -58,7 +58,7 @@ pub(super) fn gallery_section_with_label(tester: &FretTester, label: &str) -> fr
         .unwrap()
         .write_binding(group, "value")
         .expect("Gallery section binding")
-        .path
+        .path()
 }
 
 #[test]

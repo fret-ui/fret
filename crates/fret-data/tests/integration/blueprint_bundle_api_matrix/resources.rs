@@ -61,8 +61,8 @@ export component Main() { col {
     let fallback_path = store.find_path(&format!("$asset::{fallback}")).unwrap();
     assert!(view.reads_path(primary_path));
     assert!(view.reads_path(fallback_path));
-    assert_eq!(cue.cue.0, "accept");
-    assert_eq!(cue.haptic, HapticKind::Success);
+    assert_eq!(cue.cue().0, "accept");
+    assert_eq!(cue.haptic(), HapticKind::Success);
     assert_eq!(
         view.node_cursor_asset(canvas),
         Some(fret_loader::blake3_128(&cursor))

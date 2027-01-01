@@ -421,13 +421,13 @@ fn lifecycle_transitions_keep_input_paint_and_accessibility_in_sync() {
         );
         assert!(press.consumed);
         assert_eq!(tree.focused(), Some(editor));
-        assert!(tree.capture_pointer(CaptureRequest::edit(PointerCapture {
-            target: editor,
-            id: mouse,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        })));
+        assert!(
+            tree.capture_pointer(CaptureRequest::edit(
+                PointerCapture::new(mouse, PointerButton::Primary, editor)
+                    .with_pointer_lock(true)
+                    .with_cancel_on_escape(true)
+            ))
+        );
         assert_eq!(tree.take_pointer_lock_request(), Some(true));
         assert!(
             tree.dispatch(

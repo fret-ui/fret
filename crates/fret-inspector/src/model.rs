@@ -580,7 +580,7 @@ impl ModelInspectorParts {
             .color_requests
             .iter()
             .position(|value| value.as_str().is_some_and(|name| Some(name) == action_key));
-        if surface.tree != self.tree
+        if surface.tree() != self.tree
             || !self.belongs_to(tree, store, mount)
             || !mount.is_live_node(*source)
             || !within(tree, self.sections, *source)

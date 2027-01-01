@@ -1242,7 +1242,10 @@ fn prompt(visual_id: &str, accessible_id: &str) -> InputPrompt {
 fn action_bar_resolves_context_and_live_device_prompt_ids() {
     let action = ActionId(1);
     let mut bar = InputActionBar::default();
-    let contexts = [ContextTag("confirm".into()), ContextTag("inventory".into())];
+    let contexts = [
+        ContextTag::new("confirm".into()),
+        ContextTag::new("inventory".into()),
+    ];
     for (device, visual, accessible) in [
         (PromptDevice::KeyboardMouse, "key.e", "key.e.label"),
         (PromptDevice::GamepadXbox, "xbox.a", "xbox.a.label"),
@@ -1780,13 +1783,10 @@ fn composition_edit_and_capture_each_claim_one_back_before_child_routes() {
     assert!(tree.text_edit(editor).unwrap().draft().contains("changed"));
     cancel(&mut tree, &mut stack);
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            button: PointerButton::Primary,
-            target: pause,
-            pointer_lock: false,
-            cancel_on_escape: true
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, pause)
+                .with_cancel_on_escape(true)
+        ))
     );
     cancel(&mut tree, &mut stack);
     assert!(tree.pointer_capture(PointerId::Mouse).is_none());

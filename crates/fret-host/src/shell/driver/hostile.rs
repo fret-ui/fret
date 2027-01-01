@@ -161,9 +161,9 @@ export component PaneB() {
     };
     let (pan_a_gesture, a_to) = start_pan(&mut ui, finger_a, a_at, pan_a, click_a);
     let (pan_b_gesture, b_to) = start_pan(&mut ui, finger_b, b_at, pan_b, click_b);
-    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target, drag);
-    assert_eq!(ui.tree.pointer_capture(finger_a).unwrap().target, pan_a);
-    assert_eq!(ui.tree.pointer_capture(finger_b).unwrap().target, pan_b);
+    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target(), drag);
+    assert_eq!(ui.tree.pointer_capture(finger_a).unwrap().target(), pan_a);
+    assert_eq!(ui.tree.pointer_capture(finger_b).unwrap().target(), pan_b);
     let initial = ui.store.drain_actions(&mut ui.tree);
     let tx = initial
         .iter()
@@ -179,21 +179,11 @@ export component PaneB() {
         .expect("drag did not start an edit");
     assert!(initial.iter().any(|action| matches!(action, UiAction::SetPath { tx: id, phase: EditPhase::Live, .. } if *id == tx)));
 
-    let source = |device| ScrollSourceId {
-        device: InputDeviceId(device),
-        pointer: mouse,
-        sequence: PhysicalSequenceId(11),
-    };
+    let source = |device| ScrollSourceId::new(InputDeviceId(device), mouse, PhysicalSequenceId(11));
     let scroll = |ui: &mut HostedSurface, device, point, time_ms: u64, phase, dy| {
         ui.tree.dispatch_scroll_sample(
             root,
-            ScrollSample {
-                source: source(device),
-                phase,
-                delta: [0.0, dy],
-                point,
-                time_ns: time_ms * 1_000_000,
-            },
+            ScrollSample::new(source(device), phase, [0.0, dy], point, time_ms * 1_000_000),
         )
     };
     for (ms, phase, dy) in [

@@ -98,7 +98,7 @@ impl FormValidationContext<'_> {
             })
             || field.native_write.is_some_and(|(_, write)| {
                 self.store.is_some_and(|store| {
-                    store.privacy(write.path) == Some(fret_data::PathPrivacy::Secret)
+                    store.privacy(write.path()) == Some(fret_data::PathPrivacy::Secret)
                 })
             })
         {
@@ -118,7 +118,7 @@ impl FormValidationContext<'_> {
         }
         if let Some((_, write)) = field.native_write {
             return match self.store {
-                Some(store) => store.public_value(write.path),
+                Some(store) => store.public_value(write.path()),
                 None => field.native_accepted.as_ref(),
             };
         }

@@ -773,10 +773,7 @@ impl crate::session::driver::Driver<()> {
             node,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: PathId(1),
-                    commit: CommitPolicy::Enter,
-                },
+                WriteBinding::new(PathId(1), CommitPolicy::Enter),
             )],
         );
         let mut session = Driver::<App>::native_test_session(ui);

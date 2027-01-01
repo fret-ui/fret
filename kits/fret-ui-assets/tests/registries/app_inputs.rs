@@ -218,9 +218,9 @@ fn check_pointer_cue(tester: &mut FretTester, label: &str, action: &str, uri: &s
     let [cue] = output.cues() else {
         panic!("unexpected cues: {:?}", output.cues())
     };
-    assert_eq!((cue.source, cue.trigger), (node, CueTrigger::Click));
-    assert_eq!(cue.cue, CueId(uri.into()));
-    assert_eq!(cue.haptic, HapticKind::Light);
+    assert_eq!((cue.source(), cue.trigger()), (node, CueTrigger::Click));
+    assert_eq!(cue.cue(), &CueId(uri.into()));
+    assert_eq!(cue.haptic(), HapticKind::Light);
     node
 }
 
@@ -295,7 +295,7 @@ export component Fixture() {
                 .unwrap()
                 .write_binding(control, "value")
                 .unwrap()
-                .path,
+                .path(),
             path
         );
     }

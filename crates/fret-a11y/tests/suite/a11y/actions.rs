@@ -163,10 +163,7 @@ fn numeric_actions_validate_capabilities_and_publish_programmatic_binding_change
         number,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit: CommitPolicy::Enter,
-            },
+            WriteBinding::new(PathId(7), CommitPolicy::Enter),
         )],
     );
     let mut text = TextLayoutCache::new();

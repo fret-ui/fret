@@ -71,7 +71,7 @@ fn native_scroll_momentum_is_scoped_to_the_device_and_sequence() {
                 |_| false,
             )
             .unwrap();
-        assert_eq!(scroll.sample.time_ns, millis * 1_000_000);
+        assert_eq!(scroll.sample.time_ns(), millis * 1_000_000);
         dispatch_stamped_input(
             ui,
             &scroll.event(),
@@ -79,7 +79,7 @@ fn native_scroll_momentum_is_scoped_to_the_device_and_sequence() {
             InputStamp::Scroll(scroll),
             |_| None,
         );
-        scroll.sample.source
+        scroll.sample.source()
     };
     let [first, second] = [InputDeviceId(7), InputDeviceId(8)];
     let pixels =
@@ -109,7 +109,7 @@ fn native_scroll_momentum_is_scoped_to_the_device_and_sequence() {
                 &mut adapter,
                 &mut native,
                 &mut ui,
-                source.device,
+                source.device(),
                 pixels(0.0),
                 TouchPhase::Ended,
                 2 + index as u64
@@ -261,7 +261,7 @@ fn native_touch_contacts_with_the_same_id_keep_independent_sequences() {
             ui.tree
                 .pointer_capture_for_device(press.device, press.pointer)
                 .unwrap()
-                .target,
+                .target(),
             nodes[index]
         );
         assert_eq!(

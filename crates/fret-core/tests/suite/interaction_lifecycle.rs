@@ -29,10 +29,7 @@ fn raw_pointer_edit_cancels_the_captured_seat_transaction_once() {
                 editor,
                 &[(
                     "value".into(),
-                    WriteBinding {
-                        path,
-                        commit: CommitPolicy::Session,
-                    },
+                    WriteBinding::new(path, CommitPolicy::Session),
                 )],
             );
             tree.set_pointer_device_seat(device, secondary);
@@ -47,13 +44,8 @@ fn raw_pointer_edit_cancels_the_captured_seat_transaction_once() {
                     );
                 });
             };
-            let capture = PointerCapture {
-                id: PointerId::Mouse,
-                button: PointerButton::Primary,
-                target: editor,
-                pointer_lock: false,
-                cancel_on_escape: true,
-            };
+            let capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, editor)
+                .with_cancel_on_escape(true);
             let read = |tree: &mut UiTree, expected_seat, expected_phase, value| {
                 let actions: Vec<_> = tree.drain_actions().collect();
                 match actions.as_slice() {
@@ -74,7 +66,7 @@ fn raw_pointer_edit_cancels_the_captured_seat_transaction_once() {
                             (editor, path, expected_seat)
                         );
                         assert_eq!(
-                            (*phase, origin.root, *actual),
+                            (*phase, origin.root(), *actual),
                             (expected_phase, surface, value)
                         );
                         *tx
@@ -103,7 +95,7 @@ fn raw_pointer_edit_cancels_the_captured_seat_transaction_once() {
                 } else {
                     tree.retire_input_seat(secondary);
                 }
-                assert_eq!(tree.pointer_capture_for_device(device, capture.id), None);
+                assert_eq!(tree.pointer_capture_for_device(device, capture.id()), None);
                 if attempt == 0 {
                     assert_eq!(
                         read(&mut tree, secondary, EditPhase::Cancel, 20),
@@ -140,19 +132,11 @@ fn blur_cancels_only_the_edit_from_the_dispatching_mouse_on_a_shared_seat() {
             editor,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path,
-                    commit: CommitPolicy::Session,
-                },
+                WriteBinding::new(path, CommitPolicy::Session),
             )],
         );
-        let capture = PointerCapture {
-            id: pointer,
-            button: PointerButton::Primary,
-            target: editor,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        };
+        let capture = PointerCapture::new(pointer, PointerButton::Primary, editor)
+            .with_cancel_on_escape(true);
         for device in mice {
             tree.set_pointer_device_seat(device, seat);
             assert!(tree.capture_pointer(CaptureRequest::edit(capture).with_device(device)));
@@ -214,7 +198,7 @@ fn blur_cancels_only_the_edit_from_the_dispatching_mouse_on_a_shared_seat() {
             mode: EditMode::Absolute(UiValue::I64(10)),
             phase: EditPhase::Cancel,
             ..
-        }] if (*source, *cancelled_path, *cancelled_seat, origin.root, cancelled_tx)
+        }] if (*source, *cancelled_path, *cancelled_seat, origin.root(), cancelled_tx)
             == (editor, path, seat, surface, tx)),
             "{cancelled:?}"
         );
@@ -319,10 +303,7 @@ fn authored_click_focus_replaces_a_controller_override_without_blurring_the_edit
         editor,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit: CommitPolicy::Blur,
-            },
+            WriteBinding::new(PathId(7), CommitPolicy::Blur),
         )],
     );
     assert_eq!(tree.focus_mode(editor), FocusMode::None);
@@ -371,7 +352,7 @@ fn an_implicit_press_only_grants_one_exclusive_lease() {
         PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     let press = tree.pointer_capture_for_device(device, pointer).unwrap();
-    assert_eq!(press.target, target);
+    assert_eq!(press.target(), target);
     assert_eq!(
         tree.controller_capture_token_for_device(device, pointer),
         None
@@ -520,10 +501,7 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
             editor,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path,
-                    commit: CommitPolicy::Session,
-                },
+                WriteBinding::new(path, CommitPolicy::Session),
             )],
         );
         tree.set_exit_transition(popup, true);
@@ -594,13 +572,10 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
         };
         assert!(
             tree.capture_pointer(
-                CaptureRequest::edit(PointerCapture {
-                    id: PointerId::Mouse,
-                    button,
-                    target: editor,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                })
+                CaptureRequest::edit(
+                    PointerCapture::new(PointerId::Mouse, button, editor)
+                        .with_cancel_on_escape(true)
+                )
                 .with_device(editor_device)
             )
         );

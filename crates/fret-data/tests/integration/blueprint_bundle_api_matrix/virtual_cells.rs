@@ -174,12 +174,12 @@ export component Main() {{
         assert!(tree.edit_bound_value(
             editor,
             "value",
-            ValueEdit {
-                mode: EditMode::Absolute("Edited".into()),
-                phase: EditPhase::Commit,
-                trigger: CommitPolicy::Enter,
-                source_kind: ChangeSource::Programmatic,
-            }
+            ValueEdit::new(
+                EditMode::Absolute("Edited".into()),
+                EditPhase::Commit,
+                CommitPolicy::Enter,
+                ChangeSource::Programmatic
+            )
         ));
         let raw = tree.pending_actions().last().unwrap().clone();
         assert_eq!(

@@ -51,12 +51,12 @@ fn setup() -> (UiTree, NodeId, NodeId, NodeId) {
     let surface = node(&mut tree, None, Rect::new(0.0, 0.0, 180.0, 160.0));
     let outliner = node(&mut tree, Some(surface), Rect::new(0.0, 0.0, 160.0, 65.0));
     let console = node(&mut tree, Some(surface), Rect::new(0.0, 80.0, 160.0, 65.0));
-    tree.set_key_context(outliner, Some(ContextTag("Outliner".into())));
-    tree.set_key_context(console, Some(ContextTag("LogConsole".into())));
+    tree.set_key_context(outliner, Some(ContextTag::new("Outliner".into())));
+    tree.set_key_context(console, Some(ContextTag::new("LogConsole".into())));
     tree.set_focus(Some(outliner));
     tree.set_command_entity(outliner, Some(UiValue::I64(73)));
     let mut rename = CommandDescriptor::new(RENAME, "Rename").with_enablement(|_, ctx, args| {
-        ctx.tags().iter().any(|tag| tag.0 == "Outliner")
+        ctx.tags().iter().any(|tag| tag.as_str() == "Outliner")
             && ctx.entity() == Some(&UiValue::I64(73))
             && matches!(
                 args.and_then(UiValue::as_str),
@@ -230,16 +230,16 @@ fn menu_shortcuts_use_winning_invocations_then_controller_hints() {
         .register(CommandDescriptor::new(RENAME, "Rename").with_shortcut_hint("F2"));
     slot(&mut tree, target, "active", true);
     let mut map = Keymap::default();
-    let mut binding = functions(RENAME, &[3]);
-    binding.context = Some(ContextTag("Outliner".into()));
-    binding.when = Some(
-        map.compile_when(&WhenExpr::Defined("active".into()))
-            .unwrap(),
-    );
+    let binding = functions(RENAME, &[3])
+        .with_context(Some(ContextTag::new("Outliner".into())))
+        .with_when(Some(
+            map.compile_when(&WhenExpr::Defined("active".into()))
+                .unwrap(),
+        ));
     map.bind(binding);
-    let mut wrong_args = functions(RENAME, &[6]);
-    wrong_args.args = Some(true.into());
-    wrong_args.layer = 1;
+    let wrong_args = functions(RENAME, &[6])
+        .with_args(Some(true.into()))
+        .with_layer(1);
     map.bind(wrong_args);
     let remap = KeyChord::from_hint("Primary+K").unwrap();
     assert!(tree.commands_mut().remap(RENAME, Some(remap.clone())));
@@ -289,12 +289,11 @@ fn menu_shortcuts_use_winning_invocations_then_controller_hints() {
         &["Ctrl", "K"],
     );
     let mut scoped = Keymap::default();
-    let mut active = functions(RENAME, &[3]);
-    active.when = Some(
+    let active = functions(RENAME, &[3]).with_when(Some(
         scoped
             .compile_when(&WhenExpr::Defined("active".into()))
             .unwrap(),
-    );
+    ));
     scoped.bind(active);
     check(project(target, Some(&scoped)), "⌘K", &["⌘", "K"]);
     check(project(other, Some(&scoped)), "F2", &["F2"]);
@@ -314,7 +313,7 @@ fn disabled_menu_commands_keep_their_remaps_and_recheck_context() {
     tree.keymap_mut().bind(functions(RENAME, &[2]));
     assert!(
         tree.commands_mut()
-            .remap(RENAME, Some(functions(RENAME, &[4]).chord))
+            .remap(RENAME, Some(functions(RENAME, &[4]).into_chord()))
     );
     let mut menus = MenuRegistry::new();
     menus.place(MenuPlacement::new(
@@ -373,15 +372,15 @@ fn palette_and_shortcuts_use_the_same_remap_and_opening_context() {
     let original = tree
         .capture_command_context(surface, SeatId::PRIMARY, None)
         .unwrap();
-    let mut binding = KeyBinding::new(
+    let binding = KeyBinding::new(
         KeyChord::single(KeyStroke::logical(
             KeyCode::Function(2),
             Modifiers::default(),
         )),
         RENAME,
-    );
-    binding.context = Some(ContextTag("Outliner".into()));
-    binding.args = Some("shortcut-name".into());
+    )
+    .with_context(Some(ContextTag::new("Outliner".into())))
+    .with_args(Some("shortcut-name".into()));
     assert!(tree.install_keymap(surface, vec![binding]));
     let label = |tree: &UiTree| {
         tree.effective_command_shortcut(RENAME, &original)
@@ -537,14 +536,14 @@ fn removing_a_registered_command_revokes_its_host_bindings() {
         if register_first {
             register(&mut tree);
         }
-        let mut binding = KeyBinding::new(
+        let binding = KeyBinding::new(
             KeyChord::single(KeyStroke::logical(
                 KeyCode::Function(4),
                 Modifiers::default(),
             )),
             RENAME,
-        );
-        binding.args = Some("shortcut-name".into());
+        )
+        .with_args(Some("shortcut-name".into()));
         tree.keymap_mut().bind(binding);
         if !register_first {
             register(&mut tree);
@@ -577,7 +576,7 @@ fn queued_actions_distinguish_identical_roots_in_different_trees() {
     };
     let first = issue_action();
     let second = issue_action();
-    assert_eq!(first.root, second.root);
+    assert_eq!(first.root(), second.root());
     assert_ne!(first, second);
 }
 
@@ -615,7 +614,7 @@ fn right_click_context_captures_the_hit_entity_and_focus_separately() {
     assert_eq!(context.focus(), Some(console));
     assert_eq!(context.target(), label);
     assert_eq!(context.entity(), Some(&UiValue::I64(73)));
-    assert_eq!(context.tags(), &[ContextTag("Outliner".into())]);
+    assert_eq!(context.tags(), &[ContextTag::new("Outliner".into())]);
     let menu = node(&mut tree, None, Rect::new(15.0, 15.0, 50.0, 70.0));
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::surface(surface, Layer::new(menu, LayerKind::Menu))
@@ -756,8 +755,7 @@ fn runtime_primary_labels_match_the_effective_event_and_conflicts() {
             Some(UiAction::Trigger { action: RENAME, .. })
         ));
     }
-    let mut higher = KeyBinding::new(chord, other);
-    higher.layer = 1;
+    let higher = KeyBinding::new(chord, other).with_layer(1);
     assert!(tree.install_keymap(surface, vec![binding, higher]));
     assert!(tree.effective_command_shortcut(RENAME, &original).is_none());
     assert!(send(&mut tree, ShortcutPlatform::Control).consumed);
@@ -922,7 +920,7 @@ fn utility_fallbacks_are_ordered_leased_and_do_not_mix_document_domains() {
     tree.push_context_fallback(fallback("unleased").with_origin(origin));
     let first = tree.push_context_fallback(
         fallback("doc-a")
-            .with_domain(ContextDomain("A".into()))
+            .with_domain(ContextDomain::new("A".into()))
             .with_origin(origin)
             .with_owner(Arc::downgrade(&lease)),
     );
@@ -948,10 +946,10 @@ fn utility_fallbacks_are_ordered_leased_and_do_not_mix_document_domains() {
 
     assert!(tree.set_context_fallback(
         second,
-        fallback("doc-b").with_domain(ContextDomain("B".into()))
+        fallback("doc-b").with_domain(ContextDomain::new("B".into()))
     ));
     assert!(!active.is_valid_in(&tree));
-    tree.set_command_context_domain(inspector, Some(ContextDomain("A".into())));
+    tree.set_command_context_domain(inspector, Some(ContextDomain::new("A".into())));
     slot(&mut tree, inspector, "target", "object-in-doc-a");
     let pinned = context(&tree, surface, inspector);
     assert!(pinned.is_valid_in(&tree));
@@ -976,7 +974,7 @@ fn utility_fallbacks_are_ordered_leased_and_do_not_mix_document_domains() {
 #[test]
 fn pinned_target_does_not_inherit_an_untagged_document_after_its_lease_ends() {
     let (mut tree, surface, inspector, _) = setup();
-    let domain = ContextDomain("A".into());
+    let domain = ContextDomain::new("A".into());
     tree.set_command_context_domain(inspector, Some(domain.clone()));
     slot(&mut tree, inspector, "target", "object-in-doc-a");
     let lease = Arc::new(());
@@ -1045,8 +1043,7 @@ fn popup_slots_use_the_opening_snapshot_and_retire_with_either_route() {
             .register(CommandDescriptor::new(action, "Inspect"));
     }
     assert!(tree.install_keymap(outliner, vec![functions(valid, &[9])]));
-    let mut wrong_route = functions(foreign, &[9]);
-    wrong_route.layer = 100;
+    let wrong_route = functions(foreign, &[9]).with_layer(100);
     assert!(tree.install_keymap(console, vec![wrong_route]));
     assert!(function(&mut tree, surface, 9));
     assert_eq!(emitted_command(&mut tree, valid).target(), item);
@@ -1079,10 +1076,8 @@ fn a_hover_chord_rechecks_availability_without_switching_to_focus() {
                 }
             },
         ));
-    let mut first = functions(action, &[5]);
-    first.route = KeyRoutePolicy::HoverThenFocus;
-    let mut longer = functions(action, &[5, 6]);
-    longer.route = KeyRoutePolicy::HoverThenFocus;
+    let first = functions(action, &[5]).with_route(KeyRoutePolicy::HoverThenFocus);
+    let longer = functions(action, &[5, 6]).with_route(KeyRoutePolicy::HoverThenFocus);
     assert!(tree.install_keymap(surface, vec![first, longer, functions(action, &[6])]));
     move_pointer(&mut tree, surface, [12.0, 12.0]);
     assert!(!tree.advance_keymap_clock(Duration::ZERO));
@@ -1115,18 +1110,17 @@ fn hover_chord_timeout_preserves_a_payload_rejection() {
         tree.commands_mut()
             .register(CommandDescriptor::new(action, "Edit"));
     }
-    let mut fallback = functions(short, &[5]);
-    fallback.route = KeyRoutePolicy::HoverThenFocus;
-    fallback.args = Some("too long".into());
-    let mut continuation = functions(long, &[5, 6]);
-    continuation.route = KeyRoutePolicy::HoverThenFocus;
+    let fallback = functions(short, &[5])
+        .with_route(KeyRoutePolicy::HoverThenFocus)
+        .with_args(Some("too long".into()));
+    let continuation = functions(long, &[5, 6]).with_route(KeyRoutePolicy::HoverThenFocus);
     assert!(tree.install_keymap(surface, vec![fallback, continuation]));
     assert!(!tree.advance_keymap_clock(Duration::ZERO));
     move_pointer(&mut tree, surface, [12.0, 12.0]);
 
     assert!(function(&mut tree, surface, 5));
     assert_eq!(
-        tree.pending_key_chord().unwrap().fallback_action,
+        tree.pending_key_chord().unwrap().fallback_action(),
         Some(short)
     );
     tree.set_action_string_limit(hovered, None);
@@ -1151,15 +1145,15 @@ fn a_gamepad_stroke_cancels_the_hover_chord_and_routes_to_focus() {
             .register(CommandDescriptor::new(action, "Edit"));
     }
     let gamepad = KeyStroke::logical(KeyCode::GamepadWest, Modifiers::default());
-    let mut hover_binding = KeyBinding::new(
+    let hover_binding = KeyBinding::new(
         KeyChord::new([
             KeyStroke::logical(KeyCode::Function(5), Modifiers::default()).into(),
             gamepad.clone().into(),
         ])
         .unwrap(),
         continuation,
-    );
-    hover_binding.route = KeyRoutePolicy::HoverThenFocus;
+    )
+    .with_route(KeyRoutePolicy::HoverThenFocus);
     let focus_binding = KeyBinding::new(KeyChord::single(gamepad), focus_action);
     assert!(tree.install_keymap(surface, vec![hover_binding, focus_binding]));
     move_pointer(&mut tree, surface, [12.0, 12.0]);
@@ -1190,8 +1184,7 @@ fn disabled_focus_binding_claims_enter_before_default_activation() {
     );
     tree.commands_mut()
         .register(CommandDescriptor::new(lower, "Lower priority"));
-    let mut binding = KeyBinding::new(chord.clone(), blocked);
-    binding.layer = 1;
+    let binding = KeyBinding::new(chord.clone(), blocked).with_layer(1);
     assert!(tree.install_keymap(surface, vec![binding.clone()]));
     assert!(key(&mut tree, surface, KeyCode::Enter));
     assert_eq!(
@@ -1245,11 +1238,10 @@ fn hover_first_keeps_the_disabled_outcome_and_only_falls_back_without_a_match() 
             }
         });
     tree.commands_mut().register(command);
-    let mut hover = functions(action, &[5]);
-    hover.context = Some(ContextTag("Outliner".into()));
-    hover.route = KeyRoutePolicy::HoverThenFocus;
-    let mut focus = functions(action, &[5]);
-    focus.context = Some(ContextTag("LogConsole".into()));
+    let hover = functions(action, &[5])
+        .with_context(Some(ContextTag::new("Outliner".into())))
+        .with_route(KeyRoutePolicy::HoverThenFocus);
+    let focus = functions(action, &[5]).with_context(Some(ContextTag::new("LogConsole".into())));
     assert!(tree.install_keymap(surface, vec![hover.clone(), focus.clone()]));
     move_pointer(&mut tree, surface, [16.0, 16.0]);
     assert!(tree.pseudo_state(hovered).contains(PseudoState::HOVERED));
@@ -1300,14 +1292,14 @@ fn hover_first_keeps_the_disabled_outcome_and_only_falls_back_without_a_match() 
     assert!(function(&mut tree, surface, 5));
     assert_eq!(emitted_command(&mut tree, action).target(), focused);
 
-    let mut gamepad = KeyBinding::new(
+    let gamepad = KeyBinding::new(
         KeyChord::single(KeyStroke::logical(
             KeyCode::GamepadWest,
             Modifiers::default(),
         )),
         action,
-    );
-    gamepad.route = KeyRoutePolicy::HoverThenFocus;
+    )
+    .with_route(KeyRoutePolicy::HoverThenFocus);
     tree.commands_mut()
         .register(CommandDescriptor::new(action, "Edit document"));
     assert!(tree.install_keymap(surface, vec![hover, focus, gamepad]));
@@ -1343,7 +1335,7 @@ fn hover_chords_keep_first_stroke_scope_through_repeats_completion_and_timeout()
             .register(CommandDescriptor::new(action, "Edit"));
     }
     let bindings = [functions(short, &[5]), functions(long, &[5, 6])].map(|mut binding| {
-        binding.route = KeyRoutePolicy::HoverThenFocus;
+        binding = binding.with_route(KeyRoutePolicy::HoverThenFocus);
         binding
     });
     assert!(tree.install_keymap(surface, Vec::from(bindings)));
@@ -1363,7 +1355,7 @@ fn hover_chords_keep_first_stroke_scope_through_repeats_completion_and_timeout()
         )
         .consumed
     );
-    assert_eq!(tree.pending_key_chord().unwrap().strokes.len(), 1);
+    assert_eq!(tree.pending_key_chord().unwrap().strokes().len(), 1);
     assert!(tree.pending_actions().is_empty());
     assert!(function(&mut tree, surface, 6));
     assert_eq!(emitted_command(&mut tree, long).target(), first);
@@ -1414,11 +1406,12 @@ fn hover_routes_respect_capture_editing_and_window_focus() {
         .register(CommandDescriptor::new(action, "Edit"));
     let binding = functions(action, &[5]);
     let bindings = |allow_in_text_input| {
-        vec![KeyBinding {
-            allow_in_text_input,
-            route: KeyRoutePolicy::HoverThenFocus,
-            ..binding.clone()
-        }]
+        vec![
+            binding
+                .clone()
+                .with_allow_in_text_input(allow_in_text_input)
+                .with_route(KeyRoutePolicy::HoverThenFocus),
+        ]
     };
     let editor = tree
         .spawn_child(
@@ -1441,24 +1434,15 @@ fn hover_routes_respect_capture_editing_and_window_focus() {
     assert_eq!(emitted_command(&mut tree, action).target(), hovered);
 
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            button: PointerButton::Primary,
-            target: hovered,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, hovered)
+                .with_cancel_on_escape(true)
+        ))
     );
     let _ = function(&mut tree, surface, 5);
     assert!(tree.pending_actions().is_empty());
     assert!(tree.pointer_capture(PointerId::Mouse).is_some());
-    assert!(tree.install_keymap(
-        surface,
-        vec![KeyBinding {
-            allow_in_text_input: true,
-            ..binding
-        }]
-    ));
+    assert!(tree.install_keymap(surface, vec![binding.with_allow_in_text_input(true)]));
     assert_shortcut(&tree, &ctx, action, None);
     let _ = tree.dispatch(surface, InputEvent::WindowFocus(false), Default::default());
     move_pointer(&mut tree, surface, [12.0, 12.0]);
@@ -1751,9 +1735,9 @@ fn typed_when_filters_display_and_first_stroke_and_keeps_context_depth() {
         );
         tree.mask_command_context_slot(outliner, "masked");
         let condition = tree.keymap_mut().compile_when(&expr).unwrap();
-        let mut binding = KeyBinding::new(chord.clone(), scoped);
-        binding.context = Some(ContextTag("Outliner".into()));
-        binding.when = Some(condition);
+        let binding = KeyBinding::new(chord.clone(), scoped)
+            .with_context(Some(ContextTag::new("Outliner".into())))
+            .with_when(Some(condition));
         assert!(tree.install_keymap(
             surface,
             vec![KeyBinding::new(chord.clone(), global), binding]
@@ -1816,10 +1800,9 @@ fn when_chord_continuation_and_timeout_require_the_live_filtered_context() {
             WhenOperand::Value(UiValue::Bool(true)),
         ))
         .unwrap();
-    let mut first = KeyBinding::new(KeyChord::single(step(7)), short);
-    first.when = Some(condition);
-    let mut second = KeyBinding::new(KeyChord::new([step(7), step(8)]).unwrap(), long);
-    second.when = Some(condition);
+    let first = KeyBinding::new(KeyChord::single(step(7)), short).with_when(Some(condition));
+    let second = KeyBinding::new(KeyChord::new([step(7), step(8)]).unwrap(), long)
+        .with_when(Some(condition));
     assert!(tree.install_keymap(surface, vec![first, second]));
     let arm = |tree: &mut UiTree| {
         tree.set_command_context_slot(
@@ -2144,9 +2127,10 @@ fn shortcuts_follow_the_winning_invocation_even_after_remapping() {
     let (mut tree, surface, target, _) = setup();
     let ctx = context(&tree, surface, target);
     let low = functions(RENAME, &[2]);
-    let mut high = low.clone();
-    high.layer = 1;
-    high.args = Some("wrong-argument".into());
+    let mut high = low
+        .clone()
+        .with_layer(1)
+        .with_args(Some("wrong-argument".into()));
     assert!(tree.install_keymap(surface, vec![high.clone(), low.clone()]));
     assert_shortcut(&tree, &ctx, RENAME, None);
     assert!(tree.effective_command_shortcut(RENAME, &ctx).is_none());
@@ -2158,8 +2142,9 @@ fn shortcuts_follow_the_winning_invocation_even_after_remapping() {
     assert!(tree.pending_actions().is_empty());
 
     let other = UiValue::from("shortcut-name");
-    high.args = Some(other.clone());
-    high.chord = functions(RENAME, &[3]).chord;
+    high = high
+        .with_args(Some(other.clone()))
+        .with_chord(functions(RENAME, &[3]).into_chord());
     assert!(tree.install_keymap(surface, vec![low, high]));
     assert_shortcut(&tree, &ctx, RENAME, Some("F2"));
     assert_eq!(
@@ -2170,7 +2155,7 @@ fn shortcuts_follow_the_winning_invocation_even_after_remapping() {
     );
     assert!(
         tree.commands_mut()
-            .remap(RENAME, Some(functions(RENAME, &[4]).chord))
+            .remap(RENAME, Some(functions(RENAME, &[4]).into_chord()))
     );
     assert_shortcut(&tree, &ctx, RENAME, None);
     assert_eq!(
@@ -2192,8 +2177,7 @@ fn disabled_long_binding_does_not_survive_the_prefix() {
     let blocked = ActionId(12);
     tree.commands_mut()
         .register(CommandDescriptor::new(blocked, "Blocked").with_enablement(|_, _, _| false));
-    let mut high = functions(blocked, &[5, 6]);
-    high.layer = 2;
+    let high = functions(blocked, &[5, 6]).with_layer(2);
     assert!(tree.install_keymap(surface, vec![high, functions(RENAME, &[5, 6])]));
     assert_shortcut(&tree, &ctx, RENAME, Some("F5 F6"));
     assert!(function(&mut tree, surface, 5));
@@ -2221,7 +2205,7 @@ fn text_input_and_composition_filter_projected_shortcuts_like_dispatch() {
     assert_shortcut(&tree, &ctx, RENAME, None);
     let _ = function(&mut tree, surface, 2);
     assert!(tree.pending_actions().is_empty());
-    binding.allow_in_text_input = true;
+    binding = binding.with_allow_in_text_input(true);
     assert!(tree.install_keymap(surface, vec![binding]));
     assert_shortcut(&tree, &ctx, RENAME, Some("F2"));
     assert!(function(&mut tree, surface, 2));

@@ -917,7 +917,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
     let alpha_point = point(&ui, alpha);
     drive(&mut ui, &mut picker, down, alpha_point);
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         alpha
     );
     inspector.set_selection(DocumentId(1), [TargetId(1)]);
@@ -1081,7 +1081,7 @@ studio::ColorPickerPopover(open <=> open, picker_view <=> picker_view, hdr: true
                 let port = |name: &str| {
                     let path = mount
                         .write_binding(root, name)
-                        .map(|b| b.path)
+                        .map(|b| b.path())
                         .or_else(|| mount.public_binding_path(root, name))
                         .unwrap();
                     ui.store.public_value(path).unwrap().as_object().unwrap()

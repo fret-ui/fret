@@ -206,9 +206,9 @@ fn both_trace_queues_keep_only_the_latest_bounded_history() {
     }
     let trace = tree.take_routing_trace().unwrap().into_entries();
     assert_eq!(trace.len(), TRACE_CAPACITY);
-    assert_eq!(trace[0].seat, SeatId(40));
+    assert_eq!(trace[0].seat(), SeatId(40));
     assert_eq!(
-        trace[TRACE_CAPACITY - 1].seat,
+        trace[TRACE_CAPACITY - 1].seat(),
         SeatId((TRACE_CAPACITY + 39) as u32)
     );
     assert_eq!(subscription.drain(), trace);

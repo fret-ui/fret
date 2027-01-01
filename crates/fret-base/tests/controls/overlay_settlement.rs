@@ -618,7 +618,7 @@ fn mixed_host_and_mounted_local_radio_writers_reject_the_group_before_delivery()
             .mount
             .write_binding(scene.node(mounted), "value")
             .unwrap()
-            .path;
+            .path();
         let host_path = scene.store.path(host);
         let [old, next] = [scene.node("old"), scene.node("next")];
         let [old_id, next_id] = [old, next].map(|node| scene.base.control(node).unwrap());
@@ -725,7 +725,7 @@ export component Main() {
             scene.layout();
             let [old, next] = ["old", "next"].map(|name| scene.node(name));
             let [old_path, next_path] =
-                [old, next].map(|node| scene.mount.write_binding(node, "value").unwrap().path);
+                [old, next].map(|node| scene.mount.write_binding(node, "value").unwrap().path());
             scene.activate("next");
             let stale = if stale_winner { next_path } else { old_path };
             assert!(scene.store.set(stale, UiValue::Bool(stale_winner)));
@@ -1055,7 +1055,7 @@ fn edge_panel_swipe_uses_the_dismiss_handler_and_keeps_its_opening_until_accepte
         scene.input(PointerPhase::Down(PointerButton::Primary).at(pointer, start));
         scene.move_pointer(pointer, end);
         assert_eq!(
-            scene.tree.pointer_capture(pointer).unwrap().target,
+            scene.tree.pointer_capture(pointer).unwrap().target(),
             scene.node("handle")
         );
         scene.input(InputEvent::Cancel {
@@ -1063,7 +1063,7 @@ fn edge_panel_swipe_uses_the_dismiss_handler_and_keeps_its_opening_until_accepte
             device: ActiveInputDevice::Gamepad,
         });
         assert_eq!(
-            scene.tree.pointer_capture(pointer).unwrap().target,
+            scene.tree.pointer_capture(pointer).unwrap().target(),
             scene.node("handle")
         );
         assert!(scene.input(PointerPhase::Up(PointerButton::Primary).at(pointer, end)));
@@ -1203,7 +1203,11 @@ fn a_replaced_capture_on_the_same_toast_cannot_complete_the_old_swipe() {
     scene.move_pointer(pointer, end);
     let previous = scene.tree.controller_capture_token(pointer).unwrap();
     let capture: PointerCapture = scene.tree.pointer_capture(pointer).unwrap();
-    assert!(scene.tree.release_pointer_capture(pointer, capture.target));
+    assert!(
+        scene
+            .tree
+            .release_pointer_capture(pointer, capture.target())
+    );
     assert!(
         scene
             .tree

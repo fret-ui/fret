@@ -234,12 +234,12 @@ fn color(hex: &str) -> Color {
 }
 
 fn change(value: &str, trigger: CommitPolicy) -> ValueEdit {
-    ValueEdit {
-        mode: EditMode::Absolute(value.into()),
-        phase: EditPhase::Commit,
+    ValueEdit::new(
+        EditMode::Absolute(value.into()),
+        EditPhase::Commit,
         trigger,
-        source_kind: ChangeSource::Programmatic,
-    }
+        ChangeSource::Programmatic,
+    )
 }
 
 fn assert_edit(tree: &UiTree, node: NodeId, path: PathId, expected: &str) {
@@ -568,14 +568,17 @@ export component Proof() {
         .mounted
         .node_write_binding(search, "value")
         .expect("search write channel");
-    assert_eq!(binding.path, scene.store.find_path("proof.query").unwrap());
-    assert_eq!(binding.commit, CommitPolicy::Change);
+    assert_eq!(
+        binding.path(),
+        scene.store.find_path("proof.query").unwrap()
+    );
+    assert_eq!(binding.commit(), CommitPolicy::Change);
     assert!(
         scene
             .tree
             .edit_bound_value(search, "value", change("test", CommitPolicy::Change))
     );
-    assert_edit(&scene.tree, search, binding.path, "test");
+    assert_edit(&scene.tree, search, binding.path(), "test");
     scene.set("proof.query", "test".into());
     scene.flush();
     assert_eq!(scene.text(search), "test");
@@ -780,8 +783,8 @@ export component Proof() {{
         .mounted
         .node_write_binding(editor, "value")
         .expect("editor write channel");
-    assert_eq!(binding.path, path);
-    assert_eq!(binding.commit, CommitPolicy::Enter);
+    assert_eq!(binding.path(), path);
+    assert_eq!(binding.commit(), CommitPolicy::Enter);
     assert!(
         !scene
             .tree

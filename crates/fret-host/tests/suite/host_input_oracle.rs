@@ -180,7 +180,7 @@ impl HostLockSeam {
         }
         let captured = tree
             .pointer_capture_for_device(InputDeviceId::DEFAULT, PointerId::Mouse)
-            .is_some_and(|capture| capture.pointer_lock);
+            .is_some_and(|capture| capture.pointer_lock());
         let hide_cursor = !captured
             || tree.pointer_lock_hides_cursor_for_device(InputDeviceId::DEFAULT, PointerId::Mouse);
         let allow_native_lock = self.allow_native_lock;
@@ -304,7 +304,7 @@ fn windows_warp_fallback_matrix_across_dpi_and_window_sizes() {
                 assert!(
                     ui.tree
                         .pointer_capture_for_device(InputDeviceId::DEFAULT, PointerId::Mouse)
-                        .is_some_and(|cap| cap.pointer_lock),
+                        .is_some_and(|cap| cap.pointer_lock()),
                     "pointer capture must carry pointer_lock == true"
                 );
                 assert!(

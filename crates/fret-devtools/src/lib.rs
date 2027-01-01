@@ -275,10 +275,7 @@ impl DevTools {
         let owner = tree.occupant_id(surface).ok_or(TreeError::MissingNode)?;
         let slot = ObserverSlot::reserve(tree.id(), surface).ok_or(DevToolsError::ObserverInUse)?;
         let (panel, rows) = mount_skin(tree, store, panel_parent, skin)?;
-        let origin = SurfaceOrigin {
-            tree: tree.id(),
-            root: surface,
-        };
+        let origin = SurfaceOrigin::new(tree.id(), surface);
         panel.set_view(tree, store, DevToolsView::Elements);
         let sample = Arc::default();
         self.session = Some(Session {
@@ -982,7 +979,7 @@ impl DevTools {
         };
         session.check_owner(tree, store)?;
         let row = session.rows.target(tree, *source);
-        if surface.tree != session.tree
+        if surface.tree() != session.tree
             || (!session.panel.mount.is_live_node(*source) && row.is_none())
         {
             return Ok(DevToolsAction::Forward);

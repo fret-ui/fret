@@ -149,20 +149,20 @@ impl GestureCursor {
     fn read(&mut self, tree: &UiTree) -> Option<(PointerSequence, GestureEvent)> {
         let arena = tree.gesture_arena();
         let seq = *arena.sequence(self.id).unwrap();
-        let mut sample = arena.last_sample(self.id).unwrap();
-        sample.delivery = match seq.phase {
+        let sample = arena.last_sample(self.id).unwrap();
+        let delivery = match seq.phase {
             SequencePhase::Won => {
                 let stamp = (sample, seq.last);
                 if self.previous.replace(stamp) == Some(stamp) {
                     return None;
                 }
-                sample.delivery
+                sample.delivery()
             }
             SequencePhase::Ended => GestureDelivery::End,
             SequencePhase::Cancelled => GestureDelivery::Cancel,
             phase => panic!("expected a claimed or retired gesture, got {phase:?}"),
         };
-        Some((seq, sample))
+        Some((seq, sample.with_delivery(delivery)))
     }
 }
 
@@ -325,12 +325,12 @@ impl PlayInEditor {
             else {
                 continue;
             };
-            assert_eq!(sample.owner.node, self.owners[index]);
+            assert_eq!(sample.owner().node, self.owners[index]);
             assert_eq!(seq.seat, SeatId::PRIMARY);
             assert_eq!(seq.surface, self.ui.root());
             assert!(seq.click_suppressed);
             if matches!(
-                sample.delivery,
+                sample.delivery(),
                 GestureDelivery::End | GestureDelivery::Cancel
             ) {
                 self.gestures[index] = None;
@@ -339,7 +339,7 @@ impl PlayInEditor {
                 let position = self
                     .ui
                     .tree
-                    .layout_point(sample.owner.node, seq.last)
+                    .layout_point(sample.owner().node, seq.last)
                     .unwrap();
                 assert!(stick.handle_gesture(seq.key.pointer, sample, position));
             }
@@ -445,7 +445,7 @@ impl PlayInEditor {
         let tree = &self.ui.tree;
         for ((device, pointer), owner) in [MOVE, AIM, MOUSE].into_iter().zip(self.owners) {
             let capture = tree.pointer_capture_for_device(device, pointer).unwrap();
-            assert_eq!(capture.target, owner);
+            assert_eq!(capture.target(), owner);
         }
     }
 

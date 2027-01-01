@@ -73,21 +73,13 @@ pub fn claim_press(
     id: PointerId,
     pointer_lock: bool,
 ) -> Option<PointerCapture> {
-    let implicit = PointerCapture {
-        id,
-        button: PointerButton::Primary,
-        target: node,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    };
+    let implicit = PointerCapture::new(id, PointerButton::Primary, node);
     if tree.pointer_capture(id) != Some(implicit) {
         return None;
     }
-    let capture = PointerCapture {
-        pointer_lock,
-        cancel_on_escape: true,
-        ..implicit
-    };
+    let capture = implicit
+        .with_pointer_lock(pointer_lock)
+        .with_cancel_on_escape(true);
     tree.capture_pointer(CaptureRequest::pointer(capture))
         .then_some(capture)
 }
@@ -116,14 +108,14 @@ pub fn captured_input(
     event: &InputEvent,
     response: &InputResponse,
 ) -> CapturedInput {
-    let held = tree.pointer_capture(capture.id) == Some(capture);
-    let routed = response.target == Some(capture.target);
+    let held = tree.pointer_capture(capture.id()) == Some(capture);
+    let routed = response.target == Some(capture.target());
     match *event {
         InputEvent::PointerMove {
             id,
             delta,
             point: [x, y],
-        } if id == capture.id && routed && held => CapturedInput::Move {
+        } if id == capture.id() && routed && held => CapturedInput::Move {
             point: [x, y],
             delta,
         },
@@ -131,10 +123,10 @@ pub fn captured_input(
             id,
             button,
             point: [x, y],
-        } if id == capture.id && button == capture.button && routed && !held => {
+        } if id == capture.id() && button == capture.button() && routed && !held => {
             CapturedInput::Release([x, y])
         }
-        InputEvent::PointerCancel { id } if id == capture.id => CapturedInput::Cancel,
+        InputEvent::PointerCancel { id } if id == capture.id() => CapturedInput::Cancel,
         InputEvent::WindowFocus(false) => CapturedInput::Cancel,
         // Escape can release captures without returning their targets in the response.
         _ if !held => CapturedInput::Cancel,
@@ -251,11 +243,9 @@ impl DragNumber {
                 tree.set_cue(
                     field,
                     CueTrigger::Click,
-                    Some(CueSpec {
-                        cue: CueId("editor/number".into()),
-                        haptic: HapticKind::Light,
-                        param: None,
-                    }),
+                    Some(
+                        CueSpec::new(CueId("editor/number".into())).with_haptic(HapticKind::Light),
+                    ),
                 );
                 Nodes { container, field }
             });
@@ -345,7 +335,7 @@ impl DragNumber {
         response: &InputResponse,
         now: Duration,
     ) {
-        let id = scrub.capture.id;
+        let id = scrub.capture.id();
         let source = id.source();
         match captured_input(tree, scrub.capture, event, response) {
             CapturedInput::Move { point, delta }
@@ -395,7 +385,7 @@ impl DragNumber {
                 field,
                 scrub.original,
                 EditPhase::Cancel,
-                scrub.capture.id.source(),
+                scrub.capture.id().source(),
             );
         }
     }

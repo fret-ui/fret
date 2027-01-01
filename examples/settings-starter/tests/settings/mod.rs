@@ -631,15 +631,10 @@ fn mouse_back_during_pointer_capture_does_not_queue_a_command() {
     app.activate("profile");
     let target = app.node("again");
     assert!(
-        app.ui
-            .tree
-            .capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: PointerId::Mouse,
-                button: PointerButton::Primary,
-                target,
-                pointer_lock: false,
-                cancel_on_escape: true
-            }))
+        app.ui.tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, target)
+                .with_cancel_on_escape(true)
+        ))
     );
     let event = PointerPhase::Down(PointerButton::Back).at(PointerId::Mouse, [10., 10.]);
     assert!(app.settings.mouse_back(&mut app.ui, &event));

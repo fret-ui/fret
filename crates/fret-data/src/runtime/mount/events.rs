@@ -2227,10 +2227,7 @@ impl MountedBundle {
             let base = self.diagnostic_target_path(channel.target)?;
             self.row_lens_path(base, &channel.fields)?
         };
-        Some(WriteBinding {
-            path,
-            commit: channel.commit,
-        })
+        Some(WriteBinding::new(path, channel.commit))
     }
 
     pub(super) fn global_value<'a>(
@@ -2509,7 +2506,7 @@ impl BundleEventRoute {
     ) -> Option<(StagedWrites, Effects, Faults)> {
         let snapshot = self.image.read_snapshot();
         let environment = store
-            .surface_environment(event.surface.tree, event.surface.root)
+            .surface_environment(event.surface.tree(), event.surface.root())
             .or(snapshot.environment);
         let rtl = tree
             .layout_direction_for(

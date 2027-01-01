@@ -480,7 +480,7 @@ fn install_palette_shortcuts(ui: &mut HostedSurface) {
     let bindings: Vec<_> = catalog.entries().iter()
         .filter(|entry| matches!(entry.owner(), fret_core::ShortcutOwner::MountedBinding(root) if root == ui.root))
         .filter_map(|entry| entry.binding())
-        .filter(|binding| ui.store.action_interner().resolve(binding.action) == Some(PALETTE_OPEN))
+        .filter(|binding| ui.store.action_interner().resolve(binding.action()) == Some(PALETTE_OPEN))
         .cloned().collect();
     // A story's modal search field also excludes global shortcuts. Forward just
     // the launcher to its focus route without claiming the story's modal layer.
@@ -510,7 +510,7 @@ fn register_gallery_commands(ui: &mut HostedSurface, id: SurfaceId) {
             CommandDescriptor::new(rename, "Rename")
                 .with_argument_resolver(|_, context| context.entity().cloned())
                 .with_enablement(|_, context, args| {
-                    context.tags().iter().any(|tag| tag.0 == "Outliner")
+                    context.tags().iter().any(|tag| tag.as_str() == "Outliner")
                         && args
                             .or_else(|| context.entity())
                             .and_then(UiValue::as_u64)
@@ -1003,7 +1003,7 @@ impl GalleryApp {
             let chord = ui
                 .tree
                 .pending_key_chords()
-                .find(|chord| chord.seat == fret_core::SeatId::PRIMARY);
+                .find(|chord| chord.seat() == fret_core::SeatId::PRIMARY);
             if let Some(chord) = chord {
                 let prefix = chord.label(ui.tree.shortcut_platform());
                 if ui.store.get(path).and_then(UiValue::as_str) != Some(&prefix) {
@@ -2502,8 +2502,8 @@ fn mount_story_blueprint(
             for hint in std::iter::once(hint).chain(mac.then_some(primary)) {
                 let chord =
                     fret_core::KeyChord::from_hint(hint).ok_or("invalid material shortcut")?;
-                let mut binding = fret_core::KeyBinding::new(chord, action);
-                binding.allow_in_text_input = true;
+                let binding =
+                    fret_core::KeyBinding::new(chord, action).with_allow_in_text_input(true);
                 ui.tree.keymap_mut().bind(binding);
             }
         }
@@ -2650,7 +2650,7 @@ fn attach_outliner_rows(ui: &mut HostedSurface, mount: &MountedBundle) -> Result
         .ok_or("Studio workspace is missing its TreeView")?;
     let outline = ui.controls.state(control).unwrap().node();
     ui.tree
-        .set_key_context(outline, Some(fret_core::ContextTag("Outliner".into())));
+        .set_key_context(outline, Some(fret_core::ContextTag::new("Outliner".into())));
     ui.controls.set_tree_view_rows_by_key(
         &mut ui.tree,
         &mut ui.store,

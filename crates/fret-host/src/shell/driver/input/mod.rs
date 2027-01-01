@@ -130,7 +130,7 @@ impl InputStamp<'_> {
         match self {
             Self::Pointer(device, _) => Some(device),
             Self::Transfer(press) => Some(press.device),
-            Self::Scroll(scroll) => Some(scroll.sample.source.device),
+            Self::Scroll(scroll) => Some(scroll.sample.source().device()),
             _ => None,
         }
     }
@@ -172,38 +172,44 @@ impl<A: HostApp> Driver<A> {
         now: Instant,
     ) -> InputResponse {
         self.session.driver.note_input();
-        if self.session.modal_blocks_window(id) && !stamp.modal_cleanup(&mut sample.event) {
+        if self.session.modal_blocks_window(id) && !stamp.modal_cleanup(sample.event_mut()) {
             if let Some(window) = live_window(&mut self.session.windows, id) {
                 window.reset_titlebar();
             }
             return InputResponse::default().with(|response| response.consumed = true);
         }
-        if sample.origin != InputOrigin::TouchEmulated
-            && self.route_titlebar(event_loop, id, &sample.event, stamp, now)
+        if sample.origin() != InputOrigin::TouchEmulated
+            && self.route_titlebar(event_loop, id, sample.event(), stamp, now)
         {
             return InputResponse::default().with(|response| response.consumed = true);
         }
         if id == HostWindowId::PRIMARY
             && self.session.dock.is_some()
-            && sample.event.pointer_id().is_some()
+            && sample.event().pointer_id().is_some()
         {
-            let scroll = stamp.scroll(&sample.event);
+            let scroll = stamp.scroll(sample.event());
             if let Some(scroll) = scroll.filter(|scroll| {
-                scroll.state.is_some() && scroll.sample.phase == ScrollPhase::Started
+                scroll.state.is_some() && scroll.sample.phase() == ScrollPhase::Started
             }) {
-                let source = scroll.sample.source;
+                let source = scroll.sample.source();
                 let old = self.session.dock.as_mut().and_then(|dock| {
                     dock.scroll
                         .sequences
-                        .remove(&(source.device, source.pointer))
+                        .remove(&(source.device(), source.pointer()))
                 });
                 if let Some(old) = old {
-                    self.end_dock_scroll_stream(event_loop, old, scroll.sample.time_ns, false, now);
+                    self.end_dock_scroll_stream(
+                        event_loop,
+                        old,
+                        scroll.sample.time_ns(),
+                        false,
+                        now,
+                    );
                 }
             }
             let contact = (stamp.device().unwrap_or_default(), PointerId::Mouse);
             let captured = matches!(
-                sample.event,
+                sample.event(),
                 InputEvent::PointerUp {
                     id: PointerId::Mouse,
                     ..
@@ -215,7 +221,7 @@ impl<A: HostApp> Driver<A> {
                 .is_some_and(|dock| dock.has_pointer_capture(contact));
             let response = self.dispatch_dock_sample(event_loop, &mut sample, stamp);
             if captured
-                && let InputEvent::PointerUp { point, .. } = sample.event
+                && let InputEvent::PointerUp { point, .. } = *sample.event()
                 && self
                     .session
                     .dock

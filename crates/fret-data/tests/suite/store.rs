@@ -534,22 +534,19 @@ fn relative_local_edits_use_one_baseline_and_respect_an_external_write() {
         node,
         &[(
             "value".into(),
-            WriteBinding {
-                path,
-                commit: CommitPolicy::Session,
-            },
+            WriteBinding::new(path, CommitPolicy::Session),
         )],
     );
     let edit = |tree: &mut UiTree, store: &mut DataStore, phase, delta, expected: i64| {
         assert!(tree.edit_bound_value(
             node,
             "value",
-            ValueEdit {
-                mode: EditMode::RelativeDelta(delta),
+            ValueEdit::new(
+                EditMode::RelativeDelta(delta),
                 phase,
-                trigger: CommitPolicy::Session,
-                source_kind: ChangeSource::Mouse,
-            }
+                CommitPolicy::Session,
+                ChangeSource::Mouse
+            )
         ));
         assert!(store.publish_frame(tree, []).unwrap().actions().is_empty());
         assert_eq!(store.get(path), Some(&UiValue::I64(expected)));
@@ -590,10 +587,7 @@ export component Main() { frame &editor }
         editor,
         &[(
             "value".into(),
-            WriteBinding {
-                path,
-                commit: CommitPolicy::Session,
-            },
+            WriteBinding::new(path, CommitPolicy::Session),
         )],
     );
     let root = mount.root();
@@ -637,13 +631,10 @@ export component Main() { frame &editor }
     assert_eq!(store.get(path), Some(&7.into()));
 
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            button: PointerButton::Primary,
-            target: editor,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, editor)
+                .with_cancel_on_escape(true)
+        ))
     );
     tree.with_input_origin(other, SeatId(5), |tree| mount.unmount(tree, &mut store));
     assert!(tree.kind(editor).is_none());
@@ -663,22 +654,19 @@ fn session_cancels_to_the_store_snapshot_without_overwriting_an_external_edit() 
         node,
         &[(
             "value".into(),
-            WriteBinding {
-                path,
-                commit: CommitPolicy::Session,
-            },
+            WriteBinding::new(path, CommitPolicy::Session),
         )],
     );
     let edit = |tree: &mut UiTree, store: &mut DataStore, phase, text: &str, expected| {
         assert!(tree.edit_bound_value(
             node,
             "value",
-            ValueEdit {
-                mode: EditMode::Absolute(text.into()),
+            ValueEdit::new(
+                EditMode::Absolute(text.into()),
                 phase,
-                trigger: CommitPolicy::Session,
-                source_kind: ChangeSource::Keyboard,
-            },
+                CommitPolicy::Session,
+                ChangeSource::Keyboard
+            ),
         ));
         assert!(store.publish_frame(tree, []).unwrap().actions().is_empty());
         assert_eq!(store.get(path).and_then(UiValue::as_str), Some(expected));

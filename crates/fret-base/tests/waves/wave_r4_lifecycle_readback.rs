@@ -302,7 +302,7 @@ fn reset_retires_pending_presses_and_preserves_mounted_tabs() {
         scene
             .tree
             .pointer_capture(PointerId::Mouse)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(scene.node("grip"))
     );
     assert!(scene.base.state(number).unwrap().edit_key().is_none());

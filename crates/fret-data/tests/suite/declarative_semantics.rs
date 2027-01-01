@@ -592,7 +592,7 @@ export component Main() { text &editor(value <=> draft using .change, w: 140px, 
     let mut mounted = mount(source, &mut tree, &mut store);
     let root = mounted.root();
     let entry = mounted.named_node("editor").unwrap();
-    assert_eq!(mounted.write_binding(entry, "value").unwrap().path, draft);
+    assert_eq!(mounted.write_binding(entry, "value").unwrap().path(), draft);
     editor(&mut tree, entry);
     assert!(tree.set_focus_in(root, entry));
     assert!(tree.set_text_selection_utf16(entry, [0, 3]));

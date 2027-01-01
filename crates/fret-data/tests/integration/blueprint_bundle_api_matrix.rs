@@ -343,7 +343,7 @@ export component Main() {
     );
     assert_eq!(view.public_binding_path(editor, "value"), Some(path));
     assert_eq!(view.read_binding(editor, "value"), Some(path));
-    assert_eq!(view.write_binding(editor, "value").unwrap().path, path);
+    assert_eq!(view.write_binding(editor, "value").unwrap().path(), path);
     assert_eq!(
         view.get_local(&store, local, "local_value"),
         Some(&"first".into())
@@ -430,7 +430,7 @@ fn live_controller_query_and_phase_a_projection_share_the_same_output_port() {
             assert!(candidate.span().len > 0);
             assert_eq!(candidate.resolve_entry_template("Spare"), Some("Spare"));
             let flag = store.find_path("flag").unwrap();
-            assert_eq!(candidate.write_binding("value").unwrap().path, flag);
+            assert_eq!(candidate.write_binding("value").unwrap().path(), flag);
             assert_eq!(candidate.read_binding("value"), Some(flag));
             assert_eq!(candidate.row_themes().as_slice(), ["accent"]);
             assert_eq!(

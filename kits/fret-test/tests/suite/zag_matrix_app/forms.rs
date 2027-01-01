@@ -862,7 +862,7 @@ export component Main() {
                 .unwrap()
                 .write_binding(editor, "value")
                 .unwrap()
-                .path,
+                .path(),
             path
         );
         assert_eq!(

@@ -128,7 +128,7 @@ fn strict_tap_is_opt_in_for_a_wide_button() {
 #[test]
 fn three_drag_handles_stay_inline() {
     let payload = DragPayload::with_handles(DragKindId(1), [10, 20, 30]);
-    assert_eq!(payload.handles.as_slice(), [10, 20, 30]);
-    assert!(!payload.handles.spilled());
-    assert!(!payload.clone().handles.spilled());
+    assert_eq!(payload.handles().as_slice(), [10, 20, 30]);
+    assert!(!payload.handles().spilled());
+    assert!(!payload.clone().handles().spilled());
 }

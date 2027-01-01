@@ -271,10 +271,7 @@ fn retiring_a_live_mount_or_pool_cancels_its_native_session() {
             id,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path,
-                    commit: CommitPolicy::Session,
-                },
+                WriteBinding::new(path, CommitPolicy::Session),
             )],
         );
         assert!(tree.set_focus_in(id, id));

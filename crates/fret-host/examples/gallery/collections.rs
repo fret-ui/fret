@@ -74,10 +74,10 @@ impl ExportResize {
         !response.suppressed
             && response.pointer_device == self.device
             && response.seat == self.seat
-            && response.target == Some(self.capture.target)
+            && response.target == Some(self.capture.target())
             && matches!(
                 *event,
-                InputEvent::PointerUp { id, button: PointerButton::Primary, .. } if id == self.capture.id
+                InputEvent::PointerUp { id, button: PointerButton::Primary, .. } if id == self.capture.id()
             )
     }
 }
@@ -332,8 +332,8 @@ impl GalleryCollections {
             if let Some(resize) = self.export_resize.take() {
                 let _ = tree.release_pointer_capture_for_device(
                     resize.device,
-                    resize.capture.id,
-                    resize.capture.target,
+                    resize.capture.id(),
+                    resize.capture.target(),
                 );
             }
             fit_export_columns(
@@ -548,7 +548,7 @@ impl GalleryCollections {
                 self.dirty = true;
             }
             if let Some(resize) = self.export_resize {
-                let capture = tree.pointer_capture_for_device(resize.device, resize.capture.id);
+                let capture = tree.pointer_capture_for_device(resize.device, resize.capture.id());
                 if capture != Some(resize.capture) {
                     self.export_resize = None;
                     // Keep the committed split during preview and rollback. The
@@ -571,8 +571,8 @@ impl GalleryCollections {
                     ..
                 } = *event
                 && let Some(capture) = tree.pointer_capture_for_device(response.pointer_device, id)
-                && capture.cancel_on_escape
-                && tree.key(capture.target) == Some("data_table_resize")
+                && capture.cancel_on_escape()
+                && tree.key(capture.target()) == Some("data_table_resize")
                 && let Some(start_widths) = before
             {
                 self.export_resize = Some(ExportResize {

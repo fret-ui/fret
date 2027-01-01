@@ -188,18 +188,18 @@ fn native_wheel_glides_reverses_and_stops_requesting_frames() {
         };
         frame(&mut ui);
         let wheel = |ui: &mut HostedSurface, delta, serial| {
-            let source = ScrollSourceId {
-                device: InputDeviceId(2),
-                pointer: PointerId::Mouse,
-                sequence: PhysicalSequenceId(serial),
-            };
-            let sample = ScrollSample {
+            let source = ScrollSourceId::new(
+                InputDeviceId(2),
+                PointerId::Mouse,
+                PhysicalSequenceId(serial),
+            );
+            let sample = ScrollSample::new(
                 source,
-                phase: ScrollPhase::Moved,
-                delta: [0., delta],
-                point: [50., 10.],
-                time_ns: serial * 1_000_000,
-            };
+                ScrollPhase::Moved,
+                [0., delta],
+                [50., 10.],
+                serial * 1_000_000,
+            );
             let scroll = NativeScroll::new(sample, Default::default(), None);
             assert!(
                 crate::session::input::dispatch_surface_input_at(
@@ -207,7 +207,7 @@ fn native_wheel_glides_reverses_and_stops_requesting_frames() {
                     &scroll.event(),
                     InputOrigin::Real,
                     Some(scroll),
-                    (Some(source.device), None),
+                    (Some(source.device()), None),
                     std::time::Instant::now(),
                     |_| None
                 )

@@ -164,12 +164,11 @@ impl PreviewProbe<'_> {
     }
 
     pub(super) fn input_context(&self) -> InputContext<'static> {
-        InputContext {
-            surface: self.input.root,
-            seat: self.seat,
-            device: InputDeviceId(u64::from(self.seat.0)),
-            hit_filter: None,
-        }
+        InputContext::new(
+            self.input.root,
+            self.seat,
+            InputDeviceId(u64::from(self.seat.0)),
+        )
     }
 
     pub(super) fn key(&mut self, code: KeyCode) -> Result<(), BlueprintError> {
@@ -206,14 +205,14 @@ impl PreviewProbe<'_> {
         let input = self.input_context();
         self.runtime
             .tree
-            .set_pointer_device_seat(input.device, input.seat);
+            .set_pointer_device_seat(input.device(), input.seat());
         let response = self.base.dispatch_for_pointer(
             self.runtime.tree,
             self.runtime.store,
-            input.surface,
+            input.surface(),
             event,
             Default::default(),
-            (Some(input.device), None),
+            (Some(input.device()), None),
         );
         let attempts = self.runtime.tree.take_matching_dismiss_attempts(|attempt| {
             self.base

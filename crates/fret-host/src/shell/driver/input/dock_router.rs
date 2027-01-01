@@ -351,8 +351,9 @@ impl<A: HostApp> Driver<A> {
         sample: &mut InputSample,
         stamp: InputStamp,
     ) -> InputResponse {
-        let scroll = stamp.scroll(&sample.event);
-        let Some((surface, event)) = self.dock_pointer(event_loop, &mut sample.event, stamp) else {
+        let scroll = stamp.scroll(sample.event());
+        let Some((surface, event)) = self.dock_pointer(event_loop, sample.event_mut(), stamp)
+        else {
             return InputResponse::default();
         };
         let stamp = scroll.map_or(stamp, |scroll| InputStamp::Scroll(scroll.routed(&event)));
@@ -360,7 +361,7 @@ impl<A: HostApp> Driver<A> {
             event_loop,
             HostWindowId::PRIMARY,
             surface,
-            event.with_origin(sample.origin),
+            event.with_origin(sample.origin()),
             stamp,
         );
         let _ = self.reconcile_overlay_menus(event_loop);

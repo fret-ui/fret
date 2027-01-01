@@ -195,14 +195,7 @@ pub(super) fn spawn_drag_handle(ui: &mut FretTester) -> NodeId {
             }),
         )
         .unwrap();
-    ui.tree.set_drag_source(
-        id,
-        Some(DragPayload {
-            kind: DragKindId(1),
-            handles: [1].into_iter().collect(),
-            effect: Default::default(),
-            text: None,
-        }),
-    );
+    ui.tree
+        .set_drag_source(id, Some(DragPayload::new(DragKindId(1), 1)));
     id
 }

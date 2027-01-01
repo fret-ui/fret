@@ -223,7 +223,7 @@ export component Main() {
             .consumed
     );
     assert_eq!(
-        tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         thumb
     );
     drain_edit(&mut tree, &mut store, EditPhase::Begin, UiValue::F64(20.0));
@@ -249,7 +249,7 @@ export component Main() {
     controls.flush(&mut tree, &mut store, &mut mount).unwrap();
     assert_eq!(store.get(position), Some(&UiValue::Vec3([42.0, 20.0, 3.0])));
     assert_eq!(
-        tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         thumb
     );
     assert!(
@@ -329,7 +329,7 @@ export component Main() {
             .unwrap();
         let root = mount.root();
         let slider = find_by_key(&tree, &store, &mount, root, "y").unwrap();
-        let projected = mount.write_binding(slider, "value").unwrap().path;
+        let projected = mount.write_binding(slider, "value").unwrap().path();
         let mut controls = BaseRuntime::default();
         controls.attach(&mut tree, &mut store, &mount).unwrap();
         let _ = mount.take_delta(&mut store);

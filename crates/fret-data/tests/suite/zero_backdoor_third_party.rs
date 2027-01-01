@@ -112,14 +112,19 @@ fn third_party_registration_projects_its_defaults_parts_and_write_channel() {
     assert_eq!(tree.text_content(label).unwrap().as_str(), "Caller track");
 
     let binding = mount.node_write_binding(control, "value").unwrap();
-    assert_eq!((binding.path, binding.commit), (value, CommitPolicy::Enter));
+    assert_eq!(
+        (binding.path(), binding.commit()),
+        (value, CommitPolicy::Enter)
+    );
     let mirror = mount.named_node("mirror").unwrap();
     assert!(mount.node_write_binding(mirror, "value").is_none());
-    let edit = |trigger| ValueEdit {
-        mode: EditMode::Absolute(UiValue::F64(9.0)),
-        phase: EditPhase::Commit,
-        trigger,
-        source_kind: ChangeSource::Programmatic,
+    let edit = |trigger| {
+        ValueEdit::new(
+            EditMode::Absolute(UiValue::F64(9.0)),
+            EditPhase::Commit,
+            trigger,
+            ChangeSource::Programmatic,
+        )
     };
     assert!(!tree.edit_bound_value(control, "value", edit(CommitPolicy::Change)));
     assert!(!tree.edit_bound_value(mirror, "value", edit(CommitPolicy::Enter)));

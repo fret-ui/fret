@@ -241,12 +241,12 @@ impl Drag {
         };
         let target = node(ui, key);
         let registration = arena.winner_registration(self.gesture).unwrap();
-        assert_eq!(registration.owner.node, target);
+        assert_eq!(registration.owner().node, target);
         assert_eq!(
             ui.tree.occupant_epoch(target),
-            Some(registration.owner.occupant)
+            Some(registration.owner().occupant)
         );
-        assert_eq!(registration.spec, spec);
+        assert_eq!(registration.spec(), spec);
         assert_capture(ui, OWNER, target);
         assert_eq!(
             ui.tree
@@ -369,10 +369,10 @@ fn assert_capture(ui: &FretTester, device: InputDeviceId, target: NodeId) {
         .pointer_capture_for_device(device, POINTER)
         .expect("physical pointer capture");
     assert_eq!(
-        (capture.target, capture.id, capture.button),
+        (capture.target(), capture.id(), capture.button()),
         (target, POINTER, BUTTON)
     );
-    assert!(!capture.pointer_lock);
+    assert!(!capture.pointer_lock());
 }
 
 pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Observations) {

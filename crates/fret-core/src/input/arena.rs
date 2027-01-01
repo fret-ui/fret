@@ -146,25 +146,96 @@ pub enum SequencePhase {
 /// Source identity retained by the host while a winning transfer drag crosses surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferDragHandoff {
-    /// Device on which the transfer originated.
-    pub device: InputDeviceId,
-    /// Pointer identity on `device`.
-    pub pointer: PointerId,
-    /// Button that initiated the drag.
-    pub button: PointerButton,
-    /// Serial retained until source completion, including across surfaces.
-    pub sequence: PhysicalSequenceId,
-    /// Seat that owns the transfer.
-    pub seat: SeatId,
-    /// Occupant recorded when the source drag won.
-    pub source: OccupantId,
-    /// Payload kind offered to destination targets.
-    pub kind: DragKindId,
-    /// Currently requested drop operation, which may change with modifiers.
-    pub effect: DragEffect,
+    pub(super) device: InputDeviceId,
+    pub(super) pointer: PointerId,
+    pub(super) button: PointerButton,
+    pub(super) sequence: PhysicalSequenceId,
+    pub(super) seat: SeatId,
+    pub(super) source: OccupantId,
+    pub(super) kind: DragKindId,
+    pub(super) effect: DragEffect,
 }
 
 impl TransferDragHandoff {
+    /// Changes the initiating button and thus the physical press credential.
+    #[must_use]
+    pub const fn with_button(mut self, button: PointerButton) -> Self {
+        self.button = button;
+        self
+    }
+
+    /// Offers the payload kind and current effect for a physical transfer.
+    pub const fn new(identity: TransferDragIdentity, kind: DragKindId, effect: DragEffect) -> Self {
+        let TransferDragIdentity {
+            key:
+                PointerSequenceKey {
+                    device,
+                    pointer,
+                    button,
+                    sequence,
+                },
+            seat,
+            source,
+        } = identity;
+        Self {
+            device,
+            pointer,
+            button,
+            sequence,
+            seat,
+            source,
+            kind,
+            effect,
+        }
+    }
+
+    /// Changes the requested drop operation.
+    #[must_use]
+    pub const fn with_effect(mut self, effect: DragEffect) -> Self {
+        self.effect = effect;
+        self
+    }
+
+    /// Device on which the transfer originated.
+    pub const fn device(&self) -> InputDeviceId {
+        self.device
+    }
+
+    /// Pointer identity on `device`.
+    pub const fn pointer(&self) -> PointerId {
+        self.pointer
+    }
+
+    /// Button that initiated the drag.
+    pub const fn button(&self) -> PointerButton {
+        self.button
+    }
+
+    /// Serial retained until source completion, including across surfaces.
+    pub const fn sequence(&self) -> PhysicalSequenceId {
+        self.sequence
+    }
+
+    /// Seat that owns the transfer.
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Occupant recorded when the source drag won.
+    pub const fn source(&self) -> OccupantId {
+        self.source
+    }
+
+    /// Payload kind offered to destination targets.
+    pub const fn kind(&self) -> DragKindId {
+        self.kind
+    }
+
+    /// Currently requested drop operation, which may change with modifiers.
+    pub const fn effect(&self) -> DragEffect {
+        self.effect
+    }
+
     /// Reconstructs the physical press credential for this handoff.
     pub const fn key(self) -> PointerSequenceKey {
         PointerSequenceKey {
@@ -188,12 +259,31 @@ impl TransferDragHandoff {
 /// Correlates a physical transfer's handoff, drop, and source completion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TransferDragIdentity {
+    pub(super) key: PointerSequenceKey,
+    pub(super) seat: SeatId,
+    pub(super) source: OccupantId,
+}
+
+impl TransferDragIdentity {
+    /// Identifies the initiating press, seat and source occupancy.
+    pub const fn new(key: PointerSequenceKey, seat: SeatId, source: OccupantId) -> Self {
+        Self { key, seat, source }
+    }
+
     /// Press credential shared by source and destination.
-    pub key: PointerSequenceKey,
+    pub const fn key(&self) -> PointerSequenceKey {
+        self.key
+    }
+
     /// Seat that initiated the transfer.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Source occupancy at admission time.
-    pub source: OccupantId,
+    pub const fn source(&self) -> OccupantId {
+        self.source
+    }
 }
 
 /// A press credential supplied by the input adapter. Pointer IDs may repeat across devices.
@@ -250,16 +340,63 @@ pub struct PointerSequence {
 #[derive(Debug, Clone, Copy)]
 /// Candidate submitted while a press route is being collected.
 pub struct GestureRegistration {
+    pub(super) owner: OwnerStamp,
+    pub(super) spec: GestureSpec,
+    pub(super) depth: usize,
+    pub(super) immediate: bool,
+    pub(super) strict_tap: bool,
+}
+
+impl GestureRegistration {
+    /// Registers a candidate that waits for normal arbitration without strict tap slop.
+    pub const fn new(owner: OwnerStamp, spec: GestureSpec, depth: usize) -> Self {
+        Self {
+            owner,
+            spec,
+            depth,
+            immediate: false,
+            strict_tap: false,
+        }
+    }
+
+    /// Lets a non-tap handle claim the press immediately.
+    #[must_use]
+    pub const fn with_immediate(mut self, immediate: bool) -> Self {
+        self.immediate = immediate;
+        self
+    }
+
+    /// Enables tap slop checks against the peak excursion.
+    #[must_use]
+    pub const fn with_strict_tap(mut self, strict_tap: bool) -> Self {
+        self.strict_tap = strict_tap;
+        self
+    }
+
     /// Delivery endpoint with live occupancy and controller registration stamps.
-    pub owner: OwnerStamp,
+    pub const fn owner(&self) -> OwnerStamp {
+        self.owner
+    }
+
     /// Rule that determines when the candidate is ready to claim.
-    pub spec: GestureSpec,
+    pub const fn spec(&self) -> GestureSpec {
+        self.spec
+    }
+
     /// Distance from the surface root. The deepest ready candidate wins a tie.
-    pub depth: usize,
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
     /// Explicit non-tap handles claim on down. The initial delta is zero.
-    pub immediate: bool,
+    pub const fn immediate(&self) -> bool {
+        self.immediate
+    }
+
     /// Applies the pointer's tap slop to this candidate's peak excursion.
-    pub strict_tap: bool,
+    pub const fn strict_tap(&self) -> bool {
+        self.strict_tap
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,19 +436,63 @@ pub enum GestureDelivery {
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// One notification addressed to a specific candidate registration.
 pub struct GestureEvent {
-    /// Arena generation that identifies the gesture.
-    pub gesture: GestureId,
-    /// Candidate index scoped to `gesture`.
-    pub candidate: ArenaCandidateId,
-    /// Registered endpoint, including occupancy and registration generations.
-    pub owner: OwnerStamp,
-    /// Participation rule registered by the recipient.
-    pub spec: GestureSpec,
-    /// Notification for this stage of the gesture.
-    pub delivery: GestureDelivery,
+    pub(super) gesture: GestureId,
+    pub(super) candidate: ArenaCandidateId,
+    pub(super) owner: OwnerStamp,
+    pub(super) spec: GestureSpec,
+    pub(super) delivery: GestureDelivery,
 }
 
 impl GestureEvent {
+    /// Addresses a delivery to a registered candidate.
+    pub const fn new(
+        gesture: GestureId,
+        candidate: ArenaCandidateId,
+        owner: OwnerStamp,
+        spec: GestureSpec,
+        delivery: GestureDelivery,
+    ) -> Self {
+        Self {
+            gesture,
+            candidate,
+            owner,
+            spec,
+            delivery,
+        }
+    }
+
+    /// Updates the delivery phase for the same gesture and candidate.
+    #[must_use]
+    pub const fn with_delivery(mut self, delivery: GestureDelivery) -> Self {
+        self.delivery = delivery;
+        self
+    }
+
+    /// Arena generation that identifies the gesture.
+    pub const fn gesture(&self) -> GestureId {
+        self.gesture
+    }
+
+    /// Candidate index scoped to `gesture`.
+    pub const fn candidate(&self) -> ArenaCandidateId {
+        self.candidate
+    }
+
+    /// Registered endpoint, including occupancy and registration generations.
+    pub const fn owner(&self) -> OwnerStamp {
+        self.owner
+    }
+
+    /// Participation rule registered by the recipient.
+    pub const fn spec(&self) -> GestureSpec {
+        self.spec
+    }
+
+    /// Notification for this stage of the gesture.
+    pub const fn delivery(&self) -> GestureDelivery {
+        self.delivery
+    }
+
     /// The winning candidate's delta in its owner's coordinates. Begin is cumulative
     /// from the press, and Update is incremental from the previous sample.
     pub fn local_delta(self) -> Option<[f32; 2]> {

@@ -111,7 +111,7 @@ export component Main() {
 }"#,
     );
     let editor = mount.named_node("editor").unwrap();
-    let caption = mount.write_binding(editor, "value").unwrap().path;
+    let caption = mount.write_binding(editor, "value").unwrap().path();
     assert!(store.set(caption, "accepted".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     let nodes = tree.children(mount.root()).to_vec();
@@ -122,12 +122,12 @@ export component Main() {
     assert!(tree.edit_bound_value(
         editor,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute("pending".into()),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Enter,
-            source_kind: ChangeSource::Programmatic,
-        }
+        ValueEdit::new(
+            EditMode::Absolute("pending".into()),
+            EditPhase::Commit,
+            CommitPolicy::Enter,
+            ChangeSource::Programmatic
+        )
     ));
     let error = mount.hard_reset_state(&mut tree, &mut store).unwrap_err();
     assert!(error.message.contains("@bounded maximum"), "{error}");
@@ -201,7 +201,7 @@ export component Main() {
         let counts = [&a, &b].map(|view| {
             view.write_binding(view.named_node("editor").unwrap(), "value")
                 .unwrap()
-                .path
+                .path()
         });
         let mut guard = rejecting.map(|index| {
             let tree = if index == 0 { &mut left } else { &mut right };
@@ -214,12 +214,12 @@ export component Main() {
             assert!(tree.edit_bound_value(
                 view.named_node("editor").unwrap(),
                 "value",
-                ValueEdit {
-                    mode: EditMode::Absolute("1".into()),
-                    phase: EditPhase::Commit,
-                    trigger: CommitPolicy::Enter,
-                    source_kind: ChangeSource::Programmatic,
-                }
+                ValueEdit::new(
+                    EditMode::Absolute("1".into()),
+                    EditPhase::Commit,
+                    CommitPolicy::Enter,
+                    ChangeSource::Programmatic
+                )
             ));
             view.take_delta(&mut store);
             tree.occupant_id(button).unwrap()
@@ -2248,7 +2248,7 @@ export component Main() {
         tx.commit();
         let editor = tree.find_unique_by_key(mount.root(), "editor").unwrap();
         let instance = mount.instance(editor).unwrap();
-        let path = mount.write_binding(editor, "value").unwrap().path;
+        let path = mount.write_binding(editor, "value").unwrap().path();
         assert_eq!(store.get(path), Some(&"fresh".into()));
         if let Some((old_id, old_instance, old_path)) = previous {
             assert_ne!(old_id, id);

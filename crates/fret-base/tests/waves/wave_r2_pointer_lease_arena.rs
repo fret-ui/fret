@@ -169,16 +169,16 @@ impl Scene {
         let arena = self.tree.gesture_arena();
         assert_eq!(arena.sequence(gesture).unwrap().phase, phase);
         let winner = arena.winner_registration(gesture).unwrap();
-        assert_eq!(winner.owner.node, self.node(key));
+        assert_eq!(winner.owner().node, self.node(key));
         assert!(
-            matches!(winner.spec, GestureSpec::AxisDrag { axis: actual, .. } if actual == axis)
+            matches!(winner.spec(), GestureSpec::AxisDrag { axis: actual, .. } if actual == axis)
         );
     }
 
     fn capture(&self, device: InputDeviceId, pointer: PointerId) -> Option<NodeId> {
         self.tree
             .pointer_capture_for_device(device, pointer)
-            .map(|capture| capture.target)
+            .map(|capture| capture.target())
     }
 
     fn changes(&mut self) -> Vec<ControlId> {
@@ -744,13 +744,7 @@ fn drawer_config_changes_discard_offset_and_release_only_the_owned_capture() {
             .tree
             .controller_capture_token_for_device(DEFAULT, MOUSE)
             .unwrap();
-        let spec = PointerCapture {
-            id: MOUSE,
-            target: panel,
-            button: PRIMARY,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        };
+        let spec = PointerCapture::new(MOUSE, PRIMARY, panel).with_cancel_on_escape(true);
         assert!(
             scene.tree.capture_pointer(
                 CaptureRequest::controller_edit(spec)

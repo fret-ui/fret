@@ -23,14 +23,7 @@ fn pane() -> HostedSurface {
             style.cursor = Some(CursorIcon::Crosshair);
         }),
     );
-    tree.set_drop_target(
-        root,
-        Some(DropTarget {
-            accepts: [DragKindId::EXTERNAL_FILES].into_iter().collect(),
-            zones: Default::default(),
-            allow_ui_descendant: false,
-        }),
-    );
+    tree.set_drop_target(root, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
     HostedSurface::new(tree, Default::default(), Default::default(), root)
 }
 

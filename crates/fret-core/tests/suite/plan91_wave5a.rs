@@ -1788,18 +1788,10 @@ fn ink_changes_preserve_measurements_and_layout() {
 }
 
 fn capture(events: CaptureIntercept) -> CaptureRule {
-    CaptureRule {
-        events,
-        action: None,
-        stop: true,
-    }
+    CaptureRule::new(events).with_stop(true)
 }
 fn drop_target() -> DropTarget {
-    DropTarget {
-        accepts: [DragKindId(7)].into_iter().collect(),
-        zones: DropZones::Vertical,
-        allow_ui_descendant: false,
-    }
+    DropTarget::new(DragKindId(7)).with_zones(DropZones::Vertical)
 }
 fn auto_icon(tree: &mut UiTree, root: NodeId) -> NodeId {
     tree.spawn_child(

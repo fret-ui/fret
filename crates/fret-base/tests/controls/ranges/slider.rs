@@ -86,7 +86,7 @@ fn slider_collision_modes_keep_the_gap_and_one_host_transaction() {
         assert_eq!(ui.state("beam").accepted_value(), &initial);
         assert_eq!(ui.tree.focused(), Some(ui.node("peg-a")));
         assert_eq!(
-            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
             ui.node(active)
         );
         assert!(ui.pointer(PointerButton::Primary, to, false));
@@ -299,7 +299,7 @@ fn slider_swap_holds_capture_at_a_repeated_snapped_boundary() {
         assert!(ui.motion(from, to));
         assert_eq!(ui.state("beam").draft_value(), Some(&values(&expected)));
         assert_eq!(
-            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
             ui.node(active)
         );
         assert!(

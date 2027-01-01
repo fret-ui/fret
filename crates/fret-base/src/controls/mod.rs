@@ -457,7 +457,7 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
             mount
                 .write_binding(mount.named_node(handle).unwrap(), "value")
                 .unwrap()
-                .path
+                .path()
         };
         let local = path("local");
         let rows = path("rows_source");
@@ -481,7 +481,10 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
                     .unwrap();
                 tree.occupant_id(node).unwrap()
             });
-        let projection = mount.write_binding(projected.node(), "value").unwrap().path;
+        let projection = mount
+            .write_binding(projected.node(), "value")
+            .unwrap()
+            .path();
         assert_eq!(store.origin(projection), Some(PathOrigin::Local));
         for (occupant, expected) in [
             (slot, WriterAuthority::LocalSlot),

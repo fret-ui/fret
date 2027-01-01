@@ -1195,13 +1195,8 @@ impl Preview {
         ui.tree.append_child(fields, skin.root())?;
         let panel = find(&ui, "asset-picker-panel")?;
         let trigger = find(&ui, "preview-mesh")?;
-        ui.tree.set_drop_target(
-            trigger,
-            Some(DropTarget {
-                accepts: [ASSET_DRAG].into_iter().collect(),
-                ..Default::default()
-            }),
-        );
+        ui.tree
+            .set_drop_target(trigger, Some(DropTarget::new(ASSET_DRAG)));
         ui.controls.attach(&mut ui.tree, &mut ui.store, &skin)?;
         let browser_row_height = preview_browser_row_height(&ui);
         let mut picker_config = AssetPickerConfig::default();
@@ -1427,8 +1422,8 @@ impl Preview {
                     payload,
                     zone: DropZone::Inside,
                     ..
-                } if *target == self.trigger && payload.kind == ASSET_DRAG => {
-                    let [handle] = payload.handles.as_slice() else {
+                } if *target == self.trigger && payload.kind() == ASSET_DRAG => {
+                    let [handle] = payload.handles().as_slice() else {
                         self.feedback(ui, "Drop one available Mesh asset");
                         continue;
                     };
@@ -1582,7 +1577,6 @@ pub(super) fn startup_conflicts(
         (a.owner() == ShortcutOwner::KeymapBinding || b.owner() == ShortcutOwner::KeymapBinding)
             && (a.action().is_none()
                 || a.action() != b.action()
-                || a.binding().and_then(|k| k.args.as_ref())
-                    != b.binding().and_then(|k| k.args.as_ref()))
+                || a.binding().and_then(|k| k.args()) != b.binding().and_then(|k| k.args()))
     })
 }

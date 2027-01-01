@@ -500,7 +500,7 @@ fn replay_toggle(ui: &mut FretTester, finder: Finder<'_>, path: &str, role: Sema
                     .and_then(|parent| mount.write_binding(parent, "value"))
             })
             .unwrap_or_else(|| panic!("missing writable toggle route for {path}"))
-            .path;
+            .path();
         assert_eq!(ui.store.get(state), Some(&UiValue::Bool(checked)));
         if step == 2 {
             break;

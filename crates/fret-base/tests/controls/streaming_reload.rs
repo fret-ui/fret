@@ -297,7 +297,11 @@ fn assert_progressive_drag(
     let control_id = scene.base.control(owner).unwrap();
     let occupant = scene.tree.occupant_id(target).unwrap();
     let semantics_id = scene.tree.semantics_id(semantic_target);
-    let path = scene.mount.node_write_binding(owner, "value").unwrap().path;
+    let path = scene
+        .mount
+        .node_write_binding(owner, "value")
+        .unwrap()
+        .path();
     let mut cursor = scene.tree.subscribe_a11y();
     let mut point = crate::common::center(&scene.tree, target);
     assert!(scene.pointer(point, true));
@@ -307,7 +311,7 @@ fn assert_progressive_drag(
     scene.flush();
     let edit = scene.state(control).edit_key().unwrap();
     let capture = scene.tree.pointer_capture(PointerId::Mouse).unwrap();
-    assert_eq!(capture.target, target);
+    assert_eq!(capture.target(), target);
     if control == "scrub" {
         let thumb = scene.node("thumb");
         assert!(scene.tree.set_focus_in(scene.mount.root(), thumb));
@@ -328,7 +332,11 @@ fn assert_progressive_drag(
         assert_eq!(scene.node(part), target);
         assert!(occupant.is_live_in(&scene.tree));
         assert_eq!(
-            scene.mount.node_write_binding(owner, "value").unwrap().path,
+            scene
+                .mount
+                .node_write_binding(owner, "value")
+                .unwrap()
+                .path(),
             path
         );
         assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), Some(capture));
@@ -447,7 +455,7 @@ fn local_choices_text_composition_and_scroll_survive_late_props_and_body_growth(
             .mount
             .node_write_binding(scene.node(key), "value")
             .unwrap()
-            .path
+            .path()
     });
     for chunk in 1..=20 {
         scene.reload(&progressive_source(chunk));
@@ -462,7 +470,7 @@ fn local_choices_text_composition_and_scroll_survive_late_props_and_body_growth(
                     .mount
                     .node_write_binding(scene.node(key), "value")
                     .unwrap()
-                    .path,
+                    .path(),
                 path
             );
         }

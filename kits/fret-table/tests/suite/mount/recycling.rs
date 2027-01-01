@@ -286,10 +286,7 @@ fn active_edit_pins_exact_cell_across_both_axes_until_it_becomes_ineligible() {
                     .node_mut(node)
                     .is_ok_and(|mut node| node.apply_property("value", &UiValue::Str(text.into())));
             }
-            let binding = WriteBinding {
-                path,
-                commit: CommitPolicy::Enter,
-            };
+            let binding = WriteBinding::new(path, CommitPolicy::Enter);
             tree.set_write_bindings(node, &[("value".into(), binding)]);
             let style = tree
                 .style(node)

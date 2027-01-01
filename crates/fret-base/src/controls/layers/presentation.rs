@@ -2141,15 +2141,7 @@ fn propose_layer_snap(
     )
     .with_occupant(root_occ)
     .with_writer(points.writer);
-    let request = AuthoredEventInput {
-        source_kind: source,
-        seat,
-        surface: origin,
-        tx,
-        point: None,
-        command_context: None,
-        payload: Some(value),
-    };
+    let request = AuthoredEventInput::new(source, seat, origin, tx).with_payload(Some(value));
     let pending_entry = PendingSnapRequest {
         tx,
         root: root_occ,

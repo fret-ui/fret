@@ -24,7 +24,7 @@ With Perf Wave 6B merged to `main` (`da3897f2c`), the core runtime lock set is l
 - **`109-W1B` (`crates/fret-core` non-input, 63 structs: `188 → 125`)**:
   - Harden all 63 structs across `behaviors/`, `diagnostics.rs`, `layout*`, `observe.rs`, `resource.rs`, `runtime/`, `semantics*`, `state.rs`, `text/`, and `tree/`.
 - **`109-W1C` (`crates/fret-core` input, 35 structs: `125 → 90`)**:
-  - Harden all 35 structs across `input/*.rs` (`fret-core` → `0` remaining).
+  - Hardened all 35 input structs. `DropTarget` keeps its default admission policy with `#[non_exhaustive]`. The other 34 expose constructors and read accessors. `fret-core` has no remaining literal exceptions. All 90 remaining exceptions are in `fret-data`.
 - **`109-W2A` (`crates/fret-data` schema & descriptors, 37 structs: `90 → 53`)**:
   - Harden all 37 structs across `schema.rs` (10), `schema/descriptor.rs` (24), and `schema/manifest.rs` (3) with `const`-friendly constructors/builders preserving zero-cost static tag tables (`CONTROL_TAGS`).
 - **`109-W2B` (`crates/fret-data` remaining, 53 structs: `53 → 0`)**:

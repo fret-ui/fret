@@ -166,26 +166,17 @@ impl TryFrom<Box<[ShortcutStroke]>> for KeyChord {
 /// A context-sensitive shortcut with optional binding-specific arguments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyBinding {
-    /// Ordered input sequence required by this binding.
-    pub chord: KeyChord,
-    /// Required context tag on the resolved route, or `None` for an unrestricted tag.
-    pub context: Option<ContextTag>,
-    /// Optional predicate compiled in the owning [`Keymap`].
+    pub(super) chord: KeyChord,
+    pub(super) context: Option<ContextTag>,
     #[serde(default)]
-    pub when: Option<WhenExprId>,
-    /// Action to invoke once the binding matches.
-    pub action: ActionId,
-    /// Binding-specific arguments that take precedence over command defaults and resolution.
-    pub args: Option<UiValue>,
-    /// Match priority, with higher layers taking precedence over lower layers.
-    pub layer: i32,
-    /// Permits this binding while the current target is editing text.
-    pub allow_in_text_input: bool,
-    /// Accepts repeated key-down events for this single-stroke binding.
-    pub repeat: bool,
-    /// Determines which input route supplies command context.
+    pub(super) when: Option<WhenExprId>,
+    pub(super) action: ActionId,
+    pub(super) args: Option<UiValue>,
+    pub(super) layer: i32,
+    pub(super) allow_in_text_input: bool,
+    pub(super) repeat: bool,
     #[serde(default)]
-    pub route: KeyRoutePolicy,
+    pub(super) route: KeyRoutePolicy,
 }
 
 /// Route lookup policy for a shortcut binding.
@@ -201,7 +192,7 @@ pub enum KeyRoutePolicy {
 
 impl KeyBinding {
     /// Creates a focus-route binding with default priority and no context restrictions.
-    pub fn new(chord: KeyChord, action: ActionId) -> Self {
+    pub const fn new(chord: KeyChord, action: ActionId) -> Self {
         Self {
             chord,
             action,
@@ -213,6 +204,119 @@ impl KeyBinding {
             repeat: false,
             route: KeyRoutePolicy::Focus,
         }
+    }
+
+    /// Redirects this shortcut to another action.
+    #[must_use]
+    pub const fn with_action(mut self, action: ActionId) -> Self {
+        self.action = action;
+        self
+    }
+
+    /// Replaces the shortcut sequence while preserving its action and route.
+    #[must_use]
+    pub fn with_chord(mut self, chord: KeyChord) -> Self {
+        self.chord = chord;
+        self
+    }
+
+    /// Moves the shortcut sequence out for remapping.
+    pub fn into_chord(self) -> KeyChord {
+        self.chord
+    }
+
+    /// Restricts matching to routes carrying this tag.
+    #[must_use]
+    pub fn with_context(mut self, context: Option<ContextTag>) -> Self {
+        self.context = context;
+        self
+    }
+
+    /// Requires a predicate compiled by the owning keymap.
+    #[must_use]
+    pub const fn with_when(mut self, when: Option<WhenExprId>) -> Self {
+        self.when = when;
+        self
+    }
+
+    /// Supplies arguments that override command defaults.
+    #[must_use]
+    pub fn with_args(mut self, args: Option<UiValue>) -> Self {
+        self.args = args;
+        self
+    }
+
+    /// Changes the priority of this binding. Higher layers win.
+    #[must_use]
+    pub const fn with_layer(mut self, layer: i32) -> Self {
+        self.layer = layer;
+        self
+    }
+
+    /// Controls whether the shortcut can run while editing text.
+    #[must_use]
+    pub const fn with_allow_in_text_input(mut self, allow_in_text_input: bool) -> Self {
+        self.allow_in_text_input = allow_in_text_input;
+        self
+    }
+
+    /// Controls whether repeated key presses can trigger this binding.
+    #[must_use]
+    pub const fn with_repeat(mut self, repeat: bool) -> Self {
+        self.repeat = repeat;
+        self
+    }
+
+    /// Selects the route used to resolve command context.
+    #[must_use]
+    pub const fn with_route(mut self, route: KeyRoutePolicy) -> Self {
+        self.route = route;
+        self
+    }
+
+    /// Ordered input sequence required by this binding.
+    pub const fn chord(&self) -> &KeyChord {
+        &self.chord
+    }
+
+    /// Required context tag on the resolved route, or `None` for an unrestricted tag.
+    pub const fn context(&self) -> Option<&ContextTag> {
+        self.context.as_ref()
+    }
+
+    /// Optional predicate compiled in the owning [`Keymap`].
+    pub const fn when(&self) -> Option<WhenExprId> {
+        self.when
+    }
+
+    /// Action to invoke once the binding matches.
+    pub const fn action(&self) -> ActionId {
+        self.action
+    }
+
+    /// Binding-specific arguments that take precedence over command defaults and resolution.
+    pub const fn args(&self) -> Option<&UiValue> {
+        self.args.as_ref()
+    }
+
+    /// Match priority, with higher layers taking precedence over lower layers.
+    pub const fn layer(&self) -> i32 {
+        self.layer
+    }
+
+    /// Permits this binding while the current target is editing text.
+    pub const fn allow_in_text_input(&self) -> bool {
+        self.allow_in_text_input
+    }
+
+    /// Accepts repeated key-down events for this single-stroke binding.
+    pub const fn repeat(&self) -> bool {
+        self.repeat
+    }
+
+    /// Determines which input route supplies command context.
+    pub const fn route(&self) -> KeyRoutePolicy {
+        self.route
     }
 
     fn effective_chord<'a>(&'a self, commands: &'a CommandRegistry) -> &'a KeyChord {
@@ -284,18 +388,63 @@ enum StoredChordFeedback {
 /// A prefix waiting for another stroke or for its shorter command to time out.
 #[derive(Debug, Clone, Copy)]
 pub struct PendingKeyChord<'a> {
+    pub(crate) surface: NodeId,
+    pub(crate) seat: SeatId,
+    pub(crate) domain: Option<&'a ContextDomain>,
+    pub(crate) strokes: &'a [KeyStroke],
+    pub(crate) fallback_action: Option<ActionId>,
+    pub(crate) remaining_seconds: f32,
+}
+
+impl<'a> PendingKeyChord<'a> {
+    /// Borrows a captured prefix and its remaining timeout.
+    pub const fn new(
+        surface: NodeId,
+        seat: SeatId,
+        domain: Option<&'a ContextDomain>,
+        strokes: &'a [KeyStroke],
+        fallback_action: Option<ActionId>,
+        remaining_seconds: f32,
+    ) -> Self {
+        Self {
+            surface,
+            seat,
+            domain,
+            strokes,
+            fallback_action,
+            remaining_seconds,
+        }
+    }
+
     /// Surface on which the prefix was captured.
-    pub surface: NodeId,
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// Seat that entered the prefix.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Domain resolved from the prefix's captured command context.
-    pub domain: Option<&'a ContextDomain>,
+    pub const fn domain(&self) -> Option<&'a ContextDomain> {
+        self.domain
+    }
+
     /// Strokes already entered, with modifiers resolved.
-    pub strokes: &'a [KeyStroke],
+    pub const fn strokes(&self) -> &'a [KeyStroke] {
+        self.strokes
+    }
+
     /// The latest complete prefix, if one is waiting for its timeout.
-    pub fallback_action: Option<ActionId>,
+    pub const fn fallback_action(&self) -> Option<ActionId> {
+        self.fallback_action
+    }
+
     /// Remaining time before the prefix expires or its shorter command runs.
-    pub remaining_seconds: f32,
+    pub const fn remaining_seconds(&self) -> f32 {
+        self.remaining_seconds
+    }
 }
 
 impl PendingKeyChord<'_> {

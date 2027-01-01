@@ -182,7 +182,7 @@ fn gamepad_navigation_confirmation_and_cancel_publish_ordered_cues_and_engagemen
     );
     let cues = tree
         .drain_cues()
-        .map(|cue| (cue.seat, cue.trigger, cue.param))
+        .map(|cue| (cue.seat(), cue.trigger(), cue.param()))
         .collect::<Vec<_>>();
     assert_eq!(
         cues,
@@ -205,11 +205,11 @@ fn set_cue(tree: &mut UiTree, node: NodeId, trigger: CueTrigger) {
     tree.set_cue(
         node,
         trigger,
-        Some(CueSpec {
-            cue: CueId(format!("gamepad/{trigger:?}").into()),
-            haptic: HapticKind::Medium,
-            param: Some(0.75),
-        }),
+        Some(
+            CueSpec::new(CueId(format!("gamepad/{trigger:?}").into()))
+                .with_haptic(HapticKind::Medium)
+                .with_param(Some(0.75)),
+        ),
     );
 }
 
@@ -410,7 +410,7 @@ fn two_gamepads_navigate_and_activate_independent_traps_in_one_tree() {
     let cues = tree.drain_cues().collect::<Vec<_>>();
     assert_eq!(
         cues.iter()
-            .map(|cue| (cue.seat, cue.source, cue.trigger, cue.source_kind))
+            .map(|cue| (cue.seat(), cue.source(), cue.trigger(), cue.source_kind()))
             .collect::<Vec<_>>(),
         [
             (P2, d, CueTrigger::Focus, ChangeSource::Gamepad),
@@ -420,7 +420,7 @@ fn two_gamepads_navigate_and_activate_independent_traps_in_one_tree() {
             (P1, b, CueTrigger::Click, ChangeSource::Gamepad),
         ]
     );
-    assert!(cues.iter().all(|cue| cue.param == Some(0.75)));
+    assert!(cues.iter().all(|cue| cue.param() == Some(0.75)));
 }
 
 #[test]
@@ -747,13 +747,9 @@ fn cancel_routes_to_the_requesting_seat_without_cancelling_primary_ime_or_captur
         )
         .consumed
     );
-    let capture = PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: editor,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
+    let capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, editor)
+        .with_pointer_lock(true)
+        .with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     let response = tree.dispatch(root, cancel(P2), Default::default());
@@ -953,7 +949,7 @@ fn physical_hover_cue_uses_the_triggering_seat() {
     assert_eq!(response.target, Some(target));
     let cues: Vec<_> = tree.drain_cues().collect();
     assert_eq!(cues.len(), 1);
-    assert_eq!((cues[0].seat, cues[0].trigger), (P2, CueTrigger::Hover));
+    assert_eq!((cues[0].seat(), cues[0].trigger()), (P2, CueTrigger::Hover));
     assert_eq!(
         tree.active_input_device_for_seat(P2),
         ActiveInputDevice::Mouse
@@ -978,20 +974,10 @@ fn cancel_and_escape_only_release_pointer_captures_for_their_own_seat() {
     tree.set_pointer_device_seat(p1_device, P1);
     tree.set_pointer_device_seat(p2_device, P2);
 
-    let p1_capture = PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: first,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    };
-    let p2_capture = PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: second,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    };
+    let p1_capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, first)
+        .with_cancel_on_escape(true);
+    let p2_capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, second)
+        .with_cancel_on_escape(true);
 
     assert!(tree.capture_pointer(CaptureRequest::pointer(p1_capture).with_device(p1_device)));
     assert!(tree.capture_pointer(CaptureRequest::pointer(p2_capture).with_device(p2_device)));
@@ -1011,7 +997,7 @@ fn cancel_and_escape_only_release_pointer_captures_for_their_own_seat() {
     );
     assert_eq!(
         tree.pointer_capture_for_device(p2_device, PointerId::Mouse)
-            .map(|c| c.target),
+            .map(|c| c.target()),
         Some(second)
     );
 
@@ -1031,7 +1017,7 @@ fn cancel_and_escape_only_release_pointer_captures_for_their_own_seat() {
     );
     assert_eq!(
         tree.pointer_capture_for_device(p1_device, PointerId::Mouse)
-            .map(|c| c.target),
+            .map(|c| c.target()),
         Some(first)
     );
 

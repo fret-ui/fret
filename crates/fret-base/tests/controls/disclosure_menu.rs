@@ -744,7 +744,7 @@ fn nested_drag_number_opens_its_context_menu_only_when_idle() {
             })
             .consumed
         );
-        assert_eq!(ui.tree.pointer_capture(id).unwrap().target, scrub);
+        assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), scrub);
         assert!(ui.tree.layer_surface(content).is_none());
         assert!(ui.runtime.state(quantity).unwrap().draft_phase().is_none());
         let mut current = point;
@@ -1076,7 +1076,10 @@ fn radial_capture_cannot_outlive_a_reloaded_control() {
             button,
             point: center,
         });
-        assert_eq!(ui.tree.pointer_capture(id).unwrap().target, ui.node("dial"));
+        assert_eq!(
+            ui.tree.pointer_capture(id).unwrap().target(),
+            ui.node("dial")
+        );
         let removed = SOURCE
             .replace("radial_menu &dial", "row &dial")
             .replace("@wire(headless::RadialMenu::Item) ", "")

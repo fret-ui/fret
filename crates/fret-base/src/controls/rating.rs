@@ -695,16 +695,12 @@ export component Main() {
             let mut ui = Scene::new(props);
             let pen = |phase| {
                 InputEvent::Pen(
-                    PenInput {
-                        id: 17,
+                    PenInput::new(
+                        17,
                         phase,
-                        sample: PenSample {
-                            point: [x, 20.],
-                            time_ns: 1,
-                            dynamics: Default::default(),
-                        },
-                        coalesced: Default::default(),
-                    }
+                        PenSample::new([x, 20.], 1, Default::default()),
+                        Default::default(),
+                    )
                     .into(),
                 )
             };

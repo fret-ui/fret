@@ -2032,7 +2032,10 @@ fn independent_skin_captures_plane_and_tracks_and_commits_keyboard_numbers() {
             .consumed
     );
     assert_eq!(
-        skin.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        skin.tree
+            .pointer_capture(PointerId::Mouse)
+            .unwrap()
+            .target(),
         plane
     );
     close_to(skin.color().r.into(), 0.428_082_3, 1e-6);
@@ -2191,7 +2194,7 @@ fn stamped_exposure_commit_retries_after_phase_a_rejection() {
         let editor = skin.node("amp");
         let occupant = skin.tree.occupant_id(editor).unwrap();
         let origin = skin.tree.occupant_id(skin.node("sheet")).unwrap();
-        let path = skin.mount.write_binding(editor, "value").unwrap().path;
+        let path = skin.mount.write_binding(editor, "value").unwrap().path();
         let previous = skin.store.public_value(path).unwrap().clone();
         let tx = TransactionId::allocate();
         for (phase, value) in [
@@ -2502,7 +2505,7 @@ fn color_drag_is_owned_by_the_physical_device_even_when_pointer_ids_match() {
         skin.tree
             .pointer_capture_for_device(a, PointerId::Mouse)
             .unwrap()
-            .target,
+            .target(),
         track
     );
     let preview = skin.color();
@@ -2589,7 +2592,7 @@ fn color_drag_only_honors_explicit_cancellation_from_its_seat() {
             skin.tree
                 .pointer_capture_for_device(DEVICE, PointerId::Mouse)
                 .unwrap()
-                .target,
+                .target(),
             track
         );
     }

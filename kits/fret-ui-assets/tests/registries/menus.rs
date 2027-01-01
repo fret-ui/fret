@@ -63,7 +63,7 @@ export component Fixture() {
         CommandDescriptor::new(rename, "Rename")
             .with_argument_resolver(|_, context| context.entity().cloned())
             .with_enablement(|_, context, args| {
-                context.tags().iter().any(|tag| tag.0 == "Outliner")
+                context.tags().iter().any(|tag| tag.as_str() == "Outliner")
                     && args.and_then(UiValue::as_str) == Some("camera")
             }),
     );
@@ -73,9 +73,9 @@ export component Fixture() {
     let outline = keyed(&ui, "outline");
     let console = package_fixtures::part(&ui, "console");
     ui.tree
-        .set_key_context(outline, Some(ContextTag("Outliner".into())));
+        .set_key_context(outline, Some(ContextTag::new("Outliner".into())));
     ui.tree
-        .set_key_context(console, Some(ContextTag("LogConsole".into())));
+        .set_key_context(console, Some(ContextTag::new("LogConsole".into())));
     let [clear] = Finder::Role(SemanticsRole::Button)
         .and(Finder::Label("Clear"))
         .within(Finder::Id(console))
@@ -162,7 +162,7 @@ export component Fixture() {
 
     let log = open_from(&mut ui, SeatId::PRIMARY, clear);
     assert_eq!(log.focus(), Some(clear));
-    assert!(log.tags().iter().any(|tag| tag.0 == "LogConsole"));
+    assert!(log.tags().iter().any(|tag| tag.as_str() == "LogConsole"));
     let disabled = render_result(&mut ui, &log, "");
     assert!(
         ui.tree
@@ -180,7 +180,7 @@ export component Fixture() {
     assert_eq!(captured.seat(), seat);
     assert_eq!(captured.surface(), root);
     assert_eq!(captured.focus(), Some(row));
-    assert!(captured.tags().iter().any(|tag| tag.0 == "Outliner"));
+    assert!(captured.tags().iter().any(|tag| tag.as_str() == "Outliner"));
     assert_eq!(captured.entity(), Some(&text("camera")));
     let pick = render_result(&mut ui, &captured, "F2");
     assert!(

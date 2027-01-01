@@ -252,12 +252,10 @@ impl BaseRuntime {
                     .part_owner(layer.root)
                     .and_then(|owner| self.top_menu(tree, owner.control))
                     == Some(previous)
-                && fret_core::input::InputContext {
-                    surface: layer.root,
-                    ..context
-                }
-                .hit_at(tree, point)
-                .is_some()
+                && context
+                    .with_surface(layer.root)
+                    .hit_at(tree, point)
+                    .is_some()
         }) {
             return true;
         }

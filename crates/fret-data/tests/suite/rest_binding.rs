@@ -74,9 +74,9 @@ fn optional_forwarding_selects_the_first_supplied_writer_through_wrappers() {
                 assert!(binding.is_none(), "{context:?}");
             } else {
                 let binding = binding.unwrap();
-                assert_eq!(binding.commit, policy, "{context:?}");
+                assert_eq!(binding.commit(), policy, "{context:?}");
                 assert_eq!(
-                    store.resolve_path(binding.path),
+                    store.resolve_path(binding.path()),
                     Some(writer),
                     "{context:?}"
                 );
@@ -393,12 +393,12 @@ export component Main() {{
         assert!(tree.edit_bound_value(
             slider,
             "value",
-            ValueEdit {
-                mode: EditMode::Absolute(UiValue::F64(7.5)),
-                phase: EditPhase::Commit,
-                trigger: CommitPolicy::Change,
-                source_kind: ChangeSource::Keyboard,
-            }
+            ValueEdit::new(
+                EditMode::Absolute(UiValue::F64(7.5)),
+                EditPhase::Commit,
+                CommitPolicy::Change,
+                ChangeSource::Keyboard
+            )
         ));
         let actions = store
             .publish_frame(&mut tree, [])

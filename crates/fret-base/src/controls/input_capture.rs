@@ -419,12 +419,9 @@ impl InputCapture {
         event: &InputEvent,
         sequence: Option<PointerSequenceKey>,
     ) -> Option<InputResponse> {
-        let InputContext {
-            surface,
-            seat,
-            device: pointer_device,
-            ..
-        } = context;
+        let surface = context.surface();
+        let seat = context.seat();
+        let pointer_device = context.device();
         if runtime.active.armed_captures.is_empty() && runtime.active.captured_presses.is_empty() {
             return None;
         }

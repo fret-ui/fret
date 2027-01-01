@@ -110,7 +110,7 @@ fn menubar_primary_press_survives_middle_cancel_and_selects_an_item() {
     ui.dispatch(InputEvent::PointerDown { id, button, point });
     ui.pump(0);
     assert_eq!(
-        ui.tree.pointer_capture(id).unwrap().target,
+        ui.tree.pointer_capture(id).unwrap().target(),
         ui.node("first_panel")
     );
     crate::common::cancel_middle_during_primary_capture(
@@ -181,7 +181,7 @@ fn menubar_press_drag_switch_waits_for_slop_and_selects_in_the_new_panel() {
         "drag-switched target MenuBar trigger must not latch ACTIVE while dragging"
     );
     assert_eq!(
-        ui.tree.pointer_capture(id).unwrap().target,
+        ui.tree.pointer_capture(id).unwrap().target(),
         ui.node("edit_panel")
     );
     assert_eq!(
@@ -245,7 +245,7 @@ fn menubar_transfers_capture_to_the_panel_for_the_mouse_that_pressed() {
         ui.tree
             .pointer_capture_for_device(owner, id)
             .unwrap()
-            .target,
+            .target(),
         panel
     );
     let point = ui.center("two");
@@ -776,7 +776,7 @@ fn an_authored_f10_command_or_chord_wins_over_menubar_entry() {
         );
         if keys.len() > 1 {
             ui.key(KeyCode::Function(2));
-            assert_eq!(ui.tree.pending_key_chord().unwrap().seat, SeatId::PRIMARY);
+            assert_eq!(ui.tree.pending_key_chord().unwrap().seat(), SeatId::PRIMARY);
         }
         ui.key(KeyCode::Function(10));
         assert!(ui.tree.pending_key_chord().is_none());
@@ -873,7 +873,7 @@ fn assert_filtered_drag_release(split_dispatch: bool) {
     });
     ui.pump(0);
     assert_eq!(
-        ui.tree.pointer_capture(id).map(|capture| capture.target),
+        ui.tree.pointer_capture(id).map(|capture| capture.target()),
         Some(ui.node("first_panel"))
     );
     let check = ui.node("check");
@@ -931,7 +931,7 @@ fn bar_press_drag_and_context_relocation_never_activate_the_wrong_item() {
     ui.pump(0);
     assert!(ui.open("first_panel"));
     assert_eq!(
-        ui.tree.pointer_capture(id).map(|capture| capture.target),
+        ui.tree.pointer_capture(id).map(|capture| capture.target()),
         Some(ui.node("first_panel"))
     );
     ui.hover("check");

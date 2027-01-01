@@ -252,7 +252,7 @@ fn select_drag_inside_dialog_flips_and_reopens_with_a_fresh_layer_generation() {
             .side,
         PlacementSide::Above
     );
-    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target, panel);
+    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target(), panel);
 
     let jpeg = parts(control(&ui, "select"), "option")
         .find(|&option| control(&ui, "select").part_key(option) == Some("JPEG"))

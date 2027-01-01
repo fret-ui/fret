@@ -441,7 +441,7 @@ fn mounted_table_keeps_inline_edit_across_scroll_and_cancels_header_gestures() {
     let end = [start[0] + 24.0, start[1]];
     let original = table.table.column(&name_key).unwrap().size();
     send(&mut ui, table, down.at(mouse, start));
-    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target, divider);
+    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target(), divider);
     send(
         &mut ui,
         table,

@@ -269,15 +269,15 @@ impl ColorPickerParts {
                 let write = mount
                     .write_binding(node, "value")
                     .filter(|write| {
-                        write.commit == CommitPolicy::Enter
-                            && local_source(store, write.path)
+                        write.commit() == CommitPolicy::Enter
+                            && local_source(store, write.path())
                             && store
-                                .public_value(write.path)
+                                .public_value(write.path())
                                 .and_then(UiValue::as_str)
                                 .is_some()
-                            && view != write.path
-                            && swatches != Some(write.path)
-                            && editors.iter().all(|port| port.path != write.path)
+                            && view != write.path()
+                            && swatches != Some(write.path())
+                            && editors.iter().all(|port| port.path != write.path())
                             && tree
                                 .text_edit(node)
                                 .and_then(|edit| edit.config())
@@ -287,7 +287,7 @@ impl ColorPickerParts {
                 editors.push(TextPort {
                     field: editor,
                     node,
-                    path: write.path,
+                    path: write.path(),
                 });
             }
         }
@@ -435,7 +435,7 @@ fn local_record(store: &DataStore, path: PathId) -> bool {
 fn picker_port(mount: &MountedBundle, root: NodeId, name: &str) -> Option<PathId> {
     mount
         .write_binding(root, name)
-        .map(|binding| binding.path)
+        .map(|binding| binding.path())
         .or_else(|| mount.public_binding_path(root, name))
 }
 
@@ -929,15 +929,8 @@ impl ColorPickerController {
             }
             _ => EditMode::Absolute(edit.after.into()),
         };
-        let input = AuthoredEventInput {
-            source_kind,
-            seat,
-            surface,
-            tx: edit.tx,
-            point: None,
-            command_context: None,
-            payload: Some(edit.after.into()),
-        };
+        let input = AuthoredEventInput::new(source_kind, seat, surface, edit.tx)
+            .with_payload(Some(edit.after.into()));
         let delivered = route.dispatch_edit(
             tree,
             root,
@@ -963,15 +956,7 @@ impl ColorPickerController {
                     root,
                     root,
                     &cancel,
-                    AuthoredEventInput {
-                        source_kind,
-                        seat,
-                        surface,
-                        tx: edit.tx,
-                        point: None,
-                        command_context: None,
-                        payload: None,
-                    },
+                    AuthoredEventInput::new(source_kind, seat, surface, edit.tx),
                 );
             }
         }
@@ -1190,7 +1175,7 @@ impl ColorPickerController {
         }
         let phase = published.edit_phase().unwrap_or(EditPhase::Commit);
         let owns_channel = self.owns_channel(*source, *seat, *tx);
-        if phase == EditPhase::Cancel || !self.can_edit(tree, surface.root, *seat, *source) {
+        if phase == EditPhase::Cancel || !self.can_edit(tree, surface.root(), *seat, *source) {
             if owns_channel {
                 self.cancel_channel();
                 self.publish(tree, store)?;
@@ -1534,7 +1519,7 @@ impl ColorPickerController {
                 continue;
             };
             if tx.0 <= self.action_floor
-                || surface.tree != tree.id()
+                || surface.tree() != tree.id()
                 || self
                     .pending_text_commits
                     .iter()
@@ -1548,7 +1533,7 @@ impl ColorPickerController {
                 }
                 (stamp.occupant, stamp.surface_occupant)
             } else {
-                (tree.occupant_id(source), tree.occupant_id(surface.root))
+                (tree.occupant_id(source), tree.occupant_id(surface.root()))
             };
             let (Some(port), Some(editor), Some(surface_occupant)) =
                 (self.text_port(source, path), editor, surface_occupant)
@@ -1560,7 +1545,7 @@ impl ColorPickerController {
                 .and_then(|proposal| proposal.writer())
                 .unwrap_or_else(|| store.writer_authority(path));
             if editor.node() != source
-                || surface_occupant.node() != surface.root
+                || surface_occupant.node() != surface.root()
                 || writer != WriterAuthority::MountedLocalPath(path)
             {
                 continue;
@@ -1685,7 +1670,7 @@ impl ColorPickerController {
         action: &UiAction,
     ) -> Result<bool, ColorSkinError> {
         let surface = action.surface();
-        if surface.tree != self.parts.tree || !self.parts.live(tree, store) {
+        if surface.tree() != self.parts.tree || !self.parts.live(tree, store) {
             return Ok(false);
         }
         match action {
@@ -1712,7 +1697,7 @@ impl ColorPickerController {
                         && !self.has_active_edit()
                         && port.matches_binding(mount)
                         && tree.can_interact_for_seat(
-                            surface.root,
+                            surface.root(),
                             *seat,
                             *source,
                             Interaction::Edit,
@@ -1746,7 +1731,7 @@ impl ColorPickerController {
                     && tx.0 > self.action_floor
                     && match command {
                         Command::Map(_) | Command::Swatch(_) | Command::Sample => {
-                            self.can_edit(tree, surface.root, *seat, *source)
+                            self.can_edit(tree, surface.root(), *seat, *source)
                         }
                         Command::Close
                         | Command::CancelSample
@@ -1754,7 +1739,7 @@ impl ColorPickerController {
                         | Command::Plane(_)
                         | Command::Readout(_)
                         | Command::Save => tree.can_interact_for_seat(
-                            surface.root,
+                            surface.root(),
                             *seat,
                             *source,
                             Interaction::Activate,
@@ -1986,12 +1971,12 @@ impl ColorPickerController {
             tree.edit_bound_value(
                 port.node,
                 "value",
-                ValueEdit {
-                    mode: EditMode::Absolute(value.clone()),
-                    phase: EditPhase::Commit,
-                    trigger: CommitPolicy::Enter,
-                    source_kind: ChangeSource::Keyboard,
-                },
+                ValueEdit::new(
+                    EditMode::Absolute(value.clone()),
+                    EditPhase::Commit,
+                    CommitPolicy::Enter,
+                    ChangeSource::Keyboard,
+                ),
             )
         });
     }
@@ -2090,7 +2075,7 @@ impl ColorPickerController {
         let (Some(mount), Some(picker), Some(surface), Some(plane)) = (
             tree.occupant_id(mount.root()),
             tree.occupant_id(self.parts.root),
-            tree.occupant_id(surface.root),
+            tree.occupant_id(surface.root()),
             tree.occupant_id(plane),
         ) else {
             return Ok(());
@@ -2738,7 +2723,7 @@ impl TextPort {
     fn matches_binding(self, mount: &MountedBundle) -> bool {
         mount
             .write_binding(self.node, "value")
-            .is_some_and(|write| write.path == self.path && write.commit == CommitPolicy::Enter)
+            .is_some_and(|write| write.path() == self.path && write.commit() == CommitPolicy::Enter)
     }
 }
 

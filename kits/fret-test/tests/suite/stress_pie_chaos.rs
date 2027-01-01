@@ -503,13 +503,11 @@ export component Main() {
     );
     assert_eq!(tree.focused(), Some(editor_focus));
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: MOUSE,
-            button: PointerButton::Primary,
-            target: hud_capture,
-            pointer_lock: false,
-            cancel_on_escape: false
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture::new(
+            MOUSE,
+            PointerButton::Primary,
+            hud_capture
+        )))
     );
     host_input(
         &mut tree,
@@ -519,7 +517,7 @@ export component Main() {
             repeat: false,
         },
     );
-    assert_eq!(tree.pointer_capture(MOUSE).unwrap().target, hud_capture);
+    assert_eq!(tree.pointer_capture(MOUSE).unwrap().target(), hud_capture);
     assert!(host_input(
         &mut tree,
         scene,

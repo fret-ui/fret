@@ -40,15 +40,12 @@ fn dispatch_click(
         node,
         node,
         &event,
-        AuthoredEventInput {
-            source_kind: ChangeSource::Programmatic,
-            seat: SeatId::PRIMARY,
+        AuthoredEventInput::new(
+            ChangeSource::Programmatic,
+            SeatId::PRIMARY,
             surface,
-            tx: TransactionId::allocate(),
-            point: None,
-            command_context: None,
-            payload: None,
-        },
+            TransactionId::allocate()
+        ),
     ));
     store
         .publish_frame(tree, [])
@@ -175,11 +172,11 @@ export component Vault() {
     let pw_write = mounted
         .node_write_binding(pw, "value")
         .expect("secret text_input must connect <=> writeback");
-    assert_eq!(pw_write.path, pw_path);
+    assert_eq!(pw_write.path(), pw_path);
     let note_write = mounted
         .node_write_binding(notes, "value")
         .expect("secret text_area must connect <=> writeback");
-    assert_eq!(note_write.path, note_path);
+    assert_eq!(note_write.path(), note_path);
 
     // Zero plaintext leakage to public store, captured property inspection, or debug formatting.
     assert!(store.public_value(pw_path).is_none());
@@ -258,7 +255,7 @@ export component Login() {
     let local_pw_path = mounted
         .node_write_binding(local_tok, "value")
         .expect("local secret text_input write binding")
-        .path;
+        .path();
     assert_eq!(store.privacy(local_pw_path), Some(PathPrivacy::Secret));
     let public_label = mounted.named_node("public_label").unwrap();
     assert!(tree.semantic_flags(tok).contains(SemanticsFlags::SECRET));
@@ -567,7 +564,7 @@ export component Panel() {
     let local_dst_path = mounted
         .node_write_binding(local_dst_ed, "value")
         .unwrap()
-        .path;
+        .path();
     assert_eq!(store.secret_str(local_dst_path), Some("initial-local"));
 
     // 1. Copying a secret extern or local secret into a secret target fails closed.
@@ -685,12 +682,18 @@ export component App() {
     let global_ed = mounted.named_node("global_ed").unwrap();
     let local_ed = mounted.named_node("local_ed").unwrap();
     let backing_ed = mounted.named_node("backing_ed").unwrap();
-    let global_path = mounted.node_write_binding(global_ed, "value").unwrap().path;
-    let local_path = mounted.node_write_binding(local_ed, "value").unwrap().path;
+    let global_path = mounted
+        .node_write_binding(global_ed, "value")
+        .unwrap()
+        .path();
+    let local_path = mounted
+        .node_write_binding(local_ed, "value")
+        .unwrap()
+        .path();
     let backing_path = mounted
         .node_write_binding(backing_ed, "value")
         .unwrap()
-        .path;
+        .path();
 
     assert!(store.set_secret_str(global_path, "GLOBAL-LIVE-99"));
     assert!(store.set_secret_str(local_path, "LOCAL-LIVE-88"));
@@ -801,7 +804,7 @@ export component App() {
     assert_eq!(node_text(&tree, leak_ctx), "");
 
     // Live mutations propagate through both 2-level forwarded inout AND provide/consume inout context!
-    let ctx_path = mounted.node_write_binding(ed_ctx, "value").unwrap().path;
+    let ctx_path = mounted.node_write_binding(ed_ctx, "value").unwrap().path();
     assert_eq!(store.privacy(ctx_path), Some(PathPrivacy::Secret));
     assert!(store.set_secret_str(host_pw, "host-updated-pw"));
     assert!(store.set_secret_str(ctx_path, "ctx-updated-pw"));
@@ -881,7 +884,7 @@ export component App() {
         assert!(!format!("{mounted:?}").contains("frame0-secret"));
 
         // Post-flush, live secret update, and hot reload remain 100% consistent.
-        let s_path = mounted.node_write_binding(ed, "value").unwrap().path;
+        let s_path = mounted.node_write_binding(ed, "value").unwrap().path();
         assert_eq!(store.privacy(s_path), Some(PathPrivacy::Secret));
         assert!(store.public_value(s_path).is_none());
 

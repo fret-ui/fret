@@ -33,7 +33,7 @@ impl ColorPickerPopover {
             .find(|&node| tree.key(node) == Some("color-picker"))?;
         let panel = tree.find_by_key(scope, "color-picker-panel")?;
         let controls = tree.find_by_key(panel, "color-picker-controls")?;
-        let open = mount.write_binding(scope, "open")?.path;
+        let open = mount.write_binding(scope, "open")?.path();
         Some(Self::new(trigger, panel, controls, open))
     }
 

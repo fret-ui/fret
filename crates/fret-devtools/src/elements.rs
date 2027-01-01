@@ -588,7 +588,7 @@ impl ElementRows {
         store: &DataStore,
         action: UiAction,
     ) -> Option<GuardedElementAction> {
-        if store.id() != self.store || action.surface().tree != tree.id() {
+        if store.id() != self.store || action.surface().tree() != tree.id() {
             return None;
         }
         let UiAction::Trigger { source, .. } = action else {

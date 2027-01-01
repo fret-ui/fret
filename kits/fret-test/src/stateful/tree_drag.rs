@@ -127,7 +127,7 @@ impl Scene {
             (DRAG, POINTER)
         );
         assert_eq!(drag.seat(), seat);
-        assert_eq!(drag.payload().text.as_deref(), Some("source"));
+        assert_eq!(drag.payload().text(), Some("source"));
         assert_eq!(self.ui.tree.drag_over(), Some((target, DropZone::Inside)));
         assert_eq!(
             self.ui.tree.state_attr(target, "data-drop-zone"),
@@ -294,7 +294,7 @@ pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Obser
             } => {
                 assert!(valid, "stale source committed a core drop");
                 assert_eq!((from, to, zone), (Some(source), target, DropZone::Inside));
-                assert_eq!(payload.text.as_deref(), Some("source"));
+                assert_eq!(payload.text(), Some("source"));
                 drops += 1;
             }
             UiAction::DragEnd { .. } => assert!(valid, "stale source finished a drop"),

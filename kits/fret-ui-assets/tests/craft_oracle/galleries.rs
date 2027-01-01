@@ -257,7 +257,7 @@ fn assert_app_gallery_text_contrast(theme: &str, high_contrast: bool) {
                 .unwrap()
                 .write_binding(group, "value")
                 .expect("Gallery section binding")
-                .path;
+                .path();
             for section in [1u64, 2, 3] {
                 assert!(
                     ui.store
@@ -450,7 +450,7 @@ fn top_pinned_single_line_text_is_centered_in_app_and_studio_components() {
         .unwrap()
         .write_binding(group, "value")
         .expect("Gallery section binding")
-        .path;
+        .path();
     assert!(
         app_ui
             .store

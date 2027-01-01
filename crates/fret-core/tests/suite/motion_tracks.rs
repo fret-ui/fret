@@ -1268,11 +1268,9 @@ fn placement_keeps_the_restart_origin_and_rearms_the_entrance_on_reopen() {
             animation.markers = vec![
                 AnimationMarker::new(
                     0.0,
-                    MarkerEvent::Cue(CueSpec {
-                        cue: CueId("pulse".into()),
-                        haptic: HapticKind::Light,
-                        param: None,
-                    }),
+                    MarkerEvent::Cue(
+                        CueSpec::new(CueId("pulse".into())).with_haptic(HapticKind::Light),
+                    ),
                 ),
                 emit_at(1.0, end),
             ]
@@ -1304,7 +1302,10 @@ fn placement_keeps_the_restart_origin_and_rearms_the_entrance_on_reopen() {
         assert_action(&mut tree, (entrance, opener_seat));
         if first_open {
             let [cue] = tree.drain_cues().collect::<Vec<_>>().try_into().unwrap();
-            assert_eq!((cue.seat, cue.haptic), (restart_seat, HapticKind::Light));
+            assert_eq!(
+                (cue.seat(), cue.haptic()),
+                (restart_seat, HapticKind::Light)
+            );
         }
         let _ = tree.tick_animations(1.0);
         if first_open {
@@ -1327,11 +1328,8 @@ fn a_restart_drops_pending_output_when_its_seat_generation_retires() {
         let node = tree.spawn(NodeKind::Box, NodeStyle::default());
         let seat = SeatId(2);
         let (start, end) = (ActionId(1), ActionId(2));
-        let cue = MarkerEvent::Cue(CueSpec {
-            cue: CueId("pulse".into()),
-            haptic: HapticKind::Light,
-            param: None,
-        });
+        let cue =
+            MarkerEvent::Cue(CueSpec::new(CueId("pulse".into())).with_haptic(HapticKind::Light));
         let animation = Animation::default().with(|animation| {
             animation.delay = delay;
             animation.markers = vec![
@@ -1379,7 +1377,7 @@ fn a_restart_drops_pending_output_when_its_seat_generation_retires() {
             [UiAction::Trigger { action, seat: origin, .. }] if *action == start && *origin == seat)
         );
         let [cue] = tree.drain_cues().collect::<Vec<_>>().try_into().unwrap();
-        assert_eq!((cue.seat, cue.haptic), (seat, HapticKind::Light));
+        assert_eq!((cue.seat(), cue.haptic()), (seat, HapticKind::Light));
         assert!(tree.animation_running(node));
 
         tree.disconnect_gamepad_seat(seat);

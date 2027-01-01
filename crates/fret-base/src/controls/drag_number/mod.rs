@@ -250,13 +250,15 @@ pub(crate) fn step(
                     snapped: false,
                     scale_speed,
                 });
-                output.effects.push(EffectOp::Capture(PointerCapture {
-                    id: press.lease.pointer(),
-                    button: press.lease.button(),
-                    target: press.lease.owner().node(),
-                    pointer_lock: press.lease.pointer() == PointerId::Mouse,
-                    cancel_on_escape: true,
-                }));
+                output.effects.push(EffectOp::Capture(
+                    PointerCapture::new(
+                        press.lease.pointer(),
+                        press.lease.button(),
+                        press.lease.owner().node(),
+                    )
+                    .with_pointer_lock(press.lease.pointer() == PointerId::Mouse)
+                    .with_cancel_on_escape(true),
+                ));
                 let value = view.accepted().clone();
                 output.proposal = if state.relative
                     && (scale_speed.is_some() || state.logarithmic && baseline > 0.0)

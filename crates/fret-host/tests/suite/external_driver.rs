@@ -233,14 +233,10 @@ fn dispatch_explains_clip_disabled_capture_and_focus_trap() {
     let ui = host.surface_mut(SurfaceId::ROOT).unwrap();
     let save = ui.tree.find_by_key(ui.root, "save").unwrap();
     assert!(
-        ui.tree
-            .capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: PointerId::Mouse,
-                button: PointerButton::Primary,
-                target: save,
-                pointer_lock: false,
-                cancel_on_escape: true,
-            }))
+        ui.tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, save)
+                .with_cancel_on_escape(true)
+        ))
     );
     let during = exchange(&mut driver, &mut host, query("save"))
         .result

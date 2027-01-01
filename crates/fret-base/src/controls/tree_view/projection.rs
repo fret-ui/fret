@@ -18,7 +18,7 @@ impl TreeView {
             .map(|hover| hover.zone)
             .or_else(|| {
                 tree.active_transfer_drags().find_map(|transfer| {
-                    let (node, zone) = transfer.over?;
+                    let (node, zone) = transfer.over()?;
                     (node == item && self.model.allows_drop_target(key, zone)).then_some(zone)
                 })
             })

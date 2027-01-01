@@ -1205,7 +1205,7 @@ fn reload_after_idle_starts_new_motion_at_the_patch_sample() -> Result<()> {
 #[test]
 fn input_sampling_preserves_sim_steps_frame_count_and_marker_delivery() -> Result<()> {
     use fret_core::{
-        ClockDomain, CueId, CueTrigger, HapticKind, PointerId,
+        ClockDomain, CueId, CueTrigger, PointerId,
         behaviors::{Animation, AnimationMarker, MarkerEvent},
         input::{CueSpec, PointerPhase},
     };
@@ -1243,11 +1243,7 @@ fn input_sampling_preserves_sim_steps_frame_count_and_marker_delivery() -> Resul
                 animation.duration = 0.12;
                 animation.markers = vec![AnimationMarker::new(
                     0.5,
-                    MarkerEvent::Cue(CueSpec {
-                        cue: CueId("test/timeline".into()),
-                        haptic: HapticKind::None,
-                        param: None,
-                    }),
+                    MarkerEvent::Cue(CueSpec::new(CueId("test/timeline".into()))),
                 )];
             })),
         );

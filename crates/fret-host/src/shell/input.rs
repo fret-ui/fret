@@ -546,13 +546,13 @@ pub(super) fn prepare_native_input<A: HostApp>(
     intercept: impl FnOnce(&mut A, &mut HostedSurface) -> bool,
 ) -> Result<Option<bool>, HostError> {
     if let Some(input) = input {
-        ui.prepare_input_layout(surface, &sample.event, input, text, app)?;
+        ui.prepare_input_layout(surface, sample.event(), input, text, app)?;
     }
     if !validate(ui) {
         return Ok(None);
     }
     ui.pane.input();
-    if sample.origin == InputOrigin::TouchEmulated || ui.ime_owns_input(&sample.event) {
+    if sample.origin() == InputOrigin::TouchEmulated || ui.ime_owns_input(sample.event()) {
         return Ok(Some(false));
     }
     let intercepted = intercept(app, ui);

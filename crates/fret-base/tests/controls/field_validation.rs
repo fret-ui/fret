@@ -1417,10 +1417,7 @@ fn native_settlement_without_a_form_still_delivers_the_editor_receipt() {
         id,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(1),
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(PathId(1), CommitPolicy::Change),
         )],
     );
     assert!(tree.set_focus_in(id, id));

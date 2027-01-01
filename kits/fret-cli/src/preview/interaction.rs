@@ -245,7 +245,7 @@ impl Smoke<'_, '_> {
             ];
             let disabled = tree.pseudo_state(node).contains(PseudoState::DISABLED);
             let hit = route.hit_at(tree, point).or_else(|| {
-                (disabled && route.seat == SeatId::PRIMARY)
+                (disabled && route.seat() == SeatId::PRIMARY)
                     .then(|| tree.inspect_hit_test(root, point))
                     .flatten()
             });
@@ -273,7 +273,7 @@ impl Smoke<'_, '_> {
             });
             self.settle()?;
             let tree = &self.probe.runtime.tree;
-            if tree.pointer_hovers_for_device(route.device, id, node) == disabled
+            if tree.pointer_hovers_for_device(route.device(), id, node) == disabled
                 || tree.pseudo_state(node).contains(PseudoState::HOVERED) == disabled
             {
                 self.fail(
@@ -283,7 +283,7 @@ impl Smoke<'_, '_> {
                 );
             }
             let button = PointerButton::Primary;
-            let before_focus = self.probe.runtime.tree.focused_for_seat(route.seat);
+            let before_focus = self.probe.runtime.tree.focused_for_seat(route.seat());
             self.probe.publish()?;
             self.probe
                 .dispatch(InputEvent::PointerDown { id, point, button });
@@ -307,8 +307,10 @@ impl Smoke<'_, '_> {
             let actions = self.probe.publish()?;
             self.settle()?;
             let tree = &self.probe.runtime.tree;
-            if tree.pointer_hovers_for_device(route.device, id, node)
-                || tree.pointer_capture_for_device(route.device, id).is_some()
+            if tree.pointer_hovers_for_device(route.device(), id, node)
+                || tree
+                    .pointer_capture_for_device(route.device(), id)
+                    .is_some()
             {
                 self.fail(
                     "pointer_cleanup",
@@ -725,7 +727,7 @@ fn probe_overlay_outside_press(
                     .is_some_and(|trigger| trigger.contains(point[0], point[1]))
                 && !route.hit_at(tree, point).is_some_and(|node| {
                     within_node(tree, node, content)
-                        || tree.can_interact_for_seat(root, route.seat, node, Interaction::Focus)
+                        || tree.can_interact_for_seat(root, route.seat(), node, Interaction::Focus)
                 })
         });
     let Some(outside) = outside else {
@@ -771,7 +773,7 @@ fn probe_overlay_outside_press(
         root,
         content,
         oracle::OverlayOutsidePressReplay::new(opening, after_inside_release, after_outside_down),
-        route.device,
+        route.device(),
     ));
     Ok(())
 }

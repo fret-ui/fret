@@ -297,7 +297,11 @@ fn context_long_press_cancel_releases_capture_before_pointer_id_reuse() {
     let press = PointerPhase::Down(PointerButton::Primary);
     let hold = Duration::from_millis(500);
     let cancel_after = Duration::from_millis(200);
-    let capture = |ui: &FretTester| ui.tree.pointer_capture(TOUCH).map(|capture| capture.target);
+    let capture = |ui: &FretTester| {
+        ui.tree
+            .pointer_capture(TOUCH)
+            .map(|capture| capture.target())
+    };
 
     assert_eq!(ui.dispatch(press.at(TOUCH, [x, y])).target, Some(trigger));
     assert_eq!(capture(&ui), Some(trigger));

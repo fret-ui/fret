@@ -15,15 +15,9 @@ const SEAT: SeatId = SeatId(6);
 const TX: TransactionId = TransactionId(81);
 
 fn input(tree: &UiTree, surface: NodeId) -> AuthoredEventInput {
-    AuthoredEventInput {
-        source_kind: ChangeSource::Pen,
-        seat: SEAT,
-        surface: tree.surface_origin(surface),
-        tx: TX,
-        point: Some([3.0, 5.0]),
-        command_context: None,
-        payload: Some(UiValue::I64(42)),
-    }
+    AuthoredEventInput::new(ChangeSource::Pen, SEAT, tree.surface_origin(surface), TX)
+        .with_point(Some([3.0, 5.0]))
+        .with_payload(Some(UiValue::I64(42)))
 }
 
 #[test]
@@ -157,11 +151,7 @@ fn scoped_edit_credentials_expire_independently() {
         Arc::downgrade(&owner),
         smallvec![(
             HANDLER,
-            AuthoredInputRoute {
-                surface_generation: generation.clone(),
-                origin_seat: true,
-                roles: smallvec![role.clone()],
-            }
+            AuthoredInputRoute::new(generation.clone(), true, smallvec![role.clone()])
         )],
     );
     let capture = |tree: &mut UiTree| {

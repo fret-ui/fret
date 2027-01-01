@@ -232,7 +232,7 @@ exclusive `when` conditions and reports uncertain pairs in declaration order.
 use fret_core::{ContextTag, ShortcutCatalog, ShortcutPlatform};
 
 let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree)
-    .with_exclusive_tags([ContextTag("scene".into()), ContextTag("graph".into())]);
+    .with_exclusive_tags([ContextTag::new("scene".into()), ContextTag::new("graph".into())]);
 for pair in catalog.conflicts() {
     log_conflict(pair.first(), pair.second());
 }

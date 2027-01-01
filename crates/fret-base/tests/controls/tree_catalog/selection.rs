@@ -63,10 +63,10 @@ fn selected_tree_drag_carries_the_live_model_order_and_rejects_cycles_for_every_
             delta: [0.0, 40.0],
         });
         let payload = scene.tree.drag_session().unwrap().payload();
-        assert_eq!(payload.handles.len(), expected.len());
+        assert_eq!(payload.handles().len(), expected.len());
         assert_eq!(
             payload
-                .handles
+                .handles()
                 .iter()
                 .copied()
                 .collect::<std::collections::BTreeSet<_>>()
@@ -234,7 +234,7 @@ fn authored_outliner_indents_pooled_rows_and_reports_multiple_selection() {
         delta: [0.0, -20.0],
     });
     assert_eq!(
-        scene.tree.drag_session().unwrap().payload().kind,
+        scene.tree.drag_session().unwrap().payload().kind(),
         DragKindId(17)
     );
 }

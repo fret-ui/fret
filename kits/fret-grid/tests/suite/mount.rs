@@ -405,7 +405,7 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
     use fret_core::{
         CommitPolicy, InputEvent, NodeStyle, WriteBinding,
         behaviors::FocusRecovery,
-        input::{CueId, CueSpec, CueTrigger, HapticKind},
+        input::{CueId, CueSpec, CueTrigger},
     };
 
     let mut tree = UiTree::new();
@@ -454,10 +454,7 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
             editor,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: store.path("draft"),
-                    commit: CommitPolicy::Blur,
-                },
+                WriteBinding::new(store.path("draft"), CommitPolicy::Blur),
             )],
         );
         editor
@@ -466,11 +463,7 @@ fn resetting_a_positional_grid_cancels_sessions_on_its_retained_slots() {
     tree.set_cue(
         second,
         CueTrigger::Focus,
-        Some(CueSpec {
-            cue: CueId("bounce".into()),
-            haptic: HapticKind::None,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("bounce".into()))),
     );
     tree.set_focus(Some(first));
     let _ = tree.dispatch(

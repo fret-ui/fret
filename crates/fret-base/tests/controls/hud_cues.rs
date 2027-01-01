@@ -196,11 +196,11 @@ export component Main() {{
                     let [cue] = cues.as_slice() else {
                         panic!("{label} gamepad={gamepad}: {cues:?}");
                     };
-                    assert_eq!(cue.cue.0, "confirm");
-                    assert_eq!(cue.haptic, HapticKind::Light);
-                    assert_eq!(cue.seat, seat);
+                    assert_eq!(cue.cue().0, "confirm");
+                    assert_eq!(cue.haptic(), HapticKind::Light);
+                    assert_eq!(cue.seat(), seat);
                     assert_eq!(
-                        cue.trigger,
+                        cue.trigger(),
                         if radial {
                             CueTrigger::ValueChange
                         } else {

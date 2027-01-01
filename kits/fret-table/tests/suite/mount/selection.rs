@@ -327,7 +327,7 @@ fn armed_marquee_ignores_stale_terminations_before_crossing_slop() {
     send(down.clone(), old);
     send(InputEvent::PointerCancel { id }, old);
     let (_, _, hit) = send(down, live);
-    assert_ne!(hit.unwrap().target, ui.id);
+    assert_ne!(hit.unwrap().target(), ui.id);
     for event in [
         PointerPhase::Up(button).at(id, start),
         InputEvent::PointerCancel { id },
@@ -340,7 +340,7 @@ fn armed_marquee_ignores_stale_terminations_before_crossing_slop() {
     }
     let (handled, _, capture) = send(PointerPhase::Move([0.0, 48.0]).at(id, end), live);
     assert!(handled);
-    assert_eq!(capture.unwrap().target, ui.id);
+    assert_eq!(capture.unwrap().target(), ui.id);
     assert!(send(PointerPhase::Up(button).at(id, end), live).0);
     assert!(table.marquee().is_none());
     assert!(table.table.row_selection().contains("three"));
@@ -467,7 +467,7 @@ fn table_drags_survive_ctrl_escape_and_ime_escape() {
             "drag did not start (resize: {resize})"
         );
         let capture = ui.tree.pointer_capture(mouse).unwrap();
-        assert_eq!(capture.target, if resize { divider } else { ui.id });
+        assert_eq!(capture.target(), if resize { divider } else { ui.id });
         let escape = |ctrl| InputEvent::KeyDown {
             stroke: KeyStroke::logical(
                 KeyCode::Escape,

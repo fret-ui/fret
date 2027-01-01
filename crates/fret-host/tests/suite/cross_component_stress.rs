@@ -198,7 +198,7 @@ fn drop_on_timeline(ui: &mut HostedSurface, source: NodeId, timeline: NodeId, ha
                 target,
                 payload,
                 ..
-            } => Some((source, target, payload.kind, payload.first_handle())),
+            } => Some((source, target, payload.kind(), payload.first_handle())),
             _ => None,
         })
         .collect();

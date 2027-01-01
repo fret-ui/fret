@@ -252,15 +252,15 @@ export component App() {
     let editor = mount.named_node("editor").unwrap();
     assert_eq!(text(&tree, editor), "Before");
     assert_eq!(
-        mount.node_write_binding(editor, "value").unwrap().path,
+        mount.node_write_binding(editor, "value").unwrap().path(),
         path
     );
-    let edit = ValueEdit {
-        mode: EditMode::Absolute(UiValue::Str("After".into())),
-        phase: EditPhase::Commit,
-        trigger: CommitPolicy::Enter,
-        source_kind: ChangeSource::Programmatic,
-    };
+    let edit = ValueEdit::new(
+        EditMode::Absolute(UiValue::Str("After".into())),
+        EditPhase::Commit,
+        CommitPolicy::Enter,
+        ChangeSource::Programmatic,
+    );
     assert!(tree.edit_bound_value(editor, "value", edit));
     assert!(
         matches!(tree.pending_actions(), [UiAction::SetPath { source, path: target, .. }]

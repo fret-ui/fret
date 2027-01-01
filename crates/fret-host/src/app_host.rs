@@ -696,12 +696,12 @@ export component Panel(inout settings: Settings) { row &editor(value <=>? settin
             assert!(ui.tree.edit_bound_value(
                 source,
                 "value",
-                ValueEdit {
-                    mode: EditMode::Absolute(UiValue::I64(n)),
-                    phase: EditPhase::Commit,
-                    trigger: CommitPolicy::Change,
-                    source_kind: Default::default()
-                }
+                ValueEdit::new(
+                    EditMode::Absolute(UiValue::I64(n)),
+                    EditPhase::Commit,
+                    CommitPolicy::Change,
+                    Default::default()
+                )
             ));
             let frame = ui.store.publish_frame(&mut ui.tree, []).unwrap();
             let [published] = frame.actions() else {

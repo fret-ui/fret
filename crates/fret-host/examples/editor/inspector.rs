@@ -1191,7 +1191,7 @@ mod tests {
                 .mount()
                 .write_binding(control.node(), "value")
                 .unwrap()
-                .path;
+                .path();
             ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
             let _ = ui.tree.scroll_into_view(ui.root, handle);
             ui.layout(super::super::screen(super::super::SIZE), &mut text)?;
@@ -1362,7 +1362,11 @@ export component Bounded() {
                 }
                 Some((
                     node,
-                    inspector.session.mount().write_binding(node, "value")?.path,
+                    inspector
+                        .session
+                        .mount()
+                        .write_binding(node, "value")?
+                        .path(),
                 ))
             })
             .ok_or("Missing Note editor")?;

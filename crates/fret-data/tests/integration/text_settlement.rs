@@ -14,7 +14,7 @@ fn bound(origin: PathOrigin, commit: CommitPolicy) -> (UiTree, DataStore, NodeId
         NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
     );
     tree.set_text_input(id, Some(TextEditConfig::default()));
-    tree.set_write_bindings(id, &[("value".into(), WriteBinding { path, commit })]);
+    tree.set_write_bindings(id, &[("value".into(), WriteBinding::new(path, commit))]);
     store.replace_bindings(&tree, id, [("value".into(), path, None)]);
     store.flush(&mut tree);
     assert!(tree.set_focus_in(id, id));
@@ -246,7 +246,7 @@ export component Main(inout caption: String = state("")) { Relay(target <=>? cap
             mount.claim_entry_port(&tree, &mut store, port).unwrap();
         }
         let id = tree.find_by_key(mount.root(), "input").unwrap();
-        let path = mount.node_write_binding(id, "value").unwrap().path;
+        let path = mount.node_write_binding(id, "value").unwrap().path();
         assert!(tree.set_focus_in(mount.root(), id));
         assert!(tree.paste_text(mount.root(), "typed", ChangeSource::Keyboard));
         let batch = store.publish_frame(&mut tree, []).unwrap();
@@ -361,7 +361,7 @@ export component Main(inout prefs: Prefs = state({ caption: "", count: 7 })) {
     let port = mount.entry_ports()[0].port_id();
     let root = mount.claim_entry_port(&tree, &mut store, port).unwrap();
     let id = mount.named_node("input").unwrap();
-    let leaf = mount.node_write_binding(id, "value").unwrap().path;
+    let leaf = mount.node_write_binding(id, "value").unwrap().path();
     assert!(tree.set_focus_in(mount.root(), id));
     assert!(tree.paste_text(mount.root(), "typed", ChangeSource::Keyboard));
     let batch = store.publish_frame(&mut tree, []).unwrap();
@@ -464,10 +464,7 @@ fn projected_row_and_computed_text_use_their_own_revisions() {
         id,
         &[(
             "value".into(),
-            WriteBinding {
-                path: leaf,
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(leaf, CommitPolicy::Change),
         )],
     );
     store.replace_bindings(&tree, id, [("value".into(), leaf, None)]);
@@ -601,13 +598,7 @@ fn read_only_source_switch_and_noop_expression_use_independent_clocks() {
     assert_eq!(tree.accepted_text_revision(id), store.revision(low));
     tree.set_write_bindings(
         id,
-        &[(
-            "value".into(),
-            WriteBinding {
-                path: low,
-                commit: CommitPolicy::Change,
-            },
-        )],
+        &[("value".into(), WriteBinding::new(low, CommitPolicy::Change))],
     );
     let dep = store.path("dep");
     assert!(store.set(dep, UiValue::I64(1)));
@@ -653,10 +644,7 @@ fn projected_host_receipts_use_the_leaf_clock_and_live_address() {
         id,
         &[(
             "value".into(),
-            WriteBinding {
-                path,
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(path, CommitPolicy::Change),
         )],
     );
     store.replace_bindings(&tree, id, [("value".into(), path, None)]);

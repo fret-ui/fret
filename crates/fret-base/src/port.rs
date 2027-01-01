@@ -109,7 +109,7 @@ impl ValuePort {
     }
 
     pub(crate) fn writes_locally(&self, store: &DataStore) -> bool {
-        matches!(self, Self::TwoWay { write, .. } if store.origin(write.path) == Some(PathOrigin::Local))
+        matches!(self, Self::TwoWay { write, .. } if store.origin(write.path()) == Some(PathOrigin::Local))
     }
 
     pub(crate) fn writer_authority(&self, store: &DataStore) -> WriterAuthority {
@@ -118,7 +118,7 @@ impl ValuePort {
         }
         match *self {
             Self::Local(_) => WriterAuthority::LocalSlot,
-            Self::TwoWay { write, .. } => store.writer_authority(write.path),
+            Self::TwoWay { write, .. } => store.writer_authority(write.path()),
             _ => WriterAuthority::ControlledRequest,
         }
     }
@@ -152,7 +152,7 @@ impl ValuePort {
         let write = mount.write_binding(root, spec.name);
         let read = mount
             .public_binding_path(root, spec.name)
-            .or_else(|| write.map(|binding| binding.path))
+            .or_else(|| write.map(|binding| binding.path()))
             .map_or(ReadPort::Literal, ReadPort::Binding);
         if let Some(write) = write {
             Self::TwoWay { read, write }

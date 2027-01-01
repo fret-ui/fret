@@ -444,8 +444,7 @@ fn rejected_secondary_pin_text_only_cancels_the_secondary_key_chord() {
         [2, 3].map(|n| KeyStroke::logical(KeyCode::Function(n), Default::default()).into()),
     )
     .unwrap();
-    let mut binding = KeyBinding::new(chord, action);
-    binding.allow_in_text_input = true;
+    let binding = KeyBinding::new(chord, action).with_allow_in_text_input(true);
     assert!(ui.tree.install_keymap(root, vec![binding]));
     let send = |ui: &mut PinUi, event| {
         ui.base.dispatch_for_pointer(
@@ -475,7 +474,7 @@ fn rejected_secondary_pin_text_only_cancels_the_secondary_key_chord() {
     assert_eq!(
         ui.tree
             .pending_key_chords()
-            .map(|pending| pending.seat)
+            .map(|pending| pending.seat())
             .collect::<Vec<_>>(),
         [SeatId::PRIMARY]
     );

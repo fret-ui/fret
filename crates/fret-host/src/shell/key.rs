@@ -572,17 +572,13 @@ mod tests {
                 );
                 tree.set_text_input(node, Some(Default::default()));
                 tree.set_focus(Some(node));
-                tree.keymap_mut().bind(KeyBinding {
-                    when: None,
-                    args: None,
-                    chord: KeyChord::single(KeyStroke::logical(command, modifiers)),
-                    context: None,
-                    action: ActionId(1),
-                    layer: 0,
-                    allow_in_text_input: true,
-                    repeat: false,
-                    route: Default::default(),
-                });
+                tree.keymap_mut().bind(
+                    KeyBinding::new(
+                        KeyChord::single(KeyStroke::logical(command, modifiers)),
+                        ActionId(1),
+                    )
+                    .with_allow_in_text_input(true),
+                );
                 NativeKey {
                     key: &key,
                     key_without_modifiers: Some(unmodified),

@@ -514,12 +514,12 @@ export component Main() {
         assert!(tree.edit_bound_value(
             editor,
             "value",
-            fret_core::ValueEdit {
-                mode: EditMode::Absolute(value.into()),
-                phase: EditPhase::Commit,
-                trigger: CommitPolicy::Change,
-                source_kind: ChangeSource::Keyboard,
-            }
+            fret_core::ValueEdit::new(
+                EditMode::Absolute(value.into()),
+                EditPhase::Commit,
+                CommitPolicy::Change,
+                ChangeSource::Keyboard
+            )
         ));
         if value != "last" {
             assert!(tree.trigger(add, &EventKind::Click, ChangeSource::Mouse));
@@ -818,7 +818,10 @@ export component Main() {
         ("before", "fixed")
     );
     let binding = mount.write_binding(field, "value").unwrap();
-    assert_eq!((binding.path, binding.commit), (title, CommitPolicy::Enter));
+    assert_eq!(
+        (binding.path(), binding.commit()),
+        (title, CommitPolicy::Enter)
+    );
     assert!(mount.write_binding(readonly_field, "value").is_none());
     assert!(tree.trigger(readonly_button, &EventKind::Click, ChangeSource::Mouse));
     assert!(
@@ -1289,15 +1292,7 @@ export component Main() {
             node,
             node,
             &EventKind::Click,
-            AuthoredEventInput {
-                source_kind: ChangeSource::Mouse,
-                seat,
-                surface,
-                tx,
-                point: None,
-                command_context: None,
-                payload: None,
-            },
+            AuthoredEventInput::new(ChangeSource::Mouse, seat, surface, tx),
             proposal,
         ));
         assert!(tree.queued_authored_input().0[0].1.input_is_current(tree));

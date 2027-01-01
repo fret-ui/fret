@@ -347,13 +347,7 @@ fn pick_does_not_intercept_cancelling_a_secondary_capture() {
         .tree
         .dispatch(scene.root, secondary, Default::default());
     assert!(scene.tree.capture_pointer(CaptureRequest::pointer(
-        fret_core::input::PointerCapture {
-            id,
-            target: scene.subject,
-            button: PointerButton::Secondary,
-            pointer_lock: false,
-            cancel_on_escape: false,
-        }
+        fret_core::input::PointerCapture::new(id, PointerButton::Secondary, scene.subject)
     )));
     let cancel = InputEvent::PointerCancel { id };
     assert!(!scene.input(cancel.clone()));

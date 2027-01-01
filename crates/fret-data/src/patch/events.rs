@@ -67,7 +67,7 @@ impl EventRoute {
         input: AuthoredEventInput,
         edit: AuthoredEdit,
     ) -> bool {
-        if input.tx != edit.tx() {
+        if input.tx() != edit.tx() {
             return false;
         }
         let proposal = edit.into_proposal(&input);
@@ -125,9 +125,9 @@ impl PublishedAction {
             | UiAction::DragDrop { surface, .. }
             | UiAction::DragEnd { surface, .. }
             | UiAction::ExternalFileDrop { surface, .. }
-                if surface.tree == tree.id() =>
+                if surface.tree() == tree.id() =>
             {
-                Some(surface.root)
+                Some(surface.root())
             }
             _ => None,
         };
@@ -183,7 +183,9 @@ impl PublishedAction {
                 .surface
                 .is_none_or(|occupant| occupant.is_live_in(tree))
             && match self.action {
-                UiAction::DragEnd { destination, .. } if destination.surface.tree == tree.id() => {
+                UiAction::DragEnd { destination, .. }
+                    if destination.surface().tree() == tree.id() =>
+                {
                     destination.is_valid_in(tree)
                 }
                 _ => true,
@@ -1029,7 +1031,8 @@ impl DataStore {
             }
             return;
         }
-        if let Some(EditReceiptDependency { occupant, tx }) = event.edit_dependency() {
+        if let Some(dependency) = event.edit_dependency() {
+            let (occupant, tx) = (dependency.occupant(), dependency.tx());
             let outcome = staged
                 .settlements
                 .iter()

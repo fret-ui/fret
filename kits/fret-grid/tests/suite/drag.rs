@@ -123,7 +123,7 @@ fn take_drop(tree: &mut UiTree) -> UiAction {
         let terminal = actions.next().expect("source drop receipt");
         assert!(
             matches!(&terminal, UiAction::DragEnd { source: from, destination, .. }
-            if *from == source && destination.target == target)
+            if *from == source && destination.target() == target)
         );
         terminal
     } else {
@@ -145,7 +145,7 @@ fn take_transfer(origin: &mut UiTree, destination: &mut UiTree) -> UiAction {
     origin.flush_drag_events();
     origin
         .drain_actions()
-        .find(|action| matches!(action, UiAction::DragEnd { destination, .. } if destination.target == target))
+        .find(|action| matches!(action, UiAction::DragEnd { destination, .. } if destination.target() == target))
         .expect("source drop receipt for the accepted destination")
 }
 
@@ -240,7 +240,7 @@ fn mapped_project_payload_survives_transfer_and_does_not_reorder_the_grid() {
     target_tree.set_drop_target(
         target,
         Some(fret_core::input::DropTarget::new(
-            asset_drag_payload(asset).kind,
+            asset_drag_payload(asset).kind(),
         )),
     );
     target_tree.layout(LayoutPass::new(ViewportMetrics::new([80.0, 60.0])));
@@ -359,7 +359,7 @@ fn mapped_payload_changes_and_disabling_revoke_transferred_drags() {
         );
         receiver.set_drop_target(
             target,
-            Some(fret_core::input::DropTarget::new(payload.kind)),
+            Some(fret_core::input::DropTarget::new(payload.kind())),
         );
         receiver.layout(LayoutPass::new(ViewportMetrics::new([80.0, 60.0])));
         let point = [5.0, 5.0];
@@ -681,7 +681,7 @@ export component Transfer() {
     assert!(matches!(
         &action,
         UiAction::DragEnd { source: node, destination: receipt, .. }
-            if *node == item_node && tree.parent(receipt.target) == Some(destination)
+            if *node == item_node && tree.parent(receipt.target()) == Some(destination)
     ));
     assert!(
         grids
@@ -1067,8 +1067,8 @@ fn grid_spring_hover_fires_once_and_retracts_its_deadline_on_leave() {
     tick(&mut tree, 125);
     let (slot, event) = grid.take_spring_load(&mut tree).unwrap();
     assert_eq!(slot, folder);
-    assert_eq!(event.drag_id, drag);
-    assert_eq!(event.target.node(), grid.node(&slot).unwrap());
+    assert_eq!(event.drag_id(), drag);
+    assert_eq!(event.target().node(), grid.node(&slot).unwrap());
     assert_eq!(wake(&tree), None);
     hover(&mut tree, folder_point);
     tick(&mut tree, 150);

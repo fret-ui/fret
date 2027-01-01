@@ -176,13 +176,13 @@ fn frame_clock_advances_caret_and_publishes_expired_shortcut_prefixes() {
     let start = tree.caret_redraw_after(root).unwrap();
     let prefix = KeyStroke::logical(KeyCode::Function(2), Default::default());
     let second = KeyStroke::logical(KeyCode::Function(3), Default::default());
-    let mut single = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1));
-    single.allow_in_text_input = true;
-    let mut chord = KeyBinding::new(
+    let single = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1))
+        .with_allow_in_text_input(true);
+    let chord = KeyBinding::new(
         KeyChord::new([prefix.clone().into(), second.into()]).unwrap(),
         ActionId(2),
-    );
-    chord.allow_in_text_input = true;
+    )
+    .with_allow_in_text_input(true);
     tree.keymap_mut().bind(single);
     tree.keymap_mut().bind(chord);
     assert!(

@@ -333,7 +333,7 @@ fn tree_swipe_cancel_is_owned_by_the_swiping_seat() {
         assert_eq!(
             ui.tree
                 .pointer_capture_for_device(MOUSE_A, mouse)
-                .map(|capture| capture.target),
+                .map(|capture| capture.target()),
             Some(first),
         );
     }

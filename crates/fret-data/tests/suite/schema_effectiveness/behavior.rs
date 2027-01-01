@@ -241,7 +241,7 @@ export component Main() { text &editor(value <=> draft using .enter, w: 100px, h
             .mount
             .node_write_binding(editor, "value")
             .unwrap()
-            .path,
+            .path(),
         path
     );
     scene
@@ -305,7 +305,7 @@ export component Main() {
         .unwrap();
     scene
         .tree
-        .set_key_context(save, Some(ContextTag("Editor".into())));
+        .set_key_context(save, Some(ContextTag::new("Editor".into())));
     scene.tree.set_command_context_slot(
         save,
         "document",
@@ -315,18 +315,18 @@ export component Main() {
     scene.tree.set_cue(
         save,
         CueTrigger::Click,
-        Some(CueSpec {
-            cue: CueId("confirm".into()),
-            haptic: HapticKind::Light,
-            param: Some(0.5),
-        }),
+        Some(
+            CueSpec::new(CueId("confirm".into()))
+                .with_haptic(HapticKind::Light)
+                .with_param(Some(0.5)),
+        ),
     );
     assert!(scene.tree.set_focus_in(root, save));
     let context = scene
         .tree
         .capture_command_context(root, SeatId::PRIMARY, None)
         .unwrap();
-    assert_eq!(context.tags(), [ContextTag("Editor".into())]);
+    assert_eq!(context.tags(), [ContextTag::new("Editor".into())]);
     assert_eq!(
         context.slot("document"),
         ContextLookup::Found(&UiValue::I64(42))
@@ -353,11 +353,11 @@ export component Main() {
     };
     assert_eq!(
         (
-            cue.source,
-            cue.trigger,
-            cue.cue.0.as_str(),
-            cue.haptic,
-            cue.param
+            cue.source(),
+            cue.trigger(),
+            cue.cue().0.as_str(),
+            cue.haptic(),
+            cue.param()
         ),
         (
             save,

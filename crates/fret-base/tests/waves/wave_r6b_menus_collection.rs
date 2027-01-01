@@ -238,7 +238,7 @@ fn menu_bar_and_select_leases_release_on_escape_and_seat_retirement() {
                     .tree
                     .pointer_capture_for_device(MOUSE_A, id)
                     .unwrap()
-                    .target,
+                    .target(),
                 panel
             );
             if retire_seat {
@@ -271,7 +271,7 @@ fn retiring_a_menu_bar_select_or_context_hold_preserves_a_replacement_capture() 
             InputEvent::PointerDown { id, point, button },
         );
         let capture = scene.tree.pointer_capture_for_device(MOUSE_A, id).unwrap();
-        assert_eq!(capture.target, scene.node(surface, owner));
+        assert_eq!(capture.target(), scene.node(surface, owner));
         let retired = scene.tree.controller_capture_token_for_device(MOUSE_A, id);
         let observed_press = if matches!(id, PointerId::Touch(_)) {
             assert_eq!(retired, None);
@@ -294,22 +294,19 @@ fn retiring_a_menu_bar_select_or_context_hold_preserves_a_replacement_capture() 
         let replacement_target = if scene.tree.can_interact_for_seat(
             surface,
             SeatId::PRIMARY,
-            capture.target,
+            capture.target(),
             Interaction::Pointer,
         ) {
-            capture.target
+            capture.target()
         } else {
-            assert_eq!(scene.tree.opening_id(capture.target), None);
+            assert_eq!(scene.tree.opening_id(capture.target()), None);
             trigger
         };
         assert!(
             scene.tree.capture_pointer(
-                CaptureRequest::controller_edit(fret_core::input::PointerCapture {
-                    target: replacement_target,
-                    ..capture
-                })
-                .with_device(MOUSE_A)
-                .with_lock_cursor(PointerLockCursor::Visible)
+                CaptureRequest::controller_edit(capture.with_target(replacement_target))
+                    .with_device(MOUSE_A)
+                    .with_lock_cursor(PointerLockCursor::Visible)
             )
         );
         let replacement = scene

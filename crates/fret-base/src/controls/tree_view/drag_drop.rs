@@ -38,17 +38,21 @@ fn external_tree_drop_value(payload: &DragPayload, target: &RowKey, zone: DropZo
     UiValue::Object(Arc::new(
         [
             ("external".into(), UiValue::Bool(true)),
-            ("kind".into(), UiValue::U64(u64::from(payload.kind.0))),
+            ("kind".into(), UiValue::U64(u64::from(payload.kind().0))),
             (
                 "handles".into(),
-                UiValue::List(payload.handles.iter().copied().map(UiValue::U64).collect()),
+                UiValue::List(
+                    payload
+                        .handles()
+                        .iter()
+                        .copied()
+                        .map(UiValue::U64)
+                        .collect(),
+                ),
             ),
             (
                 "text".into(),
-                payload
-                    .text
-                    .as_ref()
-                    .map_or(UiValue::Null, |text| UiValue::from(text.as_str())),
+                payload.text().map_or(UiValue::Null, UiValue::from),
             ),
             ("target".into(), target.to_value()),
             ("zone".into(), UiValue::from(zone)),
@@ -101,7 +105,7 @@ impl RowDrag {
             && (self.transfer.is_some() && tree.drag_source_active(self.source.node())
                 || tree
                     .pointer_capture_for_device(device, pointer)
-                    .is_some_and(|capture| within(tree, capture.target, self.source.node())))
+                    .is_some_and(|capture| within(tree, capture.target(), self.source.node())))
     }
 
     fn allows(&self, tree: &UiTree, target: NodeId, zone: DropZone) -> bool {
@@ -195,8 +199,8 @@ impl Rows {
                     && let Some(token) = self.pool.slot_token(key)
                 {
                     if previous.get(&parts.item) != Some(&token) {
-                        let mut payload = DragPayload::new(kind, tree.semantics_id(parts.item));
-                        payload.text = key.as_str().map(Into::into);
+                        let payload = DragPayload::new(kind, tree.semantics_id(parts.item))
+                            .with_text(key.as_str().map(Into::into));
                         tree.set_drag_source(parts.item, Some(payload));
                         let _ = tree
                             .set_drag_preview(parts.item, Some(DragPreview::subtree(parts.item)));
@@ -248,11 +252,8 @@ impl Rows {
                     }
                 }
             }
-            let target = (!accepts.is_empty()).then_some(DropTarget {
-                accepts,
-                zones: DropZones::VerticalInset,
-                allow_ui_descendant: false,
-            });
+            let target = (!accepts.is_empty())
+                .then_some(DropTarget::from_kinds(accepts).with_zones(DropZones::VerticalInset));
             tree.set_drop_target(parts.item, target);
         }
         if model.locked_rows.is_empty() {
@@ -261,17 +262,17 @@ impl Rows {
         let rejected: SmallVec<[_; 2]> = tree
             .active_transfer_drags()
             .filter_map(|transfer| {
-                let (node, zone) = transfer.over?;
+                let (node, zone) = transfer.over()?;
                 let key = self.by_node.get(&node)?;
                 let allows = self
                     .drags
                     .iter()
-                    .find(|drag| drag.transfer == Some(transfer.key))
+                    .find(|drag| drag.transfer == Some(transfer.key()))
                     .map_or_else(
                         || model.allows_drop_target(key, zone),
                         |drag| drag.allows(tree, node, zone),
                     );
-                (!allows).then_some((transfer.surface, transfer.key))
+                (!allows).then_some((transfer.surface(), transfer.key()))
             })
             .collect();
         for (surface, key) in rejected {
@@ -330,18 +331,19 @@ impl Rows {
         self.drags.iter().find(|drag| {
             drag.source == source
                 && payload.transfer_identity().is_none_or(|transfer| {
-                    (transfer.key.device, transfer.key.pointer) == drag.contact
-                        && drag.transfer.is_none_or(|key| key == transfer.key)
+                    (transfer.key().device, transfer.key().pointer) == drag.contact
+                        && drag.transfer.is_none_or(|key| key == transfer.key())
                 })
-                && drag.payload.kind == payload.kind
-                && drag.payload.text == payload.text
-                && drag.payload.handles == payload.handles
+                && drag.payload.kind() == payload.kind()
+                && drag.payload.text() == payload.text()
+                && drag.payload.handles() == payload.handles()
         })
     }
 
     pub(super) fn hover_is_current(&self, tree: &UiTree, drag: &RowDrag, hover: DropHover) -> bool {
         tree.active_transfer_drags().any(|transfer| {
-            Some(transfer.key) == drag.transfer && transfer.over == Some((hover.node, hover.zone))
+            Some(transfer.key()) == drag.transfer
+                && transfer.over() == Some((hover.node, hover.zone))
         }) && self.by_node.get(&hover.node).is_some_and(|key| {
             self.pool.slot_token(key) == Some(hover.target)
                 && drag.allows(tree, hover.node, hover.zone)
@@ -351,8 +353,8 @@ impl Rows {
     fn drop_hover(&self, tree: &UiTree, drag: &RowDrag) -> Option<DropHover> {
         let (node, zone) = tree
             .active_transfer_drags()
-            .find(|transfer| Some(transfer.key) == drag.transfer)?
-            .over?;
+            .find(|transfer| Some(transfer.key()) == drag.transfer)?
+            .over()?;
         let key = self.by_node.get(&node)?;
         let target = self.pool.slot_token(key)?;
         drag.allows(tree, node, zone)
@@ -366,12 +368,12 @@ impl Rows {
         let key = tree
             .active_transfer_drags()
             .find(|transfer| {
-                let handoff = transfer.session.handoff();
-                transfer.surface == drag.surface
-                    && (handoff.device, handoff.pointer) == drag.contact
-                    && handoff.source == drag.source
+                let handoff = transfer.session().handoff();
+                transfer.surface() == drag.surface
+                    && (handoff.device(), handoff.pointer()) == drag.contact
+                    && handoff.source() == drag.source
             })
-            .map(|transfer| transfer.key);
+            .map(|transfer| transfer.key());
         if let Some(key) = key {
             let validation = Arc::clone(&drag.validation);
             let validator: Arc<TransferDropValidator> =
@@ -410,14 +412,13 @@ impl Rows {
                 let drag = self.drags.remove(index);
                 changed |= drag.hover.is_some();
                 let source = drag.source.node();
-                if drag.payload.handles.len() > 1
+                if drag.payload.handles().len() > 1
                     && self.draggable.get(&source) == Some(&drag.token)
                     && !tree.drag_source_active(source)
                     && !self.drags.iter().any(|other| other.source == drag.source)
                 {
-                    let mut payload =
-                        DragPayload::new(drag.payload.kind, tree.semantics_id(source));
-                    payload.text = drag.payload.text;
+                    let payload = DragPayload::new(drag.payload.kind(), tree.semantics_id(source))
+                        .with_text(drag.payload.into_text());
                     tree.set_drag_source(source, Some(payload));
                 }
                 continue;
@@ -565,14 +566,14 @@ impl BaseRuntime {
         let tree_owner = |node| {
             let owner = self.part_owner(node).filter(|owner| owner.part == ITEM)?;
             let view = self.tree_view(owner.control)?;
-            (view.rows.as_ref()?.drag_kind == Some(payload.kind)).then_some(owner.control)
+            (view.rows.as_ref()?.drag_kind == Some(payload.kind())).then_some(owner.control)
         };
         let external_target_owner = |node| {
             let owner = self.part_owner(node).filter(|owner| owner.part == ITEM)?;
             let view = self.tree_view(owner.control)?;
             let rows = view.rows.as_ref()?;
             rows.external_drop_kinds
-                .contains(&payload.kind)
+                .contains(&payload.kind())
                 .then_some((owner.control, view))
         };
         let from_view = source.and_then(tree_owner);
@@ -648,7 +649,7 @@ impl BaseRuntime {
                 }
                 return Some((id, control.root, tree_drop_value(&drag.keys, key, *zone)));
             }
-            if rows.external_drop_kinds.contains(&payload.kind)
+            if rows.external_drop_kinds.contains(&payload.kind())
                 && view.model.allows_drop_target(key, *zone)
             {
                 return Some((
@@ -720,14 +721,14 @@ impl BaseRuntime {
         id: ControlId,
         event: fret_core::SpringLoadEvent,
     ) {
-        if !event.target.is_live_in(tree) {
+        if !event.target().is_live_in(tree) {
             return;
         }
-        let target_node = event.target.node();
+        let target_node = event.target().node();
         let over_zone = tree
             .active_transfer_drags()
-            .find(|transfer| transfer.session.identity() == event.drag_id)
-            .and_then(|transfer| transfer.over);
+            .find(|transfer| transfer.session().identity() == event.drag_id())
+            .and_then(|transfer| transfer.over());
         if let Some((node, zone)) = over_zone
             && (node != target_node || zone != DropZone::Inside)
         {
@@ -790,7 +791,7 @@ impl BaseRuntime {
         let (device, pointer) = contact;
         if !tree
             .pointer_capture_for_device(device, pointer)
-            .is_some_and(|capture| within(tree, capture.target, node))
+            .is_some_and(|capture| within(tree, capture.target(), node))
         {
             return;
         }
@@ -829,16 +830,16 @@ impl BaseRuntime {
                 if keys.is_empty() {
                     return;
                 }
-                let mut payload = if keys.len() > 1 {
+                let payload = if keys.len() > 1 {
                     DragPayload::with_handles(
                         kind,
                         keys.iter().map(|key| view.model.indices[key] as u64),
                     )
                 } else {
                     DragPayload::new(kind, tree.semantics_id(node))
-                };
-                payload.text = key.as_str().map(Into::into);
-                if payload.handles.len() > 1 {
+                }
+                .with_text(key.as_str().map(Into::into));
+                if payload.handles().len() > 1 {
                     tree.set_drag_source(node, Some(payload.clone()));
                 }
                 (keys, payload)

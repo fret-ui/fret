@@ -71,10 +71,10 @@ impl<'a> InputDiagnostic<'a> {
     }
 
     fn new(sequence: u64, route: &'a RoutingTraceEntry, tree: &UiTree) -> Self {
-        let blocker = route.blocked_by;
-        let exiting = |node| exiting_in_route(tree, route.surface, node);
+        let blocker = route.blocked_by();
+        let exiting = |node| exiting_in_route(tree, route.surface(), node);
         let blocked_by_exit = blocker.is_some_and(exiting);
-        let skipped_exit = route.skipped_hits.iter().any(|hit| exiting(hit.node));
+        let skipped_exit = route.skipped_hits().iter().any(|hit| exiting(hit.node()));
         Self {
             sequence,
             route,
@@ -99,32 +99,32 @@ impl<'a> InputDiagnostic<'a> {
         let route = self.route;
         object([
             ("id", self.sequence.into()),
-            ("event", enum_name(route.event)),
-            ("surface", node_value(Some(route.surface))),
-            ("seat", route.seat.0.into()),
-            ("hit_target", node_value(route.hit_target)),
+            ("event", enum_name(route.event())),
+            ("surface", node_value(Some(route.surface()))),
+            ("seat", route.seat().0.into()),
+            ("hit_target", node_value(route.hit_target())),
             (
                 "hit_path",
-                list(route.hit_path.iter().map(|&id| node_value(Some(id)))),
+                list(route.hit_path().iter().map(|&id| node_value(Some(id)))),
             ),
             (
                 "scroll_candidates",
-                list(route.scroll_candidates.iter().map(scroll_model)),
+                list(route.scroll_candidates().iter().map(scroll_model)),
             ),
-            ("final_target", node_value(route.final_target)),
-            ("gesture_owner", node_value(route.gesture_owner)),
+            ("final_target", node_value(route.final_target())),
+            ("gesture_owner", node_value(route.gesture_owner())),
             (
                 "skipped_hits",
-                list(route.skipped_hits.iter().map(|hit| {
+                list(route.skipped_hits().iter().map(|hit| {
                     object([
-                        ("node", node_value(Some(hit.node))),
-                        ("reason", enum_name(hit.reason)),
+                        ("node", node_value(Some(hit.node()))),
+                        ("reason", enum_name(hit.reason())),
                     ])
                 })),
             ),
-            ("outcome", enum_name(route.outcome)),
-            ("blocked_by", node_value(route.blocked_by)),
-            ("reason", enum_name(route.reason)),
+            ("outcome", enum_name(route.outcome())),
+            ("blocked_by", node_value(route.blocked_by())),
+            ("reason", enum_name(route.reason())),
             ("explanation", self.explanation.into()),
             ("blocker_exiting", self.blocker_exiting.into()),
             (
@@ -162,22 +162,25 @@ fn exiting_in_route(tree: &UiTree, surface: NodeId, node: NodeId) -> bool {
 
 fn explain_route(route: &RoutingTraceEntry) -> &'static str {
     use RoutingReason as R;
-    if route.event == RoutingEvent::Pointer
-        && matches!(route.reason, R::Routed | R::NoTarget | R::NoHandler)
-        && let Some(explanation) = route.skipped_hits.iter().find_map(|hit| match hit.reason {
-            R::PointerFilter => {
-                Some("Hit-testing skipped a candidate rejected by a pointer filter.")
-            }
-            R::Clip => Some("Hit-testing skipped a candidate outside its clip."),
-            _ => None,
-        })
+    if route.event() == RoutingEvent::Pointer
+        && matches!(route.reason(), R::Routed | R::NoTarget | R::NoHandler)
+        && let Some(explanation) = route
+            .skipped_hits()
+            .iter()
+            .find_map(|hit| match hit.reason() {
+                R::PointerFilter => {
+                    Some("Hit-testing skipped a candidate rejected by a pointer filter.")
+                }
+                R::Clip => Some("Hit-testing skipped a candidate outside its clip."),
+                _ => None,
+            })
     {
         return explanation;
     }
-    match route.reason {
+    match route.reason() {
         R::Routed => "Input reached its target.",
         R::NoTarget => "No eligible target was found.",
-        R::NoHandler | R::Chained if only_zero_scroll_ranges(&route.scroll_candidates) => {
+        R::NoHandler | R::Chained if only_zero_scroll_ranges(route.scroll_candidates()) => {
             "The scroll candidates had no overflow on the requested axes."
         }
         R::NoHandler => "No handler or scroll container consumed the input.",
@@ -189,7 +192,7 @@ fn explain_route(route: &RoutingTraceEntry) -> &'static str {
         R::WheelHandler => "A wheel handler consumed the input.",
         R::OverlayBoundary
             if matches!(
-                route.event,
+                route.event(),
                 RoutingEvent::Wheel | RoutingEvent::TrackpadScroll(_)
             ) =>
         {
@@ -213,9 +216,9 @@ fn explain_route(route: &RoutingTraceEntry) -> &'static str {
 fn only_zero_scroll_ranges(candidates: &[ScrollCandidate]) -> bool {
     let mut axes = candidates.iter().flat_map(|candidate| {
         candidate
-            .axes
+            .axes()
             .into_iter()
-            .zip(candidate.scroll_limit)
+            .zip(candidate.scroll_limit())
             .filter_map(|(decision, limit)| Some((decision?, limit)))
     });
     let has_no_overflow = |(decision, limit)| decision == ScrollDecision::Chained && limit == 0.0;
@@ -224,18 +227,18 @@ fn only_zero_scroll_ranges(candidates: &[ScrollCandidate]) -> bool {
 
 fn scroll_model(candidate: &ScrollCandidate) -> UiValue {
     object([
-        ("hit", node_value(Some(candidate.hit))),
-        ("scroll_target", node_value(Some(candidate.scroll_target))),
-        ("scroll_limit", numbers(candidate.scroll_limit)),
+        ("hit", node_value(Some(candidate.hit()))),
+        ("scroll_target", node_value(Some(candidate.scroll_target()))),
+        ("scroll_limit", numbers(candidate.scroll_limit())),
         (
             "overscroll_behavior",
-            enum_name(candidate.overscroll_behavior),
+            enum_name(candidate.overscroll_behavior()),
         ),
         (
             "axes",
             list(
                 candidate
-                    .axes
+                    .axes()
                     .into_iter()
                     .map(|decision| decision.map_or(UiValue::Null, enum_name)),
             ),

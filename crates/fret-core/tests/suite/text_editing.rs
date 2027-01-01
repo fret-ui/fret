@@ -772,17 +772,14 @@ fn editing_reveals_the_caret_inside_an_outer_scroll_view() {
 }
 
 fn bind_shortcut(tree: &mut UiTree, key: KeyCode, modifiers: Modifiers) {
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke::logical(key, modifiers)),
-        context: None,
-        action: ActionId(9),
-        layer: 0,
-        allow_in_text_input: true,
-        repeat: true,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(
+        KeyBinding::new(
+            KeyChord::single(KeyStroke::logical(key, modifiers)),
+            ActionId(9),
+        )
+        .with_allow_in_text_input(true)
+        .with_repeat(true),
+    );
 }
 
 #[test]
@@ -964,10 +961,7 @@ fn multiline_enter_inserts_and_primary_enter_can_submit() {
         field,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(1),
-                commit: CommitPolicy::Enter,
-            },
+            WriteBinding::new(PathId(1), CommitPolicy::Enter),
         )],
     );
     key(&mut tree, field, KeyCode::Enter, Modifiers::default());
@@ -1058,17 +1052,8 @@ fn escaped_text_input_does_not_reopen_or_claim_clipboard_before_keymap() {
             KeyCode::Character(letter.into()),
             ShortcutPlatform::Control.primary_modifiers(),
         );
-        tree.keymap_mut().bind(KeyBinding {
-            when: None,
-            args: None,
-            chord: KeyChord::single(stroke.clone()),
-            context: None,
-            action,
-            layer: 0,
-            allow_in_text_input: false,
-            repeat: false,
-            route: Default::default(),
-        });
+        tree.keymap_mut()
+            .bind(KeyBinding::new(KeyChord::single(stroke.clone()), action));
         let response = tree.dispatch(
             input,
             InputEvent::KeyDown {

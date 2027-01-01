@@ -23,12 +23,35 @@ pub struct PenDynamics {
 /// Timestamped position and analog channels from one stylus sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PenSample {
+    pub(super) point: [f32; 2],
+    pub(super) time_ns: u64,
+    pub(super) dynamics: PenDynamics,
+}
+
+impl PenSample {
+    /// Records the pen position and analog channels at the supplied timestamp.
+    pub const fn new(point: [f32; 2], time_ns: u64, dynamics: PenDynamics) -> Self {
+        Self {
+            point,
+            time_ns,
+            dynamics,
+        }
+    }
+
     /// Position in surface-local logical pixels.
-    pub point: [f32; 2],
+    pub const fn point(&self) -> [f32; 2] {
+        self.point
+    }
+
     /// Caller-supplied monotonic stroke timestamp in nanoseconds.
-    pub time_ns: u64,
+    pub const fn time_ns(&self) -> u64 {
+        self.time_ns
+    }
+
     /// Analog channels supplied with this sample.
-    pub dynamics: PenDynamics,
+    pub const fn dynamics(&self) -> PenDynamics {
+        self.dynamics
+    }
 }
 
 /// Phase of a stylus event delivered to the pointer router.
@@ -55,18 +78,49 @@ impl From<PenPhase> for PointerPhase {
 /// One routed stylus event with its latest sample and optional stroke history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PenInput {
-    /// The contact identity used by [`PointerId::Pen`].
-    pub id: u64,
-    /// Pointer phase for the current sample.
-    pub phase: PenPhase,
-    /// Latest position, timestamp, and dynamics in the packet.
-    pub sample: PenSample,
-    /// Samples since the previous dispatch in chronological order, excluding `sample`.
-    /// They travel with the routed event and count toward tap excursion.
-    pub coalesced: Arc<[PenSample]>,
+    pub(super) id: u64,
+    pub(super) phase: PenPhase,
+    pub(super) sample: PenSample,
+    pub(super) coalesced: Arc<[PenSample]>,
 }
 
 impl PenInput {
+    /// Takes a stylus packet and its shared history, excluding the latest sample.
+    pub const fn new(
+        id: u64,
+        phase: PenPhase,
+        sample: PenSample,
+        coalesced: Arc<[PenSample]>,
+    ) -> Self {
+        Self {
+            id,
+            phase,
+            sample,
+            coalesced,
+        }
+    }
+
+    /// The contact identity used by [`PointerId::Pen`].
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Pointer phase for the current sample.
+    pub const fn phase(&self) -> PenPhase {
+        self.phase
+    }
+
+    /// Latest position, timestamp, and dynamics in the packet.
+    pub const fn sample(&self) -> PenSample {
+        self.sample
+    }
+
+    /// Samples since the previous dispatch in chronological order, excluding `sample`.
+    /// They travel with the routed event and count toward tap excursion.
+    pub fn coalesced(&self) -> &[PenSample] {
+        &self.coalesced
+    }
+
     /// Stable pointer identity for this stylus contact, including OS cancellation.
     pub fn pointer_id(&self) -> PointerId {
         PointerId::Pen(self.id)

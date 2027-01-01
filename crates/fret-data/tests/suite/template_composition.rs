@@ -132,19 +132,19 @@ export component Main() {
     let picker = mount.named_node("picker").unwrap();
     let [label]: [_; 1] = tree.children(picker).try_into().unwrap();
     assert_eq!(
-        mount.node_write_binding(picker, "value").unwrap().path,
+        mount.node_write_binding(picker, "value").unwrap().path(),
         selection
     );
     assert_eq!(text(&tree, label), "initial");
     assert!(tree.edit_bound_value(
         picker,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute(UiValue::U64(u64::MAX)),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: ChangeSource::Programmatic,
-        }
+        ValueEdit::new(
+            EditMode::Absolute(UiValue::U64(u64::MAX)),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            ChangeSource::Programmatic
+        )
     ));
     let edits = actions(&mut tree, &mut store);
     let [
@@ -431,7 +431,7 @@ export component Main() {
         .try_into()
         .unwrap();
     assert_eq!(
-        mount.node_write_binding(editor, "value").unwrap().path,
+        mount.node_write_binding(editor, "value").unwrap().path(),
         score
     );
 }
@@ -505,12 +505,12 @@ export component Main() {
     assert!(tree.edit_bound_value(
         slider,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute(UiValue::F64(9.0)),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: ChangeSource::Keyboard,
-        }
+        ValueEdit::new(
+            EditMode::Absolute(UiValue::F64(9.0)),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            ChangeSource::Keyboard
+        )
     ));
     let edits = actions(&mut tree, &mut store);
     assert_eq!(edits.len(), 2);
@@ -663,11 +663,11 @@ export component Main() {
     assert_eq!(text(&tree, inherited), "default");
     assert_eq!(text(&tree, literal), "literal");
     assert_eq!(
-        mount.node_write_binding(editor, "value").unwrap().path,
+        mount.node_write_binding(editor, "value").unwrap().path(),
         caller
     );
     assert_eq!(
-        mount.node_write_binding(inherited, "value").unwrap().path,
+        mount.node_write_binding(inherited, "value").unwrap().path(),
         backing
     );
     assert!(mount.node_write_binding(literal, "value").is_none());

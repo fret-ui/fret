@@ -900,23 +900,17 @@ mod tests {
             .unwrap();
         tree.set_write_bindings(
             source,
-            &[(
-                "value".into(),
-                WriteBinding {
-                    path: x,
-                    commit: CommitPolicy::Change,
-                },
-            )],
+            &[("value".into(), WriteBinding::new(x, CommitPolicy::Change))],
         );
         assert!(tree.edit_bound_value(
             source,
             "value",
-            ValueEdit {
-                mode: EditMode::RelativeDelta(1.),
-                phase: EditPhase::Begin,
-                trigger: CommitPolicy::Change,
-                source_kind: Default::default()
-            }
+            ValueEdit::new(
+                EditMode::RelativeDelta(1.),
+                EditPhase::Begin,
+                CommitPolicy::Change,
+                Default::default()
+            )
         ));
         let frame = store.publish_frame(&mut tree, []).unwrap();
         let [event] = frame.actions() else {

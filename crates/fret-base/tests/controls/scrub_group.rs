@@ -231,7 +231,7 @@ fn locked_mouse_motion_enrolls_rows_with_a_stationary_native_cursor() {
         ui.tree
             .pointer_capture(PointerId::Mouse)
             .unwrap()
-            .pointer_lock
+            .pointer_lock()
     );
     let tx = ui.edits()[0].1;
 

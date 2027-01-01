@@ -561,11 +561,7 @@ fn password_editing_keys_have_equivalent_trace_cues_and_modal_routing() {
             ui.tree.set_cue(
                 password,
                 trigger,
-                Some(CueSpec {
-                    cue: CueId(id.into()),
-                    haptic: HapticKind::Light,
-                    param: None,
-                }),
+                Some(CueSpec::new(CueId(id.into())).with_haptic(HapticKind::Light)),
             );
         }
         let mut app = App::default();
@@ -627,20 +623,20 @@ fn password_editing_keys_have_equivalent_trace_cues_and_modal_routing() {
                 panic!("expected Backspace down/up")
             };
             assert!(down.response.consumed);
-            assert!(matches!(&down.cues[..], [cue] if cue.trigger == CueTrigger::ValueChange));
+            assert!(matches!(&down.cues[..], [cue] if cue.trigger() == CueTrigger::ValueChange));
             assert!(up.cues.is_empty());
             let [down, commit, up] = &typed[..] else {
                 panic!("expected native key and text commit")
             };
             assert!(down.response.accepts_text && commit.response.consumed);
             assert!(down.cues.is_empty() && up.cues.is_empty());
-            assert!(matches!(&commit.cues[..], [cue] if cue.trigger == CueTrigger::ValueChange));
+            assert!(matches!(&commit.cues[..], [cue] if cue.trigger() == CueTrigger::ValueChange));
             let [down, up] = &escape[..] else {
                 panic!("expected Escape down/up")
             };
             assert!(down.response.consumed);
             assert!(
-                matches!(&down.cues[..], [edit, cancel] if edit.trigger == CueTrigger::ValueChange && cancel.trigger == CueTrigger::Cancel)
+                matches!(&down.cues[..], [edit, cancel] if edit.trigger() == CueTrigger::ValueChange && cancel.trigger() == CueTrigger::Cancel)
             );
             assert!(up.cues.is_empty());
             let observed = [backspace, typed, escape];

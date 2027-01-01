@@ -507,11 +507,11 @@ fn retained_child_gets_first_refusal_then_bubbles_only_residual() {
             assert!(response.consumed);
         }
     }
-    let source = fret_core::ScrollSourceId {
-        device: fret_core::InputDeviceId(55),
-        pointer: id,
-        sequence: fret_core::PhysicalSequenceId(11),
-    };
+    let source = fret_core::ScrollSourceId::new(
+        fret_core::InputDeviceId(55),
+        id,
+        fret_core::PhysicalSequenceId(11),
+    );
     for (phase, dy) in [
         (ScrollPhase::Started, 8.),
         (ScrollPhase::Moved, -5.),
@@ -520,13 +520,7 @@ fn retained_child_gets_first_refusal_then_bubbles_only_residual() {
         let event = pad(dy, phase);
         let mut response = ui.tree.dispatch_scroll_sample(
             root,
-            fret_core::ScrollSample {
-                source,
-                phase,
-                point,
-                delta: [0., dy],
-                time_ns: 10,
-            },
+            fret_core::ScrollSample::new(source, phase, [0., dy], point, 10),
         );
         let Some(TextGesture::Scroll(delta)) =
             bridge.route(&mut ui, &event, &mut response, &mut target)

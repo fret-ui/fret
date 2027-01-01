@@ -458,7 +458,7 @@ fn row_menu_retires_on_mutation(collection: Collection, mutation: Mutation) {
     assert_eq!(
         ui.tree
             .pointer_capture(PointerId::Mouse)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(entry)
     );
 
@@ -997,7 +997,7 @@ fn hiding_a_form_tab_revokes_its_live_scrub_before_pointer_release() {
     assert_eq!(
         ui.tree
             .pointer_capture(PointerId::Mouse)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(handle)
     );
     assert!(
@@ -1235,7 +1235,7 @@ fn exercise_floating_pane(redock: bool) {
     assert_eq!(
         ui.tree
             .pointer_capture(PointerId::Mouse)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(handle)
     );
     assert!(

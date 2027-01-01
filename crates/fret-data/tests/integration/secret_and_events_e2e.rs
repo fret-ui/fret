@@ -436,9 +436,9 @@ export component Main() {
     let pw_binding = mounted
         .node_write_binding(pw_input, "value")
         .expect("secret two-way binding must exist");
-    assert_eq!(store.privacy(pw_binding.path), Some(PathPrivacy::Secret));
+    assert_eq!(store.privacy(pw_binding.path()), Some(PathPrivacy::Secret));
     assert!(
-        store.public_value(pw_binding.path).is_none(),
+        store.public_value(pw_binding.path()).is_none(),
         "secret state slot must never be visible via public_value"
     );
 

@@ -205,12 +205,7 @@ impl ImeProxy {
     }
 
     fn context(&self, root: NodeId) -> InputContext<'static> {
-        InputContext {
-            surface: root,
-            seat: self.seat,
-            device: InputDeviceId::DEFAULT,
-            hit_filter: None,
-        }
+        InputContext::new(root, self.seat, InputDeviceId::DEFAULT)
     }
 
     /// Routes a BrowserKeyDown::Dispatch event or its key release to this proxy's seat.

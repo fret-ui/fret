@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use fret_core::{
-    CueId, CueTrigger, DirtyFlags, HapticKind, NodeId, NodeKind, NodeStyle, PseudoState, SeatId,
-    TreeError, UiTree,
+    CueId, CueTrigger, DirtyFlags, NodeId, NodeKind, NodeStyle, PseudoState, SeatId, TreeError,
+    UiTree,
     behaviors::{FocusRecovery, Layer, LayerKind},
     input::CueSpec,
     layout::{LayoutPass, Length, ViewportMetrics},
@@ -158,11 +158,7 @@ fn remove_children_recovers_focus_once_outside_the_entire_batch() {
         tree.set_cue(
             id,
             CueTrigger::Focus,
-            Some(CueSpec {
-                cue: CueId("focus".into()),
-                haptic: HapticKind::None,
-                param: None,
-            }),
+            Some(CueSpec::new(CueId("focus".into()))),
         );
     }
     tree.set_text_input(first, Some(Default::default()));
@@ -174,7 +170,9 @@ fn remove_children_recovers_focus_once_outside_the_entire_batch() {
             .contains(PseudoState::FOCUS_WITHIN)
     );
     assert_eq!(
-        tree.drain_cues().map(|cue| cue.source).collect::<Vec<_>>(),
+        tree.drain_cues()
+            .map(|cue| cue.source())
+            .collect::<Vec<_>>(),
         [first]
     );
 
@@ -188,7 +186,9 @@ fn remove_children_recovers_focus_once_outside_the_entire_batch() {
             .contains(PseudoState::FOCUS_WITHIN)
     );
     assert_eq!(
-        tree.drain_cues().map(|cue| cue.source).collect::<Vec<_>>(),
+        tree.drain_cues()
+            .map(|cue| cue.source())
+            .collect::<Vec<_>>(),
         [external]
     );
     tree.clear_focus_for_seat(SeatId::PRIMARY);

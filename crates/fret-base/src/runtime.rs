@@ -2547,15 +2547,9 @@ impl BaseRuntime {
                 .find_map(|node| tree.layer_command_context(node, seat).cloned())
         };
         let event = EventKind::named(action);
-        let input = AuthoredEventInput {
-            payload,
-            source_kind: source,
-            seat,
-            surface: tree.surface_origin(surface),
-            tx,
-            point: None,
-            command_context,
-        };
+        let input = AuthoredEventInput::new(source, seat, tree.surface_origin(surface), tx)
+            .with_payload(payload)
+            .with_command_context(command_context);
         let queued = match receipt {
             Some(receipt) => route.dispatch_after_edit(tree, owner, target, &event, input, receipt),
             None => route.dispatch(tree, owner, target, &event, input),
@@ -2631,8 +2625,8 @@ fn local_toggle_port_is_true(store: &DataStore, port: &crate::ValuePort) -> bool
     let crate::ValuePort::TwoWay { write, .. } = port else {
         return false;
     };
-    store.origin(write.path) == Some(fret_data::PathOrigin::Local)
-        && store.public_value(write.path) == Some(&UiValue::Bool(true))
+    store.origin(write.path()) == Some(fret_data::PathOrigin::Local)
+        && store.public_value(write.path()) == Some(&UiValue::Bool(true))
 }
 
 fn reset_local_toggle_port(store: &mut DataStore, port: &crate::ValuePort) -> bool {
@@ -2642,7 +2636,7 @@ fn reset_local_toggle_port(store: &mut DataStore, port: &crate::ValuePort) -> bo
     if !local_toggle_port_is_true(store, port) {
         return false;
     }
-    store.set(write.path, UiValue::Bool(false))
+    store.set(write.path(), UiValue::Bool(false))
 }
 
 impl BaseRuntime {

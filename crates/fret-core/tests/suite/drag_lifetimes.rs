@@ -38,7 +38,7 @@ fn start_transfer(tree: &mut UiTree, root: NodeId, key: PointerSequenceKey) {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event.delivery, GestureDelivery::Begin { .. }))
+            .any(|event| matches!(event.delivery(), GestureDelivery::Begin { .. }))
     );
     assert!(tree.transfer_drag(key).is_some());
 }
@@ -58,9 +58,9 @@ fn cancelling_one_physical_transfer_leaves_the_other_deliverable() {
     receiver.set_drop_target(target, Some(DropTarget::new(TRANSFER_KIND)));
     for key in [first, second] {
         let (handoff, drag) = origin.take_transfer_drag(key).unwrap();
-        assert_eq!(handoff.source, origin.occupant_id(source).unwrap());
+        assert_eq!(handoff.source(), origin.occupant_id(source).unwrap());
         assert_eq!(
-            (handoff.device, handoff.pointer, handoff.sequence),
+            (handoff.device(), handoff.pointer(), handoff.sequence()),
             (key.device, key.pointer, key.sequence)
         );
         receiver
@@ -124,11 +124,11 @@ fn cancelling_one_physical_transfer_leaves_the_other_deliverable() {
     assert!(!origin.drag_source_active(source));
     let mut actions = origin.drain_actions();
     assert!(
-        matches!(actions.next(), Some(UiAction::DragCancel { payload, .. }) if payload.handles.as_slice() == HANDLES)
+        matches!(actions.next(), Some(UiAction::DragCancel { payload, .. }) if payload.handles().as_slice() == HANDLES)
     );
     assert!(
         matches!(actions.next(), Some(UiAction::DragEnd { payload, destination, .. })
-        if payload.handles.as_slice() == HANDLES && destination.target == target)
+        if payload.handles().as_slice() == HANDLES && destination.target() == target)
     );
     assert!(actions.next().is_none());
 }
@@ -168,7 +168,7 @@ fn retiring_a_surface_settles_its_handoff_and_collecting_press() {
     let mut actions = origin.drain_actions();
     assert!(matches!(
         actions.next(),
-        Some(UiAction::DragCancel { payload, .. }) if payload.handles.as_slice() == HANDLES
+        Some(UiAction::DragCancel { payload, .. }) if payload.handles().as_slice() == HANDLES
     ));
     assert!(actions.next().is_none());
 }

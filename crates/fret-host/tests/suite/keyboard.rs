@@ -25,21 +25,17 @@ fn native_keys_type_printable_text_after_commands_and_outside_preedit() {
     tree.set_text_input(root, Some(Default::default()));
     tree.set_focus(Some(root));
     let shortcut = ActionId(1);
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke {
-            physical_key: None,
-            key: KeyCode::Character("k".into()),
-            modifiers: Modifiers::default(),
-        }),
-        context: None,
-        action: shortcut,
-        layer: 0,
-        allow_in_text_input: true,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(
+        KeyBinding::new(
+            KeyChord::single(KeyStroke {
+                physical_key: None,
+                key: KeyCode::Character("k".into()),
+                modifiers: Modifiers::default(),
+            }),
+            shortcut,
+        )
+        .with_allow_in_text_input(true),
+    );
 
     let plain = Modifiers::default();
     let mut route = |tree: &mut UiTree, key: Key, text: &str, modifiers, is_synthetic, state| {
@@ -167,17 +163,8 @@ fn physical_primary_shortcuts_work_on_non_latin_layouts_and_shift_case_matches()
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let mut bind = |key, action| {
-        tree.keymap_mut().bind(KeyBinding {
-            when: None,
-            args: None,
-            chord: KeyChord::single(key),
-            context: None,
-            action: ActionId(action),
-            layer: 0,
-            allow_in_text_input: false,
-            repeat: false,
-            route: Default::default(),
-        });
+        tree.keymap_mut()
+            .bind(KeyBinding::new(KeyChord::single(key), ActionId(action)));
     };
     let ctrl_shift = Modifiers {
         ctrl: true,
@@ -229,17 +216,10 @@ fn modified_dead_key_uses_unmodified_ascii_for_shortcuts_without_committing() {
         ctrl: true,
         ..Default::default()
     };
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke::logical(KeyCode::Character("`".into()), ctrl)),
-        context: None,
-        action: ActionId(7),
-        layer: 0,
-        allow_in_text_input: false,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::single(KeyStroke::logical(KeyCode::Character("`".into()), ctrl)),
+        ActionId(7),
+    ));
     NativeKey::new(&Key::Dead(Some('ˋ')), ElementState::Pressed, ctrl)
         .with_layout(
             Some(Key::Character("`".into())),

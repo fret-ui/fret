@@ -101,13 +101,10 @@ fn capture_edge_scroll_target_override_scrolls_hovered_column_with_zero_alloc_an
         Default::default(),
     );
     assert!(
-        tree.capture_pointer(CaptureRequest::controller_pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: item_a,
-            button: PointerButton::Primary,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::controller_pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, item_a)
+                .with_cancel_on_escape(true)
+        ))
     );
 
     // Move into Column B's bottom edge band (x = 220, y = 190).
@@ -262,13 +259,10 @@ fn capture_edge_scroll_override_retires_lease_on_hide_remove_recycle_and_reparen
         Default::default(),
     );
     assert!(
-        tree.capture_pointer(CaptureRequest::controller_pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: item_a,
-            button: PointerButton::Primary,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::controller_pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, item_a)
+                .with_cancel_on_escape(true)
+        ))
     );
     let _ = tree.dispatch(
         root,
@@ -477,13 +471,10 @@ fn surface_edge_scroll_wake_demand_is_isolated_per_surface() {
         Default::default(),
     );
     assert!(
-        tree.capture_pointer(CaptureRequest::controller_pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: item_a,
-            button: PointerButton::Primary,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::controller_pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, item_a)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert!(tree.set_capture_edge_scroll_target(
         InputDeviceId::DEFAULT,
@@ -502,13 +493,10 @@ fn surface_edge_scroll_wake_demand_is_isolated_per_surface() {
         Default::default(),
     );
     assert!(
-        tree.capture_pointer(CaptureRequest::controller_pointer(PointerCapture {
-            id: PointerId::Touch(1),
-            target: item_b,
-            button: PointerButton::Primary,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::controller_pointer(
+            PointerCapture::new(PointerId::Touch(1), PointerButton::Primary, item_b)
+                .with_cancel_on_escape(true)
+        ))
     );
     let _ = tree.dispatch(
         surface_b,

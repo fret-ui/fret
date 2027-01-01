@@ -22,17 +22,15 @@ fn begin(arena: &mut GestureArena, key: PointerSequenceKey) -> GestureId {
 }
 
 fn candidate(spec: GestureSpec, depth: usize) -> GestureRegistration {
-    GestureRegistration {
-        owner: OwnerStamp {
+    GestureRegistration::new(
+        OwnerStamp {
             node: NodeId::default(),
             occupant: OccupantEpoch::INITIAL,
             registration_gen: 7,
         },
         spec,
         depth,
-        immediate: false,
-        strict_tap: false,
-    }
+    )
 }
 
 fn project(_: OwnerStamp, from: [f32; 2], to: [f32; 2]) -> Option<[f32; 2]> {
@@ -72,7 +70,7 @@ fn single_axis_scroll_requires_dominance_and_two_axis_scroll_accepts_diagonals()
         assert_eq!(
             events
                 .iter()
-                .any(|event| matches!(event.delivery, GestureDelivery::Begin { .. })),
+                .any(|event| matches!(event.delivery(), GestureDelivery::Begin { .. })),
             claims
         );
     }
@@ -110,15 +108,15 @@ fn one_winner_cancels_then_begins_in_depth_and_registration_order() {
         let [x, y] = difference(from, to);
         Some([-y, x])
     });
-    assert_eq!(events.last().unwrap().candidate, winner);
+    assert_eq!(events.last().unwrap().candidate(), winner);
     assert_eq!(
-        events.last().unwrap().delivery,
+        events.last().unwrap().delivery(),
         GestureDelivery::Begin { delta: [0.0, 8.0] }
     );
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event.delivery, GestureDelivery::Begin { .. }))
+            .filter(|event| matches!(event.delivery(), GestureDelivery::Begin { .. }))
             .count(),
         1
     );
@@ -126,7 +124,8 @@ fn one_winner_cancels_then_begins_in_depth_and_registration_order() {
         assert!(
             events[..events.len() - 1]
                 .iter()
-                .any(|event| event.candidate == loser && event.delivery == GestureDelivery::Cancel)
+                .any(|event| event.candidate() == loser
+                    && event.delivery() == GestureDelivery::Cancel)
         );
         assert_eq!(
             arena.candidate_state(id, loser),
@@ -136,14 +135,14 @@ fn one_winner_cancels_then_begins_in_depth_and_registration_order() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| event.delivery == GestureDelivery::SuppressClick)
+            .filter(|event| event.delivery() == GestureDelivery::SuppressClick)
             .count(),
         1
     );
     assert_eq!(arena.advance(id, [16.0, 0.0], 20, project).len(), 1);
     let terminal = arena.release(id, [16.0, 0.0], 30, true);
     assert_eq!(terminal.len(), 1);
-    assert_eq!(terminal[0].delivery, GestureDelivery::End);
+    assert_eq!(terminal[0].delivery(), GestureDelivery::End);
     assert!(arena.release(id, [16.0, 0.0], 30, true).is_empty());
     assert_eq!(arena.sequence(id).unwrap().phase, SequencePhase::Ended);
 }
@@ -176,7 +175,7 @@ fn surface_slop_and_local_axis_are_independent() {
             .advance(id, [8.0, 0.0], 3, project)
             .last()
             .unwrap()
-            .delivery,
+            .delivery(),
         GestureDelivery::Begin { delta: [0.0, 2.0] }
     );
 }
@@ -186,13 +185,12 @@ fn strict_tap_remembers_peak_and_hold_uses_injected_time() {
     let mut arena = GestureArena::default();
     let press = key(2, PointerButton::Primary, 11);
     let id = begin(&mut arena, press);
-    let mut tap = candidate(GestureSpec::Tap, 1);
-    tap.strict_tap = true;
+    let tap = candidate(GestureSpec::Tap, 1).with_strict_tap(true);
     arena.register(id, tap).unwrap();
     let _ = arena.seal(id);
     let events = arena.advance(id, [20.0, 0.0], 10, project);
-    assert_eq!(events[0].delivery, GestureDelivery::Cancel);
-    assert_eq!(events[1].delivery, GestureDelivery::SuppressClick);
+    assert_eq!(events[0].delivery(), GestureDelivery::Cancel);
+    assert_eq!(events[1].delivery(), GestureDelivery::SuppressClick);
     let _ = arena.advance(id, [0.0; 2], 20, project);
     assert!(arena.release(id, [0.0; 2], 30, true).is_empty());
     assert_eq!(arena.sequence(id).unwrap().max_excursion, 20.0);
@@ -220,7 +218,7 @@ fn strict_tap_remembers_peak_and_hold_uses_injected_time() {
             .advance(hold, [0.0; 2], 30_000_000, project)
             .last()
             .unwrap()
-            .delivery,
+            .delivery(),
         GestureDelivery::Begin { delta: [0.0; 2] }
     );
 }
@@ -229,25 +227,24 @@ fn strict_tap_remembers_peak_and_hold_uses_injected_time() {
 fn rejecting_a_strict_tap_keeps_an_eligible_wide_tap_pending() {
     let mut arena = GestureArena::default();
     let id = begin(&mut arena, key(2, PointerButton::Primary, 11));
-    let mut strict = candidate(GestureSpec::Tap, 2);
-    strict.strict_tap = true;
+    let strict = candidate(GestureSpec::Tap, 2).with_strict_tap(true);
     let strict_id = arena.register(id, strict).unwrap();
     let wide_id = arena.register(id, candidate(GestureSpec::Tap, 1)).unwrap();
     assert!(arena.seal(id).is_empty());
 
     let events = arena.advance(id, [20.0, 0.0], 10, project);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].candidate, strict_id);
-    assert_eq!(events[0].delivery, GestureDelivery::Cancel);
+    assert_eq!(events[0].candidate(), strict_id);
+    assert_eq!(events[0].delivery(), GestureDelivery::Cancel);
     assert!(arena.advance(id, [0.0; 2], 20, project).is_empty());
     let events = arena.release(id, [0.0; 2], 30, true);
     assert_eq!(events.len(), 2);
-    assert!(events.iter().all(|event| event.candidate == wide_id));
+    assert!(events.iter().all(|event| event.candidate() == wide_id));
     assert_eq!(
-        events[0].delivery,
+        events[0].delivery(),
         GestureDelivery::Begin { delta: [0.0; 2] }
     );
-    assert_eq!(events[1].delivery, GestureDelivery::End);
+    assert_eq!(events[1].delivery(), GestureDelivery::End);
     assert_eq!(arena.sequence(id).unwrap().max_excursion, 20.0);
 }
 
@@ -274,17 +271,15 @@ fn retiring_one_pending_candidate_preserves_the_other_candidate() {
     let mut register = |node, depth| {
         tree.register_gesture_candidate(
             id,
-            GestureRegistration {
-                owner: OwnerStamp {
+            GestureRegistration::new(
+                OwnerStamp {
                     node,
                     occupant: tree.occupant_epoch(node).unwrap(),
                     registration_gen: 0,
                 },
-                spec: GestureSpec::FreeDrag { slop: 5.0 },
+                GestureSpec::FreeDrag { slop: 5.0 },
                 depth,
-                immediate: false,
-                strict_tap: false,
-            },
+            ),
         )
         .unwrap()
     };
@@ -298,9 +293,9 @@ fn retiring_one_pending_candidate_preserves_the_other_candidate() {
     );
     assert_eq!(tree.cancel_gestures_for_occupant(retired), 0);
     let events = tree.advance_pointer_sequence(press, [30.0, 10.0], 1);
-    assert_eq!(events.last().unwrap().candidate, remaining);
+    assert_eq!(events.last().unwrap().candidate(), remaining);
     assert_eq!(
-        events.last().unwrap().delivery,
+        events.last().unwrap().delivery(),
         GestureDelivery::Begin { delta: [20.0, 0.0] }
     );
 }

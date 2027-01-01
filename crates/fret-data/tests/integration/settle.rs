@@ -256,10 +256,7 @@ fn with_edit<R>(
 ) -> R {
     let mut tree = fret_core::UiTree::new();
     let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
-    let surface = fret_core::SurfaceOrigin {
-        tree: tree.id(),
-        root,
-    };
+    let surface = fret_core::SurfaceOrigin::new(tree.id(), root);
     let tx = TransactionId(42);
     let action = UiAction::SetPath {
         path: DataStore::new().path("value"),

@@ -101,7 +101,8 @@ export component Main() {
     let editor = tree.children(body)[1];
     let [draft, backing] = <[NodeId; 2]>::try_from(tree.children(editor)).unwrap();
     let nodes = [editor, draft, backing].map(|node| tree.occupant_id(node).unwrap());
-    let paths = [draft, backing].map(|node| mount.node_write_binding(node, "value").unwrap().path);
+    let paths =
+        [draft, backing].map(|node| mount.node_write_binding(node, "value").unwrap().path());
     for (path, text) in paths
         .into_iter()
         .zip(["Edited local state", "Edited backing slot"])
@@ -153,7 +154,10 @@ export component Main() {
         .zip(paths)
         .zip(["Edited local state", "Edited backing slot"])
     {
-        assert_eq!(mount.node_write_binding(node, "value").unwrap().path, path);
+        assert_eq!(
+            mount.node_write_binding(node, "value").unwrap().path(),
+            path
+        );
         assert_eq!(store.public_value(path), Some(&UiValue::from(text)));
     }
 }
@@ -179,7 +183,7 @@ export component Main() {
     let panel = mount.named_node("panel").unwrap();
     let editor = tree.children(panel)[0];
     let occupant = tree.occupant_id(editor).unwrap();
-    let path = mount.node_write_binding(editor, "value").unwrap().path;
+    let path = mount.node_write_binding(editor, "value").unwrap().path();
     assert!(store.set(path, "saved".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert!(tree.set_focus_in(mount.root(), editor));
@@ -213,7 +217,10 @@ export component Main() {
     let [first, second] = <[NodeId; 2]>::try_from(tree.children(panel)).unwrap();
     assert_eq!(first, editor);
     assert!(occupant.is_live_in(&tree));
-    assert_eq!(mount.node_write_binding(first, "value").unwrap().path, path);
+    assert_eq!(
+        mount.node_write_binding(first, "value").unwrap().path(),
+        path
+    );
     assert_eq!(store.public_value(path), Some(&UiValue::from("saved")));
     assert_eq!(tree.focused(), Some(first));
     assert_eq!(tree.marked_range_utf16(first), Some(mark));

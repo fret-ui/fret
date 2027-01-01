@@ -157,7 +157,7 @@ fn streamed_controls_keep_draft_capture_focus_and_semantics_until_completion() {
         .edit_key()
         .unwrap();
     let mut budget = scene.budget().unwrap();
-    assert_eq!(captured.target, thumb);
+    assert_eq!(captured.target(), thumb);
     assert!(budget > 3200.0);
     assert_margin(&scene, budget);
 

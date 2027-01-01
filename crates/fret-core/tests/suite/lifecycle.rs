@@ -37,13 +37,7 @@ fn editing_overlay(
     tree.set_text_input(editor, Some(TextEditConfig::default()));
     tree.set_write_bindings(
         editor,
-        &[(
-            "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit: policy,
-            },
-        )],
+        &[("value".into(), WriteBinding::new(PathId(7), policy))],
     );
     assert!(tree.set_focus_in(surface, anchor));
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -257,19 +251,13 @@ fn opening_a_modal_retires_blocked_captures_without_touching_another_surface() {
     let mut tree = UiTree::new();
     let [first, second] = [(); 2].map(|()| tree.spawn(NodeKind::Box, NodeStyle::default()));
     let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let first_capture = PointerCapture {
-        id: PointerId::Mouse,
-        target: first,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
-    let second_capture = PointerCapture {
-        id: PointerId::Ray(1),
-        target: second,
-        pointer_lock: false,
-        ..first_capture
-    };
+    let first_capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, first)
+        .with_pointer_lock(true)
+        .with_cancel_on_escape(true);
+    let second_capture = first_capture
+        .with_id(PointerId::Ray(1))
+        .with_target(second)
+        .with_pointer_lock(false);
     assert!(tree.capture_pointer(CaptureRequest::pointer(first_capture)));
     assert!(tree.capture_pointer(CaptureRequest::pointer(second_capture)));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
@@ -280,10 +268,10 @@ fn opening_a_modal_retires_blocked_captures_without_touching_another_surface() {
     ))
     .unwrap();
     assert_eq!(tree.focused(), Some(modal));
-    assert_eq!(tree.pointer_capture(first_capture.id), None);
+    assert_eq!(tree.pointer_capture(first_capture.id()), None);
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
     assert_eq!(
-        tree.pointer_capture(second_capture.id),
+        tree.pointer_capture(second_capture.id()),
         Some(second_capture)
     );
 }
@@ -307,25 +295,17 @@ fn reparent_into_read_only_cancels_an_edit_capture_but_preserves_focus_and_selec
     tree.set_text_selectable(editor, true);
     assert!(tree.set_focus_in(surface, editor));
     assert!(tree.paste_text(surface, " draft", ChangeSource::Keyboard));
-    let capture = PointerCapture {
-        id: PointerId::Mouse,
-        target: editor,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
-    let view_capture = PointerCapture {
-        id: PointerId::Ray(1),
-        pointer_lock: false,
-        ..capture
-    };
+    let capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, editor)
+        .with_pointer_lock(true)
+        .with_cancel_on_escape(true);
+    let view_capture = capture.with_id(PointerId::Ray(1)).with_pointer_lock(false);
     assert!(tree.capture_pointer(CaptureRequest::edit(capture)));
     assert!(tree.capture_pointer(CaptureRequest::pointer(view_capture)));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     tree.append_child(readonly, editor).unwrap();
-    assert_eq!(tree.pointer_capture(capture.id), None);
+    assert_eq!(tree.pointer_capture(capture.id()), None);
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
-    assert_eq!(tree.pointer_capture(view_capture.id), Some(view_capture));
+    assert_eq!(tree.pointer_capture(view_capture.id()), Some(view_capture));
     assert_eq!(tree.focused(), Some(editor));
     assert!(!tree.is_text_editing(editor));
     assert!(tree.set_text_selection_utf16(editor, [0, 8]));
@@ -411,7 +391,7 @@ fn check_interrupted_scroll(released: bool, modal: bool) {
     assert!(!tree.tick_animations(0.04));
     assert_eq!(tree.scroll_offset(scroller), offset);
     if !released && !modal {
-        assert_eq!(tree.pointer_capture(touch).unwrap().target, scroller);
+        assert_eq!(tree.pointer_capture(touch).unwrap().target(), scroller);
         let _ = tree.dispatch(
             root,
             PointerPhase::Move([0.0, -10.0]).at(touch, [8.0, 10.0]),

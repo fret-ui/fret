@@ -1021,11 +1021,7 @@ impl MountedBundle {
                 .then_some(kind)
         })
         .unwrap_or_default();
-        Some(CueSpec {
-            cue,
-            haptic,
-            param: None,
-        })
+        Some(CueSpec::new(cue).with_haptic(haptic))
     }
 }
 

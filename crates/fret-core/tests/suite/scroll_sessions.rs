@@ -40,11 +40,11 @@ fn layout(tree: &mut UiTree) {
 }
 
 fn source(device: u64) -> ScrollSourceId {
-    ScrollSourceId {
-        device: InputDeviceId(device),
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(1),
-    }
+    ScrollSourceId::new(
+        InputDeviceId(device),
+        PointerId::Mouse,
+        PhysicalSequenceId(1),
+    )
 }
 
 fn scroll(
@@ -57,13 +57,7 @@ fn scroll(
 ) -> InputResponse {
     tree.dispatch_scroll_sample(
         root,
-        ScrollSample {
-            source,
-            phase,
-            delta,
-            point: [20.0; 2],
-            time_ns,
-        },
+        ScrollSample::new(source, phase, delta, [20.0; 2], time_ns),
     )
 }
 
@@ -84,7 +78,7 @@ fn reassigning_the_device_retires_scroll_until_a_fresh_start() {
         let (mut tree, root) = page();
         layout(&mut tree);
         let first = source(3);
-        tree.set_pointer_device_seat(first.device, SeatId(2));
+        tree.set_pointer_device_seat(first.device(), SeatId(2));
         let route = |tree: &mut UiTree, source: ScrollSourceId, phase, time| {
             if keyed {
                 scroll(tree, root, source, phase, [0.0, 20.0], time)
@@ -92,10 +86,10 @@ fn reassigning_the_device_retires_scroll_until_a_fresh_start() {
                 tree.dispatch_with_pointer_options(
                     root,
                     PointerPhase::TrackpadScroll([0.0, 20.0], Modifiers::default(), phase)
-                        .at(source.pointer, [20.0; 2]),
+                        .at(source.pointer(), [20.0; 2]),
                     Default::default(),
                     PointerDispatchOptions::default()
-                        .with(|options| options.device = Some(source.device)),
+                        .with(|options| options.device = Some(source.device())),
                 )
             }
         };
@@ -104,16 +98,16 @@ fn reassigning_the_device_retires_scroll_until_a_fresh_start() {
         assert_eq!(initial.seat, SeatId(2));
         assert_eq!(tree.scroll_offset(root), [0.0, 20.0]);
 
-        tree.set_pointer_device_seat(first.device, SeatId(3));
+        tree.set_pointer_device_seat(first.device(), SeatId(3));
         let tail = route(&mut tree, first, ScrollPhase::Moved, 2);
         assert_eq!(tail.verdict, InputRoutingVerdict::CleanupOnly);
-        assert_eq!((tail.seat, tail.pointer_device), (SeatId(3), first.device));
+        assert_eq!(
+            (tail.seat, tail.pointer_device),
+            (SeatId(3), first.device())
+        );
         assert_eq!(tree.scroll_offset(root), [0.0, 20.0]);
 
-        let next = ScrollSourceId {
-            sequence: PhysicalSequenceId(2),
-            ..first
-        };
+        let next = first.with_sequence(PhysicalSequenceId(2));
         let fresh = route(&mut tree, next, ScrollPhase::Started, 3);
         assert!(fresh.consumed);
         assert_eq!(fresh.seat, SeatId(3));
@@ -278,11 +272,11 @@ fn retired_tail_does_not_clobber_or_leak_into_another_device_session() {
 fn mouse_cancel_cannot_reach_a_keyed_scroll_with_default_ids() {
     let (mut tree, root) = page();
     layout(&mut tree);
-    let source = ScrollSourceId {
-        device: InputDeviceId::DEFAULT,
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(0),
-    };
+    let source = ScrollSourceId::new(
+        InputDeviceId::DEFAULT,
+        PointerId::Mouse,
+        PhysicalSequenceId(0),
+    );
     assert!(
         scroll(
             &mut tree,
@@ -402,7 +396,7 @@ fn numeric_wheel_edit_uses_the_wheel_seat_outside_another_seats_pointer_trap() {
     assert_ne!(tree.hit_test(root, [20.0; 2]), Some(number));
     let mouse = source(42);
     let seat = SeatId(2);
-    tree.set_pointer_device_seat(mouse.device, seat);
+    tree.set_pointer_device_seat(mouse.device(), seat);
     tree.set_number_wheel_candidate(root, Some(number));
     let response = scroll(&mut tree, root, mouse, ScrollPhase::Started, [0.0, 10.0], 0);
     assert_eq!((response.target, response.seat), (Some(number), seat));
@@ -420,20 +414,14 @@ fn duplicate_and_controller_consumed_precision_wheel_samples_keep_the_source_sea
     layout(&mut tree);
     let mouse = source(42);
     let seat = SeatId(2);
-    tree.set_pointer_device_seat(mouse.device, seat);
-    let start = ScrollSample {
-        source: mouse,
-        phase: ScrollPhase::Started,
-        delta: [0.0, 10.0],
-        point: [20.0; 2],
-        time_ns: 0,
-    };
+    tree.set_pointer_device_seat(mouse.device(), seat);
+    let start = ScrollSample::new(mouse, ScrollPhase::Started, [0.0, 10.0], [20.0; 2], 0);
     assert!(tree.dispatch_scroll_sample(root, start).consumed);
     let duplicate = tree.dispatch_scroll_sample(root, start);
     assert_eq!(duplicate.verdict, InputRoutingVerdict::CleanupOnly);
     assert_eq!(
         (duplicate.seat, duplicate.pointer_device),
-        (seat, mouse.device)
+        (seat, mouse.device())
     );
     assert_eq!(
         tree.last_routing_verdict_for(root, seat),
@@ -441,11 +429,7 @@ fn duplicate_and_controller_consumed_precision_wheel_samples_keep_the_source_sea
     );
     let handled = tree.dispatch_scroll_sample_with(
         root,
-        ScrollSample {
-            phase: ScrollPhase::Moved,
-            time_ns: 1,
-            ..start
-        },
+        start.with_phase(ScrollPhase::Moved).with_time_ns(1),
         Default::default(),
         Default::default(),
         |_, _| {
@@ -456,7 +440,10 @@ fn duplicate_and_controller_consumed_precision_wheel_samples_keep_the_source_sea
         },
     );
     assert_eq!(handled.verdict, InputRoutingVerdict::ConsumedByUi);
-    assert_eq!((handled.seat, handled.pointer_device), (seat, mouse.device));
+    assert_eq!(
+        (handled.seat, handled.pointer_device),
+        (seat, mouse.device())
+    );
     assert_eq!(tree.last_routing_verdict_for(root, SeatId::PRIMARY), None);
     assert_eq!(tree.scroll_offset(root), [0.0, 10.0]);
 }
@@ -469,40 +456,29 @@ fn number_wheel_claim_respects_existing_routes_and_expires_on_retirement() {
         .spawn_child(content, NodeKind::Box, sized(80.0, 40.0))
         .unwrap();
     layout(&mut tree);
-    let direct = ScrollSample {
-        source: source(1),
-        phase: ScrollPhase::Started,
-        delta: [0.0, 10.0],
-        point: [20.0, 20.0],
-        time_ns: 0,
-    };
+    let direct = ScrollSample::new(
+        source(1),
+        ScrollPhase::Started,
+        [0.0, 10.0],
+        [20.0, 20.0],
+        0,
+    );
     assert_eq!(
         tree.dispatch_scroll_sample(root, direct).target,
         Some(number)
     );
     tree.set_number_wheel_candidate(root, Some(number));
-    let moved = ScrollSample {
-        phase: ScrollPhase::Moved,
-        time_ns: 1,
-        ..direct
-    };
+    let moved = direct.with_phase(ScrollPhase::Moved).with_time_ns(1);
     assert_eq!(tree.dispatch_scroll_sample(root, moved).target, Some(root));
     assert_eq!(tree.take_number_wheel_sample(root), None);
     assert_eq!(tree.scroll_offset(root), [0.0, 20.0]);
 
     tree.set_capture_rules(
         root,
-        &[CaptureRule {
-            events: CaptureIntercept::WHEEL,
-            stop: true,
-            action: None,
-        }],
+        &[CaptureRule::new(CaptureIntercept::WHEEL).with_stop(true)],
     );
     tree.set_number_wheel_candidate(root, Some(number));
-    let intercepted = ScrollSample {
-        source: source(3),
-        ..direct
-    };
+    let intercepted = direct.with_source(source(3));
     assert_eq!(
         tree.dispatch_scroll_sample(root, intercepted).verdict,
         InputRoutingVerdict::Capture
@@ -511,11 +487,7 @@ fn number_wheel_claim_respects_existing_routes_and_expires_on_retirement() {
     assert_eq!(tree.scroll_offset(root), [0.0, 20.0]);
     tree.set_capture_rules(root, &[]);
 
-    let other = ScrollSample {
-        source: source(2),
-        time_ns: 2,
-        ..direct
-    };
+    let other = direct.with_source(source(2)).with_time_ns(2);
     tree.set_number_wheel_candidate(root, Some(number));
     assert_eq!(
         tree.dispatch_scroll_sample(root, other).target,
@@ -523,11 +495,7 @@ fn number_wheel_claim_respects_existing_routes_and_expires_on_retirement() {
     );
     assert_eq!(tree.take_number_wheel_sample(root), Some(number));
     assert_eq!(tree.take_number_wheel_sample(root), None);
-    let outside = ScrollSample {
-        point: [90.0, 90.0],
-        source: other.source,
-        ..moved
-    };
+    let outside = moved.with_point([90.0, 90.0]).with_source(other.source());
     assert_eq!(
         tree.dispatch_scroll_sample(root, outside).target,
         Some(number)
@@ -537,7 +505,7 @@ fn number_wheel_claim_respects_existing_routes_and_expires_on_retirement() {
 
     tree.retire_occupant(number).unwrap();
     assert_eq!(
-        tree.scroll_session_state(root, other.source),
+        tree.scroll_session_state(root, other.source()),
         Some(ScrollSessionState::RetiredTail)
     );
     assert_eq!(
@@ -688,20 +656,18 @@ fn explicit_pan_uses_its_seat_and_rejects_a_conflicting_device_mapping() {
     let a = SeatId::PRIMARY;
     let b = SeatId(2);
     let device = InputDeviceId(11);
-    let candidate = GestureRegistration {
-        owner: OwnerStamp {
+    let candidate = GestureRegistration::new(
+        OwnerStamp {
             node: root,
             occupant: tree.occupant_epoch(root).unwrap(),
             registration_gen: 0,
         },
-        spec: GestureSpec::ScrollPan {
+        GestureSpec::ScrollPan {
             horizontal: false,
             vertical: true,
         },
-        depth: 0,
-        immediate: false,
-        strict_tap: false,
-    };
+        0,
+    );
     let start = |tree: &mut UiTree, seat, serial| {
         let key = PointerSequenceKey {
             device,

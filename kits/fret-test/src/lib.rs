@@ -1097,7 +1097,7 @@ impl FretTester {
             return Err(TestError::Missed {
                 node: target,
                 point: start,
-                hit: Some(capture.target),
+                hit: Some(capture.target()),
             });
         }
         if check {

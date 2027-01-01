@@ -333,11 +333,7 @@ fn closing_a_placed_menu_cancels_its_entrance_and_rearms_it_for_reopen() {
     tree.set_cue(
         popup,
         CueTrigger::AnimationCancel,
-        Some(CueSpec {
-            cue: CueId("menu/cancel".into()),
-            haptic: HapticKind::Light,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("menu/cancel".into())).with_haptic(HapticKind::Light)),
     );
     tree.park_layer(popup).unwrap();
     tree.defer_animation(
@@ -386,10 +382,10 @@ fn closing_a_placed_menu_cancels_its_entrance_and_rearms_it_for_reopen() {
     assert!(!tree.animation_running(popup));
     assert_eq!(actions(&mut tree), [(cancel, SeatId(1))]);
     let [cue] = tree.drain_cues().collect::<Vec<_>>().try_into().unwrap();
-    assert_eq!(cue.source, popup);
-    assert_eq!(cue.trigger, CueTrigger::AnimationCancel);
-    assert_eq!(cue.source_kind, ChangeSource::Gamepad);
-    assert_eq!(cue.seat, SeatId(1));
+    assert_eq!(cue.source(), popup);
+    assert_eq!(cue.trigger(), CueTrigger::AnimationCancel);
+    assert_eq!(cue.source_kind(), ChangeSource::Gamepad);
+    assert_eq!(cue.seat(), SeatId(1));
     let _ = tree.tick_animations(1.0);
     assert!(actions(&mut tree).is_empty());
 

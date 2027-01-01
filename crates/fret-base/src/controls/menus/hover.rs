@@ -28,12 +28,10 @@ impl BaseRuntime {
         context: InputContext<'_>,
         event: &InputEvent,
     ) {
-        let InputContext {
-            surface,
-            seat,
-            device,
-            hit_filter: filter,
-        } = context;
+        let surface = context.surface();
+        let seat = context.seat();
+        let device = context.device();
+        let filter = context.hit_filter();
         let contact = event.pointer_id().map(|id| (device, id));
         if let InputEvent::PointerMove { point, .. } = *event
             && let Some(contact) = contact
@@ -185,7 +183,7 @@ impl BaseRuntime {
                 && let Some(pending_key) = control
                     .draft
                     .as_ref()
-                    .filter(|draft| draft.surface.root == surface)
+                    .filter(|draft| draft.surface.root() == surface)
                     .map(|draft| draft.key)
                 && let Behavior::Menus(menu) = &mut control.behavior
                 && let Some((
@@ -607,16 +605,16 @@ impl BaseRuntime {
         let mut settled = false;
         while let Some(rest) = tree.take_rested_floating_hover() {
             settled = true;
-            let (surface, contact) = (rest.surface, rest.contact);
+            let (surface, contact) = (rest.surface(), rest.contact());
             if !tree
-                .presentation_layer(rest.opening)
+                .presentation_layer(rest.opening())
                 .is_some_and(|layer| layer.kind == LayerKind::Menu)
             {
                 continue;
             }
             self.sync_menu_branch_hovers(tree, surface);
-            self.update_menu_hover(tree, surface, contact, rest.hit);
-            let Some(hit) = rest.underlay else {
+            self.update_menu_hover(tree, surface, contact, rest.hit());
+            let Some(hit) = rest.underlay() else {
                 continue;
             };
             let seat = tree.pointer_device_seat(contact.0);
@@ -624,7 +622,7 @@ impl BaseRuntime {
                 .menu_switch_at(
                     tree,
                     (surface, seat, contact),
-                    rest.opening.root().node(),
+                    rest.opening().root().node(),
                     hit,
                 )
                 .filter(|(_, target)| matches!(target.scope, MenuSwitchScope::Bar(_)));
@@ -743,12 +741,9 @@ impl BaseRuntime {
         pointer: fret_core::PointerId,
         point: [f32; 2],
     ) -> Option<(ControlId, MenuTarget)> {
-        let InputContext {
-            surface,
-            seat,
-            device,
-            ..
-        } = context;
+        let surface = context.surface();
+        let seat = context.seat();
+        let device = context.device();
         let contact = (device, pointer);
         let top = tree.surface_layers(surface).rfind(|layer| {
             layer.kind == LayerKind::Menu

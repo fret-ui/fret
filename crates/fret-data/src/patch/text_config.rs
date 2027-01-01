@@ -14,7 +14,7 @@ pub(super) fn is_secret_editor(tree: &UiTree, editor: NodeId) -> bool {
 /// A bound editor must agree with the host's selected path.
 pub(super) fn editor_matches_path(mount: &MountedBundle, editor: NodeId, path: PathId) -> bool {
     if let Some(binding) = mount.write_binding(editor, "value") {
-        return binding.path == path;
+        return binding.path() == path;
     }
     mount
         .read_binding(editor, "value")

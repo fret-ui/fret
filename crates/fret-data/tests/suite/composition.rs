@@ -643,12 +643,12 @@ export component Main() {
     assert!(tree.edit_bound_value(
         target,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute("new".into()),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: ChangeSource::Keyboard,
-        }
+        ValueEdit::new(
+            EditMode::Absolute("new".into()),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            ChangeSource::Keyboard
+        )
     ));
     let edits: Vec<_> = store
         .publish_frame(&mut tree, [])

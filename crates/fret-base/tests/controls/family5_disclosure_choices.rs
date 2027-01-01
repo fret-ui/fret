@@ -327,7 +327,7 @@ fn middle_click_uses_hit_targets_even_under_a_primary_capture() {
     let first = ui.node("a");
     ui.pointer("a", PointerButton::Primary, false);
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         first
     );
     ui.middle("b", false);
@@ -340,13 +340,7 @@ fn middle_click_cannot_close_a_tab_during_explicit_primary_capture() {
     let mut ui = Ui::new(TABS);
     let first = ui.node("a");
     ui.pointer("a", PointerButton::Primary, false);
-    let capture = PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: first,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    };
+    let capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, first);
     assert!(ui.tree.capture_pointer(CaptureRequest::pointer(capture)));
     ui.middle("b", false);
     ui.middle("b", true);

@@ -683,12 +683,12 @@ export component App() {
         .try_into()
         .ok()
         .unwrap();
-    assert_eq!(first.haptic, HapticKind::Heavy);
-    assert_eq!(first.param, Some(0.75));
-    assert_eq!(first.subframe_offset_s, 0.0);
-    assert_eq!(second.haptic, HapticKind::None);
-    assert_eq!(second.param, None);
-    assert!((second.subframe_offset_s - 0.01).abs() < 1e-6);
+    assert_eq!(first.haptic(), HapticKind::Heavy);
+    assert_eq!(first.param(), Some(0.75));
+    assert_eq!(first.subframe_offset_s(), 0.0);
+    assert_eq!(second.haptic(), HapticKind::None);
+    assert_eq!(second.param(), None);
+    assert!((second.subframe_offset_s() - 0.01).abs() < 1e-6);
 }
 
 #[test]

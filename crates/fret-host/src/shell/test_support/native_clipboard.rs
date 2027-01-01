@@ -23,21 +23,17 @@ fn native_clipboard_precedes_keymap_and_does_not_commit_during_preedit() {
     tree.set_focus(Some(root));
     let _ = tree.set_text_selection_utf16(root, [0, 2]);
     let command = Modifiers::PRIMARY;
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke {
-            physical_key: None,
-            key: KeyCode::Character("v".into()),
-            modifiers: command,
-        }),
-        context: None,
-        action: ActionId(1),
-        layer: 0,
-        allow_in_text_input: true,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(
+        KeyBinding::new(
+            KeyChord::single(KeyStroke {
+                physical_key: None,
+                key: KeyCode::Character("v".into()),
+                modifiers: command,
+            }),
+            ActionId(1),
+        )
+        .with_allow_in_text_input(true),
+    );
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
     let mut buffer = String::new();
     let mut press = |ui: &mut HostedSurface, key: &str, modifiers| {
@@ -400,13 +396,11 @@ fn action_drain_releases_pointer_lock_without_a_native_input_event() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: root,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, root)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     tree.reset_interactive_state(root);
@@ -502,17 +496,9 @@ fn escaped_text_input_passes_copy_cut_and_paste_shortcuts_to_the_keymap() {
             key: KeyCode::Character(key.into()),
             modifiers: Modifiers::PRIMARY,
         };
-        ui.tree.keymap_mut().bind(KeyBinding {
-            when: None,
-            args: None,
-            chord: KeyChord::single(stroke.clone()),
-            context: None,
-            action,
-            layer: 0,
-            allow_in_text_input: false,
-            repeat: false,
-            route: Default::default(),
-        });
+        ui.tree
+            .keymap_mut()
+            .bind(KeyBinding::new(KeyChord::single(stroke.clone()), action));
         surface_input(
             &mut ui,
             &InputEvent::KeyDown {

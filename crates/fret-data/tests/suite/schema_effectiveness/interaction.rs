@@ -5,10 +5,7 @@ use fret_core::{
         FocusScope, Layer, LayerKind, NavNeighbors, NavTarget, NavTrap, Placement, PlacementSize,
         PlacementTarget,
     },
-    input::{
-        DragKindId, DragPayload, DragPreview, DragPreviewContent, DropTarget, DropZone, DropZones,
-        PointerPhase,
-    },
+    input::{DragKindId, DragPayload, DragPreview, DropTarget, DropZone, DropZones, PointerPhase},
     text::TextEditConfig,
 };
 use fret_render::Color;
@@ -264,24 +261,16 @@ export component Main() {
     let kind = DragKindId(17);
     scene.tree.set_drag_source(
         source,
-        Some(DragPayload {
-            kind,
-            handles: [51].into_iter().collect(),
-            effect: DragEffect::Copy,
-            text: None,
-        }),
+        Some(DragPayload::new(kind, 51).with_effect(DragEffect::Copy)),
     );
     assert!(scene.tree.set_drag_preview(
         source,
-        Some(DragPreview {
-            content: DragPreviewContent::Subtree(ghost),
-            offset: [8.0, 8.0],
-        })
+        Some(DragPreview::subtree(ghost).with_offset([8.0, 8.0]))
     ));
-    let target_for = |kind| DropTarget {
-        accepts: [kind].into_iter().collect(),
-        zones: DropZones::VerticalInset,
-        allow_ui_descendant: true,
+    let target_for = |kind| {
+        DropTarget::new(kind)
+            .with_zones(DropZones::VerticalInset)
+            .with_allow_ui_descendant(true)
     };
     scene.tree.set_drop_target(target, Some(target_for(kind)));
     scene.layout();
@@ -293,7 +282,11 @@ export component Main() {
     start(&mut scene);
     let payload = scene.tree.drag_session().unwrap().payload();
     assert_eq!(
-        (payload.kind, payload.handles.as_slice(), payload.effect),
+        (
+            payload.kind(),
+            payload.handles().as_slice(),
+            payload.effect()
+        ),
         (kind, &[51][..], DragEffect::Copy)
     );
     assert_eq!(scene.tree.drag_over(), Some((target, DropZone::Inside)));

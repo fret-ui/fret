@@ -606,7 +606,7 @@ export component Main() {
         scene
             .tree
             .pointer_capture(pointer)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(panel)
     );
 }

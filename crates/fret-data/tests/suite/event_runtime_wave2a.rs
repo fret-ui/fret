@@ -345,21 +345,21 @@ export component Main() {
     ] {
         let tx = TransactionId::allocate();
         let surface = tree.surface_origin(mount.root());
-        assert!(route.dispatch(
-            &mut tree,
-            node,
-            node,
-            &event,
-            fret_core::input::AuthoredEventInput {
-                source_kind: ChangeSource::Programmatic,
-                seat: SeatId::PRIMARY,
-                surface,
-                tx,
-                point: None,
-                command_context: None,
-                payload: Some(payload),
-            },
-        ));
+        assert!(
+            route.dispatch(
+                &mut tree,
+                node,
+                node,
+                &event,
+                fret_core::input::AuthoredEventInput::new(
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    surface,
+                    tx
+                )
+                .with_payload(Some(payload)),
+            )
+        );
         let actions: Vec<_> = store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()
@@ -405,21 +405,21 @@ export component Main() { NamedInput &input() { on select(row: _, ...) => emit p
         (fields([("row", 9_u64.into())]), 0),
         (fields([("row", 9_u64.into()), ("auto", true.into())]), 1),
     ] {
-        assert!(route.dispatch(
-            &mut tree,
-            node,
-            node,
-            &event,
-            fret_core::input::AuthoredEventInput {
-                source_kind: ChangeSource::Programmatic,
-                seat: SeatId::PRIMARY,
-                surface,
-                tx: TransactionId::allocate(),
-                point: None,
-                command_context: None,
-                payload: Some(payload),
-            }
-        ));
+        assert!(
+            route.dispatch(
+                &mut tree,
+                node,
+                node,
+                &event,
+                fret_core::input::AuthoredEventInput::new(
+                    ChangeSource::Programmatic,
+                    SeatId::PRIMARY,
+                    surface,
+                    TransactionId::allocate()
+                )
+                .with_payload(Some(payload))
+            )
+        );
         assert_eq!(
             store
                 .publish_frame(&mut tree, [&mut mount])
@@ -1064,22 +1064,17 @@ export component Main() {
         EditPhase::Cancel,
     ] {
         let edit = AuthoredEdit::new(EditMode::RelativeDelta(3.5), phase, ChangeReason::Drag, tx);
-        assert!(route.dispatch_edit(
-            &mut tree,
-            node,
-            node,
-            &event,
-            AuthoredEventInput {
-                source_kind: ChangeSource::Mouse,
-                seat: SeatId::PRIMARY,
-                surface,
-                tx,
-                point: None,
-                command_context: None,
-                payload: Some(payload.clone()),
-            },
-            edit.clone()
-        ));
+        assert!(
+            route.dispatch_edit(
+                &mut tree,
+                node,
+                node,
+                &event,
+                AuthoredEventInput::new(ChangeSource::Mouse, SeatId::PRIMARY, surface, tx)
+                    .with_payload(Some(payload.clone())),
+                edit.clone()
+            )
+        );
         let actions = store
             .publish_frame(&mut tree, [&mut mount])
             .unwrap()

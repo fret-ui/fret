@@ -434,7 +434,7 @@ fn rtl_carousel_yields_vertical_touch_to_scroll_and_uses_horizontal_touch_for_pa
     ui.dispatch(down.at(id, start));
     let scroll_end = [start[0], start[1] - 48.0];
     move_pointer(&mut ui, id, start, scroll_end);
-    assert_eq!(ui.tree.pointer_capture(id).unwrap().target, viewport);
+    assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), viewport);
     ui.dispatch(up.at(id, scroll_end));
     frame(&mut ui);
     assert!(ui.tree.scroll_offset(viewport)[1] > 0.0);

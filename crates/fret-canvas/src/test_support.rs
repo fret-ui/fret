@@ -33,7 +33,7 @@ struct KeyDrag {
 
 impl KeyDrag {
     fn captured(self, tree: &UiTree) -> bool {
-        tree.pointer_capture(self.capture.id) == Some(self.capture)
+        tree.pointer_capture(self.capture.id()) == Some(self.capture)
     }
 }
 
@@ -58,7 +58,7 @@ impl Timeline {
         tracks_spawned: impl IntoIterator<Item = NodeId>,
     ) {
         if self.drag.is_some_and(|drag| {
-            let node = drag.capture.target;
+            let node = drag.capture.target();
             removed.contains(&node) || sessions_reset.contains(&node)
         }) {
             let _ = self.cancel(tree);
@@ -97,7 +97,7 @@ impl Timeline {
         use EditPhase::{Begin, Commit, Live};
         use InputEvent::{PointerDown, PointerMove, PointerUp, Wheel};
 
-        let node = self.drag.map(|drag| drag.capture.target).or(target)?;
+        let node = self.drag.map(|drag| drag.capture.target()).or(target)?;
         let (&id, &point, phase) = match (self.drag, event) {
             (None, Wheel { id, point, .. }) => (id, point, None),
             (None, PointerDown { id, button, point }) if *button == PRIMARY => {
@@ -105,12 +105,12 @@ impl Timeline {
             }
             // Core releases capture before returning the owner as the target of this event.
             (Some(drag), PointerUp { id, button, point })
-                if (*id, *button, target) == (drag.capture.id, PRIMARY, Some(node)) =>
+                if (*id, *button, target) == (drag.capture.id(), PRIMARY, Some(node)) =>
             {
                 (id, point, Some(Commit))
             }
             (Some(drag), _) if !drag.captured(tree) => return self.cancel(tree),
-            (Some(drag), PointerMove { id, point, .. }) if *id == drag.capture.id => {
+            (Some(drag), PointerMove { id, point, .. }) if *id == drag.capture.id() => {
                 (id, point, Some(Live))
             }
             _ => return None,
@@ -144,13 +144,7 @@ impl Timeline {
             if (x - point[0]).hypot(y - point[1]) > f64::from(RADIUS) {
                 return None;
             }
-            let capture = PointerCapture {
-                id,
-                button: PRIMARY,
-                target: node,
-                pointer_lock: false,
-                cancel_on_escape: true,
-            };
+            let capture = PointerCapture::new(id, PRIMARY, node).with_cancel_on_escape(true);
             tree.capture_pointer(CaptureRequest::controller_edit(capture))
                 .then_some(())?;
             self.drag = Some(KeyDrag {
@@ -168,7 +162,7 @@ impl Timeline {
     }
 
     fn cancel(&mut self, tree: &mut UiTree) -> Option<()> {
-        tree.cancel_node_edits(self.drag.take()?.capture.target);
+        tree.cancel_node_edits(self.drag.take()?.capture.target());
         Some(())
     }
 }
@@ -455,7 +449,11 @@ mod regression {
         let grab_x = x + 2.0;
         assert!(scene.send(Down(PRIMARY), [grab_x, y]));
         assert_eq!(
-            scene.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+            scene
+                .tree
+                .pointer_capture(PointerId::Mouse)
+                .unwrap()
+                .target(),
             scene.track
         );
         assert_eq!(settle(&mut scene), [EditPhase::Begin]);

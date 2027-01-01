@@ -438,13 +438,13 @@ impl Swipe {
                 .gesture()
                 .and_then(|gesture| tree.gesture_arena().winner_registration(gesture))
                 .is_some_and(|registration| {
-                    matches!(registration.spec, GestureSpec::ScrollPan { .. })
+                    matches!(registration.spec(), GestureSpec::ScrollPan { .. })
                 })
             && tree
                 .pointer_capture_for_device(self.lease.device(), self.lease.pointer())
                 .is_some_and(|capture| {
-                    within(tree, capture.target, self.owner())
-                        && within(tree, self.pressed.node(), capture.target)
+                    within(tree, capture.target(), self.owner())
+                        && within(tree, self.pressed.node(), capture.target())
                 })
     }
 

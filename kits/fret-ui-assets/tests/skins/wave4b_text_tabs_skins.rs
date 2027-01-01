@@ -79,7 +79,7 @@ action save(String) = "save"
             .unwrap()
             .write_binding(editor, "value")
             .unwrap()
-            .path;
+            .path();
         assert_eq!(ui.store.get(notes).unwrap().as_str(), Some("Draft"));
         assert!(ui.take_output().actions().is_empty());
 

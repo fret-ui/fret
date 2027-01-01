@@ -105,8 +105,8 @@ export component Main() {
                     .gesture_arena()
                     .winner_registration(gesture.unwrap())
                     .unwrap();
-                assert_eq!(winner.owner.node, handle);
-                assert!(matches!(winner.spec, GestureSpec::AxisDrag { .. }));
+                assert_eq!(winner.owner().node, handle);
+                assert!(matches!(winner.spec(), GestureSpec::AxisDrag { .. }));
             } else {
                 let phase = if step == 2 {
                     SequencePhase::Ended
@@ -218,18 +218,21 @@ fn measure_handoff<const N: usize>(
     register_unrelated_taps(&mut receiver, target, unrelated);
     let payload = DragPayload::with_handles(KIND, handles);
     if spilled {
-        assert!(payload.handles.spilled());
+        assert!(payload.handles().spilled());
     } else {
-        assert!(!payload.handles.spilled());
+        assert!(!payload.handles().spilled());
     }
-    let storage = payload.handles.clone();
+    let storage = payload.handles().clone();
     origin.set_drag_source(source, Some(payload));
     receiver.set_drop_target(target, Some(DropTarget::new(KIND)));
     let assert_handles = |payload: &DragPayload| {
-        assert_eq!(payload.handles.as_slice(), handles);
-        assert_eq!(payload.handles.spilled(), spilled);
+        assert_eq!(payload.handles().as_slice(), handles);
+        assert_eq!(payload.handles().spilled(), spilled);
         if spilled {
-            assert!(std::ptr::eq(payload.handles.as_slice(), storage.as_slice()));
+            assert!(std::ptr::eq(
+                payload.handles().as_slice(),
+                storage.as_slice()
+            ));
         }
     };
     let round = |origin: &mut UiTree, receiver: &mut UiTree, sequence| {
@@ -250,7 +253,7 @@ fn measure_handoff<const N: usize>(
             origin
                 .advance_pointer_sequence(key, [20.0, 10.0], 2)
                 .iter()
-                .filter(|event| matches!(event.delivery, GestureDelivery::Begin { .. }))
+                .filter(|event| matches!(event.delivery(), GestureDelivery::Begin { .. }))
                 .count(),
             1
         );

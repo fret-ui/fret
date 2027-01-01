@@ -101,7 +101,7 @@ impl DataStore {
         else {
             return false;
         };
-        if surface.tree != tree.id() {
+        if surface.tree() != tree.id() {
             return false;
         }
         let Some(occupant) = tree.occupant_id(source) else {

@@ -376,40 +376,30 @@ fn shortcut_catalog_conflicts_detailed_classifies_exact_prefix_and_builtin_shado
     let mode_a = tree
         .keymap_mut()
         .compile_when(&WhenExpr::Eq(
-            WhenOperand::Slot(ContextKey("mode".into())),
+            WhenOperand::Slot(ContextKey::new("mode".into())),
             WhenOperand::Value(UiValue::Str("a".into())),
         ))
         .unwrap();
     let mode_b = tree
         .keymap_mut()
         .compile_when(&WhenExpr::Eq(
-            WhenOperand::Slot(ContextKey("mode".into())),
+            WhenOperand::Slot(ContextKey::new("mode".into())),
             WhenOperand::Value(UiValue::Str("b".into())),
         ))
         .unwrap();
 
     // Exact duplicate on Ctrl+K (both in mode_a), PrefixShadow Ctrl+K vs Ctrl+K Ctrl+S,
     // Disjoint Ctrl+K Ctrl+D (mode_b) does NOT shadow mode_a, and BuiltinShadow on Ctrl+C.
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(mode_a),
-        ..KeyBinding::new(ctrl_chord(&["k"]), a_short)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(mode_a),
-        ..KeyBinding::new(ctrl_chord(&["k"]), a_dup)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(mode_a),
-        ..KeyBinding::new(ctrl_chord(&["k", "s"]), a_long)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(mode_b),
-        ..KeyBinding::new(ctrl_chord(&["k", "d"]), a_disjoint)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        allow_in_text_input: true,
-        ..KeyBinding::new(ctrl_chord(&["c"]), a_copy)
-    });
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["k"]), a_short).with_when(Some(mode_a)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["k"]), a_dup).with_when(Some(mode_a)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["k", "s"]), a_long).with_when(Some(mode_a)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["k", "d"]), a_disjoint).with_when(Some(mode_b)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["c"]), a_copy).with_allow_in_text_input(true));
 
     let catalog =
         ShortcutCatalog::from_sources(ShortcutPlatform::Control, tree.keymap(), tree.commands());
@@ -797,18 +787,9 @@ fn pending_chord_runs_before_text_editor_clipboard_and_builtins_with_miss_policy
     assert!(tree.install_keymap(
         surface,
         vec![
-            KeyBinding {
-                allow_in_text_input: true,
-                ..KeyBinding::new(ctrl_chord(&["k"]), fallback_k)
-            },
-            KeyBinding {
-                allow_in_text_input: true,
-                ..KeyBinding::new(ctrl_chord(&["k", "c"]), chord_copy)
-            },
-            KeyBinding {
-                allow_in_text_input: true,
-                ..KeyBinding::new(ctrl_chord(&["k", "s"]), chord_save)
-            },
+            KeyBinding::new(ctrl_chord(&["k"]), fallback_k).with_allow_in_text_input(true),
+            KeyBinding::new(ctrl_chord(&["k", "c"]), chord_copy).with_allow_in_text_input(true),
+            KeyBinding::new(ctrl_chord(&["k", "s"]), chord_save).with_allow_in_text_input(true),
         ]
     ));
 
@@ -1289,7 +1270,7 @@ fn extending_chord_filters_dead_fallback_timeout_and_preserves_fallback_change_s
         Some(Duration::from_millis(2500)),
         "dead fallback must not shorten extended prefix deadline to fallback_timeout"
     );
-    assert_eq!(tree.pending_key_chord().unwrap().fallback_action, None);
+    assert_eq!(tree.pending_key_chord().unwrap().fallback_action(), None);
 
     // Part B: mixed keyboard/gamepad chord keeps the fallback's true ChangeSource (Keyboard).
     let (mut tree, surface, _) = setup_surface();
@@ -1497,47 +1478,39 @@ fn catalog_conflicts_detailed_handles_non_us_layouts_and_defined_3valued_sat() {
     }
     let not_def_mode = tree
         .keymap_mut()
-        .compile_when(&WhenExpr::Not(Box::new(WhenExpr::Defined(ContextKey(
-            "mode".into(),
-        )))))
+        .compile_when(&WhenExpr::Not(Box::new(WhenExpr::Defined(
+            ContextKey::new("mode".into()),
+        ))))
         .unwrap();
     let eq_edit = tree
         .keymap_mut()
         .compile_when(&WhenExpr::Eq(
-            WhenOperand::Slot(ContextKey("mode".into())),
+            WhenOperand::Slot(ContextKey::new("mode".into())),
             WhenOperand::Value(UiValue::Str("edit".into())),
         ))
         .unwrap();
     let not_u64 = tree
         .keymap_mut()
         .compile_when(&WhenExpr::Not(Box::new(WhenExpr::Eq(
-            WhenOperand::Slot(ContextKey("count".into())),
+            WhenOperand::Slot(ContextKey::new("count".into())),
             WhenOperand::Value(UiValue::U64(2)),
         ))))
         .unwrap();
     let eq_i64 = tree
         .keymap_mut()
         .compile_when(&WhenExpr::Eq(
-            WhenOperand::Slot(ContextKey("count".into())),
+            WhenOperand::Slot(ContextKey::new("count".into())),
             WhenOperand::Value(UiValue::I64(2)),
         ))
         .unwrap();
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(not_def_mode),
-        ..KeyBinding::new(ctrl_chord(&["k"]), w_not_def)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(eq_edit),
-        ..KeyBinding::new(ctrl_chord(&["k", "s"]), w_eq_edit)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(not_u64),
-        ..KeyBinding::new(ctrl_chord(&["j"]), w_u64_not)
-    });
-    tree.keymap_mut().bind(KeyBinding {
-        when: Some(eq_i64),
-        ..KeyBinding::new(ctrl_chord(&["j", "s"]), w_i64_eq)
-    });
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["k"]), w_not_def).with_when(Some(not_def_mode)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["k", "s"]), w_eq_edit).with_when(Some(eq_edit)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["j"]), w_u64_not).with_when(Some(not_u64)));
+    tree.keymap_mut()
+        .bind(KeyBinding::new(ctrl_chord(&["j", "s"]), w_i64_eq).with_when(Some(eq_i64)));
     let catalog =
         ShortcutCatalog::from_sources(ShortcutPlatform::Control, tree.keymap(), tree.commands());
     let detailed = catalog.conflicts_detailed();
@@ -1862,11 +1835,8 @@ fn pinch_device_seat_reassignment_escape_and_blocked_count() {
 
 #[test]
 fn nested_scroll_sample_axis_lock_is_symmetric_and_blocks_orthogonal_jitter() {
-    let src = |seq: u64| ScrollSourceId {
-        device: InputDeviceId(1),
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(seq),
-    };
+    let src =
+        |seq: u64| ScrollSourceId::new(InputDeviceId(1), PointerId::Mouse, PhysicalSequenceId(seq));
 
     // Direction A: horizontal child inside vertical parent inside horizontal grandparent.
     let mut tree = UiTree::new();
@@ -1940,13 +1910,13 @@ fn nested_scroll_sample_axis_lock_is_symmetric_and_blocks_orthogonal_jitter() {
     // 1. Horizontal-dominant ScrollSample [18, 3] MUST NOT leak vertical 3.0 to parent_v!
     let r1 = tree.dispatch_scroll_sample(
         grandparent,
-        ScrollSample {
-            source: src(1),
-            phase: ScrollPhase::Started,
-            delta: [18.0, 3.0],
-            point: [50.0, 50.0],
-            time_ns: 1_000_000,
-        },
+        ScrollSample::new(
+            src(1),
+            ScrollPhase::Started,
+            [18.0, 3.0],
+            [50.0, 50.0],
+            1_000_000,
+        ),
     );
     assert!(r1.consumed);
     assert_eq!(tree.scroll_offset(child_h), [18.0, 0.0]);
@@ -1958,61 +1928,61 @@ fn nested_scroll_sample_axis_lock_is_symmetric_and_blocks_orthogonal_jitter() {
     // Reversal with orthogonal jitter stays locked to horizontal.
     let _ = tree.dispatch_scroll_sample(
         grandparent,
-        ScrollSample {
-            source: src(1),
-            phase: ScrollPhase::Moved,
-            delta: [-10.0, 2.5],
-            point: [50.0, 50.0],
-            time_ns: 17_000_000,
-        },
+        ScrollSample::new(
+            src(1),
+            ScrollPhase::Moved,
+            [-10.0, 2.5],
+            [50.0, 50.0],
+            17_000_000,
+        ),
     );
     assert_eq!(tree.scroll_offset(child_h), [8.0, 0.0]);
     assert_eq!(tree.scroll_offset(parent_v), [0.0, 0.0]);
     // Boundary propagation chains horizontal overflow to grandparent while still blocking vertical jitter!
     let _ = tree.dispatch_scroll_sample(
         grandparent,
-        ScrollSample {
-            source: src(1),
-            phase: ScrollPhase::Moved,
-            delta: [120.0, 3.0],
-            point: [50.0, 50.0],
-            time_ns: 33_000_000,
-        },
+        ScrollSample::new(
+            src(1),
+            ScrollPhase::Moved,
+            [120.0, 3.0],
+            [50.0, 50.0],
+            33_000_000,
+        ),
     );
     assert_eq!(tree.scroll_offset(child_h), [100.0, 0.0]);
     assert!(tree.scroll_offset(grandparent)[0] > 0.0);
     assert_eq!(tree.scroll_offset(parent_v), [0.0, 0.0]);
     let _ = tree.dispatch_scroll_sample(
         grandparent,
-        ScrollSample {
-            source: src(1),
-            phase: ScrollPhase::Ended,
-            delta: [0.0, 0.0],
-            point: [50.0, 50.0],
-            time_ns: 49_000_000,
-        },
+        ScrollSample::new(
+            src(1),
+            ScrollPhase::Ended,
+            [0.0, 0.0],
+            [50.0, 50.0],
+            49_000_000,
+        ),
     );
 
     // 2. Pure single-axis startup [-20, 0] followed by jitter [-18, 3] also locks axis!
     let _ = tree.dispatch_scroll_sample(
         grandparent,
-        ScrollSample {
-            source: src(2),
-            phase: ScrollPhase::Started,
-            delta: [-20.0, 0.0],
-            point: [50.0, 50.0],
-            time_ns: 100_000_000,
-        },
+        ScrollSample::new(
+            src(2),
+            ScrollPhase::Started,
+            [-20.0, 0.0],
+            [50.0, 50.0],
+            100_000_000,
+        ),
     );
     let _ = tree.dispatch_scroll_sample(
         grandparent,
-        ScrollSample {
-            source: src(2),
-            phase: ScrollPhase::Moved,
-            delta: [-18.0, 3.0],
-            point: [50.0, 50.0],
-            time_ns: 116_000_000,
-        },
+        ScrollSample::new(
+            src(2),
+            ScrollPhase::Moved,
+            [-18.0, 3.0],
+            [50.0, 50.0],
+            116_000_000,
+        ),
     );
     assert_eq!(tree.scroll_offset(parent_v), [0.0, 0.0]);
 
@@ -2063,13 +2033,13 @@ fn nested_scroll_sample_axis_lock_is_symmetric_and_blocks_orthogonal_jitter() {
     tree_b.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])));
     let rb = tree_b.dispatch_scroll_sample(
         parent_h,
-        ScrollSample {
-            source: src(3),
-            phase: ScrollPhase::Started,
-            delta: [3.0, 18.0],
-            point: [50.0, 50.0],
-            time_ns: 1_000_000,
-        },
+        ScrollSample::new(
+            src(3),
+            ScrollPhase::Started,
+            [3.0, 18.0],
+            [50.0, 50.0],
+            1_000_000,
+        ),
     );
     assert!(rb.consumed);
     assert_eq!(tree_b.scroll_offset(child_v), [0.0, 18.0]);

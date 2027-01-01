@@ -320,7 +320,12 @@ impl CustomPassScene for ArenaScene {
     fn after_draw(&mut self) {
         for cue in self.hud.tree.drain_cues() {
             if self.trace_cues {
-                eprintln!("{} ({:?}, {:?})", cue.cue.0, cue.source_kind, cue.haptic);
+                eprintln!(
+                    "{} ({:?}, {:?})",
+                    cue.cue().0,
+                    cue.source_kind(),
+                    cue.haptic()
+                );
             }
         }
     }

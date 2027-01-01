@@ -247,13 +247,8 @@ fn wire_reload_retires_only_editors_whose_role_changes() {
         let draft = tree.text_edit(target).unwrap().draft().to_owned();
         assert!(draft.contains("Draft"));
         let mark = tree.marked_range_utf16(target).unwrap();
-        let capture = PointerCapture {
-            id: PointerId::Touch(7),
-            button: PointerButton::Primary,
-            target,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        };
+        let capture = PointerCapture::new(PointerId::Touch(7), PointerButton::Primary, target)
+            .with_cancel_on_escape(true);
         assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
         mount
             .reload(&editors(after), "Main", &mut tree, &mut store, options)
@@ -278,7 +273,7 @@ fn wire_reload_retires_only_editors_whose_role_changes() {
             assert_eq!(tree.focused(), Some(target));
             assert_eq!(tree.text_edit(target).unwrap().draft(), draft);
             assert_eq!(tree.marked_range_utf16(target), Some(mark));
-            assert_eq!(tree.pointer_capture(capture.id), Some(capture));
+            assert_eq!(tree.pointer_capture(capture.id()), Some(capture));
         } else {
             assert_ne!(tree.focused(), Some(target));
             assert_eq!(
@@ -286,7 +281,7 @@ fn wire_reload_retires_only_editors_whose_role_changes() {
                 if active == "first" { "First" } else { "Second" }
             );
             assert_eq!(tree.marked_range_utf16(target), None);
-            assert_eq!(tree.pointer_capture(capture.id), None);
+            assert_eq!(tree.pointer_capture(capture.id()), None);
         }
     }
 }

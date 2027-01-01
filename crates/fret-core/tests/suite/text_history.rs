@@ -187,17 +187,10 @@ fn control_y_redoes_only_on_the_control_platform() {
             KeyCode::Character("Y".into()),
             ShortcutPlatform::Control.primary_modifiers(),
         );
-        tree.keymap_mut().bind(KeyBinding {
-            when: None,
-            args: None,
-            chord: KeyChord::single(ctrl_y.clone()),
-            context: None,
-            action: ActionId(1),
-            layer: 0,
-            allow_in_text_input: true,
-            repeat: false,
-            route: Default::default(),
-        });
+        tree.keymap_mut().bind(
+            KeyBinding::new(KeyChord::single(ctrl_y.clone()), ActionId(1))
+                .with_allow_in_text_input(true),
+        );
         commit(&mut tree, id, "a");
         undo(&mut tree, id);
         assert_eq!(draft(&tree, id), "");
@@ -253,29 +246,19 @@ fn escape_cancels_ime_then_requests_modal_dismissal_without_ending_a_change_edit
     .unwrap();
 
     let shortcut = KeyStroke::logical(KeyCode::Function(2), Modifiers::default());
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(shortcut.clone()),
-        context: None,
-        action: ActionId(1),
-        layer: 0,
-        allow_in_text_input: true,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(
+        KeyBinding::new(KeyChord::single(shortcut.clone()), ActionId(1))
+            .with_allow_in_text_input(true),
+    );
     key(&mut tree, root, shortcut);
     assert!(tree.pending_actions().is_empty());
 
     preedit(&mut tree, root, "ni");
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(fret_core::input::PointerCapture {
-            id: PointerId::Mouse,
-            target: input,
-            button: PointerButton::Primary,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            fret_core::input::PointerCapture::new(PointerId::Mouse, PointerButton::Primary, input)
+                .with_cancel_on_escape(true)
+        ))
     );
     press(&mut tree, root, KeyCode::Escape);
     assert!(tree.pointer_capture(PointerId::Mouse).is_some());
@@ -325,17 +308,10 @@ fn mac_option_arrows_move_and_extend_by_paragraph_before_shortcuts() {
         (NavDirection::Down, false),
         (NavDirection::Down, true),
     ] {
-        tree.keymap_mut().bind(KeyBinding {
-            when: None,
-            args: None,
-            chord: KeyChord::single(stroke(direction, shift)),
-            context: None,
-            action: ActionId(90),
-            layer: 0,
-            allow_in_text_input: true,
-            repeat: false,
-            route: Default::default(),
-        });
+        tree.keymap_mut().bind(
+            KeyBinding::new(KeyChord::single(stroke(direction, shift)), ActionId(90))
+                .with_allow_in_text_input(true),
+        );
     }
     key(&mut tree, input, stroke(NavDirection::Up, false));
     assert_eq!(tree.text_edit(input).unwrap().caret_utf16(), 7);
@@ -573,13 +549,7 @@ fn external_text_replacement_invalidates_only_that_editors_history() {
 fn bind(tree: &mut UiTree, id: NodeId, commit: CommitPolicy) {
     tree.set_write_bindings(
         id,
-        &[(
-            "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit,
-            },
-        )],
+        &[("value".into(), WriteBinding::new(PathId(7), commit))],
     );
 }
 
@@ -643,18 +613,16 @@ fn secret_escape_in_a_modal_is_not_a_draft_or_emptiness_oracle() {
             tree.set_cue(
                 id,
                 CueTrigger::ValueChange,
-                Some(CueSpec {
-                    cue: CueId("value".into()),
-                    haptic: Default::default(),
-                    param: None,
-                }),
+                Some(CueSpec::new(CueId("value".into()))),
             );
             press(&mut tree, root, KeyCode::Escape);
             assert!(tree.drain_dismiss_attempts().next().is_none());
             assert_eq!(draft(&tree, id), "");
             assert_eq!(tree.is_text_editing(id), clear_on_escape);
             assert_eq!(
-                tree.drain_cues().map(|cue| cue.trigger).collect::<Vec<_>>(),
+                tree.drain_cues()
+                    .map(|cue| cue.trigger())
+                    .collect::<Vec<_>>(),
                 if clear_on_escape {
                     vec![CueTrigger::ValueChange]
                 } else {
@@ -690,11 +658,7 @@ fn masked_edit_cues_depend_on_accepted_actions_not_changed_bytes_or_history() {
             tree.set_cue(
                 id,
                 CueTrigger::ValueChange,
-                Some(CueSpec {
-                    cue: CueId("value".into()),
-                    haptic: Default::default(),
-                    param: None,
-                }),
+                Some(CueSpec::new(CueId("value".into()))),
             );
             press(&mut tree, id, KeyCode::Backspace);
             undo(&mut tree, id);
@@ -710,7 +674,9 @@ fn masked_edit_cues_depend_on_accepted_actions_not_changed_bytes_or_history() {
                 0
             };
             assert_eq!(
-                tree.drain_cues().map(|cue| cue.trigger).collect::<Vec<_>>(),
+                tree.drain_cues()
+                    .map(|cue| cue.trigger())
+                    .collect::<Vec<_>>(),
                 vec![CueTrigger::ValueChange; count],
             );
         }
@@ -1554,13 +1520,7 @@ fn clear_linked_text_preserves_ime_and_focus_revision_when_already_focused() {
 fn bind_value(tree: &mut UiTree, id: NodeId, commit: CommitPolicy) {
     tree.set_write_bindings(
         id,
-        &[(
-            "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit,
-            },
-        )],
+        &[("value".into(), WriteBinding::new(PathId(7), commit))],
     );
 }
 

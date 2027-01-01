@@ -1038,10 +1038,7 @@ mod tests {
             node,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: PathId(1),
-                    commit: CommitPolicy::Change,
-                },
+                WriteBinding::new(PathId(1), CommitPolicy::Change),
             )],
         );
         let mut t = ui.builtin_text_target(&mut cache).unwrap();

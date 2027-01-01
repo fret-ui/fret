@@ -781,10 +781,7 @@ fn clipboard_replaces_selection_through_the_binding_with_the_given_source() {
         id,
         &[(
             "value".into(),
-            WriteBinding {
-                path,
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(path, CommitPolicy::Change),
         )],
     );
     assert_eq!(tree.copy_selection(id), None);
@@ -860,10 +857,7 @@ fn key(tree: &mut UiTree, id: NodeId, key: KeyCode, modifiers: Modifiers) {
 fn cjk_ime_replaces_a_utf16_selection_and_cancels_another_composition() {
     let mut tree = UiTree::new();
     let id = text_input(&mut tree, "漢😀字");
-    let binding = WriteBinding {
-        path: PathId(7),
-        commit: CommitPolicy::Change,
-    };
+    let binding = WriteBinding::new(PathId(7), CommitPolicy::Change);
     tree.set_write_bindings(id, &[("value".into(), binding)]);
     assert!(!tree.set_text_selection_utf16(id, [2, 3]));
     assert!(tree.set_text_selection_utf16(id, [1, 3]));
@@ -953,7 +947,7 @@ fn cjk_ime_replaces_a_utf16_selection_and_cancels_another_composition() {
     assert!(
         matches!(actions.as_slice(), [UiAction::SetPath { source, path,
         mode: fret_core::EditMode::Absolute(value), phase: EditPhase::Commit, source_kind: ChangeSource::Keyboard,
-        seat: SeatId::PRIMARY, surface, channel: None, .. }] if *source == id && *surface == tree.surface_origin(id) && *path == binding.path && value.as_str() == Some("漢北京字"))
+        seat: SeatId::PRIMARY, surface, channel: None, .. }] if *source == id && *surface == tree.surface_origin(id) && *path == binding.path() && value.as_str() == Some("漢北京字"))
     );
 }
 
@@ -1046,10 +1040,7 @@ fn external_formatting_preserves_selection_and_retires_a_commit_after_empty_pree
         id,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(PathId(7), CommitPolicy::Change),
         )],
     );
     assert!(tree.set_text_selection_utf16(id, [4, 2]));
@@ -1508,10 +1499,7 @@ fn reparenting_under_read_only_cancels_the_edit_without_blur_commit() {
             id,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: PathId(path),
-                    commit: CommitPolicy::Blur,
-                },
+                WriteBinding::new(PathId(path), CommitPolicy::Blur),
             )],
         );
     }

@@ -163,11 +163,13 @@ impl App {
         // a live slider edit, including drags that started on the track.
         let captured = id.or(self.pointer).filter(|&id| {
             ui.tree.pointer_capture(id).is_some_and(|capture| {
-                ui.controls.part_owner(capture.target).is_some_and(|owner| {
-                    ui.controls
-                        .state(owner.control())
-                        .is_some_and(|state| state.edit_key().is_some())
-                })
+                ui.controls
+                    .part_owner(capture.target())
+                    .is_some_and(|owner| {
+                        ui.controls
+                            .state(owner.control())
+                            .is_some_and(|state| state.edit_key().is_some())
+                    })
             })
         });
         if self.pointer != captured {
@@ -388,7 +390,7 @@ mod tests {
         assert!(first > 0);
         while !app.planner.complete {
             compile(&mut app)?;
-            assert_eq!(app.ui.tree.pointer_capture(id).unwrap().target, thumb);
+            assert_eq!(app.ui.tree.pointer_capture(id).unwrap().target(), thumb);
             assert_eq!(
                 app.planner
                     .control_state(&app.ui, SLIDERS[0])

@@ -311,10 +311,10 @@ export component Scene() {
         .write_binding(editor, "value")
         .unwrap();
     assert_eq!(
-        binding.path,
+        binding.path(),
         draft,
         "{}",
-        ui.store.resolve_path(binding.path).unwrap()
+        ui.store.resolve_path(binding.path()).unwrap()
     );
     ui.click(&Finder::Id(editor), true).unwrap();
     assert_eq!(ui.tree.focused(), Some(editor));

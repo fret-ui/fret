@@ -167,7 +167,7 @@ fn scrub_shift_and_alt_scale_pointer_travel_and_cancel_releases_capture() {
         move_to(&mut ui, start, end);
         tick(&mut ui);
         assert_eq!(
-            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
             target
         );
         let state = ui.base.state(control).unwrap();

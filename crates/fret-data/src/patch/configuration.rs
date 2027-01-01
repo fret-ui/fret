@@ -51,12 +51,7 @@ impl DragConfig {
                     Some("link") => DragEffect::Link,
                     _ => DragEffect::Move,
                 };
-                Some(DragPayload {
-                    kind,
-                    handles,
-                    effect,
-                    text: None,
-                })
+                Some(DragPayload::from_handles(kind, handles).with_effect(effect))
             })
             .flatten();
         let mut files = None;
@@ -106,11 +101,11 @@ impl DragConfig {
             let allow_ui_descendant = value("drop-allow-ui-descendant")
                 .and_then(UiValue::as_bool)
                 .unwrap_or_default();
-            (!accepts.is_empty()).then_some(DropTarget {
-                accepts,
-                zones,
-                allow_ui_descendant,
-            })
+            (!accepts.is_empty()).then_some(
+                DropTarget::from_kinds(accepts)
+                    .with_zones(zones)
+                    .with_allow_ui_descendant(allow_ui_descendant),
+            )
         });
         let preview = source
             .as_ref()

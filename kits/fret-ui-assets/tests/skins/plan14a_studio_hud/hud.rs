@@ -968,11 +968,11 @@ fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str)
                 let [cue] = cues.as_slice() else {
                     panic!("{label} gamepad={gamepad}: {:?}", cues);
                 };
-                assert_eq!(cue.cue.0.as_str(), CUE_ID);
-                assert_eq!(cue.haptic, fret_core::input::HapticKind::Light);
-                assert_eq!(cue.seat, seat);
+                assert_eq!(cue.cue().0.as_str(), CUE_ID);
+                assert_eq!(cue.haptic(), fret_core::input::HapticKind::Light);
+                assert_eq!(cue.seat(), seat);
                 assert_eq!(
-                    cue.trigger,
+                    cue.trigger(),
                     if radial {
                         fret_core::CueTrigger::ValueChange
                     } else {

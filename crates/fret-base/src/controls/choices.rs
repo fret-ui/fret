@@ -729,7 +729,9 @@ impl Hold {
                 .is_none()
             && tree
                 .pointer_capture_for_device(device, pointer)
-                .is_some_and(|capture| capture.target == pressed.node() && capture.button == button)
+                .is_some_and(|capture| {
+                    capture.target() == pressed.node() && capture.button() == button
+                })
     }
 
     fn live(
@@ -836,7 +838,8 @@ impl Hold {
         event: &InputEvent,
         context: fret_core::input::InputContext<'_>,
     ) -> bool {
-        let fret_core::input::InputContext { seat, device, .. } = context;
+        let seat = context.seat();
+        let device = context.device();
         if seat != self.seat() {
             return false;
         }
@@ -1812,15 +1815,7 @@ fn emit_press(
         owner,
         target,
         &event,
-        fret_core::input::AuthoredEventInput {
-            payload: None,
-            source_kind: source,
-            seat,
-            surface: tree.surface_origin(surface),
-            tx,
-            point: None,
-            command_context: None,
-        },
+        fret_core::input::AuthoredEventInput::new(source, seat, tree.surface_origin(surface), tx),
     ) {
         return None;
     }
@@ -2188,12 +2183,13 @@ impl BaseRuntime {
             let presses: SmallVec<[_; 2]> = tree
                 .pointer_captures_with_devices()
                 .filter(|(_, _, capture)| {
-                    capture.button == PointerButton::Primary
-                        && within(tree, capture.target, trigger)
+                    capture.button() == PointerButton::Primary
+                        && within(tree, capture.target(), trigger)
                 })
                 .collect();
             for (device, _, capture) in presses {
-                let _ = tree.release_pointer_capture_for_device(device, capture.id, capture.target);
+                let _ =
+                    tree.release_pointer_capture_for_device(device, capture.id(), capture.target());
             }
         }
         let mut space_presses = std::mem::take(&mut self.active.space_presses.0);
@@ -2881,12 +2877,12 @@ impl BaseRuntime {
             && button_trigger(control) == target
         {
             if let Some(capture) = tree.pointer_capture_for_device(input.pointer_device, pointer)
-                && within(tree, capture.target, target)
+                && within(tree, capture.target(), target)
             {
                 let _ = tree.release_pointer_capture_for_device(
                     input.pointer_device,
                     pointer,
-                    capture.target,
+                    capture.target(),
                 );
             }
             return true;
@@ -3352,7 +3348,7 @@ impl BaseRuntime {
         let Some(winner) = arena.winner_registration(gesture) else {
             return false;
         };
-        let target = winner.owner.node;
+        let target = winner.owner().node;
         let Some((id, _)) = self.target(tree, target) else {
             return false;
         };
@@ -3363,7 +3359,7 @@ impl BaseRuntime {
         if sequence.phase != SequencePhase::Ended
             || sequence.surface != input.surface
             || !matches!(
-                winner.spec,
+                winner.spec(),
                 GestureSpec::AxisDrag {
                     axis: DragAxis::Horizontal,
                     ..
@@ -3371,8 +3367,8 @@ impl BaseRuntime {
             )
             || choices.kind != ControlKind::Switch
             || control.part(TRIGGER) != Some(target)
-            || winner.owner.registration_gen != control.generation
-            || tree.occupant_epoch(target) != Some(winner.owner.occupant)
+            || winner.owner().registration_gen != control.generation
+            || tree.occupant_epoch(target) != Some(winner.owner().occupant)
             || input.target.is_none_or(|hit| !within(tree, hit, target))
         {
             return false;

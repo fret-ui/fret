@@ -208,8 +208,8 @@ fn shared_renderer_preserves_surface_focus_input_and_clips() {
             }
         ) if *original_path == save_open && *path == save_open && original_tx == tx
     ));
-    assert_eq!(request.surface().tree, app.tree.id());
-    assert_eq!(request.surface().root, app.mount.root());
+    assert_eq!(request.surface().tree(), app.tree.id());
+    assert_eq!(request.surface().root(), app.mount.root());
     assert_eq!(app.tree.layer_open_generation(panel), Some(opening));
     let edit = app.base.edit_key_for_action(&request).unwrap();
     assert!(app.base.acknowledge_write(
@@ -461,8 +461,8 @@ impl MountedSurface {
             if store.action_interner().resolve(*action) == Some(name) && *actual == payload),
             "{trigger:?}"
         );
-        assert_eq!(trigger.surface().tree, self.tree.id());
-        assert_eq!(trigger.surface().root, self.mount.root());
+        assert_eq!(trigger.surface().tree(), self.tree.id());
+        assert_eq!(trigger.surface().root(), self.mount.root());
         trigger
     }
 }

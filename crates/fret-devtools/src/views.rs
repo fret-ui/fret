@@ -308,7 +308,7 @@ fn event(record: EventRecord, store: &DataStore) -> UiValue {
         ("id", count(record.sequence)),
         ("category", category.into()),
         ("kind", kind),
-        ("surface", node_value(Some(record.surface.root))),
+        ("surface", node_value(Some(record.surface.root()))),
         ("detail", detail),
     ])
 }
@@ -900,7 +900,7 @@ impl Session {
             .filter(|&node| {
                 mount
                     .write_binding(node, "value")
-                    .is_some_and(|binding| binding.path == draft)
+                    .is_some_and(|binding| binding.path() == draft)
             })
             .collect();
         tree.reset_interactive_subtrees(editors.iter().copied());
@@ -936,7 +936,7 @@ impl Session {
                             .panel
                             .mount
                             .write_binding(node, "value")
-                            .is_some_and(|binding| binding.path == draft)
+                            .is_some_and(|binding| binding.path() == draft)
                 })
         });
         let query = store

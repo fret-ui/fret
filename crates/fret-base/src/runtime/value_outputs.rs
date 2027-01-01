@@ -322,8 +322,8 @@ impl BaseRuntime {
                     let query_secret = control.secret
                         || collection.palette_query_binding().is_some_and(|binding| {
                             let base = store
-                                .vector_projection(binding.path)
-                                .map_or(binding.path, |(base, _)| base);
+                                .vector_projection(binding.path())
+                                .map_or(binding.path(), |(base, _)| base);
                             store.privacy(base) == Some(PathPrivacy::Secret)
                         });
                     let query_value = if query_secret {
@@ -722,7 +722,7 @@ impl BaseRuntime {
                 .or_else(|| {
                     candidate
                         .write_binding(port.name)
-                        .map(|binding| binding.path)
+                        .map(|binding| binding.path())
                 })
                 .is_some_and(|path| {
                     let base = store.vector_projection(path).map_or(path, |(base, _)| base);
@@ -731,7 +731,7 @@ impl BaseRuntime {
             let port_writable = if read_secret || readonly {
                 false
             } else if let Some(write) = candidate.write_binding(port.name) {
-                store.writer_authority(write.path) != WriterAuthority::ReadOnly
+                store.writer_authority(write.path()) != WriterAuthority::ReadOnly
             } else if candidate.has_active_property(port.name) {
                 let has_input = candidate.property(store, port.name).is_some();
                 has_input
@@ -1539,7 +1539,7 @@ export component Main() {
             if self.commits == 2 {
                 return Err(BlueprintError::new(Default::default(), "second mount"));
             }
-            let path = tree.text_value_binding(self.editor).unwrap().path;
+            let path = tree.text_value_binding(self.editor).unwrap().path();
             assert!(!receipts.is_empty());
             tree.apply_bound_editor_text(self.editor, "external", TextValueOrigin::new(path, 99));
             if self.fail_pool {

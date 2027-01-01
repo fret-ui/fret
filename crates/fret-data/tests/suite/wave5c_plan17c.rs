@@ -117,11 +117,7 @@ fn controller_cues_deliver_semantic_haptics() {
         tree.set_cue(
             node,
             CueTrigger::Click,
-            Some(CueSpec {
-                cue: CueId(name.into()),
-                haptic: expected,
-                param: None,
-            }),
+            Some(CueSpec::new(CueId(name.into())).with_haptic(expected)),
         );
         SurfaceFrameInput::new(root, ViewportMetrics::new([100.0; 2]), 1.0, 0.0)
             .layout(&mut tree, &mut TextLayoutCache::new());
@@ -131,7 +127,7 @@ fn controller_cues_deliver_semantic_haptics() {
             release(PointerId::Mouse, [10.0; 2]),
             Default::default(),
         );
-        let cues: Vec<_> = tree.drain_cues().map(|cue| cue.haptic).collect();
+        let cues: Vec<_> = tree.drain_cues().map(|cue| cue.haptic()).collect();
         assert_eq!(cues, [expected]);
     }
 }
@@ -161,16 +157,12 @@ export component Main() { text(device) }"#,
             "touch",
         ),
         (
-            InputEvent::Pen(Arc::new(PenInput {
-                id: 7,
-                phase: PenPhase::Down(PointerButton::Primary),
-                sample: PenSample {
-                    point: [10.0; 2],
-                    time_ns: 0,
-                    dynamics: PenDynamics::default(),
-                },
-                coalesced: Arc::new([]),
-            })),
+            InputEvent::Pen(Arc::new(PenInput::new(
+                7,
+                PenPhase::Down(PointerButton::Primary),
+                PenSample::new([10.0; 2], 0, PenDynamics::default()),
+                Arc::new([]),
+            ))),
             ActiveInputDevice::Stylus,
             "stylus",
         ),
@@ -203,19 +195,17 @@ fn touch_scroll_and_palm_rejection_close_the_child_press_once() {
         let mut collect = |collector: &mut fret_core::GestureCollector<'_>| {
             let node = collector.target();
             collector
-                .register(GestureRegistration {
-                    owner: OwnerStamp {
+                .register(GestureRegistration::new(
+                    OwnerStamp {
                         node,
                         occupant: collector.tree().occupant_epoch(node).unwrap(),
                         registration_gen: 1,
                     },
-                    spec: GestureSpec::Hold {
+                    GestureSpec::Hold {
                         min_duration_ms: 1000,
                     },
-                    depth: 0,
-                    immediate: false,
-                    strict_tap: false,
-                })
+                    0,
+                ))
                 .unwrap();
         };
         let _ = tree.dispatch_with_pointer_options(
@@ -248,7 +238,7 @@ fn touch_scroll_and_palm_rejection_close_the_child_press_once() {
             delta: [0.0, -34.0],
         };
         let _ = tree.dispatch(scroller, movement, Default::default());
-        assert_eq!(tree.pointer_capture(pointer).unwrap().target, scroller);
+        assert_eq!(tree.pointer_capture(pointer).unwrap().target(), scroller);
         assert!(tree.scroll_offset(scroller)[1] > 0.0);
         assert!(!tree.pseudo_state(child).contains(PseudoState::ACTIVE));
         assert_eq!(actions_from(&mut tree, child), [ActionId(2)]);

@@ -159,54 +159,96 @@ pub enum ScrollDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Geometric hit skipped while selecting an eligible target.
 pub struct SkippedHit {
+    pub(super) node: NodeId,
+    pub(super) reason: RoutingReason,
+}
+
+impl SkippedHit {
+    /// Records why a geometric hit was skipped.
+    pub const fn new(node: NodeId, reason: RoutingReason) -> Self {
+        Self { node, reason }
+    }
+
     /// Node examined by the hit tester.
-    pub node: NodeId,
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// Constraint that rejected the candidate.
-    pub reason: RoutingReason,
+    pub const fn reason(&self) -> RoutingReason {
+        self.reason
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 /// Scroll target considered along the hit route.
 pub struct ScrollCandidate {
+    hit: NodeId,
+    scroll_target: NodeId,
+    scroll_limit: [f32; 2],
+    overscroll_behavior: OverscrollBehavior,
+    axes: [Option<ScrollDecision>; 2],
+}
+
+impl ScrollCandidate {
+    /// Records the available range, edge policy and decisions for both axes.
+    pub const fn new(
+        hit: NodeId,
+        scroll_target: NodeId,
+        scroll_limit: [f32; 2],
+        overscroll_behavior: OverscrollBehavior,
+        axes: [Option<ScrollDecision>; 2],
+    ) -> Self {
+        Self {
+            hit,
+            scroll_target,
+            scroll_limit,
+            overscroll_behavior,
+            axes,
+        }
+    }
+
     /// Hit-path node that led to this candidate.
-    pub hit: NodeId,
+    pub const fn hit(&self) -> NodeId {
+        self.hit
+    }
+
     /// Scroll container evaluated for the delta.
-    pub scroll_target: NodeId,
+    pub const fn scroll_target(&self) -> NodeId {
+        self.scroll_target
+    }
+
     /// Available scroll range on the horizontal and vertical axes, in logical pixels.
-    pub scroll_limit: [f32; 2],
+    pub const fn scroll_limit(&self) -> [f32; 2] {
+        self.scroll_limit
+    }
+
     /// Candidate's policy for the remaining delta at a scroll edge.
-    pub overscroll_behavior: OverscrollBehavior,
+    pub const fn overscroll_behavior(&self) -> OverscrollBehavior {
+        self.overscroll_behavior
+    }
+
     /// Horizontal and vertical decisions respectively. `None` means the axis was not inspected.
-    pub axes: [Option<ScrollDecision>; 2],
+    pub const fn axes(&self) -> [Option<ScrollDecision>; 2] {
+        self.axes
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 /// Observed routing decision for a single dispatch or focus attempt.
 pub struct RoutingTraceEntry {
-    /// Event family being routed.
-    pub event: RoutingEvent,
-    /// Root of the presenting surface.
-    pub surface: NodeId,
-    /// Seat on whose behalf routing ran.
-    pub seat: SeatId,
-    /// Initial eligible hit before later routing policy is applied.
-    pub hit_target: Option<NodeId>,
-    /// From the hit target toward its surface or overlay boundary.
-    pub hit_path: Vec<NodeId>,
-    /// Rejected geometric candidates, separate from the node that decided the route.
-    pub skipped_hits: Vec<SkippedHit>,
-    /// Owner of a latched gesture, even when the pointer is over another node.
-    pub gesture_owner: Option<NodeId>,
-    /// Considered scroll containers in evaluation order.
-    pub scroll_candidates: Vec<ScrollCandidate>,
-    /// Target selected after routing, if any.
-    pub final_target: Option<NodeId>,
-    /// Final disposition of the event.
-    pub outcome: RoutingOutcome,
-    /// Node whose policy blocked further routing, when applicable.
-    pub blocked_by: Option<NodeId>,
-    /// Explanation of the final decision.
-    pub reason: RoutingReason,
+    event: RoutingEvent,
+    surface: NodeId,
+    seat: SeatId,
+    hit_target: Option<NodeId>,
+    hit_path: Vec<NodeId>,
+    skipped_hits: Vec<SkippedHit>,
+    gesture_owner: Option<NodeId>,
+    scroll_candidates: Vec<ScrollCandidate>,
+    final_target: Option<NodeId>,
+    outcome: RoutingOutcome,
+    blocked_by: Option<NodeId>,
+    reason: RoutingReason,
 }
 
 impl RoutingTrace {
@@ -222,7 +264,8 @@ impl RoutingTrace {
 }
 
 impl RoutingTraceEntry {
-    fn new(event: RoutingEvent, surface: NodeId, seat: SeatId) -> Self {
+    /// Starts a trace with an unclaimed route and no inspected candidates.
+    pub const fn new(event: RoutingEvent, surface: NodeId, seat: SeatId) -> Self {
         Self {
             event,
             surface,
@@ -237,6 +280,129 @@ impl RoutingTraceEntry {
             blocked_by: None,
             reason: RoutingReason::NoTarget,
         }
+    }
+
+    /// Records the first eligible hit.
+    #[must_use]
+    pub const fn with_hit_target(mut self, hit_target: Option<NodeId>) -> Self {
+        self.hit_target = hit_target;
+        self
+    }
+
+    /// Records the path from the hit to its routing boundary.
+    #[must_use]
+    pub fn with_hit_path(mut self, hit_path: Vec<NodeId>) -> Self {
+        self.hit_path = hit_path;
+        self
+    }
+
+    /// Records rejected hits in inspection order.
+    #[must_use]
+    pub fn with_skipped_hits(mut self, skipped_hits: Vec<SkippedHit>) -> Self {
+        self.skipped_hits = skipped_hits;
+        self
+    }
+
+    /// Records the node that owns the latched gesture.
+    #[must_use]
+    pub const fn with_gesture_owner(mut self, gesture_owner: Option<NodeId>) -> Self {
+        self.gesture_owner = gesture_owner;
+        self
+    }
+
+    /// Records the scroll containers in evaluation order.
+    #[must_use]
+    pub fn with_scroll_candidates(mut self, scroll_candidates: Vec<ScrollCandidate>) -> Self {
+        self.scroll_candidates = scroll_candidates;
+        self
+    }
+
+    /// Records the node selected for delivery.
+    #[must_use]
+    pub const fn with_final_target(mut self, final_target: Option<NodeId>) -> Self {
+        self.final_target = final_target;
+        self
+    }
+
+    /// Records the final disposition of this route.
+    #[must_use]
+    pub const fn with_outcome(mut self, outcome: RoutingOutcome) -> Self {
+        self.outcome = outcome;
+        self
+    }
+
+    /// Identifies the node whose policy blocked the route.
+    #[must_use]
+    pub const fn with_blocked_by(mut self, blocked_by: Option<NodeId>) -> Self {
+        self.blocked_by = blocked_by;
+        self
+    }
+
+    /// Explains the final routing decision.
+    #[must_use]
+    pub const fn with_reason(mut self, reason: RoutingReason) -> Self {
+        self.reason = reason;
+        self
+    }
+
+    /// Event family being routed.
+    pub const fn event(&self) -> RoutingEvent {
+        self.event
+    }
+
+    /// Root of the presenting surface.
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
+    /// Seat on whose behalf routing ran.
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Initial eligible hit before later routing policy is applied.
+    pub const fn hit_target(&self) -> Option<NodeId> {
+        self.hit_target
+    }
+
+    /// From the hit target toward its surface or overlay boundary.
+    pub const fn hit_path(&self) -> &[NodeId] {
+        self.hit_path.as_slice()
+    }
+
+    /// Rejected geometric candidates, separate from the node that decided the route.
+    pub const fn skipped_hits(&self) -> &[SkippedHit] {
+        self.skipped_hits.as_slice()
+    }
+
+    /// Owner of a latched gesture, even when the pointer is over another node.
+    pub const fn gesture_owner(&self) -> Option<NodeId> {
+        self.gesture_owner
+    }
+
+    /// Considered scroll containers in evaluation order.
+    pub const fn scroll_candidates(&self) -> &[ScrollCandidate] {
+        self.scroll_candidates.as_slice()
+    }
+
+    /// Target selected after routing, if any.
+    pub const fn final_target(&self) -> Option<NodeId> {
+        self.final_target
+    }
+
+    /// Final disposition of the event.
+    pub const fn outcome(&self) -> RoutingOutcome {
+        self.outcome
+    }
+
+    /// Node whose policy blocked further routing, when applicable.
+    pub const fn blocked_by(&self) -> Option<NodeId> {
+        self.blocked_by
+    }
+
+    /// Explanation of the final decision.
+    pub const fn reason(&self) -> RoutingReason {
+        self.reason
     }
 }
 

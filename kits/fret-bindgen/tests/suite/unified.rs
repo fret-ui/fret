@@ -84,10 +84,7 @@ fn write(tree: &UiTree, source: fret_core::NodeId, path: PathId, value: UiValue)
         source_kind: Default::default(),
         reason: Default::default(),
         tx: TransactionId(42),
-        surface: SurfaceOrigin {
-            tree: tree.id(),
-            root: source,
-        },
+        surface: SurfaceOrigin::new(tree.id(), source),
         channel: None,
     }
 }
@@ -675,7 +672,7 @@ fn mounted_lenses_follow_late_registration_and_in_place_reload() {
         )
         .unwrap();
         let node = mount.named_node("root").unwrap();
-        let lens = mount.node_write_binding(node, "value").unwrap().path;
+        let lens = mount.node_write_binding(node, "value").unwrap().path();
         if let Some(old) = previous {
             assert_ne!(old, lens);
             assert!(store.resolve_write_lens(old).is_none());
@@ -863,12 +860,12 @@ fn late_mounted_vector_routes_a_published_relative_write_through_existing_bindin
     assert!(tree.edit_bound_value(
         node,
         "value",
-        ValueEdit {
-            mode: EditMode::RelativeDelta(4.),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: Default::default(),
-        }
+        ValueEdit::new(
+            EditMode::RelativeDelta(4.),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            Default::default()
+        )
     ));
     let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let [event] = frame.actions() else {
@@ -938,12 +935,12 @@ fn inserted_rows_publish_typed_writes_without_rebinding() {
     assert!(tree.edit_bound_value(
         editor,
         "value",
-        ValueEdit {
-            mode: EditMode::RelativeDelta(2.),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: Default::default(),
-        }
+        ValueEdit::new(
+            EditMode::RelativeDelta(2.),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            Default::default()
+        )
     ));
     let frame = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     let [event] = frame.actions() else {
@@ -978,12 +975,12 @@ fn inserted_rows_publish_typed_writes_without_rebinding() {
     assert!(tree.edit_bound_value(
         editor,
         "value",
-        ValueEdit {
-            mode: EditMode::RelativeDelta(0.),
-            phase: EditPhase::Begin,
-            trigger: CommitPolicy::Change,
-            source_kind: Default::default(),
-        }
+        ValueEdit::new(
+            EditMode::RelativeDelta(0.),
+            EditPhase::Begin,
+            CommitPolicy::Change,
+            Default::default()
+        )
     ));
     let begin = store.publish_frame(&mut tree, [&mut mount]).unwrap();
     assert_eq!(begin.actions().len(), 1);
@@ -1162,7 +1159,7 @@ fn normalized_vector_subtree_preserves_all_lanes_and_rejects_ambiguous_addresses
     .unwrap();
     let bindings = vectors::Bindings::bind_mount(&mount, &tree, &mut store).unwrap();
     let source = mount.named_node("root").unwrap();
-    let field = mount.node_write_binding(source, "value").unwrap().path;
+    let field = mount.node_write_binding(source, "value").unwrap().path();
     let mut action = write(&tree, source, root.id(), UiValue::F64(6.));
     let UiAction::SetPath { channel, .. } = &mut action else {
         unreachable!()
@@ -1255,17 +1252,17 @@ fn claimed_and_parameter_backed_entry_fields_resolve_only_on_their_owner() {
         let port = bindings.inspector_ports().unwrap().position;
         let root = mount.entry_port_path(&tree, &store, port.id).unwrap();
         let node = mount.named_node("axis").unwrap();
-        let leaf = mount.node_write_binding(node, "value").unwrap().path;
+        let leaf = mount.node_write_binding(node, "value").unwrap().path();
         assert_eq!(store.origin(root), Some(fret_data::PathOrigin::Host));
         assert!(tree.edit_bound_value(
             node,
             "value",
-            ValueEdit {
-                mode: EditMode::Absolute(UiValue::F64(8.)),
-                phase: EditPhase::Commit,
-                trigger: CommitPolicy::Change,
-                source_kind: Default::default()
-            }
+            ValueEdit::new(
+                EditMode::Absolute(UiValue::F64(8.)),
+                EditPhase::Commit,
+                CommitPolicy::Change,
+                Default::default()
+            )
         ));
         let batch = store.publish_frame(&mut tree, []).unwrap();
         let [event] = batch.actions() else {

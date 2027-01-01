@@ -989,17 +989,17 @@ impl ControlledPort {
         if !self.owns_tree(tree)
             || self.state.draft.as_ref().is_none_or(|draft| {
                 draft.key != key
-                    || draft.target != capture.target
+                    || draft.target != capture.target()
                     || draft.phase != DraftPhase::Editing
                     || !draft.matches_nodes(tree, self.root)
             })
             || self.capture.is_some()
-            || tree.controller_capture_token(capture.id).is_some()
+            || tree.controller_capture_token(capture.id()).is_some()
             || !tree.capture_pointer(CaptureRequest::controller_edit(capture))
         {
             return None;
         }
-        let token = tree.controller_capture_token(capture.id)?;
+        let token = tree.controller_capture_token(capture.id())?;
         self.capture = Some((key, capture, token));
         Some(token)
     }
@@ -1122,7 +1122,7 @@ impl ControlledPort {
         let (key, capture, active) = self.capture?;
         if token != active
             || self.edit_key() != Some(key)
-            || tree.controller_capture_token(capture.id) == Some(token)
+            || tree.controller_capture_token(capture.id()) == Some(token)
         {
             return None;
         }
@@ -1139,7 +1139,7 @@ impl ControlledPort {
             return self.cancel(tree, ChangeReason::CaptureLost, true).is_some();
         }
         if let Some((_, capture, token)) = self.capture
-            && tree.controller_capture_token(capture.id) != Some(token)
+            && tree.controller_capture_token(capture.id()) != Some(token)
         {
             return self
                 .capture_lost(tree, token, ChangeReason::CaptureLost)
@@ -1150,9 +1150,9 @@ impl ControlledPort {
 
     fn release_capture(&mut self, tree: &mut UiTree) {
         if let Some((_, capture, token)) = self.capture.take()
-            && tree.controller_capture_token(capture.id) == Some(token)
+            && tree.controller_capture_token(capture.id()) == Some(token)
         {
-            let _ = tree.release_pointer_capture(capture.id, capture.target);
+            let _ = tree.release_pointer_capture(capture.id(), capture.target());
         }
     }
 
@@ -2887,15 +2887,13 @@ fn dispatch_request_phase(
     route.dispatch_proposal(
         tree,
         draft.control_occupant.node(),
-        fret_core::input::AuthoredEventInput {
-            payload: Some(value.clone()),
-            source_kind: draft.source,
-            seat: draft.key.seat(),
-            surface: draft.surface,
-            tx: TransactionId(draft.key.tx()),
-            point: None,
-            command_context: None,
-        },
+        fret_core::input::AuthoredEventInput::new(
+            draft.source,
+            draft.key.seat(),
+            draft.surface,
+            TransactionId(draft.key.tx()),
+        )
+        .with_payload(Some(value.clone())),
         draft.proposal(tree, phase, mode),
     )
 }

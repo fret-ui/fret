@@ -3,8 +3,7 @@ use std::time::Instant;
 
 use dockspace::ItemId;
 use fret_core::input::{
-    InputDeviceId, PointerPhase as Mouse, ScrollPhase, ScrollSample, ScrollSessionState,
-    ScrollSourceId,
+    InputDeviceId, PointerPhase as Mouse, ScrollPhase, ScrollSessionState, ScrollSourceId,
 };
 use fret_dockspace::PaneCapture;
 use winit::event_loop::ActiveEventLoop;
@@ -160,10 +159,11 @@ impl DockScroll {
     }
 
     pub(super) fn sample(&self, scroll: NativeScroll) -> Option<Option<ScrollReceiver>> {
-        let ScrollSample { source, phase, .. } = scroll.sample;
+        let source = scroll.sample.source();
+        let phase = scroll.sample.phase();
         let active = self
             .sequences
-            .get(&(source.device, source.pointer))
+            .get(&(source.device(), source.pointer()))
             .filter(|stream| stream.source == source);
         let receiver = active.map(|stream| stream.receiver);
         match (scroll.state, phase, receiver) {
@@ -180,13 +180,10 @@ impl DockScroll {
         let Some(state) = scroll.state else {
             return;
         };
-        let ScrollSample {
-            source,
-            phase,
-            time_ns,
-            ..
-        } = scroll.sample;
-        let key = (source.device, source.pointer);
+        let source = scroll.sample.source();
+        let phase = scroll.sample.phase();
+        let time_ns = scroll.sample.time_ns();
+        let key = (source.device(), source.pointer());
         let awaiting = matches!(phase, ScrollPhase::Ended | ScrollPhase::Moved)
             && state == ScrollSessionState::AwaitMomentum;
         if awaiting || matches!(phase, ScrollPhase::Started | ScrollPhase::Moved) {

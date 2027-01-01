@@ -853,7 +853,7 @@ export component Main() {
     let scroll = mount.named_node("scroll").unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([1_000.0, 900.0])));
     assert!(tree.set_scroll_offset(scroll, [0.0, 12.0]));
-    let state = mount.node_write_binding(editor, "value").unwrap().path;
+    let state = mount.node_write_binding(editor, "value").unwrap().path();
     assert!(store.set(state, "retained".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert!(tree.set_focus_in(mount.root(), editor));

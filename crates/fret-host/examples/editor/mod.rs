@@ -128,13 +128,10 @@ impl CapturedPointer {
             .controller_capture_token_for_device(device, id)
             .is_some()
             || !tree.capture_pointer(
-                CaptureRequest::controller_pointer(PointerCapture {
-                    id,
-                    target,
-                    button: PointerButton::Primary,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                })
+                CaptureRequest::controller_pointer(
+                    PointerCapture::new(id, PointerButton::Primary, target)
+                        .with_cancel_on_escape(true),
+                )
                 .with_device(device),
             )
         {
@@ -160,7 +157,8 @@ impl CapturedPointer {
             && tree
                 .pointer_capture_for_device(self.device, self.id)
                 .is_some_and(|capture| {
-                    capture.target == self.owner.node() && capture.button == PointerButton::Primary
+                    capture.target() == self.owner.node()
+                        && capture.button() == PointerButton::Primary
                 })
     }
 
@@ -383,7 +381,7 @@ impl Workspace {
                 && let Some(index) = published.iter().position(|item| {
                     item.is_deliverable_in(&ui.tree)
                         && matches!(&item.action,
-                        UiAction::DragDrop { payload, .. } if payload.kind.0 == 1_179_796_820)
+                        UiAction::DragDrop { payload, .. } if payload.kind().0 == 1_179_796_820)
                 })
             {
                 ui.tree.emit_action(published.remove(index).action);

@@ -848,7 +848,7 @@ export component Scene() {
     advance_ms(&mut ui, 60);
     assert!(progress(&ui, trigger) > 0.0);
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         trigger
     );
     set(&mut ui, "paused", true);

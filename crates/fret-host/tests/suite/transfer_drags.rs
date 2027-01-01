@@ -162,8 +162,8 @@ fn concurrent_drags(
                 ui.controls
                     .advance_control_gestures(&mut ui.tree, key, [at[0] + 10.0, at[1]], 2)
                     .iter()
-                    .filter(|event| matches!(event.delivery, GestureDelivery::Begin { .. }))
-                    .map(|event| event.candidate)
+                    .filter(|event| matches!(event.delivery(), GestureDelivery::Begin { .. }))
+                    .map(|event| event.candidate())
                     .collect::<Vec<_>>(),
                 [candidate]
             );
@@ -224,13 +224,13 @@ fn concurrent_drags(
             ui.tree
                 .advance_pointer_sequence(key, [at[0] + 10.0, at[1]], time + 1)
                 .iter()
-                .filter(|event| matches!(event.delivery, GestureDelivery::Begin { .. }))
+                .filter(|event| matches!(event.delivery(), GestureDelivery::Begin { .. }))
                 .count(),
             1
         );
         let (handoff, drag) = ui.tree.take_transfer_drag(key).unwrap();
         assert_eq!(
-            (handoff.device, handoff.pointer, handoff.sequence),
+            (handoff.device(), handoff.pointer(), handoff.sequence()),
             (key.device, key.pointer, key.sequence)
         );
         receiver
@@ -262,7 +262,7 @@ fn concurrent_drags(
         assert_eq!(release(receiver, key).target, Some(dest));
         let mut actions = receiver.drain_actions();
         assert!(
-            matches!(actions.next(), Some(UiAction::DragDrop { payload, .. }) if payload.handles.as_slice() == HANDLES[1])
+            matches!(actions.next(), Some(UiAction::DragDrop { payload, .. }) if payload.handles().as_slice() == HANDLES[1])
         );
         assert!(actions.next().is_none());
     };
@@ -353,13 +353,13 @@ fn concurrent_drags(
         ui.controls
             .advance_control_gestures(&mut ui.tree, keys[1], [b_at[0] + 12.0, b_at[1]], 5);
     assert!(
-        matches!(update.as_slice(), [event] if event.delivery == GestureDelivery::Update { delta: [2.0, 0.0] })
+        matches!(update.as_slice(), [event] if event.delivery() == GestureDelivery::Update { delta: [2.0, 0.0] })
     );
     assert!(
         ui.tree
             .end_pointer_sequence(keys[1], [b_at[0] + 12.0, b_at[1]], 6, true)
             .iter()
-            .any(|event| event.delivery == GestureDelivery::End)
+            .any(|event| event.delivery() == GestureDelivery::End)
     );
     deliver_b(&mut receiver, transfer_b);
     assert!(receiver.transfer_drag(transfer_a).is_some());
@@ -372,7 +372,7 @@ fn concurrent_drags(
         receiver
             .cancel_pointer_sequence(transfer_a)
             .iter()
-            .filter(|event| event.delivery == GestureDelivery::Cancel)
+            .filter(|event| event.delivery() == GestureDelivery::Cancel)
             .count(),
         1
     );
@@ -435,14 +435,16 @@ fn concurrent_drags(
                         .unwrap();
                 }
             }
-            UiAction::DragCancel { payload, .. } => transfer_results.push((false, payload.handles)),
+            UiAction::DragCancel { payload, .. } => {
+                transfer_results.push((false, payload.into_handles()))
+            }
             UiAction::DragEnd {
                 payload,
                 destination,
                 ..
             } => {
                 assert!(destination.is_valid_in(&receiver));
-                transfer_results.push((true, payload.handles));
+                transfer_results.push((true, payload.into_handles()));
             }
             action => panic!("leaked action {action:?}"),
         }

@@ -265,15 +265,14 @@ impl DataStore {
         role: Option<&str>,
     ) -> Option<AuthoredInputRoute> {
         let input = self.mounts.get(&token)?.input.as_ref()?;
-        Some(AuthoredInputRoute {
-            surface_generation: input.surface_generation.clone(),
-            origin_seat: true,
-            roles: role
-                .and_then(|name| self.mount_input_role(token, name))
+        Some(AuthoredInputRoute::new(
+            input.surface_generation.clone(),
+            true,
+            role.and_then(|name| self.mount_input_role(token, name))
                 .map(|role| role.binding.clone())
                 .into_iter()
                 .collect(),
-        })
+        ))
     }
 
     pub(crate) fn set_mount_input_role(

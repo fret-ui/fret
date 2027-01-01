@@ -144,14 +144,10 @@ fn native_accesskit_coalesces_scroll_geometry_and_flushes_the_settle() {
             .scroll_y()
     };
 
-    let source = ScrollSourceId {
-        device: InputDeviceId(1),
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(1),
-    };
+    let source = ScrollSourceId::new(InputDeviceId(1), PointerId::Mouse, PhysicalSequenceId(1));
     let note_scroll = |ui: &mut HostedSurface, phase, ms| {
         let mut scroll = NativeScroll::cancel(source, ms * 1_000_000);
-        scroll.sample.phase = phase;
+        scroll.sample = scroll.sample.with_phase(phase);
         ui.accessibility_scroll.observe(scroll, at(ms));
     };
     for ms in (10..=90).step_by(10) {
@@ -233,13 +229,11 @@ fn native_accesskit_waits_for_a_winning_touch_pan_before_coalescing() {
 
     assert!(
         ui.tree
-            .capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: PointerId::Mouse,
-                button: PointerButton::Primary,
-                target: viewport,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            }))
+            .capture_pointer(CaptureRequest::pointer(PointerCapture::new(
+                PointerId::Mouse,
+                PointerButton::Primary,
+                viewport
+            )))
     );
     assert!(ui.tree.set_scroll_offset(viewport, [0.0, 3.0]));
     assert_eq!(
@@ -357,13 +351,9 @@ fn dock_accesskit_scroll_deadlines_belong_to_the_moving_pane() {
     };
     assert_eq!(publish(&mut dock, &mut surfaces, &mut consumer, 0), None);
 
-    let source = ScrollSourceId {
-        device: InputDeviceId(1),
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(1),
-    };
+    let source = ScrollSourceId::new(InputDeviceId(1), PointerId::Mouse, PhysicalSequenceId(1));
     let mut scroll = NativeScroll::cancel(source, 10_000_000);
-    scroll.sample.phase = ScrollPhase::Started;
+    scroll.sample = scroll.sample.with_phase(ScrollPhase::Started);
     let (first, _) = surfaces.get_mut(&SURFACE).unwrap();
     first.accessibility_scroll.observe(scroll, at(10));
     assert!(first.tree.set_scroll_offset(first_scroll, [0.0, 15.0]));
@@ -388,7 +378,7 @@ fn dock_accesskit_scroll_deadlines_belong_to_the_moving_pane() {
         Some(20.0)
     );
 
-    scroll.sample.phase = ScrollPhase::Cancelled;
+    scroll.sample = scroll.sample.with_phase(ScrollPhase::Cancelled);
     surfaces
         .get_mut(&SURFACE)
         .unwrap()

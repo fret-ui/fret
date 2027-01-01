@@ -373,7 +373,7 @@ export component MinimalInspector() {
         .unwrap()
         .write_binding(select, "value")
         .unwrap()
-        .path;
+        .path();
     assert_eq!(ui.store.get(write_path), Some(&UiValue::Null));
     assert_eq!(
         ui.tree

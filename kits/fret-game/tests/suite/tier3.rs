@@ -44,17 +44,16 @@ fn press(
     arena
         .register(
             gesture,
-            GestureRegistration {
-                owner: OwnerStamp {
+            GestureRegistration::new(
+                OwnerStamp {
                     node: NodeId::default(),
                     occupant: OccupantEpoch::INITIAL,
                     registration_gen: serial as u32,
                 },
-                spec: GestureSpec::FreeDrag { slop: 4.0 },
-                depth: 1,
-                immediate,
-                strict_tap: false,
-            },
+                GestureSpec::FreeDrag { slop: 4.0 },
+                1,
+            )
+            .with_immediate(immediate),
         )
         .unwrap();
     gesture
@@ -63,7 +62,7 @@ fn press(
 fn delivery(events: GestureEvents) -> GestureEvent {
     let mut events = events
         .into_iter()
-        .filter(|event| event.delivery != GestureDelivery::SuppressClick);
+        .filter(|event| event.delivery() != GestureDelivery::SuppressClick);
     let event = events.next().unwrap();
     assert!(events.next().is_none());
     event
@@ -155,7 +154,7 @@ fn aim_rearms_after_leaving_cancel_zone_and_samples_the_release_position() {
     assert!(arena.seal(gesture).is_empty());
 
     let begin = movement(&mut arena, gesture, inside);
-    assert!(matches!(begin.delivery, GestureDelivery::Begin { .. }));
+    assert!(matches!(begin.delivery(), GestureDelivery::Begin { .. }));
     assert_eq!(aim.handle_gesture(pointer, begin, inside), None);
     assert!(aim.in_cancel_zone());
     near(aim.aim()[0], 0.6);

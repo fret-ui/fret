@@ -144,7 +144,7 @@ fn assert_parity(prior: &str) {
                 Some(title)
             );
             assert_eq!(
-                mount.node_write_binding(editor, "value").unwrap().path,
+                mount.node_write_binding(editor, "value").unwrap().path(),
                 store.path("title")
             );
             let card = mount.named_node("card").unwrap();
@@ -444,7 +444,10 @@ fn slot_order_and_subscriptions_follow_the_surviving_editor() {
         .unwrap();
     assert_eq!(mount.host_slot("tools"), Some(slot));
     assert_eq!(tree.children(slot), [last, a, editor, b, first]);
-    assert_eq!(mount.node_write_binding(editor, "value").unwrap().path, new);
+    assert_eq!(
+        mount.node_write_binding(editor, "value").unwrap().path(),
+        new
+    );
     let delta = mount.take_delta(&mut store);
     assert!(delta.reordered.contains(&slot));
     assert!(delta.sessions_reset.contains(&editor));

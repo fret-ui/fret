@@ -371,12 +371,7 @@ export component Row() wraps headless::TreeView::Item {
     let chip = node(&ui, "drag_chip");
     ui.tree.set_drag_source(
         chip,
-        Some(DragPayload {
-            kind: ASSET_KIND,
-            handles: [1].into_iter().collect(),
-            effect: Default::default(),
-            text: Some("Mesh.fbx".into()),
-        }),
+        Some(DragPayload::new(ASSET_KIND, 1).with_text(Some("Mesh.fbx".into()))),
     );
 
     ui.with_mount(|tree, store, base, _| {

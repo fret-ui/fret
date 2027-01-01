@@ -97,13 +97,11 @@ fn drag_number_locks_on_press_and_coalesces_outside_updates_into_one_undo() {
     assert_eq!(press.pointer_lock, Some(true));
     assert_eq!(
         ui.tree.pointer_capture(MOUSE),
-        Some(PointerCapture {
-            id: MOUSE,
-            button: PointerButton::Primary,
-            target: field,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        })
+        Some(
+            PointerCapture::new(MOUSE, PointerButton::Primary, field)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        )
     );
     assert_eq!(ui.tree.hit_test(ui.root(), [OUTSIDE[0], OUTSIDE[1]]), None);
     for (dx, value) in [(8.0, 14.0), (4.0, 16.0)] {
@@ -134,13 +132,13 @@ fn drag_number_locks_on_press_and_coalesces_outside_updates_into_one_undo() {
     let [cue] = output.cues() else {
         panic!("expected one scrub cue, got {:?}", output.cues());
     };
-    assert_eq!(cue.source, field);
-    assert_eq!(cue.trigger, CueTrigger::Click);
-    assert_eq!(cue.cue, CueId("editor/number".into()));
-    assert_eq!(cue.haptic, HapticKind::Light);
-    assert_eq!(cue.source_kind, ChangeSource::Mouse);
+    assert_eq!(cue.source(), field);
+    assert_eq!(cue.trigger(), CueTrigger::Click);
+    assert_eq!(cue.cue(), &CueId("editor/number".into()));
+    assert_eq!(cue.haptic(), HapticKind::Light);
+    assert_eq!(cue.source_kind(), ChangeSource::Mouse);
     assert_eq!(
-        (cue.seat, cue.screen_pos),
+        (cue.seat(), cue.screen_pos()),
         (fret_core::SeatId::PRIMARY, OUTSIDE)
     );
 
@@ -327,7 +325,7 @@ fn keyed_custom_tag_reload_keeps_the_active_scrub_and_ime_draft() {
     assert_eq!(number.field(), field);
     assert_eq!(ui.tree.children(anchor), [field]);
     assert_eq!(ui.tree.focused(), Some(field));
-    assert_eq!(ui.tree.pointer_capture(MOUSE).unwrap().target, field);
+    assert_eq!(ui.tree.pointer_capture(MOUSE).unwrap().target(), field);
     assert_eq!(Finder::Label("Gain").find(&ui.snapshot()), [field]);
     number_input(
         &mut ui,
@@ -428,7 +426,7 @@ fn replacing_an_anonymous_widget_cancels_the_external_edit_session() {
     assert!(!delta.sessions_reset.contains(&anchor));
     assert_eq!(number.field(), field);
     assert_eq!(ui.tree.children(anchor), [field]);
-    assert_eq!(ui.tree.pointer_capture(MOUSE).unwrap().target, field);
+    assert_eq!(ui.tree.pointer_capture(MOUSE).unwrap().target(), field);
     assert_eq!(Finder::Label("Gain").find(&ui.snapshot()), [field]);
     assert_eq!(numeric(&ui, field).value(), 14.0);
 
@@ -544,14 +542,14 @@ fn curve_editor_hits_individual_points_and_keeps_keyboard_nudges_local() {
         curve_input(&mut ui, &mut curve, DOWN.at(MOUSE, blank)).target,
         Some(field)
     );
-    assert!(!ui.tree.pointer_capture(MOUSE).unwrap().cancel_on_escape);
+    assert!(!ui.tree.pointer_capture(MOUSE).unwrap().cancel_on_escape());
     curve_input(&mut ui, &mut curve, UP.at(MOUSE, blank));
 
     let middle = point(48.0, 16.0);
     let response = curve_input(&mut ui, &mut curve, DOWN.at(MOUSE, middle));
     assert_eq!(response.target, Some(field));
     assert_eq!(response.pointer_lock, None);
-    assert!(ui.tree.pointer_capture(MOUSE).unwrap().cancel_on_escape);
+    assert!(ui.tree.pointer_capture(MOUSE).unwrap().cancel_on_escape());
     assert_eq!(numeric(&ui, field).value(), 0.75);
     let outside = point(170.0, -24.0);
     let response = curve_input(

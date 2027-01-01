@@ -366,11 +366,11 @@ impl EventTap {
     /// Records the identities and trigger classification of a feedback cue.
     pub fn record_cue(&mut self, surface: SurfaceOrigin, cue: &UiCue) {
         self.record(surface, || EventTrace::Cue {
-            source: cue.source,
-            trigger: cue.trigger,
-            haptic: cue.haptic,
-            source_kind: cue.source_kind,
-            seat: cue.seat,
+            source: cue.source(),
+            trigger: cue.trigger(),
+            haptic: cue.haptic(),
+            source_kind: cue.source_kind(),
+            seat: cue.seat(),
         });
     }
 
@@ -477,7 +477,7 @@ fn action_trace(store: Option<&DataStore>, action: &UiAction) -> EventTrace {
         } => (
             Kind::DragEnd,
             Some(source),
-            Some(destination.target),
+            Some(destination.target()),
             Some(source_kind),
             None,
             None,

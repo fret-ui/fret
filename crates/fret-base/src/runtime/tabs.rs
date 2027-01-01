@@ -223,7 +223,7 @@ impl BaseRuntime {
         let tree = &*input.tree;
         if input
             .capture_before
-            .is_some_and(|capture| capture.button == PointerButton::Primary)
+            .is_some_and(|capture| capture.button() == PointerButton::Primary)
             && tree
                 .pointer_press_count_for_device(device, pointer)
                 .is_none()
@@ -993,15 +993,13 @@ impl BaseRuntime {
                     _ => route.dispatch_proposal(
                         tree,
                         root,
-                        fret_core::input::AuthoredEventInput {
-                            payload: Some(value),
-                            source_kind: origin.source,
-                            seat: origin.seat,
-                            surface: draft.surface,
-                            tx: TransactionId(key.tx()),
-                            point: None,
-                            command_context: None,
-                        },
+                        fret_core::input::AuthoredEventInput::new(
+                            origin.source,
+                            origin.seat,
+                            draft.surface,
+                            TransactionId(key.tx()),
+                        )
+                        .with_payload(Some(value)),
                         draft.proposal(tree, EditPhase::Commit, mode),
                     ),
                 };
@@ -1358,8 +1356,13 @@ fn candidate_tabs_value(
     let write = candidate.write_binding("value");
     let read = candidate.read_binding("value");
     let bound = write
-        .filter(|write| store.origin(write.path) == Some(PathOrigin::Local))
-        .map(|write| store.public_value(write.path).cloned().unwrap_or_default())
+        .filter(|write| store.origin(write.path()) == Some(PathOrigin::Local))
+        .map(|write| {
+            store
+                .public_value(write.path())
+                .cloned()
+                .unwrap_or_default()
+        })
         .or_else(|| candidate.property(store, "value"));
     let local = bound.is_none();
     let authored = bound

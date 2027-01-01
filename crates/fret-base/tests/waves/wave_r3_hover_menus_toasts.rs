@@ -6,7 +6,7 @@ use fret_core::{
     InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId,
     PseudoState, SeatId, UiAction, UiTree, WakeDemand,
     behaviors::{FocusScope, Interaction, PlacementSide, PlacementTarget},
-    input::{InputDeviceId, NavDirection, PointerCapture, PointerLockCursor, SafeCorridor},
+    input::{InputDeviceId, NavDirection, PointerLockCursor, SafeCorridor},
     layout::{LayoutDirection, LayoutPass, ViewportMetrics},
     semantics::SemanticsFlags,
 };
@@ -602,7 +602,7 @@ fn a_context_hold_cannot_release_same_target_replacement_capture() {
     let button = PointerButton::Primary;
     scene.send(device, InputEvent::PointerDown { id, point, button });
     let spec = scene.tree.pointer_capture_for_device(device, id).unwrap();
-    assert_eq!(spec.target, target);
+    assert_eq!(spec.target(), target);
     scene.advance(250);
     assert!(
         scene.tree.capture_pointer(
@@ -684,7 +684,7 @@ fn context_menu_and_nested_hold_button_deliver_only_the_winning_hold() {
                 .gesture_arena()
                 .winner_registration(gesture)
                 .unwrap()
-                .owner
+                .owner()
                 .node,
             scene.node(if hold_wins { "hold" } else { "zone" })
         );
@@ -795,7 +795,10 @@ fn context_hold_preserves_child_taps_with_or_without_timer_quota() {
             .gesture_arena()
             .winner_registration(gesture)
             .unwrap();
-        assert_eq!((winner.owner.node, winner.spec), (tap, GestureSpec::Tap));
+        assert_eq!(
+            (winner.owner().node, winner.spec()),
+            (tap, GestureSpec::Tap)
+        );
         assert!(
             matches!(scene.tree.pending_actions(), [UiAction::Trigger { source, action, .. }] if (*source, *action) == (tap, tap_action))
         );
@@ -833,7 +836,7 @@ fn releasing_a_winning_context_hold_opens_the_menu_before_base_ticks() {
             .gesture_arena()
             .winner_registration(gesture)
             .unwrap()
-            .owner
+            .owner()
             .node,
         zone
     );
@@ -906,7 +909,7 @@ fn moving_out_of_an_inner_hold_at_the_deadline_leaves_the_context_hold_eligible(
             .gesture_arena()
             .winner_registration(gesture)
             .unwrap()
-            .owner
+            .owner()
             .node,
         zone
     );
@@ -1328,14 +1331,11 @@ fn changing_swipe_direction_or_motion_retires_the_swipe_and_its_offset() {
         scene.motion(MOUSE_A, id, [point[0] + 24.0, point[1]]);
         scene.layout();
         let capture = scene.tree.pointer_capture_for_device(MOUSE_A, id).unwrap();
-        assert_eq!(capture.target, slot);
+        assert_eq!(capture.target(), slot);
         assert_eq!(scene.tree.state_attr(slot, "data-swipe-offset"), Some("24"));
         assert_eq!(scene.bounds("slot-a").x, resting.x + 24.0);
         let other = PointerId::Touch(2);
-        let replacement = PointerCapture {
-            id: if replace_capture { id } else { other },
-            ..capture
-        };
+        let replacement = capture.with_id(if replace_capture { id } else { other });
         let replacement_device = if replace_capture { MOUSE_A } else { MOUSE_B };
         assert!(
             scene.tree.capture_pointer(
@@ -1346,7 +1346,7 @@ fn changing_swipe_direction_or_motion_retires_the_swipe_and_its_offset() {
         );
         let token = scene
             .tree
-            .controller_capture_token_for_device(replacement_device, replacement.id)
+            .controller_capture_token_for_device(replacement_device, replacement.id())
             .unwrap();
 
         scene.set(prop, value);
@@ -1359,7 +1359,7 @@ fn changing_swipe_direction_or_motion_retires_the_swipe_and_its_offset() {
         assert_eq!(
             scene
                 .tree
-                .controller_capture_token_for_device(replacement_device, replacement.id),
+                .controller_capture_token_for_device(replacement_device, replacement.id()),
             Some(token)
         );
         scene.send(

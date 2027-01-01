@@ -194,7 +194,7 @@ export component Row() {
     assert_eq!(ui.tree.marked_range_utf16(editor), Some(mark));
     assert_eq!(native_ime.stamp(SURFACE, &ui), Some(old_session));
     assert_eq!(ui.controls.state(control).unwrap().edit_key(), Some(edit));
-    assert_eq!(ui.tree.pointer_capture(finger).unwrap().target, handle);
+    assert_eq!(ui.tree.pointer_capture(finger).unwrap().target(), handle);
     assert!(ui.tree.tick_animations_for_frame(1, 0.08));
     let wake_sources = |ui: &HostedSurface| {
         ui.tree
@@ -406,7 +406,7 @@ export component Row() {
     let actions = ui.store.drain_actions(&mut ui.tree);
     assert_eq!(actions.len(), 2, "{actions:?}");
     assert!(actions.iter().any(|action| matches!(action, UiAction::SetPath { tx, phase: EditPhase::Cancel, .. } if tx.0 == edit.tx())));
-    assert!(actions.iter().any(|action| matches!(action, UiAction::DragCancel { payload, .. } if payload.handles.as_slice() == [44])));
+    assert!(actions.iter().any(|action| matches!(action, UiAction::DragCancel { payload, .. } if payload.handles().as_slice() == [44])));
 
     assert!(ui.tree.set_focus_in(root, editor));
     ui.tree.set_text_editing(editor, true);

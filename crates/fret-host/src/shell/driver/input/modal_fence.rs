@@ -312,7 +312,7 @@ impl<A: HostApp> Driver<A> {
     ) -> InputResponse {
         let mut response = InputResponse::default();
         let host = &mut self.session;
-        if let Some(press) = stamp.ending_press(&sample.event)
+        if let Some(press) = stamp.ending_press(sample.event())
             && matches!(press.pointer, PointerId::Touch(_))
             && let Some((ui, _)) = host.surfaces.get_mut(&surface)
         {
@@ -321,7 +321,7 @@ impl<A: HostApp> Driver<A> {
         }
         if let Some(window) = live_window(&mut host.windows, id)
             && (target.or(window.active) == Some(surface)
-                || matches!(sample.event, InputEvent::KeyUp { .. }))
+                || matches!(sample.event(), InputEvent::KeyUp { .. }))
             && (window.active == Some(surface)
                 || id == HostWindowId::PRIMARY
                     && host
@@ -331,11 +331,11 @@ impl<A: HostApp> Driver<A> {
             && let Some((ui, _)) = host.surfaces.get_mut(&surface)
         {
             let valid = if let Some(fence) = fence
-                && degrade_for_cleanup(&mut sample.event, stamp)
-                && fence.matches(window, ui, &sample.event, stamp)
+                && degrade_for_cleanup(sample.event_mut(), stamp)
+                && fence.matches(window, ui, sample.event(), stamp)
             {
                 response = if let InputStamp::Transfer(press) = stamp {
-                    crate::session::driver::drag::dispatch_transfer(ui, press, &sample.event)
+                    crate::session::driver::drag::dispatch_transfer(ui, press, sample.event())
                 } else {
                     crate::driver_core::dispatch_cleanup(
                         crate::driver_core::InputTarget::new(
@@ -345,14 +345,14 @@ impl<A: HostApp> Driver<A> {
                             ui.root,
                             &mut ui.active_touches,
                         ),
-                        crate::driver_core::DriverInput::new(&sample.event, sample.origin)
-                            .with_scroll(stamp.scroll(&sample.event))
+                        crate::driver_core::DriverInput::new(sample.event(), sample.origin())
+                            .with_scroll(stamp.scroll(sample.event()))
                             .with_pointer(stamp.device(), stamp.press()),
                         fence.seat,
                     )
                 };
                 if !response.suppressed
-                    && let Some(scroll) = stamp.scroll(&sample.event)
+                    && let Some(scroll) = stamp.scroll(sample.event())
                 {
                     ui.accessibility_scroll.observe(scroll, now);
                 }
@@ -366,7 +366,7 @@ impl<A: HostApp> Driver<A> {
                     .take_pointer_lock_request()
                     .or(response.pointer_lock)
                     == Some(false);
-                if valid && matches!(sample.event, InputEvent::WindowFocus(false)) {
+                if valid && matches!(sample.event(), InputEvent::WindowFocus(false)) {
                     host.pointer_lock.release(id, window);
                     response.pointer_lock = Some(false);
                 } else if unlock {

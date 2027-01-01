@@ -171,40 +171,40 @@ fn folded_wheel_chains_or_contains_at_the_actual_target_and_reports_its_limits()
         } else {
             ScrollDecision::Chained
         };
-        let mut candidates = vec![ScrollCandidate {
-            hit: bar,
-            scroll_target: inner,
-            scroll_limit: [0.0, height - 60.0],
-            overscroll_behavior: behavior,
-            axes: [None, Some(inner_decision)],
-        }];
+        let mut candidates = vec![ScrollCandidate::new(
+            bar,
+            inner,
+            [0.0, height - 60.0],
+            behavior,
+            [None, Some(inner_decision)],
+        )];
         if !contained {
-            candidates.push(ScrollCandidate {
-                hit: root,
-                scroll_target: root,
-                scroll_limit: [0.0, 140.0],
-                overscroll_behavior: OverscrollBehavior::Auto,
-                axes: [None, Some(ScrollDecision::Scrolled)],
-            });
+            candidates.push(ScrollCandidate::new(
+                root,
+                root,
+                [0.0, 140.0],
+                OverscrollBehavior::Auto,
+                [None, Some(ScrollDecision::Scrolled)],
+            ));
         }
-        assert_eq!(route.event, RoutingEvent::Wheel);
-        assert_eq!(route.hit_target, Some(bar));
-        assert_eq!(route.hit_path, [bar, root]);
-        assert_eq!(route.scroll_candidates, candidates);
+        assert_eq!(route.event(), RoutingEvent::Wheel);
+        assert_eq!(route.hit_target(), Some(bar));
+        assert_eq!(route.hit_path(), [bar, root]);
+        assert_eq!(route.scroll_candidates(), candidates);
         assert_eq!(
-            route.final_target,
+            route.final_target(),
             Some(if contained { inner } else { root })
         );
-        assert_eq!(route.blocked_by, contained.then_some(inner));
+        assert_eq!(route.blocked_by(), contained.then_some(inner));
         assert_eq!(
-            route.reason,
+            route.reason(),
             if contained {
                 RoutingReason::Contained
             } else {
                 RoutingReason::Scrolled
             }
         );
-        assert_eq!(route.outcome, outcome);
+        assert_eq!(route.outcome(), outcome);
     }
 }
 
@@ -249,11 +249,7 @@ fn pen_dynamics_and_coalesced_samples_follow_the_retained_pointer_route() {
         twist: Some(270.0),
         eraser: true,
     };
-    let sample = |point, time_ns| PenSample {
-        point,
-        time_ns,
-        dynamics,
-    };
+    let sample = |point, time_ns| PenSample::new(point, time_ns, dynamics);
     let earlier = sample([44.0, 16.0], 12_000_000);
     let latest = sample([60.0, 20.0], 16_000_000);
     for (phase, sample, coalesced, handler) in [
@@ -266,17 +262,12 @@ fn pen_dynamics_and_coalesced_samples_follow_the_retained_pointer_route() {
         (PenPhase::Move([40.0, 0.0]), latest, vec![earlier], 2),
         (
             PenPhase::Up(key.button),
-            sample(latest.point, 20_000_000),
+            sample(latest.point(), 20_000_000),
             vec![],
             3,
         ),
     ] {
-        let pen = Arc::new(PenInput {
-            id: 7,
-            phase,
-            sample,
-            coalesced: coalesced.into(),
-        });
+        let pen = Arc::new(PenInput::new(7, phase, sample, coalesced.into()));
         let response = tree.dispatch_with_pointer_sequence(
             root,
             InputEvent::Pen(pen.clone()),
@@ -287,7 +278,7 @@ fn pen_dynamics_and_coalesced_samples_follow_the_retained_pointer_route() {
         assert_eq!(response.target, Some(stroke_target));
         assert_eq!(
             tree.pointer_capture_for_device(key.device, key.pointer)
-                .map(|capture| capture.target),
+                .map(|capture| capture.target()),
             (!matches!(phase, PenPhase::Up(_))).then_some(stroke_target)
         );
         let events = tree.take_authored_events();
@@ -333,13 +324,15 @@ fn mapped_pen_routes_logical_samples_and_measures_tap_slip_in_logical_pixels() {
         ],
         Arc::downgrade(&owner),
     );
-    let sample = |point, time_ns| PenSample {
-        point,
-        time_ns,
-        dynamics: PenDynamics {
-            pressure: Some(0.5),
-            ..Default::default()
-        },
+    let sample = |point, time_ns| {
+        PenSample::new(
+            point,
+            time_ns,
+            PenDynamics {
+                pressure: Some(0.5),
+                ..Default::default()
+            },
+        )
     };
     let start = [50.0, 48.0];
     let end = [55.0, 48.0];
@@ -370,12 +363,12 @@ fn mapped_pen_routes_logical_samples_and_measures_tap_slip_in_logical_pixels() {
             3,
         ),
     ] {
-        let packet = Arc::new(PenInput {
-            id: 7,
-            phase: physical_phase,
-            sample: sample(point, time_ns),
-            coalesced: coalesced.as_slice().into(),
-        });
+        let packet = Arc::new(PenInput::new(
+            7,
+            physical_phase,
+            sample(point, time_ns),
+            coalesced.as_slice().into(),
+        ));
         let response = tree.dispatch_mapped_surface_pointer(
             root,
             mapping,
@@ -389,13 +382,16 @@ fn mapped_pen_routes_logical_samples_and_measures_tap_slip_in_logical_pixels() {
         };
         assert_eq!(event.handler, handler);
         let routed = event.pen_input().unwrap();
-        assert_eq!(routed.phase, logical_phase);
-        assert_eq!(routed.sample, sample(mapping.logical_point(point), time_ns));
-        assert_eq!(routed.coalesced.len(), coalesced.as_slice().len());
+        assert_eq!(routed.phase(), logical_phase);
+        assert_eq!(
+            routed.sample(),
+            sample(mapping.logical_point(point), time_ns)
+        );
+        assert_eq!(routed.coalesced().len(), coalesced.as_slice().len());
         if coalesced.is_some() {
-            assert_eq!(routed.coalesced[0], sample([22.0, 19.0], past.time_ns));
+            assert_eq!(routed.coalesced()[0], sample([22.0, 19.0], past.time_ns()));
         }
-        assert_eq!(packet.sample.point, point);
+        assert_eq!(packet.sample().point(), point);
     }
     assert!(tree.pointer_capture(PointerId::Pen(7)).is_none());
 }
@@ -428,26 +424,22 @@ fn stylus_tap_slip_changes_click_eligibility_without_releasing_capture_early() {
             Some(target)
         );
         assert_eq!(
-            tree.pointer_capture(pen).map(|capture| capture.target),
+            tree.pointer_capture(pen).map(|capture| capture.target()),
             Some(target)
         );
-        let sample = |point, time_ns| PenSample {
-            point,
-            time_ns,
-            dynamics: PenDynamics::default(),
-        };
+        let sample = |point, time_ns| PenSample::new(point, time_ns, PenDynamics::default());
         let packet = |phase, time_ns, include_history| {
             let coalesced: Arc<[PenSample]> = if include_history {
                 Arc::new([sample([start[0] + excursion, start[1]], time_ns - 1)])
             } else {
                 Arc::default()
             };
-            InputEvent::Pen(Arc::new(PenInput {
-                id: 7,
+            InputEvent::Pen(Arc::new(PenInput::new(
+                7,
                 phase,
-                sample: sample(end, time_ns),
+                sample(end, time_ns),
                 coalesced,
-            }))
+            )))
         };
         let moved = packet(
             PenPhase::Move([movement, 0.0]),
@@ -459,7 +451,7 @@ fn stylus_tap_slip_changes_click_eligibility_without_releasing_capture_early() {
             Some(target)
         );
         assert_eq!(
-            tree.pointer_capture(pen).map(|capture| capture.target),
+            tree.pointer_capture(pen).map(|capture| capture.target()),
             Some(target)
         );
         assert_eq!(triggered_actions(&mut tree, target), [ActionId(2)]);

@@ -368,8 +368,7 @@ export component Row() wraps headless::TreeView::Item {
 
     // 2. External TransferDrag hovering collapsed folder for 500ms triggers SpringLoad auto-expand.
     let chip = tree.find_by_key(root, "drag_chip").unwrap();
-    let mut payload = DragPayload::new(ASSET_KIND, 777);
-    payload.text = Some("textures/albedo.png".into());
+    let payload = DragPayload::new(ASSET_KIND, 777).with_text(Some("textures/albedo.png".into()));
     tree.set_drag_source(chip, Some(payload));
 
     let folder_node = runtime

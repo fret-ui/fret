@@ -89,7 +89,7 @@ col(disabled: disabled) {
     move_to(&mut ui, point, end);
     tick(&mut ui);
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         divider
     );
     assert!(ui.tree.visual_bounds(first).unwrap().width > before + 90.0);

@@ -251,7 +251,7 @@ impl HudInput {
     fn collect_cues(&mut self, tree: &mut UiTree) -> bool {
         let mut clicked = false;
         for cue in tree.drain_cues() {
-            clicked |= cue.trigger == CueTrigger::Click;
+            clicked |= cue.trigger() == CueTrigger::Click;
             #[cfg(any(
                 test,
                 target_os = "macos",
@@ -386,20 +386,12 @@ fn mount_hud(
             tree.set_cue(
                 button,
                 CueTrigger::Focus,
-                Some(CueSpec {
-                    cue: CueId("sandbox/focus".into()),
-                    haptic: HapticKind::None,
-                    param: None,
-                }),
+                Some(CueSpec::new(CueId("sandbox/focus".into()))),
             );
             tree.set_cue(
                 button,
                 CueTrigger::Click,
-                Some(CueSpec {
-                    cue: CueId("sandbox/activate".into()),
-                    haptic: HapticKind::Light,
-                    param: None,
-                }),
+                Some(CueSpec::new(CueId("sandbox/activate".into())).with_haptic(HapticKind::Light)),
             );
         }
     }
@@ -1600,14 +1592,14 @@ mod native {
             writeln!(
                 output,
                 "HUD seat={} {:?} {} ({:?}, haptic={:?}, param={:?}, node={:?}, position={:?})",
-                cue.seat.0,
-                cue.trigger,
-                cue.cue.0,
-                cue.source_kind,
-                cue.haptic,
-                cue.param,
-                cue.source,
-                cue.screen_pos,
+                cue.seat().0,
+                cue.trigger(),
+                cue.cue().0,
+                cue.source_kind(),
+                cue.haptic(),
+                cue.param(),
+                cue.source(),
+                cue.screen_pos(),
             )?;
         }
         Ok(())
@@ -2541,21 +2533,21 @@ export component SandboxHud() {
                 .pseudo_state(theme)
                 .contains(PseudoState::FOCUS_VISIBLE)
         );
-        assert!(sandbox.drain_hud_cues().any(|cue| cue.source == theme
-            && cue.seat == seat
-            && cue.trigger == CueTrigger::Focus
-            && cue.source_kind == ChangeSource::Gamepad));
+        assert!(sandbox.drain_hud_cues().any(|cue| cue.source() == theme
+            && cue.seat() == seat
+            && cue.trigger() == CueTrigger::Focus
+            && cue.source_kind() == ChangeSource::Gamepad));
         assert!(sandbox.pad(Pad::Move(NavDirection::Left), gamepad, seat));
         assert_eq!(sandbox.hud.layer.tree.focused_for_seat(seat), Some(pulse));
 
         let ready = capture(sandbox, target);
         assert!(sandbox.pad(Pad::Confirm, gamepad, seat));
         assert_eq!(sandbox.hud.cooldown, COOLDOWN);
-        assert!(sandbox.drain_hud_cues().any(|cue| cue.source == pulse
-            && cue.seat == seat
-            && cue.trigger == CueTrigger::Click
-            && cue.cue.0 == "sandbox/activate"
-            && cue.haptic == fret_core::HapticKind::Light));
+        assert!(sandbox.drain_hud_cues().any(|cue| cue.source() == pulse
+            && cue.seat() == seat
+            && cue.trigger() == CueTrigger::Click
+            && cue.cue().0 == "sandbox/activate"
+            && cue.haptic() == fret_core::HapticKind::Light));
         assert_eq!(sandbox.drain_hud_cues().len(), 0);
         assert!(sandbox.hud.layer.tree.pending_actions().is_empty());
 

@@ -83,8 +83,8 @@ fn platform_keycaps_preserve_strokes_and_literal_plus_keys() {
 fn catalog_reports_editor_and_navigation_collisions_with_exact_host_tokens() {
     use fret_core::{ShortcutCatalog, ShortcutOwner};
     let (mut tree, _, _) = setup();
-    let mut undo = KeyBinding::new(KeyChord::from_hint("Primary+Z").unwrap(), ActionId(10));
-    undo.allow_in_text_input = true;
+    let undo = KeyBinding::new(KeyChord::from_hint("Primary+Z").unwrap(), ActionId(10))
+        .with_allow_in_text_input(true);
     let token = tree.keymap_mut().bind_tracked(undo.clone());
     tree.keymap_mut()
         .bind(KeyBinding::new(shortcut(&[KeyCode::Tab]), ActionId(11)));
@@ -198,8 +198,8 @@ fn catalog_includes_only_live_registered_mount_bindings_with_valid_conditions() 
         .bind_tracked(KeyBinding::new(chord.clone(), ActionId(30)));
     let condition = WhenExpr::Defined("active".into());
     let id = tree.keymap_mut().compile_when(&condition).unwrap();
-    let mut mounted = KeyBinding::new(shortcut(&[KeyCode::Function(2)]), action);
-    mounted.when = Some(id);
+    let mut mounted =
+        KeyBinding::new(shortcut(&[KeyCode::Function(2)]), action).with_when(Some(id));
     let unregistered = KeyBinding::new(chord.clone(), ActionId(32));
     assert!(tree.install_keymap(root, vec![mounted.clone(), unregistered]));
     let catalog = |tree: &UiTree| {
@@ -222,7 +222,7 @@ fn catalog_includes_only_live_registered_mount_bindings_with_valid_conditions() 
     assert!(catalog(&tree).conflicts().is_empty());
 
     let owner = Arc::new(());
-    mounted.when = None;
+    mounted = mounted.with_when(None);
     assert!(tree.install_owned_keymap(node, vec![mounted], Arc::downgrade(&owner)));
     assert_eq!(catalog(&tree).conflicts().len(), 1);
     drop(owner);
@@ -278,17 +278,19 @@ fn catalog_only_excludes_explicitly_exclusive_tags_on_the_same_route() {
         let mut binding = KeyBinding::new(
             KeyChord::from_hint("Primary+Z").unwrap(),
             ActionId(id as u32),
-        );
-        binding.context = Some(ContextTag(name.into()));
+        )
+        .with_context(Some(ContextTag::new(name.into())));
         if id == 3 {
-            binding.route = KeyRoutePolicy::HoverThenFocus;
+            binding = binding.with_route(KeyRoutePolicy::HoverThenFocus);
         }
         tree.keymap_mut().bind(binding);
     }
     let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
     assert_eq!(catalog.conflicts().len(), 6);
-    let catalog =
-        catalog.with_exclusive_tags([ContextTag("scene".into()), ContextTag("graph".into())]);
+    let catalog = catalog.with_exclusive_tags([
+        ContextTag::new("scene".into()),
+        ContextTag::new("graph".into()),
+    ]);
     assert_eq!(catalog.conflicts().len(), 4);
 }
 
@@ -317,7 +319,7 @@ fn catalog_excludes_only_proven_disjoint_focus_predicates() {
         for (id, expr) in [(1, &left), (2, &right)] {
             let mut binding =
                 KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), ActionId(id));
-            binding.when = Some(tree.keymap_mut().compile_when(expr).unwrap());
+            binding = binding.with_when(Some(tree.keymap_mut().compile_when(expr).unwrap()));
             tree.keymap_mut().bind(binding);
         }
         let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);
@@ -336,9 +338,9 @@ fn catalog_keeps_exclusive_conditions_on_independent_hover_and_focus_routes() {
         (ActionId(2), KeyRoutePolicy::Focus, inactive.clone()),
         (ActionId(3), KeyRoutePolicy::HoverThenFocus, inactive),
     ] {
-        let mut binding = KeyBinding::new(shortcut(&[KeyCode::Function(7)]), action);
-        binding.route = route;
-        binding.when = Some(tree.keymap_mut().compile_when(&condition).unwrap());
+        let binding = KeyBinding::new(shortcut(&[KeyCode::Function(7)]), action)
+            .with_route(route)
+            .with_when(Some(tree.keymap_mut().compile_when(&condition).unwrap()));
         tree.keymap_mut().bind(binding);
     }
     let catalog =
@@ -429,8 +431,9 @@ fn catalog_proves_exclusive_slot_conditions_but_allows_nested_tags() {
         let mut binding =
             KeyBinding::new(shortcut(&[KeyCode::Function(7)]), ActionId(index as u32));
         let id = tree.keymap_mut().compile_when(condition).unwrap();
-        binding.when = Some(id);
-        binding.context = Some(ContextTag(format!("tag{index}").into()));
+        binding = binding
+            .with_when(Some(id))
+            .with_context(Some(ContextTag::new(format!("tag{index}").into())));
         tree.keymap_mut().bind(binding);
         ids.push(id);
     }
@@ -519,14 +522,8 @@ fn another_seats_capture_or_transfer_preserves_live_chords_and_their_timeout() {
         } else {
             assert!(
                 tree.capture_pointer(
-                    CaptureRequest::pointer(PointerCapture {
-                        id: pointer,
-                        target: drag_target,
-                        button,
-                        pointer_lock: false,
-                        cancel_on_escape: false
-                    })
-                    .with_device(device)
+                    CaptureRequest::pointer(PointerCapture::new(pointer, button, drag_target))
+                        .with_device(device)
                 )
             );
             assert!(tree.transfer_pointer_capture_for_device(device, pointer, primary_target));
@@ -534,7 +531,7 @@ fn another_seats_capture_or_transfer_preserves_live_chords_and_their_timeout() {
 
         assert_eq!(
             tree.pending_key_chords()
-                .map(|chord| chord.seat)
+                .map(|chord| chord.seat())
                 .collect::<Vec<_>>(),
             [SeatId::PRIMARY],
         );
@@ -627,9 +624,9 @@ fn longer_chords_win_and_timeout_uses_the_last_complete_prefix() {
     assert!(key(&mut tree, surface, character("a")).consumed);
     assert!(tree.has_active_animations());
     let pending = tree.pending_key_chord().unwrap();
-    assert_eq!(pending.surface, surface);
-    assert_eq!(pending.seat, SeatId::PRIMARY);
-    assert_eq!(pending.fallback_action, Some(a));
+    assert_eq!(pending.surface(), surface);
+    assert_eq!(pending.seat(), SeatId::PRIMARY);
+    assert_eq!(pending.fallback_action(), Some(a));
     assert_eq!(pending.label(ShortcutPlatform::Control), "A");
     assert!(tree.wants_keyboard(surface));
     assert!(tree.tick_animations(0.75));
@@ -642,7 +639,7 @@ fn longer_chords_win_and_timeout_uses_the_last_complete_prefix() {
         Default::default(),
     );
     assert!(repeat.consumed);
-    assert_eq!(tree.pending_key_chord().unwrap().remaining_seconds, 0.25);
+    assert_eq!(tree.pending_key_chord().unwrap().remaining_seconds(), 0.25);
     for stroke in ["b", "c", "d"] {
         assert!(key(&mut tree, surface, character(stroke)).consumed);
     }
@@ -652,7 +649,10 @@ fn longer_chords_win_and_timeout_uses_the_last_complete_prefix() {
     for stroke in ["a", "b", "c"] {
         assert!(key(&mut tree, surface, character(stroke)).consumed);
     }
-    assert_eq!(tree.pending_key_chord().unwrap().fallback_action, Some(ab));
+    assert_eq!(
+        tree.pending_key_chord().unwrap().fallback_action(),
+        Some(ab)
+    );
     assert!(tree.pending_actions().is_empty());
     assert!(tree.tick_animations(1.0));
     assert!(tree.pending_key_chord().is_none());
@@ -718,7 +718,7 @@ fn timeout_rechecks_enablement_and_invalidates_the_pending_status() {
     ));
     assert!(key(&mut tree, surface, character("a")).consumed);
     assert_eq!(
-        tree.pending_key_chord().unwrap().fallback_action,
+        tree.pending_key_chord().unwrap().fallback_action(),
         Some(short)
     );
     enabled.store(false, Ordering::Relaxed);
@@ -728,7 +728,7 @@ fn timeout_rechecks_enablement_and_invalidates_the_pending_status() {
     assert!(tree.take_anim_frame_request());
     assert!(key(&mut tree, surface, character("a")).consumed);
     assert_eq!(
-        tree.pending_key_chord().unwrap().fallback_action,
+        tree.pending_key_chord().unwrap().fallback_action(),
         Some(short)
     );
     assert!(tree.tick_animations(1.0));
@@ -745,7 +745,7 @@ fn replacing_and_uninstalling_keymaps_are_local_to_the_mount() {
     let (mut tree, surface, first) = setup();
     let second = focusable(&mut tree, surface);
     for node in [first, second] {
-        tree.set_key_context(node, Some(ContextTag("editor".into())));
+        tree.set_key_context(node, Some(ContextTag::new("editor".into())));
     }
     let [a, b, c] = [ActionId(1), ActionId(2), ActionId(3)];
     commands(&mut tree, &[a, b, c]);
@@ -755,9 +755,8 @@ fn replacing_and_uninstalling_keymaps_are_local_to_the_mount() {
             .copied()
             .map(KeyCode::Function)
             .collect::<Vec<_>>();
-        let mut binding = KeyBinding::new(shortcut(&keys), action);
-        binding.context = Some(ContextTag("editor".into()));
-        binding
+        KeyBinding::new(shortcut(&keys), action)
+            .with_context(Some(ContextTag::new("editor".into())))
     };
     assert!(tree.install_keymap(first, vec![binding(a, &[2]), binding(c, &[2, 3, 5])]));
     assert!(tree.install_keymap(second, vec![binding(b, &[2])]));
@@ -869,7 +868,7 @@ fn a_live_outer_fallback_times_out_after_the_inner_continuation_is_revoked() {
     assert!(key(&mut tree, surface, KeyCode::Function(2)).consumed);
     drop(lease);
     assert_eq!(
-        tree.pending_key_chord().unwrap().fallback_action,
+        tree.pending_key_chord().unwrap().fallback_action(),
         Some(outer)
     );
     assert!(tree.tick_animations(1.0));
@@ -895,14 +894,8 @@ fn a_modal_or_active_ime_cancels_the_waiting_shortcut_without_firing_it() {
     assert!(tree.install_keymap(
         surface,
         vec![
-            KeyBinding {
-                allow_in_text_input: true,
-                ..KeyBinding::new(KeyChord::single(primary), short)
-            },
-            KeyBinding {
-                allow_in_text_input: true,
-                ..KeyBinding::new(long_chord, long)
-            },
+            KeyBinding::new(KeyChord::single(primary), short).with_allow_in_text_input(true),
+            KeyBinding::new(long_chord, long).with_allow_in_text_input(true),
         ]
     ));
     let prefix = |tree: &mut UiTree| {
@@ -1015,7 +1008,7 @@ fn unrelated_overlays_leave_the_prefix_in_its_own_surface() {
         Layer::new(modal, LayerKind::Modal),
     ))
     .unwrap();
-    assert_eq!(tree.pending_key_chord().unwrap().surface, surface);
+    assert_eq!(tree.pending_key_chord().unwrap().surface(), surface);
     assert!(key(&mut tree, surface, KeyCode::Function(3)).consumed);
     assert_eq!(action_ids(&mut tree), [action]);
 }
@@ -1080,25 +1073,25 @@ fn catalog_does_not_treat_gamepad_hover_then_focus_chords_as_hover_routable() {
     let active = WhenExpr::Defined("active".into());
     let inactive = WhenExpr::Not(Box::new(active.clone()));
 
-    let mut pad_left = KeyBinding::new(shortcut(&[KeyCode::GamepadL1]), ActionId(1));
-    pad_left.route = KeyRoutePolicy::HoverThenFocus;
-    let mut pad_right = KeyBinding::new(shortcut(&[KeyCode::GamepadL1]), ActionId(2));
-    pad_right.route = KeyRoutePolicy::HoverThenFocus;
+    let pad_left = KeyBinding::new(shortcut(&[KeyCode::GamepadL1]), ActionId(1))
+        .with_route(KeyRoutePolicy::HoverThenFocus);
+    let pad_right = KeyBinding::new(shortcut(&[KeyCode::GamepadL1]), ActionId(2))
+        .with_route(KeyRoutePolicy::HoverThenFocus);
     assert!(tree.install_keymap(left, vec![pad_left]));
     assert!(tree.install_keymap(right, vec![pad_right]));
 
-    let mut host_active = KeyBinding::new(
+    let host_active = KeyBinding::new(
         shortcut(&[KeyCode::GamepadL1, KeyCode::GamepadR1]),
         ActionId(10),
-    );
-    host_active.route = KeyRoutePolicy::HoverThenFocus;
-    host_active.when = Some(tree.keymap_mut().compile_when(&active).unwrap());
-    let mut host_inactive = KeyBinding::new(
+    )
+    .with_route(KeyRoutePolicy::HoverThenFocus)
+    .with_when(Some(tree.keymap_mut().compile_when(&active).unwrap()));
+    let host_inactive = KeyBinding::new(
         shortcut(&[KeyCode::GamepadL1, KeyCode::GamepadR1]),
         ActionId(11),
-    );
-    host_inactive.route = KeyRoutePolicy::HoverThenFocus;
-    host_inactive.when = Some(tree.keymap_mut().compile_when(&inactive).unwrap());
+    )
+    .with_route(KeyRoutePolicy::HoverThenFocus)
+    .with_when(Some(tree.keymap_mut().compile_when(&inactive).unwrap()));
     tree.keymap_mut().bind(host_active);
     tree.keymap_mut().bind(host_inactive);
 
@@ -1128,8 +1121,8 @@ fn catalog_joint_sat_proves_distributive_when_exclusion_without_false_positives(
     ] {
         let (mut tree, _, _) = setup();
         for (id, expr) in [(ActionId(1), first), (ActionId(2), second)] {
-            let mut binding = KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), id);
-            binding.when = Some(tree.keymap_mut().compile_when(expr).unwrap());
+            let binding = KeyBinding::new(KeyChord::from_hint("Primary+S").unwrap(), id)
+                .with_when(Some(tree.keymap_mut().compile_when(expr).unwrap()));
             tree.keymap_mut().bind(binding);
         }
         let catalog = ShortcutCatalog::from_sources_with_tree(ShortcutPlatform::Control, &tree);

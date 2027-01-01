@@ -127,10 +127,7 @@ fn identities_reject_late_foreign_and_rebound_receipts() {
             id,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: PathId(path),
-                    commit: commit_policy,
-                },
+                WriteBinding::new(PathId(path), commit_policy),
             )],
         );
         let next = tree.text_value_binding_generation(id).unwrap();
@@ -331,13 +328,7 @@ fn rebind_revokes_composition_history_and_proposals_for_every_policy() {
         let generation = tree.text_value_binding_generation(id);
         tree.set_write_bindings(
             id,
-            &[(
-                "value".into(),
-                WriteBinding {
-                    path: PathId(9),
-                    commit: policy,
-                },
-            )],
+            &[("value".into(), WriteBinding::new(PathId(9), policy))],
         );
         assert_ne!(tree.text_value_binding_generation(id), generation);
         assert_eq!(tree.marked_range_utf16(id), None);
@@ -600,10 +591,7 @@ fn failed_publication_discards_rebind_authority_and_receipts_together() {
             id,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: PathId(9),
-                    commit: CommitPolicy::Change,
-                },
+                WriteBinding::new(PathId(9), CommitPolicy::Change),
             )],
         );
         let gen_b = tree.text_value_binding_generation(id).unwrap();
@@ -623,7 +611,7 @@ fn failed_publication_discards_rebind_authority_and_receipts_together() {
             assert_eq!(tree.pending_text_edits(id).len(), 0);
         } else {
             assert_eq!(tree.text_value_binding_generation(id), before);
-            assert_eq!(tree.text_value_binding(id).unwrap().path, PathId(7));
+            assert_eq!(tree.text_value_binding(id).unwrap().path(), PathId(7));
             assert_eq!(draft(&tree, id), "A");
             assert_eq!(tree.pending_text_edits(id).len(), 1);
             assert_eq!(tree.accepted_text_revision(id), None);

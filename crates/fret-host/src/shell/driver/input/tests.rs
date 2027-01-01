@@ -177,8 +177,8 @@ fn injected_surface_dispatch_clock_uses_controlled_virtual_deltas() {
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let prefix = KeyStroke::logical(KeyCode::Function(2), Default::default());
     let suffix = KeyStroke::logical(KeyCode::Function(3), Default::default());
-    let mut single = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1));
-    single.args = Some("timeout".into());
+    let single = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1))
+        .with_args(Some("timeout".into()));
     tree.keymap_mut().bind(single);
     tree.keymap_mut().bind(KeyBinding::new(
         KeyChord::new([prefix.clone().into(), suffix.clone().into()]).unwrap(),
@@ -288,13 +288,13 @@ fn seed_dock_scroll(driver: &mut Driver<()>) {
         Default::default(),
         Default::default(),
     );
-    let source = ScrollSourceId {
-        device: InputDeviceId::DEFAULT,
-        pointer: PointerId::Mouse,
-        sequence: fret_core::PhysicalSequenceId(1),
-    };
+    let source = ScrollSourceId::new(
+        InputDeviceId::DEFAULT,
+        PointerId::Mouse,
+        fret_core::PhysicalSequenceId(1),
+    );
     dock.scroll.sequences.insert(
-        (source.device, source.pointer),
+        (source.device(), source.pointer()),
         DockScrollStream {
             source,
             receiver: ScrollReceiver::Pane(PaneCapture::new(placement, [10.0; 2])),
@@ -665,7 +665,7 @@ fn blocked_native_popup_touch_end_cancels_its_original_capture() {
             .tree
             .pointer_capture_for_device(device, pointer)
             .unwrap()
-            .target,
+            .target(),
         root,
     );
     assert!(popup.tree.window_has_focus(root));
@@ -994,11 +994,7 @@ fn retired_overlay_keeps_native_momentum_off_the_page_after_escape_or_click() {
     dock.sequences.insert(
         key,
         DockScrollStream {
-            source: ScrollSourceId {
-                device: key.0,
-                pointer: key.1,
-                sequence: fret_core::PhysicalSequenceId(1),
-            },
+            source: ScrollSourceId::new(key.0, key.1, fret_core::PhysicalSequenceId(1)),
             await_until_ns: None,
             receiver: ScrollReceiver::Pane(PaneCapture::new(
                 fret_dockspace::PanePlacement::new(
@@ -1218,13 +1214,11 @@ fn app_requested_mouse_lock_hides_cursor_without_a_locking_capture() {
         if let Some(pointer_lock) = capture_locks {
             assert!(
                 tree.capture_pointer(
-                    CaptureRequest::controller_edit(PointerCapture {
-                        id: PointerId::Mouse,
-                        button: PointerButton::Primary,
-                        target: root,
-                        pointer_lock,
-                        cancel_on_escape: true,
-                    })
+                    CaptureRequest::controller_edit(
+                        PointerCapture::new(PointerId::Mouse, PointerButton::Primary, root)
+                            .with_pointer_lock(pointer_lock)
+                            .with_cancel_on_escape(true)
+                    )
                     .with_lock_cursor(PointerLockCursor::Visible)
                 )
             );
@@ -1632,7 +1626,7 @@ fn changing_dpi_retires_mouse_and_touch_captures_before_the_scaled_tail() {
             ui.tree
                 .pointer_capture_for_device(press.device, press.pointer)
                 .unwrap()
-                .target,
+                .target(),
             root
         );
     }
@@ -1738,13 +1732,11 @@ impl Driver<()> {
                 let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
                 assert!(
                     ui.tree.capture_pointer(
-                        CaptureRequest::pointer(PointerCapture {
-                            id: press.pointer,
-                            target: root,
-                            button: press.button,
-                            pointer_lock: true,
-                            cancel_on_escape: true,
-                        })
+                        CaptureRequest::pointer(
+                            PointerCapture::new(press.pointer, press.button, root)
+                                .with_pointer_lock(true)
+                                .with_cancel_on_escape(true)
+                        )
                         .with_device(press.device)
                     )
                 );
@@ -1980,7 +1972,7 @@ fn fractional_line_delta_enters_unphased_precision_stream_and_preserves_ctrl_whe
             |_| false,
         )
         .unwrap();
-    assert_eq!(s1.sample.phase, ScrollPhase::Started);
+    assert_eq!(s1.sample.phase(), ScrollPhase::Started);
     assert_eq!(s1.state, Some(ScrollSessionState::Direct));
 
     let s2 = trackpad
@@ -1995,9 +1987,10 @@ fn fractional_line_delta_enters_unphased_precision_stream_and_preserves_ctrl_whe
             |_| false,
         )
         .unwrap();
-    assert_eq!(s2.sample.phase, ScrollPhase::Moved);
+    assert_eq!(s2.sample.phase(), ScrollPhase::Moved);
     assert_eq!(
-        s2.sample.source, s1.sample.source,
+        s2.sample.source(),
+        s1.sample.source(),
         "continuous fractional precision scroll must share sequence id"
     );
 
@@ -2009,7 +2002,7 @@ fn fractional_line_delta_enters_unphased_precision_stream_and_preserves_ctrl_whe
     );
     let expired = trackpad.expire_unphased(t0 + Duration::from_millis(150));
     assert_eq!(expired.len(), 1);
-    assert_eq!(expired[0].0, s1.sample.source);
+    assert_eq!(expired[0].0, s1.sample.source());
 
     let s3 = trackpad
         .sample(
@@ -2023,8 +2016,8 @@ fn fractional_line_delta_enters_unphased_precision_stream_and_preserves_ctrl_whe
             |_| false,
         )
         .unwrap();
-    assert_eq!(s3.sample.phase, ScrollPhase::Started);
-    assert_ne!(s3.sample.source, s1.sample.source);
+    assert_eq!(s3.sample.phase(), ScrollPhase::Started);
+    assert_ne!(s3.sample.source(), s1.sample.source());
 }
 
 #[cfg(feature = "backend-cpu")]

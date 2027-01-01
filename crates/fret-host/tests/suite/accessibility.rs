@@ -872,7 +872,7 @@ fn native_context_menu_routes_from_the_requested_row_to_its_outliner_handler() {
         .and_then(|mut node| node.set_semantics(Some(SemanticsNode::new(SemanticsRole::TreeItem))))
         .unwrap();
     tree.set_event_actions(outliner, &[(EventKind::ContextMenu, ActionId(17))]);
-    tree.set_key_context(outliner, Some(ContextTag("Outliner".into())));
+    tree.set_key_context(outliner, Some(ContextTag::new("Outliner".into())));
     tree.set_command_entity(outliner, Some(UiValue::I64(1)));
     tree.set_command_entity(row, Some(UiValue::I64(73)));
     tree.node_mut(focus)
@@ -917,7 +917,7 @@ fn native_context_menu_routes_from_the_requested_row_to_its_outliner_handler() {
     assert_eq!(context.target(), row);
     assert_eq!(context.focus(), Some(focus));
     assert_eq!(context.entity(), Some(&UiValue::I64(73)));
-    assert_eq!(context.tags(), &[ContextTag("Outliner".into())]);
+    assert_eq!(context.tags(), &[ContextTag::new("Outliner".into())]);
 }
 
 #[test]
@@ -990,10 +990,7 @@ fn host_gets_first_claim_before_all_bound_widget_actions() {
         root,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(7),
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(PathId(7), CommitPolicy::Change),
         )],
     );
     let mut ui = HostedSurface::new(tree, Default::default(), BaseRuntime::default(), root);
@@ -1055,14 +1052,11 @@ fn host_gets_first_claim_before_all_bound_widget_actions() {
 
     use fret_core::{PointerButton, PointerId, input::PointerCapture};
     assert!(
-        ui.tree
-            .capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: PointerId::Mouse,
-                target: root,
-                button: PointerButton::Primary,
-                pointer_lock: true,
-                cancel_on_escape: true
-            }))
+        ui.tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, root)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert_eq!(ui.tree.take_pointer_lock_request(), Some(true));
     app.claim = true;

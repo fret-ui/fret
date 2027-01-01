@@ -12,11 +12,7 @@ use fret_core::{
 const MARKERS_PER_TICK: usize = 1024;
 
 fn cue(name: &str) -> CueSpec {
-    CueSpec {
-        cue: CueId(name.into()),
-        haptic: HapticKind::None,
-        param: None,
-    }
+    CueSpec::new(CueId(name.into()))
 }
 
 #[test]
@@ -33,7 +29,7 @@ fn cues_report_real_subframe_time_for_delayed_scaled_and_reversed_playback() {
         SeatId::PRIMARY,
         [0.0; 2]
     ));
-    assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s, 0.0);
+    assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s(), 0.0);
 
     let animation = Animation::default().with(|animation| {
         animation.delay = 0.125;
@@ -48,7 +44,10 @@ fn cues_report_real_subframe_time_for_delayed_scaled_and_reversed_playback() {
     assert!(tree.tick_animations_domains(0.25, 0.0));
     assert!(tree.drain_cues().next().is_none());
     assert!(!tree.tick_animations_domains(0.25, 0.5));
-    let offsets: Vec<_> = tree.drain_cues().map(|cue| cue.subframe_offset_s).collect();
+    let offsets: Vec<_> = tree
+        .drain_cues()
+        .map(|cue| cue.subframe_offset_s())
+        .collect();
     assert_eq!(offsets, [0.0625, 0.15625]);
 
     tree.restart_animation_track(
@@ -64,8 +63,8 @@ fn cues_report_real_subframe_time_for_delayed_scaled_and_reversed_playback() {
     let _ = tree.tick_animations_domains(0.125, 0.25);
     let mut cues = tree.drain_cues();
     let cue = cues.next().unwrap();
-    assert_eq!(cue.cue.0.as_str(), "quarter");
-    assert_eq!(cue.subframe_offset_s, 0.0625);
+    assert_eq!(cue.cue().0.as_str(), "quarter");
+    assert_eq!(cue.subframe_offset_s(), 0.0625);
     assert!(cues.next().is_none());
 }
 
@@ -84,11 +83,11 @@ fn a_retried_cue_uses_zero_when_its_crossing_is_in_an_earlier_frame() {
         })),
     );
     assert!(tree.tick_animations(0.75));
-    assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s, 0.25);
+    assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s(), 0.25);
     assert!(tree.tick_animations(0.125));
     let retried = tree.drain_cues().next().unwrap();
-    assert_eq!(retried.cue.0.as_str(), "second");
-    assert_eq!(retried.subframe_offset_s, 0.0);
+    assert_eq!(retried.cue().0.as_str(), "second");
+    assert_eq!(retried.subframe_offset_s(), 0.0);
 }
 
 #[test]
@@ -104,7 +103,7 @@ fn invalid_subframe_offsets_use_zero() {
             &marker,
             offset,
         ));
-        assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s, 0.0);
+        assert_eq!(tree.drain_cues().next().unwrap().subframe_offset_s(), 0.0);
     }
 }
 
@@ -166,11 +165,7 @@ fn a_snap_resumes_terminal_emits_in_source_order_with_the_existing_budget() {
         MARKERS_PER_TICK,
         AnimationMarker::new(
             1.0,
-            MarkerEvent::Cue(CueSpec {
-                cue: CueId("terminal".into()),
-                haptic: HapticKind::Light,
-                param: None,
-            }),
+            MarkerEvent::Cue(CueSpec::new(CueId("terminal".into())).with_haptic(HapticKind::Light)),
         ),
     );
     tree.set_animation_for_seat(
@@ -325,21 +320,17 @@ fn a_full_cue_queue_defers_timeline_markers_and_their_following_actions() {
     tree.set_cue(
         id,
         CueTrigger::AnimationStart,
-        Some(CueSpec {
-            cue: CueId("start".into()),
-            haptic: HapticKind::None,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("start".into()))),
     );
     let markers = (0..MARKERS_PER_TICK)
         .map(|index| {
             AnimationMarker::new(
                 0.5,
-                MarkerEvent::Cue(CueSpec {
-                    cue: CueId("marker".into()),
-                    haptic: HapticKind::Light,
-                    param: Some(index as f32),
-                }),
+                MarkerEvent::Cue(
+                    CueSpec::new(CueId("marker".into()))
+                        .with_haptic(HapticKind::Light)
+                        .with_param(Some(index as f32)),
+                ),
             )
         })
         .chain([AnimationMarker::new(0.5, MarkerEvent::Emit(marker_action))])
@@ -357,19 +348,19 @@ fn a_full_cue_queue_defers_timeline_markers_and_their_following_actions() {
     {
         let mut cues = tree.drain_cues();
         assert_eq!(cues.len(), MARKERS_PER_TICK);
-        assert_eq!(cues.next().unwrap().trigger, CueTrigger::AnimationStart);
+        assert_eq!(cues.next().unwrap().trigger(), CueTrigger::AnimationStart);
         for (index, cue) in cues.enumerate() {
-            assert_eq!(cue.trigger, CueTrigger::AnimationMarker);
-            assert_eq!(cue.param, Some(index as f32));
-            assert_eq!(cue.seat, seat);
+            assert_eq!(cue.trigger(), CueTrigger::AnimationMarker);
+            assert_eq!(cue.param(), Some(index as f32));
+            assert_eq!(cue.seat(), seat);
         }
     }
 
     let _ = tree.tick_animations(0.0);
     assert!(!tree.has_active_animations());
     let [cue] = tree.drain_cues().collect::<Vec<_>>().try_into().unwrap();
-    assert_eq!(cue.param, Some((MARKERS_PER_TICK - 1) as f32));
-    assert_eq!(cue.seat, seat);
+    assert_eq!(cue.param(), Some((MARKERS_PER_TICK - 1) as f32));
+    assert_eq!(cue.seat(), seat);
     let actions = tree.drain_actions().map(|action| match action {
         UiAction::Trigger { action, .. } => action,
         _ => panic!("unexpected action {action:?}"),

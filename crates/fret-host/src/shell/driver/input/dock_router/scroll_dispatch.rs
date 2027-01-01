@@ -63,11 +63,11 @@ impl<A: HostApp> Driver<A> {
         let non_dock = dock.is_none();
         if let Some(scroll) = scroll {
             if non_dock
-                && scroll.sample.phase == ScrollPhase::Started
+                && scroll.sample.phase() == ScrollPhase::Started
                 && let Some(source) = previous_source
                 && let Some(surface) = owner_surface
             {
-                let cancel = NativeScroll::cancel(source, scroll.sample.time_ns);
+                let cancel = NativeScroll::cancel(source, scroll.sample.time_ns());
                 self.dispatch_surface_input_at(
                     event_loop,
                     id,
@@ -259,7 +259,7 @@ impl<A: HostApp> Driver<A> {
             let docked = id == HostWindowId::PRIMARY && self.session.dock.is_some();
             if docked {
                 let target = self.session.dock.as_mut().and_then(|dock| {
-                    let key = (source.device, source.pointer);
+                    let key = (source.device(), source.pointer());
                     let matches = dock
                         .scroll
                         .sequences
@@ -278,13 +278,7 @@ impl<A: HostApp> Driver<A> {
                 });
                 if let Some((surface, local)) = target {
                     let end = NativeScroll::new(
-                        ScrollSample {
-                            source,
-                            phase: ScrollPhase::Ended,
-                            delta: [0.0; 2],
-                            point: local,
-                            time_ns,
-                        },
+                        ScrollSample::new(source, ScrollPhase::Ended, [0.0; 2], local, time_ns),
                         Modifiers::default(),
                         Some(ScrollSessionState::Direct),
                     );
@@ -299,13 +293,7 @@ impl<A: HostApp> Driver<A> {
                 }
             } else if let Some(surface) = active {
                 let end = NativeScroll::new(
-                    ScrollSample {
-                        source,
-                        phase: ScrollPhase::Ended,
-                        delta: [0.0; 2],
-                        point,
-                        time_ns,
-                    },
+                    ScrollSample::new(source, ScrollPhase::Ended, [0.0; 2], point, time_ns),
                     Modifiers::default(),
                     Some(ScrollSessionState::Direct),
                 );
@@ -353,13 +341,13 @@ impl<A: HostApp> Driver<A> {
         {
             let surface = dock.surface(capture.placement().item());
             let scroll = NativeScroll::new(
-                ScrollSample {
+                ScrollSample::new(
                     source,
-                    phase: ScrollPhase::Cancelled,
-                    delta: [0.0; 2],
-                    point: capture.local(),
+                    ScrollPhase::Cancelled,
+                    [0.0; 2],
+                    capture.local(),
                     time_ns,
-                },
+                ),
                 Modifiers::default(),
                 Some(ScrollSessionState::Direct),
             );

@@ -846,7 +846,7 @@ fn picker_drop_uses_the_dragging_seat_outside_a_local_trap() {
         .set_pointer_device_seat(InputDeviceId::DEFAULT, seat);
     ui.drag_asset(STAGE);
     let (action, pick) = ui.action();
-    assert_eq!(action.transfer_identity().unwrap().seat, seat);
+    assert_eq!(action.transfer_identity().unwrap().seat(), seat);
     assert_eq!(pick.assignment, AssetAssignment::Set(STAGE));
 }
 

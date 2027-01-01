@@ -695,7 +695,7 @@ select(key: "collection") {
         });
         assert!(fixture.collection().open_state(&fixture.tree).presented);
         let popup = fixture.node("popup");
-        assert_eq!(fixture.tree.pointer_capture(id).unwrap().target, popup);
+        assert_eq!(fixture.tree.pointer_capture(id).unwrap().target(), popup);
         if flip {
             let mut layer = fixture
                 .tree
@@ -785,7 +785,7 @@ select(key: "collection", h: 30px) {
     let button = PointerButton::Primary;
     fixture.event(InputEvent::PointerDown { id, point, button });
     assert!(fixture.collection().open_state(&fixture.tree).presented);
-    assert_eq!(fixture.tree.pointer_capture(id).unwrap().target, popup);
+    assert_eq!(fixture.tree.pointer_capture(id).unwrap().target(), popup);
 
     fixture
         .tree

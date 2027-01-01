@@ -280,14 +280,8 @@ fn drag_reports_a_clipped_start_and_dispatches_a_real_drop() {
         .unwrap();
     let payload = DragPayload::new(DragKindId(7), 42);
     ui.tree.set_drag_source(source, Some(payload.clone()));
-    ui.tree.set_drop_target(
-        target,
-        Some(DropTarget {
-            accepts: [payload.kind].into_iter().collect(),
-            zones: Default::default(),
-            allow_ui_descendant: false,
-        }),
-    );
+    ui.tree
+        .set_drop_target(target, Some(DropTarget::new(payload.kind())));
     let finder = Finder::Key("source");
     let delta = [38.0, 0.0];
     ui.pump(Duration::ZERO);

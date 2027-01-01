@@ -151,8 +151,8 @@ impl Transactions {
                     ..
                 } | UiAction::DragCancel { .. }
             );
-            if surface.tree != ui.tree.id()
-                || (!retires_edit && ui.tree.kind(surface.root).is_none())
+            if surface.tree() != ui.tree.id()
+                || (!retires_edit && ui.tree.kind(surface.root()).is_none())
             {
                 return Err(transaction_error(format!(
                     "action refers to invalid surface {surface:?}"
@@ -264,7 +264,7 @@ impl Transactions {
                 let edit = Edit {
                     source,
                     source_occupant: ui.tree.occupant_id(source),
-                    surface_occupant: ui.tree.occupant_id(action.surface().root),
+                    surface_occupant: ui.tree.occupant_id(action.surface().root()),
                     target,
                     key,
                     terminal,

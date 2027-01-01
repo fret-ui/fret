@@ -175,10 +175,10 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
     );
     assert_eq!((press.target, press.pointer_lock), (Some(divider), None));
     assert_eq!(ui.tree.focused(), Some(divider));
-    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target, field);
+    assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target(), field);
     let resize = ui.tree.pointer_capture(touch).unwrap();
-    assert_eq!(resize.target, divider);
-    assert!(resize.cancel_on_escape);
+    assert_eq!(resize.target(), divider);
+    assert!(resize.cancel_on_escape());
 
     let move_number = PointerPhase::Move([8.0, 0.0]).at(mouse, toggle_point);
     assert_eq!(

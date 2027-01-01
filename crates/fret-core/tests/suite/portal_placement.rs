@@ -1001,6 +1001,6 @@ fn controller_depth_starts_at_the_routed_root_in_a_portal() {
             .gesture_arena()
             .winner_registration(press.unwrap())
             .unwrap();
-        assert_eq!((winner.owner.node, winner.depth), (target, 2));
+        assert_eq!((winner.owner().node, winner.depth()), (target, 2));
     }
 }

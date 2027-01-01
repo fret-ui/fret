@@ -598,7 +598,7 @@ impl Slider {
             ui.tree
                 .pointer_capture_for_device(MOUSE, POINTER)
                 .unwrap()
-                .target,
+                .target(),
             thumb
         );
         assert_eq!(ui.tree.focused_for_seat(self.seat), Some(thumb));
@@ -704,7 +704,7 @@ fn replay_range(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Observatio
         ui.tree
             .pointer_capture_for_device(MOUSE, POINTER)
             .unwrap()
-            .target,
+            .target(),
         thumb
     );
     assert!(dispatch_device(&mut ui, MOUSE, PointerPhase::Up(BUTTON).at(POINTER, end)).consumed);

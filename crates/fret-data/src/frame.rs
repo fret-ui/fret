@@ -200,7 +200,7 @@ impl AuthoredEdit {
             reason,
             tx,
         } = self;
-        debug_assert_eq!(tx, input.tx);
+        debug_assert_eq!(tx, input.tx());
         input.edit_proposal(phase, mode, reason)
     }
 
@@ -372,7 +372,7 @@ impl PublishedAction {
     /// named by its transaction and original occupant, including after retirement.
     pub fn is_deliverable_in(&self, tree: &UiTree) -> bool {
         if self.edit_phase() == Some(EditPhase::Cancel) {
-            return self.action.surface().tree == tree.id();
+            return self.action.surface().tree() == tree.id();
         }
         self.is_live(tree)
     }

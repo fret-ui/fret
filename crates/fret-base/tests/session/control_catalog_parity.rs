@@ -658,9 +658,9 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                 PortMode::TwoWay,
                 "{label}: {handle}"
             );
-            assert_eq!(write.commit, CommitPolicy::Change, "{label}: {handle}");
+            assert_eq!(write.commit(), CommitPolicy::Change, "{label}: {handle}");
             assert_eq!(
-                store.get(write.path),
+                store.get(write.path()),
                 Some(&false.into()),
                 "{label}: {handle}"
             );
@@ -681,7 +681,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
             );
             publish(&mut base, &mut tree, &mut store, &mut mount);
             assert_eq!(
-                store.get(write.path),
+                store.get(write.path()),
                 Some(&true.into()),
                 "{label}: writeback for {handle}"
             );
@@ -700,8 +700,8 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
             base.state(slider_id).unwrap().port().mode(),
             PortMode::TwoWay
         );
-        assert_eq!(write.commit, CommitPolicy::Change);
-        assert_eq!(store.get(write.path), Some(&2.0.into()));
+        assert_eq!(write.commit(), CommitPolicy::Change);
+        assert_eq!(store.get(write.path()), Some(&2.0.into()));
         assert!(tree.set_focus_in(root, mount.named_node("range_thumb").unwrap()));
         assert!(
             base.dispatch(
@@ -716,7 +716,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
         );
         publish(&mut base, &mut tree, &mut store, &mut mount);
         assert_eq!(
-            store.get(write.path),
+            store.get(write.path()),
             Some(&4.0.into()),
             "{label}: slider writeback"
         );
@@ -770,7 +770,7 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
         );
         publish(&mut base, &mut tree, &mut store, &mut mount);
         assert_eq!(
-            store.get(write.path),
+            store.get(write.path()),
             Some(&"changed".into()),
             "{label}: TextInput writeback"
         );

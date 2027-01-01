@@ -922,7 +922,7 @@ fn pointer_marquee_keeps_extending_across_both_virtual_axes_on_frame_ticks() {
     ));
     sync(&mut grid, &mut tree);
     sync(&mut grid, &mut tree);
-    let scroll = tree.pointer_capture(pointer).unwrap().target;
+    let scroll = tree.pointer_capture(pointer).unwrap().target();
     assert_eq!(tree.scroll_limit(scroll), [340.0; 2]);
     for _ in 0..4 {
         let _ = tree.tick_animations(0.025);
@@ -1082,7 +1082,7 @@ fn scrolling_marquee_recycles_origin_and_rejects_reassigned_device_in_flow_and_m
             let capture = tree
                 .pointer_capture_for_device(device, pointer)
                 .unwrap()
-                .target;
+                .target();
             grid.scroll_to([0., 80.]);
             show(&mut grid, &mut tree);
             assert_eq!(grid.scroll_offset(), [0., 80.]);

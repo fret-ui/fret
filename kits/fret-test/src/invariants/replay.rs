@@ -135,13 +135,13 @@ impl ReplayAudit {
                     .expect("published Base edit is missing its target lease")
             });
             assert_eq!(
-                surface.tree,
+                surface.tree(),
                 tree.id(),
                 "edit surface belongs to another tree"
             );
             let lease = EditLease {
                 source: tree.occupant_id(source).expect("live edit source"),
-                surface: tree.occupant_id(surface.root).expect("live edit surface"),
+                surface: tree.occupant_id(surface.root()).expect("live edit surface"),
                 target,
             };
             lease.assert_live(tree);
@@ -287,17 +287,16 @@ mod tests {
         let candidate = tree
             .register_gesture_candidate(
                 gesture,
-                GestureRegistration {
-                    owner: OwnerStamp {
+                GestureRegistration::new(
+                    OwnerStamp {
                         node: root,
                         occupant: tree.occupant_epoch(root).unwrap(),
                         registration_gen: 0,
                     },
-                    spec: GestureSpec::FreeDrag { slop: 6.0 },
-                    depth: 0,
-                    immediate: true,
-                    strict_tap: false,
-                },
+                    GestureSpec::FreeDrag { slop: 6.0 },
+                    0,
+                )
+                .with_immediate(true),
             )
             .unwrap();
         let _ = tree.seal_pointer_sequence(gesture);

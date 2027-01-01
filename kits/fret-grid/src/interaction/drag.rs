@@ -6,8 +6,8 @@ use fret_core::behaviors::{Interaction, SelectionMode};
 use fret_core::input::{DragPayload, DragSession, DropTarget, DropZone, DropZones};
 use fret_core::layout::{EdgeInsets, Length, Position};
 use fret_core::{
-    DragEffect, DragPreview, DragPreviewContent, NavDirection, NodeEligibility, NodeId, NodeKind,
-    NodeStyle, PointerFilter, SeatId, SpringLoad, SpringLoadEvent, UiAction, UiTree,
+    DragEffect, DragPreview, NavDirection, NodeEligibility, NodeId, NodeKind, NodeStyle,
+    PointerFilter, SeatId, SpringLoad, SpringLoadEvent, UiAction, UiTree,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -110,13 +110,13 @@ impl Grid {
         let event = tree.take_spring_load_matching(|event| {
             self.slots
                 .targets
-                .get(&event.target.node())
+                .get(&event.target().node())
                 .is_some_and(|resident| {
-                    resident.token.occupant() == event.target
+                    resident.token.occupant() == event.target()
                         && self.slots.spring_targets.contains_key(&resident.tile.slot)
                 })
         })?;
-        let resident = self.slots.targets.get(&event.target.node())?;
+        let resident = self.slots.targets.get(&event.target().node())?;
         self.slots.resident_occupant(tree, resident)?;
         Some((resident.tile.slot.clone(), event))
     }
@@ -136,7 +136,7 @@ impl Grid {
             && previous.is_some_and(|payload| {
                 payload
                     .as_ref()
-                    .is_some_and(|payload| payload.kind == GRID_ITEM_DRAG)
+                    .is_some_and(|payload| payload.kind() == GRID_ITEM_DRAG)
             })
         {
             return;
@@ -196,21 +196,21 @@ impl Grid {
         let Some(parent) = self.slot_parent_in(tree) else {
             return Ok(false);
         };
-        let target = destination.target;
-        let surface = destination.surface.root;
+        let target = destination.target();
+        let surface = destination.surface().root();
         let Some(transfer) = action.transfer_identity() else {
             return Ok(false);
         };
-        let seat = transfer.seat;
+        let seat = transfer.seat();
         if !destination.is_valid_in(tree)
             || !tree.can_interact_for_seat(surface, seat, parent, Interaction::Pointer)
             || !tree.can_interact_for_seat(surface, seat, target, Interaction::Pointer)
-            || !self.valid_drop_slot(tree, parent, target, destination.zone)
+            || !self.valid_drop_slot(tree, parent, target, destination.zone())
         {
             return Ok(false);
         }
         let origin = source.as_deref().unwrap_or(self);
-        let Some(movement) = self.prepare_drop(origin, target, payload, destination.zone) else {
+        let Some(movement) = self.prepare_drop(origin, target, payload, destination.zone()) else {
             return Ok(false);
         };
         if movement
@@ -548,16 +548,16 @@ impl Grid {
     }
 
     fn drag_keys(&self, payload: &DragPayload) -> Option<DragKeys<'_>> {
-        let [instance, generation, rest @ ..] = payload.handles.as_slice() else {
+        let [instance, generation, rest @ ..] = payload.handles().as_slice() else {
             return None;
         };
-        if payload.kind != GRID_ITEM_DRAG
+        if payload.kind() != GRID_ITEM_DRAG
             || *instance != u64::from(self.slots.instance)
-            || payload.effect != DragEffect::Move
+            || payload.effect() != DragEffect::Move
         {
             return None;
         }
-        let key = RowKey::from_focus_key(payload.text.as_deref()?)?;
+        let key = RowKey::from_focus_key(payload.text()?)?;
         let (primary, location) = self.locations.get_key_value(&key)?;
         if location.generation != *generation || !self.cached_draggable(primary, *generation) {
             return None;
@@ -602,10 +602,9 @@ impl Grid {
         if (self.selected().is_all_except() || self.selected().len() > 1)
             && self.selected_view().contains(key)
         {
-            payload.handles.push(self.slots.group_payload.token);
+            payload = payload.with_handle(self.slots.group_payload.token);
         }
-        payload.text = Some(key.focus_key());
-        Some(payload)
+        Some(payload.with_text(Some(key.focus_key())))
     }
 
     fn prepare_drop(
@@ -962,20 +961,13 @@ fn set_slot_drag(
     let set_preview = initialize_preview && payload.is_some();
     tree.set_drag_source(node, payload);
     if set_preview {
-        let mut preview = DragPreview::default();
-        if let DragPreviewContent::Node { kind, .. } = &mut preview.content {
-            *kind = Some(NodeKind::Box);
-        }
+        let preview = DragPreview::default_node(NodeKind::Box);
         let _ = tree.set_drag_preview(node, Some(preview));
     }
 }
 
 pub(super) fn drop_target(zones: DropZones) -> DropTarget {
-    DropTarget {
-        accepts: [GRID_ITEM_DRAG].into_iter().collect(),
-        zones,
-        allow_ui_descendant: false,
-    }
+    DropTarget::new(GRID_ITEM_DRAG).with_zones(zones)
 }
 
 #[cfg(test)]

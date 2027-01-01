@@ -103,16 +103,17 @@ impl MountedBundle {
                     .collect::<Option<Vec<_>>>()
                     .ok_or(rom::INVALID)?;
                 let mut binding =
-                    KeyBinding::new(KeyChord::new(strokes).ok_or(rom::INVALID)?, action);
-                binding.args = if fields.is_empty() {
-                    values.remove("positional")
-                } else {
-                    Some(UiValue::from(fields))
-                };
-                binding.allow_in_text_input =
-                    values.get("allow_in_text_input") == Some(&UiValue::Bool(true));
+                    KeyBinding::new(KeyChord::new(strokes).ok_or(rom::INVALID)?, action)
+                        .with_args(if fields.is_empty() {
+                            values.remove("positional")
+                        } else {
+                            Some(UiValue::from(fields))
+                        })
+                        .with_allow_in_text_input(
+                            values.get("allow_in_text_input") == Some(&UiValue::Bool(true)),
+                        );
                 if values.get("route") == Some(&UiValue::U64(blake3_64(b"hover_then_focus"))) {
-                    binding.route = KeyRoutePolicy::HoverThenFocus;
+                    binding = binding.with_route(KeyRoutePolicy::HoverThenFocus);
                 }
                 shortcuts.push(binding);
             }

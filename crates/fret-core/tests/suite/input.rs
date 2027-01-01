@@ -97,11 +97,9 @@ fn engine_only_keyboard_bypasses_capture_and_controls() {
     assert!(tree.begin_control_space_press(root, target, &space));
     tree.set_capture_rules(
         root,
-        &[CaptureRule {
-            events: CaptureIntercept::KEY,
-            action: Some(ActionId(1)),
-            stop: true,
-        }],
+        &[CaptureRule::new(CaptureIntercept::KEY)
+            .with_action(Some(ActionId(1)))
+            .with_stop(true)],
     );
     tree.set_event_actions(target, &[(EventKind::KeyDown, ActionId(2))]);
     tree.set_active_stack_scope(target, Some(InputRoutePolicy::EngineOnly));
@@ -276,22 +274,9 @@ fn engine_only_keyed_wheel_phases_pass_through_until_ui_owns_a_source() {
     let target = child(&mut tree, root, Rect::new(0.0, 0.0, 60.0, 60.0));
     tree.set_event_actions(target, &[(EventKind::Wheel, ActionId(1))]);
     tree.set_active_stack_scope(target, Some(InputRoutePolicy::EngineOnly));
-    let source = ScrollSourceId {
-        device: InputDeviceId(12),
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(3),
-    };
+    let source = ScrollSourceId::new(InputDeviceId(12), PointerId::Mouse, PhysicalSequenceId(3));
     let send = |tree: &mut UiTree, phase, delta| {
-        tree.dispatch_scroll_sample(
-            root,
-            ScrollSample {
-                source,
-                phase,
-                delta,
-                point: [10.0; 2],
-                time_ns: 1,
-            },
-        )
+        tree.dispatch_scroll_sample(root, ScrollSample::new(source, phase, delta, [10.0; 2], 1))
     };
     for delta in [[0.0; 2], [0.0, 12.0]] {
         for phase in [ScrollPhase::Started, ScrollPhase::Moved, ScrollPhase::Ended] {
@@ -550,13 +535,11 @@ fn removing_the_last_dispatched_root_leaves_new_editors_interactive() {
     assert_eq!(tree.focused(), Some(editor));
     assert!(tree.is_text_editing(editor));
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: editor,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, editor)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     assert!(tree.paste_text(root, " recovered", ChangeSource::Keyboard));
@@ -705,17 +688,10 @@ fn suppressed_mouse_input_clears_the_previous_keymap_claim() {
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let bounds = Rect::new(0.0, 0.0, 80.0, 80.0);
     tree.node_mut(root).unwrap().set_bounds(bounds).unwrap();
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(character("k")),
-        context: None,
-        action: ActionId(1),
-        layer: 0,
-        allow_in_text_input: false,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::single(character("k")),
+        ActionId(1),
+    ));
     let touch = PointerId::Touch(1);
     for event in [down(touch, 10.0, 10.0), up(touch, 10.0, 10.0)] {
         let _ = tree.dispatch(root, event, Default::default());
@@ -994,10 +970,7 @@ fn capture_release_cancel_and_removal_never_leak_a_click() {
         a,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(8),
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(PathId(8), CommitPolicy::Change),
         )],
     );
 
@@ -1011,7 +984,7 @@ fn capture_release_cancel_and_removal_never_leak_a_click() {
             .target,
         Some(b)
     );
-    assert_eq!(tree.pointer_capture(mouse).unwrap().target, a);
+    assert_eq!(tree.pointer_capture(mouse).unwrap().target(), a);
     let released = tree.dispatch(root, up(mouse, 500.0, 5.0), Default::default());
     assert!(released.consumed);
     assert_eq!(released.target, Some(a));
@@ -1025,13 +998,9 @@ fn capture_release_cancel_and_removal_never_leak_a_click() {
     );
     assert!(!tree.pseudo_state(b).contains(PseudoState::ACTIVE));
 
-    let capture = PointerCapture {
-        button: PointerButton::Primary,
-        id: mouse,
-        target: a,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
+    let capture = PointerCapture::new(mouse, PointerButton::Primary, a)
+        .with_pointer_lock(true)
+        .with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let moved = tree.dispatch(
         root,
@@ -1200,7 +1169,7 @@ fn keymap_uses_scope_priority_chords_and_ime_gate() {
     tree.set_focus(Some(editor));
     tree.set_text_editing(editor, true);
     for (id, context) in [(outer, "panel"), (editor, "editor")] {
-        tree.set_key_context(id, Some(ContextTag(context.into())));
+        tree.set_key_context(id, Some(ContextTag::new(context.into())));
     }
     for (context, action) in [
         (None, 1),
@@ -1208,33 +1177,23 @@ fn keymap_uses_scope_priority_chords_and_ime_gate() {
         (Some("panel"), 3),
         (Some("editor"), 4),
     ] {
-        tree.keymap_mut().bind(KeyBinding {
-            when: None,
-            args: None,
-            chord: KeyChord::new([character("k").into(), character("s").into()]).unwrap(),
-            context: context.map(|s| ContextTag(s.into())),
-            action: ActionId(action),
-            layer: 0,
-            allow_in_text_input: true,
-            repeat: false,
-            route: Default::default(),
-        });
+        tree.keymap_mut().bind(
+            KeyBinding::new(
+                KeyChord::new([character("k").into(), character("s").into()]).unwrap(),
+                ActionId(action),
+            )
+            .with_context(context.map(|s| ContextTag::new(s.into())))
+            .with_allow_in_text_input(true),
+        );
     }
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke {
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::single(KeyStroke {
             physical_key: None,
             key: KeyCode::Character("x".into()),
             modifiers: Modifiers::default(),
         }),
-        context: None,
-        action: ActionId(5),
-        layer: 0,
-        allow_in_text_input: false,
-        repeat: false,
-        route: Default::default(),
-    });
+        ActionId(5),
+    ));
     fn chord(tree: &mut UiTree, root: NodeId) {
         for ch in ["k", "s"] {
             let response = tree.dispatch(
@@ -1328,17 +1287,10 @@ fn gamepad_modality_and_modal_shield_are_independent_of_pointer_jitter() {
     );
     assert_eq!(tree.focused(), Some(b));
     assert!(tree.focus_visible());
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(character("k")),
-        context: None,
-        action: ActionId(6),
-        layer: 0,
-        allow_in_text_input: true,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(
+        KeyBinding::new(KeyChord::single(character("k")), ActionId(6))
+            .with_allow_in_text_input(true),
+    );
     let _ = tree.dispatch(
         root,
         InputEvent::KeyDown {
@@ -1465,11 +1417,7 @@ fn transformed_viewport_hit_uses_fitted_content_and_cues_are_separate() {
         tree.set_cue(
             button,
             trigger,
-            Some(CueSpec {
-                cue: CueId("hud.feedback".into()),
-                haptic: HapticKind::Light,
-                param: None,
-            }),
+            Some(CueSpec::new(CueId("hud.feedback".into())).with_haptic(HapticKind::Light)),
         );
     }
     let _ = tree.dispatch(
@@ -1488,7 +1436,7 @@ fn transformed_viewport_hit_uses_fitted_content_and_cues_are_separate() {
     assert!(tree.drain_actions().next().is_none());
     let cues = tree.drain_cues().collect::<Vec<_>>();
     assert_eq!(
-        cues.iter().map(|cue| cue.trigger).collect::<Vec<_>>(),
+        cues.iter().map(|cue| cue.trigger()).collect::<Vec<_>>(),
         [
             CueTrigger::Hover,
             CueTrigger::Focus,
@@ -1498,9 +1446,9 @@ fn transformed_viewport_hit_uses_fitted_content_and_cues_are_separate() {
     );
     assert!(
         cues.iter()
-            .all(|cue| cue.seat == fret_core::SeatId::PRIMARY)
+            .all(|cue| cue.seat() == fret_core::SeatId::PRIMARY)
     );
-    assert_eq!(cues[2].screen_pos, [5.0, 5.0]);
+    assert_eq!(cues[2].screen_pos(), [5.0, 5.0]);
 }
 
 #[test]
@@ -1536,7 +1484,7 @@ fn layer_changes_clear_old_hover_chains_and_suppress_closed_capture_releases() {
     assert!(!tree.pseudo_state(root).contains(PseudoState::HOVERED));
     let _ = tree.dispatch(root, down(id, 5.0, 5.0), Default::default());
     assert_eq!(
-        tree.pointer_capture(id).map(|capture| capture.target),
+        tree.pointer_capture(id).map(|capture| capture.target()),
         Some(target)
     );
     let _ = tree.close_layer(menu);
@@ -1548,7 +1496,7 @@ fn layer_changes_clear_old_hover_chains_and_suppress_closed_capture_releases() {
     let below = child(&mut tree, root, Rect::new(70.0, 0.0, 20.0, 20.0));
     let _ = tree.dispatch(root, down(id, 75.0, 5.0), Default::default());
     assert_eq!(
-        tree.pointer_capture(id).map(|capture| capture.target),
+        tree.pointer_capture(id).map(|capture| capture.target()),
         Some(below)
     );
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -1600,7 +1548,7 @@ fn viewport_children_capture_click_and_keep_hover_after_matching_release() {
         },
         Default::default(),
     );
-    assert_eq!(tree.pointer_capture(mouse).unwrap().target, button);
+    assert_eq!(tree.pointer_capture(mouse).unwrap().target(), button);
     assert!(tree.pseudo_state(button).contains(PseudoState::ACTIVE));
     let _ = tree.dispatch(viewport, up(mouse, 5.0, 5.0), Default::default());
     assert!(tree.pseudo_state(button).contains(PseudoState::HOVERED));
@@ -1660,13 +1608,8 @@ fn modal_shield_cancels_capture_without_routing_to_overlay() {
         Some(button)
     );
     let _ = tree.close_layer(overlay);
-    let capture = PointerCapture {
-        id,
-        button: PointerButton::Primary,
-        target: below,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    };
+    let capture =
+        PointerCapture::new(id, PointerButton::Primary, below).with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let _ = tree.dispatch(
         root,
@@ -1750,18 +1693,15 @@ fn empty_preedit_and_aborted_chord_allow_edit_keys_inside_modal() {
             (EventKind::Cancel, ActionId(2)),
         ],
     );
-    tree.set_key_context(input, Some(ContextTag("edit".into())));
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::new([character("k").into(), character("s").into()]).unwrap(),
-        context: Some(ContextTag("edit".into())),
-        action: ActionId(3),
-        layer: 0,
-        allow_in_text_input: true,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.set_key_context(input, Some(ContextTag::new("edit".into())));
+    tree.keymap_mut().bind(
+        KeyBinding::new(
+            KeyChord::new([character("k").into(), character("s").into()]).unwrap(),
+            ActionId(3),
+        )
+        .with_context(Some(ContextTag::new("edit".into())))
+        .with_allow_in_text_input(true),
+    );
     let popup = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
         root,
@@ -1936,7 +1876,7 @@ fn pointer_leave_clears_only_that_pointer_without_releasing_capture() {
     assert!(!hovered(&tree, first));
     assert!(hovered(&tree, second));
     assert!(hovered(&tree, root));
-    assert_eq!(tree.pointer_capture(pen).unwrap().target, first);
+    assert_eq!(tree.pointer_capture(pen).unwrap().target(), first);
     assert_eq!(
         tree.dispatch(root, up(pen, 30.0, 5.0), Default::default())
             .target,
@@ -1975,13 +1915,11 @@ fn detaching_an_editor_retires_its_focus_clipboard_ime_and_capture() {
     assert_eq!(tree.copy_selection(root), Some("ABC"));
     let mouse = PointerId::Mouse;
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: mouse,
-            target: editor,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(mouse, PointerButton::Primary, editor)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     tree.detach_subtree(editor).unwrap();
@@ -2176,13 +2114,11 @@ fn hiding_disabling_or_covering_a_branch_releases_pointer_lock_immediately() {
         );
         assert!(tree.pseudo_state(button).contains(PseudoState::HOVERED));
         assert!(
-            tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: mouse,
-                target: button,
-                button: PointerButton::Primary,
-                pointer_lock: true,
-                cancel_on_escape: true
-            }))
+            tree.capture_pointer(CaptureRequest::pointer(
+                PointerCapture::new(mouse, PointerButton::Primary, button)
+                    .with_pointer_lock(true)
+                    .with_cancel_on_escape(true)
+            ))
         );
         assert_eq!(tree.take_pointer_lock_request(), Some(true));
         match change {
@@ -2260,13 +2196,11 @@ fn reparenting_to_a_detached_container_retires_capture_editing_and_focus() {
     );
     assert!(tree.set_focus_in(root, editor));
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: mouse,
-            target: editor,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(mouse, PointerButton::Primary, editor)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     let _ = tree.dispatch(
         root,
@@ -2322,13 +2256,11 @@ fn attaching_a_standalone_session_or_moving_it_under_a_disabled_sibling_retires_
         tree.set_text_input(branch, Some(Default::default()));
         assert!(tree.set_focus_in(surface, branch));
         assert!(
-            tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: PointerId::Mouse,
-                target: branch,
-                button: PointerButton::Primary,
-                pointer_lock: true,
-                cancel_on_escape: true,
-            }))
+            tree.capture_pointer(CaptureRequest::pointer(
+                PointerCapture::new(PointerId::Mouse, PointerButton::Primary, branch)
+                    .with_pointer_lock(true)
+                    .with_cancel_on_escape(true)
+            ))
         );
         let _ = tree.dispatch(
             surface,
@@ -2375,7 +2307,7 @@ fn foreign_surface_pointer_events_cannot_cancel_or_replace_a_capture() {
         up(id, 5.0, 5.0),
     ] {
         assert!(!tree.dispatch(other, event, Default::default()).consumed);
-        assert_eq!(tree.pointer_capture(id).unwrap().target, button);
+        assert_eq!(tree.pointer_capture(id).unwrap().target(), button);
     }
     assert!(
         tree.dispatch(root, up(id, 5.0, 5.0), Default::default())
@@ -2399,17 +2331,10 @@ fn a_modified_dead_key_matches_its_unmodified_letter_regardless_of_case() {
         shift: true,
         ..Default::default()
     };
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke::logical(KeyCode::Character("é".into()), mods)),
-        action: ActionId(43),
-        context: None,
-        allow_in_text_input: false,
-        layer: 0,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::single(KeyStroke::logical(KeyCode::Character("é".into()), mods)),
+        ActionId(43),
+    ));
     let response = tree.dispatch(
         root,
         InputEvent::KeyDown {
@@ -2489,13 +2414,11 @@ fn detached_layer_cannot_bypass_an_unavailable_surface_or_paint_its_caret() {
         assert_eq!(tree.focused(), None);
         assert!(!tree.is_text_editing(editor));
         assert!(
-            !tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id: PointerId::Mouse,
-                target: editor,
-                button: PointerButton::Primary,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            }))
+            !tree.capture_pointer(CaptureRequest::pointer(PointerCapture::new(
+                PointerId::Mouse,
+                PointerButton::Primary,
+                editor
+            )))
         );
         tree.node_mut(root)
             .and_then(|mut node| node.set_semantics(None))
@@ -2709,7 +2632,7 @@ fn pointer_leave_clears_pressed_pseudo_until_the_pointer_moves_back_inside() {
     assert!(active(&tree));
     dispatch(&mut tree, InputEvent::PointerLeave { id: mouse });
     assert!(!active(&tree));
-    assert_eq!(tree.pointer_capture(mouse).unwrap().target, button);
+    assert_eq!(tree.pointer_capture(mouse).unwrap().target(), button);
     dispatch(&mut tree, PointerPhase::Move([0.0; 2]).at(mouse, [5.0; 2]));
     assert!(active(&tree));
     dispatch(&mut tree, InputEvent::PointerLeave { id: mouse });
@@ -2754,7 +2677,7 @@ fn composite_press_can_release_on_a_sibling_with_the_same_activation_owner() {
         );
         assert_eq!(active(&tree, icon), expected);
         assert_eq!(active(&tree, button), expected);
-        assert_eq!(tree.pointer_capture(mouse).unwrap().target, icon);
+        assert_eq!(tree.pointer_capture(mouse).unwrap().target(), icon);
     }
     let released = tree.dispatch(root, up(mouse, 35.0, 5.0), Default::default());
     assert!(released.consumed);
@@ -2820,17 +2743,10 @@ fn unavailable_surface_does_not_switch_device_or_consume_another_surfaces_chord(
     tree.set_pseudo_state(unavailable, PseudoState::DISABLED, true);
     let stroke =
         |letter: &str| KeyStroke::logical(KeyCode::Character(letter.into()), Modifiers::PRIMARY);
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::new([stroke("k").into(), stroke("s").into()]).unwrap(),
-        context: None,
-        action: ActionId(15),
-        layer: 0,
-        allow_in_text_input: false,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::new([stroke("k").into(), stroke("s").into()]).unwrap(),
+        ActionId(15),
+    ));
     assert!(
         tree.dispatch(
             root,
@@ -2946,11 +2862,7 @@ fn hover_stops_at_input_boundaries_but_bubbles_through_ignore_self() {
             tree.set_cue(
                 node,
                 CueTrigger::Hover,
-                Some(CueSpec {
-                    cue: CueId("hover".into()),
-                    haptic: HapticKind::Light,
-                    param: None,
-                }),
+                Some(CueSpec::new(CueId("hover".into())).with_haptic(HapticKind::Light)),
             );
         }
         match boundary {
@@ -3006,7 +2918,9 @@ fn hover_stops_at_input_boundaries_but_bubbles_through_ignore_self() {
             .collect();
         assert_eq!(entries, expected, "{boundary}");
         assert_eq!(
-            tree.drain_cues().map(|cue| cue.source).collect::<Vec<_>>(),
+            tree.drain_cues()
+                .map(|cue| cue.source())
+                .collect::<Vec<_>>(),
             expected,
             "{boundary}"
         );

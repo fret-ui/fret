@@ -79,7 +79,7 @@ impl BaseRuntime {
             editor.and_then(|node| Some((node, mount.write_binding(node, "value")?)));
         let native_accepted = native_write
             .filter(|(node, _)| !tree.semantic_flags(*node).contains(SemanticsFlags::SECRET))
-            .and_then(|(_, write)| store.public_value(write.path));
+            .and_then(|(_, write)| store.public_value(write.path()));
         if field.native_accepted.as_ref() != native_accepted {
             field.native_accepted = native_accepted.cloned();
             field.invalidate_dependents = true;
@@ -94,7 +94,7 @@ impl BaseRuntime {
         }
         field.explicit_submit_editor = editor.filter(|node| {
             mount.write_binding(*node, "value").is_some_and(|binding| {
-                binding.commit == CommitPolicy::Blur && !primary_multiline_enabled(tree, *node)
+                binding.commit() == CommitPolicy::Blur && !primary_multiline_enabled(tree, *node)
             }) || mount
                 .request_route(tree, store, *node, &EventKind::Submit)
                 .is_some()
@@ -321,7 +321,7 @@ impl BaseRuntime {
             return false;
         }
         let policy = match control.port {
-            ValuePort::TwoWay { write, .. } => Some(write.commit),
+            ValuePort::TwoWay { write, .. } => Some(write.commit()),
             _ => None,
         };
         if blurred && policy == Some(CommitPolicy::Enter) {

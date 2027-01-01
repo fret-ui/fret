@@ -874,7 +874,7 @@ export component Main() {
         base.flush(&mut tree, &mut store, &mut mounted).unwrap();
         assert_eq!(
             tree.pointer_capture_for_device(dev2, PointerId::Mouse)
-                .map(|c| c.target),
+                .map(|c| c.target()),
             Some(panel),
             "Seat 2's admitted opening must transfer Seat 2's capture to panel"
         );

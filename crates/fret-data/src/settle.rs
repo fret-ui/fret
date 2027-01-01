@@ -424,7 +424,7 @@ impl PublishedAction {
             }
             _ => return None,
         };
-        if self.action.surface().tree != tree.id()
+        if self.action.surface().tree() != tree.id()
             || !self.is_deliverable_in(tree)
             || (phase != EditPhase::Cancel && store.writer_authority(bound) != writer)
         {

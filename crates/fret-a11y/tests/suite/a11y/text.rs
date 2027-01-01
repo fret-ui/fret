@@ -625,10 +625,7 @@ fn dispatches_programmatic_actions_and_protects_ime_preedit() {
     tree.append_child(root, button).unwrap();
     tree.set_click_action(button, Some(ActionId(9)));
     let input = spawn_input(&mut tree, root, "before");
-    let binding = WriteBinding {
-        path: PathId(5),
-        commit: CommitPolicy::Blur,
-    };
+    let binding = WriteBinding::new(PathId(5), CommitPolicy::Blur);
     tree.set_write_bindings(input, &[("value".into(), binding)]);
     let mut text = TextLayoutCache::new();
     let mut bridge = Accessibility::default();
@@ -710,7 +707,7 @@ fn dispatches_programmatic_actions_and_protects_ime_preedit() {
     assert!(
         matches!(actions.as_slice(), [UiAction::SetPath { source, path, mode: EditMode::Absolute(value),
         phase: EditPhase::Commit, source_kind: ChangeSource::Programmatic, surface, channel: None, .. }]
-        if *source == input && *path == binding.path && *surface == tree.surface_origin(root) && value.as_str() == Some("after 🦀"))
+        if *source == input && *path == binding.path() && *surface == tree.surface_origin(root) && value.as_str() == Some("after 🦀"))
     );
     assert_eq!(
         bridge.action(

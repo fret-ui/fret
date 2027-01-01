@@ -509,8 +509,8 @@ impl ConsoleRows {
             return Vec::new();
         };
         let captured = tree.eligible_pointer_captures().filter_map(|capture| {
-            tree.is_text_selectable(capture.target)
-                .then_some(capture.target)
+            tree.is_text_selectable(capture.target())
+                .then_some(capture.target())
         });
         let focused = tree.focused_seats().filter_map(|(seat, node)| {
             (tree.is_text_selectable(node)
@@ -1016,7 +1016,7 @@ mod tests {
             fixture
                 .mount
                 .write_binding(search, "value")
-                .map(|binding| binding.path),
+                .map(|binding| binding.path()),
             Some(fixture.console.paths.search)
         );
         fixture.click(search)?;

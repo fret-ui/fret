@@ -493,7 +493,7 @@ fn passive_layer_preserves_its_trigger_and_closing_a_menu_unmasks_it() {
         PointerPhase::Down(PointerButton::Primary).at(MOUSE, [5.0, 5.0]),
         Default::default(),
     );
-    assert_eq!(tree.pointer_capture(MOUSE).unwrap().target, trigger);
+    assert_eq!(tree.pointer_capture(MOUSE).unwrap().target(), trigger);
     let menu = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.node_mut(menu)
         .and_then(|mut node| node.set_bounds(Rect::new(0.0, 0.0, 30.0, 30.0)))
@@ -547,7 +547,7 @@ fn newly_covering_sibling_retires_stationary_capture_without_clicking() {
         PointerPhase::Down(primary).at(MOUSE, [5.0, 5.0]),
         Default::default(),
     );
-    assert_eq!(tree.pointer_capture(MOUSE).unwrap().target, first);
+    assert_eq!(tree.pointer_capture(MOUSE).unwrap().target(), first);
     tree.node_mut(second)
         .and_then(|mut node| {
             node.set_transform(Transform2d {
@@ -601,13 +601,9 @@ fn stationary_hover_stays_frozen_during_a_locked_explicit_capture() {
     tree.set_event_actions(covering, &[(EventKind::PointerEnter, ActionId(2))]);
     hover(&mut tree, root, [5.0, 5.0]);
     assert!(hovered(&tree, control));
-    let capture = PointerCapture {
-        id: MOUSE,
-        target: control,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
+    let capture = PointerCapture::new(MOUSE, PointerButton::Primary, control)
+        .with_pointer_lock(true)
+        .with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     tree.node_mut(covering)
         .and_then(|mut node| {

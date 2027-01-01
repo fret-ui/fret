@@ -2169,10 +2169,16 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
                 check_boundaries.check_public_structs({check_boundaries.ROOT / path: source}, errors)
                 self.assertEqual(errors, [f"{path}:1: {name} needs Default for downstream configuration"])
 
-    def test_core_non_input_literal_seams_are_closed(self):
-        for path in check_boundaries.EXISTING_LITERAL_SEAMS:
-            if path.startswith("crates/fret-core/"):
-                self.assertTrue(path.startswith("crates/fret-core/src/input/"), path)
+    def test_core_has_no_remaining_literal_seams(self):
+        self.assertFalse(any(path.startswith("crates/fret-core/")
+                             for path in check_boundaries.EXISTING_LITERAL_SEAMS))
+
+    def test_drop_target_default_rule_matches_the_exact_type_name(self):
+        path = check_boundaries.ROOT / "kits/fret-rich-editor/src/authoring.rs"
+        source = "#[non_exhaustive] pub struct BlockDropTarget { pub index: usize }"
+        errors = []
+        check_boundaries.check_public_structs({path: source}, errors)
+        self.assertEqual(errors, [])
 
     def test_core_configurations_require_defaults(self):
         path = check_boundaries.ROOT / "crates/fret-core/src/lib.rs"
@@ -2180,7 +2186,7 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
             "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
             "Animation", "Placement", "ContainerQueryScope", "TextureResource",
             "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke",
-            "ThemedBackground",
+            "ThemedBackground", "DropTarget",
         ):
             with self.subTest(name=name):
                 errors = []

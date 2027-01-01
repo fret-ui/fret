@@ -1316,7 +1316,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
                    text: &str| {
         let action = UiAction::SetPath {
             source,
-            path: ui.mount.write_binding(source, "value").unwrap().path,
+            path: ui.mount.write_binding(source, "value").unwrap().path(),
             mode: EditMode::Absolute(text.into()),
             phase,
             reason: fret_core::ChangeReason::Typing,
@@ -1748,7 +1748,7 @@ fn unmounting_an_editor_retires_its_absolute_draft() {
     for phase in [EditPhase::Begin, EditPhase::Live] {
         let action = UiAction::SetPath {
             source: editor,
-            path: ui.mount.write_binding(editor, "value").unwrap().path,
+            path: ui.mount.write_binding(editor, "value").unwrap().path(),
             mode: mode.clone(),
             phase,
             reason: fret_core::ChangeReason::Typing,

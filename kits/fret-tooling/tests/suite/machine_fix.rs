@@ -194,11 +194,11 @@ fn native_control_edit_adds_only_the_local_writer() {
         let writer_origin = mount.write_binding(control, "value").and_then(|binding| {
             assert_eq!(
                 store
-                    .get(binding.path)
+                    .get(binding.path())
                     .and_then(fret_core::UiValue::as_bool),
                 Some(false)
             );
-            store.origin(binding.path)
+            store.origin(binding.path())
         });
         (compiled.manifest("Main").unwrap().actions, writer_origin)
     };

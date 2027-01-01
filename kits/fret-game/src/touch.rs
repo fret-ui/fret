@@ -79,13 +79,10 @@ impl VirtualStick {
             return Err(GestureAdmissionError::Unavailable);
         }
         let tree_id = tree.id();
-        let candidate = press.register(GestureRegistration {
-            owner,
-            spec: GestureSpec::FreeDrag { slop: 0.0 },
-            depth,
-            immediate: true,
-            strict_tap: false,
-        })?;
+        let candidate = press.register(
+            GestureRegistration::new(owner, GestureSpec::FreeDrag { slop: 0.0 }, depth)
+                .with_immediate(true),
+        )?;
         self.candidate = Some((tree_id, press.gesture(), candidate));
         Ok(candidate)
     }
@@ -100,11 +97,11 @@ impl VirtualStick {
         position: [f32; 2],
     ) -> bool {
         if let Some((_, gesture, candidate)) = self.candidate {
-            if (gesture, candidate) != (event.gesture, event.candidate) {
+            if (gesture, candidate) != (event.gesture(), event.candidate()) {
                 return false;
             }
             if matches!(
-                event.delivery,
+                event.delivery(),
                 GestureDelivery::End | GestureDelivery::Cancel
             ) {
                 self.candidate = None;
@@ -240,9 +237,9 @@ struct Capture {
 impl Capture {
     fn matches(&self, pointer: PointerId, event: GestureEvent) -> bool {
         self.pointer == pointer
-            && self.gesture == event.gesture
-            && self.candidate == event.candidate
-            && self.owner == event.owner
+            && self.gesture == event.gesture()
+            && self.candidate == event.candidate()
+            && self.owner == event.owner()
     }
 }
 
@@ -297,15 +294,15 @@ impl RadialDrag {
         event: GestureEvent,
         position: [f32; 2],
     ) -> Option<RadialDelivery> {
-        if let GestureDelivery::Begin { delta } = event.delivery {
+        if let GestureDelivery::Begin { delta } = event.delivery() {
             if self.capture.is_some() || !position.into_iter().chain(delta).all(f32::is_finite) {
                 return None;
             }
             self.capture = Some(Capture {
                 pointer,
-                gesture: event.gesture,
-                candidate: event.candidate,
-                owner: event.owner,
+                gesture: event.gesture(),
+                candidate: event.candidate(),
+                owner: event.owner(),
                 origin: std::array::from_fn(|axis| {
                     f64::from(position[axis]) - f64::from(delta[axis])
                 }),
@@ -314,7 +311,7 @@ impl RadialDrag {
         let capture = self
             .capture
             .filter(|capture| capture.matches(pointer, event))?;
-        match event.delivery {
+        match event.delivery() {
             GestureDelivery::Begin { .. } | GestureDelivery::Update { .. } => {
                 self.sample(capture, position).map(RadialDelivery::Sample)
             }

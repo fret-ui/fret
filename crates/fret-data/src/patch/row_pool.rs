@@ -178,13 +178,13 @@ impl VirtualDropEndpoint {
         surface: SurfaceOrigin,
         node: NodeId,
     ) -> Option<Self> {
-        (tree.id() == surface.tree
+        (tree.id() == surface.tree()
             && tree.id() == mount.tree_id()
             && mount.is_live_node(node)
             && tree.kind(node).is_some()
             && tree.is_available(node)
-            && tree.interaction_root(node) == surface.root)
-            .then_some(())?;
+            && tree.interaction_root(node) == surface.root())
+        .then_some(())?;
         Some(Self {
             identity: tree.occupant_id(node)?,
             occupant: mount.virtual_row_lease_for_node(tree, node),
@@ -232,8 +232,11 @@ impl GuardedVirtualDrop {
             return None;
         };
         let source = VirtualDropEndpoint::capture(source_owner, *surface, *source)?;
-        let target =
-            VirtualDropEndpoint::capture(target_owner, destination.surface, destination.target)?;
+        let target = VirtualDropEndpoint::capture(
+            target_owner,
+            destination.surface(),
+            destination.target(),
+        )?;
         destination
             .is_valid_in(target_owner.1)
             .then_some((source, target))
@@ -912,9 +915,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         if owner.tree != tree.id() || owner.store != store.id() {
             return None;
         }
-        let local = action.surface().tree == tree.id();
+        let local = action.surface().tree() == tree.id();
         if !local
-            && !matches!(&action, UiAction::DragEnd { destination, .. } if destination.surface.tree == tree.id())
+            && !matches!(&action, UiAction::DragEnd { destination, .. } if destination.surface().tree() == tree.id())
         {
             return None;
         }
@@ -953,11 +956,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 if local {
                     endpoints.push(*source);
                 }
-                if destination.surface.tree == tree.id() {
+                if destination.surface().tree() == tree.id() {
                     if !destination.is_valid_in(tree) {
                         return None;
                     }
-                    endpoints.push(destination.target);
+                    endpoints.push(destination.target());
                 }
             }
             UiAction::ExternalFileDrop { target, .. } => endpoints.push(*target),
@@ -999,7 +1002,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 ..
             } if !context.is_valid_in(tree) => None,
             UiAction::DragEnd { destination, .. }
-                if destination.surface.tree == tree.id() && !destination.is_valid_in(tree) =>
+                if destination.surface().tree() == tree.id() && !destination.is_valid_in(tree) =>
             {
                 None
             }

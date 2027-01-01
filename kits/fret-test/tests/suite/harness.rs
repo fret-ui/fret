@@ -38,11 +38,10 @@ fn tester() -> FretTester {
     ui.tree.set_cue(
         save,
         CueTrigger::Click,
-        Some(fret_core::input::CueSpec {
-            cue: fret_core::CueId("test.save".into()),
-            haptic: fret_core::HapticKind::Light,
-            param: None,
-        }),
+        Some(
+            fret_core::input::CueSpec::new(fret_core::CueId("test.save".into()))
+                .with_haptic(fret_core::HapticKind::Light),
+        ),
     );
     ui
 }
@@ -71,7 +70,7 @@ fn focus_find_and_reload_preserve_identity_and_separate_cues() {
         if *source == button && ui.store.action_interner().resolve(*action) == Some("test.save"))
     );
     assert!(
-        matches!(output.cues(), [cue] if cue.source == button && cue.trigger == CueTrigger::Click)
+        matches!(output.cues(), [cue] if cue.source() == button && cue.trigger() == CueTrigger::Click)
     );
 
     let changed = SOURCE.replace("#235180", "#2470a5");
@@ -301,7 +300,7 @@ fn raw_dispatch_leaves_actions_and_cues_for_the_caller() {
     ));
     assert!(matches!(
         ui.tree.drain_cues().collect::<Vec<_>>().as_slice(),
-        [cue] if cue.source == save && cue.trigger == CueTrigger::Click
+        [cue] if cue.source() == save && cue.trigger() == CueTrigger::Click
     ));
     ui.pump(Duration::ZERO).unwrap();
     let output = ui.take_output();
@@ -402,13 +401,7 @@ fn checked_pointer_gestures_cannot_take_an_existing_mouse_capture() {
     let y = bounds.y + bounds.height * 0.5;
     assert_eq!(ui.tree.hit_test(ui.root(), [x, y]), Some(button));
 
-    let capture = PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: container,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    };
+    let capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, container);
     assert!(ui.tree.capture_pointer(CaptureRequest::pointer(capture)));
     for result in [ui.click(&finder, true), ui.drag(&finder, [0.0, 40.0], true)] {
         assert!(matches!(
@@ -430,14 +423,8 @@ fn checked_pointer_gestures_cannot_take_an_existing_mouse_drag() {
     let kind = DragKindId(1);
     ui.tree
         .set_drag_source(button, Some(DragPayload::new(kind, 1)));
-    ui.tree.set_drop_target(
-        container,
-        Some(DropTarget {
-            accepts: [kind].into_iter().collect(),
-            zones: Default::default(),
-            allow_ui_descendant: false,
-        }),
-    );
+    ui.tree
+        .set_drop_target(container, Some(DropTarget::new(kind)));
     let mouse = PointerId::Mouse;
     ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(mouse, [48.0, 12.0]));
     ui.dispatch(PointerPhase::Move([0.0, 28.0]).at(mouse, [48.0, 40.0]));

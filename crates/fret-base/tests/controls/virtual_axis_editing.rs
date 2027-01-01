@@ -633,13 +633,8 @@ export component Row() {
         "gesture",
     )
     .unwrap();
-    let capture = PointerCapture {
-        id: PointerId::Touch(7),
-        button: PointerButton::Primary,
-        target,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    };
+    let capture = PointerCapture::new(PointerId::Touch(7), PointerButton::Primary, target)
+        .with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let tokens = [&edit, &captured].map(|key| pool.slot_token(key).unwrap());
 
@@ -650,13 +645,13 @@ export component Row() {
             .all(|token| pool.accepts_slot_token(token))
     );
     assert_eq!(runtime.state(id).unwrap().edit_key(), Some(edit_key));
-    assert_eq!(tree.pointer_capture(capture.id), Some(capture));
+    assert_eq!(tree.pointer_capture(capture.id()), Some(capture));
 
     assert_eq!(
         runtime.handle(&mut tree, &mut store, surface, input(ControlEvent::Cancel)),
         Some(edit_key)
     );
-    assert!(tree.release_pointer_capture(capture.id, target));
+    assert!(tree.release_pointer_capture(capture.id(), target));
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[2]).unwrap());
     assert!(
         tokens

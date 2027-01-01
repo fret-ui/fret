@@ -639,7 +639,7 @@ fn check_scene_update(
     if routed {
         let down = PointerPhase::Down(primary).at(pointer, start);
         editor.dispatch_input(SCENE, ui, input, down)?;
-        if ui.tree.pointer_capture(pointer).map(|owner| owner.target) != Some(viewport) {
+        if ui.tree.pointer_capture(pointer).map(|owner| owner.target()) != Some(viewport) {
             return Err("Orbit did not capture the viewport pointer".into());
         }
     }
@@ -3479,7 +3479,7 @@ mod tests {
             scene
                 .tree
                 .pointer_capture_for_device(a.0, id)
-                .map(|owner| owner.target),
+                .map(|owner| owner.target()),
             Some(viewport)
         );
         for event in super::super::ignored_escape_presses() {
@@ -3685,7 +3685,7 @@ mod tests {
                 scene
                     .tree
                     .pointer_capture(id)
-                    .is_some_and(|capture| capture.target == view),
+                    .is_some_and(|capture| capture.target() == view),
                 "marquee did not start for {reason}"
             );
             let movement = PointerPhase::Move([end[0] - start[0], end[1] - start[1]]).at(id, end);
@@ -3760,7 +3760,7 @@ mod tests {
             scene
                 .tree
                 .pointer_capture_for_device(a.0, id)
-                .is_some_and(|capture| capture.target == view)
+                .is_some_and(|capture| capture.target() == view)
         );
         editor.dispatch_pointer_input(
             SCENE,
@@ -4389,7 +4389,7 @@ mod tests {
             .tree
             .take_transfer_drag(key)
             .ok_or("Asset drag could not detach")?;
-        assert_eq!(session.payload().handles.as_slice(), [STAGE.0]);
+        assert_eq!(session.payload().handles().as_slice(), [STAGE.0]);
         editor.frame(PREVIEW, preview, [432, 400], Duration::ZERO)?;
         let asset_target = editor.app.preview.trigger;
         let p = center(preview, asset_target);

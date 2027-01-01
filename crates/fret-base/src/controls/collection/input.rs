@@ -539,7 +539,7 @@ impl BaseRuntime {
         let Some(capture) = input.capture_before else {
             return false;
         };
-        let Some(owner) = self.part_owner(capture.target) else {
+        let Some(owner) = self.part_owner(capture.target()) else {
             return false;
         };
         let id = owner.control;
@@ -554,9 +554,9 @@ impl BaseRuntime {
             return false;
         };
         let lease = press.lease;
-        if (collection.content != Some(capture.target)
-            && collection.parts.trigger != Some(capture.target))
-            || lease.owner().node() != capture.target
+        if (collection.content != Some(capture.target())
+            && collection.parts.trigger != Some(capture.target()))
+            || lease.owner().node() != capture.target()
             || !lease.matches_input(route)
             || lease.is_stale_termination(input.tree, route)
         {
@@ -577,7 +577,7 @@ impl BaseRuntime {
             InputEvent::PointerMove { point, .. }
                 if !input.cleanup_only
                     && input.physical_pointer
-                    && input.target == Some(capture.target) =>
+                    && input.target == Some(capture.target()) =>
             {
                 if !lease.has_capture(input.tree) {
                     collection.clear_select_press(input.tree);
@@ -605,7 +605,7 @@ impl BaseRuntime {
                 let moved = press.dragged
                     || (point[0] - press.origin[0]).hypot(point[1] - press.origin[1]) >= 5.0;
                 if !attached
-                    || !lease.accepts_release(route, Some(capture), capture.target)
+                    || !lease.accepts_release(route, Some(capture), capture.target())
                     || !moved
                 {
                     return true;

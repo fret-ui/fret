@@ -472,7 +472,7 @@ fn native_publisher_keeps_a_transactional_row_projection_as_a_host_intent() {
     let root = mount.root();
     let toggle = tree.find_by_key(root, "toggle").unwrap();
     let trigger = tree.find_by_key(root, "trigger").unwrap();
-    let local = mount.write_binding(toggle, "value").unwrap().path;
+    let local = mount.write_binding(toggle, "value").unwrap().path();
     let host = initial;
     assert!(store.register_transactional_row_source(&mount, host));
     let key = controls
@@ -736,10 +736,7 @@ fn acknowledge_port_settles_native_text_without_a_controller_key() {
         id,
         &[(
             "value".into(),
-            WriteBinding {
-                path,
-                commit: CommitPolicy::Change,
-            },
+            WriteBinding::new(path, CommitPolicy::Change),
         )],
     );
     assert!(tree.set_focus_in(id, id));

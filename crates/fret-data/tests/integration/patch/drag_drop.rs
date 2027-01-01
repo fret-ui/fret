@@ -55,13 +55,11 @@ export component Main() { frame; viewport; frame &compatible }"#;
         (PointerId::Pen(7), keyed, false),
     ] {
         assert!(
-            tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id,
-                target,
-                button: primary,
-                pointer_lock,
-                cancel_on_escape: true
-            }))
+            tree.capture_pointer(CaptureRequest::pointer(
+                PointerCapture::new(id, primary, target)
+                    .with_pointer_lock(pointer_lock)
+                    .with_cancel_on_escape(true)
+            ))
         );
     }
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
@@ -89,7 +87,7 @@ export component Main() { text &inserted("inserted"); frame; viewport; frame &co
     assert!(tree.drag_session().is_none());
     assert!(tree.pointer_capture(PointerId::Mouse).is_none());
     assert_eq!(
-        tree.pointer_capture(PointerId::Pen(7)).unwrap().target,
+        tree.pointer_capture(PointerId::Pen(7)).unwrap().target(),
         keyed
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
@@ -159,14 +157,7 @@ export component Main() { frame }
         .node_mut(drop)
         .and_then(|mut node| node.set_bounds(bounds))
         .unwrap();
-    target.set_drop_target(
-        drop,
-        Some(DropTarget {
-            accepts: [kind].into_iter().collect(),
-            zones: Default::default(),
-            allow_ui_descendant: false,
-        }),
-    );
+    target.set_drop_target(drop, Some(DropTarget::new(kind)));
     target
         .resume_transfer_drag(drop, drag.handoff(), drag, [8.0, 8.0])
         .unwrap();
@@ -467,7 +458,7 @@ export component Main() {
     start(&mut tree);
     let drag = tree.drag_session().unwrap().payload();
     assert_eq!(
-        (drag.kind, drag.handles.as_slice(), drag.effect),
+        (drag.kind(), drag.handles().as_slice(), drag.effect()),
         (DragKindId(17), [5, u64::MAX].as_slice(), DragEffect::Copy)
     );
     let preview = tree.surface_layers(root).next().unwrap().root;

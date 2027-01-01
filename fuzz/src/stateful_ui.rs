@@ -911,9 +911,9 @@ impl ChaosHarness {
             .pointer_capture(pointer)
             .expect("mid-drag sweep must hold active pointer capture before interrupt");
         assert!(
-            is_self_or_descendant_of(&self.ui, capture.target, ctl_node),
+            is_self_or_descendant_of(&self.ui, capture.target(), ctl_node),
             "pointer capture target {:?} does not belong to dragged control {:?}",
-            capture.target,
+            capture.target(),
             ctl_node
         );
         {

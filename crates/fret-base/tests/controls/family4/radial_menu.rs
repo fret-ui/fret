@@ -82,7 +82,7 @@ fn pointer_only_capture_loss_on_up_clears_radial_without_committing() {
     let point = [x + 60.0, y];
     ui.dispatch(InputEvent::PointerDown { id, button, point });
     assert_eq!(
-        ui.tree.pointer_capture(id).map(|capture| capture.target),
+        ui.tree.pointer_capture(id).map(|capture| capture.target()),
         Some(dial)
     );
     assert!(ui.tree.pseudo_state(east).contains(PseudoState::SELECTED));

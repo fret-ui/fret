@@ -38,7 +38,7 @@ export component Main() {
         tree.set_control_focus_mode(node, Some(FocusMode::All));
     }
     tree.set_text_input(editor, Some(TextEditConfig::default()));
-    assert_eq!(mount.write_binding(editor, "value").unwrap().path, name);
+    assert_eq!(mount.write_binding(editor, "value").unwrap().path(), name);
     let mut layer = Layer::new(modal, LayerKind::Modal).with(|layer| {
         layer.placement = Some(Placement::default());
         layer.placement_target = Some(PlacementTarget::ViewportTop(40.0));

@@ -21,7 +21,7 @@ pub struct DocumentId(pub u64);
 impl DocumentId {
     /// The scoped command domain shared by the document and its pinned inspectors.
     pub fn context_domain(self) -> ContextDomain {
-        ContextDomain(format_smolstr!("document.{}", self.0))
+        ContextDomain::new(format_smolstr!("document.{}", self.0))
     }
 }
 

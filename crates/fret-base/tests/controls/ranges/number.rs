@@ -207,7 +207,7 @@ fn split_dispatch_preserves_a_number_grab_when_a_second_mouse_releases() {
         ui.tree
             .pointer_capture_for_device(owner, pointer)
             .unwrap()
-            .target,
+            .target(),
         handle,
     );
     let edit = ui.state("caliper").edit_key().unwrap();
@@ -324,11 +324,7 @@ fn number_wheel_respects_a_latched_scroll_and_wheel_capture() {
     let _ = ui.tree.set_scroll_offset(scroller, [0.0; 2]);
     ui.tree.set_capture_rules(
         scroller,
-        &[CaptureRule {
-            events: CaptureIntercept::WHEEL,
-            action: None,
-            stop: true,
-        }],
+        &[CaptureRule::new(CaptureIntercept::WHEEL).with_stop(true)],
     );
     let event = PointerPhase::Wheel([0.0, -20.0], modifiers).at(pointer, ui.center("knurl"));
     let response = ui.runtime.dispatch(
@@ -364,17 +360,13 @@ fn native_number_wheel_keeps_its_physical_source_until_cancel() {
         let before = ui.runtime.capture_input(&ui.tree, &event);
         let mut response = ui.tree.dispatch_scroll_sample_with(
             surface,
-            ScrollSample {
-                source: ScrollSourceId {
-                    device,
-                    pointer,
-                    sequence: PhysicalSequenceId(1),
-                },
+            ScrollSample::new(
+                ScrollSourceId::new(device, pointer, PhysicalSequenceId(1)),
                 phase,
                 delta,
                 point,
                 time_ns,
-            },
+            ),
             modifiers,
             Default::default(),
             |tree, event| {

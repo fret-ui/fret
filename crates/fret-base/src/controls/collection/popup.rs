@@ -842,15 +842,9 @@ impl BaseRuntime {
         )
         .with_occupant(trigger)
         .with_writer(collection.open_writer);
-        let request = fret_core::input::AuthoredEventInput {
-            source_kind: source,
-            seat,
-            surface: origin,
-            tx,
-            point: None,
-            command_context: command_context.clone(),
-            payload: Some(value),
-        };
+        let request = fret_core::input::AuthoredEventInput::new(source, seat, origin, tx)
+            .with_command_context(command_context.clone())
+            .with_payload(Some(value));
         let queued = match route {
             WriteRoute::LocalPath(path) => {
                 let begin = proposal.clone().with_phase(EditPhase::Begin);

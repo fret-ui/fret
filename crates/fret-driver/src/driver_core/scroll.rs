@@ -116,11 +116,7 @@ impl TrackpadHandoff {
             };
             if !matches!(stream.state, TrackpadState::RetiredTail(_)) {
                 stream.retire(now);
-                retired.push(ScrollSourceId {
-                    device,
-                    pointer,
-                    sequence,
-                });
+                retired.push(ScrollSourceId::new(device, pointer, sequence));
             }
             true
         });
@@ -129,8 +125,8 @@ impl TrackpadHandoff {
 
     /// Retires only the stream whose current sequence matches the supplied source.
     pub fn retire_source(&mut self, source: ScrollSourceId, now: Instant) {
-        if let Some(stream) = self.streams.get_mut(&(source.device, source.pointer))
-            && stream.sequence == Some(source.sequence)
+        if let Some(stream) = self.streams.get_mut(&(source.device(), source.pointer()))
+            && stream.sequence == Some(source.sequence())
         {
             stream.retire(now);
         }
@@ -172,11 +168,7 @@ impl TrackpadHandoff {
     /// Returns the sequence identity retained for a device and pointer, if present.
     pub fn source(&self, (device, pointer): (InputDeviceId, PointerId)) -> Option<ScrollSourceId> {
         let sequence = self.streams.get(&(device, pointer))?.sequence?;
-        Some(ScrollSourceId {
-            device,
-            pointer,
-            sequence,
-        })
+        Some(ScrollSourceId::new(device, pointer, sequence))
     }
 
     /// Maps a native cursor observation to the device's mouse stream for handoff checks.
@@ -220,14 +212,7 @@ impl TrackpadHandoff {
             };
             if now.saturating_duration_since(at) >= MOMENTUM_HANDOFF_WINDOW {
                 if let Some(sequence) = stream.sequence {
-                    expired.push((
-                        ScrollSourceId {
-                            device,
-                            pointer,
-                            sequence,
-                        },
-                        point,
-                    ));
+                    expired.push((ScrollSourceId::new(device, pointer, sequence), point));
                 }
                 false
             } else {
@@ -353,17 +338,13 @@ impl TrackpadHandoff {
             _ => return None,
         };
         Some(NativeScroll {
-            sample: ScrollSample {
-                source: ScrollSourceId {
-                    device,
-                    pointer,
-                    sequence,
-                },
+            sample: ScrollSample::new(
+                ScrollSourceId::new(device, pointer, sequence),
                 phase,
                 delta,
                 point,
-                time_ns: input.time_ns(now),
-            },
+                input.time_ns(now),
+            ),
             modifiers,
             state,
         })
@@ -399,13 +380,13 @@ impl NativeScroll {
     /// Builds a terminal cancellation for an existing sequence at the given nanosecond timestamp.
     pub fn cancel(source: ScrollSourceId, time_ns: u64) -> Self {
         Self {
-            sample: ScrollSample {
+            sample: ScrollSample::new(
                 source,
-                phase: ScrollPhase::Cancelled,
-                delta: [0.0; 2],
-                point: [f32::NAN; 2],
+                ScrollPhase::Cancelled,
+                [0.0; 2],
+                [f32::NAN; 2],
                 time_ns,
-            },
+            ),
             modifiers: Modifiers::default(),
             state: Some(ScrollSessionState::Direct),
         }
@@ -413,26 +394,22 @@ impl NativeScroll {
 
     /// Projects the sample into a wheel or phased trackpad event for tree dispatch.
     pub fn event(self) -> InputEvent {
-        let ScrollSample {
-            source,
-            phase,
-            delta,
-            point,
-            ..
-        } = self.sample;
+        let source = self.sample.source();
+        let phase = self.sample.phase();
+        let delta = self.sample.delta();
+        let point = self.sample.point();
         match self.state {
             None => Mouse::Wheel(delta, self.modifiers),
             Some(_) => Mouse::TrackpadScroll(delta, self.modifiers, phase),
         }
-        .at(source.pointer, point)
+        .at(source.pointer(), point)
     }
 
     /// Updates position, displacement, and applicable phase from the routed event.
     pub fn routed(mut self, event: &InputEvent) -> Self {
         match *event {
             InputEvent::Wheel { point, delta, .. } => {
-                self.sample.point = point;
-                self.sample.delta = delta;
+                self.sample = self.sample.with_point(point).with_delta(delta);
             }
             InputEvent::TrackpadScroll {
                 point,
@@ -440,9 +417,11 @@ impl NativeScroll {
                 phase,
                 ..
             } => {
-                self.sample.point = point;
-                self.sample.delta = delta;
-                self.sample.phase = phase;
+                self.sample = self
+                    .sample
+                    .with_point(point)
+                    .with_delta(delta)
+                    .with_phase(phase);
             }
             _ => {}
         }

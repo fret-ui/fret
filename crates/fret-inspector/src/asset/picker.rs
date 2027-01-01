@@ -365,13 +365,7 @@ impl AssetPicker {
         let browser = Browser::attach(tree, mount, parts.results, config.browser_row_height)?;
         browser.project(tree);
         if let Some(target) = parts.drop_target {
-            tree.set_drop_target(
-                target,
-                Some(DropTarget {
-                    accepts: [ASSET_DRAG].into_iter().collect(),
-                    ..Default::default()
-                }),
-            );
+            tree.set_drop_target(target, Some(DropTarget::new(ASSET_DRAG)));
         }
         let store_id = store.id();
         let actions = store.action_interner_mut();
@@ -409,13 +403,13 @@ impl AssetPicker {
 
     /// Resolves a matching asset to its live row when the viewport has realized it.
     pub fn result_row(&self, tree: &UiTree, asset: AssetId) -> Option<NodeId> {
-        (self.surface.tree == tree.id()).then_some(())?;
+        (self.surface.tree() == tree.id()).then_some(())?;
         self.browser.row(tree, asset)
     }
 
     /// Counts the currently mounted browser rows on the attached tree.
     pub fn mounted_result_count(&self, tree: &UiTree) -> usize {
-        if self.surface.tree != tree.id() {
+        if self.surface.tree() != tree.id() {
             return 0;
         }
         self.browser.rows(tree).count()
@@ -496,7 +490,7 @@ impl AssetPicker {
         let drop_allowed = |tree: &UiTree, source, target, payload: &DragPayload, zone| {
             let seat = payload
                 .transfer_identity()
-                .map_or_else(|| tree.event_seat(), |drag| drag.seat);
+                .map_or_else(|| tree.event_seat(), |drag| drag.seat());
             (self.parts.drop_target != Some(target)
                 || self.allows_drop_for_seat(tree, seat, catalog, target, payload, zone))
                 && options
@@ -506,17 +500,17 @@ impl AssetPicker {
         let mut response = runtime.dispatch(
             tree,
             store,
-            self.surface.root,
+            self.surface.root(),
             event.clone(),
             options.with_drop_allowed(&drop_allowed),
         );
         if !response.suppressed {
             response.consumed |=
                 self.browser
-                    .route_marquee(tree, self.surface.root, &event, &response, captured);
+                    .route_marquee(tree, self.surface.root(), &event, &response, captured);
             if let Some(id) = self
                 .browser
-                .route(tree, self.surface.root, &event, &mut response)
+                .route(tree, self.surface.root(), &event, &mut response)
                 && self.accepts(catalog, id)
             {
                 let seat = response.seat;
@@ -553,7 +547,7 @@ impl AssetPicker {
         }
         if request.action() == SemanticsActions::ACTIVATE {
             if !tree.semantic_action_allowed_for_seat(
-                self.surface.root,
+                self.surface.root(),
                 seat,
                 request.target(),
                 request.action(),
@@ -568,9 +562,9 @@ impl AssetPicker {
                     seat,
                 );
             }
-            if let Some(id) = self
-                .browser
-                .activate(tree, self.surface.root, seat, request.target())
+            if let Some(id) =
+                self.browser
+                    .activate(tree, self.surface.root(), seat, request.target())
                 && self.accepts(catalog, id)
             {
                 self.emit_pick(tree, id, ChangeSource::Programmatic, seat);
@@ -579,7 +573,7 @@ impl AssetPicker {
             }
         }
         runtime
-            .dispatch_semantic_detailed(tree, store, self.surface.root, seat, request)
+            .dispatch_semantic_detailed(tree, store, self.surface.root(), seat, request)
             .handled
     }
 
@@ -605,10 +599,10 @@ impl AssetPicker {
         payload: &DragPayload,
         zone: DropZone,
     ) -> bool {
-        self.surface.tree == tree.id()
+        self.surface.tree() == tree.id()
             && self.parts.drop_target == Some(target)
             && zone == DropZone::Inside
-            && tree.can_interact_for_seat(self.surface.root, seat, target, Interaction::Edit)
+            && tree.can_interact_for_seat(self.surface.root(), seat, target, Interaction::Edit)
             && AssetId::from_drag_payload(payload).is_some_and(|id| self.accepts(catalog, id))
     }
 
@@ -620,7 +614,7 @@ impl AssetPicker {
         runtime: &BaseRuntime,
         action: &UiAction,
     ) -> Option<AssetPickerRequest> {
-        if self.surface.tree != tree.id()
+        if self.surface.tree() != tree.id()
             || tree.kind(self.root).is_none()
             || self.binding.is_none()
         {
@@ -672,13 +666,13 @@ impl AssetPicker {
                 *target,
                 payload
                     .transfer_identity()
-                    .map_or(SeatId::PRIMARY, |drag| drag.seat),
+                    .map_or(SeatId::PRIMARY, |drag| drag.seat()),
                 AssetAssignment::Set(AssetId::from_drag_payload(payload)?),
                 None,
             ),
             _ => return None,
         };
-        tree.can_interact_for_seat(self.surface.root, seat, source, Interaction::Edit)
+        tree.can_interact_for_seat(self.surface.root(), seat, source, Interaction::Edit)
             .then_some(AssetPickerRequest {
                 assignment,
                 edit_key,
@@ -703,7 +697,9 @@ impl AssetPicker {
     }
 
     fn owns(&self, tree: &UiTree, store: &DataStore) -> bool {
-        self.surface.tree == tree.id() && self.store == store.id() && tree.kind(self.root).is_some()
+        self.surface.tree() == tree.id()
+            && self.store == store.id()
+            && tree.kind(self.root).is_some()
     }
 
     fn check_mount(
@@ -715,7 +711,7 @@ impl AssetPicker {
     ) -> Result<(), AssetPickerError> {
         if self.owns(tree, store)
             && mount.tree_id() == tree.id()
-            && mount.presenting_surface() == self.surface.root
+            && mount.presenting_surface() == self.surface.root()
             && mount.is_live_node(self.root)
             && mount.part(self.parts.search) == Some(SEARCH)
             && mount.part(self.parts.results) == Some(RESULTS)

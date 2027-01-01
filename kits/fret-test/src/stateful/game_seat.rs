@@ -118,7 +118,7 @@ pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Obser
         ui.tree
             .pointer_capture_for_device(WHEEL_MOUSE, MOUSE)
             .unwrap()
-            .target,
+            .target(),
         wheel
     );
     assert!(

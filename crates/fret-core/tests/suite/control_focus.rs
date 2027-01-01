@@ -383,16 +383,16 @@ fn routing_trace_reports_pointer_filters_clips_modal_focus_and_ime_ownership() {
     );
     let trace = tree.take_routing_trace().unwrap();
     let entry = &trace.entries()[0];
-    assert_eq!(entry.event, RoutingEvent::Pointer);
-    assert_eq!(entry.hit_target, Some(underlay));
-    assert_eq!(entry.final_target, Some(underlay));
-    assert_eq!(entry.blocked_by, None);
+    assert_eq!(entry.event(), RoutingEvent::Pointer);
+    assert_eq!(entry.hit_target(), Some(underlay));
+    assert_eq!(entry.final_target(), Some(underlay));
+    assert_eq!(entry.blocked_by(), None);
     assert_eq!(
-        entry.skipped_hits,
-        [fret_core::SkippedHit {
-            node: front,
-            reason: RoutingReason::PointerFilter
-        }]
+        entry.skipped_hits(),
+        [fret_core::SkippedHit::new(
+            front,
+            RoutingReason::PointerFilter
+        )]
     );
 
     let clip = ClipPath::polygon(&[
@@ -407,13 +407,10 @@ fn routing_trace_reports_pointer_filters_clips_modal_focus_and_ime_ownership() {
         .unwrap();
     let _ = tree.dispatch(root, probe, Default::default());
     let trace = tree.take_routing_trace().unwrap();
-    assert_eq!(trace.entries()[0].blocked_by, None);
+    assert_eq!(trace.entries()[0].blocked_by(), None);
     assert_eq!(
-        trace.entries()[0].skipped_hits,
-        [fret_core::SkippedHit {
-            node: front,
-            reason: RoutingReason::Clip
-        }]
+        trace.entries()[0].skipped_hits(),
+        [fret_core::SkippedHit::new(front, RoutingReason::Clip)]
     );
 
     let editor = tree.spawn(
@@ -436,13 +433,13 @@ fn routing_trace_reports_pointer_filters_clips_modal_focus_and_ime_ownership() {
     let record = trace
         .entries()
         .iter()
-        .find(|record| matches!(record.event, RoutingEvent::Focus(_)))
+        .find(|record| matches!(record.event(), RoutingEvent::Focus(_)))
         .unwrap();
-    assert_eq!(record.hit_target, Some(underlay));
-    assert_eq!(record.final_target, Some(editor));
-    assert_eq!(record.outcome, RoutingOutcome::Blocked);
-    assert_eq!(record.reason, RoutingReason::ModalTrap);
-    assert_eq!(record.blocked_by, Some(front));
+    assert_eq!(record.hit_target(), Some(underlay));
+    assert_eq!(record.final_target(), Some(editor));
+    assert_eq!(record.outcome(), RoutingOutcome::Blocked);
+    assert_eq!(record.reason(), RoutingReason::ModalTrap);
+    assert_eq!(record.blocked_by(), Some(front));
 
     let _ = tree.dispatch(
         root,
@@ -457,11 +454,11 @@ fn routing_trace_reports_pointer_filters_clips_modal_focus_and_ime_ownership() {
     let [record] = trace.entries() else {
         panic!("expected one key route");
     };
-    assert_eq!(record.event, RoutingEvent::Key);
-    assert_eq!(record.hit_target, Some(editor));
-    assert_eq!(record.final_target, Some(editor));
-    assert_eq!(record.reason, RoutingReason::ImePreedit);
-    assert_eq!(record.blocked_by, Some(editor));
+    assert_eq!(record.event(), RoutingEvent::Key);
+    assert_eq!(record.hit_target(), Some(editor));
+    assert_eq!(record.final_target(), Some(editor));
+    assert_eq!(record.reason(), RoutingReason::ImePreedit);
+    assert_eq!(record.blocked_by(), Some(editor));
 }
 
 #[test]
@@ -512,22 +509,16 @@ fn handled_clicks_do_not_attribute_skipped_hit_candidates_as_blockers() {
     let route = trace
         .entries()
         .iter()
-        .rfind(|route| route.event == RoutingEvent::Pointer)
+        .rfind(|route| route.event() == RoutingEvent::Pointer)
         .unwrap();
-    assert_eq!(route.outcome, RoutingOutcome::Handled);
-    assert_eq!(route.final_target, Some(button));
-    assert_eq!(route.blocked_by, None);
+    assert_eq!(route.outcome(), RoutingOutcome::Handled);
+    assert_eq!(route.final_target(), Some(button));
+    assert_eq!(route.blocked_by(), None);
     assert_eq!(
-        route.skipped_hits,
+        route.skipped_hits(),
         [
-            fret_core::SkippedHit {
-                node: sibling,
-                reason: RoutingReason::Clip
-            },
-            fret_core::SkippedHit {
-                node: parent,
-                reason: RoutingReason::PointerFilter
-            },
+            fret_core::SkippedHit::new(sibling, RoutingReason::Clip),
+            fret_core::SkippedHit::new(parent, RoutingReason::PointerFilter),
         ]
     );
 }
@@ -652,17 +643,13 @@ fn control_key_claim_respects_focused_path_keymaps_and_text_editing() {
     assert_eq!(tree.input_control_key(), Some(group));
     assert_eq!(tree.focused(), Some(row));
 
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(KeyStroke::logical(down.clone(), Modifiers::default())),
-        context: None,
-        action: ActionId(9),
-        layer: 0,
-        allow_in_text_input: false,
-        repeat: true,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(
+        KeyBinding::new(
+            KeyChord::single(KeyStroke::logical(down.clone(), Modifiers::default())),
+            ActionId(9),
+        )
+        .with_repeat(true),
+    );
     assert!(key(&mut tree, root, down, Modifiers::default()));
     assert_eq!(tree.input_control_key(), None);
     assert!(

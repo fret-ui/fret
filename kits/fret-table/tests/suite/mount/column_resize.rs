@@ -135,7 +135,7 @@ fn table_resize_tracks_the_device_even_with_another_mouse_press() {
     assert_eq!(
         ui.tree
             .pointer_capture_for_device(owner, id)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(ui.divider)
     );
     ui.resize_input_on(other, down.clone(), true);
@@ -404,8 +404,8 @@ fn divider_captures_outside_the_hit_area_clamps_and_cancels() {
 
     assert!(ui.resize_input(down(), true).consumed);
     let capture = ui.tree.pointer_capture(mouse).unwrap();
-    assert_eq!(capture.target, ui.divider);
-    assert!(capture.cancel_on_escape);
+    assert_eq!(capture.target(), ui.divider);
+    assert!(capture.cancel_on_escape());
     let other = PointerPhase::Move([200.0, 0.0]).at(PointerId::Touch(1), [x + 200.0, y]);
     ui.resize_input(other, false);
     assert_eq!(ui.column_width("name"), 40.0);

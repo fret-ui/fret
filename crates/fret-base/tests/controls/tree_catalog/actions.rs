@@ -132,7 +132,7 @@ fn drop_zones_reject_cycles_and_expand_after_a_caller_clocked_dwell() {
         .collect::<Vec<_>>();
     assert!(actions.iter().any(|action| matches!(
         action, UiAction::DragDrop { source: Some(from), target: to, zone: DropZone::Inside, payload, .. }
-            if *from == source && *to == target && payload.text.as_deref() == Some("moving")
+            if *from == source && *to == target && payload.text() == Some("moving")
     )));
     assert!(actions.iter().any(|action| matches!(
         action, UiAction::Trigger { action, payload: Some(value), .. }
@@ -247,7 +247,7 @@ fn tree_drop_veto_precedes_core_authored_events_and_cues() {
         });
         assert_eq!(scene.tree.drag_over(), Some((target, DropZone::Inside)));
         assert_eq!(
-            scene.tree.drag_session().unwrap().payload().handles.len(),
+            scene.tree.drag_session().unwrap().payload().handles().len(),
             2
         );
         if disabled_member {
@@ -264,11 +264,7 @@ fn tree_drop_veto_precedes_core_authored_events_and_cues() {
         scene.tree.set_cue(
             destination,
             CueTrigger::Drop,
-            Some(CueSpec {
-                cue: CueId("drop".into()),
-                haptic: Default::default(),
-                param: None,
-            }),
+            Some(CueSpec::new(CueId("drop".into()))),
         );
         let _ = scene.tree.dispatch(
             scene.mount.root(),

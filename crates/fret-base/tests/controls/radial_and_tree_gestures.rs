@@ -261,7 +261,7 @@ impl Ui {
         assert_eq!(
             self.tree
                 .pointer_capture(MOUSE)
-                .map(|capture| capture.target),
+                .map(|capture| capture.target()),
             Some(node)
         );
         let gesture = self
@@ -273,9 +273,9 @@ impl Ui {
             .gesture_arena()
             .winner_registration(gesture)
             .unwrap();
-        assert_eq!(winner.owner.node, node);
+        assert_eq!(winner.owner().node, node);
         assert!(matches!(
-            winner.spec,
+            winner.spec(),
             GestureSpec::FreeDrag { .. } | GestureSpec::AxisDrag { .. }
         ));
     }
@@ -419,7 +419,7 @@ fn radial_ignores_a_release_and_cancel_from_another_mouse() {
         ui.tree
             .pointer_capture_for_device(owner, MOUSE)
             .unwrap()
-            .target,
+            .target(),
         radial
     );
     dispatch(

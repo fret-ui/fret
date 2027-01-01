@@ -20,15 +20,16 @@ pub(super) fn reconcile_accessibility(
     }
     if let Some(mut scroll) = stamp.scroll(event) {
         if matches!(
-            ui.tree.scroll_session_state(ui.root, scroll.sample.source),
+            ui.tree
+                .scroll_session_state(ui.root, scroll.sample.source()),
             Some(ScrollSessionState::RetiredTail)
-        ) && !matches!(scroll.sample.phase, ScrollPhase::Ended)
+        ) && !matches!(scroll.sample.phase(), ScrollPhase::Ended)
         {
             scroll.state = Some(ScrollSessionState::RetiredTail);
         }
         if response.consumed
             || matches!(
-                scroll.sample.phase,
+                scroll.sample.phase(),
                 ScrollPhase::Ended | ScrollPhase::Cancelled
             )
         {

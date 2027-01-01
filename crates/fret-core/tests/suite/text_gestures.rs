@@ -1287,10 +1287,7 @@ fn os_blur_keeps_the_session_and_paints_an_inactive_selection() {
         root,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(3),
-                commit: CommitPolicy::Blur,
-            },
+            WriteBinding::new(PathId(3), CommitPolicy::Blur),
         )],
     );
     assert!(tree.paste_text(root, " draft", ChangeSource::Keyboard));
@@ -1433,17 +1430,10 @@ fn selectable_text_clicks_before_paint_and_leaves_global_navigation_available() 
         .unwrap();
     tree.set_click_action(root, Some(ActionId(7)));
     let command = KeyStroke::logical(KeyCode::Character("k".into()), Modifiers::default());
-    tree.keymap_mut().bind(KeyBinding {
-        when: None,
-        args: None,
-        chord: KeyChord::single(command.clone()),
-        context: None,
-        action: ActionId(9),
-        layer: 0,
-        allow_in_text_input: false,
-        repeat: false,
-        route: Default::default(),
-    });
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::single(command.clone()),
+        ActionId(9),
+    ));
     let mut text = view(&mut tree);
     tree.clear_dirty();
     tree.set_text_selectable(id, true);

@@ -381,11 +381,11 @@ fn assert_interaction_refs(tree: &UiTree) {
     let mut captured = HashSet::new();
     for (device, surface, capture) in tree.pointer_captures_with_devices() {
         live(tree, surface, "capture surface");
-        live(tree, capture.target, "pointer capture");
+        live(tree, capture.target(), "pointer capture");
         assert!(
-            captured.insert((device, capture.id)),
+            captured.insert((device, capture.id())),
             "duplicate pointer capture for {device:?}, {:?}",
-            capture.id
+            capture.id()
         );
     }
     assert_eq!(
@@ -396,8 +396,8 @@ fn assert_interaction_refs(tree: &UiTree) {
     if let Some(drag) = tree.drag_session() {
         assert!(drag.is_live());
         let origin = drag.origin();
-        if origin.tree == tree.id() {
-            live(tree, origin.root, "drag origin");
+        if origin.tree() == tree.id() {
+            live(tree, origin.root(), "drag origin");
             live(tree, drag.source(), "drag source");
         }
     }
@@ -803,7 +803,7 @@ mod tests {
                 ui.tree
                     .pointer_capture_for_device(device, mouse)
                     .unwrap()
-                    .target,
+                    .target(),
                 target
             );
         }
@@ -826,7 +826,7 @@ mod tests {
             ui.tree
                 .pointer_capture_for_device(devices[1], mouse)
                 .unwrap()
-                .target,
+                .target(),
             right
         );
         let actions: Vec<_> = ui.tree.drain_actions().collect();

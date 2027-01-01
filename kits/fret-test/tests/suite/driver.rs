@@ -229,7 +229,7 @@ fn scoping_orders_matches_and_secondary_click_keeps_existing_modifiers() {
     ];
     ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center));
     let capture = ui.tree.pointer_capture(PointerId::Mouse).unwrap();
-    assert_eq!(capture.target, save);
+    assert_eq!(capture.target(), save);
     assert!(
         matches!(ui.click_with_options(&Finder::Key("later"), unchecked), Err(TestError::Missed { hit: Some(owner), .. }) if owner == save)
     );

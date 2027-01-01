@@ -434,7 +434,7 @@ fn two_panels_and_the_host_drain_independent_traces_from_one_tree() {
         scene
             .tools
             .input_diagnostics(&scene.tree)
-            .map(|diagnostic| diagnostic.route().surface)
+            .map(|diagnostic| diagnostic.route().surface())
             .collect::<Vec<_>>(),
         [first]
     );
@@ -445,7 +445,7 @@ fn two_panels_and_the_host_drain_independent_traces_from_one_tree() {
     assert_eq!(
         other
             .input_diagnostics(&scene.tree)
-            .map(|diagnostic| diagnostic.route().surface)
+            .map(|diagnostic| diagnostic.route().surface())
             .collect::<Vec<_>>(),
         [second]
     );
@@ -453,7 +453,7 @@ fn two_panels_and_the_host_drain_independent_traces_from_one_tree() {
     assert_eq!(
         host.entries()
             .iter()
-            .map(|route| route.surface)
+            .map(|route| route.surface())
             .collect::<Vec<_>>(),
         [first, second]
     );
@@ -1364,17 +1364,16 @@ fn store_edits_feed_the_dag_and_private_values_stay_out_of_store_and_events() {
     }
     tap.record_cue(
         surface,
-        &UiCue {
-            source: scene.leaf,
-            trigger: CueTrigger::ValueChange,
-            cue: CueId("private-credential".into()),
-            haptic: HapticKind::Light,
-            source_kind: ChangeSource::Keyboard,
-            seat: SeatId::PRIMARY,
-            screen_pos: [0.0; 2],
-            param: None,
-            subframe_offset_s: 0.0,
-        },
+        &UiCue::from_spec(
+            scene.leaf,
+            CueTrigger::ValueChange,
+            ChangeSource::Keyboard,
+            SeatId::PRIMARY,
+            [0.0; 2],
+            &fret_core::input::CueSpec::new(CueId("private-credential".into()))
+                .with_haptic(HapticKind::Light),
+            0.0,
+        ),
     );
     assert!(tap.records(EventFilter::Edit).all(|entry| matches!(
         entry.trace,

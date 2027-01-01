@@ -251,14 +251,14 @@ impl TableWeb {
                     destination,
                     payload,
                     ..
-                } if payload.kind == fret_grid::GRID_ITEM_DRAG => {
+                } if payload.kind() == fret_grid::GRID_ITEM_DRAG => {
                     if let View::Grid(g) = &mut self.scene.view {
                         // Applying a drop retires the old empty slot and its node mapping.
                         let target = g
                             .plan
                             .tiles()
                             .iter()
-                            .find(|t| g.grid.node(t.slot()) == Some(destination.target))
+                            .find(|t| g.grid.node(t.slot()) == Some(destination.target()))
                             .map(|t| t.cell());
                         if g.grid.apply_drop(&ui.tree, &item.action, None)? {
                             g.moved = target;

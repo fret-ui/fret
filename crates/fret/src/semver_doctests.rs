@@ -53,6 +53,25 @@ mod compiler {}
 /// let _ = owner;
 /// ```
 ///
+/// ```
+/// use fret::core::input::{DragKindId, DropTarget, DropZones, InputDeviceId, PhysicalSequenceId,
+///     PointerId, ScrollSourceId};
+/// let target = DropTarget::new(DragKindId(7)).with_zones(DropZones::Vertical);
+/// assert_eq!(target.accepts.as_slice(), &[DragKindId(7)]);
+/// const SOURCE: ScrollSourceId = ScrollSourceId::new(
+///     InputDeviceId(1), PointerId::Mouse, PhysicalSequenceId(2),
+/// );
+/// assert_eq!(SOURCE.sequence(), PhysicalSequenceId(2));
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(source: fret::core::ScrollSourceId) { let _ = source.sequence; }
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::core::input::DropTarget { ..Default::default() };
+/// ```
+///
 /// Downstream literals cannot assume a fixed set of configuration fields.
 ///
 /// ```compile_fail,E0639

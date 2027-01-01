@@ -150,7 +150,7 @@ fn drag(mock: &mut AutoMock, epoch: u64) -> [f32; 2] {
         mock.tree()
             .pointer_capture(PointerId::Mouse)
             .unwrap()
-            .target,
+            .target(),
         thumb
     );
     let end = [x + 40.0, y];

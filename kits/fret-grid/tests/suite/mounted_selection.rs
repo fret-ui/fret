@@ -1054,7 +1054,7 @@ fn pointer_marquee_ignores_another_mouse_and_another_seats_cancel() {
     let release = PointerPhase::Up(button).at(id, [88.0, 22.0]);
     assert!(fixture.send_on(owner, release.clone()));
     assert!(fixture.tree.pointer_capture_for_device(owner, id).is_none());
-    assert!(fixture.tree.kind(capture.target).is_none());
+    assert!(fixture.tree.kind(capture.target()).is_none());
     let actions = fixture.publish();
     let [begin, commit] = actions.as_slice() else {
         panic!("expected one selection transaction: {actions:?}");
@@ -1129,7 +1129,7 @@ fn retired_seats_late_marquee_release_does_not_commit_selection() {
             .pointer_capture_for_device(device, id)
             .is_none()
     );
-    assert!(fixture.tree.kind(capture.target).is_none());
+    assert!(fixture.tree.kind(capture.target()).is_none());
 }
 
 #[test]
@@ -1337,17 +1337,17 @@ fn bound_marquee_does_not_commit_after_a_capture_round_trip() {
     let token = fixture.tree.controller_capture_token(id).unwrap();
 
     assert!(fixture.tree.transfer_pointer_capture(id, fixture.node));
-    assert!(fixture.tree.transfer_pointer_capture(id, capture.target));
+    assert!(fixture.tree.transfer_pointer_capture(id, capture.target()));
     assert_ne!(fixture.tree.controller_capture_token(id), Some(token));
     let event = PointerPhase::Up(button).at(id, end);
     let mut response =
         fixture
             .tree
             .dispatch(fixture.mount.root(), event.clone(), Default::default());
-    assert_eq!(response.target, Some(capture.target));
+    assert_eq!(response.target, Some(capture.target()));
     assert!(fixture.route(&event, &mut response));
     assert!(fixture.tree.pointer_capture(id).is_none());
-    assert!(fixture.tree.kind(capture.target).is_none());
+    assert!(fixture.tree.kind(capture.target()).is_none());
     assert!(fixture.publish().is_empty());
     fixture.assert_selection(&[RowKey::Uint(1)]);
 }
@@ -1374,7 +1374,7 @@ fn bound_marquee_ignores_stale_terminations_and_continues_outside_the_window() {
     );
     assert!(!fixture.send_sequence(down, live).0);
     let hit = fixture.tree.pointer_capture(id).unwrap();
-    assert_ne!(hit.target, fixture.node);
+    assert_ne!(hit.target(), fixture.node);
     assert!(fixture.tree.controller_capture_token(id).is_none());
     for event in [
         PointerPhase::Up(button).at(id, [42.0, 2.0]),
@@ -1425,7 +1425,7 @@ fn bound_marquee_ignores_stale_terminations_and_continues_outside_the_window() {
             .0
     );
     assert!(fixture.tree.pointer_capture(id).is_none());
-    assert!(fixture.tree.kind(capture.target).is_none());
+    assert!(fixture.tree.kind(capture.target()).is_none());
     let actions = fixture.publish();
     assert!(matches!(actions.as_slice(), [begin, commit]
         if matches!(&begin.action, UiAction::SetPath { phase: EditPhase::Begin, .. })

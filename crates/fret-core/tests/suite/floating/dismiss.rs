@@ -14,10 +14,7 @@ use super::fixtures::{
 };
 
 fn write_on_change(path: u32) -> WriteBinding {
-    WriteBinding {
-        path: PathId(path),
-        commit: CommitPolicy::Change,
-    }
+    WriteBinding::new(PathId(path), CommitPolicy::Change)
 }
 
 fn dismissed_open_paths(tree: &mut UiTree) -> Vec<PathId> {
@@ -190,13 +187,7 @@ fn dismissal_does_not_write_to_a_recycled_binding_owner() {
         let bind = |tree: &mut UiTree, path| {
             tree.set_write_bindings(
                 target,
-                &[(
-                    "open".into(),
-                    WriteBinding {
-                        path,
-                        commit: CommitPolicy::Change,
-                    },
-                )],
+                &[("open".into(), WriteBinding::new(path, CommitPolicy::Change))],
             );
         };
         bind(&mut tree, PathId(7));
@@ -240,13 +231,7 @@ fn dismissal_does_not_write_to_a_rebound_open_path_on_the_same_occupant() {
         let bind = |tree: &mut UiTree, path| {
             tree.set_write_bindings(
                 target,
-                &[(
-                    "open".into(),
-                    WriteBinding {
-                        path,
-                        commit: CommitPolicy::Change,
-                    },
-                )],
+                &[("open".into(), WriteBinding::new(path, CommitPolicy::Change))],
             );
         };
         bind(&mut tree, PathId(7));

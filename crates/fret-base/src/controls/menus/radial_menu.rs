@@ -423,10 +423,7 @@ impl BaseRuntime {
             ]
         });
         let sector_at = |filter: Option<&HitFilter<'_>>| {
-            let context = fret_core::input::InputContext {
-                hit_filter: filter,
-                ..input.context()
-            };
+            let context = input.context().with_hit_filter(filter);
             std::iter::successors(context.hit_at(input.tree, point), |&node| {
                 input.tree.parent(node)
             })

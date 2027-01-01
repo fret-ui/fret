@@ -546,10 +546,7 @@ fn blur_commits_the_primary_editor_and_leaves_other_seats_focused() {
         target,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(1),
-                commit: CommitPolicy::Blur,
-            },
+            WriteBinding::new(PathId(1), CommitPolicy::Blur),
         )],
     );
     assert!(

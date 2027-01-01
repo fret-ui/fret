@@ -98,7 +98,7 @@ fn document_actions_settle_multi_target_drafts_axes_and_overrides() {
         unreachable!()
     };
     *source = axis;
-    *path = session.mount().write_binding(axis, "value").unwrap().path;
+    *path = session.mount().write_binding(axis, "value").unwrap().path();
     *tx = TransactionId::allocate();
     *mode = EditMode::Absolute(7.0.into());
     action.occupant = tree.occupant_id(axis);

@@ -3,7 +3,7 @@ fn resetting_a_table_resets_all_cell_subtrees_before_restoring_focus() {
     use fret_core::{
         NodeStyle,
         behaviors::FocusRecovery,
-        input::{CueId, CueSpec, CueTrigger, HapticKind},
+        input::{CueId, CueSpec, CueTrigger},
     };
 
     let source = SOURCE.replace(" &orders", "").replace(
@@ -31,10 +31,7 @@ fn resetting_a_table_resets_all_cell_subtrees_before_restoring_focus() {
             editor,
             &[(
                 "value".into(),
-                WriteBinding {
-                    path: ui.store.path(column),
-                    commit: CommitPolicy::Blur,
-                },
+                WriteBinding::new(ui.store.path(column), CommitPolicy::Blur),
             )],
         );
         editor
@@ -47,11 +44,7 @@ fn resetting_a_table_resets_all_cell_subtrees_before_restoring_focus() {
     ui.tree.set_cue(
         second,
         CueTrigger::Focus,
-        Some(CueSpec {
-            cue: CueId("bounce".into()),
-            haptic: HapticKind::None,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("bounce".into()))),
     );
     ui.tree.set_focus(Some(first));
     let _ = ui.tree.dispatch(

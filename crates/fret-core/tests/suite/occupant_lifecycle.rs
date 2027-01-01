@@ -79,17 +79,15 @@ fn mount_local_modal_revokes_blocked_gestures_without_cancelling_a_sibling_mount
         let candidate = tree
             .register_gesture_candidate(
                 id,
-                GestureRegistration {
-                    owner: OwnerStamp {
+                GestureRegistration::new(
+                    OwnerStamp {
                         node,
                         occupant: tree.occupant_epoch(node).unwrap(),
                         registration_gen: 0,
                     },
-                    spec: GestureSpec::FreeDrag { slop: 5.0 },
-                    depth: 1,
-                    immediate: false,
-                    strict_tap: false,
-                },
+                    GestureSpec::FreeDrag { slop: 5.0 },
+                    1,
+                ),
             )
             .unwrap();
         assert!(tree.seal_pointer_sequence(id).is_empty());
@@ -116,8 +114,12 @@ fn mount_local_modal_revokes_blocked_gestures_without_cancelling_a_sibling_mount
             .is_empty()
     );
     let events = tree.advance_pointer_sequence(right_key, [20.0, 0.0], 1);
-    assert!(events.iter().any(|event| event.candidate == right_candidate
-        && event.delivery == GestureDelivery::Begin { delta: [20.0, 0.0] }));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.candidate() == right_candidate
+                && event.delivery() == GestureDelivery::Begin { delta: [20.0, 0.0] })
+    );
 
     let occupant = tree.occupant_id(right).unwrap();
     tree.retire_occupant(right).unwrap();

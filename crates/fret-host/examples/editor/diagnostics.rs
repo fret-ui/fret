@@ -58,10 +58,7 @@ impl Diagnostics {
                 ui.root,
                 self.parent,
             )?;
-            self.surface = Some(SurfaceOrigin {
-                tree: ui.tree.id(),
-                root: ui.root,
-            });
+            self.surface = Some(SurfaceOrigin::new(ui.tree.id(), ui.root));
             set_value(&mut ui.store, OPEN_PATH, true.into());
         }
         Ok(())
@@ -70,7 +67,7 @@ impl Diagnostics {
     fn closed(&mut self, ui: &mut HostedSurface) {
         set_value(&mut ui.store, OPEN_PATH, false.into());
         if let Some(surface) = self.surface.take() {
-            ui.tree.mark_dirty(surface.root, DirtyFlags::PAINT);
+            ui.tree.mark_dirty(surface.root(), DirtyFlags::PAINT);
         }
         self.marks.clear();
         self.input = None;
@@ -122,10 +119,7 @@ impl Diagnostics {
         let Some(tap) = self.tools.event_tap() else {
             return;
         };
-        let surface = SurfaceOrigin {
-            tree: ui.tree.id(),
-            root: ui.root,
-        };
+        let surface = SurfaceOrigin::new(ui.tree.id(), ui.root);
         tap.record_input(surface, event, response);
         if let Some(target) = response.target {
             let kind = match *event {
@@ -139,7 +133,7 @@ impl Diagnostics {
                     if ui
                         .tree
                         .pointer_capture(id)
-                        .is_some_and(|capture| capture.target == target)
+                        .is_some_and(|capture| capture.target() == target)
                     {
                         RouteKind::PointerCapture
                     } else {
@@ -213,12 +207,12 @@ impl Diagnostics {
             return Ok(());
         };
         self.appearance
-            .refresh(&mut self.tools, tree, store, surface.root, mounts)?;
+            .refresh(&mut self.tools, tree, store, surface.root(), mounts)?;
         self.tools.sync(tree, store, mounts)?;
         let marks = self.tools.overlay_descriptors(tree, store);
         if marks != self.marks {
             self.marks = marks;
-            tree.mark_dirty(surface.root, DirtyFlags::PAINT);
+            tree.mark_dirty(surface.root(), DirtyFlags::PAINT);
         }
         Ok(())
     }
@@ -233,7 +227,7 @@ impl Diagnostics {
 impl PaintOverlay for Diagnostics {
     fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
         let surface = self.surface?;
-        (surface.root == node && !self.marks.is_empty()
+        (surface.root() == node && !self.marks.is_empty()
             || self.perf_plot() == Some(node)
                 && self
                     .tools
@@ -246,7 +240,7 @@ impl PaintOverlay for Diagnostics {
         let bounds = context.bounds;
         if self
             .surface
-            .is_some_and(|surface| surface.root == context.node)
+            .is_some_and(|surface| surface.root() == context.node)
         {
             out.push(DrawCmd::PushClip(ClipShape::rect(bounds)));
             for mark in &self.marks {

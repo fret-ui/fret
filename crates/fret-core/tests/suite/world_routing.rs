@@ -208,10 +208,12 @@ fn physical_scroll_ends_on_each_visited_panel_without_ending_another_device() {
         },
         cull: None,
     });
-    let source = |device| ScrollSourceId {
-        device: InputDeviceId(device),
-        pointer: PointerId::Mouse,
-        sequence: PhysicalSequenceId(1),
+    let source = |device| {
+        ScrollSourceId::new(
+            InputDeviceId(device),
+            PointerId::Mouse,
+            PhysicalSequenceId(1),
+        )
     };
     let first = source(1);
     let second = source(2);
@@ -219,13 +221,7 @@ fn physical_scroll_ends_on_each_visited_panel_without_ending_another_device() {
     let mut events = Vec::new();
     let mut route = |source, phase, x, time_ns| {
         router.route_scroll_sample(
-            ScrollSample {
-                source,
-                phase,
-                time_ns,
-                point: [30.0; 2],
-                delta: [0.0, 10.0],
-            },
+            ScrollSample::new(source, phase, [0.0, 10.0], [30.0; 2], time_ns),
             Modifiers::default(),
             Ray3 {
                 origin: [x, 0.0, 2.0],
@@ -235,11 +231,11 @@ fn physical_scroll_ends_on_each_visited_panel_without_ending_another_device() {
             &panels,
             |target, event, sample| {
                 let sample = sample.unwrap();
-                assert_eq!(sample.source, source);
-                assert_eq!(sample.time_ns, time_ns);
+                assert_eq!(sample.source(), source);
+                assert_eq!(sample.time_ns(), time_ns);
                 if matches!(target, Panel(_)) {
                     assert_eq!(event.pointer_id(), Some(PointerId::Ray(7)));
-                    assert_eq!(sample.point, [50.0; 2]);
+                    assert_eq!(sample.point(), [50.0; 2]);
                 }
                 events.push((target, sample));
                 matches!(target, Panel(_))
@@ -259,9 +255,9 @@ fn physical_scroll_ends_on_each_visited_panel_without_ending_another_device() {
                     .iter()
                     .filter(|&&(recipient, sample)| {
                         recipient == target
-                            && sample.source == first
-                            && sample.phase == ScrollPhase::Ended
-                            && sample.time_ns == time_ns
+                            && sample.source() == first
+                            && sample.phase() == ScrollPhase::Ended
+                            && sample.time_ns() == time_ns
                     })
                     .count(),
                 1
@@ -271,12 +267,12 @@ fn physical_scroll_ends_on_each_visited_panel_without_ending_another_device() {
     assert!(
         events
             .iter()
-            .all(|&(_, sample)| sample.source != second || sample.phase == ScrollPhase::Started)
+            .all(|&(_, sample)| sample.source() != second || sample.phase() == ScrollPhase::Started)
     );
     let mut cancelled = Vec::new();
     router.cancel_scroll_samples(None, 7, |target, sample| {
-        assert_eq!(sample.source, second);
-        assert_eq!(sample.phase, ScrollPhase::Cancelled);
+        assert_eq!(sample.source(), second);
+        assert_eq!(sample.phase(), ScrollPhase::Cancelled);
         cancelled.push(target);
     });
     assert_eq!(cancelled, [Hud, Panel(2)]);

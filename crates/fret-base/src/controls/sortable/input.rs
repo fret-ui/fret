@@ -181,7 +181,7 @@ impl ActiveDrag {
         gesture_ok
             && tree
                 .pointer_capture_for_device(lease.device(), lease.pointer())
-                .is_some_and(|capture| capture.button == lease.button())
+                .is_some_and(|capture| capture.button() == lease.button())
     }
 
     /// Full liveness check including lease credential, armed press sequence, handle delegation,
@@ -372,19 +372,18 @@ fn dispatch_cancel_event(
         owner,
         origin,
         &EventKind::named("cancel"),
-        AuthoredEventInput {
-            payload: Some(drag_start_or_cancel_payload(
-                &drag.origin_key,
-                drag.origin_container.as_ref(),
-                drag.origin_index,
-            )),
-            source_kind: source,
+        AuthoredEventInput::new(
+            source,
             seat,
-            surface: tree.surface_origin(drag.surface),
-            tx: TransactionId::allocate(),
-            point: None,
-            command_context,
-        },
+            tree.surface_origin(drag.surface),
+            TransactionId::allocate(),
+        )
+        .with_payload(Some(drag_start_or_cancel_payload(
+            &drag.origin_key,
+            drag.origin_container.as_ref(),
+            drag.origin_index,
+        )))
+        .with_command_context(command_context),
     );
 }
 

@@ -74,7 +74,7 @@ fn keyed_reorder_keeps_focus_draft_and_controlled_value_with_the_key() {
     let list = mount.named_node("list").unwrap();
     let [a, b] = <[_; 2]>::try_from(tree.children(list)).unwrap();
     let occupants = [a, b].map(|id| tree.occupant_id(id).unwrap());
-    let paths = [a, b].map(|id| mount.node_write_binding(id, "value").unwrap().path);
+    let paths = [a, b].map(|id| mount.node_write_binding(id, "value").unwrap().path());
     edit(&mut tree, &mount, a);
     let rows = store.path("rows");
     assert!(store.set(rows, UiValue::List(["B".into(), "A".into()].into())));
@@ -84,7 +84,7 @@ fn keyed_reorder_keeps_focus_draft_and_controlled_value_with_the_key() {
     assert_eq!(tree.focused(), Some(a));
     assert_eq!([a, b].map(|id| tree.occupant_id(id).unwrap()), occupants);
     assert_eq!(
-        [a, b].map(|id| mount.node_write_binding(id, "value").unwrap().path),
+        [a, b].map(|id| mount.node_write_binding(id, "value").unwrap().path()),
         paths
     );
     assert_eq!(store.get(paths[0]), Some(&"A".into()));
@@ -103,7 +103,7 @@ fn scoped_edits_and_portal_host_fallback_match_forced_full_reconciliation() {
         let editors = tree.children(list).to_vec();
         let a = editors[0];
         let occupant = tree.occupant_id(a).unwrap();
-        let path = mount.node_write_binding(a, "value").unwrap().path;
+        let path = mount.node_write_binding(a, "value").unwrap().path();
         edit(&mut tree, &mount, a);
         let expanded = store.path("expanded");
         for (wide, open) in [(true, false), (true, true), (false, false)] {
@@ -125,7 +125,7 @@ fn scoped_edits_and_portal_host_fallback_match_forced_full_reconciliation() {
             assert_eq!(tree.children(list), editors);
             assert_eq!(tree.focused(), Some(a));
             assert_eq!(tree.occupant_id(a), Some(occupant));
-            assert_eq!(mount.node_write_binding(a, "value").unwrap().path, path);
+            assert_eq!(mount.node_write_binding(a, "value").unwrap().path(), path);
             assert_eq!(store.get(path), Some(&"A".into()));
             assert_eq!(tree.text_edit(a).unwrap().draft(), "A draft");
         }
@@ -143,7 +143,7 @@ fn rejected_expansion_preserves_the_live_tree_and_allows_retry() {
     let a = editors[0];
     edit(&mut tree, &mount, a);
     let occupant = tree.occupant_id(a).unwrap();
-    let path = mount.node_write_binding(a, "value").unwrap().path;
+    let path = mount.node_write_binding(a, "value").unwrap().path();
     let nodes = tree.node_ids().collect::<Vec<_>>();
     let generation = mount.structure_generation();
     let _ = mount.take_delta(&mut store);
@@ -163,7 +163,7 @@ fn rejected_expansion_preserves_the_live_tree_and_allows_retry() {
     assert_eq!(tree.children(list), editors);
     assert_eq!(tree.focused(), Some(a));
     assert_eq!(tree.occupant_id(a), Some(occupant));
-    assert_eq!(mount.node_write_binding(a, "value").unwrap().path, path);
+    assert_eq!(mount.node_write_binding(a, "value").unwrap().path(), path);
     assert_eq!(store.get(path), Some(&"A".into()));
     assert_eq!(tree.text_edit(a).unwrap().draft(), "A draft");
     assert!(store.set(rows, UiValue::List(["A".into()].into())));

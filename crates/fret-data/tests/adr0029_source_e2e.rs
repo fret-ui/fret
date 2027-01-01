@@ -290,7 +290,7 @@ export component Main(){Editor &editor()}
     let [relay, editor, preview] =
         ["relay", "editor", "preview"].map(|n| tree.find_by_key(mount.root(), n).unwrap());
     assert!(mount.node_write_binding(relay, "value").is_none());
-    let path = mount.node_write_binding(editor, "value").unwrap().path;
+    let path = mount.node_write_binding(editor, "value").unwrap().path();
     assert_eq!(tree.text_content(preview).unwrap().as_str(), "Initial");
     assert!(store.set(path, "Edited".into()));
     mount.flush(&mut tree, &mut store).unwrap();
@@ -304,7 +304,7 @@ export component Main(){Editor &editor()}
         )
         .unwrap();
     assert_eq!(
-        mount.node_write_binding(editor, "value").unwrap().path,
+        mount.node_write_binding(editor, "value").unwrap().path(),
         path
     );
     assert_eq!(tree.text_content(preview).unwrap().as_str(), "Edited");
@@ -358,7 +358,7 @@ export component Main() { Parent() }
         assert_eq!(tree.text_content(present).unwrap().as_str(), "yes");
         assert_eq!(tree.text_content(preview).unwrap().as_str(), "Initial");
         let [local, relayed] =
-            [parent, child].map(|node| mount.node_write_binding(node, "value").unwrap().path);
+            [parent, child].map(|node| mount.node_write_binding(node, "value").unwrap().path());
         assert_eq!(local, relayed);
         for (path, value) in [(relayed, "Child edit"), (local, "Parent edit")] {
             assert!(store.set(path, value.into()));
@@ -429,13 +429,13 @@ export component Main(inout? relay: String?) {
         assert_eq!(tree.text_content(preview).unwrap().as_str(), expected);
         let binding = mount.node_write_binding(child, "value");
         if writable {
-            let path = binding.unwrap().path;
+            let path = binding.unwrap().path();
             assert_eq!(
                 path,
                 mount
                     .node_write_binding(mount.named_node("original").unwrap(), "value")
                     .unwrap()
-                    .path
+                    .path()
             );
             assert!(store.set(path, "Edited".into()));
             mount.flush(&mut tree, &mut store).unwrap();

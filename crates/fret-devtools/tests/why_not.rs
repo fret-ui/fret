@@ -132,22 +132,22 @@ fn wheel_diagnostic_reports_containment_and_zero_overflow_on_the_exact_path() {
     assert!(scene.tree.set_scroll_offset(viewport, [0.0, 30.0]));
     assert!(scene.wheel(Modifiers::default()));
     let input = scene.latest();
-    assert_eq!(input.route().event, RoutingEvent::Wheel);
-    assert_eq!(input.route().hit_target, Some(row));
-    assert_eq!(input.route().hit_path, [row, viewport, root]);
-    assert_eq!(input.route().final_target, Some(viewport));
-    assert_eq!(input.route().blocked_by, Some(viewport));
-    assert_eq!(input.route().reason, RoutingReason::Contained);
-    assert_eq!(input.route().outcome, RoutingOutcome::Blocked);
+    assert_eq!(input.route().event(), RoutingEvent::Wheel);
+    assert_eq!(input.route().hit_target(), Some(row));
+    assert_eq!(input.route().hit_path(), [row, viewport, root]);
+    assert_eq!(input.route().final_target(), Some(viewport));
+    assert_eq!(input.route().blocked_by(), Some(viewport));
+    assert_eq!(input.route().reason(), RoutingReason::Contained);
+    assert_eq!(input.route().outcome(), RoutingOutcome::Blocked);
     assert_eq!(
-        input.route().scroll_candidates,
-        [ScrollCandidate {
-            hit: viewport,
-            scroll_target: viewport,
-            scroll_limit: [0.0, 30.0],
-            overscroll_behavior: OverscrollBehavior::Contain,
-            axes: [None, Some(ScrollDecision::Contained)],
-        }]
+        input.route().scroll_candidates(),
+        [ScrollCandidate::new(
+            viewport,
+            viewport,
+            [0.0, 30.0],
+            OverscrollBehavior::Contain,
+            [None, Some(ScrollDecision::Contained)]
+        )]
     );
     assert!(input.explanation().contains("containment"));
     scene
@@ -159,14 +159,20 @@ fn wheel_diagnostic_reports_containment_and_zero_overflow_on_the_exact_path() {
     scene.layout();
     assert!(!scene.wheel(Modifiers::default()));
     let input = scene.latest();
-    assert_eq!(input.route().hit_path, [row, viewport, root]);
-    assert_eq!(input.route().blocked_by, None);
-    assert_eq!(input.route().outcome, RoutingOutcome::Passed);
-    assert_eq!(input.route().reason, RoutingReason::NoHandler);
-    assert_eq!(input.route().scroll_candidates[0].scroll_target, viewport);
-    assert_eq!(input.route().scroll_candidates[0].scroll_limit, [0.0; 2]);
+    assert_eq!(input.route().hit_path(), [row, viewport, root]);
+    assert_eq!(input.route().blocked_by(), None);
+    assert_eq!(input.route().outcome(), RoutingOutcome::Passed);
+    assert_eq!(input.route().reason(), RoutingReason::NoHandler);
     assert_eq!(
-        input.route().scroll_candidates[0].axes,
+        input.route().scroll_candidates()[0].scroll_target(),
+        viewport
+    );
+    assert_eq!(
+        input.route().scroll_candidates()[0].scroll_limit(),
+        [0.0; 2]
+    );
+    assert_eq!(
+        input.route().scroll_candidates()[0].axes(),
         [None, Some(ScrollDecision::Chained)]
     );
     assert!(input.explanation().contains("no overflow"));
@@ -187,10 +193,10 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
     scene.layout();
     assert!(scene.wheel(Modifiers::default()));
     let input = scene.latest();
-    assert_eq!(input.route().hit_path, [layer]);
-    assert_eq!(input.route().blocked_by, Some(layer));
+    assert_eq!(input.route().hit_path(), [layer]);
+    assert_eq!(input.route().blocked_by(), Some(layer));
     assert_eq!(input.blocker_layer(), Some(LayerKind::Popover));
-    assert_eq!(input.route().reason, RoutingReason::OverlayBoundary);
+    assert_eq!(input.route().reason(), RoutingReason::OverlayBoundary);
     assert!(input.explanation().contains("underlying surface"));
 
     assert!(scene.tree.close_layer(layer));
@@ -206,10 +212,10 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
     };
     assert!(!scene.wheel(ctrl));
     let input = scene.latest();
-    assert_eq!(input.route().hit_path, [row, viewport, root]);
-    assert_eq!(input.route().reason, RoutingReason::CtrlWheel);
-    assert_eq!(input.route().blocked_by, None);
-    assert!(input.route().scroll_candidates.is_empty());
+    assert_eq!(input.route().hit_path(), [row, viewport, root]);
+    assert_eq!(input.route().reason(), RoutingReason::CtrlWheel);
+    assert_eq!(input.route().blocked_by(), None);
+    assert!(input.route().scroll_candidates().is_empty());
     assert!(input.explanation().contains("bypasses default scrolling"));
 
     scene
@@ -220,9 +226,9 @@ fn overlay_and_ctrl_wheel_report_their_own_routing_decisions() {
         .unwrap();
     let _ = scene.wheel(ctrl);
     let input = scene.latest();
-    assert_eq!(input.route().hit_path, [row, viewport, root]);
-    assert_eq!(input.route().reason, RoutingReason::CtrlWheel);
-    assert_eq!(input.route().blocked_by, Some(viewport));
+    assert_eq!(input.route().hit_path(), [row, viewport, root]);
+    assert_eq!(input.route().reason(), RoutingReason::CtrlWheel);
+    assert_eq!(input.route().blocked_by(), Some(viewport));
     assert_eq!(
         input.blocker_pointer_filter(),
         Some(PointerFilter::StopScroll)
@@ -260,9 +266,9 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
                 .consumed
         );
         let input = scene.latest();
-        assert_eq!(input.route().event, RoutingEvent::TrackpadScroll(phase));
-        assert_eq!(input.route().reason, RoutingReason::SwallowingUntilEnded);
-        assert_eq!(input.route().blocked_by, Some(layer));
+        assert_eq!(input.route().event(), RoutingEvent::TrackpadScroll(phase));
+        assert_eq!(input.route().reason(), RoutingReason::SwallowingUntilEnded);
+        assert_eq!(input.route().blocked_by(), Some(layer));
         assert_eq!(input.blocker_layer(), None);
         assert!(input.explanation().contains("until it ends"));
     }
@@ -275,7 +281,7 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
             .consumed
     );
     assert_eq!(
-        scene.latest().route().reason,
+        scene.latest().route().reason(),
         RoutingReason::SwallowingUntilEnded
     );
     scene.tree.tick_caret(0.2);
@@ -283,7 +289,7 @@ fn retired_gesture_owner_remains_the_blocker_through_the_terminal_phase() {
         .tree
         .dispatch(root, event(ScrollPhase::Moved), Default::default());
     assert_ne!(
-        scene.latest().route().reason,
+        scene.latest().route().reason(),
         RoutingReason::SwallowingUntilEnded
     );
 }
@@ -327,7 +333,7 @@ fn exiting_layer_is_attributed_when_its_latched_gesture_is_blocked() {
             .consumed
     );
     let input = scene.latest();
-    assert_eq!(input.route().blocked_by, Some(layer));
+    assert_eq!(input.route().blocked_by(), Some(layer));
     assert!(input.blocker_exiting());
     assert!(input.explanation().contains("scroll owner retired"));
     let trace = scene.model("events").as_object().unwrap()["input_trace"]
@@ -367,14 +373,11 @@ fn exiting_branch_is_reported_for_skipped_hits_and_descendant_blockers() {
     assert!(scene.tree.start_branch_exit(front));
     let _ = scene.tree.dispatch(root, probe, Default::default());
     let input = scene.latest();
-    assert_eq!(input.route().hit_target, Some(underlay));
-    assert_eq!(input.route().blocked_by, None);
+    assert_eq!(input.route().hit_target(), Some(underlay));
+    assert_eq!(input.route().blocked_by(), None);
     assert_eq!(
-        input.route().skipped_hits,
-        [SkippedHit {
-            node: front,
-            reason: RoutingReason::PointerFilter
-        }]
+        input.route().skipped_hits(),
+        [SkippedHit::new(front, RoutingReason::PointerFilter)]
     );
     assert!(input.blocker_exiting());
     assert!(input.explanation().contains("skipped"));
@@ -382,7 +385,7 @@ fn exiting_branch_is_reported_for_skipped_hits_and_descendant_blockers() {
 
     assert!(!scene.tree.set_focus_in(root, nested));
     let input = scene.latest();
-    assert_eq!(input.route().blocked_by, Some(nested));
+    assert_eq!(input.route().blocked_by(), Some(nested));
     assert!(input.blocker_exiting());
     assert!(input.explanation().contains("ineligible"));
 }
@@ -410,16 +413,16 @@ fn entering_exit_does_not_rewrite_a_recorded_hit_or_scroll_decision() {
     let hit = scene.latest();
     assert!(
         hit.route()
-            .skipped_hits
+            .skipped_hits()
             .iter()
-            .any(|hit| hit.node == skipped)
+            .any(|hit| hit.node() == skipped)
     );
     assert!(hit.explanation().contains("pointer filter"));
     let (hit_sequence, hit_explanation) = (hit.sequence(), hit.explanation());
     assert!(scene.wheel(Modifiers::default()));
     let wheel = scene.latest();
-    assert_eq!(wheel.route().reason, RoutingReason::OverlayBoundary);
-    assert_eq!(wheel.route().blocked_by, Some(layer));
+    assert_eq!(wheel.route().reason(), RoutingReason::OverlayBoundary);
+    assert_eq!(wheel.route().blocked_by(), Some(layer));
     let (wheel_sequence, wheel_explanation) = (wheel.sequence(), wheel.explanation());
 
     scene.tree.set_exit_transition(layer, true);
@@ -464,9 +467,9 @@ fn why_not_explains_a_locked_edge_without_claiming_overscroll_containment() {
         );
     }
     let input = scene.latest();
-    assert_eq!(input.route().hit_target, Some(root));
-    assert_eq!(input.route().gesture_owner, Some(viewport));
-    assert_eq!(input.route().reason, RoutingReason::LockedScrollBoundary);
+    assert_eq!(input.route().hit_target(), Some(root));
+    assert_eq!(input.route().gesture_owner(), Some(viewport));
+    assert_eq!(input.route().reason(), RoutingReason::LockedScrollBoundary);
     assert!(input.explanation().contains("reached its scroll boundary"));
 }
 
@@ -494,14 +497,11 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
         DispatchOptions::default().with_hit_filter(&|node, _| node != front),
     );
     let input = scene.latest();
-    assert_eq!(input.route().hit_path, [underlay, root]);
-    assert_eq!(input.route().blocked_by, None);
+    assert_eq!(input.route().hit_path(), [underlay, root]);
+    assert_eq!(input.route().blocked_by(), None);
     assert_eq!(
-        input.route().skipped_hits,
-        [SkippedHit {
-            node: front,
-            reason: RoutingReason::PointerFilter
-        }]
+        input.route().skipped_hits(),
+        [SkippedHit::new(front, RoutingReason::PointerFilter)]
     );
 
     let clip = ClipPath::polygon(&[
@@ -518,13 +518,10 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
         .unwrap();
     let _ = scene.tree.dispatch(root, probe, Default::default());
     let input = scene.latest();
-    assert_eq!(input.route().blocked_by, None);
+    assert_eq!(input.route().blocked_by(), None);
     assert_eq!(
-        input.route().skipped_hits,
-        [SkippedHit {
-            node: front,
-            reason: RoutingReason::Clip
-        }]
+        input.route().skipped_hits(),
+        [SkippedHit::new(front, RoutingReason::Clip)]
     );
     assert!(
         LayoutBlame::inspect(&scene.tree, front)
@@ -552,10 +549,10 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
     assert!(scene.tree.set_focus_in(root, editor));
     assert!(!scene.tree.set_focus_in(root, underlay));
     let input = scene.latest();
-    assert!(matches!(input.route().event, RoutingEvent::Focus(_)));
-    assert_eq!(input.route().final_target, Some(editor));
-    assert_eq!(input.route().blocked_by, Some(front));
-    assert_eq!(input.route().reason, RoutingReason::ModalTrap);
+    assert!(matches!(input.route().event(), RoutingEvent::Focus(_)));
+    assert_eq!(input.route().final_target(), Some(editor));
+    assert_eq!(input.route().blocked_by(), Some(front));
+    assert_eq!(input.route().reason(), RoutingReason::ModalTrap);
     assert_eq!(input.blocker_layer(), Some(LayerKind::Modal));
 
     let _ = scene.tree.dispatch(
@@ -579,9 +576,9 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
         Default::default(),
     );
     let input = scene.latest();
-    assert_eq!(input.route().event, RoutingEvent::Key);
-    assert_eq!(input.route().blocked_by, Some(editor));
-    assert_eq!(input.route().reason, RoutingReason::ImePreedit);
+    assert_eq!(input.route().event(), RoutingEvent::Key);
+    assert_eq!(input.route().blocked_by(), Some(editor));
+    assert_eq!(input.route().reason(), RoutingReason::ImePreedit);
     assert!(input.explanation().contains("IME composition"));
 }
 

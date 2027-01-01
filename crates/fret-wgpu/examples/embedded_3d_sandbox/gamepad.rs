@@ -107,13 +107,13 @@ impl Gamepads {
     }
 
     pub fn queue_haptic(&mut self, cue: &UiCue) {
-        if cue.haptic != HapticKind::None
+        if cue.haptic() != HapticKind::None
             && let Some(controller) = self
                 .controllers
                 .values_mut()
-                .find(|controller| controller.seat == cue.seat)
+                .find(|controller| controller.seat == cue.seat())
         {
-            controller.haptics.push_back(cue.haptic);
+            controller.haptics.push_back(cue.haptic());
         }
     }
 
@@ -298,11 +298,11 @@ mod tests {
         tree.set_cue(
             node,
             trigger,
-            Some(CueSpec {
-                cue: CueId(format!("sandbox/{trigger:?}").into()),
-                haptic,
-                param: Some(0.75),
-            }),
+            Some(
+                CueSpec::new(CueId(format!("sandbox/{trigger:?}").into()))
+                    .with_haptic(haptic)
+                    .with_param(Some(0.75)),
+            ),
         );
     }
 

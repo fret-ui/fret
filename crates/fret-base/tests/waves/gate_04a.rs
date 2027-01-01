@@ -1828,7 +1828,7 @@ fn detaching_the_number_handle_cancels_the_scrub_before_pointer_up() {
         });
         let edit = ui.state("caliper").edit_key().unwrap();
         assert_eq!(
-            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+            ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
             handle
         );
         assert_eq!(ui.text(), "20");

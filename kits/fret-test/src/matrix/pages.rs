@@ -235,10 +235,10 @@ fn wheel_passthrough(ui: &mut FretTester) -> Result<usize, StepError> {
             for entry in trace
                 .entries()
                 .iter()
-                .filter(|entry| entry.event == RoutingEvent::Wheel)
+                .filter(|entry| entry.event() == RoutingEvent::Wheel)
             {
-                for probe in &entry.scroll_candidates {
-                    for (limit, decision) in probe.scroll_limit.into_iter().zip(probe.axes) {
+                for probe in entry.scroll_candidates() {
+                    for (limit, decision) in probe.scroll_limit().into_iter().zip(probe.axes()) {
                         if limit == 0.0 && decision.is_some() {
                             probes += 1;
                             require(
@@ -251,7 +251,7 @@ fn wheel_passthrough(ui: &mut FretTester) -> Result<usize, StepError> {
                                 || {
                                     format!(
                                         "zero-range scroller {:?} blocked the chain ({entry:?})",
-                                        probe.scroll_target
+                                        probe.scroll_target()
                                     )
                                 },
                             )?;

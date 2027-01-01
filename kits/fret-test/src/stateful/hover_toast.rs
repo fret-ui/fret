@@ -385,7 +385,7 @@ fn toast_swipe(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     assert_eq!(
         ui.tree
             .pointer_capture(pointer)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(slot_a)
     );
     assert_eq!(ui.tree.state_attr(slot_a, "data-swipe-offset"), Some("72"));

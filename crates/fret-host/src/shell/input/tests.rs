@@ -174,7 +174,7 @@ fn native_clipboard_and_ime_commit_cancel_the_shortcut_prefix() {
             ActionId(2),
         ),
     ] {
-        binding.allow_in_text_input = true;
+        binding = binding.with_allow_in_text_input(true);
         ui.tree.keymap_mut().bind(binding);
     }
     let key = |stroke| InputEvent::KeyDown {
@@ -220,8 +220,8 @@ fn shortcut_timeout_uses_monotonic_clock_without_animation_frames() {
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
     let stroke = |key| KeyStroke::logical(KeyCode::Function(key), Default::default());
     let prefix = stroke(2);
-    let mut binding = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1));
-    binding.args = Some("short".into());
+    let binding = KeyBinding::new(KeyChord::single(prefix.clone()), ActionId(1))
+        .with_args(Some("short".into()));
     tree.keymap_mut().bind(binding);
     tree.keymap_mut().bind(KeyBinding::new(
         KeyChord::new([prefix.clone().into(), stroke(3).into()]).unwrap(),
@@ -248,7 +248,7 @@ fn shortcut_timeout_uses_monotonic_clock_without_animation_frames() {
     assert!(!ui.advance_shortcut_clock(deadline - Duration::from_millis(1)));
     assert!(!ui.advance_shortcut_clock(start));
     assert_eq!(
-        ui.tree.pending_key_chord().unwrap().remaining_seconds,
+        ui.tree.pending_key_chord().unwrap().remaining_seconds(),
         0.001
     );
     assert!(ui.advance_shortcut_clock(deadline + Duration::from_secs(2)));

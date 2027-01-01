@@ -111,12 +111,12 @@ fn track_drag_across_range_thumbs_keeps_active_paint_on_the_captured_thumb() {
             assert_eq!(ui.tree.hit_test(ui.root(), start), Some(track));
             ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(id, start));
             move_pointer(&mut ui, id, start, point(45.0));
-            assert_eq!(ui.tree.pointer_capture(id).unwrap().target, low);
+            assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), low);
             assert_eq!(ui.tree.state_attr(low, "data-active"), Some("true"));
 
             move_pointer(&mut ui, id, point(45.0), point(85.0));
             let (captured, idle) = if swaps { (high, low) } else { (low, high) };
-            assert_eq!(ui.tree.pointer_capture(id).unwrap().target, captured);
+            assert_eq!(ui.tree.pointer_capture(id).unwrap().target(), captured);
             assert!(ui.tree.controller_capture_token(id).is_some());
             assert_eq!(ui.tree.state_attr(captured, "data-active"), Some("true"));
             assert_ne!(ui.tree.state_attr(idle, "data-active"), Some("true"));
@@ -420,7 +420,7 @@ export component Main() {
         let end = point(0.7);
         ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(mouse, start));
         move_pointer(&mut ui, mouse, start, end);
-        assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target, thumb);
+        assert_eq!(ui.tree.pointer_capture(mouse).unwrap().target(), thumb);
         assert!(control(&ui, "slider").draft_value().is_some());
         set(&mut ui, "locked", true);
         assert!(ui.tree.pointer_capture(mouse).is_none());

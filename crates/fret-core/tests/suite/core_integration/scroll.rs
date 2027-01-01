@@ -65,13 +65,11 @@ fn wheel_and_trackpad_follow_the_hit_instead_of_an_explicit_edit_capture() {
         Default::default(),
     );
     assert!(
-        tree.capture_pointer(CaptureRequest::controller_edit(PointerCapture {
-            id: pointer,
-            button: PointerButton::Primary,
-            target: handle,
-            pointer_lock: false,
-            cancel_on_escape: false,
-        }))
+        tree.capture_pointer(CaptureRequest::controller_edit(PointerCapture::new(
+            pointer,
+            PointerButton::Primary,
+            handle
+        )))
     );
     for (phase, expected) in [
         (PointerPhase::Wheel([0.0, 20.0], Modifiers::default()), 20.0),
@@ -90,7 +88,7 @@ fn wheel_and_trackpad_follow_the_hit_instead_of_an_explicit_edit_capture() {
         assert_eq!(tree.scroll_progress(first), [0.0; 2]);
         assert_eq!(tree.scroll_progress(second), [0.0, expected / 200.0]);
         assert!(tree.scroll_changes_since(revision).unwrap().eq([second]));
-        assert_eq!(tree.pointer_capture(pointer).unwrap().target, handle);
+        assert_eq!(tree.pointer_capture(pointer).unwrap().target(), handle);
     }
 }
 
@@ -173,11 +171,7 @@ fn trackpad_phases_without_usable_deltas_skip_wheel_actions_and_capture_rules() 
     tree.set_event_actions(root, &[(EventKind::Wheel, ActionId(1))]);
     tree.set_capture_rules(
         root,
-        &[CaptureRule {
-            events: CaptureIntercept::WHEEL,
-            action: Some(ActionId(2)),
-            stop: false,
-        }],
+        &[CaptureRule::new(CaptureIntercept::WHEEL).with_action(Some(ActionId(2)))],
     );
     layout(&mut tree);
     let send = |tree: &mut UiTree, phase: PointerPhase| {
@@ -290,13 +284,9 @@ fn capture_near_edge(
         Default::default(),
     );
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: pointer,
-            button,
-            target,
-            pointer_lock: false,
-            cancel_on_escape: false,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture::new(
+            pointer, button, target
+        )))
     );
     let _ = tree.dispatch(
         root,
@@ -314,17 +304,13 @@ fn edge_scroll_cannot_take_a_live_trackpad_lease_but_can_write_the_free_axis() {
         .unwrap();
     layout(&mut tree);
     capture_near_edge(&mut tree, root, row, PointerId::Mouse, [96.0; 2]);
-    let scroll = ScrollSample {
-        source: ScrollSourceId {
-            device: InputDeviceId(7),
-            pointer: PointerId::Mouse,
-            sequence: PhysicalSequenceId(2),
-        },
-        phase: ScrollPhase::Started,
-        delta: [0.0, 12.0],
-        point: [20.0; 2],
-        time_ns: 100_000_000,
-    };
+    let scroll = ScrollSample::new(
+        ScrollSourceId::new(InputDeviceId(7), PointerId::Mouse, PhysicalSequenceId(2)),
+        ScrollPhase::Started,
+        [0.0, 12.0],
+        [20.0; 2],
+        100_000_000,
+    );
     assert!(tree.dispatch_scroll_sample(root, scroll).consumed);
     let vertical = tree.scroll_write_lease(root, 1).unwrap();
     assert_eq!(tree.scroll_write_lease(root, 0), None);
@@ -731,11 +717,9 @@ fn locked_trackpad_runs_ancestor_wheel_captures_before_scrolling() {
     ] {
         tree.set_capture_rules(
             root,
-            &[CaptureRule {
-                events: CaptureIntercept::WHEEL,
-                action: Some(ActionId(42)),
-                stop,
-            }],
+            &[CaptureRule::new(CaptureIntercept::WHEEL)
+                .with_action(Some(ActionId(42)))
+                .with_stop(stop)],
         );
         let point = if phase == ScrollPhase::Started {
             [20.0, 20.0]
@@ -895,22 +879,22 @@ fn locked_trackpad_trace_separates_geometry_from_ownership_and_containment() {
         let [route] = trace.entries() else {
             panic!("expected one route")
         };
-        assert_eq!(route.hit_target, Some(hit));
-        assert_eq!(route.hit_path.first(), Some(&hit));
-        assert!(!route.hit_path.contains(&inner));
-        assert_eq!(route.gesture_owner, Some(inner));
+        assert_eq!(route.hit_target(), Some(hit));
+        assert_eq!(route.hit_path().first(), Some(&hit));
+        assert!(!route.hit_path().contains(&inner));
+        assert_eq!(route.gesture_owner(), Some(inner));
         let expected_target = if behavior == OverscrollBehavior::Auto {
             root
         } else {
             inner
         };
-        assert_eq!(route.final_target, Some(expected_target));
-        assert_eq!(route.reason, reason);
+        assert_eq!(route.final_target(), Some(expected_target));
+        assert_eq!(route.reason(), reason);
         assert!(
             route
-                .scroll_candidates
+                .scroll_candidates()
                 .iter()
-                .any(|candidate| candidate.axes[1] == Some(decision))
+                .any(|candidate| candidate.axes()[1] == Some(decision))
         );
     }
 }
@@ -1708,11 +1692,7 @@ fn disabled_descendant_does_not_swallow_scroll_gestures() {
             tree.set_cue(
                 node,
                 trigger,
-                Some(CueSpec {
-                    param: None,
-                    cue: CueId("unexpected".into()),
-                    haptic: Default::default(),
-                }),
+                Some(CueSpec::new(CueId("unexpected".into()))),
             );
         }
     }
@@ -2291,23 +2271,23 @@ fn routing_trace_reports_the_exact_wheel_path_without_allocations_when_disabled(
     let [record] = trace.entries() else {
         panic!("expected one wheel record");
     };
-    assert_eq!(record.event, RoutingEvent::Wheel);
-    assert_eq!(record.hit_target, Some(row));
-    assert_eq!(record.hit_path, [row, inner, content, root]);
+    assert_eq!(record.event(), RoutingEvent::Wheel);
+    assert_eq!(record.hit_target(), Some(row));
+    assert_eq!(record.hit_path(), [row, inner, content, root]);
     assert_eq!(
-        record.scroll_candidates,
-        [ScrollCandidate {
-            hit: inner,
-            scroll_target: inner,
-            scroll_limit: [0.0, 30.0],
-            overscroll_behavior: OverscrollBehavior::Contain,
-            axes: [None, Some(ScrollDecision::Contained)],
-        }]
+        record.scroll_candidates(),
+        [ScrollCandidate::new(
+            inner,
+            inner,
+            [0.0, 30.0],
+            OverscrollBehavior::Contain,
+            [None, Some(ScrollDecision::Contained)]
+        )]
     );
-    assert_eq!(record.outcome, RoutingOutcome::Blocked);
-    assert_eq!(record.blocked_by, Some(inner));
-    assert_eq!(record.final_target, Some(inner));
-    assert_eq!(record.reason, RoutingReason::Contained);
+    assert_eq!(record.outcome(), RoutingOutcome::Blocked);
+    assert_eq!(record.blocked_by(), Some(inner));
+    assert_eq!(record.final_target(), Some(inner));
+    assert_eq!(record.reason(), RoutingReason::Contained);
     assert!(tree.routing_trace().unwrap().entries().is_empty());
     tree.enable_routing_trace(false);
     assert!(tree.take_routing_trace().is_none());

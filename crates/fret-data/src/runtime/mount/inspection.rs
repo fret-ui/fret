@@ -731,7 +731,7 @@ impl MountedBundle {
         (store.id() == self.host.store
             && self
                 .node_write_bindings(source)
-                .any(|binding| binding.path == path))
+                .any(|binding| binding.path() == path))
         .then_some(())?;
         let row = self.virtual_row_root(tree, lease.occupant().node())?;
         let snapshot = self.host.virtual_adapters.get(&row.adapter)?.as_window()?;

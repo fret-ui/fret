@@ -107,8 +107,8 @@ fn pending_chords_are_independent_by_seat_and_domain() {
         )
         .unwrap()
     });
-    let domain_a = ContextDomain("a".into());
-    let domain_b = ContextDomain("b".into());
+    let domain_a = ContextDomain::new("a".into());
+    let domain_b = ContextDomain::new("b".into());
     for (node, domain) in [(a, &domain_a), (another_a, &domain_a), (b, &domain_b)] {
         tree.set_command_context_domain(node, Some(domain.clone()));
     }
@@ -144,7 +144,7 @@ fn pending_chords_are_independent_by_seat_and_domain() {
     }
     let pending: Vec<_> = tree
         .pending_key_chords()
-        .map(|p| (p.seat, p.domain))
+        .map(|p| (p.seat(), p.domain()))
         .collect();
     assert_eq!(
         pending,
@@ -251,11 +251,7 @@ fn each_keyboard_event_publishes_one_verdict_from_its_winning_owner() {
     assert_eq!(tree.input_control_key(), Some(target));
     tree.set_capture_rules(
         root,
-        &[CaptureRule {
-            events: CaptureIntercept::KEY,
-            action: None,
-            stop: true,
-        }],
+        &[CaptureRule::new(CaptureIntercept::KEY).with_stop(true)],
     );
     assert_eq!(send(&mut tree, key_down(f2), Capture).target, Some(root));
     tree.set_capture_rules(root, &[]);

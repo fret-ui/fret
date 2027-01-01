@@ -179,14 +179,14 @@ pub(super) fn install_shortcuts(
                 ..Default::default()
             },
         );
-        let mut binding = KeyBinding::new(
+        let binding = KeyBinding::new(
             KeyChord::single(ShortcutStroke {
                 primary: !key.is_empty(),
                 stroke,
             }),
             id,
-        );
-        binding.allow_in_text_input = name == OPEN;
+        )
+        .with_allow_in_text_input(name == OPEN);
         ui.tree.keymap_mut().bind(binding);
     }
     for binding in extra {

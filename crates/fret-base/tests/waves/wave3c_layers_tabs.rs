@@ -793,17 +793,13 @@ fn transformed_tab_indicator_shares_the_headers_scroll_overshoot() {
     let point = scene.point("a");
     let _ = scene.tree.dispatch_scroll_sample(
         root,
-        ScrollSample {
-            source: ScrollSourceId {
-                device: Default::default(),
-                pointer: PointerId::Mouse,
-                sequence: PhysicalSequenceId(1),
-            },
-            phase: ScrollPhase::Started,
-            delta: [-24.0, 0.0],
+        ScrollSample::new(
+            ScrollSourceId::new(Default::default(), PointerId::Mouse, PhysicalSequenceId(1)),
+            ScrollPhase::Started,
+            [-24.0, 0.0],
             point,
-            time_ns: SECOND,
-        },
+            SECOND,
+        ),
     );
     assert_eq!(scene.tree.scroll_offset(strip)[0], 0.0);
     assert!((scene.tree.visual_bounds(header).unwrap().x - before).abs() > 2.0);
@@ -1001,7 +997,7 @@ fn toast_swipe_cannot_dismiss_after_the_pressed_occupant_retires() {
         delta: [60.0, 0.0],
     });
     assert_eq!(
-        scene.tree.pointer_capture(pointer).unwrap().target,
+        scene.tree.pointer_capture(pointer).unwrap().target(),
         scene.node("card")
     );
     scene.tree.retire_occupant(scene.node("grab")).unwrap();

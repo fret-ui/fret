@@ -150,18 +150,18 @@ impl BaseRuntime {
                             .contains(SemanticsFlags::DISABLED)
                         {
                             let can_restore = writer.is_none_or(|binding| {
-                                store.writer_authority(binding.path) != WriterAuthority::ReadOnly
-                                    && store.public_value(binding.path).is_some()
-                                    && (store.public_value(binding.path) == Some(&value)
+                                store.writer_authority(binding.path()) != WriterAuthority::ReadOnly
+                                    && store.public_value(binding.path()).is_some()
+                                    && (store.public_value(binding.path()) == Some(&value)
                                         || tree.edit_bound_value(
                                             editor.node(),
                                             "value",
-                                            fret_core::input::ValueEdit {
-                                                mode: EditMode::Absolute(value.clone()),
-                                                phase: EditPhase::Commit,
-                                                trigger: binding.commit,
-                                                source_kind: ChangeSource::Programmatic,
-                                            },
+                                            fret_core::input::ValueEdit::new(
+                                                EditMode::Absolute(value.clone()),
+                                                EditPhase::Commit,
+                                                binding.commit(),
+                                                ChangeSource::Programmatic,
+                                            ),
                                         ))
                             });
                             if can_restore {
@@ -583,8 +583,8 @@ impl BaseRuntime {
                         else {
                             return None;
                         };
-                        ((source, path, write_seat, surface.root)
-                            == (editor, binding.path, seat, input.surface))
+                        ((source, path, write_seat, surface.root())
+                            == (editor, binding.path(), seat, input.surface))
                             .then_some((field_id, SubmitWrite::NativeText(tx)))
                     })
             })
@@ -593,7 +593,7 @@ impl BaseRuntime {
             if let SubmitWrite::NativeText(tx) = write
                 && native_write.is_some_and(|(_, binding)| {
                     matches!(
-                        input.store.writer_authority(binding.path),
+                        input.store.writer_authority(binding.path()),
                         WriterAuthority::MountedLocalPath(_)
                     )
                 })
@@ -607,7 +607,7 @@ impl BaseRuntime {
                         origin,
                         SUBMIT,
                         None,
-                        Some(EditReceiptDependency { occupant, tx }),
+                        Some(EditReceiptDependency::new(occupant, tx)),
                     );
                 }
                 return true;

@@ -261,7 +261,7 @@ impl AutoMock {
             options,
         );
         self.events
-            .record_input(self.tree.surface_origin(root), &sample.event, &response);
+            .record_input(self.tree.surface_origin(root), sample.event(), &response);
         response
     }
 

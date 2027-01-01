@@ -34,10 +34,8 @@ records! {
     #[derive(Clone)]
     /// Appearance and pointer-relative offset of a drag preview.
     pub struct DragPreview {
-        /// Source of the preview's paint content.
-        pub content: DragPreviewContent,
-        /// Offset from the pointer to the preview origin in logical pixels.
-        pub offset: [f32; 2],
+        content: DragPreviewContent,
+        offset: [f32; 2],
     }
     #[derive(Clone)]
     /// Paint content used while a transfer is being presented.
@@ -183,16 +181,55 @@ impl std::fmt::Debug for DropValidation {
 /// An attached transfer, including its current presentation and accepted hover target.
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveTransferDrag<'a> {
+    pub(super) key: PointerSequenceKey,
+    pub(super) gesture_id: GestureId,
+    pub(super) surface: NodeId,
+    pub(super) over: Option<(NodeId, DropZone)>,
+    pub(super) session: &'a DragSession,
+}
+
+impl<'a> ActiveTransferDrag<'a> {
+    /// Borrows an attached session and its current hover state.
+    pub const fn new(
+        key: PointerSequenceKey,
+        gesture_id: GestureId,
+        surface: NodeId,
+        over: Option<(NodeId, DropZone)>,
+        session: &'a DragSession,
+    ) -> Self {
+        Self {
+            key,
+            gesture_id,
+            surface,
+            over,
+            session,
+        }
+    }
+
     /// Physical pointer sequence that owns this transfer.
-    pub key: PointerSequenceKey,
+    pub const fn key(&self) -> PointerSequenceKey {
+        self.key
+    }
+
     /// Arena gesture ID in the tree where the transfer is attached.
-    pub gesture_id: GestureId,
+    pub const fn gesture_id(&self) -> GestureId {
+        self.gesture_id
+    }
+
     /// Surface currently presenting the drag.
-    pub surface: NodeId,
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// Accepted hover destination and its drop zone, if any.
-    pub over: Option<(NodeId, DropZone)>,
+    pub const fn over(&self) -> Option<(NodeId, DropZone)> {
+        self.over
+    }
+
     /// Transfer state and payload retained for this drag.
-    pub session: &'a DragSession,
+    pub const fn session(&self) -> &'a DragSession {
+        self.session
+    }
 }
 
 /// A detached transfer awaiting the host's drop decision for a scene target.
@@ -265,14 +302,47 @@ impl SpringLoad {
 /// A dwell that expired while the issuing transfer and target were still live.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpringLoadEvent {
+    drag_id: TransferDragIdentity,
+    surface: NodeId,
+    target: OccupantId,
+    opening_generation: Option<u64>,
+}
+
+impl SpringLoadEvent {
+    /// Records the target and layer generation at dwell expiry.
+    pub const fn new(
+        drag_id: TransferDragIdentity,
+        surface: NodeId,
+        target: OccupantId,
+        opening_generation: Option<u64>,
+    ) -> Self {
+        Self {
+            drag_id,
+            surface,
+            target,
+            opening_generation,
+        }
+    }
+
     /// Transfer identity that started the dwell.
-    pub drag_id: TransferDragIdentity,
+    pub const fn drag_id(&self) -> TransferDragIdentity {
+        self.drag_id
+    }
+
     /// Surface where the dwell expired.
-    pub surface: NodeId,
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// Generation-stamped target that was under the drag.
-    pub target: OccupantId,
+    pub const fn target(&self) -> OccupantId {
+        self.target
+    }
+
     /// Layer opening generation of the target, when it belongs to an open layer.
-    pub opening_generation: Option<u64>,
+    pub const fn opening_generation(&self) -> Option<u64> {
+        self.opening_generation
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -491,6 +561,21 @@ impl Default for DragPreview {
 }
 
 impl DragPreview {
+    /// Paints a standalone node using the default preview size, style and offset.
+    pub fn default_node(kind: NodeKind) -> Self {
+        Self::node(Some(kind), Self::default_style())
+    }
+
+    /// Source of the preview's paint content.
+    pub const fn content(&self) -> &DragPreviewContent {
+        &self.content
+    }
+
+    /// Offset from the pointer to the preview origin in logical pixels.
+    pub const fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+
     fn default_style() -> NodeStyle {
         NodeStyle {
             background: Color::from_linear(1.0, 1.0, 1.0, 0.85),

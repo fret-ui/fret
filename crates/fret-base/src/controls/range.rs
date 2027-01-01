@@ -2613,12 +2613,12 @@ impl BaseRuntime {
         let Some(capture) = input
             .tree
             .pointer_capture_for_device(device, pointer)
-            .filter(|capture| capture.target == hit)
+            .filter(|capture| capture.target() == hit)
         else {
             return false;
         };
         let (id, mut drag) = if let Some(drag) = self.range_drag(contact) {
-            if drag.capture_owner().node() != capture.target
+            if drag.capture_owner().node() != capture.target()
                 || !drag.lease.matches_input(input.pointer_route())
                 || self.captured_range_target(input.tree, contact).is_none()
             {
@@ -2851,7 +2851,7 @@ impl BaseRuntime {
             .lease
             .gesture()
             .and_then(|gesture| input.tree.gesture_arena().winner_registration(gesture))
-            .is_none_or(|winner| winner.spec != GestureSpec::Tap)
+            .is_none_or(|winner| winner.spec() != GestureSpec::Tap)
         {
             return false;
         }

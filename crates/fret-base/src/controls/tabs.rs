@@ -288,7 +288,7 @@ pub(crate) struct TabPathWriter {
 
 impl TabPathWriter {
     pub fn authority(self, port: &ValuePort) -> WriterAuthority {
-        if !matches!(port, ValuePort::TwoWay { write, .. } if write.path == self.path) {
+        if !matches!(port, ValuePort::TwoWay { write, .. } if write.path() == self.path) {
             return WriterAuthority::ReadOnly;
         }
         self.authority
@@ -508,7 +508,7 @@ impl Tabs {
         keys: &crate::runtime::PartKeys,
     ) {
         self.path_writer = mount.write_binding(root, VALUE.name).map(|write| {
-            let path = write.path;
+            let path = write.path();
             let vector = store.vector_projection(path);
             TabPathWriter {
                 path,

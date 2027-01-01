@@ -353,12 +353,12 @@ impl MountedBundle {
         store: &DataStore,
         action: &fret_core::UiAction,
     ) -> Option<super::VirtualWriteScope> {
-        (action.surface().tree == self.tree_id()).then_some(())?;
+        (action.surface().tree() == self.tree_id()).then_some(())?;
         let fret_core::UiAction::SetPath { source, .. } = action else {
             return None;
         };
         self.node_write_bindings(*source).find_map(|binding| {
-            self.virtual_write_scope(tree, store, *source, binding.path)
+            self.virtual_write_scope(tree, store, *source, binding.path())
                 .filter(|scope| scope.matches_action(store, action))
         })
     }

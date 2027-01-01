@@ -101,11 +101,13 @@ fn hot_reload_of_500_nodes_keeps_focus_and_state() {
     let focused = children[250];
     tree.set_focus(Some(focused));
     tree.set_pseudo_state(focused, PseudoState::HOVERED | PseudoState::ACTIVE, true);
-    let edit = |trigger| ValueEdit {
-        mode: EditMode::Absolute(UiValue::Str("saved".into())),
-        phase: EditPhase::Commit,
-        trigger,
-        source_kind: ChangeSource::Keyboard,
+    let edit = |trigger| {
+        ValueEdit::new(
+            EditMode::Absolute(UiValue::Str("saved".into())),
+            EditPhase::Commit,
+            trigger,
+            ChangeSource::Keyboard,
+        )
     };
     assert!(!tree.edit_bound_value(focused, "value", edit(CommitPolicy::Change)));
     assert!(tree.set_text_selection_utf16(focused, [0, 7]));

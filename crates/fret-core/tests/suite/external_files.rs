@@ -30,11 +30,7 @@ fn external_file_hover_moves_and_clears_and_drop_rechecks_the_live_target() {
     tree.node_mut(label)
         .and_then(|mut node| node.set_bounds(Rect::new(2.0, 2.0, 20.0, 20.0)))
         .unwrap();
-    let zone = DropTarget {
-        accepts: [DragKindId::EXTERNAL_FILES].into_iter().collect(),
-        zones: Default::default(),
-        allow_ui_descendant: false,
-    };
+    let zone = DropTarget::new(DragKindId::EXTERNAL_FILES);
     tree.set_drop_target(first, Some(zone.clone()));
     tree.set_drop_target(final_zone, Some(zone));
     let paths = [
@@ -149,14 +145,7 @@ fn external_mime_negotiation_observes_live_eligibility_without_hover() {
     for id in [root, target] {
         tree.node_mut(id).unwrap().set_bounds(bounds).unwrap();
     }
-    tree.set_drop_target(
-        target,
-        Some(DropTarget {
-            accepts: [DragKindId::EXTERNAL_FILES].into_iter().collect(),
-            zones: Default::default(),
-            allow_ui_descendant: false,
-        }),
-    );
+    tree.set_drop_target(target, Some(DropTarget::new(DragKindId::EXTERNAL_FILES)));
     let channel = tree.intern_state_attr_channel("test");
     tree.set_state_attr(
         target,

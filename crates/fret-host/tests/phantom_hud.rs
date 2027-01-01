@@ -383,10 +383,10 @@ fn deterministic_smoke() {
     assert_eq!(hud.tree.visual_bounds(title).unwrap().y, 281.0);
     assert_eq!(hud.tree.style(cutin).unwrap().opacity, 1.0);
     let cues: Vec<_> = hud.tree.drain_cues().collect();
-    assert!(cues.iter().any(|cue| cue.cue.0 == "phantom/ultimate"
-        && cue.haptic == HapticKind::Heavy
-        && cue.source_kind == fret_core::ChangeSource::Gamepad
-        && cue.seat == SeatId::PRIMARY));
+    assert!(cues.iter().any(|cue| cue.cue().0 == "phantom/ultimate"
+        && cue.haptic() == HapticKind::Heavy
+        && cue.source_kind() == fret_core::ChangeSource::Gamepad
+        && cue.seat() == SeatId::PRIMARY));
     assert!(hud.tree.pending_actions().is_empty());
 
     step(&mut hud, 1500);

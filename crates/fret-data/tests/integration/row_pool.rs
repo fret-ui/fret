@@ -163,7 +163,7 @@ export component Row() {
         .unwrap()
         .node_write_binding(pin_ed, "value")
         .unwrap()
-        .path;
+        .path();
     assert_eq!(store.privacy(pin_path), Some(PathPrivacy::Secret));
     assert!(store.set_secret_str(pin_path, "secret-alpha-123"));
     pool.reconcile(
@@ -205,7 +205,7 @@ export component Row() {
         .unwrap()
         .node_write_binding(pin_ed_b, "value")
         .unwrap()
-        .path;
+        .path();
     assert_eq!(pin_path_b, pin_path);
     assert_eq!(store.privacy(pin_path_b), Some(PathPrivacy::Secret));
     assert_eq!(store.secret_str(pin_path_b), Some(""));

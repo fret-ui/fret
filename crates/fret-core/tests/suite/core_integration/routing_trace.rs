@@ -61,14 +61,14 @@ fn captured_pointer_records_the_pick_capture_and_handler_separately() {
     let [route] = trace.entries() else {
         panic!("expected one pointer route");
     };
-    assert_eq!(route.event, RoutingEvent::Pointer);
-    assert_eq!(route.hit_target, Some(under_pointer));
-    assert_eq!(route.hit_path, [under_pointer, root]);
-    assert_eq!(route.gesture_owner, Some(pressed));
-    assert_eq!(route.final_target, Some(parent));
-    assert_eq!(route.outcome, RoutingOutcome::Handled);
-    assert_eq!(route.reason, RoutingReason::Routed);
-    assert_eq!(route.blocked_by, None);
+    assert_eq!(route.event(), RoutingEvent::Pointer);
+    assert_eq!(route.hit_target(), Some(under_pointer));
+    assert_eq!(route.hit_path(), [under_pointer, root]);
+    assert_eq!(route.gesture_owner(), Some(pressed));
+    assert_eq!(route.final_target(), Some(parent));
+    assert_eq!(route.outcome(), RoutingOutcome::Handled);
+    assert_eq!(route.reason(), RoutingReason::Routed);
+    assert_eq!(route.blocked_by(), None);
 }
 
 #[test]
@@ -101,12 +101,12 @@ fn pointer_release_traces_the_click_handler_even_without_an_up_handler() {
     let [route] = trace.entries() else {
         panic!("expected one pointer release route");
     };
-    assert_eq!(route.event, RoutingEvent::Pointer);
-    assert_eq!(route.hit_path, [leaf, control, root]);
-    assert_eq!(route.gesture_owner, Some(leaf));
-    assert_eq!(route.final_target, Some(control));
-    assert_eq!(route.reason, RoutingReason::Routed);
-    assert_eq!(route.outcome, RoutingOutcome::Handled);
+    assert_eq!(route.event(), RoutingEvent::Pointer);
+    assert_eq!(route.hit_path(), [leaf, control, root]);
+    assert_eq!(route.gesture_owner(), Some(leaf));
+    assert_eq!(route.final_target(), Some(control));
+    assert_eq!(route.reason(), RoutingReason::Routed);
+    assert_eq!(route.outcome(), RoutingOutcome::Handled);
 }
 
 #[test]
@@ -130,11 +130,11 @@ fn capture_rule_attributes_pointer_wheel_and_key_to_the_intercepting_control() {
     );
     tree.set_capture_rules(
         control,
-        &[CaptureRule {
-            events: CaptureIntercept::POINTER | CaptureIntercept::WHEEL | CaptureIntercept::KEY,
-            action: Some(ActionId(4)),
-            stop: true,
-        }],
+        &[CaptureRule::new(
+            CaptureIntercept::POINTER | CaptureIntercept::WHEEL | CaptureIntercept::KEY,
+        )
+        .with_action(Some(ActionId(4)))
+        .with_stop(true)],
     );
     assert!(tree.set_focus_in(root, leaf));
     tree.enable_routing_trace(true);
@@ -163,14 +163,14 @@ fn capture_rule_attributes_pointer_wheel_and_key_to_the_intercepting_control() {
         let [route] = trace.entries() else {
             panic!("expected one intercepted route");
         };
-        assert_eq!(route.event, kind);
-        assert_eq!(route.hit_target, Some(leaf));
-        assert_eq!(route.hit_path, [leaf, control, root]);
-        assert_eq!(route.final_target, Some(control));
-        assert_eq!(route.blocked_by, Some(control));
-        assert_eq!(route.reason, RoutingReason::Capture);
-        assert_eq!(route.outcome, RoutingOutcome::Blocked);
-        assert!(route.scroll_candidates.is_empty());
+        assert_eq!(route.event(), kind);
+        assert_eq!(route.hit_target(), Some(leaf));
+        assert_eq!(route.hit_path(), [leaf, control, root]);
+        assert_eq!(route.final_target(), Some(control));
+        assert_eq!(route.blocked_by(), Some(control));
+        assert_eq!(route.reason(), RoutingReason::Capture);
+        assert_eq!(route.outcome(), RoutingOutcome::Blocked);
+        assert!(route.scroll_candidates().is_empty());
     }
 
     tree.set_capture_rules(control, &[]);
@@ -184,12 +184,12 @@ fn capture_rule_attributes_pointer_wheel_and_key_to_the_intercepting_control() {
     let [route] = trace.entries() else {
         panic!("expected one controller key route");
     };
-    assert_eq!(route.event, RoutingEvent::Key);
-    assert_eq!(route.hit_path, [leaf, control, root]);
-    assert_eq!(route.final_target, Some(control));
-    assert_eq!(route.blocked_by, None);
-    assert_eq!(route.reason, RoutingReason::Routed);
-    assert_eq!(route.outcome, RoutingOutcome::Handled);
+    assert_eq!(route.event(), RoutingEvent::Key);
+    assert_eq!(route.hit_path(), [leaf, control, root]);
+    assert_eq!(route.final_target(), Some(control));
+    assert_eq!(route.blocked_by(), None);
+    assert_eq!(route.reason(), RoutingReason::Routed);
+    assert_eq!(route.outcome(), RoutingOutcome::Handled);
 }
 
 #[test]
@@ -220,13 +220,13 @@ fn focus_trace_keeps_the_rejected_request_path_and_retained_modal_focus() {
     let [route] = trace.entries() else {
         panic!("expected one focus route");
     };
-    assert_eq!(route.event, RoutingEvent::Focus(FocusCause::Programmatic));
-    assert_eq!(route.hit_target, Some(outside));
-    assert_eq!(route.hit_path, [outside, underlay, root]);
-    assert_eq!(route.final_target, Some(inside));
-    assert_eq!(route.blocked_by, Some(modal));
-    assert_eq!(route.reason, RoutingReason::ModalTrap);
-    assert_eq!(route.outcome, RoutingOutcome::Blocked);
+    assert_eq!(route.event(), RoutingEvent::Focus(FocusCause::Programmatic));
+    assert_eq!(route.hit_target(), Some(outside));
+    assert_eq!(route.hit_path(), [outside, underlay, root]);
+    assert_eq!(route.final_target(), Some(inside));
+    assert_eq!(route.blocked_by(), Some(modal));
+    assert_eq!(route.reason(), RoutingReason::ModalTrap);
+    assert_eq!(route.outcome(), RoutingOutcome::Blocked);
 }
 
 #[test]
@@ -286,32 +286,32 @@ fn keyboard_paging_traces_zero_overflow_then_actual_scroller_and_its_block() {
         let [route] = trace.entries() else {
             panic!("expected one key route");
         };
-        assert_eq!(route.event, RoutingEvent::Key);
-        assert_eq!(route.hit_target, Some(item));
-        assert_eq!(route.hit_path, [item, inner, content, root]);
+        assert_eq!(route.event(), RoutingEvent::Key);
+        assert_eq!(route.hit_target(), Some(item));
+        assert_eq!(route.hit_path(), [item, inner, content, root]);
         assert_eq!(
-            route.scroll_candidates,
+            route.scroll_candidates(),
             [
-                ScrollCandidate {
-                    hit: inner,
-                    scroll_target: inner,
-                    scroll_limit: [0.0; 2],
-                    overscroll_behavior: OverscrollBehavior::Contain,
-                    axes: [None, Some(ScrollDecision::Chained)],
-                },
-                ScrollCandidate {
-                    hit: root,
-                    scroll_target: root,
-                    scroll_limit: [0.0, 100.0],
-                    overscroll_behavior: OverscrollBehavior::Contain,
-                    axes: [None, Some(decision)],
-                },
+                ScrollCandidate::new(
+                    inner,
+                    inner,
+                    [0.0; 2],
+                    OverscrollBehavior::Contain,
+                    [None, Some(ScrollDecision::Chained)]
+                ),
+                ScrollCandidate::new(
+                    root,
+                    root,
+                    [0.0, 100.0],
+                    OverscrollBehavior::Contain,
+                    [None, Some(decision)]
+                ),
             ]
         );
-        assert_eq!(route.final_target, Some(root));
-        assert_eq!(route.reason, reason);
-        assert_eq!(route.outcome, outcome);
-        assert_eq!(route.blocked_by, blocked_by);
+        assert_eq!(route.final_target(), Some(root));
+        assert_eq!(route.reason(), reason);
+        assert_eq!(route.outcome(), outcome);
+        assert_eq!(route.blocked_by(), blocked_by);
     }
 }
 
@@ -418,10 +418,10 @@ fn locked_trackpad_only_picks_for_diagnostics_when_trace_is_enabled() {
         panic!("expected one locked trackpad route");
     };
     assert_eq!(
-        route.event,
+        route.event(),
         RoutingEvent::TrackpadScroll(ScrollPhase::Moved)
     );
-    assert_eq!(route.hit_path, [hit, root]);
-    assert_eq!(route.gesture_owner, Some(root));
-    assert_eq!(route.final_target, Some(root));
+    assert_eq!(route.hit_path(), [hit, root]);
+    assert_eq!(route.gesture_owner(), Some(root));
+    assert_eq!(route.final_target(), Some(root));
 }

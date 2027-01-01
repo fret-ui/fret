@@ -14,7 +14,24 @@ use crate::{
 /// Name used to resolve a command-context slot along the captured route.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ContextKey(pub SmolStr);
+pub struct ContextKey(pub(crate) SmolStr);
+
+impl ContextKey {
+    /// Wraps the case-sensitive name without copying it.
+    pub const fn new(name: SmolStr) -> Self {
+        Self(name)
+    }
+
+    /// Borrows the name used for lookup.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Returns the owned name.
+    pub fn into_inner(self) -> SmolStr {
+        self.0
+    }
+}
 
 impl<Str: Into<SmolStr>> From<Str> for ContextKey {
     fn from(key: Str) -> Self {
@@ -47,7 +64,24 @@ pub enum ContextLookup<Value> {
 /// A stable host identity shared by context values that can be used together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ContextDomain(pub SmolStr);
+pub struct ContextDomain(SmolStr);
+
+impl ContextDomain {
+    /// Wraps the case-sensitive name without copying it.
+    pub const fn new(name: SmolStr) -> Self {
+        Self(name)
+    }
+
+    /// Borrows the name used for lookup.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Returns the owned name.
+    pub fn into_inner(self) -> SmolStr {
+        self.0
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum SlotDomain {

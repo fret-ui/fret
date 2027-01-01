@@ -2616,111 +2616,6 @@ FIXED_RECORDS = {
 # Existing public literals are evolution debt. Migrate callers before removing
 # an entry. New public structs must satisfy the stability rule directly.
 EXISTING_LITERAL_SEAMS = {
-    "crates/fret-core/src/input/arena.rs": {
-        "GestureEvent": (
-            "gesture : GestureId, candidate : ArenaCandidateId, owner : OwnerStamp, spec : GestureSpec, "
-            "delivery : GestureDelivery"
-        ),
-        "GestureRegistration": "owner : OwnerStamp, spec : GestureSpec, depth : usize, immediate : bool, strict_tap : bool",
-        "TransferDragHandoff": (
-            "device : InputDeviceId, pointer : PointerId, button : PointerButton, sequence : "
-            "PhysicalSequenceId, seat : SeatId, source : OccupantId, kind : DragKindId, effect : DragEffect"
-        ),
-        "TransferDragIdentity": "key : PointerSequenceKey, seat : SeatId, source : OccupantId",
-    },
-    "crates/fret-core/src/input/capture.rs": {
-        "CaptureRule": "events : CaptureIntercept, action : Option < ActionId >, stop : bool",
-    },
-    "crates/fret-core/src/input/commands/context.rs": {
-        "ContextDomain": "SmolStr",
-        "ContextKey": "SmolStr",
-    },
-    "crates/fret-core/src/input/drag.rs": {
-        "ActiveTransferDrag": (
-            "key : PointerSequenceKey, gesture_id : GestureId, surface : NodeId, over : Option < ( NodeId , "
-            "DropZone ) >, session : & ' a DragSession"
-        ),
-        "DragPreview": "content : DragPreviewContent, offset : [ f32 ; 2 ]",
-        "SpringLoadEvent": (
-            "drag_id : TransferDragIdentity, surface : NodeId, target : OccupantId, opening_generation : "
-            "Option < u64 >"
-        ),
-    },
-    "crates/fret-core/src/input/edits.rs": {
-        "AuthoredEventInput": (
-            "source_kind : ChangeSource, seat : SeatId, surface : SurfaceOrigin, tx : TransactionId, point : "
-            "Option < [ f32 ; 2 ] >, command_context : Option < Arc < CommandContext > >, payload : Option < "
-            "crate :: UiValue >"
-        ),
-        "AuthoredInputRoute": (
-            "surface_generation : Arc < AtomicU64 >, origin_seat : bool, roles : SmallVec < [ Arc < "
-            "InputRoleBinding > ; 2 ] >"
-        ),
-        "EditReceiptDependency": "occupant : OccupantId, tx : TransactionId",
-    },
-    "crates/fret-core/src/input/keymap.rs": {
-        "KeyBinding": (
-            "chord : KeyChord, context : Option < ContextTag >, when : Option < WhenExprId >, action : "
-            "ActionId, args : Option < UiValue >, layer : i32, allow_in_text_input : bool, repeat : bool, "
-            "route : KeyRoutePolicy"
-        ),
-        "PendingKeyChord": (
-            "surface : NodeId, seat : SeatId, domain : Option < & ' a ContextDomain >, strokes : & ' a [ "
-            "KeyStroke ], fallback_action : Option < ActionId >, remaining_seconds : f32"
-        ),
-    },
-    "crates/fret-core/src/input/mod.rs": {
-        "ContextTag": "SmolStr",
-        "CueSpec": "cue : CueId, haptic : HapticKind, param : Option < f32 >",
-        "DragPayload": "kind : DragKindId, handles : DragHandles, effect : DragEffect, text : Option < SmolStr >",
-        "DropDestination": "surface : SurfaceOrigin, target : NodeId, target_identity : u64, zone : DropZone",
-        "DropTarget": "accepts : SmallVec < [ DragKindId ; 2 ] >, zones : DropZones, allow_ui_descendant : bool",
-        "InputContext": (
-            "surface : NodeId, seat : SeatId, device : InputDeviceId, hit_filter : Option < & ' a HitFilter < "
-            "' a > >"
-        ),
-        "InputSample": "event : InputEvent, origin : InputOrigin",
-        "PointerCapture": (
-            "id : PointerId, button : PointerButton, target : NodeId, pointer_lock : bool, cancel_on_escape : "
-            "bool"
-        ),
-        "ScrollSample": (
-            "source : ScrollSourceId, phase : ScrollPhase, delta : [ f32 ; 2 ], point : [ f32 ; 2 ], time_ns "
-            ": u64"
-        ),
-        "ScrollSourceId": "device : InputDeviceId, pointer : PointerId, sequence : PhysicalSequenceId",
-        "SurfaceOrigin": "tree : TreeId, root : NodeId",
-        "UiCue": (
-            "source : NodeId, trigger : CueTrigger, cue : CueId, haptic : HapticKind, source_kind : "
-            "ChangeSource, seat : SeatId, screen_pos : [ f32 ; 2 ], param : Option < f32 >, subframe_offset_s "
-            ": f32"
-        ),
-        "ValueEdit": "mode : EditMode, phase : EditPhase, trigger : CommitPolicy, source_kind : ChangeSource",
-        "WriteBinding": "path : PathId, commit : CommitPolicy",
-    },
-    "crates/fret-core/src/input/pen.rs": {
-        "PenInput": "id : u64, phase : PenPhase, sample : PenSample, coalesced : Arc < [ PenSample ] >",
-        "PenSample": "point : [ f32 ; 2 ], time_ns : u64, dynamics : PenDynamics",
-    },
-    "crates/fret-core/src/input/submenu.rs": {
-        "FloatingHoverRest": (
-            "opening : OpeningId, surface : NodeId, contact : ( InputDeviceId , PointerId ), hit : Option < "
-            "NodeId >, underlay : Option < NodeId >"
-        ),
-    },
-    "crates/fret-core/src/input/trace.rs": {
-        "RoutingTraceEntry": (
-            "event : RoutingEvent, surface : NodeId, seat : SeatId, hit_target : Option < NodeId >, hit_path "
-            ": Vec < NodeId >, skipped_hits : Vec < SkippedHit >, gesture_owner : Option < NodeId >, "
-            "scroll_candidates : Vec < ScrollCandidate >, final_target : Option < NodeId >, outcome : "
-            "RoutingOutcome, blocked_by : Option < NodeId >, reason : RoutingReason"
-        ),
-        "ScrollCandidate": (
-            "hit : NodeId, scroll_target : NodeId, scroll_limit : [ f32 ; 2 ], overscroll_behavior : "
-            "OverscrollBehavior, axes : [ Option < ScrollDecision > ; 2 ]"
-        ),
-        "SkippedHit": "node : NodeId, reason : RoutingReason",
-    },
     "crates/fret-data/src/action_wire.rs": {
         "ActionWireEnvelope": "action : String, payload : ActionWirePayload",
     },
@@ -3013,16 +2908,19 @@ NON_DEFAULTABLE = {
     ),
 }
 
-DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limits",
-                 "Capabilities", "Policy", "Snapshot", "Descriptor", "QuadPaint",
-                 "TexturePaint", "DecorationView", "Params", "Style", "Timing",
-                 "FormatSpec", "Constraint", "Labels", "StaticMetrics", "Sampler",
-                 "Stroke", "StrokeDash", "ParticleInit", "GridSection", "SourceEditBatch",
-                 "Budget", "GoldenTolerance", "MatrixConfig", "StepOracles", "ViewportGesturePolicy",
-                 "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
-                 "Animation", "Placement", "ContainerQueryScope", "TextureResource",
-                 "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke",
-                 "ThemedBackground")
+DEFAULT_SEAM_SUFFIXES = (
+    "Options", "Config", "Settings", "Decoration", "Tokens", "Limits",
+    "Capabilities", "Policy", "Snapshot", "Descriptor", "QuadPaint",
+    "TexturePaint", "DecorationView", "Params", "Style", "Timing",
+    "FormatSpec", "Constraint", "Labels", "StaticMetrics", "Sampler",
+    "Stroke", "StrokeDash", "ParticleInit", "GridSection", "SourceEditBatch",
+    "Budget", "GoldenTolerance", "MatrixConfig", "StepOracles", "ViewportGesturePolicy",
+    "FocusRecovery", "FocusScope", "NavNeighbors", "PresentationUpdate",
+    "Animation", "Placement", "ContainerQueryScope", "TextureResource",
+    "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke", "ThemedBackground",
+)
+# Match individual names exactly so unrelated records such as BlockDropTarget stay independent.
+DEFAULT_SEAMS = (*DEFAULT_SEAM_SUFFIXES, "DropTarget")
 
 
 def check_public_structs(
@@ -3033,7 +2931,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 125),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 90),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:
@@ -3059,7 +2957,8 @@ def check_public_structs(
             name = "::".join(qualified)
             if ["non_exhaustive"] in attrs:
                 default = any(attr[:2] == ["derive", "("] and "Default" in attr for attr in attrs)
-                if (name.endswith(DEFAULT_SEAMS) and not default and qualified not in defaults
+                if ((qualified[-1] in DEFAULT_SEAMS or name.endswith(DEFAULT_SEAM_SUFFIXES))
+                        and not default and qualified not in defaults
                         and NON_DEFAULTABLE.get((key, name)) != fields):
                     errors.append(f"{key}:{line}: {name} needs Default for downstream configuration")
                 continue

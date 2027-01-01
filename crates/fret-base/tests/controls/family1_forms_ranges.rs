@@ -390,7 +390,7 @@ fn check_scrub(pointer: PointerId, surface: &str, ops: &[UiOp]) -> Result<(), &'
         if ui
             .tree
             .pointer_capture(pointer)
-            .is_some_and(|capture| capture.pointer_lock)
+            .is_some_and(|capture| capture.pointer_lock())
             != (scrubbing && pointer == PointerId::Mouse)
         {
             return Err("pointer lock disagrees with scrub state or device");
@@ -471,13 +471,11 @@ fn number_press_blocks_steps_and_leaves_a_replacement_capture_intact() {
     let grip = ui.node("grip");
     assert!(
         ui.tree
-            .capture_pointer(CaptureRequest::controller_edit(PointerCapture {
-                id: pointer,
-                target: grip,
-                button: PointerButton::Primary,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            }))
+            .capture_pointer(CaptureRequest::controller_edit(PointerCapture::new(
+                pointer,
+                PointerButton::Primary,
+                grip
+            )))
     );
     let replacement = ui.tree.controller_capture_token(pointer).unwrap();
     assert_ne!(replacement, token);
@@ -681,7 +679,7 @@ fn only_a_short_handle_press_enters_edit_and_selects_all() {
         [point[0], point[1] + vertical],
     );
     assert!(ui.state("number").edit_key().is_none());
-    assert!(!ui.tree.pointer_capture(pointer).unwrap().pointer_lock);
+    assert!(!ui.tree.pointer_capture(pointer).unwrap().pointer_lock());
     ui.pointer(PointerPhase::Move([0.0, -vertical]), pointer, point);
     ui.pointer(PointerPhase::Up(button), pointer, point);
     let entry = ui.node("entry");
@@ -952,7 +950,7 @@ fn form_blur_reset_and_disabled_draft_use_current_membership() {
         .mount
         .write_binding(ui.node("title"), "value")
         .unwrap()
-        .path;
+        .path();
     assert_eq!(ui.store.get(title), Some(&UiValue::from("Origin")));
     assert!(ui.tree.pending_actions().is_empty());
     ui.replace_text("title", "Origin");
@@ -1065,7 +1063,7 @@ export component Main() {
         .mount
         .write_binding(ui.node("field"), "value")
         .unwrap()
-        .path;
+        .path();
     ui.set_path(title, "Loaded".into());
     assert_eq!(ui.tree.state_attr(ui.node("field"), "data-dirty"), None);
     assert_eq!(
@@ -1455,7 +1453,7 @@ fn ranges_pick_editable_thumb_restore_split_and_retire_old_viewport() {
         point,
     );
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         ui.node("high")
     );
     ui.pointer(
@@ -1634,7 +1632,7 @@ export component Main() {
         point,
     );
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         ui.node("low")
     );
     ui.pointer(
@@ -1644,7 +1642,7 @@ export component Main() {
     );
     assert_eq!(ui.tree.focused(), Some(ui.node("low")));
     assert_eq!(
-        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        ui.tree.pointer_capture(PointerId::Mouse).unwrap().target(),
         ui.node("high")
     );
     assert!(ui.state("slider").edit_key().is_some());

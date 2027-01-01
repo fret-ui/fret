@@ -308,15 +308,13 @@ impl BaseRuntime {
                 .into_iter()
                 .collect(),
             ));
-            let input = fret_core::input::AuthoredEventInput {
-                payload: Some(payload),
-                source_kind: ChangeSource::Keyboard,
-                seat: rename.seat,
-                surface: tree.surface_origin(rename.surface),
-                tx: TransactionId::allocate(),
-                point: None,
-                command_context: None,
-            };
+            let input = fret_core::input::AuthoredEventInput::new(
+                ChangeSource::Keyboard,
+                rename.seat,
+                tree.surface_origin(rename.surface),
+                TransactionId::allocate(),
+            )
+            .with_payload(Some(payload));
             route.dispatch(
                 tree,
                 control.root,

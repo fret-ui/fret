@@ -858,8 +858,8 @@ export component Main() { Wrapper &editor(value <=> target using .enter) }
         .unwrap();
     let editor = mount.named_node("editor").unwrap();
     let route = mount.node_write_binding(editor, "value").unwrap();
-    assert_eq!(route.commit, CommitPolicy::Enter);
-    assert_eq!(route.path, target);
+    assert_eq!(route.commit(), CommitPolicy::Enter);
+    assert_eq!(route.path(), target);
     assert_eq!(text(&tree, editor), "caller");
 }
 
@@ -909,7 +909,7 @@ component Receiver(inout value: Number?) { slider(value <=> value) { row @wire(h
     .unwrap();
     let editor = mount.named_node("editor").unwrap();
     assert_eq!(
-        mount.node_write_binding(editor, "value").unwrap().path,
+        mount.node_write_binding(editor, "value").unwrap().path(),
         target
     );
     assert_eq!(store.get(target), Some(&UiValue::Null));
@@ -975,7 +975,7 @@ export component Main() {
         stack.extend_from_slice(tree.children(id));
     }
     let ctrl = ctrl.unwrap();
-    let open_path = mount.node_write_binding(ctrl, "open").unwrap().path;
+    let open_path = mount.node_write_binding(ctrl, "open").unwrap().path();
     assert!(store.set(open_path, true.into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
@@ -1091,7 +1091,10 @@ export component Controlled() {
             )
             .unwrap();
         let ctrl = find_ctrl(&tree, mount.root());
-        assert_eq!(mount.node_write_binding(ctrl, "open").unwrap().path, shown);
+        assert_eq!(
+            mount.node_write_binding(ctrl, "open").unwrap().path(),
+            shown
+        );
         assert_eq!(
             mount.active_property(&store, ctrl, "open"),
             Some(&UiValue::Bool(false))

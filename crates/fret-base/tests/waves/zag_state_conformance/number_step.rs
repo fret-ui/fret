@@ -198,7 +198,7 @@ fn number_buttons_step_on_down_and_quick_release_adds_no_step() {
             assert_eq!(value(&scene), next);
             assert_eq!(scene.wake(100).deadline_ns(), Some(500_000_000));
             assert_eq!(
-                scene.tree.pointer_capture(pointer).unwrap().target,
+                scene.tree.pointer_capture(pointer).unwrap().target(),
                 scene.node(button)
             );
             scene.advance_to(499);
@@ -328,7 +328,11 @@ fn number_repeat_survives_local_path_settlement_and_clock_rebase() {
     let mut scene = number_scene("value <=> local_count");
     down(&mut scene, "increase");
     assert_eq!(
-        scene.tree.pointer_capture(PointerId::Mouse).unwrap().target,
+        scene
+            .tree
+            .pointer_capture(PointerId::Mouse)
+            .unwrap()
+            .target(),
         scene.node("increase")
     );
     assert!(scene.actions().is_empty());

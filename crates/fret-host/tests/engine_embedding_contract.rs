@@ -231,13 +231,11 @@ fn reload_retires_drag_capture_and_native_lock_before_late_release() {
     }
     assert_eq!(tree.drag_session().unwrap().pointer(), touch);
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: camera,
-            button,
-            pointer_lock: true,
-            cancel_on_escape: true
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, button, camera)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     patch_blueprint(

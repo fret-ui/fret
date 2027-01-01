@@ -551,10 +551,7 @@ export component Main() { text_input &field(value <=> width) }"#;
         field,
         &[(
             "value".into(),
-            WriteBinding {
-                path: width.id(),
-                commit: CommitPolicy::Session,
-            },
+            WriteBinding::new(width.id(), CommitPolicy::Session),
         )],
     );
     tree.set_focus(Some(field));

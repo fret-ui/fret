@@ -358,11 +358,11 @@ impl<A: HostApp> Driver<A> {
                         .session
                         .drag
                         .native
-                        .instant_at(scroll_sample.sample.time_ns)
+                        .instant_at(scroll_sample.sample.time_ns())
                 {
                     window
                         .trackpad
-                        .retire_source(scroll_sample.sample.source, now);
+                        .retire_source(scroll_sample.sample.source(), now);
                 }
             }
             if repaint {

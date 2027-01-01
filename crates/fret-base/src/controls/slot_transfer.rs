@@ -256,15 +256,14 @@ impl ActivePick {
             owner,
             origin,
             &EventKind::named("cancel"),
-            AuthoredEventInput {
-                payload: Some(self.source.key.to_value()),
-                source_kind: source,
+            AuthoredEventInput::new(
+                source,
                 seat,
-                surface: tree.surface_origin(self.surface),
-                tx: TransactionId::allocate(),
-                point: None,
-                command_context,
-            },
+                tree.surface_origin(self.surface),
+                TransactionId::allocate(),
+            )
+            .with_payload(Some(self.source.key.to_value()))
+            .with_command_context(command_context),
         );
     }
 }

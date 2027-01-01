@@ -148,7 +148,7 @@ pub fn dispatch_cleanup(
         .or(device)
         .unwrap_or_default();
     let context = tree.input_context(root, event, device, None);
-    if seat.seat != context.seat || !tree.is_seat_stamp_live(seat) {
+    if seat.seat != context.seat() || !tree.is_seat_stamp_live(seat) {
         return InputResponse::default().with(|response| response.suppressed = true);
     }
     if let InputEvent::KeyUp { stroke } = event {
@@ -185,10 +185,7 @@ pub fn dispatch_cleanup(
     } else {
         tree.dispatch_input_with_context(
             context,
-            InputSample {
-                event: event.clone(),
-                origin,
-            },
+            InputSample::new(event.clone(), origin),
             None,
             None,
             press,
@@ -254,7 +251,7 @@ pub fn dispatch_input_with_files(
 ) -> InputResponse {
     note_touch(active_touches, event, origin);
     let before = if let Some(scroll) = scroll {
-        controls.capture_input_for_device(tree, event, origin, scroll.sample.source.device)
+        controls.capture_input_for_device(tree, event, origin, scroll.sample.source().device())
     } else {
         controls.capture_input_with_sequence(tree, event, origin, pointer)
     };

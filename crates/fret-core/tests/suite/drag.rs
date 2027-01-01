@@ -5,10 +5,9 @@ use fret_core::input::{
     KeyStroke, PointerPhase,
 };
 use fret_core::{
-    ActionId, ChangeSource, CueId, CueTrigger, EventKind, HapticKind, InputDeviceId, InputEvent,
-    InputResponse, NodeId, NodeKind, NodeStyle, PhysicalSequenceId, PointerButton,
-    PointerDispatchOptions, PointerFilter, PointerId, PointerSequenceKey, PseudoState, SeatId,
-    UiAction, UiTree,
+    ActionId, ChangeSource, CueId, CueTrigger, EventKind, InputDeviceId, InputEvent, InputResponse,
+    NodeId, NodeKind, NodeStyle, PhysicalSequenceId, PointerButton, PointerDispatchOptions,
+    PointerFilter, PointerId, PointerSequenceKey, PseudoState, SeatId, UiAction, UiTree,
 };
 use fret_render::{Rect, TextureId, UvRect};
 
@@ -16,10 +15,7 @@ const KIND: DragKindId = DragKindId(7);
 const POINTER: PointerId = PointerId::Pen(3);
 
 fn payload() -> DragPayload {
-    DragPayload {
-        text: Some("Row".into()),
-        ..DragPayload::new(KIND, 42)
-    }
+    DragPayload::new(KIND, 42).with_text(Some("Row".into()))
 }
 
 fn surface() -> (UiTree, NodeId) {
@@ -49,11 +45,7 @@ fn fixture() -> (UiTree, NodeId, NodeId, NodeId) {
     tree.set_drag_source(source, Some(payload()));
     tree.set_drop_target(
         target,
-        Some(DropTarget {
-            accepts: [KIND].into_iter().collect(),
-            zones: DropZones::Vertical,
-            allow_ui_descendant: false,
-        }),
+        Some(DropTarget::new(KIND).with_zones(DropZones::Vertical)),
     );
     (tree, root, source, target)
 }
@@ -94,13 +86,13 @@ fn concurrent_transfers_keep_hover_effect_and_recycling_keyed() {
     let over = |tree: &UiTree| {
         tree.active_transfer_drags()
             .map(|transfer| {
-                assert_eq!(transfer.surface, root);
-                assert_eq!(transfer.session.source(), source);
+                assert_eq!(transfer.surface(), root);
+                assert_eq!(transfer.session().source(), source);
                 assert_eq!(
-                    tree.gesture_arena().active_id(transfer.key),
-                    Some(transfer.gesture_id)
+                    tree.gesture_arena().active_id(transfer.key()),
+                    Some(transfer.gesture_id())
                 );
-                (transfer.key, transfer.over.map(|hit| hit.0))
+                (transfer.key(), transfer.over().map(|hit| hit.0))
             })
             .collect::<Vec<_>>()
     };
@@ -111,11 +103,11 @@ fn concurrent_transfers_keep_hover_effect_and_recycling_keyed() {
     assert!(tree.take_transfer_drag(key(30)).is_none());
     assert!(tree.set_transfer_drag_effect_override(second, Some(fret_core::DragEffect::Copy)));
     assert_eq!(
-        tree.transfer_drag(first).unwrap().payload().effect,
+        tree.transfer_drag(first).unwrap().payload().effect(),
         fret_core::DragEffect::Move
     );
     assert_eq!(
-        tree.transfer_drag(second).unwrap().payload().effect,
+        tree.transfer_drag(second).unwrap().payload().effect(),
         fret_core::DragEffect::Copy
     );
 
@@ -200,11 +192,7 @@ fn transfer_handoff_keeps_the_button_and_seat_and_checks_the_drop_rule_before_pu
     receiver.set_cue(
         target,
         CueTrigger::Drop,
-        Some(CueSpec {
-            cue: CueId("drop".into()),
-            haptic: HapticKind::None,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("drop".into()))),
     );
     let allow = Arc::new(AtomicBool::new(true));
     let validate = allow.clone();
@@ -218,9 +206,18 @@ fn transfer_handoff_keeps_the_button_and_seat_and_checks_the_drop_rule_before_pu
     ));
     let (handoff, session) = origin.take_transfer_drag(key).unwrap();
     assert_eq!(handoff.key(), key);
-    assert_eq!(handoff.seat, seat);
-    let mut wrong = handoff;
-    wrong.button = PointerButton::Primary;
+    assert_eq!(handoff.seat(), seat);
+    let identity = handoff.identity();
+    assert_eq!(
+        fret_core::TransferDragHandoff::new(identity, handoff.kind(), handoff.effect()),
+        handoff
+    );
+    assert_eq!(
+        handoff.with_effect(fret_core::DragEffect::Link).identity(),
+        identity
+    );
+    let wrong = handoff.with_button(PointerButton::Primary);
+    assert_ne!(wrong.identity(), identity);
     let session = receiver
         .resume_transfer_drag(surface, wrong, session, point)
         .unwrap_err();
@@ -234,7 +231,7 @@ fn transfer_handoff_keeps_the_button_and_seat_and_checks_the_drop_rule_before_pu
             .active_transfer_drags()
             .next()
             .unwrap()
-            .over
+            .over()
             .map(|hit| hit.0),
         Some(target)
     );
@@ -243,7 +240,7 @@ fn transfer_handoff_keeps_the_button_and_seat_and_checks_the_drop_rule_before_pu
             .dispatch_transfer_drag(
                 surface,
                 key,
-                PointerPhase::Up(wrong.button),
+                PointerPhase::Up(wrong.button()),
                 point,
                 Default::default()
             )
@@ -283,7 +280,7 @@ fn transfer_handoff_keeps_the_button_and_seat_and_checks_the_drop_rule_before_pu
     assert!(
         matches!(receiver.pending_actions(), [UiAction::DragDrop { .. }, UiAction::Trigger { action: ActionId(6), seat: actual, .. }] if *actual == seat)
     );
-    assert!(matches!(receiver.drain_cues().next(), Some(cue) if cue.seat == seat));
+    assert!(matches!(receiver.drain_cues().next(), Some(cue) if cue.seat() == seat));
     assert!(
         matches!(origin.drain_actions().collect::<Vec<_>>().as_slice(),
         [UiAction::DragEnd { .. }, UiAction::Trigger { action: ActionId(5), seat: actual, .. }] if *actual == seat)
@@ -554,13 +551,10 @@ fn unrelated_surface_input_does_not_disrupt_a_drag_or_capture() {
     assert!(tree.pseudo_state(source).contains(PseudoState::HOVERED));
     assert!(!tree.pseudo_state(target).contains(PseudoState::HOVERED));
 
-    let spec = fret_core::input::PointerCapture {
-        id: PointerId::Mouse,
-        target: other_item,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
+    let spec =
+        fret_core::input::PointerCapture::new(PointerId::Mouse, PointerButton::Primary, other_item)
+            .with_pointer_lock(true)
+            .with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(spec)));
     let _ = tree.dispatch(other, InputEvent::WindowFocus(false), Default::default());
     assert!(tree.pointer_capture(PointerId::Mouse).is_none());
@@ -587,15 +581,7 @@ fn pointer_drag_routes_through_the_preview_and_emits_a_reparent_command() {
         (source, CueTrigger::DragStart, "pick"),
         (target, CueTrigger::Drop, "place"),
     ] {
-        tree.set_cue(
-            node,
-            trigger,
-            Some(CueSpec {
-                cue: CueId(sound.into()),
-                haptic: Default::default(),
-                param: None,
-            }),
-        );
+        tree.set_cue(node, trigger, Some(CueSpec::new(CueId(sound.into()))));
     }
     down(&mut tree, root);
     motion(&mut tree, root, 9.0, 5.0);
@@ -613,14 +599,7 @@ fn pointer_drag_routes_through_the_preview_and_emits_a_reparent_command() {
     ));
     assert!(tree.drain_cues().next().is_none());
 
-    tree.set_drop_target(
-        label,
-        Some(DropTarget {
-            accepts: [DragKindId(99)].into_iter().collect(),
-            zones: DropZones::Inside,
-            allow_ui_descendant: false,
-        }),
-    );
+    tree.set_drop_target(label, Some(DropTarget::new(DragKindId(99))));
     down(&mut tree, root);
     let moved = motion(&mut tree, root, 75.0, 5.0);
     assert_eq!(
@@ -670,7 +649,7 @@ fn pointer_drag_routes_through_the_preview_and_emits_a_reparent_command() {
     let cues = tree.drain_cues().collect::<Vec<_>>();
     assert_eq!(
         cues.iter()
-            .map(|cue| (cue.source, cue.trigger, cue.seat, cue.screen_pos))
+            .map(|cue| (cue.source(), cue.trigger(), cue.seat(), cue.screen_pos()))
             .collect::<Vec<_>>(),
         [
             (source, CueTrigger::DragStart, SeatId::PRIMARY, [75.0, 5.0]),
@@ -717,11 +696,7 @@ fn transferred_drag_accepts_a_target_with_the_same_node_id() {
     let (mut receiver, destination) = surface();
     let target = child(&mut receiver, destination, 70.0);
     assert_eq!(source, target);
-    let drop = DropTarget {
-        accepts: [DragKindId(99), KIND].into_iter().collect(),
-        zones: DropZones::Inside,
-        allow_ui_descendant: false,
-    };
+    let drop = DropTarget::from_kinds([DragKindId(99), KIND].into_iter().collect());
     origin.set_drop_target(source, Some(drop.clone()));
     receiver.set_drop_target(target, Some(drop));
 
@@ -978,11 +953,7 @@ fn drop_routing_skips_disabled_children_but_respects_the_bubble_boundary() {
         if accepts {
             tree.set_drop_target(
                 label,
-                Some(DropTarget {
-                    accepts: [KIND].into_iter().collect(),
-                    zones: DropZones::Vertical,
-                    allow_ui_descendant: false,
-                }),
+                Some(DropTarget::new(KIND).with_zones(DropZones::Vertical)),
             );
         }
         assert_eq!(tree.hit_test(root, [80.0, 45.0]), Some(label));
@@ -1098,13 +1069,12 @@ fn modifiers_and_host_override_keep_ordered_handles_on_drop_and_end() {
     use fret_core::{DragEffect, Modifiers};
 
     let (mut tree, root, source, target) = fixture();
-    assert_eq!(DragPayload::new(KIND, 42).effect, DragEffect::Move);
-    let mut payload = DragPayload::with_handles(KIND, [u64::MAX, 8, 42]);
-    payload.effect = DragEffect::Link;
+    assert_eq!(DragPayload::new(KIND, 42).effect(), DragEffect::Move);
+    let payload = DragPayload::with_handles(KIND, [u64::MAX, 8, 42]).with_effect(DragEffect::Link);
     tree.set_drag_source(source, Some(payload));
     down(&mut tree, root);
     motion(&mut tree, root, 75.0, 35.0);
-    let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect;
+    let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect();
     assert_eq!(effect(&tree), DragEffect::Link);
     tree.set_input_modifiers(Modifiers {
         ctrl: true,
@@ -1131,7 +1101,7 @@ fn modifiers_and_host_override_keep_ordered_handles_on_drop_and_end() {
         UiAction::DragDrop { target: hit, payload: dropped, .. },
         UiAction::DragEnd { source: from, payload: ended, .. },
     ] if *hit == target && *from == source && dropped == ended
-        && dropped.handles.as_slice() == [u64::MAX, 8, 42] && dropped.effect == DragEffect::Copy));
+        && dropped.handles().as_slice() == [u64::MAX, 8, 42] && dropped.effect() == DragEffect::Copy));
 }
 
 #[test]
@@ -1162,7 +1132,7 @@ fn moving_a_keyboard_to_another_seat_refreshes_a_mouse_drag_before_drop() {
         mouse,
         PointerPhase::Move([70.0, 30.0]).at(PointerId::Mouse, point),
     );
-    let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect;
+    let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect();
     assert_eq!(effect(&tree), DragEffect::Move);
     send(
         &mut tree,
@@ -1192,7 +1162,7 @@ fn moving_a_keyboard_to_another_seat_refreshes_a_mouse_drag_before_drop() {
     assert!(matches!(tree.pending_actions(), [
         UiAction::DragDrop { target: hit, payload: dropped, .. },
         UiAction::DragEnd { source: from, payload: ended, .. },
-    ] if *hit == target && *from == source && dropped == ended && dropped.effect == DragEffect::Move));
+    ] if *hit == target && *from == source && dropped == ended && dropped.effect() == DragEffect::Move));
 }
 
 #[test]
@@ -1227,13 +1197,13 @@ fn cross_surface_transfer_keeps_modifiers_until_explicitly_updated() {
             .take_transfer_drag(origin.drag_session().unwrap().pointer_sequence())
             .map(|(_, session)| session)
             .unwrap();
-        assert_eq!(session.payload().effect, expected);
+        assert_eq!(session.payload().effect(), expected);
 
         let (mut receiver, receiving_root, _, _) = fixture();
         receiver
             .resume_transfer_drag(receiving_root, session.handoff(), session, [75.0, 5.0])
             .unwrap();
-        let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect;
+        let effect = |tree: &UiTree| tree.drag_session().unwrap().payload().effect();
         assert_eq!(effect(&receiver), expected);
         let key = receiver.drag_session().unwrap().pointer_sequence();
         assert!(receiver.set_transfer_drag_effect_override(key, Some(DragEffect::Move)));
@@ -1251,10 +1221,7 @@ fn descendant_opt_in_still_requires_host_drop_policy() {
         let descendant = child(&mut tree, source, 20.0);
         tree.set_drop_target(
             descendant,
-            Some(DropTarget {
-                allow_ui_descendant,
-                ..DropTarget::new(KIND)
-            }),
+            Some(DropTarget::new(KIND).with_allow_ui_descendant(allow_ui_descendant)),
         );
         let allowed = |_: &UiTree, from, target, _: &DragPayload, _| {
             assert_eq!((from, target), (Some(source), descendant));
@@ -1892,8 +1859,8 @@ fn spring_load_requires_a_live_drag_and_delivers_once_per_dwell() {
     assert_eq!(tree.take_spring_load(root), None);
     tick(&mut tree, 75);
     let event = tree.take_spring_load(root).unwrap();
-    assert_eq!(event.drag_id, drag_id);
-    assert_eq!(event.target, tree.occupant_id(target).unwrap());
+    assert_eq!(event.drag_id(), drag_id);
+    assert_eq!(event.target(), tree.occupant_id(target).unwrap());
     assert_eq!(wake(&tree), None);
     let _ = move_drag(&mut tree, over);
     tick(&mut tree, 100);

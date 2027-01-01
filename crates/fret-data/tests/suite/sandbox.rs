@@ -122,12 +122,12 @@ fn app_and_mod_share_a_tree_with_separate_authority() {
     assert!(tree.edit_bound_value(
         editor,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute("Local edit".into()),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: ChangeSource::Keyboard,
-        }
+        ValueEdit::new(
+            EditMode::Absolute("Local edit".into()),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            ChangeSource::Keyboard
+        )
     ));
     assert_eq!(
         store.publish_frame(&mut tree, []).unwrap().actions().len(),

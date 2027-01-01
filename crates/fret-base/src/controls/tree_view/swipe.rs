@@ -202,11 +202,14 @@ impl BaseRuntime {
             }
             _ => return false,
         };
-        let Some(capture) = input.capture_before.filter(|capture| capture.id == pointer) else {
+        let Some(capture) = input
+            .capture_before
+            .filter(|capture| capture.id() == pointer)
+        else {
             return false;
         };
         let Some(owner) = self
-            .part_owner(capture.target)
+            .part_owner(capture.target())
             .filter(|owner| owner.part == TOGGLE)
         else {
             return false;
@@ -220,7 +223,7 @@ impl BaseRuntime {
         };
         let Some(swipe) = rows.swipe.as_ref().filter(|swipe| {
             swipe.lease.matches_input(input.pointer_route())
-                && swipe.lease.owner().node() == capture.target
+                && swipe.lease.owner().node() == capture.target()
                 && !swipe
                     .lease
                     .is_stale_termination(input.tree, input.pointer_route())

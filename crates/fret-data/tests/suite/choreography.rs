@@ -226,8 +226,8 @@ fn wait_exit_releases_on_the_finite_clock_despite_authored_infinite_animation() 
     assert!(ui.tree.animation_running(steady));
     let cues: Vec<_> = ui.tree.drain_cues().collect();
     assert_eq!(cues.len(), 1);
-    assert_eq!(cues[0].cue.0.as_str(), "motion/arrival");
-    assert_eq!((cues[0].source_kind, cues[0].seat), origin);
+    assert_eq!(cues[0].cue().0.as_str(), "motion/arrival");
+    assert_eq!((cues[0].source_kind(), cues[0].seat()), origin);
     ui.frame(3, 0.5);
     assert!(ui.tree.drain_cues().next().is_none());
     ui.frame(4, 0.1);
@@ -251,7 +251,7 @@ fn wait_exit_with_only_an_infinite_animation_opens_at_commit() {
     assert!(ui.tree.kind(old).is_none());
     assert!(ui.tree.animation_running(steady));
     assert_eq!(
-        ui.tree.drain_cues().next().unwrap().cue.0.as_str(),
+        ui.tree.drain_cues().next().unwrap().cue().0.as_str(),
         "motion/arrival"
     );
     ui.frame(2, 0.1);
@@ -273,7 +273,7 @@ fn an_enum_expression_observes_the_selected_case_without_retriggering() {
         let new = ui.node("new");
         assert!((0.24..0.26).contains(&ui.opacity(new)));
         assert_eq!(
-            ui.tree.drain_cues().next().unwrap().cue.0.as_str(),
+            ui.tree.drain_cues().next().unwrap().cue().0.as_str(),
             "motion/arrival"
         );
         ui.mode("Third");
@@ -297,7 +297,7 @@ fn interrupt_blends_from_live_sample_and_reduced_motion_settles() {
     ui.mode("Third");
     ui.mount.flush(&mut ui.tree, &mut ui.store).unwrap();
     assert_eq!(ui.opacity(new), sampled);
-    let cues: Vec<_> = ui.tree.drain_cues().map(|cue| cue.cue.0).collect();
+    let cues: Vec<_> = ui.tree.drain_cues().map(|cue| cue.into_cue().0).collect();
     assert_eq!(cues, ["motion/interruption"]);
     ui.tree.set_reduced_motion(true);
     ui.frame(3, 0.5);
@@ -384,7 +384,7 @@ fn choreography_delay_wakes_for_the_next_marker_and_then_for_interpolation() {
         }
     );
     assert_eq!(
-        ui.tree.drain_cues().next().unwrap().cue.0.as_str(),
+        ui.tree.drain_cues().next().unwrap().cue().0.as_str(),
         "motion/arrival"
     );
     ui.tree.sample_frame_time(now + 500_000_000);
@@ -459,8 +459,8 @@ fn choreography_cue_uses_the_clock_of_the_playing_epoch() {
         WakeDemand::ContinuousFrame
     );
     let cue = tree.drain_cues().next().unwrap();
-    assert_eq!(cue.cue.0.as_str(), "motion/arrival");
-    assert_eq!(cue.subframe_offset_s, 0.5);
+    assert_eq!(cue.cue().0.as_str(), "motion/arrival");
+    assert_eq!(cue.subframe_offset_s(), 0.5);
 
     let card = mount.named_node("card").unwrap();
     for epoch in 4..18 {
@@ -577,7 +577,10 @@ fn marker_only_exit_holds_wait_exit_until_its_last_crossing() {
         matches!(actions.as_slice(), [UiAction::Trigger { source, action, .. }]
         if *source == old && ui.store.action_interner().resolve(*action) == Some("finished"))
     );
-    assert_eq!(ui.tree.drain_cues().next().unwrap().cue.0, "motion/arrival");
+    assert_eq!(
+        ui.tree.drain_cues().next().unwrap().cue().0,
+        "motion/arrival"
+    );
 }
 
 #[test]
@@ -646,7 +649,7 @@ fn overlap_keeps_the_outgoing_pose_only_for_its_finite_lease() {
     assert_eq!(ui.opacity(old), 0.0);
     assert!((0.30..0.33).contains(&ui.opacity(ui.node("new"))));
     assert_eq!(
-        ui.tree.drain_cues().next().unwrap().cue.0.as_str(),
+        ui.tree.drain_cues().next().unwrap().cue().0.as_str(),
         "motion/arrival"
     );
     ui.frame(3, 0.19);
@@ -682,7 +685,7 @@ fn failed_reload_preserves_the_running_epoch_and_its_pending_cue() {
     ui.frame(3, 0.26);
     assert!((0.89..0.91).contains(&ui.opacity(new)));
     assert_eq!(
-        ui.tree.drain_cues().next().unwrap().cue.0.as_str(),
+        ui.tree.drain_cues().next().unwrap().cue().0.as_str(),
         "motion/late"
     );
 }
@@ -789,15 +792,15 @@ export component Main() {
     assert!((0.06..0.07).contains(&ui.opacity(new)));
     let arrival: Vec<_> = ui.tree.drain_cues().collect();
     assert_eq!(arrival.len(), 1);
-    assert_eq!(arrival[0].cue.0, "motion/arrival");
-    assert_eq!((arrival[0].source_kind, arrival[0].seat), origin);
+    assert_eq!(arrival[0].cue().0, "motion/arrival");
+    assert_eq!((arrival[0].source_kind(), arrival[0].seat()), origin);
 
     ui.frame(4, 0.4);
     assert_eq!(ui.opacity(new), 0.25);
     let cues: Vec<_> = ui.tree.drain_cues().collect();
     assert_eq!(cues.len(), 1);
-    assert_eq!(cues[0].cue.0, "motion/late");
-    assert_eq!((cues[0].source_kind, cues[0].seat), origin);
+    assert_eq!(cues[0].cue().0, "motion/late");
+    assert_eq!((cues[0].source_kind(), cues[0].seat()), origin);
     assert!(
         matches!(ui.tree.drain_actions().next(), Some(UiAction::Trigger { source, action, source_kind, seat, .. })
         if source == new && ui.store.action_interner().resolve(action) == Some("finished") && (source_kind, seat) == origin)
@@ -840,7 +843,7 @@ fn reload_retires_changed_choreography_declarations_and_edges() {
 
         ui.mode("Third");
         ui.mount.flush(&mut ui.tree, &mut ui.store).unwrap();
-        let cues: Vec<_> = ui.tree.drain_cues().map(|cue| cue.cue.0).collect();
+        let cues: Vec<_> = ui.tree.drain_cues().map(|cue| cue.into_cue().0).collect();
         assert_eq!(cues, ["motion/interruption"], "edit to {before}");
     }
 }
@@ -905,7 +908,7 @@ fn a_reopened_site_seeds_its_new_generation_from_the_retiring_pose() {
     assert_eq!(reopened, old);
     assert!(!ui.tree.is_exiting_snapshot(old));
     assert_eq!(ui.opacity(reopened), interrupted);
-    let cues: Vec<_> = ui.tree.drain_cues().map(|cue| cue.cue.0).collect();
+    let cues: Vec<_> = ui.tree.drain_cues().map(|cue| cue.into_cue().0).collect();
     assert_eq!(cues, ["motion/interruption"]);
 }
 
@@ -921,12 +924,12 @@ fn a_saturated_cue_queue_retries_the_crossing_once() {
     ui.mode("Second");
     ui.frame(2, 0.21);
     let mut cues = ui.tree.drain_cues();
-    assert_eq!(cues.next().unwrap().cue.0.as_str(), "motion/arrival");
+    assert_eq!(cues.next().unwrap().cue().0.as_str(), "motion/arrival");
     assert!(cues.next().is_none());
     drop(cues);
     ui.frame(2, 0.5);
     let mut cues = ui.tree.drain_cues();
-    assert_eq!(cues.next().unwrap().cue.0.as_str(), "motion/late");
+    assert_eq!(cues.next().unwrap().cue().0.as_str(), "motion/late");
     assert!(cues.next().is_none());
     drop(cues);
     ui.frame(3, 0.5);
@@ -946,14 +949,14 @@ fn choreography_reports_the_crossing_inside_a_split_real_frame() {
     assert!(
         ui.tree
             .drain_cues()
-            .any(|cue| cue.cue.0.as_str() == "motion/arrival")
+            .any(|cue| cue.cue().0.as_str() == "motion/arrival")
     );
     assert!(ui.tree.catch_up_animations(0.5, 0.1));
     ui.frame(2, 0.0);
     let cues: Vec<_> = ui.tree.drain_cues().collect();
     assert_eq!(cues.len(), 1);
-    assert_eq!(cues[0].cue.0.as_str(), "motion/late");
-    assert_eq!(cues[0].subframe_offset_s, 0.25);
+    assert_eq!(cues[0].cue().0.as_str(), "motion/late");
+    assert_eq!(cues[0].subframe_offset_s(), 0.25);
 }
 
 #[test]
@@ -974,14 +977,14 @@ fn unrelated_reload_preserves_a_queued_crossing_after_the_exit_lease_ends() {
     assert!(
         ui.tree
             .drain_cues()
-            .map(|cue| cue.cue.0)
+            .map(|cue| cue.into_cue().0)
             .eq(["motion/arrival"])
     );
     ui.frame(2, 0.0);
     assert!(
         ui.tree
             .drain_cues()
-            .map(|cue| cue.cue.0)
+            .map(|cue| cue.into_cue().0)
             .eq(["motion/late"])
     );
     ui.frame(3, 0.5);

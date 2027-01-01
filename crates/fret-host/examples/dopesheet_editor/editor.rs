@@ -185,7 +185,7 @@ impl Gesture {
                 == Some(self.token)
             && tree
                 .pointer_capture_for_device(self.device, self.pointer)
-                .is_some_and(|c| c.target == target)
+                .is_some_and(|c| c.target() == target)
     }
 
     fn release(self, tree: &mut UiTree, target: NodeId) {
@@ -556,13 +556,8 @@ impl Editor {
         match outcome.capture {
             CaptureEffect::Acquire(_) => {
                 if let InputEvent::PointerDown { id, button, .. } = *event {
-                    let spec = PointerCapture {
-                        id,
-                        target: target.node(),
-                        button,
-                        pointer_lock: false,
-                        cancel_on_escape: true,
-                    };
+                    let spec =
+                        PointerCapture::new(id, button, target.node()).with_cancel_on_escape(true);
                     let request = if s.view().has_active_mutation() {
                         CaptureRequest::controller_edit(spec)
                     } else {

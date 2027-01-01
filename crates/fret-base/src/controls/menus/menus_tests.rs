@@ -201,7 +201,7 @@ fn radio_loser_settles_through_its_writer_authority() {
         let loser_id = base.control(loser).unwrap();
         let winner_id = base.control(winner).unwrap();
         let occupant = tree.occupant_id(loser).unwrap();
-        let path = mount.write_binding(loser, "value").unwrap().path;
+        let path = mount.write_binding(loser, "value").unwrap().path();
         let backing = if projected { rows } else { host };
         let original = store.get(backing).unwrap().clone();
         assert_eq!(store.get(path), Some(&UiValue::Bool(true)));
@@ -234,7 +234,7 @@ fn radio_loser_settles_through_its_writer_authority() {
             assert!(key.is_none());
             let batch = store.publish_frame(&mut tree, [&mut mount]).unwrap();
             assert!(batch.actions().is_empty() && batch.settlements().is_empty());
-            let mounted = mount.write_binding(winner, "value").unwrap().path;
+            let mounted = mount.write_binding(winner, "value").unwrap().path();
             assert_eq!(store.get(mounted), Some(&UiValue::Bool(false)));
             assert_eq!(store.get(backing), Some(&original));
             for id in [loser_id, winner_id] {
@@ -362,7 +362,7 @@ fn radio_loser_settles_through_its_writer_authority() {
         );
 
         base.flush(&mut tree, &mut store, &mut mount).unwrap();
-        let path = mount.write_binding(loser, "value").unwrap().path;
+        let path = mount.write_binding(loser, "value").unwrap().path();
         assert_eq!(store.get(path), Some(&UiValue::Bool(false)));
         assert!(!tree.pseudo_state(loser).contains(P::CHECKED));
         assert!(tree.pseudo_state(winner).contains(P::CHECKED));

@@ -249,16 +249,55 @@ pub(super) struct HoverCorridor {
 /// An expired corridor, with the original filter-admitted hit beneath a menu shield.
 #[derive(Debug, Clone, Copy)]
 pub struct FloatingHoverRest {
+    opening: OpeningId,
+    surface: NodeId,
+    contact: (InputDeviceId, PointerId),
+    hit: Option<NodeId>,
+    underlay: Option<NodeId>,
+}
+
+impl FloatingHoverRest {
+    /// Records the contact and admitted hits when a hover corridor expires.
+    pub const fn new(
+        opening: OpeningId,
+        surface: NodeId,
+        contact: (InputDeviceId, PointerId),
+        hit: Option<NodeId>,
+        underlay: Option<NodeId>,
+    ) -> Self {
+        Self {
+            opening,
+            surface,
+            contact,
+            hit,
+            underlay,
+        }
+    }
+
     /// The opening that held the pointer while it crossed the gap.
-    pub opening: OpeningId,
+    pub const fn opening(&self) -> OpeningId {
+        self.opening
+    }
+
     /// The presenting surface.
-    pub surface: NodeId,
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// The physical contact that owned the corridor.
-    pub contact: (InputDeviceId, PointerId),
+    pub const fn contact(&self) -> (InputDeviceId, PointerId) {
+        self.contact
+    }
+
     /// The current admitted hit above any input shield.
-    pub hit: Option<NodeId>,
+    pub const fn hit(&self) -> Option<NodeId> {
+        self.hit
+    }
+
     /// A still-visible target admitted beneath the shield by the original hit filter.
-    pub underlay: Option<NodeId>,
+    pub const fn underlay(&self) -> Option<NodeId> {
+        self.underlay
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

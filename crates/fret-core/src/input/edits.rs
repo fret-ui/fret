@@ -51,10 +51,25 @@ pub struct AuthoredEvent {
 /// The editor and transaction whose applied receipt allows an authored event to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditReceiptDependency {
+    occupant: OccupantId,
+    tx: TransactionId,
+}
+
+impl EditReceiptDependency {
+    /// Requires an applied receipt for this editor occupancy and transaction.
+    pub const fn new(occupant: OccupantId, tx: TransactionId) -> Self {
+        Self { occupant, tx }
+    }
+
     /// Editor occupancy that must still own the applied edit receipt.
-    pub occupant: OccupantId,
+    pub const fn occupant(&self) -> OccupantId {
+        self.occupant
+    }
+
     /// Transaction that must settle before delivery.
-    pub tx: TransactionId,
+    pub const fn tx(&self) -> TransactionId {
+        self.tx
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,23 +97,90 @@ enum AuthoredEventMetadata<'a> {
 /// Immutable input captured when a controller delivers a mounted event route.
 #[derive(Debug)]
 pub struct AuthoredEventInput {
-    /// Input or application provenance to forward to the handler.
-    pub source_kind: ChangeSource,
-    /// Seat on whose behalf the controller delivers the event.
-    pub seat: SeatId,
-    /// Surface at which the input was routed.
-    pub surface: SurfaceOrigin,
-    /// Transaction carried by the originating dispatch.
-    pub tx: TransactionId,
-    /// Optional point in surface-local logical pixels.
-    pub point: Option<[f32; 2]>,
-    /// Optional captured command route associated with this input.
-    pub command_context: Option<Arc<CommandContext>>,
-    /// Argument of the authored event, independent of any edit metadata.
-    pub payload: Option<crate::UiValue>,
+    pub(crate) source_kind: ChangeSource,
+    pub(crate) seat: SeatId,
+    pub(crate) surface: SurfaceOrigin,
+    pub(crate) tx: TransactionId,
+    pub(crate) point: Option<[f32; 2]>,
+    pub(crate) command_context: Option<Arc<CommandContext>>,
+    pub(crate) payload: Option<crate::UiValue>,
 }
 
 impl AuthoredEventInput {
+    /// Captures dispatch provenance without a point, command context or payload.
+    pub const fn new(
+        source_kind: ChangeSource,
+        seat: SeatId,
+        surface: SurfaceOrigin,
+        tx: TransactionId,
+    ) -> Self {
+        Self {
+            source_kind,
+            seat,
+            surface,
+            tx,
+            point: None,
+            command_context: None,
+            payload: None,
+        }
+    }
+
+    /// Attaches the optional surface-local position.
+    #[must_use]
+    pub const fn with_point(mut self, point: Option<[f32; 2]>) -> Self {
+        self.point = point;
+        self
+    }
+
+    /// Attaches the command route captured for this dispatch.
+    #[must_use]
+    pub fn with_command_context(mut self, command_context: Option<Arc<CommandContext>>) -> Self {
+        self.command_context = command_context;
+        self
+    }
+
+    /// Supplies the argument for the authored handler.
+    #[must_use]
+    pub fn with_payload(mut self, payload: Option<crate::UiValue>) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    /// Input or application provenance to forward to the handler.
+    pub const fn source_kind(&self) -> ChangeSource {
+        self.source_kind
+    }
+
+    /// Seat on whose behalf the controller delivers the event.
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Surface at which the input was routed.
+    pub const fn surface(&self) -> SurfaceOrigin {
+        self.surface
+    }
+
+    /// Transaction carried by the originating dispatch.
+    pub const fn tx(&self) -> TransactionId {
+        self.tx
+    }
+
+    /// Optional point in surface-local logical pixels.
+    pub const fn point(&self) -> Option<[f32; 2]> {
+        self.point
+    }
+
+    /// Optional captured command route associated with this input.
+    pub fn command_context(&self) -> Option<&CommandContext> {
+        self.command_context.as_deref()
+    }
+
+    /// Argument of the authored event, independent of any edit metadata.
+    pub const fn payload(&self) -> Option<&crate::UiValue> {
+        self.payload.as_ref()
+    }
+
     /// Builds the edit metadata for the same dispatch. The authored payload keeps
     /// its declared shape, including when the underlying edit is relative.
     pub fn edit_proposal(
@@ -150,12 +232,9 @@ impl InputRoleBinding {
 #[derive(Debug, Clone)]
 /// Generational admission checks for deferred authored input.
 pub struct AuthoredInputRoute {
-    /// Generation token shared with the owner of the presenting surface.
-    pub surface_generation: Arc<AtomicU64>,
-    /// Requires the originating seat generation to remain current through delivery.
-    pub origin_seat: bool,
-    /// Additional role bindings whose seat and generation must remain current.
-    pub roles: SmallVec<[Arc<InputRoleBinding>; 2]>,
+    surface_generation: Arc<AtomicU64>,
+    origin_seat: bool,
+    roles: SmallVec<[Arc<InputRoleBinding>; 2]>,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +253,34 @@ struct RoleStamp {
 }
 
 impl AuthoredInputRoute {
+    /// Binds the surface generation and seat checks required for deferred delivery.
+    pub const fn new(
+        surface_generation: Arc<AtomicU64>,
+        origin_seat: bool,
+        roles: SmallVec<[Arc<InputRoleBinding>; 2]>,
+    ) -> Self {
+        Self {
+            surface_generation,
+            origin_seat,
+            roles,
+        }
+    }
+
+    /// Generation token shared with the owner of the presenting surface.
+    pub const fn surface_generation(&self) -> &Arc<AtomicU64> {
+        &self.surface_generation
+    }
+
+    /// Requires the originating seat generation to remain current through delivery.
+    pub const fn origin_seat(&self) -> bool {
+        self.origin_seat
+    }
+
+    /// Additional role bindings whose seat and generation must remain current.
+    pub fn roles(&self) -> &[Arc<InputRoleBinding>] {
+        self.roles.as_slice()
+    }
+
     fn stamp(&self, tree: &UiTree, input: &AuthoredEventInput) -> InputStamp {
         InputStamp {
             surface_generation: (

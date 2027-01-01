@@ -57,7 +57,7 @@ fn assert_transfer_allocation_budget(handles: &[u64]) {
                 .is_empty()
         );
         let (handoff, drag) = origin.take_transfer_drag(key).unwrap();
-        assert_eq!(drag.payload().handles.spilled(), spilled);
+        assert_eq!(drag.payload().handles().spilled(), spilled);
         receiver
             .resume_transfer_drag(target, handoff, drag, [15.0; 2])
             .unwrap();
@@ -71,11 +71,11 @@ fn assert_transfer_allocation_budget(handles: &[u64]) {
         }
         assert!(
             matches!(receiver.drain_actions().next(), Some(UiAction::DragDrop { payload, .. })
-            if payload.handles.as_slice() == handles && payload.handles.spilled() == spilled)
+            if payload.handles().as_slice() == handles && payload.handles().spilled() == spilled)
         );
         assert!(
             matches!(origin.drain_actions().next(), Some(UiAction::DragEnd { payload, .. })
-            if payload.handles.as_slice() == handles && payload.handles.spilled() == spilled)
+            if payload.handles().as_slice() == handles && payload.handles().spilled() == spilled)
         );
     };
     round(0);

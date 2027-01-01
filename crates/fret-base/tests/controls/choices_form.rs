@@ -778,7 +778,7 @@ fn pointer_hold_uses_the_arena_deadline_and_emits_once() {
     let events = ui.tree.advance_gestures(deadline);
     assert!(events.iter().any(|event| {
         matches!(
-            event.spec,
+            event.spec(),
             GestureSpec::Hold {
                 min_duration_ms: 400
             }
@@ -1132,7 +1132,7 @@ export component SwitchPage() {
         let pan = [start[0], start[1] - 25.0];
         ui.dispatch(PointerPhase::Down(button).at(pointer, start));
         ui.dispatch(PointerPhase::Move([0.0, -25.0]).at(pointer, pan));
-        assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target, viewport);
+        assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target(), viewport);
         ui.dispatch(PointerPhase::Up(button).at(pointer, pan));
         assert_eq!(ui.control("switch").accepted_value(), &UiValue::Bool(false));
         assert!(ui.tree.set_scroll_offset(viewport, [0.0; 2]));
@@ -1151,7 +1151,7 @@ export component SwitchPage() {
                     .gesture_arena()
                     .winner_registration(gesture)
                     .unwrap()
-                    .spec,
+                    .spec(),
                 GestureSpec::AxisDrag { .. }
             ));
             ui.dispatch(PointerPhase::Up(button).at(pointer, end));

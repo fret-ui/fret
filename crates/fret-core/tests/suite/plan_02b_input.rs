@@ -624,15 +624,12 @@ fn drag_and_explicit_capture_scroll_ancestors_only_on_caller_ticks() {
         let pointer = PointerId::Mouse;
         let _ = mouse(&mut tree, root, PointerPhase::Down(button), [30.0, 50.0]);
         if !drag {
-            assert!(tree.capture_pointer(CaptureRequest::pointer(
-                fret_core::input::PointerCapture {
-                    id: pointer,
-                    button,
-                    target: content,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                }
-            )));
+            assert!(
+                tree.capture_pointer(CaptureRequest::pointer(
+                    fret_core::input::PointerCapture::new(pointer, button, content)
+                        .with_cancel_on_escape(true)
+                ))
+            );
         }
         let _ = mouse(
             &mut tree,
@@ -671,15 +668,9 @@ fn captured_edge_scroll_stops_on_leave_and_outside_the_edge_band() {
     let pointer = PointerId::Mouse;
     let button = PointerButton::Primary;
     let _ = mouse(&mut tree, surface, PointerPhase::Down(button), [30.0, 50.0]);
-    assert!(
-        tree.capture_pointer(CaptureRequest::pointer(fret_core::input::PointerCapture {
-            id: pointer,
-            button,
-            target: content,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
-    );
+    assert!(tree.capture_pointer(CaptureRequest::pointer(
+        fret_core::input::PointerCapture::new(pointer, button, content).with_cancel_on_escape(true)
+    )));
     let moved = PointerPhase::Move([0.0; 2]);
     let _ = mouse(&mut tree, surface, moved, [30.0, 96.0]);
     assert!(tree.tick_animations(0.05));
@@ -690,7 +681,7 @@ fn captured_edge_scroll_stops_on_leave_and_outside_the_edge_band() {
         InputEvent::PointerLeave { id: pointer },
         Default::default(),
     );
-    assert_eq!(tree.pointer_capture(pointer).unwrap().target, content);
+    assert_eq!(tree.pointer_capture(pointer).unwrap().target(), content);
     for far_y in [None, Some(130.0), Some(-30.0)] {
         if let Some(y) = far_y {
             let _ = mouse(&mut tree, surface, moved, [30.0, y]);
@@ -757,13 +748,11 @@ fn capture_transfer_preserves_lock_and_routes_one_release_to_the_destination() {
     let button = PointerButton::Primary;
     let _ = mouse(&mut tree, root, PointerPhase::Down(button), [5.0, 5.0]);
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(fret_core::input::PointerCapture {
-            id,
-            button,
-            target: source,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            fret_core::input::PointerCapture::new(id, button, source)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     assert!(tree.pseudo_state(source).contains(PseudoState::HOVERED));
@@ -775,9 +764,9 @@ fn capture_transfer_preserves_lock_and_routes_one_release_to_the_destination() {
     assert!(!tree.pseudo_state(source).contains(PseudoState::HOVERED));
     assert!(tree.pseudo_state(popup).contains(PseudoState::HOVERED));
     let capture = tree.pointer_capture(id).unwrap();
-    assert_eq!(capture.target, popup);
-    assert_eq!(capture.button, button);
-    assert!(capture.pointer_lock && capture.cancel_on_escape);
+    assert_eq!(capture.target(), popup);
+    assert_eq!(capture.button(), button);
+    assert!(capture.pointer_lock() && capture.cancel_on_escape());
     assert!(tree.take_pointer_lock_request().is_none());
     assert!(tree.pending_actions().is_empty());
     let release = mouse(&mut tree, root, PointerPhase::Up(button), [85.0, 55.0]);

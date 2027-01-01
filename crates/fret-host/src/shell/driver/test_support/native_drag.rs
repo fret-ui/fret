@@ -81,7 +81,7 @@ fn mouse_release_after_cursor_left_does_not_click_at_the_last_in_window_point() 
     )
     .unwrap();
     let _ = ui.tree.dispatch(root, moved, Default::default());
-    assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target, button);
+    assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target(), button);
     let _ = ui.tree.dispatch(
         root,
         fret_core::InputEvent::PointerLeave { id: pointer },
@@ -170,7 +170,7 @@ fn cross_window_drag_forwards_native_modifier_changes_to_live_session() {
     assert!(mouse.attach_transfer(CHILD, RECEIVER, &mut receiver, [5.0, 5.0]));
     assert_eq!(receiver.tree.input_modifiers(), Default::default());
     assert_eq!(
-        receiver.tree.drag_session().unwrap().payload().effect,
+        receiver.tree.drag_session().unwrap().payload().effect(),
         DragEffect::Copy
     );
 
@@ -194,7 +194,7 @@ fn cross_window_drag_forwards_native_modifier_changes_to_live_session() {
                 .drag_session()
                 .unwrap()
                 .payload()
-                .effect,
+                .effect(),
             expected
         );
     }
@@ -224,11 +224,11 @@ fn cross_window_drag_forwards_native_modifier_changes_to_live_session() {
     assert!(response.consumed);
     assert!(receiver.tree.drain_actions().any(|action| matches!(action,
         UiAction::DragDrop { target, payload, .. }
-            if target == receiver.root && payload.effect == DragEffect::Link
+            if target == receiver.root && payload.effect() == DragEffect::Link
     )));
     let origin = &mut surfaces.get_mut(&ORIGIN).unwrap().0;
     assert!(origin.tree.drain_actions().any(|action| matches!(action,
-        UiAction::DragEnd { payload, .. } if payload.effect == DragEffect::Link
+        UiAction::DragEnd { payload, .. } if payload.effect() == DragEffect::Link
     )));
 }
 
@@ -299,7 +299,7 @@ fn pane_drag_transfer_clears_origin_hover_and_delivers_drag_end() {
         .collect();
     assert!(
         matches!(completions.as_slice(), [UiAction::DragEnd { source, destination, .. }]
-        if *source == root && destination.target == receiver.root && destination.is_valid_in(&receiver.tree))
+        if *source == root && destination.target() == receiver.root && destination.is_valid_in(&receiver.tree))
     );
 }
 
@@ -509,14 +509,7 @@ fn ordinary_drag_can_drop_on_the_same_tree_after_moving_windows() {
     tree.append_child(root, target).unwrap();
     let kind = DragKindId(7);
     tree.set_drag_source(source, Some(DragPayload::new(kind, 42)));
-    tree.set_drop_target(
-        target,
-        Some(DropTarget {
-            accepts: [kind].into_iter().collect(),
-            zones: Default::default(),
-            allow_ui_descendant: false,
-        }),
-    );
+    tree.set_drop_target(target, Some(DropTarget::new(kind)));
     let button = PointerButton::Primary;
     let pointer = PointerId::Mouse;
     let _ = tree.dispatch(
@@ -558,7 +551,7 @@ fn ordinary_drag_can_drop_on_the_same_tree_after_moving_windows() {
     assert!(matches!(
         ui.tree.drain_actions().find(|action| matches!(action, UiAction::DragDrop { .. })),
         Some(UiAction::DragDrop { source: Some(origin), target: hit, payload, .. })
-            if origin == source && hit == target && payload.handles.as_slice() == [42]
+            if origin == source && hit == target && payload.handles().as_slice() == [42]
     ));
 }
 
@@ -1118,13 +1111,11 @@ fn first_frame_and_tab_switch_route_pointer_lock_to_the_presented_surface() {
             let mut tree = UiTree::new();
             let root = tree.spawn(NodeKind::Box, NodeStyle::default());
             assert!(
-                tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-                    id: PointerId::Mouse,
-                    button: PointerButton::Primary,
-                    target: root,
-                    pointer_lock: true,
-                    cancel_on_escape: true
-                }))
+                tree.capture_pointer(CaptureRequest::pointer(
+                    PointerCapture::new(PointerId::Mouse, PointerButton::Primary, root)
+                        .with_pointer_lock(true)
+                        .with_cancel_on_escape(true)
+                ))
             );
             HostedSurface::new(tree, Default::default(), Default::default(), root)
         }),

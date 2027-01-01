@@ -420,16 +420,19 @@ export component Main() { Form &form(field <=> name) }
         )
         .unwrap();
     let field = mount.named_node("form").unwrap();
-    assert_eq!(mount.node_write_binding(field, "value").unwrap().path, path);
+    assert_eq!(
+        mount.node_write_binding(field, "value").unwrap().path(),
+        path
+    );
     assert!(tree.edit_bound_value(
         field,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute(UiValue::from("updated")),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: ChangeSource::Keyboard,
-        },
+        ValueEdit::new(
+            EditMode::Absolute(UiValue::from("updated")),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            ChangeSource::Keyboard
+        ),
     ));
     assert!(matches!(
         store.publish_frame(&mut tree, []).unwrap().into_actions().collect::<Vec<_>>().as_slice(),
@@ -524,7 +527,7 @@ export component Main() {
                 panic!("expected field and hint")
             };
             assert_eq!(
-                mount.node_write_binding(*field, "value").unwrap().path,
+                mount.node_write_binding(*field, "value").unwrap().path(),
                 path
             );
             assert_eq!(tree.text_content(*field).unwrap().as_str(), value);

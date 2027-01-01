@@ -465,7 +465,7 @@ export component Main() {{
     let [left, right, spare] =
         ["left", "right", "spare"].map(|name| mounted.named_node(name).unwrap());
     let editor = tree.children(left)[0];
-    let note = mounted.write_binding(editor, "value").unwrap().path;
+    let note = mounted.write_binding(editor, "value").unwrap().path();
     assert!(store.set(note, "saved".into()));
     mounted.flush(&mut tree, &mut store).unwrap();
     assert!(tree.set_focus_in(mounted.root(), editor));
@@ -502,7 +502,7 @@ export component Main() {{
             usize::from(!spare_loop.is_empty())
         );
         assert_eq!(tree.children(left), [editor]);
-        assert_eq!(mounted.write_binding(editor, "value").unwrap().path, note);
+        assert_eq!(mounted.write_binding(editor, "value").unwrap().path(), note);
         assert_eq!(store.get(note), Some(&"saved".into()));
         assert_eq!(tree.text_edit(editor).unwrap().draft(), draft);
         assert_eq!(tree.focused(), Some(editor));
@@ -532,7 +532,7 @@ export component Main() {
     let mut mounted = mount(source, &mut tree, &mut store);
     let panel = mounted.named_node("panel").unwrap();
     let [first, second]: [NodeId; 2] = tree.children(panel).try_into().unwrap();
-    let paths = [first, second].map(|id| mounted.write_binding(id, "value").unwrap().path);
+    let paths = [first, second].map(|id| mounted.write_binding(id, "value").unwrap().path());
     assert_ne!(paths[0], paths[1]);
     for (path, value) in paths.into_iter().zip(["edited first", "edited second"]) {
         assert!(store.set(path, value.into()));
@@ -552,7 +552,7 @@ export component Main() {
         .into_iter()
         .zip(paths.into_iter().zip(["edited first", "edited second"]))
     {
-        assert_eq!(mounted.write_binding(node, "value").unwrap().path, path);
+        assert_eq!(mounted.write_binding(node, "value").unwrap().path(), path);
         assert_eq!(store.get(path), Some(&value.into()));
         assert_eq!(text(&tree, node), value);
     }
@@ -561,7 +561,7 @@ export component Main() {
     reload(source, &mut tree, &mut store, &mut mounted);
     assert_eq!(tree.children(panel), [second]);
     assert_eq!(
-        mounted.write_binding(second, "value").unwrap().path,
+        mounted.write_binding(second, "value").unwrap().path(),
         paths[1]
     );
     assert_eq!(store.get(paths[1]), Some(&"edited second".into()));
@@ -596,7 +596,7 @@ export component Main() {{ col &panel {{ {loops} }} }}
         let panel = mounted.named_node("panel").unwrap();
         let [first, second]: [NodeId; 2] = tree.children(panel).try_into().unwrap();
         let paths =
-            [first, second].map(|editor| mounted.write_binding(editor, "value").unwrap().path);
+            [first, second].map(|editor| mounted.write_binding(editor, "value").unwrap().path());
         assert_ne!(paths[0], paths[1]);
         for (path, value) in paths.into_iter().zip(["saved first", "saved second"]) {
             assert!(store.set(path, value.into()));
@@ -627,7 +627,7 @@ export component Main() {{ col &panel {{ {loops} }} }}
         assert!(!tree.children(panel).contains(&second));
         assert_eq!(tree.focused(), None);
         for (&editor, &initial) in tree.children(panel).iter().zip(next) {
-            let path = mounted.write_binding(editor, "value").unwrap().path;
+            let path = mounted.write_binding(editor, "value").unwrap().path();
             assert_eq!(store.get(path), Some(&initial.into()));
             assert_eq!(tree.text_edit(editor).unwrap().draft(), initial);
             assert_eq!(tree.marked_range_utf16(editor), None);
@@ -702,7 +702,7 @@ export component Main() { Editor() }
         .unwrap();
     let root = mount.root();
     let input = tree.children(root)[0];
-    let note = mount.write_binding(input, "value").unwrap().path;
+    let note = mount.write_binding(input, "value").unwrap().path();
     assert!(store.set(note, "saved".into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(text(&tree, input), "saved");
@@ -732,7 +732,7 @@ export component Main() { Editor() }
     assert_eq!(tree.text_edit(input).unwrap().draft(), draft);
     assert_eq!(tree.marked_range_utf16(input), marked);
     assert!(mount.take_delta(&mut store).sessions_reset.is_empty());
-    let note = mount.write_binding(input, "value").unwrap().path;
+    let note = mount.write_binding(input, "value").unwrap().path();
     assert_eq!(store.get(note), Some(&"saved".into()));
     let style = tree.style(input).unwrap();
     assert_eq!(style.background, Color::from_srgb8(255, 0, 51, 255));
@@ -811,9 +811,9 @@ export component Main() {
     let mut mounted = mount(source, &mut tree, &mut store);
     let editor = mounted.named_node("editor").unwrap();
     let binding = mounted.node_write_binding(editor, "value").unwrap();
-    assert_eq!(store.privacy(binding.path), Some(PathPrivacy::Secret));
-    assert_eq!(store.public_value(binding.path), None);
-    assert!(store.set_secret_str(binding.path, "revised-secret"));
+    assert_eq!(store.privacy(binding.path()), Some(PathPrivacy::Secret));
+    assert_eq!(store.public_value(binding.path()), None);
+    assert!(store.set_secret_str(binding.path(), "revised-secret"));
     mounted.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.text_edit(editor).unwrap().draft(), "revised-secret");
     reload(
@@ -828,9 +828,9 @@ export component Main() {
             .contains(fret_core::semantics::SemanticsFlags::SECRET)
     );
     let reloaded = mounted.node_write_binding(editor, "value").unwrap();
-    assert_eq!(reloaded.path, binding.path);
-    assert_eq!(store.privacy(reloaded.path), Some(PathPrivacy::Secret));
-    assert_eq!(store.public_value(reloaded.path), None);
+    assert_eq!(reloaded.path(), binding.path());
+    assert_eq!(store.privacy(reloaded.path()), Some(PathPrivacy::Secret));
+    assert_eq!(store.public_value(reloaded.path()), None);
     assert_eq!(tree.text_edit(editor).unwrap().draft(), "revised-secret");
     assert!(!format!("{mounted:?}").contains("revised-secret"));
 }

@@ -35,27 +35,33 @@ fn discrete_wheel_on_another_device_preserves_momentum_and_retired_tail() {
         0,
     )
     .unwrap();
-    let source = start.sample.source;
-    assert_eq!((source.device, source.pointer), a);
-    assert_eq!(start.sample.point, point);
-    assert_eq!(start.sample.time_ns, 0);
+    let source = start.sample.source();
+    assert_eq!((source.device(), source.pointer()), a);
+    assert_eq!(start.sample.point(), point);
+    assert_eq!(start.sample.time_ns(), 0);
     dock.remember(start, ScrollReceiver::Dock);
     let end = sample(&mut trackpad, &mut native, a, track(ScrollPhase::Ended), 10).unwrap();
-    assert_eq!(end.sample.source, source);
+    assert_eq!(end.sample.source(), source);
     assert_eq!(end.state, Some(ScrollSessionState::AwaitMomentum));
     dock.remember(end, ScrollReceiver::Dock);
 
     let tick = sample(&mut trackpad, &mut native, b, wheel, 11).unwrap();
-    assert_eq!((tick.sample.source.device, tick.sample.source.pointer), b);
-    assert!(tick.sample.source.sequence.0 > source.sequence.0);
-    assert_eq!(tick.sample.time_ns, 11_000_000);
+    assert_eq!(
+        (
+            tick.sample.source().device(),
+            tick.sample.source().pointer()
+        ),
+        b
+    );
+    assert!(tick.sample.source().sequence().0 > source.sequence().0);
+    assert_eq!(tick.sample.time_ns(), 11_000_000);
     let receiver = dock.sample(tick).unwrap();
     assert!(receiver.is_none());
     dock.remember(tick, ScrollReceiver::Dock);
 
     let momentum = sample(&mut trackpad, &mut native, a, track(ScrollPhase::Moved), 12).unwrap();
     assert_eq!(momentum.state, Some(ScrollSessionState::NativeMomentum));
-    assert_eq!(momentum.sample.source, source);
+    assert_eq!(momentum.sample.source(), source);
     assert!(matches!(
         dock.sample(momentum),
         Some(Some(ScrollReceiver::Dock))
@@ -92,8 +98,8 @@ fn discrete_wheel_on_another_device_preserves_momentum_and_retired_tail() {
         18,
     )
     .unwrap();
-    assert_eq!(restart.sample.phase, ScrollPhase::Started);
-    assert!(restart.sample.source.sequence.0 > other_start.sample.source.sequence.0);
+    assert_eq!(restart.sample.phase(), ScrollPhase::Started);
+    assert!(restart.sample.source().sequence().0 > other_start.sample.source().sequence().0);
     dock.remember(restart, ScrollReceiver::Dock);
 
     // A deferred retirement for A's old sequence cannot block its replacement.
@@ -107,7 +113,7 @@ fn discrete_wheel_on_another_device_preserves_momentum_and_retired_tail() {
             20,
         )
         .unwrap();
-        assert_eq!(moved.sample.source, started.sample.source);
+        assert_eq!(moved.sample.source(), started.sample.source());
         assert!(matches!(
             dock.sample(moved),
             Some(Some(ScrollReceiver::Dock))

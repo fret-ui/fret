@@ -123,7 +123,7 @@ pub(in crate::session::driver) fn apply_input_lock(
         });
         let captured = tree
             .pointer_capture_for_device(device, pointer)
-            .is_some_and(|capture| capture.pointer_lock);
+            .is_some_and(|capture| capture.pointer_lock());
         let fallback = if captured {
             PointerCaptureFallback::Retain
         } else {
@@ -279,10 +279,10 @@ impl<A: HostApp> Driver<A> {
         event: impl Into<InputSample>,
     ) -> InputResponse {
         let sample = event.into();
-        let press = match sample.event {
+        let press = match sample.event() {
             InputEvent::PointerCancel {
                 id: PointerId::Mouse,
-            } if sample.origin == InputOrigin::Programmatic => {
+            } if sample.origin() == InputOrigin::Programmatic => {
                 self.session.pointer_lock.scrub_press(id)
             }
             _ => None,
@@ -369,7 +369,7 @@ impl<A: HostApp> Driver<A> {
         stamp: InputStamp,
         now: Instant,
     ) -> InputResponse {
-        let ended = match sample.event {
+        let ended = match *sample.event() {
             InputEvent::PointerUp { id, .. } | InputEvent::PointerCancel { id } => Some(id),
             _ => None,
         };
@@ -533,10 +533,11 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
         target: Option<SurfaceId>,
-        InputSample { mut event, origin }: InputSample,
+        sample: InputSample,
         (stamp, delivered): (InputStamp, &mut Option<NativeInputResult>),
         now: Instant,
     ) -> InputResponse {
+        let (mut event, origin) = sample.into_parts();
         let blocked = self.session.modal_blocks_target(id, target)
             || stamp.ime().is_some() && self.session.ime_input_denied(id);
         if blocked && !stamp.modal_cleanup(&mut event) {
@@ -576,7 +577,7 @@ impl<A: HostApp> Driver<A> {
             return self.cleanup_input_at(
                 id,
                 (target, surface),
-                InputSample { event, origin },
+                InputSample::new(event, origin),
                 stamp,
                 fence.as_ref(),
                 now,
@@ -596,7 +597,7 @@ impl<A: HostApp> Driver<A> {
                 return self.cleanup_input_at(
                     id,
                     (target, surface),
-                    InputSample { event, origin },
+                    InputSample::new(event, origin),
                     stamp,
                     fence.as_ref(),
                     now,
@@ -624,7 +625,7 @@ impl<A: HostApp> Driver<A> {
                 return self.cleanup_input_at(
                     id,
                     (target, surface),
-                    InputSample { event, origin },
+                    InputSample::new(event, origin),
                     stamp,
                     fence.as_ref(),
                     now,
@@ -638,7 +639,7 @@ impl<A: HostApp> Driver<A> {
                 return self.cleanup_input_at(
                     id,
                     (target, surface),
-                    InputSample { event, origin },
+                    InputSample::new(event, origin),
                     stamp,
                     fence.as_ref(),
                     now,
@@ -660,7 +661,7 @@ impl<A: HostApp> Driver<A> {
                 return self.cleanup_input_at(
                     id,
                     (target, surface),
-                    InputSample { event, origin },
+                    InputSample::new(event, origin),
                     stamp,
                     fence.as_ref(),
                     now,
@@ -698,7 +699,7 @@ impl<A: HostApp> Driver<A> {
         if let Some(input) = &mut input {
             window.sync_input_environment(surface, ui, &mut self.app, input);
         }
-        let sample = InputSample { event, origin };
+        let sample = InputSample::new(event, origin);
         let device = stamp.device().unwrap_or_default();
         #[cfg(feature = "devtools")]
         let visual_inspector = window.options.visual_inspector;
@@ -714,7 +715,7 @@ impl<A: HostApp> Driver<A> {
                 }
                 fence
                     .as_ref()
-                    .is_some_and(|fence| fence.matches(window, ui, &sample.event, stamp))
+                    .is_some_and(|fence| fence.matches(window, ui, sample.event(), stamp))
                     && !matches!(stamp, InputStamp::FileDrop(target) if !target.is_current_in(ui))
             },
             |app, ui| {
@@ -722,11 +723,11 @@ impl<A: HostApp> Driver<A> {
                     return false;
                 }
                 let intercepted =
-                    app.intercept_input_for_device(surface, ui, device, &sample.event);
+                    app.intercept_input_for_device(surface, ui, device, sample.event());
                 #[cfg(feature = "devtools")]
                 let intercepted = intercepted
                     || ui
-                        .inspector_input(surface, app, visual_inspector, device, &sample.event)
+                        .inspector_input(surface, app, visual_inspector, device, sample.event())
                         .unwrap_or_else(|error| {
                             app.on_error(id, &error.to_string());
                             true
@@ -738,7 +739,7 @@ impl<A: HostApp> Driver<A> {
             Ok(Some(intercepted)) => intercepted,
             Ok(None) => {
                 let mut cleanup = sample;
-                if degrade_for_cleanup(&mut cleanup.event, stamp) {
+                if degrade_for_cleanup(cleanup.event_mut(), stamp) {
                     return self.cleanup_input_at(
                         id,
                         (target, surface),
@@ -767,7 +768,7 @@ impl<A: HostApp> Driver<A> {
                 );
             }
         };
-        let InputSample { mut event, origin } = sample;
+        let (mut event, origin) = sample.into_parts();
         if intercepted && stamp.ime().is_some() {
             return InputResponse::default().with(|r| r.suppressed = true);
         }

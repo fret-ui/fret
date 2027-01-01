@@ -394,7 +394,7 @@ impl InspectorParts {
                 channel,
                 reason,
                 ..
-            } if surface.tree == self.tree && mount.is_live_node(*source) => {
+            } if surface.tree() == self.tree && mount.is_live_node(*source) => {
                 if *source == self.filter
                     && filter_path(mount, store, self.root, self.filter) == Some(*path)
                     && channel.is_none()
@@ -430,7 +430,7 @@ impl InspectorParts {
                     || !editable_row_field(column)
                     || mount
                         .write_binding(*source, "value")
-                        .map(|binding| binding.path)
+                        .map(|binding| binding.path())
                         != Some(*path)
                     || store
                         .public_value(self.rows)
@@ -494,7 +494,7 @@ impl InspectorParts {
                 payload: Some(payload),
                 surface,
                 ..
-            } if surface.tree == self.tree
+            } if surface.tree() == self.tree
                 && mount.is_live_node(*source)
                 && within(tree, self.sections, *source) =>
             {
@@ -636,7 +636,7 @@ fn filter_path(
     let path = mount.state_path(Some(root), "query")?;
     (store.origin(path) == Some(PathOrigin::Local)
         && store.public_value(path).is_some()
-        && mount.write_binding(filter, "value")?.path == path)
+        && mount.write_binding(filter, "value")?.path() == path)
         .then_some(path)
 }
 

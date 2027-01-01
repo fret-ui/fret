@@ -758,13 +758,10 @@ impl BaseRuntime {
         context: InputContext<'_>,
         sample: &mut InputSample,
     ) -> Option<InputResponse> {
-        let InputContext {
-            surface,
-            seat,
-            device,
-            ..
-        } = context;
-        let InputEvent::TextCommit(text) = &mut sample.event else {
+        let surface = context.surface();
+        let seat = context.seat();
+        let device = context.device();
+        let InputEvent::TextCommit(text) = sample.event_mut() else {
             return None;
         };
         let node = tree.focused_for_seat(seat)?;
@@ -936,7 +933,7 @@ impl BaseRuntime {
                 || matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
                 if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut()));
         let policy = match control.port {
-            ValuePort::TwoWay { write, .. } => write.commit,
+            ValuePort::TwoWay { write, .. } => write.commit(),
             _ => CommitPolicy::Change,
         };
         if escape && !editing || blurred && policy == CommitPolicy::Enter {

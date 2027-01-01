@@ -274,7 +274,7 @@ fn touch_slider_delivers_live_then_restores_baseline_on_cancel() {
     let end = [start[0] + 28.0, start[1]];
     ui.dispatch(PointerPhase::Move([16.0, 0.0]).at(pointer, end));
     let tx = ui.control("slider").edit_key().unwrap().tx();
-    assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target, thumb);
+    assert_eq!(ui.tree.pointer_capture(pointer).unwrap().target(), thumb);
     assert_eq!(ui.control("slider").displayed_value().as_f64(), Some(60.0));
     let actions = ui
         .store

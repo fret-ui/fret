@@ -29,24 +29,24 @@ fn surface() -> (HostedSurface, TextSurfaceHostBridge) {
     )
 }
 fn sample(phase: ScrollPhase, ms: u64, delta: [f32; 2]) -> ScrollSample {
-    ScrollSample {
-        source: ScrollSourceId {
-            device: fret_core::InputDeviceId(13),
-            pointer: PointerId::Mouse,
-            sequence: fret_core::PhysicalSequenceId(15),
-        },
+    ScrollSample::new(
+        ScrollSourceId::new(
+            fret_core::InputDeviceId(13),
+            PointerId::Mouse,
+            fret_core::PhysicalSequenceId(15),
+        ),
         phase,
-        point: [20.; 2],
         delta,
-        time_ns: ms * 1_000_000,
-    }
+        [20.; 2],
+        ms * 1_000_000,
+    )
 }
 fn event(s: ScrollSample) -> InputEvent {
     InputEvent::TrackpadScroll {
-        id: s.source.pointer,
-        point: s.point,
-        delta: s.delta,
-        phase: s.phase,
+        id: s.source().pointer(),
+        point: s.point(),
+        delta: s.delta(),
+        phase: s.phase(),
         modifiers: Default::default(),
     }
 }
@@ -78,11 +78,18 @@ fn deferred_native_wheel_keeps_parent_glide_and_accumulates_distance() {
             DriverInput::new(&event, fret_core::InputOrigin::Real)
                 .with_scroll(Some(scroll))
                 .with_wheel_glide(true)
-                .with_pointer(Some(s.source.device), None),
+                .with_pointer(Some(s.source().device()), None),
             |_| None,
         );
         assert_eq!(response.target, Some(bridge.node()));
-        bridge.finish_wheel(&mut ui, &event, &mut response, s.delta, (0., 0.), (0., 0.));
+        bridge.finish_wheel(
+            &mut ui,
+            &event,
+            &mut response,
+            s.delta(),
+            (0., 0.),
+            (0., 0.),
+        );
         assert_eq!(ui.tree.scroll_offset(ui.root)[1], 0.);
         assert_eq!(
             ui.tree.wheel_glide_target_f64(ui.root, 1),
@@ -103,12 +110,15 @@ fn fully_consumed_physical_samples_keep_direct_and_momentum_sessions_live() {
             &mut ui,
             &event(s),
             &mut response,
-            s.delta,
+            s.delta(),
             (0., 0.),
-            (0., s.delta[1].into()),
+            (0., s.delta()[1].into()),
         );
         assert_eq!(out.remaining(), [0.; 2]);
-        assert_eq!(ui.tree.scroll_session_state(ui.root, s.source), Some(state));
+        assert_eq!(
+            ui.tree.scroll_session_state(ui.root, s.source()),
+            Some(state)
+        );
     };
     for ms in (0..=2500).step_by(50) {
         send(
@@ -134,7 +144,7 @@ fn cleanup_over_controller_cancels_parent_overshoot_without_callback() {
             &mut ui,
             &event(s),
             &mut response,
-            s.delta,
+            s.delta(),
             (0., 0.),
             (0., 0.),
         );
@@ -142,7 +152,7 @@ fn cleanup_over_controller_cancels_parent_overshoot_without_callback() {
         let s = sample(phase, 10, [0.; 2]);
         let seat = ui
             .tree
-            .seat_stamp(ui.tree.pointer_device_seat(s.source.device));
+            .seat_stamp(ui.tree.pointer_device_seat(s.source().device()));
         let response = dispatch_cleanup(
             InputTarget::new(
                 &mut ui.tree,
@@ -157,11 +167,11 @@ fn cleanup_over_controller_cancels_parent_overshoot_without_callback() {
                     Default::default(),
                     Some(ScrollSessionState::Direct),
                 )))
-                .with_pointer(Some(s.source.device), None),
+                .with_pointer(Some(s.source().device()), None),
             seat,
         );
         assert!(!response.suppressed);
-        assert_eq!(ui.tree.scroll_session_state(root, s.source), None);
+        assert_eq!(ui.tree.scroll_session_state(root, s.source()), None);
         assert_eq!(ui.tree.visual_scroll_offset(root), [0.; 2]);
     }
 }
@@ -179,14 +189,14 @@ fn controllers_chain_residual_through_normal_scroll_nodes() {
             ui.tree
                 .layout(LayoutPass::new(ViewportMetrics::new([100.; 2])));
             let s = sample(ScrollPhase::Started, 1, [0., 30.]);
-            let e = if smooth { event(s) } else { wheel(s.delta) };
+            let e = if smooth { event(s) } else { wheel(s.delta()) };
             let mut r = if smooth {
                 ui.tree.dispatch_scroll_sample(ui.root, s)
             } else {
                 ui.tree.dispatch(ui.root, e.clone(), Default::default())
             };
             assert_eq!(r.target, Some(node));
-            let result = child.finish_wheel(&mut ui, &e, &mut r, s.delta, (0., 0.), (0., inner));
+            let result = child.finish_wheel(&mut ui, &e, &mut r, s.delta(), (0., 0.), (0., inner));
             if inner < 30. {
                 let WheelBubbleOutcome::Controller { node, remaining } = result.bubble() else {
                     panic!()
@@ -269,14 +279,14 @@ fn containment_traps_only_positive_extent_axes_before_bubbling() {
             tree.set_control_keys(node, ControlKeys::WHEEL);
             tree.layout(LayoutPass::new(ViewportMetrics::new([100.; 2])));
             let s = sample(ScrollPhase::Started, 1, [20.; 2]);
-            let e = if smooth { event(s) } else { wheel(s.delta) };
+            let e = if smooth { event(s) } else { wheel(s.delta()) };
             let r = if smooth {
                 tree.dispatch_scroll_sample(root, s)
             } else {
                 tree.dispatch(root, e.clone(), Default::default())
             };
             assert_eq!(r.target, Some(node));
-            tree.bubble_wheel_after(root, r.pointer_device, &e, node, s.delta);
+            tree.bubble_wheel_after(root, r.pointer_device, &e, node, s.delta());
             assert_eq!(
                 tree.scroll_offset(root),
                 size.map(|n| if n > 300. { 0. } else { 20. })
@@ -303,14 +313,14 @@ fn intervening_container_scroll_reduces_the_next_controller_delta() {
             .layout(LayoutPass::new(ViewportMetrics::new([100.; 2])));
         let inner = TextSurfaceHostBridge::new(node);
         let s = sample(ScrollPhase::Started, 1, [0., 32.]);
-        let e = if smooth { event(s) } else { wheel(s.delta) };
+        let e = if smooth { event(s) } else { wheel(s.delta()) };
         let mut response = if smooth {
             ui.tree.dispatch_scroll_sample(ui.root, s)
         } else {
             ui.tree.dispatch(ui.root, e.clone(), Default::default())
         };
         assert_eq!(response.target, Some(node));
-        let result = inner.finish_wheel(&mut ui, &e, &mut response, s.delta, (0., 0.), (0., 7.));
+        let result = inner.finish_wheel(&mut ui, &e, &mut response, s.delta(), (0., 0.), (0., 7.));
         assert_eq!(ui.tree.scroll_offset(middle), [0., 10.]);
         assert_eq!(
             result.bubble(),
@@ -348,7 +358,7 @@ fn physical_scroll_between_controllers_is_direct_and_preserves_boundary_lease() 
     let s = sample(ScrollPhase::Started, 1, [0., 10.]);
     let mut r = ui.tree.dispatch_scroll_sample(ui.root, s);
     assert_eq!(r.target, Some(node));
-    inner.finish_wheel(&mut ui, &event(s), &mut r, s.delta, (0., 0.), (0., 0.));
+    inner.finish_wheel(&mut ui, &event(s), &mut r, s.delta(), (0., 0.), (0., 0.));
     assert_eq!(ui.tree.scroll_offset(middle), [0., 10.]);
     assert_eq!(ui.tree.wheel_glide_target_f64(middle, 1), None);
     let thumb = ui
@@ -361,15 +371,15 @@ fn physical_scroll_between_controllers_is_direct_and_preserves_boundary_lease() 
         let s = sample(ScrollPhase::Moved, if glide { 2 } else { 3 }, [0., 12.]);
         let mut r = ui.tree.dispatch_scroll_sample(ui.root, s);
         assert_eq!(r.target, Some(node));
-        let out = inner.finish_wheel(&mut ui, &event(s), &mut r, s.delta, (0., 0.), (0., 0.));
+        let out = inner.finish_wheel(&mut ui, &event(s), &mut r, s.delta(), (0., 0.), (0., 0.));
         assert_eq!(
             out.bubble(),
             WheelBubbleOutcome::Controller {
                 node: outer.node(),
-                remaining: s.delta
+                remaining: s.delta()
             }
         );
-        outer.finish_wheel(&mut ui, &event(s), &mut r, s.delta, (0., 0.), (0., 12.));
+        outer.finish_wheel(&mut ui, &event(s), &mut r, s.delta(), (0., 0.), (0., 12.));
         assert_eq!(ui.tree.scroll_write_lease(middle, 1), Some(thumb));
     }
     assert!(ui.tree.write_leased_scroll(thumb, 15.));
@@ -393,8 +403,7 @@ fn physical_reversal_revisits_deepest_child_after_controller_handoff() {
             (0., 0.),
             (0., consumed),
         );
-        let mut reverse = sample(ScrollPhase::Moved, 2, [0., -5.]);
-        reverse.point = [95.; 2];
+        let reverse = sample(ScrollPhase::Moved, 2, [0., -5.]).with_point([95.; 2]);
         let r = ui.tree.dispatch_scroll_sample(ui.root, reverse);
         assert_eq!(ui.tree.scroll_offset(child), [0., 15.]);
         assert_eq!(r.target, Some(leaf));
@@ -418,20 +427,27 @@ fn remounting_only_outer_controller_retires_physical_momentum() {
     let s = sample(ScrollPhase::Started, 1, [0., 10.]);
     let mut r = ui.tree.dispatch_scroll_sample(ui.root, s);
     assert_eq!(r.target, Some(node));
-    let out = inner.finish_wheel(&mut ui, &event(s), &mut r, s.delta, (0., 0.), (0., 0.));
+    let out = inner.finish_wheel(&mut ui, &event(s), &mut r, s.delta(), (0., 0.), (0., 0.));
     assert_eq!(
         out.bubble(),
         WheelBubbleOutcome::Controller {
             node: parent,
-            remaining: s.delta
+            remaining: s.delta()
         }
     );
-    outer.finish_wheel(&mut ui, &event(s), &mut r, s.delta, (0., 0.), (0., 10.));
+    outer.finish_wheel(&mut ui, &event(s), &mut r, s.delta(), (0., 0.), (0., 10.));
     let end = sample(ScrollPhase::Ended, 2, [0.; 2]);
     let mut r = ui.tree.dispatch_scroll_sample(ui.root, end);
-    inner.finish_wheel(&mut ui, &event(end), &mut r, end.delta, (0., 0.), (0., 0.));
+    inner.finish_wheel(
+        &mut ui,
+        &event(end),
+        &mut r,
+        end.delta(),
+        (0., 0.),
+        (0., 0.),
+    );
     assert_eq!(
-        ui.tree.scroll_session_state(ui.root, s.source),
+        ui.tree.scroll_session_state(ui.root, s.source()),
         Some(ScrollSessionState::AwaitMomentum)
     );
     outer.teardown(
@@ -442,7 +458,7 @@ fn remounting_only_outer_controller_retires_physical_momentum() {
     let mut replacement = TextSurfaceHostBridge::new(parent);
     replacement.mount(&mut ui.tree);
     assert_eq!(
-        ui.tree.scroll_session_state(ui.root, s.source),
+        ui.tree.scroll_session_state(ui.root, s.source()),
         Some(ScrollSessionState::RetiredTail)
     );
     let r = ui

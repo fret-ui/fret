@@ -269,7 +269,7 @@ fn radial_drag_cancel_releases_the_secondary_seats_capture() {
         ui.tree
             .pointer_capture_for_device(device, pointer)
             .unwrap()
-            .target,
+            .target(),
         ui.node("wheel")
     );
     assert!(
@@ -668,7 +668,7 @@ fn toast_expiring_during_pointer_up_does_not_dismiss_the_recycled_slot() {
     let point = ui.center("close");
     let touch = PointerId::Touch(1);
     ui.send(primary_down(touch, point));
-    assert_eq!(ui.tree.pointer_capture(touch).unwrap().target, close);
+    assert_eq!(ui.tree.pointer_capture(touch).unwrap().target(), close);
     ui.tree.clear_focus_for_seat(SeatId::PRIMARY);
     ui.layout();
     assert_eq!(
@@ -717,7 +717,7 @@ fn toast_capture_revocation_clears_swipe_projection_and_resumes_timer() {
         point: [x + 26.0, y],
         delta: [26.0, 0.0],
     });
-    assert_eq!(ui.tree.pointer_capture(touch).unwrap().target, slot);
+    assert_eq!(ui.tree.pointer_capture(touch).unwrap().target(), slot);
     assert_eq!(ui.tree.state_attr(slot, "data-swipe-offset"), Some("26"));
     assert_eq!(
         ui.base.toast_presentations(deck).next().unwrap().timer(),
@@ -1102,7 +1102,7 @@ fn start_carousel_swipe(ui: &mut Scene, pointer: PointerId) -> [f32; 2] {
         delta: [-45.0, 0.0],
     });
     assert_eq!(
-        ui.tree.pointer_capture(pointer).unwrap().target,
+        ui.tree.pointer_capture(pointer).unwrap().target(),
         ui.node("carousel")
     );
     end
@@ -1137,7 +1137,7 @@ fn carousel_cancel_from_another_seat_leaves_the_swipe_owned() {
     ui.focus("next", other);
     assert!(ui.send(cancel(other)).consumed);
     assert_eq!(
-        ui.tree.pointer_capture(touch).unwrap().target,
+        ui.tree.pointer_capture(touch).unwrap().target(),
         ui.node("carousel")
     );
     ui.send(primary_up(touch, end));

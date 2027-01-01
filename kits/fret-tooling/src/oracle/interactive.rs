@@ -41,12 +41,7 @@ impl From<(NodeId, SeatId)> for SeatTarget {
 }
 
 fn input_route(surface: NodeId, seat: SeatId) -> InputContext<'static> {
-    InputContext {
-        surface,
-        seat,
-        device: InputDeviceId::DEFAULT,
-        hit_filter: None,
-    }
+    InputContext::new(surface, seat, InputDeviceId::DEFAULT)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1149,7 +1144,7 @@ pub fn inspect_overlay_outside_press(
     }
     if tree
         .pointer_capture_for_device(device, PointerId::Mouse)
-        .is_some_and(|capture| within_node(tree, capture.target, overlay))
+        .is_some_and(|capture| within_node(tree, capture.target(), overlay))
     {
         guards.push("closed_overlay_retains_mouse_capture".into());
     }

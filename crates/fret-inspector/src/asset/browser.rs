@@ -622,7 +622,7 @@ impl Browser {
     pub(super) fn has_capture(&self, tree: &UiTree) -> bool {
         self.drag.is_some_and(|drag| {
             tree.pointer_capture(drag.pointer)
-                .is_some_and(|capture| capture.target == self.root)
+                .is_some_and(|capture| capture.target() == self.root)
         })
     }
 
@@ -681,13 +681,10 @@ impl Browser {
             || !response
                 .target
                 .is_some_and(|node| self.is_blank(tree, node))
-            || !tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-                id,
-                target: self.root,
-                button: PointerButton::Primary,
-                pointer_lock: false,
-                cancel_on_escape: true,
-            }))
+            || !tree.capture_pointer(CaptureRequest::pointer(
+                PointerCapture::new(id, PointerButton::Primary, self.root)
+                    .with_cancel_on_escape(true),
+            ))
         {
             return false;
         }

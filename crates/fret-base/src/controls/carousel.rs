@@ -2542,7 +2542,7 @@ impl Carousel {
         }
         let lease = PointerLease::new(input.tree, input.pointer_route(), root)?;
         let capture = tree.pointer_capture_for_device(lease.device(), lease.pointer())?;
-        let pressed = tree.occupant_id(capture.target)?;
+        let pressed = tree.occupant_id(capture.target())?;
         let viewport = tree.occupant_id(viewport_node)?;
         if track_mode {
             if !within(tree, pressed.node(), viewport.node())

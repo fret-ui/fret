@@ -362,13 +362,10 @@ export component Main() {
     let grip = mount.named_node("grip").unwrap();
     let volume = mount.named_node("volume").unwrap();
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            button: PointerButton::Primary,
-            target: grip,
-            cancel_on_escape: true,
-            pointer_lock: false,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, grip)
+                .with_cancel_on_escape(true)
+        ))
     );
     let revision = store.value_revision();
     let error = mount
@@ -381,7 +378,7 @@ export component Main() {
     assert_eq!(mount.part(grip), Some("thumb"));
     assert_eq!(
         tree.pointer_capture(PointerId::Mouse)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(grip)
     );
     assert_eq!(store.value_revision(), revision);
@@ -394,7 +391,7 @@ export component Main() {
     assert_eq!(mount.named_node("grip"), Some(grip));
     assert_eq!(
         tree.pointer_capture(PointerId::Mouse)
-            .map(|capture| capture.target),
+            .map(|capture| capture.target()),
         Some(grip)
     );
     assert_eq!(tree.children(root), [volume]);

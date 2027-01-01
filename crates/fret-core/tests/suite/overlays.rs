@@ -131,7 +131,7 @@ fn assert_layer_text_settlement(kind: LayerKind, commit: CommitPolicy, phase: Ed
             .unwrap();
         tree.set_text_input(editor, Some(TextEditConfig::default()));
         let path = PathId(7);
-        tree.set_write_bindings(editor, &[("value".into(), WriteBinding { path, commit })]);
+        tree.set_write_bindings(editor, &[("value".into(), WriteBinding::new(path, commit))]);
         let overlay = layer(popup, kind).with(|layer| {
             layer.anchor = Some(opener);
             layer.initial_focus = Some(editor);
@@ -232,7 +232,7 @@ fn accepted_modal_dismissal_cancels_text_once_with_or_without_exit_motion() {
 #[test]
 fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
     use fret_core::input::CueSpec;
-    use fret_core::{CueId, CueTrigger, HapticKind, Ray3, WorldPointerRouter, WorldPointerTarget};
+    use fret_core::{CueId, CueTrigger, Ray3, WorldPointerRouter, WorldPointerTarget};
 
     let mut tree = UiTree::new();
     let root = boxed(&mut tree, None, Rect::new(0.0, 0.0, 240.0, 180.0));
@@ -300,11 +300,7 @@ fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
     tree.set_cue(
         restore,
         CueTrigger::Focus,
-        Some(CueSpec {
-            cue: CueId("returned".into()),
-            haptic: HapticKind::None,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("returned".into()))),
     );
 
     let mut router = WorldPointerRouter::<u8>::new(MOUSE, 3);
@@ -412,7 +408,7 @@ fn modal_scrim_owns_wheel_and_press_with_a_popover_above_two_dialogs() {
     assert_eq!(tree.focused(), Some(restore));
     assert_eq!(
         tree.drain_cues()
-            .filter(|cue| cue.source == restore && cue.trigger == CueTrigger::Focus)
+            .filter(|cue| cue.source() == restore && cue.trigger() == CueTrigger::Focus)
             .count(),
         1
     );

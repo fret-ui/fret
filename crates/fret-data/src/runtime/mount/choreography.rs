@@ -602,7 +602,7 @@ impl MountedBundle {
                 .ok_or(rom::INVALID)?,
             )
         };
-        Ok(CueSpec { cue, haptic, param })
+        Ok(CueSpec::new(cue).with_haptic(haptic).with_param(param))
     }
 
     fn choreography_time(

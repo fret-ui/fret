@@ -594,7 +594,7 @@ export component Root() {
     let trigger = find_by_key(&tree, &store, &mount, surface, "trigger").unwrap();
     let toggle = find_by_key(&tree, &store, &mount, surface, "toggle").unwrap();
     let control = controls.control(toggle).unwrap();
-    let show = mount.write_binding(toggle, "value").unwrap().path;
+    let show = mount.write_binding(toggle, "value").unwrap().path();
     let source = tree
         .occupant_id(find_by_key(&tree, &store, &mount, surface, "host").unwrap())
         .unwrap();
@@ -922,8 +922,8 @@ export component Root() {
         let path = mount
             .write_binding(mount.named_node("rows_source").unwrap(), "value")
             .unwrap()
-            .path;
-        let local = mount.write_binding(toggle, "value").unwrap().path;
+            .path();
+        let local = mount.write_binding(toggle, "value").unwrap().path();
         assert!(store.register_transactional_row_source(&mount, path));
         (mount, toggle, trigger, path, local)
     });
@@ -1215,7 +1215,7 @@ export component Root() {
     let observer = find_by_key(&tree, &store, &mount, root, "observe").unwrap();
     let change = find_by_key(&tree, &store, &mount, root, "change").unwrap();
     let toggle = find_by_key(&tree, &store, &mount, root, "toggle").unwrap();
-    let flag = mount.write_binding(toggle, "value").unwrap().path;
+    let flag = mount.write_binding(toggle, "value").unwrap().path();
     assert!(tree.trigger(observer, &EventKind::Click, ChangeSource::Mouse));
     assert!(
         controls
@@ -1318,7 +1318,7 @@ export component Root() {
     let peer_root = peer.root();
     let change = find_by_key(&tree, &store, &peer, peer_root, "change").unwrap();
     let toggle = find_by_key(&tree, &store, &peer, peer_root, "toggle").unwrap();
-    let show = peer.write_binding(toggle, "value").unwrap().path;
+    let show = peer.write_binding(toggle, "value").unwrap().path();
     assert!(
         controls
             .handle(

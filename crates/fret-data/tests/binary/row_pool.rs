@@ -96,7 +96,7 @@ fn authoritative_refresh_keeps_the_occupant_and_other_locals() {
         .unwrap()
         .write_binding(editor, "value")
         .unwrap()
-        .path;
+        .path();
     assert!(pool.set_guarded(&tree, &mut store, token, draft, "draft".into()));
     pool.flush(&mut tree, &mut store).unwrap();
     tree.set_focus(Some(editor));
@@ -356,7 +356,7 @@ fn row_pool_preserves_survivors_and_revokes_deferred_work_when_reusing_a_slot() 
     let first_root = first.root();
     let first_node = tree.children(first_root)[0];
     let first_label = pool.row_path(&1, "label").unwrap();
-    let draft = first.write_binding(first_node, "value").unwrap().path;
+    let draft = first.write_binding(first_node, "value").unwrap().path();
     let second_root = pool.row_mount(&2).unwrap().root();
     let first_token = pool.slot_token(&1).unwrap();
     let second_token = pool.slot_token(&2).unwrap();

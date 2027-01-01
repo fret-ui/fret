@@ -55,7 +55,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
         .unwrap();
     let port = mount.entry_ports()[0].port_id();
     let node = mount.named_node("toggle").unwrap();
-    let leaf = mount.node_write_binding(node, "value").unwrap().path;
+    let leaf = mount.node_write_binding(node, "value").unwrap().path();
     assert_eq!(
         store.writer_authority(leaf),
         WriterAuthority::MountedLocalPath(leaf)
@@ -68,7 +68,7 @@ export component Main(inout prefs: Settings = state({ checked: false, count: 7 }
     let mut domain = false;
     for accept in [true, false] {
         let node = mount.named_node("toggle").unwrap();
-        let leaf = mount.node_write_binding(node, "value").unwrap().path;
+        let leaf = mount.node_write_binding(node, "value").unwrap().path();
         assert_eq!(
             store.writer_authority(leaf),
             WriterAuthority::HostPath(leaf)

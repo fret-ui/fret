@@ -126,19 +126,19 @@ fn native_wheel_after_idle_uses_only_the_seven_ms_since_start_or_reversal() {
     frame(&mut ui, 1, now);
     for (serial, delta) in [(1, 48.), (2, -24.)] {
         let at = now + std::time::Duration::from_secs(serial);
-        let source = ScrollSourceId {
-            device: InputDeviceId(4),
-            pointer: PointerId::Mouse,
-            sequence: PhysicalSequenceId(serial),
-        };
+        let source = ScrollSourceId::new(
+            InputDeviceId(4),
+            PointerId::Mouse,
+            PhysicalSequenceId(serial),
+        );
         let scroll = NativeScroll::new(
-            ScrollSample {
+            ScrollSample::new(
                 source,
-                phase: ScrollPhase::Moved,
-                delta: [0., delta],
-                point: POINT,
-                time_ns: ui.control_clock_ns(at),
-            },
+                ScrollPhase::Moved,
+                [0., delta],
+                POINT,
+                ui.control_clock_ns(at),
+            ),
             Default::default(),
             None,
         );
@@ -149,7 +149,7 @@ fn native_wheel_after_idle_uses_only_the_seven_ms_since_start_or_reversal() {
                 &scroll.event(),
                 InputOrigin::Real,
                 Some(scroll),
-                (Some(source.device), None),
+                (Some(source.device()), None),
                 at,
                 |_| None
             )
@@ -195,18 +195,12 @@ fn native_line_wheel_reserves_nested_distance_and_respects_containment() {
         let end = ui.tree.scroll_limit(inner)[1];
         assert!(ui.tree.set_scroll_offset(inner, [0., end - 30.]));
         for serial in 1..=2 {
-            let source = ScrollSourceId {
-                device: InputDeviceId(4),
-                pointer: PointerId::Mouse,
-                sequence: PhysicalSequenceId(serial),
-            };
-            let sample = ScrollSample {
-                source,
-                phase: ScrollPhase::Moved,
-                delta,
-                point: POINT,
-                time_ns: serial,
-            };
+            let source = ScrollSourceId::new(
+                InputDeviceId(4),
+                PointerId::Mouse,
+                PhysicalSequenceId(serial),
+            );
+            let sample = ScrollSample::new(source, ScrollPhase::Moved, delta, POINT, serial);
             let scroll = NativeScroll::new(sample, modifiers, None);
             assert!(
                 crate::session::input::dispatch_surface_input_at(
@@ -214,7 +208,7 @@ fn native_line_wheel_reserves_nested_distance_and_respects_containment() {
                     &scroll.event(),
                     InputOrigin::Real,
                     Some(scroll),
-                    (Some(source.device), None),
+                    (Some(source.device()), None),
                     Instant::now(),
                     |_| None
                 )

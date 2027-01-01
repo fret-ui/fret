@@ -188,13 +188,8 @@ impl TimelineScrubber {
                 {
                     return None;
                 }
-                let capture = PointerCapture {
-                    id,
-                    target: handle,
-                    button: PointerButton::Primary,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                };
+                let capture = PointerCapture::new(id, PointerButton::Primary, handle)
+                    .with_cancel_on_escape(true);
                 output.proposal = Some(scrub(point, EditPhase::Begin));
                 output.effects.push(EffectOp::Capture(capture));
                 Some(EditOrigin::new(
@@ -205,14 +200,16 @@ impl TimelineScrubber {
                 ))
             }
             InputEvent::PointerMove { id, point, .. }
-                if self.gesture.is_some_and(|(_, capture, _)| capture.id == id) =>
+                if self
+                    .gesture
+                    .is_some_and(|(_, capture, _)| capture.id() == id) =>
             {
                 output.proposal = Some(scrub(point, EditPhase::Live));
                 None
             }
             InputEvent::PointerUp { id, button, point }
                 if self.gesture.is_some_and(|(_, capture, _)| {
-                    (capture.id, capture.button) == (id, button)
+                    (capture.id(), capture.button()) == (id, button)
                 }) =>
             {
                 output.proposal = Some(scrub(point, EditPhase::Commit));
@@ -220,7 +217,9 @@ impl TimelineScrubber {
                 None
             }
             InputEvent::PointerCancel { id }
-                if self.gesture.is_some_and(|(_, capture, _)| capture.id == id) =>
+                if self
+                    .gesture
+                    .is_some_and(|(_, capture, _)| capture.id() == id) =>
             {
                 let (_, _, token) = self.gesture.take()?;
                 let _ = tree.dispatch(surface, event, Default::default());

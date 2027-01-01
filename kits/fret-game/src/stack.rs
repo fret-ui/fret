@@ -415,7 +415,7 @@ impl ActivatableStack {
         let event = InputEvent::KeyDown { stroke, repeat };
         let mut context =
             tree.input_context(surface, &event, Default::default(), options.hit_filter);
-        context.seat = seat;
+        context = context.with_seat(seat);
         let response = tree.dispatch_input_with_options(context, event.into(), options, None, None);
         self.settle_cancel_response(
             tree,

@@ -41,8 +41,8 @@ enum ScrollWriter {
 impl AccessibilityScroll {
     pub(in crate::session) fn observe(&mut self, scroll: NativeScroll, now: Instant) {
         let until = now + MOMENTUM_HANDOFF_WINDOW;
-        let source = scroll.sample.source;
-        match (scroll.state, scroll.sample.phase) {
+        let source = scroll.sample.source();
+        match (scroll.state, scroll.sample.phase()) {
             (None, _) => self.wheel_until = Some(until),
             (Some(ScrollSessionState::RetiredTail), _) | (Some(_), ScrollPhase::Cancelled) => {
                 self.phased.remove(&source);
@@ -102,11 +102,11 @@ impl HostedSurface {
         let Some(winner) = tree.gesture_arena().winner_registration(gesture) else {
             return;
         };
-        let writer = match winner.spec {
+        let writer = match winner.spec() {
             GestureSpec::ScrollPan { .. } => ScrollWriter::Pan,
             GestureSpec::FreeDrag { .. } => {
                 let Some(bar) = tree
-                    .semantic_node(winner.owner.node)
+                    .semantic_node(winner.owner().node)
                     .filter(|node| node.role == SemanticsRole::ScrollBar)
                 else {
                     return;
@@ -221,14 +221,14 @@ fn scroll_handoff_stays_active_until_momentum_ends_or_the_handoff_expires() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
     let mut scrolling = AccessibilityScroll::default();
-    let source = ScrollSourceId {
-        device: InputDeviceId(1),
-        pointer: PointerId::Mouse,
-        sequence: fret_core::PhysicalSequenceId(1),
-    };
+    let source = ScrollSourceId::new(
+        InputDeviceId(1),
+        PointerId::Mouse,
+        fret_core::PhysicalSequenceId(1),
+    );
     let sample = |phase, state| {
         let mut scroll = NativeScroll::cancel(source, 0);
-        scroll.sample.phase = phase;
+        scroll.sample = scroll.sample.with_phase(phase);
         scroll.state = Some(state);
         scroll
     };

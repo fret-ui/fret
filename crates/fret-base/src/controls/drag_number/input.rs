@@ -525,7 +525,7 @@ impl BaseRuntime {
                 }
                 let Some([delta, _]) = arena
                     .last_sample(gesture)
-                    .filter(|sample| sample.candidate == active.candidate)
+                    .filter(|sample| sample.candidate() == active.candidate)
                     .and_then(|sample| sample.local_delta())
                 else {
                     return false;
@@ -652,7 +652,7 @@ impl BaseRuntime {
         if !input
             .tree
             .pointer_capture_for_device(lease.device(), lease.pointer())
-            .is_some_and(|capture| capture.target == hit && capture.button == lease.button())
+            .is_some_and(|capture| capture.target() == hit && capture.button() == lease.button())
             || lease
                 .gesture()
                 .and_then(|gesture| input.tree.gesture_arena().sequence(gesture))
@@ -1162,8 +1162,8 @@ impl BaseRuntime {
             && !scrub.press.lease.claim_with_options_pressed(
                 tree,
                 Some(press.candidate),
-                capture.pointer_lock,
-                capture.cancel_on_escape,
+                capture.pointer_lock(),
+                capture.cancel_on_escape(),
                 cursor,
             )
         {
@@ -1270,7 +1270,7 @@ impl BaseRuntime {
             && if pending.is_some() {
                 arena
                     .winner_registration(gesture)
-                    .is_some_and(|winner| winner.spec == GestureSpec::Tap)
+                    .is_some_and(|winner| winner.spec() == GestureSpec::Tap)
             } else {
                 sequence.winner == Some(press.candidate)
             }
@@ -1346,7 +1346,8 @@ impl BaseRuntime {
         context: InputContext<'_>,
         event: &InputEvent,
     ) {
-        let InputContext { surface, seat, .. } = context;
+        let surface = context.surface();
+        let seat = context.seat();
         let point = match *event {
             InputEvent::Wheel { point, .. }
             | InputEvent::TrackpadScroll {

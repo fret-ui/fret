@@ -44,12 +44,12 @@ fn output<'a>(mount: &'a MountedBundle, name: &str) -> &'a UiValue {
 }
 
 fn edit(value: UiValue, trigger: CommitPolicy) -> ValueEdit {
-    ValueEdit {
-        mode: EditMode::Absolute(value),
-        phase: EditPhase::Commit,
+    ValueEdit::new(
+        EditMode::Absolute(value),
+        EditPhase::Commit,
         trigger,
-        source_kind: ChangeSource::Keyboard,
-    }
+        ChangeSource::Keyboard,
+    )
 }
 
 #[test]
@@ -242,11 +242,11 @@ export component Main() { Wrapper &fields(value <=> caller) }
         .unwrap();
     let [second]: [_; 1] = tree.children(container).try_into().unwrap();
     assert_eq!(
-        mount.node_write_binding(first, "value").unwrap().path,
+        mount.node_write_binding(first, "value").unwrap().path(),
         caller
     );
     assert_eq!(
-        mount.node_write_binding(second, "value").unwrap().path,
+        mount.node_write_binding(second, "value").unwrap().path(),
         nested
     );
     assert_eq!(tree.text_content(first).unwrap().as_str(), "Caller");
@@ -319,10 +319,10 @@ export component Main() {
         let route = mount.node_write_binding(node, "value");
         if handle == "defaulted" {
             let route = route.expect("the fallback supplies local writable state");
-            assert_eq!(store.origin(route.path), Some(PathOrigin::Local));
-            assert_eq!(route.commit, CommitPolicy::Change);
+            assert_eq!(store.origin(route.path()), Some(PathOrigin::Local));
+            assert_eq!(route.commit(), CommitPolicy::Change);
         } else {
-            assert_eq!(route.map(|route| (route.path, route.commit)), expected);
+            assert_eq!(route.map(|route| (route.path(), route.commit())), expected);
         }
     }
     let local = mount.named_node("defaulted").unwrap();
@@ -382,7 +382,7 @@ export component Main() {
     let shell = mount.named_node("shell").unwrap();
     let [editor]: [_; 1] = tree.children(shell).try_into().unwrap();
     assert_eq!(
-        mount.node_write_binding(editor, "value").unwrap().path,
+        mount.node_write_binding(editor, "value").unwrap().path(),
         name
     );
     assert_eq!(tree.text_content(editor).unwrap().as_str(), "Original");
@@ -431,7 +431,7 @@ export component Main() {
     let [editor]: [_; 1] = tree.children(shell).try_into().unwrap();
     assert_eq!(tree.text_content(editor).unwrap().as_str(), "local");
     let route = mount.node_write_binding(editor, "value").unwrap();
-    assert_eq!(store.origin(route.path), Some(PathOrigin::Local));
+    assert_eq!(store.origin(route.path()), Some(PathOrigin::Local));
     assert!(tree.edit_bound_value(editor, "value", edit("edited".into(), CommitPolicy::Change)));
     assert!(
         store

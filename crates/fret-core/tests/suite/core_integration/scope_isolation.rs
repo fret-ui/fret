@@ -1187,13 +1187,7 @@ fn restricted_dismiss_binding_targets_are_validated_on_open_and_update() {
     for (owner, path) in [(local, PathId(1)), (foreign, PathId(2))] {
         tree.set_write_bindings(
             owner,
-            &[(
-                "open".into(),
-                WriteBinding {
-                    path,
-                    commit: CommitPolicy::Change,
-                },
-            )],
+            &[("open".into(), WriteBinding::new(path, CommitPolicy::Change))],
         );
     }
     assert_rejected_without_mutation(

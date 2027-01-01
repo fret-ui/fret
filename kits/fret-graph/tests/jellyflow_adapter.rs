@@ -417,7 +417,7 @@ fn retained_input_pans_zooms_and_commits_one_node_drag() {
             .tree
             .pointer_capture(PointerId::Mouse)
             .unwrap()
-            .target,
+            .target(),
         fixture.pane
     );
     fixture.send(mouse(PointerPhase::Move([40.0, 28.0]), pan_end));
@@ -1209,11 +1209,9 @@ fn pinch_respects_listener_capture_and_consumed_terminal_samples() {
     let parent = f.ui.tree.parent(f.pane).unwrap();
     f.ui.tree.set_capture_rules(
         parent,
-        &[CaptureRule {
-            events: CaptureIntercept::POINTER,
-            action: Some(ActionId(78)),
-            stop: true,
-        }],
+        &[CaptureRule::new(CaptureIntercept::POINTER)
+            .with_action(Some(ActionId(78)))
+            .with_stop(true)],
     );
     f.send(pinch(ScrollPhase::Started));
     f.send(pinch(ScrollPhase::Ended));

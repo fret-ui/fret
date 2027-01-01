@@ -415,7 +415,7 @@ fn slot_transfer_releases_drag_capture_and_projection_on_escape_and_rekey() {
             scene
                 .tree
                 .pointer_capture(PointerId::Mouse)
-                .map(|capture| capture.target),
+                .map(|capture| capture.target()),
             Some(source)
         );
         let [x, y] = scene.center("source");

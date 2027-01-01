@@ -121,19 +121,17 @@ fn collection_precedes_sealing_and_stationary_hold_claims_on_its_deadline() {
             SequencePhase::Collecting
         );
         let candidate = collector
-            .register(GestureRegistration {
-                owner: OwnerStamp {
+            .register(GestureRegistration::new(
+                OwnerStamp {
                     node: target,
                     occupant: collector.tree().occupant_epoch(target).unwrap(),
                     registration_gen: 1,
                 },
-                spec: GestureSpec::Hold {
+                GestureSpec::Hold {
                     min_duration_ms: 300,
                 },
-                depth: 1,
-                immediate: false,
-                strict_tap: false,
-            })
+                1,
+            ))
             .unwrap();
         press.set(Some((id, candidate)));
     };
@@ -159,8 +157,8 @@ fn collection_precedes_sealing_and_stationary_hold_claims_on_its_deadline() {
         Some(CandidateState::Pending)
     );
     let events = tree.advance_gestures(deadline);
-    assert!(events.iter().any(|event| event.candidate == candidate
-        && event.delivery == GestureDelivery::Begin { delta: [0.0; 2] }));
+    assert!(events.iter().any(|event| event.candidate() == candidate
+        && event.delivery() == GestureDelivery::Begin { delta: [0.0; 2] }));
     assert_eq!(tree.next_gesture_deadline(), None);
     assert!(!tree.pseudo_state(target).contains(PseudoState::ACTIVE));
     let _ = tree.dispatch(
@@ -188,17 +186,18 @@ fn losing_a_strict_tap_does_not_clear_the_shared_press_for_a_loose_tap() {
         let press = Cell::new(None);
         let mut collect = |collector: &mut GestureCollector<'_>| {
             let candidate = collector
-                .register(GestureRegistration {
-                    owner: OwnerStamp {
-                        node: target,
-                        occupant: collector.tree().occupant_epoch(target).unwrap(),
-                        registration_gen: 1,
-                    },
-                    spec: GestureSpec::Tap,
-                    depth: 2,
-                    immediate: false,
-                    strict_tap: !strict_builtin,
-                })
+                .register(
+                    GestureRegistration::new(
+                        OwnerStamp {
+                            node: target,
+                            occupant: collector.tree().occupant_epoch(target).unwrap(),
+                            registration_gen: 1,
+                        },
+                        GestureSpec::Tap,
+                        2,
+                    )
+                    .with_strict_tap(!strict_builtin),
+                )
                 .unwrap();
             press.set(Some((collector.gesture(), candidate)));
         };
@@ -259,20 +258,18 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
     let press = Cell::new(None);
     let mut collect = |collector: &mut GestureCollector<'_>| {
         let candidate = collector
-            .register(GestureRegistration {
-                owner: OwnerStamp {
+            .register(GestureRegistration::new(
+                OwnerStamp {
                     node: target,
                     occupant: collector.tree().occupant_epoch(target).unwrap(),
                     registration_gen: 1,
                 },
-                spec: GestureSpec::AxisDrag {
+                GestureSpec::AxisDrag {
                     axis: DragAxis::Horizontal,
                     slop: 2.0,
                 },
-                depth: 1,
-                immediate: false,
-                strict_tap: false,
-            })
+                1,
+            ))
             .unwrap();
         press.set(Some((collector.gesture(), candidate)));
     };
@@ -299,18 +296,14 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
         PointerDispatchOptions::default().with(|options| options.device = Some(device)),
     );
     let begin = tree.gesture_arena().last_sample(gesture).unwrap();
-    assert_eq!(begin.candidate, candidate);
+    assert_eq!(begin.candidate(), candidate);
     assert_eq!(begin.local_delta(), Some([8.0, 3.0]));
     let request = CaptureRequest::gesture_edit(
         gesture,
         candidate,
-        PointerCapture {
-            id: pointer,
-            button,
-            target,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        },
+        PointerCapture::new(pointer, button, target)
+            .with_pointer_lock(true)
+            .with_cancel_on_escape(true),
     )
     .with_lock_cursor(PointerLockCursor::Hidden);
     let before = tree.pointer_capture_for_device(device, pointer);
@@ -500,13 +493,11 @@ fn window_blur_releases_pointer_lock_and_capture_and_clears_modifiers() {
         ..Default::default()
     });
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: pointer,
-            button,
-            target: owner,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(pointer, button, owner)
+                .with_pointer_lock(true)
+                .with_cancel_on_escape(true)
+        ))
     );
     let response = tree.dispatch(root, InputEvent::WindowFocus(false), Default::default());
     assert_eq!(response.pointer_lock, Some(false));
@@ -550,19 +541,13 @@ fn capture_runs_outer_first_then_intercepts_pointer_key_and_wheel_before_the_tar
     tree.set_click_action(button, Some(ActionId(6)));
     tree.set_capture_rules(
         root,
-        &[CaptureRule {
-            events: C::all(),
-            action: Some(ActionId(1)),
-            stop: false,
-        }],
+        &[CaptureRule::new(C::all()).with_action(Some(ActionId(1)))],
     );
     tree.set_capture_rules(
         pane,
-        &[CaptureRule {
-            events: C::all(),
-            action: Some(ActionId(2)),
-            stop: true,
-        }],
+        &[CaptureRule::new(C::all())
+            .with_action(Some(ActionId(2)))
+            .with_stop(true)],
     );
     let mouse = PointerId::Mouse;
     let primary = PointerButton::Primary;
@@ -745,7 +730,7 @@ fn active_touch_scroll_hands_its_remainder_to_the_parent() {
             if contain { 0.0 } else { 10.0 }
         );
         assert_eq!(
-            tree.pointer_capture(finger).unwrap().target,
+            tree.pointer_capture(finger).unwrap().target(),
             if contain { inner } else { root }
         );
     }
@@ -1035,21 +1020,16 @@ fn read_only_ancestor_retires_only_edit_pointer_capture() {
         scrub,
         &[(
             "value".into(),
-            WriteBinding {
-                path: PathId(1),
-                commit: CommitPolicy::Session,
-            },
+            WriteBinding::new(PathId(1), CommitPolicy::Session),
         )],
     );
     let primary = PointerButton::Primary;
     let mouse = PointerId::Mouse;
     let pen = PointerId::Pen(1);
-    let spec = |id, target, pointer_lock| PointerCapture {
-        id,
-        target,
-        button: primary,
-        pointer_lock,
-        cancel_on_escape: true,
+    let spec = |id, target, pointer_lock| {
+        PointerCapture::new(id, primary, target)
+            .with_pointer_lock(pointer_lock)
+            .with_cancel_on_escape(true)
     };
     let _ = tree.dispatch(
         root,
@@ -1062,7 +1042,7 @@ fn read_only_ancestor_retires_only_edit_pointer_capture() {
 
     tree.set_pseudo_state(pane, PseudoState::READ_ONLY, true);
     assert!(tree.pointer_capture(mouse).is_none());
-    assert_eq!(tree.pointer_capture(pen).unwrap().target, ordinary);
+    assert_eq!(tree.pointer_capture(pen).unwrap().target(), ordinary);
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
     assert!(!tree.capture_pointer(CaptureRequest::edit(spec(mouse, scrub, true))));
     assert!(matches!(
@@ -1096,25 +1076,21 @@ fn raw_pointer_lock_hides_while_controller_resize_lock_keeps_its_cursor() {
         .unwrap()
         .set_cursor(Some(CursorIcon::EwResize))
         .unwrap();
-    let capture = PointerCapture {
-        id: PointerId::Mouse,
-        target,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    };
+    let capture = PointerCapture::new(PointerId::Mouse, PointerButton::Primary, target)
+        .with_pointer_lock(true)
+        .with_cancel_on_escape(true);
     assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
-    assert!(tree.pointer_lock_hides_cursor(capture.id));
-    assert!(tree.release_pointer_capture(capture.id, target));
+    assert!(tree.pointer_lock_hides_cursor(capture.id()));
+    assert!(tree.release_pointer_capture(capture.id(), target));
     assert!(tree.capture_pointer(
         CaptureRequest::controller_edit(capture).with_lock_cursor(PointerLockCursor::Visible)
     ));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
-    assert!(!tree.pointer_lock_hides_cursor(capture.id));
-    assert_eq!(tree.cursor_icon(capture.id), CursorIcon::EwResize);
-    assert!(tree.release_pointer_capture(capture.id, target));
+    assert!(!tree.pointer_lock_hides_cursor(capture.id()));
+    assert_eq!(tree.cursor_icon(capture.id()), CursorIcon::EwResize);
+    assert!(tree.release_pointer_capture(capture.id(), target));
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
-    assert!(!tree.pointer_lock_hides_cursor(capture.id));
+    assert!(!tree.pointer_lock_hides_cursor(capture.id()));
 }
 
 #[test]
@@ -1193,13 +1169,7 @@ fn touch_scroll_respects_propagation_explicit_capture_and_the_editor() {
         }
         if mode == "capture" {
             assert!(tree.capture_pointer(CaptureRequest::pointer(
-                fret_core::input::PointerCapture {
-                    id,
-                    target: leaf,
-                    button: PointerButton::Primary,
-                    pointer_lock: false,
-                    cancel_on_escape: false,
-                }
+                fret_core::input::PointerCapture::new(id, PointerButton::Primary, leaf)
             )));
         }
         let motion = tree.dispatch(
@@ -1209,7 +1179,7 @@ fn touch_scroll_respects_propagation_explicit_capture_and_the_editor() {
         );
         assert_eq!(motion.target, Some(leaf), "{mode}");
         assert_eq!(tree.scroll_offset(root), [0.0; 2], "{mode}");
-        assert_eq!(tree.pointer_capture(id).unwrap().target, leaf);
+        assert_eq!(tree.pointer_capture(id).unwrap().target(), leaf);
     }
 }
 
@@ -1246,21 +1216,16 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
     );
     assert!(
         tree.capture_pointer(
-            CaptureRequest::controller_pointer(PointerCapture {
-                id,
-                target: a,
-                button,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            })
-            .with_device(dev1)
-            .with_pressed(true)
+            CaptureRequest::controller_pointer(PointerCapture::new(id, button, a))
+                .with_device(dev1)
+                .with_pressed(true)
         )
     );
     assert!(tree.transfer_pointer_capture_preserving_press_for_device(dev1, id, b));
     assert!(tree.pseudo_state(a).contains(PseudoState::ACTIVE));
     assert_eq!(
-        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        tree.pointer_capture_for_device(dev1, id)
+            .map(|c| c.target()),
         Some(b)
     );
 
@@ -1280,7 +1245,8 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
         "Seat 2's active press on A must stay intact when Seat 1's visual press is cleared"
     );
     assert_eq!(
-        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        tree.pointer_capture_for_device(dev1, id)
+            .map(|c| c.target()),
         Some(b)
     );
 
@@ -1306,15 +1272,9 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
     );
     assert!(
         tree.capture_pointer(
-            CaptureRequest::controller_pointer(PointerCapture {
-                id,
-                target: a,
-                button,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            })
-            .with_device(dev1)
-            .with_pressed(true)
+            CaptureRequest::controller_pointer(PointerCapture::new(id, button, a))
+                .with_device(dev1)
+                .with_pressed(true)
         )
     );
     assert!(tree.transfer_pointer_capture_preserving_press_for_device(dev1, id, b));
@@ -1325,7 +1285,8 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
         "disabling visual press owner A must clear ACTIVE immediately"
     );
     assert_eq!(
-        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        tree.pointer_capture_for_device(dev1, id)
+            .map(|c| c.target()),
         Some(b),
         "disabling visual press owner A must leave live capture on B intact"
     );
@@ -1353,15 +1314,9 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
     );
     assert!(
         tree.capture_pointer(
-            CaptureRequest::controller_pointer(PointerCapture {
-                id,
-                target: a,
-                button,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            })
-            .with_device(dev1)
-            .with_pressed(true)
+            CaptureRequest::controller_pointer(PointerCapture::new(id, button, a))
+                .with_device(dev1)
+                .with_pressed(true)
         )
     );
     assert!(tree.transfer_pointer_capture_preserving_press_for_device(dev1, id, b));
@@ -1380,7 +1335,8 @@ fn visual_press_occupant_clears_on_disable_recycle_and_preserves_other_seat_pres
     );
     assert!(!tree.pseudo_state(a).contains(PseudoState::ACTIVE));
     assert_eq!(
-        tree.pointer_capture_for_device(dev1, id).map(|c| c.target),
+        tree.pointer_capture_for_device(dev1, id)
+            .map(|c| c.target()),
         Some(b)
     );
 }
@@ -1414,7 +1370,7 @@ fn transfer_or_reclaim_preserving_press_restores_live_visual_owner_and_drops_dea
 
     // Reclaim onto panel2 preserving press -> trigger's ACTIVE must be restored!
     assert!(lease.transfer_or_reclaim_pointer_preserving_press(&mut tree, panel2, true));
-    assert_eq!(tree.pointer_capture(id).map(|c| c.target), Some(panel2));
+    assert_eq!(tree.pointer_capture(id).map(|c| c.target()), Some(panel2));
     assert!(
         tree.pseudo_state(trigger).contains(PseudoState::ACTIVE),
         "reclaiming with preserve_press must restore ACTIVE on live original visual press owner"
@@ -1438,7 +1394,7 @@ fn transfer_or_reclaim_preserving_press_restores_live_visual_owner_and_drops_dea
     assert!(tree.remove_subtree(panel3));
     tree.set_pseudo_state(trigger, PseudoState::DISABLED, true);
     assert!(lease.transfer_or_reclaim_pointer_preserving_press(&mut tree, panel4, true));
-    assert_eq!(tree.pointer_capture(id).map(|c| c.target), Some(panel4));
+    assert_eq!(tree.pointer_capture(id).map(|c| c.target()), Some(panel4));
     assert!(
         !tree.pseudo_state(trigger).contains(PseudoState::ACTIVE),
         "reclaim must not restore ACTIVE onto a disabled visual press owner"

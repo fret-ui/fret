@@ -209,15 +209,12 @@ export component Main() { button &run { on click => emit report("before") } }
     assert_eq!(mount.named_node("run"), Some(button));
     let current = mount.event_route(&tree, button, &event).unwrap();
     assert_ne!(old, current);
-    let input = fret_core::input::AuthoredEventInput {
-        source_kind: ChangeSource::Programmatic,
-        seat: SeatId::PRIMARY,
-        surface: tree.surface_origin(mount.root()),
-        tx: fret_core::TransactionId::allocate(),
-        point: None,
-        command_context: None,
-        payload: None,
-    };
+    let input = fret_core::input::AuthoredEventInput::new(
+        ChangeSource::Programmatic,
+        SeatId::PRIMARY,
+        tree.surface_origin(mount.root()),
+        fret_core::TransactionId::allocate(),
+    );
     assert!(!old.dispatch(&mut tree, button, button, &event, input));
     assert!(tree.trigger(button, &event, ChangeSource::Programmatic));
     let actions = store

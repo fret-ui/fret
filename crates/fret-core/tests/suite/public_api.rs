@@ -177,18 +177,14 @@ fn node_edits_reject_invalid_geometry_and_dead_or_incompatible_nodes() {
 
 #[test]
 fn sensory_feedback_is_opt_in_and_drops_new_cues_when_full() {
-    use fret_core::{CueId, CueTrigger, HapticKind, SeatId, input::CueSpec};
+    use fret_core::{CueId, CueTrigger, SeatId, input::CueSpec};
 
     let mut tree = UiTree::new();
     let source = tree.spawn(NodeKind::Box, NodeStyle::default());
     tree.set_cue(
         source,
         CueTrigger::Click,
-        Some(CueSpec {
-            cue: CueId("click".into()),
-            haptic: HapticKind::None,
-            param: None,
-        }),
+        Some(CueSpec::new(CueId("click".into()))),
     );
     let emit = |tree: &mut UiTree, index: usize| {
         assert!(tree.emit_cue(
@@ -207,7 +203,7 @@ fn sensory_feedback_is_opt_in_and_drops_new_cues_when_full() {
     }
     let queued: Vec<_> = tree
         .drain_cues()
-        .map(|cue| cue.screen_pos[0] as usize)
+        .map(|cue| cue.screen_pos()[0] as usize)
         .collect();
     assert!(queued.into_iter().eq(0..1024));
     emit(&mut tree, 1100);

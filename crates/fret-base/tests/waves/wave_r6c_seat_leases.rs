@@ -564,7 +564,7 @@ export component Main() {
         ui.tree
             .pointer_capture_for_device(MOUSE, PointerId::Mouse)
             .unwrap()
-            .target,
+            .target(),
         thumb
     );
     ui.pointer(PointerPhase::Move([-44.0, 0.0]).at(PointerId::Mouse, end));

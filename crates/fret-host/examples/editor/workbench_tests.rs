@@ -1849,22 +1849,19 @@ fn startup_shortcuts_report_different_actions_even_with_the_same_label() -> Resu
     };
     let initial = catalog(&scene);
     assert_eq!(startup_conflicts(&initial).count(), 0);
-    let mut binding = initial
+    let binding = initial
         .entries()
         .iter()
         .find(|entry| entry.label() == "Undo" && entry.binding().is_some())
         .unwrap()
         .binding()
         .unwrap()
-        .clone();
-    binding.action = scene
-        .store
-        .action_interner_mut()
-        .intern("test.another_undo");
+        .clone()
+        .with_action(scene.store.action_interner_mut().intern("test.another_undo"));
     scene
         .tree
         .commands_mut()
-        .register(fret_core::CommandDescriptor::new(binding.action, "Undo"));
+        .register(fret_core::CommandDescriptor::new(binding.action(), "Undo"));
     scene.tree.keymap_mut().bind(binding);
     assert!(startup_conflicts(&catalog(&scene)).next().is_some());
     Ok(())

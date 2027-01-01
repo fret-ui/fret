@@ -1415,7 +1415,7 @@ fn native_ime_commit_revalidates_after_preflush_and_interception() {
             &mut text,
             &mut app,
             |ui| cache.stamp(SURFACE, ui) == Some(stamp),
-            |app, ui| app.intercept_input(SURFACE, ui, &sample.event),
+            |app, ui| app.intercept_input(SURFACE, ui, sample.event()),
         )
         .unwrap();
         assert_eq!(app.intercepts, usize::from(!change_in_flush));
@@ -1424,7 +1424,7 @@ fn native_ime_commit_revalidates_after_preflush_and_interception() {
             (!change_in_flush && !change_in_intercept).then_some(false)
         );
         if admitted.is_some() {
-            assert!(surface_input(&mut ui, &sample.event, |_| None).consumed);
+            assert!(surface_input(&mut ui, sample.event(), |_| None).consumed);
             assert!(ui.tree.text_edit(editor).unwrap().draft().contains('X'));
         } else {
             assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "first");

@@ -134,10 +134,8 @@ records! {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     /// The logical surface that produced an action, independent of window presentation.
     pub struct SurfaceOrigin {
-        /// Tree that owns the root and interprets its node IDs.
-        pub tree: TreeId,
-        /// Root at which the action was routed or presented.
-        pub root: NodeId,
+        pub(crate) tree: TreeId,
+        pub(crate) root: NodeId,
     }
 
     #[derive(Clone, PartialEq, Serialize, Deserialize, Copy, Eq, Hash)]
@@ -255,22 +253,16 @@ records! {
     #[derive(Clone, PartialEq, Copy, Eq)]
     /// Route from an editable node property to a host-owned data path.
     pub struct WriteBinding {
-        /// Destination in the host's path table.
-        pub path: PathId,
-        /// Trigger the property accepts for publishing edits.
-        pub commit: CommitPolicy,
+        pub(crate) path: PathId,
+        pub(crate) commit: CommitPolicy,
     }
     #[derive(Clone, PartialEq)]
     /// A controller's proposed change to a two-way property.
     pub struct ValueEdit {
-        /// Proposed replacement, delta, or ratio.
-        pub mode: EditMode,
-        /// Position within the edit transaction.
-        pub phase: EditPhase,
-        /// Trigger to match against the binding's commit policy. Cancel always bypasses this match.
-        pub trigger: CommitPolicy,
-        /// Input or application source to attach to the resulting action.
-        pub source_kind: ChangeSource,
+        pub(crate) mode: EditMode,
+        pub(crate) phase: EditPhase,
+        pub(crate) trigger: CommitPolicy,
+        pub(crate) source_kind: ChangeSource,
     }
     #[derive(Clone, PartialEq, Serialize, Deserialize, Copy, Eq, Hash, Default)]
     /// Modifier and lock state sampled with the event by the host.
@@ -304,7 +296,7 @@ records! {
     /// Named marker contributed by a command context.
     pub struct ContextTag(
         /// Case-sensitive name used for route lookup.
-        pub SmolStr
+        SmolStr
     );
     #[derive(Clone, PartialEq, Serialize, Deserialize, Copy, Eq, Hash)]
     /// Token used to match a drag payload to accepting targets.
@@ -326,15 +318,11 @@ records! {
     #[derive(Clone, PartialEq, Serialize, Deserialize, Eq)]
     /// Opaque host object handles and optional text carried by a drag.
     pub struct DragPayload {
-        /// Type of objects offered to drop targets.
-        pub kind: DragKindId,
-        /// Object identities interpreted by the host.
-        pub handles: DragHandles,
-        /// Requested operation, defaulting to move on the wire.
+        kind: DragKindId,
+        handles: DragHandles,
         #[serde(default)]
-        pub effect: DragEffect,
-        /// Optional text representation for a consumer that accepts it.
-        pub text: Option<SmolStr>,
+        effect: DragEffect,
+        text: Option<SmolStr>,
     }
     #[derive(Clone, PartialEq, Serialize, Deserialize, Copy, Eq)]
     /// Target-relative placement requested by a drop.
@@ -362,6 +350,7 @@ records! {
     }
     #[derive(Clone, PartialEq, Eq, Default)]
     /// Admission and placement policy registered on a potential drop target.
+    #[non_exhaustive]
     pub struct DropTarget {
         /// Payload kinds the target will consider. An empty list accepts no kinds.
         pub accepts: SmallVec<[DragKindId; 2]>,
@@ -373,14 +362,10 @@ records! {
     #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     /// Receiving surface, node, and placement of an accepted drop.
     pub struct DropDestination {
-        /// Surface that accepted the drop.
-        pub surface: SurfaceOrigin,
-        /// Node in the receiving surface's tree.
-        pub target: NodeId,
-        /// Opaque drop credential issued by the receiving tree for the current target occupancy.
-        pub target_identity: u64,
-        /// Placement relative to the target.
-        pub zone: DropZone,
+        surface: SurfaceOrigin,
+        target: NodeId,
+        target_identity: u64,
+        zone: DropZone,
     }
 
     #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -508,10 +493,8 @@ records! {
     #[derive(Clone, PartialEq)]
     /// Event paired with the adapter's delivery provenance.
     pub struct InputSample {
-        /// Surface-local event to dispatch.
-        pub event: InputEvent,
-        /// Whether the event represents physical or synthesized input.
-        pub origin: InputOrigin,
+        event: InputEvent,
+        origin: InputOrigin,
     }
     #[derive(Clone, PartialEq, Copy, Eq, Hash)]
     /// Button identity after the host has applied the device's button mapping.
@@ -658,16 +641,11 @@ records! {
     #[derive(Clone, PartialEq, Copy, Eq)]
     /// Routes subsequent events from a pointer sequence to a specific node.
     pub struct PointerCapture {
-        /// Pointer whose events are captured.
-        pub id: PointerId,
-        /// Pressed button whose release ends capture.
-        pub button: PointerButton,
-        /// Node that receives captured input.
-        pub target: NodeId,
-        /// Requests platform pointer lock while the capture is active.
-        pub pointer_lock: bool,
-        /// Escape and a secondary press cancel an edit or gesture with this flag.
-        pub cancel_on_escape: bool,
+        pub(crate) id: PointerId,
+        pub(crate) button: PointerButton,
+        pub(crate) target: NodeId,
+        pub(crate) pointer_lock: bool,
+        pub(crate) cancel_on_escape: bool,
     }
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     /// Cursor visibility requested for a widget-owned pointer lock.
@@ -756,35 +734,23 @@ records! {
     #[derive(Clone, PartialEq)]
     /// Feedback registered for a node and trigger.
     pub struct CueSpec {
-        /// Identifier resolved by the host's cue system.
-        pub cue: CueId,
-        /// Optional tactile effect expressed as a platform-independent kind.
-        pub haptic: HapticKind,
-        /// Cue-specific numeric parameter interpreted by the host.
-        pub param: Option<f32>,
+        cue: CueId,
+        haptic: HapticKind,
+        param: Option<f32>,
     }
 
     #[derive(Clone, PartialEq)]
     /// Feedback notification to drain separately from domain actions.
     pub struct UiCue {
-        /// Node that emitted the cue.
-        pub source: NodeId,
-        /// Event that selected the cue.
-        pub trigger: CueTrigger,
-        /// Name to resolve through the host's feedback assets.
-        pub cue: CueId,
-        /// Tactile effect requested on the originating seat.
-        pub haptic: HapticKind,
-        /// Input or application source that produced the feedback.
-        pub source_kind: ChangeSource,
-        /// Seat to which the host should direct feedback.
-        pub seat: SeatId,
-        /// Logical point supplied by the emitter on the presenting surface.
-        pub screen_pos: [f32; 2],
-        /// Cue-specific parameter forwarded to the host.
-        pub param: Option<f32>,
-        /// Real seconds from the start of the host frame. Immediate cues use zero.
-        pub subframe_offset_s: f32,
+        source: NodeId,
+        trigger: CueTrigger,
+        cue: CueId,
+        haptic: HapticKind,
+        source_kind: ChangeSource,
+        seat: SeatId,
+        screen_pos: [f32; 2],
+        param: Option<f32>,
+        subframe_offset_s: f32,
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -818,26 +784,18 @@ records! {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     /// Key used to maintain scroll ownership across samples of a physical sequence.
     pub struct ScrollSourceId {
-        /// Physical device issuing the samples.
-        pub device: InputDeviceId,
-        /// Pointer on the issuing device.
-        pub pointer: PointerId,
-        /// Stable serial for the scroll sequence and its momentum tail.
-        pub sequence: PhysicalSequenceId,
+        pub(crate) device: InputDeviceId,
+        pub(crate) pointer: PointerId,
+        pub(crate) sequence: PhysicalSequenceId,
     }
     #[derive(Clone, Copy, PartialEq)]
     /// A scroll sample in surface-local logical pixels with a caller-supplied timestamp.
     pub struct ScrollSample {
-        /// Physical sequence whose current scroll target is reused.
-        pub source: ScrollSourceId,
-        /// Lifecycle transition for the sequence.
-        pub phase: ScrollPhase,
-        /// Requested displacement on the x and y axes, in logical pixels.
-        pub delta: [f32; 2],
-        /// Surface-local point used for initial hit testing.
-        pub point: [f32; 2],
-        /// Monotonic adapter time in nanoseconds.
-        pub time_ns: u64,
+        pub(crate) source: ScrollSourceId,
+        pub(crate) phase: ScrollPhase,
+        pub(crate) delta: [f32; 2],
+        pub(crate) point: [f32; 2],
+        pub(crate) time_ns: u64,
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
     /// Current ownership phase of a retained scroll session.
@@ -864,6 +822,381 @@ records! {
     #[derive(Clone, Default)]
     /// Interns action names into stable identifiers.
     pub struct ActionInterner { ids: FxHashMap<SmolStr, ActionId>, names: Vec<SmolStr> }
+}
+
+impl ContextTag {
+    /// Wraps the case-sensitive name without copying it.
+    pub const fn new(name: SmolStr) -> Self {
+        Self(name)
+    }
+
+    /// Borrows the name used for lookup.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Returns the owned name.
+    pub fn into_inner(self) -> SmolStr {
+        self.0
+    }
+}
+
+impl CueSpec {
+    /// Selects a cue without a haptic effect or numeric parameter.
+    pub const fn new(cue: CueId) -> Self {
+        Self {
+            cue,
+            haptic: HapticKind::None,
+            param: None,
+        }
+    }
+
+    /// Selects the tactile feedback to accompany the cue.
+    #[must_use]
+    pub const fn with_haptic(mut self, haptic: HapticKind) -> Self {
+        self.haptic = haptic;
+        self
+    }
+
+    /// Supplies a numeric parameter to the cue presenter.
+    #[must_use]
+    pub const fn with_param(mut self, param: Option<f32>) -> Self {
+        self.param = param;
+        self
+    }
+
+    /// Identifier resolved by the host's cue system.
+    pub const fn cue(&self) -> &CueId {
+        &self.cue
+    }
+
+    /// Optional tactile effect expressed as a platform-independent kind.
+    pub const fn haptic(&self) -> HapticKind {
+        self.haptic
+    }
+
+    /// Cue-specific numeric parameter interpreted by the host.
+    pub const fn param(&self) -> Option<f32> {
+        self.param
+    }
+}
+
+impl DropDestination {
+    /// Records an accepted drop and the receiving tree's occupancy credential.
+    pub const fn new(
+        surface: SurfaceOrigin,
+        target: NodeId,
+        target_identity: u64,
+        zone: DropZone,
+    ) -> Self {
+        Self {
+            surface,
+            target,
+            target_identity,
+            zone,
+        }
+    }
+
+    /// Surface that accepted the drop.
+    pub const fn surface(&self) -> SurfaceOrigin {
+        self.surface
+    }
+
+    /// Node in the receiving surface's tree.
+    pub const fn target(&self) -> NodeId {
+        self.target
+    }
+
+    /// Opaque drop credential issued by the receiving tree for the current target occupancy.
+    pub const fn target_identity(&self) -> u64 {
+        self.target_identity
+    }
+
+    /// Placement relative to the target.
+    pub const fn zone(&self) -> DropZone {
+        self.zone
+    }
+}
+
+impl InputSample {
+    /// Allows an input filter to edit the event while preserving its provenance.
+    pub fn event_mut(&mut self) -> &mut InputEvent {
+        &mut self.event
+    }
+
+    /// Pairs an event with its delivery provenance.
+    pub const fn new(event: InputEvent, origin: InputOrigin) -> Self {
+        Self { event, origin }
+    }
+
+    /// Moves the event out together with its provenance.
+    pub fn into_parts(self) -> (InputEvent, InputOrigin) {
+        let Self { event, origin } = self;
+        (event, origin)
+    }
+
+    /// Surface-local event to dispatch.
+    pub const fn event(&self) -> &InputEvent {
+        &self.event
+    }
+
+    /// Whether the event represents physical or synthesized input.
+    pub const fn origin(&self) -> InputOrigin {
+        self.origin
+    }
+}
+
+impl PointerCapture {
+    /// Captures a press without locking the pointer or requesting escape cancellation.
+    pub const fn new(id: PointerId, button: PointerButton, target: NodeId) -> Self {
+        Self {
+            id,
+            button,
+            target,
+            pointer_lock: false,
+            cancel_on_escape: false,
+        }
+    }
+
+    /// Selects the pointer whose press is captured.
+    #[must_use]
+    pub const fn with_id(mut self, id: PointerId) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Redirects the captured events to this node.
+    #[must_use]
+    pub const fn with_target(mut self, target: NodeId) -> Self {
+        self.target = target;
+        self
+    }
+
+    /// Requests platform pointer lock for the duration of the capture.
+    #[must_use]
+    pub const fn with_pointer_lock(mut self, pointer_lock: bool) -> Self {
+        self.pointer_lock = pointer_lock;
+        self
+    }
+
+    /// Controls cancellation by Escape or a secondary press.
+    #[must_use]
+    pub const fn with_cancel_on_escape(mut self, cancel_on_escape: bool) -> Self {
+        self.cancel_on_escape = cancel_on_escape;
+        self
+    }
+
+    /// Pointer whose events are captured.
+    pub const fn id(&self) -> PointerId {
+        self.id
+    }
+
+    /// Pressed button whose release ends capture.
+    pub const fn button(&self) -> PointerButton {
+        self.button
+    }
+
+    /// Node that receives captured input.
+    pub const fn target(&self) -> NodeId {
+        self.target
+    }
+
+    /// Requests platform pointer lock while the capture is active.
+    pub const fn pointer_lock(&self) -> bool {
+        self.pointer_lock
+    }
+
+    /// Escape and a secondary press cancel an edit or gesture with this flag.
+    pub const fn cancel_on_escape(&self) -> bool {
+        self.cancel_on_escape
+    }
+}
+
+impl ScrollSample {
+    /// Records one timestamped displacement in surface-local logical pixels.
+    pub const fn new(
+        source: ScrollSourceId,
+        phase: ScrollPhase,
+        delta: [f32; 2],
+        point: [f32; 2],
+        time_ns: u64,
+    ) -> Self {
+        Self {
+            source,
+            phase,
+            delta,
+            point,
+            time_ns,
+        }
+    }
+
+    /// Associates this sample with a physical scroll sequence.
+    #[must_use]
+    pub const fn with_source(mut self, source: ScrollSourceId) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// Changes the scroll lifecycle phase.
+    #[must_use]
+    pub const fn with_phase(mut self, phase: ScrollPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// Replaces the displacement in logical pixels.
+    #[must_use]
+    pub const fn with_delta(mut self, delta: [f32; 2]) -> Self {
+        self.delta = delta;
+        self
+    }
+
+    /// Replaces the surface-local position in logical pixels.
+    #[must_use]
+    pub const fn with_point(mut self, point: [f32; 2]) -> Self {
+        self.point = point;
+        self
+    }
+
+    /// Replaces the monotonic timestamp in nanoseconds.
+    #[must_use]
+    pub const fn with_time_ns(mut self, time_ns: u64) -> Self {
+        self.time_ns = time_ns;
+        self
+    }
+
+    /// Physical sequence whose current scroll target is reused.
+    pub const fn source(&self) -> ScrollSourceId {
+        self.source
+    }
+
+    /// Lifecycle transition for the sequence.
+    pub const fn phase(&self) -> ScrollPhase {
+        self.phase
+    }
+
+    /// Requested displacement on the x and y axes, in logical pixels.
+    pub const fn delta(&self) -> [f32; 2] {
+        self.delta
+    }
+
+    /// Surface-local point used for initial hit testing.
+    pub const fn point(&self) -> [f32; 2] {
+        self.point
+    }
+
+    /// Monotonic adapter time in nanoseconds.
+    pub const fn time_ns(&self) -> u64 {
+        self.time_ns
+    }
+}
+
+impl ScrollSourceId {
+    /// Identifies a scroll sequence on a particular device and pointer.
+    pub const fn new(
+        device: InputDeviceId,
+        pointer: PointerId,
+        sequence: PhysicalSequenceId,
+    ) -> Self {
+        Self {
+            device,
+            pointer,
+            sequence,
+        }
+    }
+
+    /// Selects a new sequence on the same device and pointer.
+    #[must_use]
+    pub const fn with_sequence(mut self, sequence: PhysicalSequenceId) -> Self {
+        self.sequence = sequence;
+        self
+    }
+
+    /// Physical device issuing the samples.
+    pub const fn device(&self) -> InputDeviceId {
+        self.device
+    }
+
+    /// Pointer on the issuing device.
+    pub const fn pointer(&self) -> PointerId {
+        self.pointer
+    }
+
+    /// Stable serial for the scroll sequence and its momentum tail.
+    pub const fn sequence(&self) -> PhysicalSequenceId {
+        self.sequence
+    }
+}
+
+impl SurfaceOrigin {
+    /// Identifies a presenting root in its owning tree.
+    pub const fn new(tree: TreeId, root: NodeId) -> Self {
+        Self { tree, root }
+    }
+
+    /// Tree that owns the root and interprets its node IDs.
+    pub const fn tree(&self) -> TreeId {
+        self.tree
+    }
+
+    /// Root at which the action was routed or presented.
+    pub const fn root(&self) -> NodeId {
+        self.root
+    }
+}
+
+impl ValueEdit {
+    /// Proposes a change at the given phase and commit trigger.
+    pub const fn new(
+        mode: EditMode,
+        phase: EditPhase,
+        trigger: CommitPolicy,
+        source_kind: ChangeSource,
+    ) -> Self {
+        Self {
+            mode,
+            phase,
+            trigger,
+            source_kind,
+        }
+    }
+
+    /// Proposed replacement, delta, or ratio.
+    pub const fn mode(&self) -> &EditMode {
+        &self.mode
+    }
+
+    /// Position within the edit transaction.
+    pub const fn phase(&self) -> EditPhase {
+        self.phase
+    }
+
+    /// Trigger to match against the binding's commit policy. Cancel always bypasses this match.
+    pub const fn trigger(&self) -> CommitPolicy {
+        self.trigger
+    }
+
+    /// Input or application source to attach to the resulting action.
+    pub const fn source_kind(&self) -> ChangeSource {
+        self.source_kind
+    }
+}
+
+impl WriteBinding {
+    /// Binds a host path to its publication trigger.
+    pub const fn new(path: PathId, commit: CommitPolicy) -> Self {
+        Self { path, commit }
+    }
+
+    /// Destination in the host's path table.
+    pub const fn path(&self) -> PathId {
+        self.path
+    }
+
+    /// Trigger the property accepts for publishing edits.
+    pub const fn commit(&self) -> CommitPolicy {
+        self.commit
+    }
 }
 
 impl ScrollWriteLease {
@@ -937,7 +1270,58 @@ impl Default for GestureSlop {
 }
 
 impl UiCue {
-    fn with_spec(
+    /// Moves the cue identifier out of a drained notification.
+    pub fn into_cue(self) -> CueId {
+        self.cue
+    }
+
+    /// Node that emitted the cue.
+    pub const fn source(&self) -> NodeId {
+        self.source
+    }
+
+    /// Event that selected the cue.
+    pub const fn trigger(&self) -> CueTrigger {
+        self.trigger
+    }
+
+    /// Name to resolve through the host's feedback assets.
+    pub const fn cue(&self) -> &CueId {
+        &self.cue
+    }
+
+    /// Tactile effect requested on the originating seat.
+    pub const fn haptic(&self) -> HapticKind {
+        self.haptic
+    }
+
+    /// Input or application source that produced the feedback.
+    pub const fn source_kind(&self) -> ChangeSource {
+        self.source_kind
+    }
+
+    /// Seat to which the host should direct feedback.
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Logical point supplied by the emitter on the presenting surface.
+    pub const fn screen_pos(&self) -> [f32; 2] {
+        self.screen_pos
+    }
+
+    /// Cue-specific parameter forwarded to the host.
+    pub const fn param(&self) -> Option<f32> {
+        self.param
+    }
+
+    /// Real seconds from the start of the host frame. Immediate cues use zero.
+    pub const fn subframe_offset_s(&self) -> f32 {
+        self.subframe_offset_s
+    }
+
+    /// Creates a notification from the registered feedback and clamps invalid offsets to zero.
+    pub fn from_spec(
         source: NodeId,
         trigger: CueTrigger,
         source_kind: ChangeSource,
@@ -1118,6 +1502,67 @@ impl DragKindId {
 }
 
 impl DragPayload {
+    /// Moves the handles out without copying any shared storage.
+    pub fn into_handles(self) -> DragHandles {
+        self.handles
+    }
+
+    /// Appends a host object to the offered handles.
+    #[must_use]
+    pub fn with_handle(mut self, handle: u64) -> Self {
+        self.handles.push(handle);
+        self
+    }
+
+    /// Moves the optional text out of the transfer.
+    pub fn into_text(self) -> Option<SmolStr> {
+        self.text
+    }
+
+    /// Takes ownership of an existing handle list for a move operation.
+    pub const fn from_handles(kind: DragKindId, handles: DragHandles) -> Self {
+        Self {
+            kind,
+            handles,
+            effect: DragEffect::Move,
+            text: None,
+        }
+    }
+
+    /// Changes the requested drop operation.
+    #[must_use]
+    pub const fn with_effect(mut self, effect: DragEffect) -> Self {
+        self.effect = effect;
+        self
+    }
+
+    /// Supplies an optional text representation of the payload.
+    #[must_use]
+    pub fn with_text(mut self, text: Option<SmolStr>) -> Self {
+        self.text = text;
+        self
+    }
+
+    /// Type of objects offered to drop targets.
+    pub const fn kind(&self) -> DragKindId {
+        self.kind
+    }
+
+    /// Object identities interpreted by the host.
+    pub const fn handles(&self) -> &DragHandles {
+        &self.handles
+    }
+
+    /// Requested operation, defaulting to move on the wire.
+    pub const fn effect(&self) -> DragEffect {
+        self.effect
+    }
+
+    /// Optional text representation for a consumer that accepts it.
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
     /// Identifies the in-process transfer that delivered this payload. The stamp is transient
     /// and independent of payload equality and serialization.
     pub const fn transfer_identity(&self) -> Option<TransferDragIdentity> {
@@ -1130,13 +1575,9 @@ impl DragPayload {
     }
 
     /// Creates a move payload, retaining the handles in iteration order.
+    #[must_use]
     pub fn with_handles(kind: DragKindId, handles: impl IntoIterator<Item = u64>) -> Self {
-        Self {
-            kind,
-            handles: handles.into_iter().collect(),
-            effect: DragEffect::Move,
-            text: None,
-        }
+        Self::from_handles(kind, handles.into_iter().collect())
     }
 
     /// Returns the first offered handle, when the payload contains one.
@@ -1146,12 +1587,32 @@ impl DragPayload {
 }
 
 impl DropTarget {
+    /// Accepts the supplied kinds over the entire target.
+    pub const fn from_kinds(accepts: SmallVec<[DragKindId; 2]>) -> Self {
+        Self {
+            accepts,
+            zones: DropZones::Inside,
+            allow_ui_descendant: false,
+        }
+    }
+
+    /// Selects how pointer positions map to drop zones.
+    #[must_use]
+    pub const fn with_zones(mut self, zones: DropZones) -> Self {
+        self.zones = zones;
+        self
+    }
+
+    /// Allows a descendant of the source when the host validates the hierarchy.
+    #[must_use]
+    pub const fn with_allow_ui_descendant(mut self, allow_ui_descendant: bool) -> Self {
+        self.allow_ui_descendant = allow_ui_descendant;
+        self
+    }
+
     /// Accepts one payload kind anywhere inside the target bounds.
     pub fn new(kind: DragKindId) -> Self {
-        Self {
-            accepts: smallvec::smallvec![kind],
-            ..Self::default()
-        }
+        Self::from_kinds(smallvec::smallvec![kind])
     }
 }
 
@@ -1775,14 +2236,63 @@ impl std::fmt::Debug for DispatchOptions<'_> {
 /// Routing identity and hit policy resolved once for a surface-local input event.
 #[derive(Clone, Copy)]
 pub struct InputContext<'a> {
+    pub(crate) surface: NodeId,
+    pub(crate) seat: SeatId,
+    pub(crate) device: InputDeviceId,
+    pub(crate) hit_filter: Option<&'a HitFilter<'a>>,
+}
+
+impl<'a> InputContext<'a> {
+    /// Routes the event on behalf of the given logical seat.
+    #[must_use]
+    pub const fn with_seat(mut self, seat: SeatId) -> Self {
+        self.seat = seat;
+        self
+    }
+
+    /// Routes input without an additional hit filter.
+    pub const fn new(surface: NodeId, seat: SeatId, device: InputDeviceId) -> Self {
+        Self {
+            surface,
+            seat,
+            device,
+            hit_filter: None,
+        }
+    }
+
+    /// Routes the event to another presenting root.
+    #[must_use]
+    pub const fn with_surface(mut self, surface: NodeId) -> Self {
+        self.surface = surface;
+        self
+    }
+
+    /// Applies an additional hit admission policy.
+    #[must_use]
+    pub const fn with_hit_filter(mut self, hit_filter: Option<&'a HitFilter<'a>>) -> Self {
+        self.hit_filter = hit_filter;
+        self
+    }
+
     /// Surface receiving the event, in its local coordinates.
-    pub surface: NodeId,
+    pub const fn surface(&self) -> NodeId {
+        self.surface
+    }
+
     /// Logical seat receiving the event.
-    pub seat: SeatId,
+    pub const fn seat(&self) -> SeatId {
+        self.seat
+    }
+
     /// Physical device supplying the event.
-    pub device: InputDeviceId,
+    pub const fn device(&self) -> InputDeviceId {
+        self.device
+    }
+
     /// Additional hit admission policy supplied for the event.
-    pub hit_filter: Option<&'a HitFilter<'a>>,
+    pub const fn hit_filter(&self) -> Option<&'a HitFilter<'a>> {
+        self.hit_filter
+    }
 }
 
 impl std::fmt::Debug for InputContext<'_> {
@@ -1928,11 +2438,9 @@ impl From<InputEvent> for InputSample {
 
 impl InputEvent {
     /// Wraps the event with explicit provenance before dispatch.
+    #[must_use]
     pub fn with_origin(self, origin: InputOrigin) -> InputSample {
-        InputSample {
-            event: self,
-            origin,
-        }
+        InputSample::new(self, origin)
     }
 }
 
@@ -2158,14 +2666,14 @@ impl UiTree {
             let cue = self.input.nodes.get(source).and_then(|node| node.cues.iter().find(|(kind, _)| *kind == trigger));
             let Some((_, cue)) = cue else { return false };
             if self.input.cues.len() < self.input.cue_capacity {
-                self.input.cues.push(UiCue::with_spec(source, trigger, source_kind, seat, screen_pos, cue, 0.0));
+                self.input.cues.push(UiCue::from_spec(source, trigger, source_kind, seat, screen_pos, cue, 0.0));
             }
             true
         };
         pub(crate) fn try_emit_cue_spec(&mut self, source: NodeId, trigger: CueTrigger, (source_kind, seat): (ChangeSource, SeatId),
             screen_pos: [f32; 2], cue: &CueSpec, subframe_offset_s: f32) -> bool = {
             if self.input.cues.len() < self.input.cue_capacity {
-                self.input.cues.push(UiCue::with_spec(source, trigger, source_kind, seat, screen_pos, cue, subframe_offset_s));
+                self.input.cues.push(UiCue::from_spec(source, trigger, source_kind, seat, screen_pos, cue, subframe_offset_s));
                 return true;
             }
             self.input.cue_capacity == 0

@@ -25,12 +25,9 @@ impl BaseRuntime {
         context: fret_core::input::InputContext<'_>,
         event: &InputEvent,
     ) -> Option<fret_core::input::InputResponse> {
-        let fret_core::input::InputContext {
-            surface,
-            seat,
-            device,
-            ..
-        } = context;
+        let surface = context.surface();
+        let seat = context.seat();
+        let device = context.device();
         let key = (surface, seat);
         let alt_key = (surface, seat, device);
         let focus = tree.focused_for_seat(seat);
@@ -635,9 +632,9 @@ fn menu_key_response(
     tree.accept_keyboard_input(context, modifiers);
     fret_core::input::InputResponse::default().with(|response| {
         response.consumed = true;
-        response.target = tree.focused_for_seat(context.seat);
-        response.seat = context.seat;
-        response.pointer_device = context.device;
+        response.target = tree.focused_for_seat(context.seat());
+        response.seat = context.seat();
+        response.pointer_device = context.device();
         response.verdict = fret_core::input::InputRoutingVerdict::ControlDefault;
     })
 }

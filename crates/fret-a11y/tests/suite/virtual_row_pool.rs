@@ -9,9 +9,7 @@ use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EditMode, EditPhase, EventKind, NodeKind, NodeStyle, PointerButton, PointerId,
     SeatId, UiAction, UiTree,
-    input::{
-        DragKindId, DragPayload, DropTarget, DropZone, DropZones, PointerCapture, PointerPhase,
-    },
+    input::{DragKindId, DragPayload, DropTarget, DropZone, PointerCapture, PointerPhase},
     layout::{FlexDirection, LayoutPass, ViewportMetrics},
     semantics::{SemanticsNode, SemanticsRole},
     text::TextLayoutCache,
@@ -110,13 +108,10 @@ fn scrolling_ten_thousand_rows_reuses_mounts_and_retires_the_recycled_identity()
     );
     assert_eq!(store.get(path), Some(&data[0][0]));
     assert!(
-        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
-            id: PointerId::Mouse,
-            button: PointerButton::Primary,
-            target: input,
-            pointer_lock: false,
-            cancel_on_escape: true,
-        }))
+        tree.capture_pointer(CaptureRequest::pointer(
+            PointerCapture::new(PointerId::Mouse, PointerButton::Primary, input)
+                .with_cancel_on_escape(true)
+        ))
     );
     let old_context = tree
         .capture_command_context(root, SeatId::PRIMARY, Some(input))
@@ -336,14 +331,7 @@ export component Row() {
         let kind = DragKindId(7);
         let payload = DragPayload::new(kind, 42);
         tree.set_drag_source(source, Some(payload.clone()));
-        tree.set_drop_target(
-            target,
-            Some(DropTarget {
-                accepts: [kind].into_iter().collect(),
-                zones: DropZones::Inside,
-                allow_ui_descendant: false,
-            }),
-        );
+        tree.set_drop_target(target, Some(DropTarget::new(kind)));
         let viewport = ViewportMetrics::new([120.0, 100.0]);
         tree.layout(LayoutPass::new(viewport));
         let source_y = tree.bounds(source).unwrap().y + 5.0;
@@ -459,7 +447,7 @@ export component Row() {
         .try_into()
         .unwrap();
     assert!(matches!(&action, UiAction::DragEnd { destination, .. }
-        if destination.target == target && destination.is_valid_in(&receiver)));
+        if destination.target() == target && destination.is_valid_in(&receiver)));
     let guarded = pool
         .guard_action(&receiver, &store, action.clone())
         .unwrap();

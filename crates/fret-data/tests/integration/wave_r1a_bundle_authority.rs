@@ -50,7 +50,7 @@ fn bundle_vector_extern_projects_and_merges_each_width() {
             )
             .unwrap();
         let axis = mount.named_node("axis").unwrap();
-        let local = mount.node_write_binding(axis, "value").unwrap().path;
+        let local = mount.node_write_binding(axis, "value").unwrap().path();
         assert_eq!(store.public_value(local), Some(&UiValue::F64(1.0)));
         assert!(store.set(path, updated.clone()));
         assert_eq!(store.public_value(local), Some(&UiValue::F64(3.0)));
@@ -58,12 +58,12 @@ fn bundle_vector_extern_projects_and_merges_each_width() {
         assert!(tree.edit_bound_value(
             axis,
             "value",
-            ValueEdit {
-                mode: EditMode::Absolute(UiValue::F64(9.0)),
-                phase: EditPhase::Commit,
-                trigger: CommitPolicy::Change,
-                source_kind: ChangeSource::Programmatic,
-            }
+            ValueEdit::new(
+                EditMode::Absolute(UiValue::F64(9.0)),
+                EditPhase::Commit,
+                CommitPolicy::Change,
+                ChangeSource::Programmatic
+            )
         ));
         let frame = store.publish_frame(&mut tree, []).unwrap();
         let [action] = frame.actions() else {
@@ -128,7 +128,7 @@ export component Main() {{ row &axis(value <=> holder.position.{component}) }}
             .mount(&mut tree, &mut store, "Main", MountOptions::default())
             .unwrap();
         let axis = mount.named_node("axis").unwrap();
-        let projection = mount.write_binding(axis, "value").unwrap().path;
+        let projection = mount.write_binding(axis, "value").unwrap().path();
         assert_eq!(store.public_value(projection), Some(&UiValue::F64(1.0)));
         assert!(store.set(holder, container(after, "current")));
         assert_eq!(store.public_value(projection), Some(&UiValue::F64(3.0)));
@@ -276,12 +276,12 @@ export component Main() {
     let host = primary
         .write_binding(primary.named_node("source").unwrap(), "value")
         .unwrap()
-        .path;
+        .path();
     let baseline = store.get(host).cloned().unwrap();
     let [editor, peer_editor] =
         [&primary, &peer].map(|mount| tree.find_by_key(mount.root(), "editor").unwrap());
-    let local = primary.write_binding(editor, "value").unwrap().path;
-    let peer_local = peer.write_binding(peer_editor, "value").unwrap().path;
+    let local = primary.write_binding(editor, "value").unwrap().path();
+    let peer_local = peer.write_binding(peer_editor, "value").unwrap().path();
     assert_eq!(
         store.writer_authority(local),
         WriterAuthority::MountedLocalPath(local)
@@ -299,17 +299,20 @@ export component Main() {
         .flush_mounts(&mut tree, [&mut primary, &mut peer])
         .unwrap();
     assert!(primary.named_node("detail").is_some());
-    assert_eq!(primary.write_binding(editor, "value").unwrap().path, local);
+    assert_eq!(
+        primary.write_binding(editor, "value").unwrap().path(),
+        local
+    );
     assert_eq!(store.writer_authority(local), writer);
     assert!(tree.edit_bound_value(
         editor,
         "value",
-        ValueEdit {
-            mode: EditMode::Absolute("after".into()),
-            phase: EditPhase::Commit,
-            trigger: CommitPolicy::Change,
-            source_kind: ChangeSource::Programmatic,
-        }
+        ValueEdit::new(
+            EditMode::Absolute("after".into()),
+            EditPhase::Commit,
+            CommitPolicy::Change,
+            ChangeSource::Programmatic
+        )
     ));
     let batch = store
         .publish_frame(&mut tree, [&mut primary, &mut peer])

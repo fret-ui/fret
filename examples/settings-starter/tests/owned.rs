@@ -54,10 +54,7 @@ fn write(path: PathId, value: UiValue, phase: EditPhase) -> UiAction {
         source_kind: Default::default(),
         reason: Default::default(),
         tx: TransactionId(42),
-        surface: SurfaceOrigin {
-            tree: tree.id(),
-            root: source,
-        },
+        surface: SurfaceOrigin::new(tree.id(), source),
         channel: None,
     }
 }

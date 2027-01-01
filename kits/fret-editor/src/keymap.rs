@@ -14,7 +14,7 @@ impl EditorKeymap {
     pub const EDITOR_CONTEXT_TAG: &str = "fret.editor";
     /// Required focus-route tag for standard and custom editor shortcuts.
     pub fn context() -> fret_core::ContextTag {
-        fret_core::ContextTag(Self::EDITOR_CONTEXT_TAG.into())
+        fret_core::ContextTag::new(Self::EDITOR_CONTEXT_TAG.into())
     }
     /// Conventional primary-modifier commands, resolved on the host platform.
     pub fn standard(ids: &mut ActionInterner) -> Self {
@@ -36,10 +36,10 @@ impl EditorKeymap {
     /// Add or replace a shortcut before installing the map.
     pub fn bind(&mut self, action: ActionId, chord: KeyChord, command: CommandId) {
         self.bindings
-            .retain(|(b, _)| b.action != action && b.chord != chord);
-        let mut b = KeyBinding::new(chord, action);
-        b.context = Some(Self::context());
-        b.allow_in_text_input = true;
+            .retain(|(b, _)| b.action() != action && b.chord() != &chord);
+        let b = KeyBinding::new(chord, action)
+            .with_context(Some(Self::context()))
+            .with_allow_in_text_input(true);
         self.bindings.push((b, command));
     }
     /// Install in the host's Plan 83 router. Multi-stroke state stays with the host seat.
@@ -53,7 +53,7 @@ impl EditorKeymap {
         self.bindings
             .iter()
             .find(|(_, c)| *c == command)
-            .map(|(b, _)| b.chord.label(platform))
+            .map(|(b, _)| b.chord().label(platform))
     }
     /// Dispatch the resolved action to the attached kernel view.
     pub fn dispatch(
@@ -63,7 +63,7 @@ impl EditorKeymap {
         time: u64,
     ) -> Result<bool, TransactionError> {
         view.take_last_commit_result();
-        let Some((_, cmd)) = self.bindings.iter().find(|(b, _)| b.action == action) else {
+        let Some((_, cmd)) = self.bindings.iter().find(|(b, _)| b.action() == action) else {
             return Ok(false);
         };
         view.execute_command(*cmd, time)

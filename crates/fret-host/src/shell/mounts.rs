@@ -284,7 +284,7 @@ fn acknowledge(
         surface,
         ..
     } = *action
-        && surface.tree == tree.id()
+        && surface.tree() == tree.id()
         && let Some(editor) = tree.occupant_id(source)
     {
         let result = match &outcome {

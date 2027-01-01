@@ -216,7 +216,7 @@ impl HostedSurface {
         for root in resets {
             let Some(mount) = mounts
                 .iter_mut()
-                .find(|mount| mount.root() == root && mount.tree_id() == origin.tree)
+                .find(|mount| mount.root() == root && mount.tree_id() == origin.tree())
             else {
                 result = result.and(Err(DevToolsError::MissingSubjectMount));
                 continue;
@@ -1003,7 +1003,7 @@ mod tests {
         let drag = PointerPhase::Move([8.0, 0.0]).at(pointer, [point[0] + 8.0, point[1]]);
         let mut response = surface_input(&mut ui, &drag, |_| None);
         let capture = ui.tree.pointer_capture(pointer).expect("scrubber capture");
-        assert_eq!(capture.target, handle);
+        assert_eq!(capture.target(), handle);
         let mut clipboard = ClipboardService::default();
         let ids = (HostWindowId::PRIMARY, SurfaceId::ROOT);
         let _ = drain_actions(
