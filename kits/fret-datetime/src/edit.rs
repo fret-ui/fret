@@ -59,12 +59,27 @@ impl<T> PickerEdit<T> {
         self.baseline
     }
 
+    /// Borrows the value at the start of the transaction.
+    pub const fn baseline_ref(&self) -> &T {
+        &self.baseline
+    }
+
     /// Value proposed for this phase.
     pub fn value(&self) -> T
     where
         T: Copy,
     {
         self.value
+    }
+
+    /// Borrows the value proposed for this phase.
+    pub const fn value_ref(&self) -> &T {
+        &self.value
+    }
+
+    /// Consumes the edit and returns its `(baseline, value)` pair.
+    pub fn into_parts(self) -> (T, T) {
+        (self.baseline, self.value)
     }
 }
 
@@ -295,5 +310,27 @@ pub(crate) fn key_digit(key: &fret_core::input::KeyCode) -> Option<u8> {
         Numpad8 => Some(8),
         Numpad9 => Some(9),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_edit_exposes_non_copy_values() {
+        let edit = PickerEdit::new(
+            TransactionId::allocate(),
+            None,
+            EditPhase::Commit,
+            String::from("2026-01-01"),
+            String::from("2026-01-02"),
+        );
+        assert_eq!(edit.baseline_ref(), "2026-01-01");
+        assert_eq!(edit.value_ref(), "2026-01-02");
+        assert_eq!(
+            edit.into_parts(),
+            (String::from("2026-01-01"), String::from("2026-01-02"))
+        );
     }
 }

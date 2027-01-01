@@ -2,8 +2,10 @@
 
 use std::{num::NonZeroUsize, time::Instant};
 
-use fret_a11y::{Accessibility, GraftTarget, accesskit::TreeId};
-use fret_bench::accessibility::Consumer;
+use fret_a11y::{
+    Accessibility, GraftTarget,
+    accesskit::{TreeId, TreeUpdate},
+};
 use fret_bench::fret_support::{layout_with_text, spawn_child, text_cache};
 use fret_core::{
     NodeId, NodeKind, NodeStyle, UiTree,
@@ -15,6 +17,55 @@ use serde::Serialize;
 const SECTIONS: usize = 13;
 const ITEMS_PER_SECTION: usize = 1_000; // 13 * 1000 * 3 = 39,000 nodes (+ root + sections)
 
+#[derive(Default)]
+struct BenchConsumer {
+    tree: Option<accesskit_consumer::Tree>,
+    live_nodes: usize,
+}
+
+struct LiveDelta {
+    live_nodes: usize,
+}
+
+impl accesskit_consumer::TreeChangeHandler for LiveDelta {
+    fn node_added(&mut self, _: &accesskit_consumer::NodeRef<'_>) {
+        self.live_nodes += 1;
+    }
+
+    fn node_updated(
+        &mut self,
+        _: &accesskit_consumer::NodeRef<'_>,
+        _: &accesskit_consumer::NodeRef<'_>,
+    ) {
+    }
+
+    fn focus_moved(
+        &mut self,
+        _: Option<&accesskit_consumer::NodeRef<'_>>,
+        _: Option<&accesskit_consumer::NodeRef<'_>>,
+    ) {
+    }
+
+    fn node_removed(&mut self, _: &accesskit_consumer::NodeRef<'_>) {
+        self.live_nodes = self.live_nodes.saturating_sub(1);
+    }
+}
+
+impl BenchConsumer {
+    fn apply(&mut self, update: TreeUpdate) {
+        if let Some(tree) = &mut self.tree {
+            let mut delta = LiveDelta {
+                live_nodes: self.live_nodes,
+            };
+            tree.update_and_process_changes(update, &mut delta);
+            self.live_nodes = delta.live_nodes;
+        } else {
+            self.live_nodes = update.nodes.len();
+            self.tree = Some(accesskit_consumer::Tree::new(update, false));
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct A11yBenchRow {
     scenario: &'static str,
@@ -23,13 +74,14 @@ struct A11yBenchRow {
     allocations: u64,
     updates: usize,
     emitted_nodes: usize,
-    consumer_peak_nodes: usize,
+    max_update_nodes: usize,
+    consumer_live_nodes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    convergence_frames: Option<usize>,
+    convergence_ticks: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    first_frame_ms: Option<f64>,
+    first_tick_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    max_frame_ms: Option<f64>,
+    max_tick_ms: Option<f64>,
 }
 
 struct RowNodes {
@@ -79,19 +131,21 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: 0,
-            consumer_peak_nodes: 0,
-            convergence_frames: None,
-            first_frame_ms: None,
-            max_frame_ms: None,
+            max_update_nodes: 0,
+            consumer_live_nodes: 0,
+            convergence_ticks: None,
+            first_tick_ms: None,
+            max_tick_ms: None,
         });
     }
 
-    // 2. Initial activation (39k UI nodes -> ~51k AccessKit nodes).
+    // 2. Initial activation (39k UI nodes -> ~52k AccessKit nodes).
     let mut bridge = Accessibility::default();
-    let mut consumer = Consumer::default();
+    let mut consumer = BenchConsumer::default();
     bridge.set_active(true);
     {
         let mut emitted = 0usize;
+        let mut max_update = 0usize;
         let mut count = 0usize;
         let mut wall_ms = 0.0;
         let alloc = allocation_counter::measure(|| {
@@ -100,6 +154,7 @@ fn main() {
             count = updates.len();
             for u in updates {
                 emitted += u.nodes.len();
+                max_update = max_update.max(u.nodes.len());
                 consumer.apply(u);
             }
             wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -111,10 +166,11 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: emitted,
-            consumer_peak_nodes: consumer.peak_nodes,
-            convergence_frames: None,
-            first_frame_ms: None,
-            max_frame_ms: None,
+            max_update_nodes: max_update,
+            consumer_live_nodes: consumer.live_nodes,
+            convergence_ticks: None,
+            first_tick_ms: None,
+            max_tick_ms: None,
         });
     }
 
@@ -122,6 +178,7 @@ fn main() {
     {
         let scroll_section = sections[0];
         let mut emitted = 0usize;
+        let mut max_update = 0usize;
         let mut count = 0usize;
         let mut wall_ms = 0.0;
         let alloc = allocation_counter::measure(|| {
@@ -131,6 +188,7 @@ fn main() {
             count = updates.len();
             for u in updates {
                 emitted += u.nodes.len();
+                max_update = max_update.max(u.nodes.len());
                 consumer.apply(u);
             }
             wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -142,10 +200,11 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: emitted,
-            consumer_peak_nodes: consumer.peak_nodes,
-            convergence_frames: None,
-            first_frame_ms: None,
-            max_frame_ms: None,
+            max_update_nodes: max_update,
+            consumer_live_nodes: consumer.live_nodes,
+            convergence_ticks: None,
+            first_tick_ms: None,
+            max_tick_ms: None,
         });
     }
 
@@ -163,6 +222,7 @@ fn main() {
         layout_with_text(&mut tree, &mut text, (1280.0, 720.0));
 
         let mut emitted = 0usize;
+        let mut max_update = 0usize;
         let mut count = 0usize;
         let mut wall_ms = 0.0;
         let alloc = allocation_counter::measure(|| {
@@ -171,6 +231,7 @@ fn main() {
             count = updates.len();
             for u in updates {
                 emitted += u.nodes.len();
+                max_update = max_update.max(u.nodes.len());
                 consumer.apply(u);
             }
             wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -182,10 +243,11 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: emitted,
-            consumer_peak_nodes: consumer.peak_nodes,
-            convergence_frames: None,
-            first_frame_ms: None,
-            max_frame_ms: None,
+            max_update_nodes: max_update,
+            consumer_live_nodes: consumer.live_nodes,
+            convergence_ticks: None,
+            first_tick_ms: None,
+            max_tick_ms: None,
         });
     }
 
@@ -196,6 +258,7 @@ fn main() {
             set_button_semantics(&mut tree, btn, format!("Burst item {i}"));
         }
         let mut emitted = 0usize;
+        let mut max_update = 0usize;
         let mut count = 0usize;
         let mut wall_ms = 0.0;
         let alloc = allocation_counter::measure(|| {
@@ -204,6 +267,7 @@ fn main() {
             count = updates.len();
             for u in updates {
                 emitted += u.nodes.len();
+                max_update = max_update.max(u.nodes.len());
                 consumer.apply(u);
             }
             wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -215,14 +279,15 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: emitted,
-            consumer_peak_nodes: consumer.peak_nodes,
-            convergence_frames: None,
-            first_frame_ms: None,
-            max_frame_ms: None,
+            max_update_nodes: max_update,
+            consumer_live_nodes: consumer.live_nodes,
+            convergence_ticks: None,
+            first_tick_ms: None,
+            max_tick_ms: None,
         });
     }
 
-    // 6. Post-activation budgeted tab switch (budget = 512 nodes/frame).
+    // 6. Post-activation budgeted tab switch (budget = 512 nodes/tick).
     {
         bridge.set_frame_node_budget(NonZeroUsize::new(512));
         let tab_host = sections[SECTIONS - 2];
@@ -237,10 +302,11 @@ fn main() {
         layout_with_text(&mut tree, &mut text, (1280.0, 720.0));
 
         let mut emitted = 0usize;
+        let mut max_update = 0usize;
         let mut count = 0usize;
-        let mut frames = 0usize;
-        let mut first_frame_ms = 0.0f64;
-        let mut max_frame_ms = 0.0f64;
+        let mut ticks = 0usize;
+        let mut first_tick_ms = 0.0f64;
+        let mut max_tick_ms = 0.0f64;
         let mut total_ms = 0.0f64;
         let alloc = allocation_counter::measure(|| {
             loop {
@@ -249,19 +315,20 @@ fn main() {
                 count += updates.len();
                 for u in updates {
                     emitted += u.nodes.len();
+                    max_update = max_update.max(u.nodes.len());
                     consumer.apply(u);
                 }
                 let dt = start.elapsed().as_secs_f64() * 1000.0;
-                if frames == 0 {
-                    first_frame_ms = dt;
+                if ticks == 0 {
+                    first_tick_ms = dt;
                 }
-                max_frame_ms = max_frame_ms.max(dt);
+                max_tick_ms = max_tick_ms.max(dt);
                 total_ms += dt;
-                frames += 1;
+                ticks += 1;
                 if !bridge.has_pending_projection() {
                     break;
                 }
-                assert!(frames < 512, "budgeted convergence exceeded safety cap");
+                assert!(ticks < 512, "budgeted convergence exceeded safety cap");
             }
         });
         bridge.set_frame_node_budget(None);
@@ -272,10 +339,11 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: emitted,
-            consumer_peak_nodes: consumer.peak_nodes,
-            convergence_frames: Some(frames),
-            first_frame_ms: Some(round3(first_frame_ms)),
-            max_frame_ms: Some(round3(max_frame_ms)),
+            max_update_nodes: max_update,
+            consumer_live_nodes: consumer.live_nodes,
+            convergence_ticks: Some(ticks),
+            first_tick_ms: Some(round3(first_tick_ms)),
+            max_tick_ms: Some(round3(max_tick_ms)),
         });
     }
 
@@ -286,6 +354,7 @@ fn main() {
             set_button_semantics(&mut tree, btn, format!("Overflow {i}"));
         }
         let mut emitted = 0usize;
+        let mut max_update = 0usize;
         let mut count = 0usize;
         let mut wall_ms = 0.0;
         let alloc = allocation_counter::measure(|| {
@@ -294,6 +363,7 @@ fn main() {
             count = updates.len();
             for u in updates {
                 emitted += u.nodes.len();
+                max_update = max_update.max(u.nodes.len());
                 consumer.apply(u);
             }
             wall_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -305,10 +375,11 @@ fn main() {
             allocations: alloc.count_total,
             updates: count,
             emitted_nodes: emitted,
-            consumer_peak_nodes: consumer.peak_nodes,
-            convergence_frames: None,
-            first_frame_ms: None,
-            max_frame_ms: None,
+            max_update_nodes: max_update,
+            consumer_live_nodes: consumer.live_nodes,
+            convergence_ticks: None,
+            first_tick_ms: None,
+            max_tick_ms: None,
         });
     }
 

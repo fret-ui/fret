@@ -16,8 +16,8 @@ use serde::Serialize;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const TARGET: PassTargetKey = PassTargetKey::new(FORMAT);
 const LOGICAL_SIZE: [f32; 2] = [1280.0, 720.0];
-const WARMUP_FRAMES: usize = 4;
-const SAMPLE_FRAMES: usize = 16;
+const WARMUP_FRAMES: usize = 8;
+const SAMPLE_FRAMES: usize = 32;
 
 #[derive(Serialize)]
 struct TbdrRow {
@@ -26,15 +26,21 @@ struct TbdrRow {
     physical_px: [u32; 2],
     median_ms: f64,
     p95_ms: f64,
+    prepare_encode_median_ms: f64,
+    submit_wait_median_ms: f64,
     draw_calls: u32,
     instance_upload_bytes: u64,
     atlas_upload_bytes: u64,
     atlas_pages: usize,
     atlas_bytes: u64,
-    cold_atlas_rasterizations: u32,
-    atlas_rasterizations: u32,
-    glyph_evictions: u32,
-    budget_dropped_glyphs: u32,
+    external_texture_bytes: u64,
+    warmup_atlas_rasterizations: u32,
+    steady_atlas_rasterizations: u32,
+    total_glyph_evictions: u32,
+    total_budget_dropped_glyphs: u32,
+    deferred_glyph_rasters: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cjk_font: Option<&'static str>,
     layer_pass_count: u32,
     filter_pass_count: u32,
     backdrop_copy_bytes: u64,
@@ -58,6 +64,7 @@ fn main() {
     for scale in [1.0f32, 1.5, 2.0] {
         rows.push(run_inline(&adapter, &device, &queue, scale));
         rows.push(run_external(&adapter, &device, &queue, scale));
+        rows.push(run_backdrop_control(&adapter, &device, &queue, scale));
         for cards in [1usize, 4, 8, 16] {
             rows.push(run_backdrop(&adapter, &device, &queue, scale, cards));
         }
@@ -80,6 +87,8 @@ fn main() {
         "device_type": format!("{:?}", info.device_type),
         "recommended_preset": format!("{recommended:?}"),
         "logical_size": LOGICAL_SIZE,
+        "warmup_frames": WARMUP_FRAMES,
+        "sample_frames": SAMPLE_FRAMES,
         "rows": rows,
     });
     println!(
@@ -140,22 +149,34 @@ fn make_text_cache() -> TextLayoutCache {
     cache
 }
 
-fn make_cjk_text_cache() -> (TextLayoutCache, bool) {
+fn make_cjk_text_cache() -> (TextLayoutCache, Option<&'static str>) {
     let mut cache = make_text_cache();
-    let candidates = [
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "C:\\Windows\\Fonts\\msyh.ttc",
+    let static_candidates: &[(&'static str, &'static str)] = &[
+        ("Hiragino Sans GB", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
+        ("STHeiti Medium", "/System/Library/Fonts/STHeiti Medium.ttc"),
+        (
+            "Noto Sans CJK",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        ),
     ];
-    for path in candidates {
+    for &(label, path) in static_candidates {
         if let Ok(bytes) = std::fs::read(path)
             && cache.register_font_bytes(&bytes) > 0
         {
-            return (cache, true);
+            return (cache, Some(label));
         }
     }
-    (cache, false)
+    if let Some(win_root) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) {
+        let path = std::path::PathBuf::from(win_root)
+            .join("Fonts")
+            .join("msyh.ttc");
+        if let Ok(bytes) = std::fs::read(path)
+            && cache.register_font_bytes(&bytes) > 0
+        {
+            return (cache, Some("Microsoft YaHei"));
+        }
+    }
+    (cache, None)
 }
 
 fn shape_into(
@@ -187,6 +208,8 @@ fn sample_gpu(
     text: &TextLayoutCache,
     list: &DrawList,
     use_backdrop_source: bool,
+    external_texture_bytes: u64,
+    cjk_font: Option<&'static str>,
 ) -> TbdrRow {
     let px = physical_extent(scale);
     let surface = UiSurface::Offscreen {
@@ -203,8 +226,12 @@ fn sample_gpu(
             wgpu::TextureUsages::empty()
         },
     );
-    let mut times_ms = Vec::with_capacity(SAMPLE_FRAMES);
-    let mut cold_rasterizations = 0u32;
+    let mut total_ms = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut prep_ms = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut wait_ms = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut warmup_rasterizations = 0u32;
+    let mut total_evictions = 0u32;
+    let mut total_dropped = 0u32;
     let mut last_stats = FrameStats::default();
 
     for frame in 0..(WARMUP_FRAMES + SAMPLE_FRAMES) {
@@ -268,6 +295,8 @@ fn sample_gpu(
                 .render_screen(state, &mut UiRenderPass::new(&mut pass, px))
                 .expect("render screen");
         }
+        let prep_elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let submit_start = Instant::now();
         let submission = queue.submit([encoder.finish()]);
         device
             .poll(wgpu::PollType::Wait {
@@ -275,33 +304,47 @@ fn sample_gpu(
                 timeout: None,
             })
             .expect("poll frame");
+        let wait_elapsed_ms = submit_start.elapsed().as_secs_f64() * 1000.0;
         let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-        if frame == 0 {
-            cold_rasterizations = state.last_stats().atlas_rasterizations;
-        }
-        if frame >= WARMUP_FRAMES {
-            times_ms.push(elapsed_ms);
-            last_stats = state.last_stats();
+        let stats = state.last_stats();
+        total_evictions = total_evictions.saturating_add(stats.glyph_evictions);
+        total_dropped = total_dropped.saturating_add(stats.budget_dropped_glyphs);
+        if frame < WARMUP_FRAMES {
+            warmup_rasterizations = warmup_rasterizations.saturating_add(stats.atlas_rasterizations);
+        } else {
+            total_ms.push(elapsed_ms);
+            prep_ms.push(prep_elapsed_ms);
+            wait_ms.push(wait_elapsed_ms);
+            last_stats = stats;
         }
     }
-    times_ms.sort_by(f64::total_cmp);
-    let median_ms = times_ms[times_ms.len() / 2];
-    let p95_ms = times_ms[(times_ms.len() * 95 / 100).min(times_ms.len() - 1)];
+    total_ms.sort_by(f64::total_cmp);
+    prep_ms.sort_by(f64::total_cmp);
+    wait_ms.sort_by(f64::total_cmp);
+    let median_ms = total_ms[total_ms.len() / 2];
+    let p95_ms = total_ms[(total_ms.len() * 95 / 100).min(total_ms.len() - 1)];
+    let prep_median_ms = prep_ms[prep_ms.len() / 2];
+    let wait_median_ms = wait_ms[wait_ms.len() / 2];
     TbdrRow {
         workload,
         scale,
         physical_px: px,
-        median_ms: (median_ms * 1000.0).round() / 1000.0,
-        p95_ms: (p95_ms * 1000.0).round() / 1000.0,
+        median_ms: round3(median_ms),
+        p95_ms: round3(p95_ms),
+        prepare_encode_median_ms: round3(prep_median_ms),
+        submit_wait_median_ms: round3(wait_median_ms),
         draw_calls: last_stats.draw_calls,
         instance_upload_bytes: last_stats.instance_upload_bytes,
         atlas_upload_bytes: last_stats.atlas_upload_bytes,
         atlas_pages: last_stats.atlas_pages,
         atlas_bytes: last_stats.atlas_bytes,
-        cold_atlas_rasterizations: cold_rasterizations,
-        atlas_rasterizations: last_stats.atlas_rasterizations,
-        glyph_evictions: last_stats.glyph_evictions,
-        budget_dropped_glyphs: last_stats.budget_dropped_glyphs,
+        external_texture_bytes,
+        warmup_atlas_rasterizations: warmup_rasterizations,
+        steady_atlas_rasterizations: last_stats.atlas_rasterizations,
+        total_glyph_evictions: total_evictions,
+        total_budget_dropped_glyphs: total_dropped,
+        deferred_glyph_rasters: last_stats.deferred_glyph_rasters,
+        cjk_font,
         layer_pass_count: last_stats.layer_pass_count,
         filter_pass_count: last_stats.filter_pass_count,
         backdrop_copy_bytes: last_stats.backdrop_copy_bytes,
@@ -309,6 +352,10 @@ fn sample_gpu(
         peak_vram_estimate_bytes: last_stats.peak_vram_estimate_bytes,
         pass_pixel_traffic: last_stats.pass_pixel_traffic,
     }
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
 }
 
 fn run_inline(
@@ -356,6 +403,8 @@ fn run_inline(
         &text,
         &list,
         false,
+        0,
+        None,
     )
 }
 
@@ -369,6 +418,7 @@ fn run_external(
     let mut state = renderer.create_pass_state();
     let mut text = make_text_cache();
     let ext_px = physical_extent(scale);
+    let ext_bytes = u64::from(ext_px[0]) * u64::from(ext_px[1]) * 4;
     let (_ext_tex, ext_view) = create_target(device, ext_px, wgpu::TextureUsages::TEXTURE_BINDING);
     let tex_id = TextureId(1);
     renderer
@@ -422,6 +472,86 @@ fn run_external(
         &text,
         &list,
         false,
+        ext_bytes,
+        None,
+    )
+}
+
+fn push_backdrop_scene(
+    text: &mut TextLayoutCache,
+    list: &mut DrawList,
+    cards: usize,
+    with_blur: bool,
+) {
+    for i in 0..64usize {
+        let col = (i % 8) as f32;
+        let row = (i / 8) as f32;
+        push_card(
+            list,
+            Rect::new(col * 160.0 + 8.0, row * 90.0 + 8.0, 144.0, 74.0),
+            Color::from_srgb8(42 + (i * 3) as u8, 88, 140 + (i % 80) as u8, 255),
+            Corners::all(10.0),
+            0.0,
+            Color::TRANSPARENT,
+        );
+    }
+    let cols = cards.clamp(1, 4);
+    for i in 0..cards {
+        let col = (i % cols) as f32;
+        let row = (i / cols) as f32;
+        let bounds = Rect::new(40.0 + col * 295.0, 36.0 + row * 164.0, 276.0, 146.0);
+        if with_blur {
+            list.push(DrawCmd::BackdropBlur {
+                bounds,
+                corners: Corners::all(14.0),
+                radius: 16.0,
+                opacity: 0.92,
+                saturation: 1.2,
+            });
+        }
+        push_card(
+            list,
+            bounds,
+            Color::from_srgb8(24, 30, 40, if with_blur { 128 } else { 216 }),
+            Corners::all(14.0),
+            1.0,
+            Color::from_srgb8(255, 255, 255, 48),
+        );
+        shape_into(
+            text,
+            "Frosted Glass Card",
+            14.0,
+            [bounds.x + 16.0, bounds.y + 18.0],
+            Color::WHITE,
+            list,
+        );
+    }
+}
+
+fn run_backdrop_control(
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scale: f32,
+) -> TbdrRow {
+    let mut renderer = WgpuUiRenderer::new(device, adapter).expect("renderer");
+    let mut state = renderer.create_pass_state();
+    let mut text = make_text_cache();
+    let mut list = DrawList::new();
+    list.set_font_scope(text.font_scope());
+    push_backdrop_scene(&mut text, &mut list, 16, false);
+    sample_gpu(
+        "TBDR-Backdrop-0".into(),
+        scale,
+        device,
+        queue,
+        &mut renderer,
+        &mut state,
+        &text,
+        &list,
+        false,
+        0,
+        None,
     )
 }
 
@@ -437,47 +567,7 @@ fn run_backdrop(
     let mut text = make_text_cache();
     let mut list = DrawList::new();
     list.set_font_scope(text.font_scope());
-    for i in 0..64usize {
-        let col = (i % 8) as f32;
-        let row = (i / 8) as f32;
-        push_card(
-            &mut list,
-            Rect::new(col * 160.0 + 8.0, row * 90.0 + 8.0, 144.0, 74.0),
-            Color::from_srgb8(42 + (i * 3) as u8, 88, 140 + (i % 80) as u8, 255),
-            Corners::all(10.0),
-            0.0,
-            Color::TRANSPARENT,
-        );
-    }
-    let cols = cards.min(4);
-    for i in 0..cards {
-        let col = (i % cols) as f32;
-        let row = (i / cols) as f32;
-        let bounds = Rect::new(40.0 + col * 295.0, 36.0 + row * 164.0, 276.0, 146.0);
-        list.push(DrawCmd::BackdropBlur {
-            bounds,
-            corners: Corners::all(14.0),
-            radius: 16.0,
-            opacity: 0.92,
-            saturation: 1.2,
-        });
-        push_card(
-            &mut list,
-            bounds,
-            Color::from_srgb8(24, 30, 40, 128),
-            Corners::all(14.0),
-            1.0,
-            Color::from_srgb8(255, 255, 255, 48),
-        );
-        shape_into(
-            &mut text,
-            "Frosted Glass Card",
-            14.0,
-            [bounds.x + 16.0, bounds.y + 18.0],
-            Color::WHITE,
-            &mut list,
-        );
-    }
+    push_backdrop_scene(&mut text, &mut list, cards, true);
     sample_gpu(
         format!("TBDR-Backdrop-{cards}"),
         scale,
@@ -488,6 +578,8 @@ fn run_backdrop(
         &text,
         &list,
         true,
+        0,
+        None,
     )
 }
 
@@ -502,7 +594,7 @@ fn run_cjk_atlas(
     let mut renderer = WgpuUiRenderer::new(device, adapter).expect("renderer");
     renderer.set_glyph_atlas_budget(preset.glyph_atlas_budget());
     let mut state = renderer.create_pass_state();
-    let (mut text, cjk_loaded) = make_cjk_text_cache();
+    let (mut text, cjk_font) = make_cjk_text_cache();
     let mut list = DrawList::new();
     list.set_font_scope(text.font_scope());
     let samples = [
@@ -529,7 +621,7 @@ fn run_cjk_atlas(
             &mut list,
         );
     }
-    let suffix = if cjk_loaded { "" } else { "-Fallback" };
+    let suffix = if cjk_font.is_some() { "" } else { "-Fallback" };
     sample_gpu(
         format!("TBDR-CJK-Atlas-{tier}{suffix}"),
         scale,
@@ -540,5 +632,7 @@ fn run_cjk_atlas(
         &text,
         &list,
         false,
+        0,
+        cjk_font,
     )
 }

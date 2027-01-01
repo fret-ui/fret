@@ -10,14 +10,22 @@ fn find_window(handle: WindowHandle<'_>) -> Option<Retained<NSWindow>> {
     else {
         return None;
     };
+    let target = handle.ns_view.as_ptr().cast_const();
     NSApplication::sharedApplication(main)
         .windows()
         .iter()
         .find(|window| {
-            window.contentView().is_some_and(|view| {
-                std::ptr::from_ref(&*view).cast::<std::ffi::c_void>()
-                    == handle.ns_view.as_ptr().cast_const()
-            })
+            let Some(root) = window.contentView() else {
+                return false;
+            };
+            let mut views = vec![root];
+            while let Some(view) = views.pop() {
+                if std::ptr::from_ref(&*view).cast::<std::ffi::c_void>() == target {
+                    return true;
+                }
+                views.extend(view.subviews().iter());
+            }
+            false
         })
 }
 

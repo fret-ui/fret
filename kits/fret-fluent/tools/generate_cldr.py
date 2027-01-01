@@ -149,25 +149,84 @@ CALENDAR_HEADER = '''//! Gregorian calendar labels projected from Unicode CLDR 4
 /// Localized Gregorian calendar labels and the locale's week start.
 #[derive(Debug)]
 pub struct CalendarData {
-    /// Language and region identifying this calendar data.
-    pub locale: &'static str,
-    /// Abbreviated weekday names from Monday through Sunday.
-    pub weekdays_short: [&'static str; 7],
-    /// Full weekday names from Monday through Sunday.
-    pub weekdays_full: [&'static str; 7],
-    /// Month names from January through December.
-    pub months: [&'static str; 12],
-    /// Day period label for times before noon.
-    pub am: &'static str,
-    /// Day period label for noon and later times.
-    pub pm: &'static str,
-    /// Gregorian era abbreviations in BCE, CE order.
-    pub eras: [&'static str; 2],
-    /// Zero-based weekday index with Monday at zero.
-    pub first_day_of_week: u8,
+    locale: &'static str,
+    weekdays_short: [&'static str; 7],
+    weekdays_full: [&'static str; 7],
+    months: [&'static str; 12],
+    am: &'static str,
+    pm: &'static str,
+    eras: [&'static str; 2],
+    first_day_of_week: u8,
 }
 
 impl CalendarData {
+    /// Builds a locale table from Monday-first weekdays and January-first months.
+    /// The day periods are ordered AM then PM, and the week start must be in `0..7`.
+    pub const fn new(
+        locale: &'static str,
+        weekdays_short: [&'static str; 7],
+        weekdays_full: [&'static str; 7],
+        months: [&'static str; 12],
+        day_periods: [&'static str; 2],
+        eras: [&'static str; 2],
+        first_day_of_week: u8,
+    ) -> Option<Self> {
+        if first_day_of_week >= 7 {
+            return None;
+        }
+        let [am, pm] = day_periods;
+        Some(Self {
+            locale,
+            weekdays_short,
+            weekdays_full,
+            months,
+            am,
+            pm,
+            eras,
+            first_day_of_week,
+        })
+    }
+
+    /// Language and region identifying this calendar data.
+    pub const fn locale(&self) -> &'static str {
+        self.locale
+    }
+
+    /// Abbreviated weekday names from Monday through Sunday.
+    pub const fn weekdays_short(&self) -> &[&'static str; 7] {
+        &self.weekdays_short
+    }
+
+    /// Full weekday names from Monday through Sunday.
+    pub const fn weekdays_full(&self) -> &[&'static str; 7] {
+        &self.weekdays_full
+    }
+
+    /// Month names from January through December.
+    pub const fn months(&self) -> &[&'static str; 12] {
+        &self.months
+    }
+
+    /// Day period label for times before noon.
+    pub const fn am(&self) -> &'static str {
+        self.am
+    }
+
+    /// Day period label for noon and later times.
+    pub const fn pm(&self) -> &'static str {
+        self.pm
+    }
+
+    /// Gregorian era abbreviations in BCE, CE order.
+    pub const fn eras(&self) -> &[&'static str; 2] {
+        &self.eras
+    }
+
+    /// Zero-based weekday index with Monday at zero.
+    pub const fn first_day_of_week(&self) -> u8 {
+        self.first_day_of_week
+    }
+
     /// Resolves the case-insensitive primary language, falling back to `en-US`.
     pub fn for_locale(locale: &str) -> &'static Self {
         let primary = language(locale);
@@ -274,7 +333,10 @@ def main():
     if args.source is None:
         if not args.check:
             parser.error("--source is required to regenerate the tables")
-        outputs = {PROJECTION: CALENDAR.read_text(encoding="utf-8")}
+        current = CALENDAR.read_text(encoding="utf-8")
+        if not current.startswith(CALENDAR_HEADER):
+            parser.exit(1, f"Generated CLDR header template differs from {CALENDAR}\n")
+        outputs = {PROJECTION: current}
     else:
         outputs = generate(args.source)
     for path, text in outputs.items():

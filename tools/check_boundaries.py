@@ -3580,7 +3580,9 @@ NON_DEFAULTABLE = {
 
 DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limits",
                  "Capabilities", "Policy", "Snapshot", "Descriptor", "QuadPaint",
-                 "TexturePaint", "DecorationView")
+                 "TexturePaint", "DecorationView", "Params", "Style", "Timing",
+                 "FormatSpec", "Constraint", "Labels", "StaticMetrics", "Sampler",
+                 "Stroke", "StrokeDash", "ParticleInit", "GridSection")
 
 
 def check_public_structs(

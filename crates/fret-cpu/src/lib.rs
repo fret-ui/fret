@@ -78,9 +78,14 @@ impl<'a> CpuTarget<'a> {
         }
     }
 
-    /// Writable pixel bytes in top-to-bottom row order.
+    /// Pixel bytes in top-to-bottom row order.
     pub const fn pixels(&self) -> &[u8] {
         &*self.pixels
+    }
+
+    /// Mutable pixel bytes in top-to-bottom row order.
+    pub const fn pixels_mut(&mut self) -> &mut [u8] {
+        self.pixels
     }
 
     /// Width in physical pixels.

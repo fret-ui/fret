@@ -159,14 +159,16 @@ host, Rust `1.100.0`).
   `kits/fret-ui-assets --features registry-goldens --test gpu_goldens` on macOS
   against Windows RTX 4090 fixtures, 170 of 174 tests pass unchanged (including
   all dark, high-contrast, pine-light, Studio, Game HUD, and CPU/GPU parity
-  tests). The 5 light-surface App captures (`app-light`, `app-rtl`,
+  tests). Five light-surface App captures (`app-light`, `app-rtl`,
   `app-export-preview`, `app-list-detail`, `app-preferences-workbench`) exceed
   `GoldenTolerance { max_channel_delta: 3, max_differing_pixels: 96 }` by
   `112–409` anti-aliased glyph-edge pixels (`0.021%–0.039%` of frame area,
-  `max_delta = 6 LSB`). This is the intentional OS-native calibration split in
-  `GammaParams::platform_default()` (`MACOS_LINUX` uses `contrast = 1.0` vs.
-  `WINDOWS` `contrast = 0.5`), not a rendering regression; Windows baselines
-  remain authoritative and must not be overwritten from macOS runs.
+  `max_delta = 6 LSB`). Because `GoldenRenderer::new` fixes `gamma = 1.8,
+  contrast = 1.0` and `ColorTransfer::Srgb` on both OSes, these edge deltas are
+  not explained by `GammaParams::platform_default()`; isolating the remaining
+  cross-platform difference requires a paired capture from the same revision on
+  Windows and macOS. Keep Windows baselines authoritative and do not overwrite
+  them from macOS runs.
 
 ## Reproduction
 

@@ -15,6 +15,14 @@ const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 const PIXELS: usize = (WIDTH * HEIGHT) as usize;
 
+#[test]
+fn cpu_target_exposes_mutable_pixel_slice() {
+    let mut pixels = vec![0u8; 16];
+    let mut target = CpuTarget::new(&mut pixels, 2, 2, 8, CpuPixelFormat::Rgba8Srgb, 1.0);
+    target.pixels_mut()[0..4].copy_from_slice(&[10, 20, 30, 255]);
+    assert_eq!(&target.pixels()[0..4], &[10, 20, 30, 255]);
+}
+
 struct Panel {
     tree: UiTree,
     root: NodeId,
