@@ -790,6 +790,7 @@ impl MountedBundle {
                 );
                 settle_motion(
                     node,
+                    &mut self.bundle.lifecycle.structure.may_have_motion,
                     motion,
                     &mut self.host.motion_faults,
                     &mut self.scratch.motion_scratch,
@@ -1671,6 +1672,7 @@ impl MountedBundle {
         }
         settle_motion(
             node,
+            &mut self.bundle.lifecycle.structure.may_have_motion,
             motion,
             &mut self.host.motion_faults,
             &mut self.scratch.motion_scratch,
@@ -1946,8 +1948,7 @@ impl MountedBundle {
             let d = &plan.declarations[base.dynamic[position]];
             let key = d.binding.key.builtin().ok_or(rom::INVALID)?;
             let is_text = Some(position) == text;
-            let evaluated = vm::evaluate_with(bundle, d.binding.dag, &input, tree, |view, tree| {
-                let value = view.value();
+            let evaluated = input.evaluate_display(d.binding.dag, d.local, tree, |value, tree| {
                 let result = if is_text {
                     paint::set_display_text(
                         tree,
@@ -2845,6 +2846,7 @@ impl MountedBundle {
 
 fn settle_motion(
     node: &mut Retained,
+    may_have_motion: &mut bool,
     mut motion: motion::Projection,
     faults: &mut [usize; 2],
     scratch: &mut motion::Projection,
@@ -2853,6 +2855,7 @@ fn settle_motion(
         let channel = usize::from(matches!(fault, motion::DelayFault::ZeroDivisor));
         faults[channel] += 1;
     }
+    *may_have_motion |= !motion.is_empty();
     if motion.is_empty() {
         node.motion = None;
     } else if let Some(current) = &mut node.motion {
@@ -3469,6 +3472,13 @@ impl<'a> Projection<'a> {
             name,
             text: text_binding,
         };
+        if let Some(load) = linked.and_then(|d| d.local)
+            && let Some(result) = input.local_value(load, |value| {
+                self.apply_bound_value(bundle, projected, input, node, value, tree)
+            })
+        {
+            return result;
+        }
         let constant = linked.and_then(|d| d.constant.as_ref());
         if let Some(literal) = constant.and_then(|c| c.literal.get()?.as_ref()) {
             return self.apply_bound_value(

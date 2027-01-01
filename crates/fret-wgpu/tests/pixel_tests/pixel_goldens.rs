@@ -324,7 +324,7 @@ fn sprite_atlases_preserve_blending_and_reuse_the_bound_texture() {
                 Default::default(),
             );
         }
-        // Overlap forces both pipelines to consume the same texture consecutively.
+        // Overlap keeps the sprite and external batches adjacent on the same texture.
         let bounds = Rect::new(214.0, 6.0, 24.0, 24.0);
         list.push_external_texture(
             bounds,
@@ -365,7 +365,8 @@ fn sprite_atlases_preserve_blending_and_reuse_the_bound_texture() {
     assert_eq!(stats.batch_breaks.count(BatchBreakReason::PipelineKind), 1);
     assert_eq!((before.draw_calls, after.draw_calls), (9, 3));
     assert_eq!(after.bind_group_updates, [1, 2, 0, 0, 0, 0, 0, 0]);
-    assert_eq!((after.pipeline_updates, after.scissor_updates), (2, 0));
+    assert_eq!((before.pipeline_updates, after.pipeline_updates), (1, 1));
+    assert_eq!(after.scissor_updates, 0);
     gpu_harness::capture_artifact("sprites.png", size, &pixels);
 }
 

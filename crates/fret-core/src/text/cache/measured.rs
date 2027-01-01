@@ -1,4 +1,5 @@
 mod break_units;
+pub(super) use break_units::BreakUnits;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
@@ -425,22 +426,43 @@ impl MeasuredTemplates {
     }
 }
 
-pub(super) struct MeasuredEntry {
-    units: Option<Box<break_units::BreakUnits>>,
-    text: SmallVec<[u8; 24]>,
-    style: Arc<TextStyle>,
+// Share the complete shaping context, keeping revision and scale out of
+// every sparse node bucket without reducing inline text capacity.
+struct MeasuredStyle {
+    style: TextStyle,
     font_rev: u64,
     scale: f32,
+}
+
+impl MeasuredStyle {
+    fn matches(&self, input: MeasureInput<'_>) -> bool {
+        self.font_rev == input.font_rev
+            && self.scale == input.scale
+            && input.matches_style(&self.style)
+    }
+
+    fn bytes(&self) -> usize {
+        style_bytes(&self.style) + (size_of::<Self>() - size_of::<TextStyle>())
+    }
+}
+
+pub(super) struct MeasuredEntry {
+    pub(super) units: Option<Arc<BreakUnits>>,
+    text: SmallVec<[u8; 24]>,
+    style: Arc<MeasuredStyle>,
     changing_misses: u8,
-    pub(super) metrics: Metrics,
+    // Keep the large measurement history out of empty hash buckets. Reuse
+    // its storage across edits and scale changes of the same node.
+    pub(super) metrics: Box<Metrics>,
 }
 
 impl super::entries::SharedPayload for MeasuredEntry {
+    fn has_projection(&self) -> bool {
+        self.units.is_some()
+    }
+
     fn shared_payload(&self) -> (usize, bool) {
-        (
-            style_bytes(&self.style),
-            Arc::strong_count(&self.style) == 1,
-        )
+        (self.style.bytes(), Arc::strong_count(&self.style) == 1)
     }
 }
 
@@ -452,10 +474,7 @@ impl MeasuredEntry {
     }
 
     pub(super) fn matches(&self, input: MeasureInput<'_>) -> bool {
-        self.font_rev == input.font_rev
-            && self.scale == input.scale
-            && self.text.as_slice() == input.text.as_bytes()
-            && input.matches_style(&self.style)
+        self.text.as_slice() == input.text.as_bytes() && self.style.matches(input)
     }
 
     pub(super) fn store(
@@ -466,25 +485,36 @@ impl MeasuredEntry {
         changing_misses: u8,
     ) -> bool {
         if let Some(entry) = entries.get_mut(key).filter(|entry| entry.matches(input)) {
-            entry.metrics = metrics;
+            *entry.metrics = metrics;
             entries.touch(key);
             return true;
         }
-        let previous = entries.remove(key);
+        let mut previous = entries.remove(key);
+        if let Some(old) = previous.as_mut()
+            && input.matches_style(&old.style.style)
+            && let Some(style) = Arc::get_mut(&mut old.style)
+        {
+            style.scale = input.scale;
+            style.font_rev = input.font_rev;
+        }
         let style = previous
             .as_ref()
-            .filter(|entry| input.matches_style(&entry.style))
-            .or_else(|| {
-                entries
-                    .newest()
-                    .filter(|entry| input.matches_style(&entry.style))
-            })
+            .filter(|entry| entry.style.matches(input))
+            .or_else(|| entries.newest().filter(|entry| entry.style.matches(input)))
             .map_or_else(
-                || Arc::new(input.style.to_cached()),
+                || {
+                    Arc::new(MeasuredStyle {
+                        style: input.style.to_cached(),
+                        font_rev: input.font_rev,
+                        scale: input.scale,
+                    })
+                },
                 |entry| Arc::clone(&entry.style),
             );
         // Reuse spilled text storage when a warmed label changes its value every frame.
-        let mut text = previous.map_or_else(SmallVec::new, |entry| entry.text);
+        let (mut text, mut history) =
+            previous.map_or_else(Default::default, |entry| (entry.text, entry.metrics));
+        *history = metrics;
         text.clear();
         // Static paragraphs pay for one exact spill. Subsequent appends amortize growth.
         if text.spilled() {
@@ -493,17 +523,15 @@ impl MeasuredEntry {
             text.reserve_exact(input.text.len());
         }
         text.extend_from_slice(input.text.as_bytes());
-        let payload_bytes = spilled_bytes(&text);
+        let payload_bytes = spilled_bytes(&text) + size_of::<Metrics>();
         entries.insert(
             key,
             Self {
                 units: None,
                 text,
                 style,
-                font_rev: input.font_rev,
-                scale: input.scale,
                 changing_misses,
-                metrics,
+                metrics: history,
             },
             payload_bytes,
         )
@@ -629,7 +657,7 @@ mod tests {
             key
         });
         let entries = &mut cache.measured;
-        let charge = style_bytes(&entries.get(first).unwrap().style);
+        let charge = entries.get(first).unwrap().style.bytes();
         let both = entries.used_bytes();
         entries.remove(first);
         assert_eq!(2 * entries.used_bytes(), both + charge);
@@ -1317,6 +1345,40 @@ mod tests {
         });
         assert_eq!((allocations.bytes_total, allocations.count_total), (0, 0));
         assert!(cache.entries.get(key).is_none());
+    }
+
+    #[test]
+    fn alternating_scales_reuse_the_unique_measured_style() {
+        let mut tree = UiTree::new();
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(LABEL.into()), NodeStyle::default()),
+        );
+        let mut cached = cache(8 << 20);
+        let mut oracle = cache(0);
+        let style = TextStyle::default();
+        let probe = |cache: &mut TextLayoutCache, scale| {
+            cache.measure_intrinsic(
+                key,
+                LABEL,
+                style.resolved(14.),
+                AvailableSpace::Definite(130.),
+                scale,
+            )
+        };
+        let cases = [1., 1.25].map(|scale| {
+            let expected = probe(&mut oracle, scale);
+            assert_eq!(probe(&mut cached, scale), expected);
+            (scale, expected)
+        });
+        let warm = allocation_counter::measure(|| {
+            for _ in 0..64 {
+                for (scale, expected) in cases {
+                    assert_eq!(probe(&mut cached, scale), expected);
+                }
+            }
+        });
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
     }
 
     #[test]

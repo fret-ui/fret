@@ -677,8 +677,9 @@ impl WgpuUiRenderer {
                     if sprite && background.is_none() {
                         flags |= (resolved.fit as u32) << 3;
                     }
-                    flags |=
-                        u32::from(paint.sampling == fret_render::TextureSampling::Nearest) << 11;
+                    if paint.sampling == fret_render::TextureSampling::Nearest {
+                        flags |= ImageInstance::NEAREST;
+                    }
                     let pipeline = if background.is_some() {
                         Draw(DrawPipeline::BgImage(texture.0))
                     } else if sprite {

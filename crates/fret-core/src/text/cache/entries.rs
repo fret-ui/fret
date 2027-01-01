@@ -28,12 +28,22 @@ pub(super) struct Entries<T> {
     newest: Option<LayoutKey>,
     budget: usize,
     bytes: usize,
+    // The measurement partition can borrow display capacity while it owns
+    // paragraph projections. Its sparse table must also fit the joint limit.
+    base_budget: usize,
+    resident_limit: usize,
+    buckets: usize,
+    projections: usize,
     transient: Option<T>,
 }
 
 // A shared payload is charged at its first admission and released with the
 // last resident. Handles are private to the LRU, including during eviction.
 pub(super) trait SharedPayload {
+    fn has_projection(&self) -> bool {
+        false
+    }
+
     fn shared_payload(&self) -> (usize, bool) {
         (0, false)
     }
@@ -68,6 +78,10 @@ impl<T: SharedPayload> Entries<T> {
             newest: None,
             budget,
             bytes: 0,
+            base_budget: budget,
+            resident_limit: usize::MAX,
+            buckets: 0,
+            projections: 0,
             transient: None,
         }
     }
@@ -84,6 +98,41 @@ impl<T: SharedPayload> Entries<T> {
         self.bytes
     }
 
+    pub(super) fn with_resident_limit(mut self, limit: usize) -> Self {
+        self.resident_limit = limit;
+        self
+    }
+
+    // hashbrown stores a power-of-two table, one control byte per bucket,
+    // and a trailing control group. Live slots are already in charged().
+    // Deletions can reduce reported capacity without freeing any buckets.
+    fn table_overhead(buckets: usize, live: usize) -> usize {
+        if buckets == 0 {
+            return 0;
+        }
+        (buckets - live) * size_of::<(LayoutKey, Resident<T>)>() + buckets + 16
+    }
+
+    pub(super) fn resident_bytes(&self) -> usize {
+        self.bytes + Self::table_overhead(self.buckets, self.len())
+    }
+
+    pub(super) fn projection_added(&mut self) {
+        self.projections += 1;
+    }
+
+    // A paragraph page may borrow one more measurement partition from
+    // display. The table's spare buckets still have to fit the joint cap.
+    pub(super) fn paragraph_budget(&self) -> usize {
+        self.base_budget.saturating_mul(2)
+    }
+
+    pub(super) fn settle_loan(&mut self) {
+        if self.projections == 0 && self.budget > self.base_budget {
+            self.set_budget(self.base_budget);
+        }
+    }
+
     pub(super) fn set_budget(&mut self, budget: usize) {
         self.budget = budget;
         self.make_room(0);
@@ -95,6 +144,9 @@ impl<T: SharedPayload> Entries<T> {
         self.oldest = None;
         self.newest = None;
         self.bytes = 0;
+        self.buckets = 0;
+        self.projections = 0;
+        self.settle_loan();
         self.transient = None;
     }
 
@@ -102,12 +154,18 @@ impl<T: SharedPayload> Entries<T> {
     fn compact_items(&mut self) {
         if self.items.capacity() >= 1024 && self.items.len() < self.items.capacity() / 4 {
             self.items.shrink_to(self.items.len() * 2);
+            self.buckets = if self.items.is_empty() {
+                0
+            } else {
+                self.items.capacity().next_power_of_two()
+            };
         }
     }
 
     pub(super) fn reclaim_sparse_storage(&mut self, bulk: bool) {
         if self.items.is_empty() {
             self.items = FxHashMap::default();
+            self.buckets = 0;
         } else if bulk {
             self.compact_items();
         }
@@ -150,7 +208,7 @@ impl<T: SharedPayload> Entries<T> {
     }
 
     fn charged(payload_bytes: usize) -> usize {
-        payload_bytes.saturating_add(size_of::<Resident<T>>() + size_of::<LayoutKey>())
+        payload_bytes.saturating_add(size_of::<(LayoutKey, Resident<T>)>())
     }
 
     pub(super) fn insert(&mut self, key: LayoutKey, value: T, payload_bytes: usize) -> bool {
@@ -175,8 +233,31 @@ impl<T: SharedPayload> Entries<T> {
 
     fn admit(&mut self, key: LayoutKey, mut resident: Resident<T>, bytes: usize) {
         self.make_room(bytes);
+        if self.resident_limit != usize::MAX {
+            // Check the next allocation before insert. At the growth edge,
+            // evict until an existing bucket is reusable if doubling would
+            // exceed the partition. Never infer spare capacity from len.
+            loop {
+                let buckets = if self.len() == self.items.capacity() {
+                    (self.buckets * 2).max(4)
+                } else {
+                    self.buckets
+                };
+                let extra = Self::table_overhead(buckets, self.len() + 1);
+                if self.bytes + bytes + extra <= self.resident_limit {
+                    break;
+                }
+                let Some(oldest) = self.oldest else {
+                    self.reclaim_sparse_storage(true);
+                    break;
+                };
+                self.remove(oldest);
+                self.compact_items();
+            }
+        }
         resident.bytes = bytes;
         self.items.insert(key, resident);
+        self.buckets = self.buckets.max(self.items.capacity().next_power_of_two());
         self.link_newest(key);
         self.bytes += bytes;
     }
@@ -246,6 +327,14 @@ impl<T: SharedPayload> Entries<T> {
             self.bytes -= old_bytes;
         }
         self.make_room(bytes);
+        if self.resident_limit != usize::MAX {
+            while self.resident_bytes() + bytes > self.resident_limit
+                && let Some(oldest) = self.oldest
+            {
+                self.remove(oldest);
+                self.compact_items();
+            }
+        }
         if let Some(resident) = self.items.get_mut(&key) {
             resident.bytes = bytes;
         }
@@ -291,6 +380,7 @@ impl<T: SharedPayload> Entries<T> {
             self.remove_probe_index(index);
         }
         if resident.bytes != 0 {
+            self.projections -= usize::from(resident.value.has_projection());
             self.unlink(resident.older, resident.newer);
             self.bytes -= resident.bytes;
             let (shared, unique) = resident.value.shared_payload();

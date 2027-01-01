@@ -256,6 +256,10 @@ impl Queries {
         !self.subscribers.is_empty()
     }
 
+    pub(super) fn has_subscriber(&self, node: usize) -> bool {
+        self.subscribers.contains_key(&node)
+    }
+
     pub(super) fn crosses_scope(
         &self,
         affected: &rustc_hash::FxHashSet<usize>,
@@ -291,6 +295,9 @@ impl Queries {
             ..Default::default()
         };
         for &i in indices {
+            if self.subscribers.is_empty() && self.scopes.is_empty() {
+                break;
+            }
             if let Some(sub) = self.subscribers.remove(&i) {
                 old.subscribers.insert(i, sub);
             }
@@ -1376,6 +1383,63 @@ impl Test {
             self.comparison,
             threshold,
         ))
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn hostless_event_subscribers_retire_before_keyed_slots_are_reused() {
+    use super::BundleMountOptions;
+    use crate::UiValue;
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+action measure(Number) = "measure"
+export component Main() {
+    col &list { for item in items key item {
+        row { on click => emit measure(container.w / 1px); text(f"{item}") }
+    } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("items");
+    let rows = |first| UiValue::from(vec![UiValue::I64(first), UiValue::I64(first + 1)]);
+    assert!(store.set(path, rows(1)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[path])
+                .with_actions(&["measure"]),
+        )
+        .unwrap();
+    let check_rows = |mount: &MountedBundle, tree: &UiTree| {
+        let queries = &mount.bundle.lifecycle.queries;
+        let children = tree.children(mount.named_node("list").unwrap());
+        assert_eq!(children.len(), 2);
+        assert_eq!(queries.subscribers.len(), children.len());
+        for &row in children {
+            let slot = mount.node_index(row).unwrap();
+            assert!(queries.has_subscriber(slot));
+            assert_eq!(queries.hosts(slot), [None, None]);
+        }
+    };
+    check_rows(&mount, &tree);
+    let peak = mount.bundle.nodes.len();
+    for first in [3, 5] {
+        assert!(store.set(path, UiValue::empty_list()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert!(tree.children(mount.named_node("list").unwrap()).is_empty());
+        assert!(!mount.bundle.lifecycle.queries.has_subscribers());
+
+        assert!(store.set(path, rows(first)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.bundle.nodes.len(), peak);
+        check_rows(&mount, &tree);
     }
 }
 

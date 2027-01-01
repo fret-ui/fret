@@ -796,9 +796,13 @@ impl ControlChanges {
     }
     pub(super) fn retire_node(&mut self, node: NodeId, host_children: bool) {
         let changes = self;
-        changes.candidates.remove(&node);
+        if !changes.candidates.is_empty() {
+            changes.candidates.remove(&node);
+        }
         let old = changes.nodes.remove(&node);
-        if let Some(index) = old {
+        if !changes.authored_ranks.is_empty()
+            && let Some(index) = old
+        {
             changes.authored_ranks.remove(&((index & !LIVE) as usize));
         }
         let was_live = old.is_some_and(|index| index & LIVE != 0);

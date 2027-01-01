@@ -270,6 +270,10 @@ fn sample_layer_texture(rect: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<
         return fret_sample_raster_tile(image, image_sampler, coord * size, rect.xy * size, rect.zw * size,
                                        dx * size, dy * size);
     }
+    return sample_screen_layer(coord, size, dx, dy);
+}
+
+fn sample_screen_layer(coord: vec2<f32>, size: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     // Read directly when a cropped layer maps to the same physical pixel grid.
     let pixel = coord * size;
     let epsilon = vec2<f32>(0.0001);
@@ -279,6 +283,61 @@ fn sample_layer_texture(rect: vec4<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<
         return textureLoad(image, vec2<i32>(pixel), 0);
     }
     return textureSampleGrad(image, image_sampler, coord, dx, dy);
+}
+
+// Straight alpha must be associated before interpolation, even for a linear view.
+fn load_straight(pixel: vec2<i32>, last: vec2<i32>) -> vec4<f32> {
+    return fret_premultiply(textureLoad(image, clamp(pixel, vec2<i32>(0), last), 0));
+}
+
+fn sample_simple_image(uv: vec2<f32>, rect: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>, flags: u32) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image));
+    if (flags & FRET_LAYER_IMAGE) != 0u {
+        let half_texel = 0.5 / size;
+        return sample_screen_layer(clamp(uv, rect.xy + half_texel, rect.zw - half_texel), size, dx, dy);
+    }
+    let associated = (flags & 1u) != 0u;
+    let nearest = (flags & (1u << 11u)) != 0u;
+    let linear = (fret_image_sampling.z & 1u) != 0u;
+    if associated && !nearest && !any(fret_atlas_axes(rect)) {
+        return textureSampleGrad(image, image_sampler, uv, dx, dy);
+    }
+    let last = vec2<i32>(size) - 1;
+    if nearest || !linear {
+        let pixel = fret_nearest_pixel(clamp(uv, vec2<f32>(-1.0), vec2<f32>(2.0)) * size, rect, vec2<i32>(size));
+        let texel = textureLoad(image, clamp(pixel, vec2<i32>(0), last), 0);
+        return select(fret_premultiply(texel), texel, associated);
+    }
+    let coord = fret_atlas_coord(uv, rect, size);
+    if associated { return textureSampleGrad(image, image_sampler, coord, dx, dy); }
+    let p = clamp(coord, vec2<f32>(-1.0), vec2<f32>(2.0)) * size - 0.5;
+    let base = vec2<i32>(floor(p));
+    let w = fract(p);
+    let top = mix(load_straight(base, last), load_straight(base + vec2<i32>(1, 0), last), w.x);
+    let bottom = mix(load_straight(base + vec2<i32>(0, 1), last), load_straight(base + 1, last), w.x);
+    return mix(top, bottom, w.y);
+}
+
+const FRET_SPRITE: u32 = 1u << 13u;
+
+@fragment
+fn fs_external_simple(input: FretVertex) -> @location(0) vec4<f32> {
+    let word = input.instance;
+    let refs = fret_instances[word + 3u];
+    let rect = fret_float_word(word + 2u);
+    let sprite = (refs.y & FRET_SPRITE) != 0u;
+    let uv = fret_mix_uv(rect, select(input.unit, saturate(input.unit), sprite));
+    let span = rect.zw - rect.xy;
+    let texel = sample_simple_image(uv, rect, dpdx(input.unit) * span, dpdy(input.unit) * span, refs.y);
+    if refs.x != FRET_CLIP_NONE {
+        if fret_outside_clip(input, fret_clips[refs.x - 1u].rect) { discard; }
+    } else if (fret_globals.flags & FRET_ISOLATED_ATTACHMENT) != 0u {
+        if !(input.surface_position.w > FRET_MIN_SURFACE_W) { discard; }
+    } else if fret_outside_clip(input, fret_viewport_clip()) { discard; }
+    let color = fret_target_color(texel * fret_premultiply(fret_float_word(word + 1u)));
+    fret_discard_transparent(color.a);
+    if sprite { return color; }
+    return fret_dither_sdr(color, input.position.xy);
 }
 
 @fragment

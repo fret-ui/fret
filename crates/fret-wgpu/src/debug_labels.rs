@@ -201,6 +201,8 @@ gpu_labels! {
     PIPELINE_SPRITE = "fret.wgpu.sprite.pipeline";
     /// Built-in glyph pipeline.
     PIPELINE_GLYPH = "fret.wgpu.glyph.pipeline";
+    /// Simple textured quads and layer blits.
+    PIPELINE_SIMPLE_EXTERNAL = "fret.wgpu.external.simple_pipeline";
     /// Built-in external texture pipeline.
     PIPELINE_EXTERNAL = "fret.wgpu.external.pipeline";
     /// Distance-field glyph pipeline.

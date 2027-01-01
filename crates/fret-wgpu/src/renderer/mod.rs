@@ -606,6 +606,7 @@ struct Material {
 #[derive(Debug)]
 enum BatchResources {
     None,
+    SimpleImage,
     Glyph {
         binding: wgpu::BindGroup,
         distance: bool,

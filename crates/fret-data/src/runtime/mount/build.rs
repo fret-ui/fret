@@ -4548,6 +4548,74 @@ impl SiteIdentity {
     }
 }
 
+// The parent is the first eight bytes, so no compressed prefix is shared
+// across rows. Copy a short message instead of cloning the hasher's CV stack.
+// Keep the streaming suffix in place and overwrite it for the shorter hash.
+#[derive(Clone, Copy)]
+pub(super) enum IdentitySite {
+    Anonymous {
+        message: [u8; 32],
+        end: u8,
+        ordinal: u32,
+    },
+    General {
+        owner: u16,
+        record: usize,
+    },
+}
+
+impl IdentitySite {
+    pub(super) fn link(mount: &MountedBundle, owner: u16, record: usize) -> Option<Self> {
+        let site = mount.bundle.rom.owners.get(&owner)?.records.get(record)?;
+        let bundle = &mount.bundle.program;
+        let symbol = bundle.string(site.symbol).unwrap_or_default().as_bytes();
+        let mut message = [0; 32];
+        // parent | tag | symbol | absent handle | lexical site
+        let end = 10 + symbol.len() + 1;
+        if bundle.string(site.handle).is_some() || end + 8 > message.len() {
+            return Some(Self::General { owner, record });
+        }
+        message[8..10].copy_from_slice(&site.tag.to_le_bytes());
+        message[10..end - 1].copy_from_slice(symbol);
+        message[end..end + 8].copy_from_slice(&site.streaming_site.to_le_bytes());
+        Some(Self::Anonymous {
+            message,
+            end: end as u8,
+            ordinal: site.site_ordinal,
+        })
+    }
+
+    pub(super) fn identity(
+        self,
+        mount: &MountedBundle,
+        parent: SiteIdentity,
+    ) -> Result<SiteIdentity, BundleError> {
+        match self {
+            Self::Anonymous {
+                mut message,
+                end,
+                ordinal,
+            } => {
+                let end = usize::from(end);
+                message[..8].copy_from_slice(&parent.streaming.to_le_bytes());
+                let streaming = blake3_64(&message[..end + 8]);
+                message[..8].copy_from_slice(&parent.reload.to_le_bytes());
+                message[end..end + 4].copy_from_slice(&ordinal.to_le_bytes());
+                Ok(SiteIdentity {
+                    reload: blake3_64(&message[..end + 4]),
+                    streaming,
+                })
+            }
+            Self::General { owner, record } => site_identity(
+                &mount.bundle.program,
+                parent,
+                &mount.bundle.rom.owners[&owner],
+                record,
+            ),
+        }
+    }
+}
+
 pub(super) fn site_identity(
     bundle: &FretBundle,
     instance: SiteIdentity,

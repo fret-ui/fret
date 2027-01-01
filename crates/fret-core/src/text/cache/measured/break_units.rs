@@ -1,4 +1,9 @@
 //! Compact, measurement-only projection of a plain Parley shape.
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
+
 use super::{MeasureInput, MeasuredText, Metrics, SameLines};
 use crate::text::cache::{self, FirstLine, LayoutKey, TextLayout, TextLayoutCache};
 use crate::text::{Alignment, OverflowWrap, TextBoxTrim, TextDirection, WhiteSpace, WordBreak};
@@ -11,12 +16,29 @@ const SPACE: u8 = 64;
 const INDEX: u8 = 63;
 const NEWLINE: u8 = 127;
 
-pub(super) struct BreakUnits {
+#[cfg(test)]
+thread_local! {
+    static EXTRACTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MEASURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(in crate::text::cache) struct BreakUnits {
     advances: Box<[f32]>,
     codes: Box<[u8]>,
     line_height: f32,
     baseline: f32,
     preserve: bool,
+    // Either cache can evict first. Keep the shared charge until the last
+    // handle disappears, even if a node outlives its exact-key slot.
+    shared_charge: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for BreakUnits {
+    fn drop(&mut self) {
+        if let Some(bytes) = &self.shared_charge {
+            bytes.fetch_sub(self.bytes(), Relaxed);
+        }
+    }
 }
 
 // Parley divides a ligature's advance among its graphemes for caret
@@ -36,8 +58,14 @@ fn simple_character(c: char) -> bool {
 }
 
 impl BreakUnits {
-    fn bytes(&self) -> usize {
-        size_of::<Self>() + size_of_val(&*self.advances) + self.codes.len()
+    pub(in crate::text::cache) fn bytes(&self) -> usize {
+        2 * size_of::<usize>() + size_of::<Self>() + size_of_val(&*self.advances) + self.codes.len()
+    }
+
+    pub(in crate::text::cache) fn charge_shared(&mut self, bytes: &Arc<AtomicUsize>) {
+        debug_assert!(self.shared_charge.is_none());
+        bytes.fetch_add(self.bytes(), Relaxed);
+        self.shared_charge = Some(Arc::clone(bytes));
     }
 
     fn eligible(input: MeasureInput<'_>) -> bool {
@@ -63,6 +91,8 @@ impl BreakUnits {
         preserve: bool,
         policy: WordBreak,
     ) -> Option<Self> {
+        #[cfg(test)]
+        EXTRACTS.set(EXTRACTS.get() + 1);
         if layout.is_rtl() || layout.inline_boxes().len() != 0 {
             return None;
         }
@@ -173,6 +203,7 @@ impl BreakUnits {
             line_height,
             baseline,
             preserve,
+            shared_charge: None,
         })
     }
 
@@ -181,6 +212,8 @@ impl BreakUnits {
         width: f32,
         scale: f32,
     ) -> (MeasuredText, SameLines) {
+        #[cfg(test)]
+        MEASURES.set(MEASURES.get() + 1);
         let limit = if width > 0. {
             width + cache::LAYOUT_WIDTH_FLOAT_TOLERANCE
         } else {
@@ -274,15 +307,56 @@ impl BreakUnits {
     }
 }
 
+impl Metrics {
+    pub(in crate::text::cache) fn reflow(
+        &mut self,
+        units: &BreakUnits,
+        physical: f32,
+        scale: f32,
+    ) -> MeasuredText {
+        let (size, range) = units.measure(physical, scale);
+        self.record_wrap(physical, size, Some(range));
+        size
+    }
+}
+
 impl super::MeasuredEntry {
-    pub(in crate::text::cache) fn reflow(&mut self, physical: f32) -> Option<MeasuredText> {
-        let (size, range) = self.units.as_ref()?.measure(physical, self.scale);
-        self.metrics.record_wrap(physical, size, Some(range));
+    pub(in crate::text::cache) fn reflow(
+        &mut self,
+        physical: f32,
+        shared: &mut cache::short::ShortLayouts,
+        input: MeasureInput<'_>,
+        width: cache::AvailableSpace,
+    ) -> Option<MeasuredText> {
+        // Never admit a key here. Cycling more unique paragraphs than slots
+        // must not cause allocations or evict other paragraphs on resize.
+        let line = shared
+            .metrics_slot(input.text, input.style, input.scale)
+            .and_then(|home| shared.find(home, input.text, input.style, input.scale));
+        if let Some(line) = line.as_deref() {
+            if self.units.is_none() {
+                self.units.clone_from(&line.units);
+            }
+            self.metrics.merge(line.metrics);
+            if let Some(size) = self.metrics.get(width, input.scale) {
+                return Some(size);
+            }
+        }
+        let units = self.units.as_deref()?;
+        let size = self.metrics.reflow(units, physical, input.scale);
+        if let Some(line) = line {
+            line.metrics = *self.metrics;
+        }
         Some(size)
     }
 }
 
 impl TextLayoutCache {
+    #[cfg(test)]
+    pub(crate) fn break_counts() -> (usize, usize) {
+        (EXTRACTS.get(), MEASURES.get())
+    }
+
     #[cfg(test)]
     pub(crate) fn has_break_units(&self, key: LayoutKey) -> bool {
         self.measured
@@ -306,15 +380,25 @@ impl TextLayoutCache {
         let map = cache::display_map(text, input.style, &[], None);
         let display = map.as_deref().map_or(text, cache::DisplayMap::text);
         let mut layout = std::mem::take(&mut self.shaper.probe_layout);
-        self.shaper.record_reshape(key);
-        self.shaper.build(
-            &mut layout,
-            display,
-            None,
-            map.as_deref(),
-            input.style,
-            input.scale,
-        );
+        if let Some((shape, _)) = home.and_then(|slot| {
+            self.shaper
+                .short_layouts
+                .shape(slot, text, input.style, input.scale)
+        }) {
+            // A short label may have an unwrapped shape from MaxContent.
+            // Extract from a scratch copy without disturbing visible glyphs.
+            layout.clone_from(&shape.layout);
+        } else {
+            self.shaper.record_reshape(key);
+            self.shaper.build(
+                &mut layout,
+                display,
+                None,
+                map.as_deref(),
+                input.style,
+                input.scale,
+            );
+        }
         let units = BreakUnits::extract(
             &mut layout,
             display,
@@ -333,28 +417,48 @@ impl TextLayoutCache {
         });
         metrics.record_wrap(physical, result, checked.as_ref().map(|pair| pair.1));
         self.entries.discard_transient();
-        if let Some(slot) = home
-            && let Some(line) = self.shaper.short_layouts.measure(slot, input, true)
-        {
-            line.metrics = metrics;
-        }
+        let units = self.shaper.short_layouts.publish_paragraph(
+            home,
+            input,
+            metrics,
+            checked.map(|(units, _)| units),
+        );
+        self.store_paragraph(key, input, metrics, misses, units);
+        self.sync_entry_budget();
+        Some(result)
+    }
+
+    pub(in crate::text::cache) fn store_paragraph(
+        &mut self,
+        key: LayoutKey,
+        input: MeasureInput<'_>,
+        metrics: Metrics,
+        misses: u8,
+        units: Option<Arc<BreakUnits>>,
+    ) {
         // Borrow from the display LRU. Only resident bytes are deducted
         // from it, and the page returns that space on removal.
-        let cap = self.shared_budget / 4 * 3;
-        if checked.is_some() && self.measured.budget() < cap {
+        let cap = self.measured.paragraph_budget();
+        if units.is_some() && self.measured.budget() < cap {
             self.measured.set_budget(cap);
         }
         if super::MeasuredEntry::store(&mut self.measured, key, input, metrics, misses)
-            && let Some((units, _)) = checked
+            && let Some(units) = units
             && let Some(entry) = self.measured.get(key)
+            && entry.units.is_none()
         {
-            let bytes = super::spilled_bytes(&entry.text) + units.bytes();
+            let bytes = super::spilled_bytes(&entry.text)
+                + size_of::<Metrics>()
+                + if units.shared_charge.is_some() {
+                    0
+                } else {
+                    units.bytes()
+                };
             if let Some(entry) = self.measured.resize_payload(key, bytes) {
-                entry.units = Some(Box::new(units));
+                entry.units = Some(units);
+                self.measured.projection_added();
             }
         }
-        self.sync_entry_budget();
-        Some(result)
     }
 }
 
@@ -520,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn oversized_shared_style_leaves_only_base_metrics() {
+    fn oversized_shared_style_cannot_pin_a_paragraph_loan() {
         let mut tree = UiTree::new();
         let text = "The quick brown fox jumps over the lazy dog. ".repeat(5);
         let key = (
@@ -528,7 +632,8 @@ mod tests {
             tree.spawn(NodeKind::Text(text.as_str().into()), NodeStyle::default()),
         );
         let mut cache = cache_with_font(256 << 10);
-        let cap = cache.shared_budget / 4 * 3;
+        let base = cache.measured.budget();
+        let cap = cache.measured.paragraph_budget();
         let family = |n| {
             TextStyle::default().with(|s| {
                 s.font_family = "a".repeat(n).into();
@@ -550,9 +655,10 @@ mod tests {
             AvailableSpace::MaxContent,
         ] {
             measure(&mut cache, key, &text, &style, mode);
-            assert_eq!(cache.measured.budget(), cap);
-            assert!(cache.measured.used_bytes() >= cap - 32);
-            assert!(cache.measured.used_bytes() <= cache.measured.budget());
+            // The base metrics alone exceed the normal cap. A rejected
+            // projection must release the loan and the oversized key.
+            assert_eq!(cache.measured.budget(), base);
+            assert_eq!(cache.measured.used_bytes(), 0);
             assert!(!cache.has_break_units(key));
         }
     }
@@ -656,6 +762,240 @@ mod tests {
     }
 
     #[test]
+    fn shared_breaks_follow_the_last_owner_and_either_node_can_reflow_first() {
+        let mut tree = UiTree::new();
+        let label = "A long path winds through a quiet valley. ".repeat(5);
+        let keys = [(); 2].map(|_| {
+            (
+                tree.id(),
+                tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+            )
+        });
+        let style = TextStyle::default();
+        let probe = |cache: &mut TextLayoutCache, index: usize, width| {
+            measure(
+                cache,
+                keys[index],
+                &label,
+                &style,
+                AvailableSpace::Definite(width),
+            )
+            .size
+        };
+        for remove_node_first in [false, true] {
+            let mut cache = cache_with_font(8 << 20);
+            let before = TextLayoutCache::break_counts();
+            assert_eq!(probe(&mut cache, 0, 110.), probe(&mut cache, 1, 110.));
+            let units = cache.measured.get(keys[0]).unwrap().units.as_ref().unwrap();
+            let bytes = units.bytes();
+            let charge = Arc::clone(units.shared_charge.as_ref().unwrap());
+            assert_eq!(charge.load(Relaxed), bytes);
+            assert_eq!(Arc::strong_count(units), 3);
+            let shapes = cache.shape_count();
+            for (first, width) in [(1, 260.), (0, 530.), (1, 850.)] {
+                let prior = TextLayoutCache::break_counts();
+                let size = probe(&mut cache, first, width);
+                assert_eq!(TextLayoutCache::break_counts().1, prior.1 + 1);
+                assert_eq!(probe(&mut cache, 1 - first, width), size);
+                assert_eq!(TextLayoutCache::break_counts(), (before.0 + 1, prior.1 + 1));
+            }
+            if remove_node_first {
+                cache.measured.remove(keys[0]);
+                assert_eq!(charge.load(Relaxed), bytes);
+                probe(&mut cache, 1, 75.);
+                cache.shaper.short_layouts.clear();
+            } else {
+                cache.shaper.short_layouts.clear();
+                assert_eq!(charge.load(Relaxed), bytes);
+                probe(&mut cache, 0, 75.);
+                cache.measured.remove(keys[0]);
+            }
+            assert_eq!(charge.load(Relaxed), bytes);
+            cache.measured.remove(keys[1]);
+            assert_eq!(charge.load(Relaxed), 0);
+            assert_eq!(cache.shape_count(), shapes);
+        }
+    }
+
+    #[test]
+    fn paragraph_budget_tracks_nodes_and_sparse_table_growth() {
+        const BUDGET: usize = 8 << 20;
+        let mut tree = UiTree::new();
+        let labels: Vec<_> = (0..15_000)
+            .map(|_| {
+                (
+                    tree.id(),
+                    tree.spawn(NodeKind::Text("x".into()), NodeStyle::default()),
+                )
+            })
+            .collect();
+        let centered = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+        let body = "A short message with enough words to wrap when the window becomes narrow.";
+        let style = TextStyle::default();
+        for reset in ["remove", "clear", "font", "live"] {
+            let key = (
+                tree.id(),
+                tree.spawn(NodeKind::Text(body.into()), NodeStyle::default()),
+            );
+            let mut cache = cache_with_font(BUDGET);
+            cache.bind_tree(&tree, 1.);
+            let base = cache.measured.budget();
+            let initial = allocation_counter::measure(|| {
+                measure(&mut cache, key, body, &style, AvailableSpace::MaxContent);
+                measure(
+                    &mut cache,
+                    key,
+                    body,
+                    &style,
+                    AvailableSpace::Definite(100.),
+                );
+                assert!(cache.has_break_units(key));
+                assert!(cache.measured.budget() > base);
+            });
+            if reset == "remove" {
+                assert!(tree.remove_subtree(key.1));
+            }
+            let released = allocation_counter::measure(|| match reset {
+                "remove" => cache.prune_removed(&tree),
+                "clear" => cache.clear(),
+                "font" => cache.bump_font_revision(),
+                _ => (),
+            });
+            if reset != "live" {
+                assert_eq!(cache.measured.budget(), base);
+            } else {
+                // Force the growth edge even if the logical loan would stop
+                // admissions first. Physical capacity must cap it independently.
+                cache.measured.set_budget(cache.shared_budget / 4 * 3);
+            }
+            let mut live = initial.bytes_current + released.bytes_current;
+            // Keep the paragraph recent without interrupting style sharing
+            // between consecutive labels. It occupies one live bucket.
+            for batch in [
+                &labels[..14_335],
+                &labels[14_335..14_336],
+                &labels[14_336..14_337],
+                &labels[14_337..],
+            ] {
+                live += allocation_counter::measure(|| {
+                    if reset == "live" {
+                        cache.measured.touch(key);
+                    }
+                    for &label in batch {
+                        measure(
+                            &mut cache,
+                            label,
+                            "x",
+                            &centered,
+                            AvailableSpace::Definite(100.),
+                        );
+                        assert!(cache.measured.resident_bytes() <= cache.shared_budget);
+                    }
+                })
+                .bytes_current;
+                if reset == "live" && batch.len() == 14_335 {
+                    assert_eq!(cache.measured.len(), 14_336);
+                }
+                assert!(live <= BUDGET as i64, "{reset}: {live}");
+            }
+            println!("{reset}: {live} B, {} nodes", cache.measured.len());
+        }
+    }
+
+    #[test]
+    fn siblings_retain_breaks_after_originals_and_shared_slots_leave() {
+        let mut tree = UiTree::new();
+        let mut cache = cache_with_font(8 << 20);
+        let style = TextStyle::default();
+        let rows = (0..3000)
+            .map(|i| {
+                let mut text = "The quiet road winds past the lake. ".repeat(4);
+                for divisor in [676, 26, 1] {
+                    text.push(char::from(b'a' + ((i / divisor) % 26) as u8));
+                }
+                let keys = [(); 2].map(|_| {
+                    (
+                        tree.id(),
+                        tree.spawn(NodeKind::Text(text.as_str().into()), NodeStyle::default()),
+                    )
+                });
+                (keys, text)
+            })
+            .collect::<Vec<_>>();
+        let before = TextLayoutCache::break_counts();
+        for (i, (keys, text)) in rows.iter().enumerate() {
+            let [a, b] = *keys;
+            if i % 2 == 0 {
+                measure(&mut cache, b, text, &style, AvailableSpace::MaxContent);
+            }
+            for key in [a, b] {
+                measure(
+                    &mut cache,
+                    key,
+                    text,
+                    &style,
+                    AvailableSpace::Definite(280.),
+                );
+            }
+            let units = |key| {
+                cache
+                    .measured
+                    .get(key)
+                    .unwrap()
+                    .units
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("missing projection at {i} {key:?}"))
+            };
+            assert!(Arc::ptr_eq(units(a), units(b)));
+        }
+        assert_eq!(cache.measured.len(), 6000);
+        assert_eq!(TextLayoutCache::break_counts().0 - before.0, rows.len());
+        for ([a, _], _) in &rows {
+            cache.measured.remove(*a);
+        }
+        // Rotate the clock twice so even recently touched keys must leave.
+        let revision = cache.font_db_rev();
+        let shared = &mut cache.shaper.short_layouts;
+        for i in 0..4096 {
+            let label = format!("other {i}");
+            let mut variations = Default::default();
+            let input = MeasureInput::new(
+                label.as_str().into(),
+                style.resolved(14.),
+                1.,
+                revision,
+                &mut variations,
+            )
+            .unwrap();
+            let home = shared
+                .metrics_slot(input.text, input.style, input.scale)
+                .unwrap();
+            shared.measure(home, input, true).unwrap();
+        }
+        for ([_, b], _) in &rows {
+            let units = cache.measured.get(*b).unwrap().units.as_ref().unwrap();
+            assert_eq!(Arc::strong_count(units), 1);
+        }
+        let shapes = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            for width in [120., 620., 240., 1600., 110.] {
+                for ([_, b], text) in &rows {
+                    let size = measure(
+                        &mut cache,
+                        *b,
+                        text,
+                        &style,
+                        AvailableSpace::Definite(width),
+                    );
+                    assert_eq!(size.lines > 1, width < 1600.);
+                }
+            }
+        });
+        assert_eq!(cache.shape_count(), shapes);
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
+    }
+
+    #[test]
     fn short_to_long_evictions_release_sparse_buckets() {
         const BUDGET: usize = 8 << 20;
         let mut tree = UiTree::new();
@@ -682,9 +1022,25 @@ mod tests {
         };
         let short = sweep(&mut cache, 0..7200);
         let high = cache.measured.len();
+        println!(
+            "{high} short entries, used={}, resident={}",
+            cache.measured.used_bytes(),
+            cache.measured.resident_bytes()
+        );
         assert_eq!(high, 7200);
         assert!(short.bytes_current <= BUDGET as i64, "{short:?}");
         let long = sweep(&mut cache, 7200..7700);
+        println!(
+            "short={} B, after long={} B",
+            short.bytes_current,
+            short.bytes_current + long.bytes_current
+        );
+        println!(
+            "{} after long, used={}, resident={}",
+            cache.measured.len(),
+            cache.measured.used_bytes(),
+            cache.measured.resident_bytes()
+        );
         assert!(cache.measured.len() < high / 4);
         assert!(
             short.bytes_current + long.bytes_current <= BUDGET as i64,

@@ -266,6 +266,7 @@ impl WgpuUiRenderer {
         Ok((
             desc.sample_flags(),
             TextureBinding {
+                simple_sampling: sampler_desc.simple_sampling(texture.mip_level_count()),
                 group,
                 owner: desc.owner,
                 #[cfg(feature = "vello")]

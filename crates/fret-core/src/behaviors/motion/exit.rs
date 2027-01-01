@@ -58,6 +58,12 @@ impl UiTree {
         }
     }
 
+    /// Whether any node currently has motion or exit state registered on the tree.
+    #[doc(hidden)]
+    pub fn has_registered_exits(&self) -> bool {
+        !self.motion.nodes.is_empty()
+    }
+
     /// Whether a structural removal can retain this branch for paint.
     #[doc(hidden)]
     pub fn can_retain_exit(&self, id: NodeId) -> bool {

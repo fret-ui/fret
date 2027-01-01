@@ -2098,7 +2098,10 @@ impl TextLayoutCache {
             database: db,
             entries: Entries::new(shared_budget),
             placeholders: Entries::new(placeholder_bytes),
-            measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET)),
+            measured: Entries::new(measure_cap.saturating_sub(MEASURE_SCRATCH_BUDGET))
+                .with_resident_limit(
+                    shared_budget - (shared_budget / 8).min(4 * MEASURE_SCRATCH_BUDGET),
+                ),
             measure_scratch: None,
             caret_edges: Vec::new(),
             overlay_active_marks: Vec::new(),
@@ -2159,7 +2162,7 @@ impl TextLayoutCache {
         });
         let reserved = self
             .measured
-            .used_bytes()
+            .resident_bytes()
             .saturating_add(scratch)
             .saturating_add(self.shaper.templates.bytes())
             .saturating_add(self.caret_edges.capacity() * size_of::<carets::Edges>());
@@ -2167,6 +2170,7 @@ impl TextLayoutCache {
     }
 
     fn sync_entry_budget(&mut self) {
+        self.measured.settle_loan();
         self.entries.set_budget(self.entry_budget());
     }
 
@@ -3253,11 +3257,11 @@ impl TextLayoutCache {
             }
             return None;
         };
+        // Include the shorter labels that retain node metrics below. Once a
+        // MaxContent fit fails they can cross line boundaries on every resize.
         let paragraph_width = match available_width {
             AvailableSpace::Definite(width)
-                if layout_leaf
-                    && width >= 0.
-                    && (MEASURE_SCRATCH_BUDGET / 256 + 1..=4096).contains(&input.text.len()) =>
+                if layout_leaf && width >= 0. && (65..=4096).contains(&input.text.len()) =>
             {
                 let physical = width * input.scale;
                 physical.is_finite().then_some(physical)
@@ -3267,11 +3271,19 @@ impl TextLayoutCache {
         let mut previous = self.measured.get_mut(key);
         let mut metrics = measured::Metrics::default();
         if let Some(entry) = previous.as_deref_mut().filter(|entry| entry.matches(input)) {
-            metrics = entry.metrics;
-            if let Some(size) = metrics
-                .get(available_width, input.scale)
-                .or_else(|| entry.reflow(paragraph_width?))
-            {
+            metrics = *entry.metrics;
+            let had_units = entry.units.is_some();
+            if let Some(size) = metrics.get(available_width, input.scale).or_else(|| {
+                entry.reflow(
+                    paragraph_width?,
+                    &mut self.shaper.short_layouts,
+                    input,
+                    available_width,
+                )
+            }) {
+                if !had_units && entry.units.is_some() {
+                    self.measured.projection_added();
+                }
                 self.entries.discard_transient();
                 self.measured.touch(key);
                 return Some(size);
@@ -3296,6 +3308,7 @@ impl TextLayoutCache {
             // its own shape. Look up proven templates immediately, but defer
             // a new alphabet proof until the node changes or is all digits.
             let prove = paragraph_width.is_none()
+                || input.text.len() * 256 <= MEASURE_SCRATCH_BUDGET
                 || previous.is_some()
                 || input.text.bytes().all(|b| b.is_ascii_digit());
             let equivalent = index.is_some()
@@ -3332,7 +3345,11 @@ impl TextLayoutCache {
         });
         if let Some(shared) = shared {
             metrics.merge(shared.metrics);
-            if let Some(size) = metrics.get(available_width, input.scale) {
+            if let Some(size) = metrics.get(available_width, input.scale).or_else(|| {
+                let size = metrics.reflow(shared.units.as_deref()?, paragraph_width?, input.scale);
+                shared.metrics = metrics;
+                Some(size)
+            }) {
                 self.entries.discard_transient();
                 // Keep width-dependent paragraphs and aligned runs local. A
                 // repeated short start-aligned label already has a complete key.
@@ -3341,7 +3358,8 @@ impl TextLayoutCache {
                     || input.style.alignment != Alignment::Start
                     || self.entries.get(key).is_some()
                 {
-                    MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
+                    let units = shared.units.clone();
+                    self.store_paragraph(key, input, metrics, changing_misses, units);
                     self.sync_entry_budget();
                 }
                 return Some(size);
@@ -3359,7 +3377,8 @@ impl TextLayoutCache {
         if let Some(physical) = paragraph_width
             && admit_key
             && template.is_none()
-            && !repeated_width_miss
+            && metrics.definite.is_none()
+            && (paragraph || metrics.single_line.is_some())
             && let Some(size) =
                 self.measure_paragraph(key, input, physical, metrics, changing_misses, home)
         {
@@ -3465,6 +3484,7 @@ impl TextLayoutCache {
         let stored = shared_only
             || MeasuredEntry::store(&mut self.measured, key, input, metrics, changing_misses);
         if resident {
+            self.measured.settle_loan();
             self.entries.finish_probe(key, self.entry_budget());
         } else if !stored {
             // Rejected probes keep their normal shape and alternate line layout.
