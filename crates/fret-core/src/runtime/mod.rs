@@ -9,7 +9,6 @@ mod math;
 mod str_scratch;
 mod theme_and_text;
 
-pub(crate) use layout_kernel::project_axis_to_taffy;
 pub use layout_kernel::{
     AUTO_TRACK_SLICE, AspectRatioSizing, AxisSizing, AxisSizingColumns, CLAMPED_FIT_TRACK_SLICE,
     CellPlacement, CompactAxisSizing, ContainerTopology, DisplayMode, ExitSnapshotId,
@@ -18,6 +17,7 @@ pub use layout_kernel::{
     SplitScopeConfig, SplitScopeFrame, derive_aspect_ratio_known_dimensions,
     finalize_child_placement, single_cell_track,
 };
+pub(crate) use layout_kernel::{AxisSizingProvenance, project_axis_to_taffy};
 pub use math::{
     CALC_POOL_INDEX_MASK, css_clamp, finite_non_negative, finite_or_zero,
     resolve_definite_border_box,

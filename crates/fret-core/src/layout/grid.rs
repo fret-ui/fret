@@ -679,7 +679,9 @@ fn cell_template(track: &'static [TrackSize]) -> &'static [TemplateTrack] {
     }
 }
 
-use super::solve::style::{GridTracks, LengthData, Repetition, SolverStyle, TemplateTrack, Track};
+use super::solve::style::{
+    ContainerStyle, GridTracks, LengthData, Repetition, SolverStyle, TemplateTrack, Track,
+};
 use taffy::{
     CoreStyle, GridContainerStyle, LayoutInput, Point, Size, SizingMode,
     style::{
@@ -731,7 +733,7 @@ impl IntrinsicProbe {
 }
 
 pub(super) fn repeat_budgets(
-    style: &SolverStyle,
+    style: &ContainerStyle<'_>,
     input: LayoutInput,
     intrinsic_floor: Option<f32>,
     calc: impl Fn(CalcHandle, f32) -> f32,
@@ -975,7 +977,7 @@ fn axis_repeat_budget(
 }
 
 pub(super) struct GridStyleRef<'a> {
-    pub(super) style: &'a SolverStyle,
+    pub(super) style: ContainerStyle<'a>,
     pub(super) cell: Option<[&'static [TrackSize]; 2]>,
     pub(super) budgets: [RepeatBudget; 2],
     pub(super) tracks_counted: Cell<bool>,
@@ -1285,6 +1287,9 @@ pub(super) fn supplied_axes(
     let Some(grid) = styles.grid_style(parent) else {
         return [false; 2];
     };
+    // Raw display grids retain the native automatic minimum of a fractional
+    // track. Only the topology projection (and lanes) replaces it with zero.
+    let explicit = lanes || styles.flags[parent].topology == Some(super::ContainerTopology::Grid);
     let definite = |tracks: &[GridTrack], placement: Option<&Line<GridPlacement<String>>>| {
         let line = |line: &GridPlacement<String>| match line {
             GridPlacement::Line(index) if *index > 0 => Some(*index as usize - 1),
@@ -1331,7 +1336,7 @@ pub(super) fn supplied_axes(
             )
         };
         let mut offset = 0;
-        for entry in admitted_grid_tracks(tracks, true, lanes) {
+        for entry in admitted_grid_tracks(tracks, explicit, lanes) {
             let (sizes, count) = match entry {
                 GridTrack::Single(size) => (core::slice::from_ref(size), 1),
                 GridTrack::Repeat {
@@ -1348,17 +1353,24 @@ pub(super) fn supplied_axes(
             };
             let limit = offset + sizes.len() * count;
             if !(start.max(offset)..end.min(limit)).all(|index| {
-                    sizes.get((index - offset) % sizes.len()).is_some_and(|track| {
-                    matches!(track.explicit_grid_min(), GridMin::Length(length) if is_length(length))
-                        && match track.max {
-                            GridMax::Length(length) => is_length(length),
-                            GridMax::Fraction(_) => true,
-                            _ => false,
-                        }
-                })
-                }) {
-                    return false;
-                }
+                sizes
+                    .get((index - offset) % sizes.len())
+                    .is_some_and(|track| {
+                        let min = if explicit {
+                            track.explicit_grid_min()
+                        } else {
+                            track.min
+                        };
+                        matches!(min, GridMin::Length(length) if is_length(length))
+                            && match track.max {
+                                GridMax::Length(length) => is_length(length),
+                                GridMax::Fraction(_) => true,
+                                _ => false,
+                            }
+                    })
+            }) {
+                return false;
+            }
             if limit >= end {
                 return true;
             }

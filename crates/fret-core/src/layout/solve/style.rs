@@ -216,6 +216,41 @@ pub(in crate::layout) struct GridTracks {
     pub(in crate::layout) auto_columns: Vec<Track>,
 }
 
+/// Borrow the live solver style, overriding only padding while arranging children.
+/// The parent still reads the unmodified item, even when the style is interned.
+#[derive(Clone, Copy)]
+pub(in crate::layout) struct ContainerStyle<'a> {
+    pub(in crate::layout) style: &'a SolverStyle,
+    pub(in crate::layout) padding: &'a Rect<LengthData>,
+}
+
+impl std::ops::Deref for ContainerStyle<'_> {
+    type Target = SolverStyle;
+
+    fn deref(&self) -> &Self::Target {
+        self.style
+    }
+}
+
+macro_rules! core_style {
+    ($style:ty, $($field:ident: $shape:ident => $output:ty, $convert:ident),+) => {
+        impl CoreStyle for $style {
+            type CustomIdent = String;
+
+            fn box_generation_mode(&self) -> BoxGenerationMode {
+                if self.display == Display::None { BoxGenerationMode::None } else { BoxGenerationMode::Normal }
+            }
+            fn direction(&self) -> Direction { self.direction }
+            fn overflow(&self) -> Point<Overflow> { self.overflow }
+            fn scrollbar_width(&self) -> f32 { self.scrollbar_width }
+            fn position(&self) -> Position { self.position }
+            fn aspect_ratio(&self) -> Option<f32> { self.aspect_ratio }
+            fn contain(&self) -> Contain { self.contain }
+            $(fn $field(&self) -> $shape<$output> { self.$field.map(LengthData::$convert) })+
+        }
+    };
+}
+
 macro_rules! retained_style {
     (scalars { $($scalar:ident: $ty:ty),+ $(,)? }
      lengths { $($field:ident: $shape:ident => $output:ty, $convert:ident),+ $(,)? }) => {
@@ -253,20 +288,8 @@ macro_rules! retained_style {
             }
         }
 
-        impl CoreStyle for SolverStyle {
-            type CustomIdent = String;
-
-            fn box_generation_mode(&self) -> BoxGenerationMode {
-                if self.display == Display::None { BoxGenerationMode::None } else { BoxGenerationMode::Normal }
-            }
-            fn direction(&self) -> Direction { self.direction }
-            fn overflow(&self) -> Point<Overflow> { self.overflow }
-            fn scrollbar_width(&self) -> f32 { self.scrollbar_width }
-            fn position(&self) -> Position { self.position }
-            fn aspect_ratio(&self) -> Option<f32> { self.aspect_ratio }
-            fn contain(&self) -> Contain { self.contain }
-            $(fn $field(&self) -> $shape<$output> { self.$field.map(LengthData::$convert) })+
-        }
+        core_style!(SolverStyle, $($field: $shape => $output, $convert),+);
+        core_style!(ContainerStyle<'_>, $($field: $shape => $output, $convert),+);
     };
 }
 
@@ -319,7 +342,7 @@ impl Default for SolverStyle {
     }
 }
 
-impl FlexboxContainerStyle for SolverStyle {
+impl FlexboxContainerStyle for ContainerStyle<'_> {
     fn flex_direction(&self) -> FlexDirection {
         self.flex_direction
     }

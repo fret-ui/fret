@@ -3,6 +3,7 @@ mod containers;
 mod direction;
 mod placement;
 mod projection;
+mod provenance;
 mod queries_and_splits;
 mod sizing;
 mod surfaces;

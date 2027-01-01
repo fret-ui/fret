@@ -164,6 +164,11 @@ pub(super) fn sanitize(sizing: AxisSizing) -> AxisSizing {
             super::Length::Px(0.0)
         }
     };
+    // An unbounded upper limit projects to an absent solver maximum, never zero.
+    let upper = |max| match max {
+        super::Length::Px(f32::INFINITY) => None,
+        other => Some(length(other)),
+    };
     match sizing {
         Length(super::Length::Percent(p)) => Length(super::Length::Percent(finite_non_negative(p))),
         Length(value) => Length(length(value)),
@@ -172,16 +177,16 @@ pub(super) fn sanitize(sizing: AxisSizing) -> AxisSizing {
         Clamp { min, value, max } => Clamp {
             min: length(min),
             value: length(value),
-            max: length(max),
+            max: upper(max).unwrap_or(super::Length::Auto),
         },
         ClampFr { min, fr, max } => ClampFr {
             min: length(min),
             fr: finite_non_negative(fr),
-            max: max.map(length),
+            max: max.and_then(upper),
         },
         BoundedFit { min, max } => BoundedFit {
             min: length(min),
-            max: max.map(length),
+            max: max.and_then(upper),
         },
         ShrinkableFit { min } => ShrinkableFit { min: length(min) },
         Auto | Fit | SplitLead => sizing,
@@ -219,9 +224,7 @@ pub(super) fn solver_length(value: f32, non_negative: bool) -> f32 {
     crate::runtime::finite_or_zero(value).clamp(min, LIMIT)
 }
 
-use crate::runtime::{
-    AspectRatioSizing, derive_aspect_ratio_known_dimensions, resolve_definite_border_box,
-};
+use crate::runtime::{AspectRatioSizing, AxisSizingProvenance, resolve_definite_border_box};
 use taffy::style::CalcHandle;
 use taffy::tree::ScrollableOverflow;
 use taffy::{
@@ -317,25 +320,6 @@ impl ResolvedAxisConstraint {
             .map(|n| solver_length(n.max(self.insets()), true))
     }
 
-    // A solver-supplied size may already include the inset floor. A self query
-    // must read the independent size before its own padding was applied.
-    pub(super) fn resolve_unfloored(
-        self,
-        known: Option<f32>,
-        available: Option<f32>,
-    ) -> Option<f32> {
-        if let (Some(k), Some(_)) = (known, self.preferred)
-            && (k - self.insets()).abs() <= 0.01
-        {
-            let preferred = solver_length(self.dimension(None, available)?, true);
-            if self.insets() > preferred {
-                return Some(preferred);
-            }
-        }
-        self.dimension(known, available)
-            .map(|n| solver_length(n, true))
-    }
-
     // MaxContent ignores max_size. Incoming space already excludes margins.
     pub(super) fn clamp_available(self, space: AvailableSpace) -> AvailableSpace {
         match (space, self.max) {
@@ -380,46 +364,47 @@ impl BorderBoxConstraints {
         }
     }
 
+    /// Lock the external border box and clamp the derived axis independently.
     pub(super) fn lock_aspect_ratio(
         &self,
         ratio: f32,
-        auto: [bool; 2],
-        definite: [bool; 2],
+        sources: &mut [AxisSizingProvenance; 2],
         input: &mut LayoutInput,
-    ) -> [bool; 2] {
+    ) {
         let known = input.known_dimensions;
         let mut dimensions = [known.width, known.height];
+        let available = [input.available_space.width, input.available_space.height]
+            .map(AvailableSpace::into_option);
         for (axis, external_axis) in [LayoutAxis::X, LayoutAxis::Y].into_iter().enumerate() {
             let other = 1 - axis;
-            if !auto[other] || dimensions[other].is_some() || !definite[axis] {
-                continue;
-            }
-            let available = [input.available_space.width, input.available_space.height];
-            derive_aspect_ratio_known_dimensions(
-                AspectRatioSizing {
-                    ratio: Some(ratio),
-                    external_axis,
-                    pending_flex_main_fraction: false,
-                    preferred_external: self.axes[axis].preferred,
-                    min_external: self.axes[axis].min,
-                    max_external: self.axes[axis].max.unwrap_or(f32::INFINITY),
-                    padding_border_external: self.axes[axis].insets(),
-                    padding_border_auto: self.axes[other].insets(),
-                },
-                available.map(AvailableSpace::into_option),
-                &mut dimensions,
-            );
-            if dimensions[other].is_some() {
+            let external = self.axes[axis];
+            let target = self.axes[other];
+            let sizing = AspectRatioSizing {
+                ratio: Some(ratio),
+                external_axis,
+                pending_flex_main_fraction: sources[axis] == AxisSizingProvenance::PendingFraction,
+                preferred_external: external.preferred,
+                min_external: external.min,
+                max_external: external.max.unwrap_or(f32::INFINITY),
+                padding_border_external: external.insets(),
+                padding_border_auto: target.insets(),
+            };
+            if sizing.derive(*sources, available, &mut dimensions) {
+                dimensions[other] = dimensions[other].map(|px| {
+                    px.min(target.max.unwrap_or(f32::INFINITY))
+                        .max(target.min)
+                        .max(target.insets())
+                });
                 [input.known_dimensions.width, input.known_dimensions.height] =
                     dimensions.map(|value| value.map(|value| solver_length(value, true)));
                 input.known_dimensions_are_definite = Size {
                     width: true,
                     height: true,
                 };
-                return [other == 0, other == 1];
+                sources[other] = AxisSizingProvenance::RatioDerived;
+                return;
             }
         }
-        [false; 2]
     }
 }
 
@@ -504,21 +489,49 @@ mod axis_tests {
     }
 
     #[test]
-    fn only_self_queries_remove_a_known_inset_floor() {
-        let axis = ResolvedAxisConstraint {
-            preferred: Some(20.),
-            min: 25.,
-            padding: 36.,
-            border: 4.,
-            ..Default::default()
+    fn ratio_replaces_probes_only_after_allocation_in_every_space() {
+        use super::{AxisSizingProvenance::*, BorderBoxConstraints, LayoutInput, Size};
+        let constraints = BorderBoxConstraints {
+            axes: [ResolvedAxisConstraint::default(); 2],
         };
+        for space in [
+            AvailableSpace::MinContent,
+            AvailableSpace::MaxContent,
+            AvailableSpace::Definite(900.),
+        ] {
+            for (source, expected) in [
+                (PendingFraction, 56.),
+                (IntrinsicOrProbe { auto: true }, 56.),
+                (RatioDerived, 56.),
+                (ExplicitAuthored, 200.),
+                (ResolvedAllocation { implicit: false }, 200.),
+                (ResolvedAllocation { implicit: true }, 200.),
+            ] {
+                let mut input = LayoutInput {
+                    available_space: Size {
+                        width: space,
+                        height: space,
+                    },
+                    known_dimensions: Size {
+                        width: Some(300.),
+                        height: Some(56.),
+                    },
+                    ..LayoutInput::HIDDEN
+                };
+                let mut sources = [source, IntrinsicOrProbe { auto: true }];
+                constraints.lock_aspect_ratio(1.5, &mut sources, &mut input);
+                assert_eq!(input.known_dimensions.width, Some(300.));
+                assert_eq!(input.known_dimensions.height, Some(expected));
+                assert_eq!(sources[1] == RatioDerived, expected == 200.);
+            }
+        }
+    }
+
+    #[test]
+    fn external_padding_is_always_a_border_box_floor() {
+        let axis = ResolvedAxisConstraint::new(Some(20.), Some(25.), None, 36., 4.);
         assert_eq!(axis.resolve(None, None), Some(40.));
-        assert_eq!(axis.resolve_unfloored(Some(40.005), None), Some(25.));
-        assert_eq!(axis.resolve_unfloored(Some(42.), None), Some(42.));
-        let auto = ResolvedAxisConstraint {
-            preferred: None,
-            ..axis
-        };
-        assert_eq!(auto.resolve_unfloored(Some(40.), Some(20.)), Some(40.));
+        assert_eq!(axis.resolve(Some(40.), None), Some(40.));
+        assert_eq!(axis.resolve(Some(42.), None), Some(42.));
     }
 }

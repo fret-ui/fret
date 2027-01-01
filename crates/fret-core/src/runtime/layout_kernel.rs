@@ -262,30 +262,23 @@ pub fn single_cell_track(
     stretched: bool,
     derived_by_aspect_ratio: bool,
 ) -> &'static [TrackSize] {
-    // A standalone handle has no owning style to inspect. The solver supplies
-    // the actual dependency after projecting the style's calc table.
-    sizing.cell_track(
-        parent_axis_is_extrinsic,
-        stretched,
-        derived_by_aspect_ratio,
-        |length| matches!(length, Length::Percent(_) | Length::Calc(_)),
-    )
+    // Standalone calc handles have no owning style to inspect.
+    let external = sizing == AxisSizing::Auto
+        && (derived_by_aspect_ratio || stretched && parent_axis_is_extrinsic)
+        || sizing.is_extrinsic(parent_axis_is_extrinsic, |length| {
+            matches!(length, Length::Percent(_) | Length::Calc(_))
+        });
+    sizing.cell_track(external, stretched)
 }
 
 impl AxisSizing {
-    pub(crate) fn cell_track(
-        self,
-        parent: bool,
-        stretched: bool,
-        derived: bool,
-        has_percent: impl Fn(Length) -> bool,
-    ) -> &'static [TrackSize] {
+    /// Select a track using the solver's supply proof, including ratio-locked axes.
+    pub(crate) fn cell_track(self, external: bool, stretched: bool) -> &'static [TrackSize] {
         use AxisSizing::*;
         match self {
-            Auto if derived || stretched && parent => MINMAX_ZERO_FR1_TRACK_SLICE,
+            _ if external => MINMAX_ZERO_FR1_TRACK_SLICE,
             Auto if !stretched => AUTO_TRACK_SLICE,
             Fit | FlexFit(_) | BoundedFit { max: None, .. } => AUTO_TRACK_SLICE,
-            _ if self.is_extrinsic(parent, has_percent) => MINMAX_ZERO_FR1_TRACK_SLICE,
             _ => CLAMPED_FIT_TRACK_SLICE,
         }
     }
@@ -453,6 +446,49 @@ pub enum LayoutAxis {
     Y,
 }
 
+/// Evidence for one border-box axis during a single solver invocation.
+/// A numeric probe alone never establishes independence from descendants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AxisSizingProvenance {
+    /// A resolved length, percentage or split lead.
+    ExplicitAuthored,
+    /// Assigned fraction or stretch. Only implicit stretch yields to a stronger basis.
+    ResolvedAllocation { implicit: bool },
+    /// A final line size that blocks ratio transfer but depends on content.
+    SettledStretch,
+    /// A flex fraction still waiting for its share of free space.
+    PendingFraction,
+    /// Content or a provisional measurement. Only omitted sizing accepts a ratio.
+    IntrinsicOrProbe { auto: bool },
+    /// A locked result that must never feed back into its source.
+    RatioDerived,
+}
+
+impl AxisSizingProvenance {
+    /// Whether this axis supplies an independent extent to tracks, queries and descendants.
+    pub(crate) fn supplies(self) -> bool {
+        matches!(
+            self,
+            Self::ExplicitAuthored | Self::ResolvedAllocation { .. } | Self::RatioDerived
+        )
+    }
+
+    /// Select a single direction. Two implicit stretches keep their allocations.
+    pub(crate) fn drives(self, target: Self) -> bool {
+        use AxisSizingProvenance::*;
+        match self {
+            ExplicitAuthored | ResolvedAllocation { implicit: false } => matches!(
+                target,
+                IntrinsicOrProbe { auto: true } | ResolvedAllocation { implicit: true }
+            ),
+            ResolvedAllocation { implicit: true } => {
+                matches!(target, IntrinsicOrProbe { auto: true })
+            }
+            SettledStretch | PendingFraction | IntrinsicOrProbe { .. } | RatioDerived => false,
+        }
+    }
+}
+
 /// Inputs for deriving an automatic aspect-ratio axis at layout entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AspectRatioSizing {
@@ -497,39 +533,70 @@ pub fn derive_aspect_ratio_known_dimensions(
     available_border: [Option<f32>; 2],
     known_dimensions: &mut [Option<f32>; 2],
 ) {
-    let Some(ratio) = sizing.ratio.filter(|r| r.is_finite() && *r > 0.0) else {
-        return;
-    };
-    let (external, auto) = match sizing.external_axis {
-        LayoutAxis::X => (0, 1),
-        LayoutAxis::Y => (1, 0),
-    };
-    if known_dimensions[auto].is_some_and(f32::is_finite) {
-        return;
+    // Standalone callers have no style metadata. Preserve already locked dimensions.
+    use AxisSizingProvenance::*;
+    let external = usize::from(sizing.external_axis == LayoutAxis::Y);
+    known_dimensions[1 - external] = known_dimensions[1 - external].filter(|v| v.is_finite());
+    let mut sources = known_dimensions.map(|v| {
+        if v.is_some_and(f32::is_finite) {
+            ExplicitAuthored
+        } else {
+            IntrinsicOrProbe { auto: true }
+        }
+    });
+    if !sources[external].supplies() {
+        sources[external] = if sizing.pending_flex_main_fraction {
+            PendingFraction
+        } else {
+            ResolvedAllocation { implicit: false }
+        };
     }
-    known_dimensions[auto] = None;
-    let known = known_dimensions[external].filter(|v| v.is_finite());
-    let preferred = sizing.preferred_external.filter(|v| v.is_finite());
-    let available = available_border[external].filter(|v| v.is_finite());
-    if known.is_none() && (sizing.pending_flex_main_fraction || preferred.or(available).is_none()) {
-        return;
-    }
-    let external_px = resolve_definite_border_box(
-        known,
-        preferred,
-        available.unwrap_or(f32::INFINITY),
-        sizing.min_external,
-        sizing.max_external,
-    )
-    .max(finite_non_negative(sizing.padding_border_external));
-    let derived_px = match sizing.external_axis {
-        LayoutAxis::X => external_px / ratio,
-        LayoutAxis::Y => external_px * ratio,
-    }
-    .max(finite_non_negative(sizing.padding_border_auto));
-    if derived_px.is_finite() {
-        known_dimensions[external] = Some(external_px);
-        known_dimensions[auto] = Some(derived_px);
+    sizing.derive(sources, available_border, known_dimensions);
+}
+
+impl AspectRatioSizing {
+    /// Replace a provisional automatic dimension only when the opposite source wins.
+    pub(crate) fn derive(
+        self,
+        sources: [AxisSizingProvenance; 2],
+        available_border: [Option<f32>; 2],
+        known_dimensions: &mut [Option<f32>; 2],
+    ) -> bool {
+        let Some(ratio) = self.ratio.filter(|r| r.is_finite() && *r > 0.0) else {
+            return false;
+        };
+        let (external, auto) = match self.external_axis {
+            LayoutAxis::X => (0, 1),
+            LayoutAxis::Y => (1, 0),
+        };
+        if !sources[external].drives(sources[auto]) {
+            return false;
+        }
+        let known = known_dimensions[external].filter(|v| v.is_finite());
+        let preferred = self.preferred_external.filter(|v| v.is_finite());
+        let available = available_border[external].filter(|v| v.is_finite());
+        if known.or(preferred).or(available).is_none() {
+            return false;
+        }
+        let external_px = resolve_definite_border_box(
+            known,
+            preferred,
+            available.unwrap_or(f32::INFINITY),
+            self.min_external,
+            self.max_external,
+        )
+        .max(finite_non_negative(self.padding_border_external));
+        let derived_px = match self.external_axis {
+            LayoutAxis::X => external_px / ratio,
+            LayoutAxis::Y => external_px * ratio,
+        }
+        .max(finite_non_negative(self.padding_border_auto));
+        if derived_px.is_finite() {
+            known_dimensions[external] = Some(external_px);
+            known_dimensions[auto] = Some(derived_px);
+            return true;
+        }
+        false
     }
 }
 

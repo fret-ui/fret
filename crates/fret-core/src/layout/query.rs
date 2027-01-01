@@ -10,7 +10,10 @@ use smallvec::SmallVec;
 use crate::tree::release_column;
 use crate::{DirtyFlags, NodeId, TreeError, UiTree};
 
-use super::solve::{LayoutFlags, LayoutNodes};
+use super::solve::{
+    LayoutFlags, LayoutNodes,
+    style::{ContainerStyle, LengthData, SolverStyle},
+};
 use super::{
     AlignItems, AxisSizing, Display, DisplayMode, EdgeInsets, FitTolerance, FlexWrap,
     GridLanesDirection, JustifyContent, JustifyItems, LayoutAxis, Length,
@@ -144,10 +147,12 @@ struct Scope {
     definition: ContainerQueryScope,
     by_target: FxHashMap<NodeId, SmallVec<[Range<usize>; 1]>>,
     active: Option<u8>,
+    self_padding: bool,
+    inner_padding: Option<taffy::Rect<LengthData>>,
 }
 
 impl Scope {
-    fn new(definition: ContainerQueryScope) -> Self {
+    fn new(host: NodeId, definition: ContainerQueryScope) -> Self {
         let mut by_target = FxHashMap::<_, SmallVec<[_; 1]>>::default();
         let mut start = 0;
         for rules in definition
@@ -162,6 +167,11 @@ impl Scope {
             start = end;
         }
         Self {
+            inner_padding: None,
+            self_padding: definition
+                .rules
+                .iter()
+                .any(|rule| rule.target == host && rule.layout.padding.is_some()),
             definition,
             by_target,
             active: None,
@@ -177,13 +187,25 @@ impl Scope {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Cascade {
+    effective: ContainerQueryLayout,
+    ancestor_padding: Option<EdgeInsets>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct QueryUpdate {
+    pub(super) node: NodeId,
+    pub(super) inner_padding_only: bool,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(super) struct ContainerQueries {
     scopes: SparseSecondaryMap<NodeId, Scope>,
-    values: SparseSecondaryMap<NodeId, ContainerQueryLayout>,
+    values: SparseSecondaryMap<NodeId, Cascade>,
     presentation: Vec<NodeId>,
     pending_presentation: FxHashSet<NodeId>,
-    pub(super) updates: Vec<NodeId>,
+    pub(super) updates: Vec<QueryUpdate>,
     #[cfg(test)]
     visited_rules: std::cell::Cell<usize>,
 }
@@ -208,12 +230,46 @@ impl ContainerQueries {
         self.scopes.contains_key(node)
     }
 
+    /// Exclude a host's own conditional padding from its breakpoint input.
+    pub(super) fn has_self_padding(&self, node: NodeId) -> bool {
+        self.scopes
+            .get(node)
+            .is_some_and(|scope| scope.self_padding)
+    }
+
     pub(super) fn has_scopes(&self) -> bool {
         !self.scopes.is_empty()
     }
 
     pub(super) fn value(&self, node: NodeId) -> ContainerQueryLayout {
-        self.values.get(node).copied().unwrap_or_default()
+        self.values
+            .get(node)
+            .map(|v| v.effective)
+            .unwrap_or_default()
+    }
+
+    /// Padding applied to the outer box, before this host's own rules.
+    pub(super) fn ancestor_padding(&self, node: NodeId) -> Option<EdgeInsets> {
+        self.values.get(node)?.ancestor_padding
+    }
+
+    pub(super) fn set_inner_padding(&mut self, node: NodeId, padding: taffy::Rect<LengthData>) {
+        if let Some(scope) = self.scopes.get_mut(node) {
+            scope.inner_padding = Some(padding);
+        }
+    }
+
+    pub(super) fn container_style<'a>(
+        &'a self,
+        node: NodeId,
+        style: &'a SolverStyle,
+    ) -> ContainerStyle<'a> {
+        let padding = self
+            .scopes
+            .get(node)
+            .and_then(|scope| scope.inner_padding.as_ref())
+            .unwrap_or(&style.padding);
+        ContainerStyle { style, padding }
     }
 
     pub(super) fn clear_scope(&mut self, host: NodeId) -> Option<ContainerQueryScope> {
@@ -225,7 +281,8 @@ impl ContainerQueries {
         self.values.remove(node);
     }
 
-    fn active_value(&self, nodes: &LayoutNodes, node: NodeId) -> ContainerQueryLayout {
+    fn active_value(&self, nodes: &LayoutNodes, node: NodeId) -> Cascade {
+        let mut ancestor = None;
         let mut layout = ContainerQueryLayout::default();
         let mut priorities = LayoutPriorities::default();
         for host in std::iter::successors(Some(node), |&id| nodes.get(id)?.parent) {
@@ -236,32 +293,48 @@ impl ContainerQueries {
                     #[cfg(test)]
                     self.visited_rules.set(self.visited_rules.get() + 1);
                     if mask & (1 << rule.breakpoint) != 0 {
+                        if host != node
+                            && let Some(padding) = rule.layout.padding
+                            && ancestor.is_none_or(|(priority, _)| rule.priority > priority)
+                        {
+                            ancestor = Some((rule.priority, padding));
+                        }
                         layout.overlay(rule, &mut priorities);
                     }
                 }
             }
         }
-        layout
+        Cascade {
+            effective: layout,
+            ancestor_padding: ancestor.map(|(_, padding)| padding),
+        }
     }
 
-    fn set_value(&mut self, node: NodeId, value: ContainerQueryLayout) -> bool {
-        let old = self.value(node);
+    fn set_value(&mut self, node: NodeId, value: Cascade) -> Option<QueryUpdate> {
+        let mut old = self.values.get(node).copied().unwrap_or_default();
         if old == value {
-            return false;
+            return None;
         }
-        if value == ContainerQueryLayout::default() {
+        if value == Cascade::default() {
             self.values.remove(node);
         } else {
             self.values.insert(node, value);
         }
-        if old.display != value.display {
+        if old.effective.display != value.effective.display {
             self.queue_presentation(node);
         }
-        true
+        // An ancestor padding change still affects the outer item, even when
+        // the inner cascade has a higher-priority override.
+        old.effective.padding = value.effective.padding;
+        Some(QueryUpdate {
+            node,
+            inner_padding_only: old == value,
+        })
     }
 
     pub(super) fn refresh(&mut self, nodes: &LayoutNodes, node: NodeId) -> bool {
         self.set_value(node, self.active_value(nodes, node))
+            .is_some()
     }
 
     pub(super) fn evaluate(
@@ -314,8 +387,8 @@ impl ContainerQueries {
             {
                 continue;
             }
-            if self.refresh(nodes, target) {
-                self.updates.push(target);
+            if let Some(update) = self.set_value(target, self.active_value(nodes, target)) {
+                self.updates.push(update);
             }
         }
     }
@@ -428,7 +501,7 @@ impl UiTree {
             self.layout
                 .queries
                 .scopes
-                .insert(host, Scope::new(definition));
+                .insert(host, Scope::new(host, definition));
         }
         self.mark_dirty(host, DirtyFlags::LAYOUT);
         Ok(())
@@ -497,18 +570,21 @@ fn target_index_keeps_rule_order_across_disjoint_runs() {
     let mut tree = UiTree::new();
     let first = tree.spawn(NodeKind::Box, NodeStyle::default());
     let second = tree.spawn(NodeKind::Box, NodeStyle::default());
-    let scope = Scope::new(ContainerQueryScope {
-        breakpoints: Vec::new(),
-        rules: [(first, 1), (second, 2), (first, 3)]
-            .into_iter()
-            .map(|(target, priority)| ContainerQueryRule {
-                target,
-                breakpoint: 0,
-                layout: ContainerQueryLayout::default(),
-                priority,
-            })
-            .collect(),
-    });
+    let scope = Scope::new(
+        first,
+        ContainerQueryScope {
+            breakpoints: Vec::new(),
+            rules: [(first, 1), (second, 2), (first, 3)]
+                .into_iter()
+                .map(|(target, priority)| ContainerQueryRule {
+                    target,
+                    breakpoint: 0,
+                    layout: ContainerQueryLayout::default(),
+                    priority,
+                })
+                .collect(),
+        },
+    );
     assert!(
         scope
             .rules_for(first)

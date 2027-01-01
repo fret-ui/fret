@@ -123,8 +123,31 @@ impl CachedOutput {
     }
 }
 
+/// Independent axes and cell track choices are inputs to descendant layout,
+/// even when the solver's numeric constraints happen to be identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SupplyKey(u8);
+
+impl SupplyKey {
+    /// Encode the two axis proofs and the three possible single-cell tracks.
+    pub(super) fn new(axes: [bool; 2], cell: Option<[&[super::TrackSize]; 2]>) -> Self {
+        let track = |tracks: &[super::TrackSize]| {
+            if tracks == crate::runtime::AUTO_TRACK_SLICE {
+                1
+            } else if tracks == crate::runtime::CLAMPED_FIT_TRACK_SLICE {
+                2
+            } else {
+                3
+            }
+        };
+        let tracks = cell.map_or(0, |[x, y]| track(x) << 2 | track(y) << 4);
+        Self(u8::from(axes[0]) | u8::from(axes[1]) << 1 | tracks)
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct LayoutCache {
+    supply: SupplyKey,
     input: LayoutInput,
     output: CachedOutput,
     next: u32,
@@ -154,10 +177,15 @@ impl Pool<LayoutCache> {
         }
     }
 
-    pub(super) fn find(&self, mut head: u32, input: LayoutInput) -> Option<LayoutOutput> {
+    pub(super) fn find(
+        &self,
+        mut head: u32,
+        input: LayoutInput,
+        supply: SupplyKey,
+    ) -> Option<LayoutOutput> {
         let first = head;
         while let Some(entry) = self.get(head) {
-            if entry.matches(input) {
+            if entry.supply == supply && entry.matches(input) {
                 if entry.is_final() && !entry.used.load(Relaxed) {
                     let mut other = first;
                     while let Some(slot) = self.get(other) {
@@ -196,6 +224,7 @@ impl Pool<LayoutCache> {
         input: LayoutInput,
         output: &LayoutOutput,
         can_replay_final: bool,
+        supply: SupplyKey,
     ) -> bool {
         let Some(output) = CachedOutput::new(input, output) else {
             if input.run_mode == RunMode::PerformLayout {
@@ -204,6 +233,7 @@ impl Pool<LayoutCache> {
             return true;
         };
         let mut entry = LayoutCache {
+            supply,
             input,
             output,
             next: NO_SLOT,
@@ -222,7 +252,7 @@ impl Pool<LayoutCache> {
                     oldest = id;
                 }
             }
-            if previous.input == input
+            if previous.input == input && previous.supply == supply
                 || !can_replay_final && previous.is_final() && entry.is_final()
             {
                 let discarded = previous.input != input;

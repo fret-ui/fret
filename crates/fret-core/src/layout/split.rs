@@ -234,6 +234,7 @@ impl SplitFrame {
         config: SplitScopeConfig,
         style: &SolverStyle,
         axis: ResolvedAxisConstraint,
+        padding: Edges<f32>,
         input: &mut LayoutInput,
         allow_available: bool,
     ) -> Option<Self> {
@@ -250,8 +251,12 @@ impl SplitFrame {
         } else {
             0.0
         };
-        let content =
-            SplitScopeFrame::resolve_content_box_width(width, axis.padding, axis.border, gutter);
+        let content = SplitScopeFrame::resolve_content_box_width(
+            width,
+            padding.horizontal_axis_sum(),
+            axis.border,
+            gutter,
+        );
         Some(Self {
             frame: SplitScopeFrame::enter(content, config),
             direction: Direction::from_taffy(style.direction),
@@ -261,10 +266,11 @@ impl SplitFrame {
     pub(super) fn descend(
         self,
         style: &SolverStyle,
+        padding: Edges<f32>,
         calc: impl Fn(CalcHandle, f32) -> f32,
     ) -> Self {
         let start = self.margin_start(style, &calc)
-            + inline_start(self.direction, style.padding()).resolve_or_zero(Some(0.0), &calc)
+            + inline_start(self.direction, padding)
             + inline_start(self.direction, style.border()).resolve_or_zero(Some(0.0), &calc);
         Self {
             frame: self.frame.descend(start),

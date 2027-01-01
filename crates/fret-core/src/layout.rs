@@ -7,7 +7,7 @@ use fret_render::{FontScope, Rect, UiSurface};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use slotmap::{SlotMap, SparseSecondaryMap};
-use solve::style::{GridTracks, SolverStyle};
+use solve::style::{ContainerStyle, GridTracks, SolverStyle};
 use taffy::CoreStyle;
 use taffy::geometry::{Point, Rect as SolverEdges, Size as SolverSize};
 use taffy::prelude::{Style, auto, length};
@@ -1089,6 +1089,46 @@ impl StyleColumns {
         placement
     }
 
+    fn project_padding(
+        &self,
+        id: NodeId,
+        context: LengthContext<'_>,
+        padding: Option<EdgeInsets>,
+    ) -> SolverEdges<LengthPercentage> {
+        let order = self.inline_edge_precedence(id).copied().unwrap_or_default()[0];
+        padding
+            .or_else(|| self.padding(id).copied())
+            .unwrap_or(EdgeInsets::ZERO)
+            .physical(context.direction, order)
+            .map(|value| value.to_taffy_non_negative(context, length(0.)))
+            .into_solver()
+    }
+
+    fn project_query_padding(
+        &self,
+        id: NodeId,
+        queries: &mut ContainerQueries,
+        viewport: ViewportMetrics,
+        entry: &mut LayoutNode,
+    ) -> UnitFlags {
+        if !queries.has_self_padding(id) {
+            return UnitFlags::empty();
+        }
+        let units = Cell::default();
+        let context = LengthContext {
+            viewport,
+            direction: entry.direction.unwrap_or_default(),
+            units: &units,
+            calcs: self.calc_lengths(id).map(|table| (id, table)),
+        };
+        let padding = self
+            .project_padding(id, context, queries.value(id).padding)
+            .map(Into::into);
+        queries.set_inner_padding(id, padding);
+        entry.include_padding_dependencies(padding);
+        units.get()
+    }
+
     fn to_taffy(
         &self,
         (id, previous): (NodeId, &SolverStyle),
@@ -1096,8 +1136,9 @@ impl StyleColumns {
         viewport: ViewportMetrics,
         auto_gutters: [bool; 2],
         parent: ParentPlacement,
-        query: ContainerQueryLayout,
+        queries: &ContainerQueries,
     ) -> (Style, UnitFlags, Option<Arc<GridTracks>>) {
+        let query = queries.value(id);
         let layout = &self.layout[id];
         let flags = &self.flags[id];
         if flags.display_for_query(query.display) == Display::Contents {
@@ -1176,7 +1217,7 @@ impl StyleColumns {
                 alignment
             }
         };
-        let [padding_order, margin_order, inset_order, _] =
+        let [_, margin_order, inset_order, _] =
             self.inline_edge_precedence(id).copied().unwrap_or_default();
         let [left, right, top, bottom] = self
             .layout_border(id, direction)
@@ -1184,10 +1225,27 @@ impl StyleColumns {
             .map(|px| node::solver_length(px, true));
         let axes = self.axis_sizing(id, query);
         let ratio = self.layout_aspect_ratio(id);
+        let preferred = [width, height];
+        let automatic = [0, 1].map(|axis| {
+            axes[axis].map_or(preferred[axis] == Length::Auto, |s| s == AxisSizing::Auto)
+        });
+        let explicit = [self.justify_self(id).copied(), layout.align_self];
         let ratio_axis = [0, 1].map(|axis| {
+            let other = 1 - axis;
+            // Grid commits stretched item sizes before the child callback.
+            // Let an explicit stretch drive the weaker inherited auto axis.
+            let mixed_stretch = parent.main_axis.is_none()
+                && layout.position != Position::Absolute
+                && automatic[other]
+                && parent.stretch[axis]
+                && explicit[other] == Some(AlignItems::STRETCH)
+                && explicit[axis].is_none_or(|align| align == AlignItems::NORMAL);
             ratio.is_some()
-                && axes[axis] == Some(AxisSizing::Auto)
-                && axes[1 - axis].is_some_and(|sizing| sizing.is_extrinsic(true, |_| false))
+                && automatic[axis]
+                && (mixed_stretch
+                    || axes[other].map_or(preferred[other] != Length::Auto, |s| {
+                        s.is_extrinsic(true, |_| false)
+                    }))
         });
         let mut style = Style {
             size,
@@ -1196,7 +1254,7 @@ impl StyleColumns {
             max_size,
             // Flex and grid read the child's ratio before calling compute_child_layout.
             // Let that callback supply the clamped size of an aspect-ratio-derived axis.
-            aspect_ratio: ratio.filter(|_| !ratio_axis.contains(&true)),
+            aspect_ratio: None,
             contain,
             display: match flags.display_for_query(query.display) {
                 Display::None => taffy::Display::None,
@@ -1292,13 +1350,7 @@ impl StyleColumns {
                     .map(length_auto)
                     .into_solver()
             },
-            padding: query
-                .padding
-                .or_else(|| self.padding(id).copied())
-                .unwrap_or(EdgeInsets::ZERO)
-                .physical(direction, padding_order)
-                .map(percentage)
-                .into_solver(),
+            padding: self.project_padding(id, context, queries.ancestor_padding(id)),
             margin: self
                 .margin(id)
                 .copied()
@@ -1346,10 +1398,13 @@ impl StyleColumns {
             }
             if ratio_axis[index] {
                 let zero = LengthPercentageAuto::length(0.0);
-                if axis == LayoutAxis::X {
-                    style.min_size.width = zero;
+                let min = if axis == LayoutAxis::X {
+                    &mut style.min_size.width
                 } else {
-                    style.min_size.height = zero;
+                    &mut style.min_size.height
+                };
+                if min.is_auto() {
+                    *min = zero;
                 }
                 if parent.main_axis != Some(axis) {
                     let align = if parent.main_axis.is_none() && axis == LayoutAxis::X {
@@ -1357,9 +1412,7 @@ impl StyleColumns {
                     } else {
                         &mut style.align_self
                     };
-                    if align.is_none_or(|align| {
-                        matches!(align, taffy::AlignSelf::NORMAL | taffy::AlignSelf::STRETCH)
-                    }) {
+                    if align.is_none_or(|align| align == taffy::AlignSelf::NORMAL) {
                         *align = Some(taffy::AlignSelf::START);
                     }
                 }
@@ -1519,7 +1572,7 @@ impl LeafSources<'_> {
         &mut self,
         input: taffy::LayoutInput,
         probe: LeafProbe<'_>,
-        style: &SolverStyle,
+        style: &ContainerStyle<'_>,
         calc: &dyn Fn(CalcHandle, f32) -> f32,
         measures: &mut LeafMeasurements,
         measure: &mut impl FnMut(LeafMeasureInput<'_>) -> LeafMeasurement,
@@ -1707,6 +1760,7 @@ pub(crate) struct LayoutState {
     styles: ResolvedStyles,
     split: SplitState,
     queries: ContainerQueries,
+    query_boxes: Vec<(NodeId, solve::QueryBox)>,
     placement_graph: PlacementGraph,
     placing: Option<bool>,
     placement_scope: Option<NodeId>,
@@ -1906,6 +1960,7 @@ impl LayoutState {
         self.styles.release_heap_columns(record);
         self.split.release_heap_columns(record);
         self.queries.release_heap_columns(record);
+        release_column(record, "layout.query_boxes", self.query_boxes);
         self.placement_graph.release_heap_columns(record);
         release_column(record, "layout.placement_work", self.placement_work);
         release_column(record, "layout.solve_counts", self.solve_counts);
@@ -2521,7 +2576,7 @@ impl LayoutState {
                     viewport,
                     active_gutters,
                     parent,
-                    self.queries.value(node),
+                    &self.queries,
                 );
                 resolved.sync_calc_view(node, styles.calc_lengths(node).is_some(), viewport);
                 if !entry.contents
@@ -2536,6 +2591,7 @@ impl LayoutState {
                 }
                 let style = SolverStyle::from_layout(style, shared_tracks);
                 entry.sync_dependencies(&style);
+                units |= styles.project_query_padding(node, &mut self.queries, viewport, entry);
                 let had_style = entry.style != Default::default();
                 let (id, changed) = resolved.sync(
                     node,
@@ -3955,7 +4011,7 @@ fn check_leaf_measurements(
                     flags: node.flags,
                     single_lines: &mut Default::default(),
                 },
-                style,
+                &layout.queries.container_style(id, style),
                 &calc,
                 &mut layout.measures,
                 measure,
@@ -4664,6 +4720,7 @@ fn solve_layout_root(
         styles: resolved,
         split,
         queries,
+        query_boxes,
         relative,
         changed,
         root_sizing,
@@ -4697,10 +4754,11 @@ fn solve_layout_root(
     for probe in [true, false] {
         let mut leaf = |input,
                         probe: LeafProbe<'_>,
-                        style: &SolverStyle,
+                        style: &ContainerStyle<'_>,
                         calc: &dyn Fn(CalcHandle, f32) -> f32| {
             leaves.layout(input, probe, style, calc, measures, measure)
         };
+        query_boxes.clear();
         let mut solve = Solve {
             native_text,
             nodes,
@@ -4725,7 +4783,7 @@ fn solve_layout_root(
             layout_calcs: &tree.styles.calcs,
             natural_node: None,
             natural_boxes: reveal_natural_boxes,
-            query_paddings: smallvec::SmallVec::new(),
+            query_boxes,
             caches,
             changed,
             scroll_modes: &tree.styles.scroll_modes,
@@ -4741,6 +4799,7 @@ fn solve_layout_root(
         } else {
             compute_root_layout(&mut solve, taffy_id(root), available);
         }
+        query_boxes.clear();
         if gutter_changes.is_empty() {
             break;
         }
@@ -5438,7 +5497,7 @@ mod tests {
         let layout = &mut tree.layout;
         let mut measure = |input,
                            _: LeafProbe<'_>,
-                           style: &SolverStyle,
+                           style: &ContainerStyle<'_>,
                            calc: &dyn Fn(CalcHandle, f32) -> f32| {
             compute_leaf_layout(input, style, calc, |_, _| SolverSize {
                 width: 3.0,
@@ -5469,7 +5528,7 @@ mod tests {
             layout_calcs: &tree.styles.calcs,
             natural_node: None,
             natural_boxes: &mut layout.reveal_natural_boxes,
-            query_paddings: smallvec::SmallVec::new(),
+            query_boxes: &mut layout.query_boxes,
             caches: &mut layout.caches,
             changed: &mut layout.changed,
             scroll_modes: &tree.styles.scroll_modes,
