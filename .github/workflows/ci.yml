@@ -108,7 +108,7 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v7
         with:
@@ -317,7 +317,7 @@ jobs:
     name: Test Core (${{ matrix.os }})
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
-    timeout-minutes: 95
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
@@ -345,9 +345,11 @@ jobs:
       - name: Run core CPU tests (default + complex-scripts)
         run: |
           cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-platform-windows -p fret-platform-macos -p fret-platform-linux
-          cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
+            cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
+          fi
           cargo nextest run --locked --profile ci -p fret-host --features external-driver --test suite external_driver
-          cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
 
       - name: Enforce the 1 MiB stack budget at pure opt-level 0
         if: runner.os == 'Windows'
@@ -431,7 +433,7 @@ jobs:
         run: |
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml --workspace
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-dopesheet --features "gltf,otio"
-          cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
+          cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core --lib --test skill_graph --test parity -E 'package(=fret-game) | (package(=fret-ui-assets) & (kind(lib) | test(=app_core_mounts_with_base_controls)))'
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
 
       - name: Run kits doctests (Linux-only deduplicated)

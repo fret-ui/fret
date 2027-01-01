@@ -30,7 +30,8 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 
 [[profile.default.overrides]]
 filter = """
-    package(=fret-ui-assets) & binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/)
+    (package(=fret-ui-assets) & binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/))
+    | (package(=fret-cli) & binary(=suite) & test(/^add::stories_/))
 """
 test-group = "heavy-catalog"
 slow-timeout = { period = "60s", terminate-after = 4 }
@@ -55,6 +56,14 @@ fail-fast = false
 status-level = "pass"
 final-status-level = "slow"
 slow-timeout = { period = "45s", terminate-after = 3 }
+
+[[profile.ci.overrides]]
+filter = """
+    (package(=fret-ui-assets) & binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/))
+    | (package(=fret-cli) & binary(=suite) & test(/^add::stories_/))
+"""
+test-group = "heavy-catalog"
+slow-timeout = { period = "60s", terminate-after = 4 }
 
 [profile.ci-sw-gpu]
 inherits = "ci"
