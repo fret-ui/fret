@@ -930,10 +930,26 @@ impl Scene {
                 }
                 let root = self.layer_stack.is_empty();
                 let range = root.then(|| self.overdraw.classify(setup, command));
+                // Side-by-side glyphs in a shaped line share coarse Overdraw columns
+                // without overlapping pixels; only genuine 3+ pixel overlaps within one
+                // run increment depth beyond the run's bounding layers.
+                let mut run_union = PixelRect::default();
+                let mut deep_overlap = PixelRect::default();
                 let mut track = |pixels: PixelRect| {
                     if let Some(range) = range {
-                        self.overdraw
-                            .include(pixels.intersection(setup.extent), range);
+                        let clipped = pixels.intersection(setup.extent);
+                        if clipped.is_empty() {
+                            return;
+                        }
+                        let overlap = clipped.intersection(run_union);
+                        if !overlap.is_empty() {
+                            let triple = overlap.intersection(deep_overlap);
+                            if !triple.is_empty() {
+                                self.overdraw.include(triple, range);
+                            }
+                            deep_overlap = deep_overlap.union(overlap);
+                        }
+                        run_union = run_union.union(clipped);
                     }
                 };
                 let mut bounds = PixelRect::default();
@@ -1063,6 +1079,14 @@ impl Scene {
                         } else {
                             stats.unsupported_commands += 1;
                         }
+                    }
+                }
+                if let Some(range) = range {
+                    if !run_union.is_empty() {
+                        self.overdraw.include(run_union, range);
+                    }
+                    if !deep_overlap.is_empty() {
+                        self.overdraw.include(deep_overlap, range);
                     }
                 }
                 let gradient = gradient
