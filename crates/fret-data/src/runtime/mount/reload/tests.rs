@@ -1791,11 +1791,19 @@ export component Main() { col { for item in items key item { host_slot(key: "edi
     let slot = mount.host_slots("editor")[1];
     let host = tree.spawn(fret_core::NodeKind::Box, Default::default());
     tree.append_child(slot, host).unwrap();
+    let nested = crate::store::MountToken(crate::store::next_id());
+    store
+        .register_mount(tree.id(), nested, &crate::MountId("nested".into()))
+        .unwrap();
+    store.set_mount_root(nested, host);
+    assert_eq!(store.mount_at_root(tree.id(), host), Some(nested));
     let _ = mount.take_delta(&mut store);
     assert!(store.set(items, int_items(&[1])));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(mount.take_delta(&mut store).removed, vec![slot]);
     assert!(tree.kind(host).is_none());
+    assert!(store.mount_at_root(tree.id(), host).is_none());
+    assert!(store.mount_changes(nested).is_none());
 }
 
 #[test]

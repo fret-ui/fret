@@ -291,6 +291,9 @@ impl Queries {
             ..Default::default()
         };
         for &i in indices {
+            if self.subscribers.is_empty() && self.scopes.is_empty() {
+                break;
+            }
             if let Some(sub) = self.subscribers.remove(&i) {
                 old.subscribers.insert(i, sub);
             }

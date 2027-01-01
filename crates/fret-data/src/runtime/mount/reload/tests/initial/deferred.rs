@@ -126,6 +126,44 @@ fn switch(v: &mut View, page: bool, force: bool, eager: bool) -> [Vec<u64>; 7] {
 }
 
 #[test]
+fn row_call_and_primitive_identities_match_full_walk_after_switch_and_restore() {
+    let bundle = FretBundle::compile_single_module(&format!("{ROWS}{PAGES}")).unwrap();
+    let all: Vec<_> = (0..500).collect();
+    let make = |page| View::with_flags(&bundle, &all, false, &[("overview", page)]);
+    let identities = |v: &View| {
+        let b = &v.mount.bundle;
+        let mut frames: Vec<_> = b
+            .instances
+            .iter()
+            .map(|f| (f.owner, f.identity.reload, f.identity.streaming))
+            .collect();
+        let mut nodes: Vec<_> = b
+            .nodes
+            .iter()
+            .map(|n| (n.record, n.identity.reload, n.identity.streaming))
+            .collect();
+        frames.sort_unstable();
+        nodes.sort_unstable();
+        (frames, nodes)
+    };
+    let mut fast = make(false);
+    for page in [false, true] {
+        if page {
+            switch(&mut fast, page, false, false);
+        }
+        // Disabling the cold batch forces Build::walk for every row.
+        let (full, _) = traced(true, || make(page));
+        let expected = identities(&full);
+        assert_eq!(identities(&fast), expected);
+        for items in [&all[470..], &all[..]] {
+            assert!(fast.store.set(fast.path, int_items(items)));
+            fast.flush();
+        }
+        assert_eq!(identities(&fast), expected);
+    }
+}
+
+#[test]
 fn mixed_page_deltas_reactivity_and_presentation_match_eager_rows() {
     let source = format!("{ROWS}{PAGES}");
     let bundle = FretBundle::compile_single_module(&source).unwrap();

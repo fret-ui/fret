@@ -898,28 +898,34 @@ macro_rules! registrations {
 
         impl Registrations {
             fn index(&mut self, readers: &Readers) {
+                for &i in &readers.direction_writers {
+                    self.mark(Target::node(i), NodeLinks::DIRECTION);
+                }
+                for &target in readers.keyed.targets.keys() {
+                    self.mark(target, NodeLinks::KEYED);
+                }
                 $(for &target in &readers.$list {
-                    self.edges.push(target, Source::$flag);
+                    self.register(target, Source::$flag);
                 })*
                 $(for (&key, edges) in &readers.$map {
                     for &target in edges {
-                        self.edges.push(target, Source::$source(key));
+                        self.register(target, Source::$source(key));
                     }
                 })*
                 for (&path, edges) in &readers.paths {
-                    for &target in edges { self.edges.push(target, Source::Path(path)); }
+                    for &target in edges { self.register(target, Source::Path(path)); }
                 }
                 for (&id, edges) in &readers.direction {
-                    for &target in edges { self.edges.push(target, Source::Direction(id)); }
+                    for &target in edges { self.register(target, Source::Direction(id)); }
                 }
                 for (unit, edges) in readers.units.iter().enumerate() {
                     for &target in edges {
-                        self.edges.push(target, Source::Unit(unit));
+                        self.register(target, Source::Unit(unit));
                     }
                 }
                 for (&key, edges) in &readers.token_readers {
                     for &TokenReader { original, scope, target } in edges {
-                        self.edges.push(target, Source::Token(key, original, scope));
+                        self.register(target, Source::Token(key, original, scope));
                     }
                 }
             }
@@ -927,8 +933,10 @@ macro_rules! registrations {
 
         impl Invalidation {
             fn unlink_target(&mut self, mount: &MountedBundle, tree: &UiTree, store: &mut DataStore, target: Target) {
-                self.readers.keyed.targets.remove(&target);
-                self.readers.keyed.unseeded.remove(target);
+                #[cfg(test)]
+                if matches!(target.kind(), TargetKind::Node | TargetKind::Query) {
+                    self.registrations.probes += 1;
+                }
                 let mut cursor = self.registrations.edges.heads.remove(&target);
                 while let Some(source) = self.registrations.edges.pop(&mut cursor) {
                     #[cfg(test)]
@@ -993,6 +1001,10 @@ fn remove_edge<K: Copy + Eq + std::hash::Hash, T: Copy + Eq + std::hash::Hash>(
 // keeping the arena bounded by peak simultaneous fan-out across row churn.
 #[derive(Default)]
 struct Registrations {
+    nodes: Vec<NodeLinks>,
+    unindexed_controls: bool,
+    #[cfg(test)]
+    probes: usize,
     edges: OwnedSlots<Target, Source>,
     values: OwnedSlots<usize, usize>,
     controls: OwnedSlots<NodeId, (PathId, smol_str::SmolStr)>,
@@ -1040,16 +1052,62 @@ impl<K: Eq + std::hash::Hash, V> OwnedSlots<K, V> {
     }
 }
 
+// One byte per participating ordinal. Membership comes from the actual
+// forward edges, including implicit scale/query and keyed-only watches.
+#[derive(Clone, Copy, Default)]
+struct NodeLinks(u8);
+
+impl NodeLinks {
+    const EDGE: u8 = 1;
+    const KEYED: u8 = 2;
+    const DIRECTION: u8 = 16;
+    const CONTROL: u8 = 32;
+
+    fn mask(target: Target, bit: u8) -> u8 {
+        match target.kind() {
+            TargetKind::Node => bit,
+            TargetKind::Query => bit << 2,
+            TargetKind::Value | TargetKind::Structure => 0,
+        }
+    }
+}
+
 impl Registrations {
+    fn mark(&mut self, target: Target, bit: u8) {
+        let mask = NodeLinks::mask(target, bit);
+        if mask != 0 {
+            let i = target.index();
+            if i >= self.nodes.len() {
+                self.nodes.resize(i + 1, NodeLinks::default());
+            }
+            self.nodes[i].0 |= mask;
+        }
+    }
+
+    fn register(&mut self, target: Target, source: Source) {
+        self.mark(target, NodeLinks::EDGE);
+        self.edges.push(target, source);
+    }
+
     fn value(&mut self, index: usize, step: ports::ValueStep) {
         if let Some(frame) = step.target.0 {
             self.values.push(frame, index);
         }
     }
 
-    fn controls(&mut self, readers: &FxHashMap<PathId, BTreeSet<(NodeId, smol_str::SmolStr)>>) {
+    fn controls(
+        &mut self,
+        mount: &MountedBundle,
+        readers: &FxHashMap<PathId, BTreeSet<(NodeId, smol_str::SmolStr)>>,
+    ) {
         for (&path, bindings) in readers {
             for (node, key) in bindings {
+                if let Some(i) = mount.node_index(*node) {
+                    self.mark(Target::node(i), NodeLinks::CONTROL);
+                } else {
+                    // A staging index can be incomplete until publication.
+                    self.unindexed_controls = true;
+                }
                 self.controls.push(*node, (path, key.clone()));
             }
         }
@@ -3265,7 +3323,10 @@ impl Invalidation {
                     .bundle
                     .port_schedule
                     .patch_steps(std::slice::from_ref(&step), false);
-                self.unlink_target(mount, tree, store, Target::value(index));
+                let target = Target::value(index);
+                self.readers.keyed.targets.remove(&target);
+                self.readers.keyed.unseeded.remove(target);
+                self.unlink_target(mount, tree, store, target);
                 self.slots.remove(&step.target);
                 self.readers.outputs.remove(&index);
                 self.work.values.remove(index);
@@ -3484,15 +3545,14 @@ impl Invalidation {
         for &node in delta.pseudo.keys() {
             Self::watch_node(tree, node);
         }
+        for &target in delta.keyed.targets.keys() {
+            if matches!(target.kind(), TargetKind::Node | TargetKind::Query) {
+                let frame = mount.bundle.nodes[target.index()].instance;
+                KeyedReaders::index_target(&mut self.readers.keyed.rows, mount, frame, target);
+            }
+        }
         self.link_readers(tree, store, delta);
         for &i in indices {
-            let frame = mount.bundle.nodes[i].instance;
-            let keyed = &mut self.readers.keyed;
-            for target in [Target::node(i), Target::query(i)] {
-                if keyed.targets.contains_key(&target) {
-                    KeyedReaders::index_target(&mut keyed.rows, mount, frame, target);
-                }
-            }
             let node = &mount.bundle.nodes[i];
             if node.features.has(Features::FOCUS_REQUEST) {
                 self.effects.focus_queue.grow(mount.bundle.nodes.len());
@@ -3526,14 +3586,44 @@ impl Invalidation {
         indices: &[usize],
     ) {
         for &i in indices {
-            self.unlink_target(mount, tree, store, Target::node(i));
-            self.unlink_target(mount, tree, store, Target::query(i));
-            self.readers.direction_writers.remove(&i);
+            let links = self
+                .registrations
+                .nodes
+                .get_mut(i)
+                .map(std::mem::take)
+                .unwrap_or_default();
             let node = &mount.bundle.nodes[i];
+            if links.0 != 0 {
+                for target in [Target::node(i), Target::query(i)] {
+                    if links.0 & NodeLinks::mask(target, NodeLinks::EDGE) != 0 {
+                        self.unlink_target(mount, tree, store, target);
+                    }
+                    if links.0 & NodeLinks::mask(target, NodeLinks::KEYED) != 0 {
+                        let keyed = &mut self.readers.keyed;
+                        keyed.targets.remove(&target);
+                        keyed.unseeded.remove(target);
+                        if let Some(row) = keyed.rows.get_mut(&node.instance) {
+                            row.remove(target);
+                            if row.is_empty() {
+                                keyed.rows.remove(&node.instance);
+                            }
+                        }
+                    }
+                }
+            }
+            if links.0 & NodeLinks::DIRECTION != 0 {
+                self.readers.direction_writers.remove(&i);
+            }
             for &part in &node.parts {
                 remove_edge(&mut self.part_nodes, part, i as u32);
             }
-            let mut bindings = self.registrations.controls.heads.remove(&node.node);
+            let controls = &mut self.registrations.controls.heads;
+            let mut bindings =
+                if links.0 & NodeLinks::CONTROL != 0 || self.registrations.unindexed_controls {
+                    controls.remove(&node.node)
+                } else {
+                    None
+                };
             while let Some((path, key)) = self.registrations.controls.pop(&mut bindings) {
                 if let Some(readers) = self.control_readers.get_mut(&path) {
                     readers.remove(&(node.node, key));
@@ -3542,11 +3632,14 @@ impl Invalidation {
                     }
                 }
             }
-            self.removals
+            let missing = &mut self
+                .removals
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner)
-                .missing
-                .remove(&i);
+                .missing;
+            if !missing.is_empty() {
+                missing.remove(&i);
+            }
             self.work.nodes.remove(i);
             self.work.queries.remove(i);
             if node.features.has(Features::FOCUS_REQUEST) {
@@ -3555,19 +3648,10 @@ impl Invalidation {
                     edges.remove(i as u32);
                 }
             }
-            if let Some((index, Some(parent))) = self.spacers.nodes.remove(&node.node) {
+            if !self.spacers.nodes.is_empty()
+                && let Some((index, Some(parent))) = self.spacers.nodes.remove(&node.node)
+            {
                 self.spacers.unwatch(parent, index);
-            }
-
-            for target in [Target::node(i), Target::query(i)] {
-                let keyed = &mut self.readers.keyed;
-                let frame = mount.bundle.nodes[i].instance;
-                if let Some(row) = keyed.rows.get_mut(&frame) {
-                    row.remove(target);
-                    if row.is_empty() {
-                        keyed.rows.remove(&frame);
-                    }
-                }
             }
         }
     }
@@ -3593,7 +3677,7 @@ impl Invalidation {
         }
         let controls =
             mount.control_binding_readers(indices.iter().map(|&i| &mount.bundle.nodes[i]));
-        self.registrations.controls(&controls);
+        self.registrations.controls(mount, &controls);
         for (path, delta) in controls {
             self.control_readers.entry(path).or_default().extend(delta);
         }
@@ -3816,7 +3900,7 @@ impl Invalidation {
         drop(removals.lock().unwrap_or_else(PoisonError::into_inner));
         let control_readers = mount.control_binding_readers(mount.bundle.nodes.iter());
         if !mount.bundle.scopes.is_empty() {
-            registrations.controls(&control_readers);
+            registrations.controls(mount, &control_readers);
         }
         let control_capacity = control_readers.len();
         let invalidation = Self {
@@ -5265,6 +5349,44 @@ export component Main() {
     }
 
     #[test]
+    fn inert_rows_skip_target_probes_and_clear_reused_slots() {
+        use crate::UiValue;
+        let items = UiValue::from((0..64).map(UiValue::I64).collect::<Vec<_>>());
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly label: String
+export component Main() { col { text(label); for n in items key n { row { frame(w: 4px); text("fixed") } } } }
+"#,
+            &[("items", items.clone()), ("label", "kept".into())],
+        );
+        let path = store.path("items");
+        let peak = mount.bundle.nodes.live_len();
+        for _ in 0..12 {
+            let before = graph(&mount).registrations.probes;
+            assert!(store.set(path, UiValue::empty_list()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let g = graph(&mount);
+            assert_eq!(g.registrations.probes, before);
+            assert_eq!(g.registrations.edges.heads.len(), 1);
+            assert!(g.registrations.values.heads.is_empty());
+            assert!(g.readers.keyed.targets.is_empty() && g.readers.keyed.rows.is_empty());
+            assert!(
+                g.registrations
+                    .nodes
+                    .iter()
+                    .skip(2)
+                    .all(|links| links.0 == 0)
+            );
+            assert_eq!(mount.bundle.nodes.live_len(), 2);
+            assert!(store.set(path, items.clone()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(mount.bundle.nodes.len(), peak);
+            assert_eq!(mount.bundle.nodes.live_len(), peak);
+        }
+    }
+
+    #[test]
     fn keyed_retirement_unlinks_only_registered_edges_and_recycles_slots() {
         use crate::UiValue;
         let items = |n: i64| UiValue::from((0..n).map(UiValue::I64).collect::<Vec<_>>());
@@ -5317,6 +5439,51 @@ export component Main() { col { text &persistent(label); for item in items key i
                 assert!(graph(&mount).registrations.edges.vacant.is_none());
                 assert!(LINKED_PROPERTIES.get() > 0);
             }
+        }
+    }
+
+    #[test]
+    fn scoped_query_and_control_registrations_follow_the_current_occupant() {
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly shown: Bool
+extern readonly locked: Bool
+export component Main() { col {
+    if shown {
+        col(w: 120px, h: 50px) @container(axis: .inline) {
+            frame { when container.w > 100dp { w: 44px } }
+            button &action(disabled: locked)
+        }
+    }
+} }
+"#,
+            &[("shown", true.into()), ("locked", false.into())],
+        );
+        let path = store.path("shown");
+        for _ in 0..8 {
+            let id = mount.named_node("action").unwrap();
+            let g = graph(&mount);
+            assert!(mount.is_control_candidate(id));
+            assert!(g.registrations.controls.heads.contains_key(&id));
+            assert!(
+                g.registrations
+                    .edges
+                    .heads
+                    .keys()
+                    .any(|t| t.kind() == TargetKind::Query)
+            );
+            assert!(store.set(path, false.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let g = graph(&mount);
+            assert!(!mount.is_control_candidate(id));
+            assert!(mount.node_index(id).is_none());
+            assert!(!mount.bundle.lifecycle.queries.has_subscribers());
+            assert!(g.registrations.controls.heads.is_empty());
+            assert!(g.control_readers.is_empty());
+            assert!(g.registrations.edges.heads.is_empty());
+            assert!(g.registrations.nodes.iter().all(|links| links.0 == 0));
+            assert!(store.set(path, true.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
         }
     }
 

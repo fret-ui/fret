@@ -266,6 +266,12 @@ impl MountedBundle {
                 deferred_text = Some(slot);
                 continue;
             }
+            // DirectPlan excludes skins and duplicate properties, so inline
+            // declarations and properties have identical ordinals.
+            let local = node
+                .initial
+                .as_ref()
+                .and_then(|plan| plan.declarations.get(slot)?.local);
             // Resolve the writable slot before any live mutation. A static
             // winner or a mismatched frame requires the ordinary cascade.
             let (slot, previous) = if let Some(samples) = samples {
@@ -281,100 +287,105 @@ impl MountedBundle {
             } else {
                 (slot, None)
             };
-            vm::evaluate_with(bundle, binding.dag, &input, tree, |view, tree| {
-                let value = view.value();
-                if value.is_null() == Ok(true) {
-                    return None;
-                }
-                match key {
-                    BuiltinProp::Text | BuiltinProp::Content => {
-                        let text = value.as_text()?;
-                        if !matches!(tree.kind(id), Some(NodeKind::Text(_)))
-                            || text.inline_slot().is_some()
-                        {
-                            return None;
-                        }
-                        let next = text.resolve(tree, bundle.text_bytes())?;
-                        if tree.text_content(id)?.as_str() != next
-                            || samples.is_some() && previous.and_then(UiValue::as_str) != Some(next)
-                        {
-                            let reference = match text {
-                                vm::Text::Ref(reference) => reference,
-                                vm::Text::Shared(s) => {
-                                    if samples.is_some() {
-                                        patch.shared_text = Some(s.clone());
-                                    }
-                                    tree.push_scratch_str(s)?
-                                }
-                                vm::Text::Borrowed(s) => tree.push_scratch_str(s)?,
-                                _ => return None,
-                            };
-                            patch.text = Some((slot, reference));
-                        }
+            input
+                .evaluate_display(binding.dag, local, tree, |value, tree| {
+                    if value.is_null() == Ok(true) {
+                        return None;
                     }
-                    BuiltinProp::W | BuiltinProp::H => {
-                        let vm::SizeValue::Simple(vm::SizeAtom::Length(vm::LengthValue::Unit(
-                            vm::LengthUnit::Px,
-                            px,
-                        ))) = value.as_size()?
-                        else {
-                            return None;
-                        };
-                        if !px.is_finite() || px < 0.0 {
-                            return None;
-                        }
-                        if previous != Some(&UiValue::Length(Length::Px(px))) {
-                            if key == BuiltinProp::W {
-                                patch.width = Some((slot, px));
-                            } else {
-                                patch.height = Some((slot, px));
-                            }
-                        }
-                    }
-                    BuiltinProp::Bg => {
-                        let color = value.as_color()?;
-                        if previous != Some(&UiValue::Color(color)) {
-                            if node.defaults.style.pointer_filter
-                                == fret_core::PointerFilter::IgnoreSelf
+                    match key {
+                        BuiltinProp::Text | BuiltinProp::Content => {
+                            let text = value.as_text()?;
+                            if !matches!(tree.kind(id), Some(NodeKind::Text(_)))
+                                || text.inline_slot().is_some()
                             {
-                                let prev_visible = match previous {
-                                    Some(UiValue::Color(prev)) => prev.a > 0.0,
-                                    _ => tree.style(id)?.background.a > 0.0,
+                                return None;
+                            }
+                            let next = text.resolve(tree, bundle.text_bytes())?;
+                            if tree.text_content(id)?.as_str() != next
+                                || samples.is_some()
+                                    && previous.and_then(UiValue::as_str) != Some(next)
+                            {
+                                let reference = match text {
+                                    vm::Text::Ref(reference) => reference,
+                                    vm::Text::Shared(s) => {
+                                        if samples.is_some() {
+                                            patch.shared_text = Some(s.clone());
+                                        }
+                                        tree.push_scratch_str(s)?
+                                    }
+                                    vm::Text::Borrowed(s) => tree.push_scratch_str(s)?,
+                                    _ => return None,
                                 };
-                                let explicit_hit = node
-                                    .props()
-                                    .iter()
-                                    .find(|p| p.binding.key == PropKey::Builtin(BuiltinProp::Hit))
-                                    .and_then(|p| super::super::rom::literal(bundle, p.binding.dag))
-                                    .is_some_and(|c| {
-                                        matches!(
-                                            c.value,
-                                            crate::runtime::bundle::ConstantValue::Bits(bits)
-                                                if bits == blake3_64(b"opaque")
-                                                    || bits == blake3_64(b"force")
-                                                    || bits == blake3_64(b"passthrough")
-                                                    || bits == blake3_64(b"none")
-                                        )
-                                    });
-                                if prev_visible != (color.a > 0.0) && !explicit_hit {
-                                    return None;
+                                patch.text = Some((slot, reference));
+                            }
+                        }
+                        BuiltinProp::W | BuiltinProp::H => {
+                            let vm::SizeValue::Simple(vm::SizeAtom::Length(vm::LengthValue::Unit(
+                                vm::LengthUnit::Px,
+                                px,
+                            ))) = value.as_size()?
+                            else {
+                                return None;
+                            };
+                            if !px.is_finite() || px < 0.0 {
+                                return None;
+                            }
+                            if previous != Some(&UiValue::Length(Length::Px(px))) {
+                                if key == BuiltinProp::W {
+                                    patch.width = Some((slot, px));
+                                } else {
+                                    patch.height = Some((slot, px));
                                 }
                             }
-                            patch.background = Some((slot, color));
                         }
-                    }
-                    BuiltinProp::Opacity => {
-                        let opacity = number(value)?.clamp(0., 1.);
-                        let sample = value.to_owned_value(tree).ok()?;
-                        if previous != Some(&sample) {
-                            patch.opacity = Some((slot, opacity, sample));
+                        BuiltinProp::Bg => {
+                            let color = value.as_color()?;
+                            if previous != Some(&UiValue::Color(color)) {
+                                if node.defaults.style.pointer_filter
+                                    == fret_core::PointerFilter::IgnoreSelf
+                                {
+                                    let prev_visible = match previous {
+                                        Some(UiValue::Color(prev)) => prev.a > 0.0,
+                                        _ => tree.style(id)?.background.a > 0.0,
+                                    };
+                                    let explicit_hit = node
+                                        .props()
+                                        .iter()
+                                        .find(|p| {
+                                            p.binding.key == PropKey::Builtin(BuiltinProp::Hit)
+                                        })
+                                        .and_then(|p| {
+                                            super::super::rom::literal(bundle, p.binding.dag)
+                                        })
+                                        .is_some_and(|c| {
+                                            matches!(
+                                                c.value,
+                                                crate::runtime::bundle::ConstantValue::Bits(bits)
+                                                    if bits == blake3_64(b"opaque")
+                                                        || bits == blake3_64(b"force")
+                                                        || bits == blake3_64(b"passthrough")
+                                                        || bits == blake3_64(b"none")
+                                            )
+                                        });
+                                    if prev_visible != (color.a > 0.0) && !explicit_hit {
+                                        return None;
+                                    }
+                                }
+                                patch.background = Some((slot, color));
+                            }
                         }
+                        BuiltinProp::Opacity => {
+                            let opacity = number(value)?.clamp(0., 1.);
+                            let sample = value.to_owned_value(tree).ok()?;
+                            if previous != Some(&sample) {
+                                patch.opacity = Some((slot, opacity, sample));
+                            }
+                        }
+                        _ => return None,
                     }
-                    _ => return None,
-                }
-                Some(())
-            })
-            .ok()??;
+                    Some(())
+                })
+                .ok()??;
         }
         Some(patch)
     }

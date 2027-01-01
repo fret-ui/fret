@@ -18,9 +18,27 @@ pub(super) struct NodeLifecycle {
 
 #[derive(Default)]
 pub(super) struct EventSites {
+    pub(super) registered: Vec<bool>,
     pub(super) event_sites: Vec<events::Site>,
     pub(super) event_positions: FxHashMap<usize, SmallVec<[usize; 1]>>,
     pub(super) event_scope: Option<events::Scope>,
+}
+
+impl EventSites {
+    pub(super) fn index_from(&mut self, first: usize) {
+        for index in first..self.event_sites.len() {
+            let node = self.event_sites[index].node;
+            if self.registered.len() <= node {
+                self.registered.resize(node + 1, false);
+            }
+            self.registered[node] = true;
+            self.event_positions.entry(node).or_default().push(index);
+        }
+    }
+
+    pub(super) fn has_site(&self, index: usize) -> bool {
+        self.registered.get(index).copied().unwrap_or(false)
+    }
 }
 
 #[derive(Default)]
@@ -31,6 +49,9 @@ pub(super) struct ResourceInputs {
 
 #[derive(Default)]
 pub(super) struct StructuralSites {
+    // Conservative across retirements. Attaching a new occupant or publishing
+    // a motion projection can only invalidate the no-motion proof.
+    pub(super) may_have_motion: bool,
     pub(super) focus_sites: dirty::EdgeSet<u32>,
     pub(super) focus_policy_sites: Vec<u32>,
     pub(super) portal_sites: Vec<usize>,
@@ -102,6 +123,8 @@ impl NodeLifecycle {
             invalidation: _,
             structure: _,
         } = self;
+        self.structure.may_have_motion |=
+            node.features.has(dirty::Features::MOTION) || node.motion.is_some();
         let id = node.node;
         match mode {
             AttachMode::Recycled => {
@@ -215,9 +238,16 @@ impl NodeLifecycle {
                 ctx.owner,
                 matches!(mode, RetireMode::BeginExit),
             );
-            control_changes.pending().changed_properties.remove(&id);
-            control_changes.pending().changed_parts.remove(&id);
-            control_changes.pending().reset_sessions.remove(&id);
+            let pending = control_changes.pending();
+            if !pending.changed_properties.is_empty() {
+                pending.changed_properties.remove(&id);
+            }
+            if !pending.changed_parts.is_empty() {
+                pending.changed_parts.remove(&id);
+            }
+            if !pending.reset_sessions.is_empty() {
+                pending.reset_sessions.remove(&id);
+            }
         }
     }
 
@@ -503,25 +533,29 @@ impl MountedBundle {
             .lifecycle
             .queries
             .extract_scope(&old.nodes, &self.bundle.nodes);
-        for &i in &old.nodes {
-            let id = self.bundle.nodes[i].node;
-            if self
-                .bundle
-                .lifecycle
-                .tables
-                .published_textures
-                .contains_key(&id)
-            {
-                self.publish_texture_sample(i, tree, store, Default::default());
-            }
-            if self
-                .bundle
-                .lifecycle
-                .tables
-                .published_icons
-                .contains_key(&id)
-            {
-                self.publish_icon_sample(i, tree, None);
+        if !self.bundle.lifecycle.tables.published_textures.is_empty()
+            || !self.bundle.lifecycle.tables.published_icons.is_empty()
+        {
+            for &i in &old.nodes {
+                let id = self.bundle.nodes[i].node;
+                if self
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .published_textures
+                    .contains_key(&id)
+                {
+                    self.publish_texture_sample(i, tree, store, Default::default());
+                }
+                if self
+                    .bundle
+                    .lifecycle
+                    .tables
+                    .published_icons
+                    .contains_key(&id)
+                {
+                    self.publish_icon_sample(i, tree, None);
+                }
             }
         }
         self.remove_row_events(&old.nodes, tree, store);
