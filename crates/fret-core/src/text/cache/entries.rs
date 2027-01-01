@@ -98,15 +98,18 @@ impl<T: SharedPayload> Entries<T> {
         self.transient = None;
     }
 
-    // Rehash only during bulk retirement. Leave room for the next page to grow.
+    // Rehash only after a large drop and leave room for the next page to grow.
+    fn compact_items(&mut self) {
+        if self.items.capacity() >= 1024 && self.items.len() < self.items.capacity() / 4 {
+            self.items.shrink_to(self.items.len() * 2);
+        }
+    }
+
     pub(super) fn reclaim_sparse_storage(&mut self, bulk: bool) {
         if self.items.is_empty() {
             self.items = FxHashMap::default();
-        } else if bulk
-            && self.items.capacity() >= 1024
-            && self.items.len() < self.items.capacity() / 4
-        {
-            self.items.shrink_to(self.items.len() * 2);
+        } else if bulk {
+            self.compact_items();
         }
         if self.probes.is_empty() {
             self.probes = Vec::new();
@@ -188,10 +191,15 @@ impl<T: SharedPayload> Entries<T> {
                 self.bytes -= released;
             }
         }
+        let before = self.items.len();
         while self.bytes > self.budget - bytes
             && let Some(oldest) = self.oldest
         {
             self.remove(oldest);
+        }
+        // A page of small entries can drain over many successive admissions.
+        if self.items.len() < before {
+            self.compact_items();
         }
     }
 
@@ -213,6 +221,18 @@ impl<T: SharedPayload> Entries<T> {
             self.unlink(older, newer);
             self.link_newest(key);
         }
+    }
+
+    pub(super) fn resize_payload(&mut self, key: LayoutKey, payload: usize) -> Option<&mut T> {
+        let bytes = Self::charged(payload);
+        // Unlinking this entry cannot release its own handle, even if every
+        // other resident sharing the payload is evicted to make room.
+        let (shared, _) = self.get(key)?.shared_payload();
+        if bytes.saturating_add(shared) > self.budget {
+            return None;
+        }
+        self.resize_entry(key, bytes);
+        self.get_mut(key)
     }
 
     fn resize_entry(&mut self, key: LayoutKey, bytes: usize) {

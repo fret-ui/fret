@@ -209,15 +209,19 @@ impl Pool<LayoutCache> {
         None
     }
 
-    #[cfg(test)]
-    pub(super) fn final_baseline(&self, mut head: u32) -> Option<u32> {
+    pub(super) fn first_baseline(&self, mut head: u32) -> Option<f32> {
         while let Some(entry) = self.get(head) {
-            if entry.is_final() {
-                return entry.output.baselines.first.map(f32::to_bits);
+            if entry.is_final() && entry.used.load(Relaxed) {
+                return entry.output.baselines.first;
             }
             head = entry.next;
         }
         None
+    }
+
+    #[cfg(test)]
+    pub(super) fn final_baseline(&self, head: u32) -> Option<u32> {
+        self.first_baseline(head).map(f32::to_bits)
     }
 
     // A row plan belongs to the sole published container final. Size probes
@@ -227,9 +231,14 @@ impl Pool<LayoutCache> {
         mut head: u32,
         mut input: LayoutInput,
         supply: SupplyKey,
+        auto_height: bool,
     ) -> bool {
         while let Some(entry) = self.get(head) {
             if entry.is_final() {
+                if auto_height {
+                    input.known_dimensions.height = entry.input.known_dimensions.height;
+                    input.available_space.height = entry.input.available_space.height;
+                }
                 input.known_dimensions.width = entry.input.known_dimensions.width;
                 input.parent_size.width = entry.input.parent_size.width;
                 input.available_space.width = entry.input.available_space.width;
