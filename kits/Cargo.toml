@@ -102,7 +102,7 @@ wgpu = "30.0.2"
 zeno = "0.3"
 
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -127,41 +127,41 @@ opt-level = 2
 debug = "line-tables-only"
 
 [profile.dev.package.fret-render]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-core]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-cpu]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-data]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-base]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-canvas]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-a11y]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-inspector]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-devtools]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package.fret-wgpu]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"

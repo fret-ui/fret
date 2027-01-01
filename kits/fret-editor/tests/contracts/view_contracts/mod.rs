@@ -1315,7 +1315,6 @@ fn accesskit_fold_placeholder_never_spans_hidden_bytes() {
     }
 }
 
-#[path = "view_contracts/regressions.rs"]
 mod regressions;
 
 #[test]
@@ -1462,7 +1461,6 @@ fn input_layout_cannot_publish_a_replacement_menu() {
     }
 }
 
-#[path = "view_contracts/composition.rs"]
 mod composition;
 
 #[test]

@@ -579,7 +579,7 @@ jobs:
       - name: Compare sticky scroll scenes on CPU and GPU
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
-        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor --features gpu-tests --test plan98_w2_ergonomics sticky::gpu_sticky_scroll_parity
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor --features gpu-tests --test ergonomics sticky::gpu_sticky_scroll_parity
 
       - name: Run registry GPU pixel tests and CPU/GPU parity
         env:
