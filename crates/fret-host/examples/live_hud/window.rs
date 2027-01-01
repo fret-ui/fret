@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use fret_core::{
-    DirtyFlags, InputEvent, InputResponse, KeyCode, SurfaceOrigin, UiCue, WakeDemand, WakeLeaseId,
-    WakeReason, paint::PaintOverlay, text::TextLayoutCache,
+    DirtyFlags, InputDeviceId, InputEvent, InputResponse, KeyCode, SurfaceOrigin, UiCue,
+    WakeDemand, WakeLeaseId, WakeReason, paint::PaintOverlay, text::TextLayoutCache,
 };
 use fret_data::{LiveOpsOverlay, frame::SurfaceFrameInput, runtime::MountedBundle};
 use fret_host::{
@@ -19,7 +19,7 @@ use fret_wgpu::{BatchBreak, FrameStats};
 use super::{
     Initial, Result,
     gpu::{GpuFrame, Resources, ShaderChange, renderer_stats_snapshot},
-    hud::{Hud, HudState, HudUpdate},
+    hud::{Hud, HudState, HudUpdate, normalize_gamepad_cancel},
     reload::Worker,
 };
 
@@ -215,6 +215,12 @@ impl HostApp for App {
         id: SurfaceId,
         runtime: &mut fret_host::UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), fret_data::BlueprintError> {
+        if let Err(error) = self
+            .hud
+            .sync_hosted_inspector(runtime.frame.tree, runtime.frame.store)
+        {
+            eprintln!("HUD inspector sync failed ({error})");
+        }
         runtime.flush(self.frame_mounts(id))?;
         // Layout feedback can republish the authored image after before_frame.
         self.hud
@@ -224,21 +230,40 @@ impl HostApp for App {
 
     fn intercept_input(
         &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        event: &InputEvent,
+    ) -> bool {
+        self.intercept_input_for_device(id, ui, InputDeviceId::DEFAULT, event)
+    }
+
+    fn intercept_input_for_device(
+        &mut self,
         _: SurfaceId,
         ui: &mut HostedSurface,
+        device: InputDeviceId,
         event: &InputEvent,
     ) -> bool {
         let intercepted = self
             .hud
-            .intercept(&mut ui.tree, &mut ui.store, event)
+            .intercept_for_device(&mut ui.tree, &mut ui.store, device, event)
             .unwrap_or_else(|error| {
                 eprintln!("HUD input failed ({error})");
                 true
             });
         if intercepted {
             ui.tree.request_anim_frame(ui.root);
+            return true;
         }
-        intercepted
+        // Match headless GamepadEast -> Cancel normalization when DevTools did not claim it.
+        if let Some(cancel) = normalize_gamepad_cancel(event) {
+            let response = ui.tree.dispatch(ui.root, cancel, Default::default());
+            if response.consumed {
+                ui.tree.request_anim_frame(ui.root);
+            }
+            return response.consumed;
+        }
+        false
     }
 
     fn on_actions(
@@ -301,21 +326,27 @@ impl HostApp for App {
         mut input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> FrameRequests {
+        let before_rev = ui.store.value_revision();
         if let Err(error) = self.publish(ui, gpu, text) {
             self.fail(error);
             return FrameRequests::default();
         }
         input.root = ui.root;
         self.advance(ui, Instant::now());
+        // Flush any DataStore updates produced by hot-reload or cooldown expiry before
+        // preparing panel paint so this frame never tears between GPU resources and mounts.
+        if ui.store.value_revision() != before_rev
+            && let Err(error) =
+                ui.controls
+                    .flush(&mut ui.tree, &mut ui.store, &mut self.hud.mounted)
+        {
+            eprintln!("HUD mount flush failed ({error})");
+        }
         if self.title_changed || self.hud.tools.is_open() {
             ui.tree.mark_dirty(ui.root, DirtyFlags::PAINT);
         }
-        if let Err(error) = self
-            .hud
-            .prepare_paint(&mut ui.tree, &mut ui.store, text, input)
-        {
-            eprintln!("HUD overlay failed ({error})");
-        }
+        self.hud
+            .prepare_hosted_paint(&mut ui.tree, &ui.store, text, input);
         FrameRequests::default()
     }
 

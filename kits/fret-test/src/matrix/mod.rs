@@ -150,18 +150,21 @@ pub struct StepOracles {
 
 impl StepOracles {
     /// Selects the audits enabled for each step.
+    #[must_use]
     pub fn with_mask(mut self, mask: OracleMask) -> Self {
         self.mask = mask;
         self
     }
 
     /// Sets the virtual time advanced per settling frame.
+    #[must_use]
     pub fn with_frame_step(mut self, frame_step: Duration) -> Self {
         self.frame_step = frame_step;
         self
     }
 
     /// Sets the maximum frames per interaction, including the first presentation.
+    #[must_use]
     pub fn with_frame_budget(mut self, frame_budget: usize) -> Self {
         self.frame_budget = frame_budget;
         self
@@ -295,18 +298,21 @@ pub struct MatrixConfig<'a> {
 
 impl<'a> MatrixConfig<'a> {
     /// Sets the input routes to run for each fixture.
+    #[must_use]
     pub fn with_modalities(mut self, modalities: &'a [Modality]) -> Self {
         self.modalities = modalities;
         self
     }
 
     /// Sets the variations to combine with each input route.
+    #[must_use]
     pub fn with_perturbations(mut self, perturbations: &'a [Perturbation]) -> Self {
         self.perturbations = perturbations;
         self
     }
 
     /// Sets the checks and settling limits for each interaction.
+    #[must_use]
     pub fn with_oracles(mut self, oracles: StepOracles) -> Self {
         self.oracles = oracles;
         self

@@ -1410,30 +1410,35 @@ pub struct Budget {
 
 impl Budget {
     /// Sets the maximum nodes created during the frame.
+    #[must_use]
     pub fn with_spawned(mut self, spawned: usize) -> Self {
         self.spawned = Some(spawned);
         self
     }
 
     /// Sets the maximum layout passes during the frame.
+    #[must_use]
     pub fn with_layout_passes(mut self, layout_passes: usize) -> Self {
         self.layout_passes = Some(layout_passes);
         self
     }
 
     /// Sets the maximum measured heap allocation count.
+    #[must_use]
     pub fn with_allocations(mut self, allocations: u64) -> Self {
         self.allocations = Some(allocations);
         self
     }
 
     /// Sets the maximum submitted GPU draw calls.
+    #[must_use]
     pub fn with_draw_calls(mut self, draw_calls: u32) -> Self {
         self.draw_calls = Some(draw_calls);
         self
     }
 
     /// Sets the maximum bytes uploaded to the GPU.
+    #[must_use]
     pub fn with_uploaded_bytes(mut self, uploaded_bytes: u64) -> Self {
         self.uploaded_bytes = Some(uploaded_bytes);
         self

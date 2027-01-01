@@ -326,3 +326,57 @@ fn apply_fixes_skips_edits_that_are_not_machine_applicable() {
         "after"
     );
 }
+
+#[test]
+fn external_source_diagnostic_builders_project_warning_related_and_revision_matched_fixes() {
+    use fret_tooling::{
+        diagnostics::{QuickFix, SourceDiagnostic, SourceDiagnosticCode},
+        semantic::Location,
+    };
+
+    let text = "@fret(1)\nexport component Demo() { frame }\n";
+    let index = DocumentIndex::new("demo.fret", text);
+    let primary = index.span(fret_syntax::TextRange::new(0, 8)).unwrap();
+    let related_span = index.span(fret_syntax::TextRange::new(9, 15)).unwrap();
+    let matching_fix = QuickFix::new(
+        "Use frame".to_owned(),
+        index.revision().to_owned(),
+        vec![TextEdit::new(0, 8, "@fret(1)".into())],
+    );
+    let stale_fix = QuickFix::new(
+        "Stale edit".to_owned(),
+        "wrong-revision".to_owned(),
+        vec![TextEdit::new(0, 8, "bad".into())],
+    );
+    let diag = SourceDiagnostic::new(
+        &index,
+        SourceDiagnosticCode::UnusedBinding,
+        primary,
+        "custom warning".into(),
+    )
+    .with_severity(Severity::Warning)
+    .with_inferred(true)
+    .with_help("fallback guidance")
+    .with_related(Location::new(&index, related_span))
+    .with_fix(stale_fix)
+    .with_fix(matching_fix);
+
+    assert_eq!(diag.severity(), Severity::Warning);
+    assert!(diag.inferred());
+    assert_eq!(diag.help(), Some("fallback guidance"));
+    assert_eq!(diag.fixes().len(), 1);
+    let full = diag.clone().into_diagnostic();
+    assert_eq!(full.severity, Severity::Warning);
+    assert_eq!(full.applicability, Some(Applicability::MachineApplicable));
+    assert_eq!(full.fix.as_deref(), Some("Use frame"));
+    assert_eq!(full.related_spans.len(), 1);
+    let (projected, related) = diag.into_parts();
+    assert_eq!(projected.severity, Severity::Warning);
+    assert_eq!(
+        projected.applicability,
+        Some(Applicability::MachineApplicable)
+    );
+    assert_eq!(projected.fix.as_deref(), Some("Use frame"));
+    assert_eq!(related.len(), 1);
+    assert!(projected.related_spans.is_empty());
+}

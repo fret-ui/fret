@@ -1,6 +1,6 @@
 use super::ViewPanner;
 use fret_core::{
-    InputEvent, Modifiers, PINCH_WHEEL_RATIO, ScrollPhase,
+    InputDeviceId, InputEvent, Modifiers, PINCH_WHEEL_RATIO, ScrollPhase,
     input::{pinch_magnification_factor, wheel_pinch_magnification_factor},
 };
 use fret_render::Rect;
@@ -16,14 +16,36 @@ pub fn pane_contains(pane: Rect, [x, y]: [f32; 2]) -> bool {
 }
 
 /// Converts to finite pane-local coordinates in `[0, width) × [0, height)`.
-/// The half-open test runs after subtraction so adjacent tiles do not share an edge.
+/// Containment runs in surface `f32` coordinates (`[x, x + width)`) so adjacent
+/// fractional tiles placed at `left.x + left.width` never double-hit their shared edge.
 pub fn pane_local_point(pane: Rect, [x, y]: [f32; 2]) -> Option<[f32; 2]> {
-    let local = [x - pane.x, y - pane.y];
-    (pane.width.is_finite()
-        && pane.height.is_finite()
-        && (0.0..pane.width).contains(&local[0])
-        && (0.0..pane.height).contains(&local[1]))
-    .then_some(local)
+    let right = pane.x + pane.width;
+    let bottom = pane.y + pane.height;
+    if !pane.x.is_finite()
+        || !pane.y.is_finite()
+        || !pane.width.is_finite()
+        || !pane.height.is_finite()
+        || pane.width <= 0.0
+        || pane.height <= 0.0
+        || !right.is_finite()
+        || !bottom.is_finite()
+        || !(pane.x..right).contains(&x)
+        || !(pane.y..bottom).contains(&y)
+    {
+        return None;
+    }
+    let clamp_local = |offset: f32, extent: f32| {
+        let local = offset.max(0.0);
+        if local >= extent {
+            extent.next_down().max(0.0)
+        } else {
+            local
+        }
+    };
+    Some([
+        clamp_local(x - pane.x, pane.width),
+        clamp_local(y - pane.y, pane.height),
+    ])
 }
 
 /// Mapping from routed scroll input to viewport gestures.
@@ -152,11 +174,30 @@ fn decode(
 }
 
 impl ViewPanner {
-    /// Applies a routed sample using the panner's half-open pane. Returns whether
-    /// the sample was handled, including lifecycle changes without visible motion.
+    /// Applies a routed sample using the panner's half-open pane on [`InputDeviceId::DEFAULT`].
+    /// Returns whether the sample was handled, including lifecycle changes without visible motion.
     /// Supply monotonic nanoseconds for inertia and advance animations with [`Self::tick`].
     pub fn apply_viewport_gesture(
         &mut self,
+        event: &InputEvent,
+        host_modifiers: Modifiers,
+        time_ns: u64,
+        policy: ViewportGesturePolicy,
+    ) -> bool {
+        self.apply_viewport_gesture_for_device(
+            InputDeviceId::DEFAULT,
+            event,
+            host_modifiers,
+            time_ns,
+            policy,
+        )
+    }
+
+    /// Applies a routed sample tagged with its originating physical device so stale
+    /// contacts from other devices or pointers cannot terminate an active gesture.
+    pub fn apply_viewport_gesture_for_device(
+        &mut self,
+        device: InputDeviceId,
         event: &InputEvent,
         host_modifiers: Modifiers,
         time_ns: u64,
@@ -166,25 +207,40 @@ impl ViewPanner {
             return false;
         }
         let from_scroll = matches!(event, InputEvent::TrackpadScroll { .. });
-        // A trailing scroll termination must not cancel a newer native pinch, or vice versa.
+        let contact = match *event {
+            InputEvent::Pinch { pointer, .. } => Some((device, pointer)),
+            InputEvent::TrackpadScroll { id, .. } => Some((device, id)),
+            _ => None,
+        };
+        // Pair continuous gesture terminations by both input kind and originating contact.
         let owns_pinch = self
             .pinch
-            .is_some_and(|pinch| pinch.from_scroll == from_scroll);
+            .is_some_and(|pinch| pinch.from_scroll == from_scroll && pinch.contact == contact);
+        let owns_pan = from_scroll && self.trackpad_pan.is_some() && self.trackpad_pan == contact;
         let Some(gesture) = decode(event, host_modifiers, policy, |p| {
             self.contains(p.map(f64::from))
         }) else {
-            // Even outside the pane, close an existing session without applying bad deltas.
-            let phase = match *event {
-                InputEvent::Pinch { phase, .. } | InputEvent::TrackpadScroll { phase, .. } => phase,
+            // Even outside the pane, close an existing session owned by this contact.
+            let (phase, point) = match *event {
+                InputEvent::Pinch {
+                    position, phase, ..
+                } => (phase, position),
+                InputEvent::TrackpadScroll { point, phase, .. } => (phase, point),
                 _ => return false,
             };
             return match phase {
                 ScrollPhase::Cancelled if owns_pinch => self.cancel_pinch(),
                 ScrollPhase::Ended if owns_pinch => self.end_pinch(),
-                ScrollPhase::Cancelled | ScrollPhase::Ended
+                ScrollPhase::Cancelled | ScrollPhase::Ended if owns_pan => {
+                    self.trackpad_pan = None;
+                    self.pan_trackpad([0.0; 2], phase, time_ns)
+                }
+                // Only an in-pane cancellation stops coasting inertia; an out-of-pane
+                // termination for an unrelated viewport must not be stolen.
+                ScrollPhase::Cancelled
                     if from_scroll
-                        && (self.velocity_tracker.has_samples()
-                            || self.pan_velocity != [0.0; 2]) =>
+                        && self.pan_velocity != [0.0; 2]
+                        && self.contains(point.map(f64::from)) =>
                 {
                     self.pan_trackpad([0.0; 2], phase, time_ns)
                 }
@@ -201,13 +257,16 @@ impl ViewPanner {
                     if owns_pinch {
                         return self.end_pinch();
                     }
-                    if !self.velocity_tracker.has_samples() {
+                    if !owns_pan {
                         return false;
                     }
+                    self.trackpad_pan = None;
+                    return self.pan_trackpad(delta.map(f64::from), phase, time_ns);
                 }
                 if self.is_pinching() {
                     self.end_pinch();
                 }
+                self.trackpad_pan = contact;
                 self.pan_trackpad(delta.map(f64::from), phase, time_ns)
             }
             ViewportGesture::Pan { delta, phase: None } => {
@@ -230,19 +289,30 @@ impl ViewPanner {
                 ..
             } => {
                 let cursor = anchor.map(f64::from);
-                if phase == ScrollPhase::Ended && !owns_pinch {
+                if phase == ScrollPhase::Ended {
+                    if owns_pinch {
+                        let updated = self.update_pinch(cursor, factor.ln());
+                        let ended = self.end_pinch();
+                        return updated || ended;
+                    }
+                    // The user can press Ctrl right before the final scroll sample of an
+                    // active trackpad pan; finish the pan with its final delta and inertia.
+                    if owns_pan {
+                        self.trackpad_pan = None;
+                        let delta = match *event {
+                            InputEvent::TrackpadScroll { delta, .. } => delta.map(f64::from),
+                            _ => [0.0; 2],
+                        };
+                        return self.pan_trackpad(delta, ScrollPhase::Ended, time_ns);
+                    }
                     return false;
                 }
                 if (phase == ScrollPhase::Started || !owns_pinch)
-                    && !self.begin_pinch_session(cursor, from_scroll)
+                    && !self.begin_pinch_session(cursor, from_scroll, contact)
                 {
                     return false;
                 }
-                let updated = self.update_pinch(cursor, factor.ln());
-                if phase == ScrollPhase::Ended {
-                    self.end_pinch();
-                }
-                updated
+                self.update_pinch(cursor, factor.ln())
             }
         }
     }

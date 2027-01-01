@@ -118,6 +118,21 @@ pub(super) struct HudState {
     marks: Vec<fret_devtools::OverlayDescriptor>,
 }
 
+pub(super) fn normalize_gamepad_cancel(event: &InputEvent) -> Option<InputEvent> {
+    match *event {
+        InputEvent::GamepadButton {
+            seat,
+            button: KeyCode::GamepadEast,
+            pressed: true,
+            repeat: false,
+        } => Some(InputEvent::Cancel {
+            seat,
+            device: ActiveInputDevice::Gamepad,
+        }),
+        _ => None,
+    }
+}
+
 impl Hud {
     pub fn new(
         blueprint: HudBlueprint,
@@ -259,18 +274,7 @@ impl Hud {
         now: Instant,
         clipboard: Option<&mut dyn TextClipboard>,
     ) -> Result<(InputResponse, Option<UiAction>)> {
-        let event = match event {
-            InputEvent::GamepadButton {
-                seat,
-                button: KeyCode::GamepadEast,
-                pressed: true,
-                repeat: false,
-            } => InputEvent::Cancel {
-                seat,
-                device: ActiveInputDevice::Gamepad,
-            },
-            event => event,
-        };
+        let event = normalize_gamepad_cancel(&event).unwrap_or(event);
         let monotonic_ns = self
             .motion
             .sample_motion(&mut self.tree, now, Duration::ZERO);
@@ -683,6 +687,18 @@ impl HudState {
         store: &mut DataStore,
         event: &InputEvent,
     ) -> Result<bool> {
+        self.intercept_for_device(tree, store, fret_core::InputDeviceId::DEFAULT, event)
+    }
+
+    pub fn intercept_for_device(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        device: fret_core::InputDeviceId,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        let normalized = normalize_gamepad_cancel(event);
+        let event = normalized.as_ref().unwrap_or(event);
         if matches!(
             event,
             InputEvent::GamepadButton {
@@ -716,9 +732,14 @@ impl HudState {
             }
         }
         let root = self.mounted.root();
-        Ok(self
-            .tools
-            .pick_input(tree, store, &mut [&mut self.mounted], root, event)?)
+        Ok(self.tools.pick_input_for_device(
+            tree,
+            store,
+            &mut [&mut self.mounted],
+            root,
+            device,
+            event,
+        )?)
     }
 
     pub fn handle_action(
@@ -813,6 +834,61 @@ impl HudState {
             }
         } else {
             1.0
+        };
+    }
+
+    pub fn sync_hosted_inspector(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<()> {
+        if !self.tools.is_open() {
+            return Ok(());
+        }
+        let root = self.mounted.root();
+        self.tools_appearance.refresh(
+            &mut self.tools,
+            tree,
+            store,
+            root,
+            &mut [&mut self.mounted],
+        )?;
+        self.tools.sync(tree, store, &mut [&mut self.mounted])?;
+        if !self.tools.wants_batch_trace() {
+            self.batches.clear();
+        }
+        Ok(())
+    }
+
+    pub fn prepare_hosted_paint(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        text: &mut TextLayoutCache,
+        input: SurfaceFrameInput,
+    ) {
+        self.update_panel_background(tree, store);
+        self.batches_changed = false;
+        self.marks = if self.tools.is_open() {
+            let layout_start = Instant::now();
+            input.layout(tree, text);
+            if let Some(tap) = self.tools.perf_tap() {
+                let frame = tap
+                    .frames()
+                    .next_back()
+                    .map_or(0, |sample| sample.frame() + 1);
+                tap.record(FrameTiming::new(
+                    frame,
+                    [(
+                        TimingStage::Layout,
+                        StageTiming::new(Some(layout_start.elapsed()), None),
+                    )]
+                    .into(),
+                ));
+            }
+            self.tools.overlay_descriptors(tree, store)
+        } else {
+            Vec::new()
         };
     }
 

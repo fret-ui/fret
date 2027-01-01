@@ -1487,3 +1487,36 @@ fn transparent_proxy_input_attributes_focus_ring_on_overlapping_slot() {
         } if id == slot
     ));
 }
+
+#[test]
+fn external_oracle_finding_with_node_populates_geometry_and_with_node_id_clears_stale_fields() {
+    let (tree, root, _) = inspect_contents_fixture(
+        "row { frame(key: \"badge\", w: 60dp, h: 24dp); frame(key: \"other\", w: 40dp, h: 20dp) }",
+    );
+    let child_a = tree.find_by_key(root, "badge").unwrap();
+    let child_b = tree.find_by_key(root, "other").unwrap();
+
+    let bound = OracleFinding::new(
+        "custom-contrast",
+        OracleVerdict::Fail,
+        OracleStatus::Enforced,
+        "low contrast",
+        Measurements::Constraints {
+            guards: vec!["contrast".into()],
+        },
+    )
+    .with_node(&tree, child_a);
+    assert_eq!(bound.node_id(), Some(child_a));
+    assert_eq!(bound.node_key(), Some("badge"));
+    assert!(bound.visual_bounds().is_some());
+
+    // Rebinding to the same node ID preserves derived geometry; switching IDs clears stale fields.
+    let same = bound.clone().with_node_id(child_a);
+    assert_eq!(same.node_key(), Some("badge"));
+    assert!(same.visual_bounds().is_some());
+
+    let rebound = bound.with_node_id(child_b);
+    assert_eq!(rebound.node_id(), Some(child_b));
+    assert_eq!(rebound.node_key(), None);
+    assert_eq!(rebound.visual_bounds(), None);
+}

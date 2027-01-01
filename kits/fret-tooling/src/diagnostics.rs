@@ -288,6 +288,43 @@ impl SourceDiagnostic {
         }
     }
 
+    /// Overrides the diagnostic severity level.
+    #[must_use]
+    pub fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
+    }
+
+    /// Marks whether parser recovery inferred the reported condition.
+    #[must_use]
+    pub fn with_inferred(mut self, inferred: bool) -> Self {
+        self.inferred = inferred;
+        self
+    }
+
+    /// Sets fallback guidance displayed when no automatic edit applies.
+    #[must_use]
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// Appends a related source location explaining the finding.
+    #[must_use]
+    pub fn with_related(mut self, location: Location) -> Self {
+        self.related.push(location);
+        self
+    }
+
+    /// Attaches a quick fix when its revision matches this diagnostic's revision.
+    #[must_use]
+    pub fn with_fix(mut self, fix: QuickFix) -> Self {
+        if fix.revision == self.revision {
+            self.fixes.push(fix);
+        }
+        self
+    }
+
     pub(crate) fn warning(
         index: &DocumentIndex,
         code: SourceDiagnosticCode,

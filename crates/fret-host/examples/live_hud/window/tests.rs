@@ -231,3 +231,94 @@ fn hosted_reload_and_gpu_recovery_keep_last_committed_material_and_atlas() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn hosted_gamepad_east_cancels_devtools_pick_and_respects_device_identity() -> Result<()> {
+    use fret_core::{ActiveInputDevice, InputDeviceId, PointerButton, PointerId, SeatId};
+    let (mut app, mut ui, mut text) = App::load(&examples_dir())?;
+    let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([800., 550.]), 1., 0.);
+    ui.step_with_app(ROOT, input, &mut text, &mut app)?;
+
+    // Open DevTools via GamepadStart.
+    let start = InputEvent::GamepadButton {
+        seat: SeatId::PRIMARY,
+        button: KeyCode::GamepadStart,
+        pressed: true,
+        repeat: false,
+    };
+    assert!(app.intercept_input_for_device(ROOT, &mut ui, InputDeviceId::DEFAULT, &start));
+    assert!(app.hud.tools.is_open());
+    ui.step_with_app(ROOT, input, &mut text, &mut app)?;
+
+    // Enter DevTools pick mode and cancel it with GamepadEast.
+    app.hud
+        .tools
+        .set_picking(&mut ui.tree, &mut ui.store, true)?;
+    assert!(app.hud.tools.is_picking());
+    let east = InputEvent::GamepadButton {
+        seat: SeatId::PRIMARY,
+        button: KeyCode::GamepadEast,
+        pressed: true,
+        repeat: false,
+    };
+    assert!(app.intercept_input_for_device(ROOT, &mut ui, InputDeviceId::DEFAULT, &east));
+    assert!(!app.hud.tools.is_picking());
+
+    // Device identity isolation during pick mode: device B's release must not cancel device A's press.
+    app.hud
+        .tools
+        .set_picking(&mut ui.tree, &mut ui.store, true)?;
+    assert!(app.hud.tools.is_picking());
+    let dev_a = InputDeviceId(11);
+    let dev_b = InputDeviceId(22);
+    let down = InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        button: PointerButton::Primary,
+        point: [400.0, 275.0],
+    };
+    let up = InputEvent::PointerUp {
+        id: PointerId::Mouse,
+        button: PointerButton::Primary,
+        point: [400.0, 275.0],
+    };
+    assert!(app.intercept_input_for_device(ROOT, &mut ui, dev_a, &down));
+    assert!(!app.intercept_input_for_device(ROOT, &mut ui, dev_b, &up));
+    assert!(app.intercept_input_for_device(ROOT, &mut ui, dev_a, &up));
+    assert!(!app.hud.tools.is_picking());
+    let _ = ActiveInputDevice::Gamepad;
+    Ok(())
+}
+
+#[test]
+fn hosted_devtools_before_frame_parks_without_bumping_store_revision() -> Result<()> {
+    let (mut app, mut ui, mut text) = App::load(&examples_dir())?;
+    let mut gpu = context()?;
+    let input = SurfaceFrameInput::new(ui.root, ViewportMetrics::new([800., 550.]), 1., 0.);
+    let open = InputEvent::KeyDown {
+        stroke: fret_core::KeyStroke::logical(KeyCode::Function(12), Default::default()),
+        repeat: false,
+    };
+    assert!(app.intercept_input_for_device(
+        ROOT,
+        &mut ui,
+        fret_core::InputDeviceId::DEFAULT,
+        &open
+    ));
+    // Initial frame publishes shader + atlas and flushes DevTools.
+    ui.step_with_app(ROOT, input, &mut text, &mut app)?;
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    app.before_frame(ROOT, &mut ui, &mut gpu, &mut encoder, input, &mut text);
+    ui.step_with_app(ROOT, input, &mut text, &mut app)?;
+    let _ = app.presented(ROOT, HostWindowId::PRIMARY, FrameStats::default());
+
+    // Steady idle frame: before_frame must not mutate ui.store (preserving ReactiveDemand parking).
+    let before_rev = ui.store.value_revision();
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    app.before_frame(ROOT, &mut ui, &mut gpu, &mut encoder, input, &mut text);
+    assert_eq!(ui.store.value_revision(), before_rev);
+    Ok(())
+}

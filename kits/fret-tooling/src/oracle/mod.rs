@@ -452,13 +452,27 @@ impl OracleFinding {
         self.measurements
     }
 
-    /// Sets the retained node identifier for this observation.
+    /// Sets the retained node identifier for this observation, clearing any
+    /// derived key and visual bounds if the target node changes.
+    #[must_use]
     pub fn with_node_id(mut self, node_id: NodeId) -> Self {
+        if self.node_id != Some(node_id) {
+            self.node_key = None;
+            self.visual_bounds = None;
+        }
         self.node_id = Some(node_id);
         self
     }
 
+    /// Binds this observation to a live node, populating its identifier, public
+    /// key, and valid visual bounds atomically.
+    #[must_use]
+    pub fn with_node(self, tree: &UiTree, node: NodeId) -> Self {
+        self.at(tree, node)
+    }
+
     /// Sets the optional scenario settings and steps for reproduction.
+    #[must_use]
     pub fn with_repro(mut self, repro: OracleRepro) -> Self {
         self.repro = Some(repro);
         self

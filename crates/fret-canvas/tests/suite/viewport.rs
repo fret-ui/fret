@@ -437,3 +437,205 @@ fn terminal_events_only_close_their_own_continuous_source() {
     assert!(apply(&mut view, trackpad(ScrollPhase::Cancelled), 6));
     assert_eq!(before, (view.zoom(), view.center()));
 }
+
+#[test]
+fn out_of_pane_scroll_termination_does_not_steal_or_stop_coasting_inertia() {
+    let mut view = view();
+    let policy = ViewportGesturePolicy::default();
+    let inside = |delta, phase| InputEvent::TrackpadScroll {
+        id: PointerId::Mouse,
+        point: CURSOR,
+        delta,
+        modifiers: Modifiers::default(),
+        phase,
+    };
+    assert!(view.apply_viewport_gesture(
+        &inside([12.0, 0.0], ScrollPhase::Started),
+        Modifiers::default(),
+        0,
+        policy
+    ));
+    assert!(view.apply_viewport_gesture(
+        &inside([24.0, 0.0], ScrollPhase::Moved),
+        Modifiers::default(),
+        10_000_000,
+        policy
+    ));
+    assert!(view.apply_viewport_gesture(
+        &inside([24.0, 0.0], ScrollPhase::Ended),
+        Modifiers::default(),
+        20_000_000,
+        policy
+    ));
+    assert!(view.is_animating(), "expected coasting inertia after Ended");
+    for phase in [ScrollPhase::Ended, ScrollPhase::Cancelled] {
+        let outside = InputEvent::TrackpadScroll {
+            id: PointerId::Mouse,
+            point: [0.0, 0.0],
+            delta: [0.0, 0.0],
+            modifiers: Modifiers::default(),
+            phase,
+        };
+        assert!(!view.apply_viewport_gesture(&outside, Modifiers::default(), 25_000_000, policy));
+        assert!(
+            view.is_animating(),
+            "out-of-pane {phase:?} must preserve coasting"
+        );
+    }
+    // In-pane Cancelled still stops coasting inertia cleanly.
+    assert!(view.apply_viewport_gesture(
+        &inside([0.0, 0.0], ScrollPhase::Cancelled),
+        Modifiers::default(),
+        30_000_000,
+        policy
+    ));
+    assert!(!view.is_animating());
+}
+
+#[test]
+fn ctrl_pressed_before_trackpad_pan_end_finishes_pan_with_inertia() {
+    let mut view = view();
+    let policy = ViewportGesturePolicy::default();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    assert!(view.apply_viewport_gesture(
+        &scroll(
+            [12.0, 0.0],
+            Modifiers::default(),
+            Some(ScrollPhase::Started)
+        ),
+        Modifiers::default(),
+        0,
+        policy,
+    ));
+    assert!(view.apply_viewport_gesture(
+        &scroll([24.0, 0.0], Modifiers::default(), Some(ScrollPhase::Moved)),
+        Modifiers::default(),
+        10_000_000,
+        policy,
+    ));
+    let before = view.center();
+    assert!(view.apply_viewport_gesture(
+        &scroll([24.0, 0.0], ctrl, Some(ScrollPhase::Ended)),
+        ctrl,
+        20_000_000,
+        policy,
+    ));
+    assert!(view.center()[0] > before[0], "final pan delta must apply");
+    assert!(
+        view.is_animating(),
+        "pan inertia must launch even when Ctrl is held on Ended"
+    );
+}
+
+#[test]
+fn device_and_pointer_aware_gestures_reject_stale_contact_terminations() {
+    use fret_core::InputDeviceId;
+    let mut view = view();
+    let policy = ViewportGesturePolicy::default();
+    let dev_a = InputDeviceId(1);
+    let dev_b = InputDeviceId(2);
+    let touch_1 = PointerId::Touch(1);
+    let touch_2 = PointerId::Touch(2);
+    assert!(view.apply_viewport_gesture_for_device(
+        dev_a,
+        &InputEvent::Pinch {
+            pointer: touch_1,
+            position: CURSOR,
+            delta: 0.2,
+            phase: ScrollPhase::Started,
+        },
+        Modifiers::default(),
+        0,
+        policy,
+    ));
+    assert!(view.apply_viewport_gesture_for_device(
+        dev_b,
+        &InputEvent::Pinch {
+            pointer: touch_2,
+            position: CURSOR,
+            delta: 0.15,
+            phase: ScrollPhase::Started,
+        },
+        Modifiers::default(),
+        1,
+        policy,
+    ));
+    // Stale Touch(1) on dev_a must not cancel or end dev_b/Touch(2)'s active pinch.
+    for phase in [ScrollPhase::Cancelled, ScrollPhase::Ended] {
+        assert!(!view.apply_viewport_gesture_for_device(
+            dev_a,
+            &InputEvent::Pinch {
+                pointer: touch_1,
+                position: CURSOR,
+                delta: 0.0,
+                phase,
+            },
+            Modifiers::default(),
+            2,
+            policy,
+        ));
+        assert!(view.is_pinching());
+    }
+    assert!(view.apply_viewport_gesture_for_device(
+        dev_b,
+        &InputEvent::Pinch {
+            pointer: touch_2,
+            position: [0.0, 0.0],
+            delta: 0.0,
+            phase: ScrollPhase::Ended,
+        },
+        Modifiers::default(),
+        3,
+        policy,
+    ));
+    assert!(!view.is_pinching());
+}
+
+#[test]
+fn magnetic_snap_is_permutation_invariant_and_handles_high_zoom_tolerance_edges() {
+    let candidates = [0.9499999999999973_f64, 0.9499999999999986_f64, 1.05_f64];
+    let perms = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in perms {
+        let mut snap = MagneticSnap1D::new(1.0, 100.0, 6.0);
+        for idx in order {
+            snap.consider(candidates[idx], 2);
+        }
+        assert_eq!(snap.finish(), 1.05, "order={order:?}");
+    }
+    // Cross-priority tie within epsilon prefers lower priority regardless of order.
+    for pair in [[(0, 1.05), (2, 0.95)], [(2, 0.95), (0, 1.05)]] {
+        let mut snap = MagneticSnap1D::new(1.0, 100.0, 6.0);
+        for (prio, target) in pair {
+            snap.consider(target, prio);
+        }
+        assert_eq!(snap.finish(), 1.05, "pair={pair:?}");
+    }
+    // High-zoom tolerance-edge marker at large origin (3600s @ 1e6 px/s, 6 px tolerance).
+    let raw = 3600.0_f64 + 6.0 / 1.0e6;
+    let mut snap = MagneticSnap1D::new(raw, 1.0e6, 6.0);
+    snap.consider(3600.0, 0);
+    assert_eq!(snap.finish(), 3600.0);
+}
+
+#[test]
+fn pane_local_point_keeps_adjacent_fractional_f32_tiles_disjoint() {
+    let left = Rect::new(1000.0, 0.0, 100.1, 10.0);
+    let right = Rect::new(left.x + left.width, 0.0, 100.0, 10.0);
+    let shared_x = left.x + left.width;
+    assert_eq!(pane_local_point(left, [shared_x, 5.0]), None);
+    assert_eq!(pane_local_point(right, [shared_x, 5.0]), Some([0.0, 5.0]));
+    let inside_left = shared_x.next_down();
+    let local = pane_local_point(left, [inside_left, 5.0]).unwrap();
+    assert!(local[0] >= 0.0 && local[0] < left.width);
+    assert_eq!(pane_local_point(right, [inside_left, 5.0]), None);
+}

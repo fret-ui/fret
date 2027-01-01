@@ -63,6 +63,7 @@ struct PanCapture {
 #[derive(Debug, Clone, Copy)]
 struct PinchSessionState {
     from_scroll: bool,
+    contact: Option<(InputDeviceId, PointerId)>,
     start_center: [f64; 2],
     start_zoom: f64,
     anchor_data: [f64; 2],
@@ -99,6 +100,7 @@ pub struct ViewPanner {
     physics: ViewportPhysicsConfig,
     velocity_tracker: VelocityTracker,
     pan_velocity: [f64; 2],
+    trackpad_pan: Option<(InputDeviceId, PointerId)>,
     pinch: Option<PinchSessionState>,
     zoom_motion: Option<ZoomMotion>,
 }
@@ -128,6 +130,7 @@ impl ViewPanner {
             physics: ViewportPhysicsConfig::default(),
             velocity_tracker: VelocityTracker::default(),
             pan_velocity: [0.0; 2],
+            trackpad_pan: None,
             pinch: None,
             zoom_motion: None,
         };
@@ -212,6 +215,7 @@ impl ViewPanner {
         if self.apply_view(center, zoom) {
             self.pan_velocity = [0.0; 2];
             self.velocity_tracker.reset();
+            self.trackpad_pan = None;
             self.zoom_motion = None;
             self.pinch = None;
             true
@@ -470,16 +474,22 @@ impl ViewPanner {
     /// Starts a cursor-anchored trackpad pinch session, capturing the focal world point under
     /// `cursor` so simultaneous zoom and focal drift keep the anchor invariant.
     pub fn begin_pinch(&mut self, cursor: [f64; 2]) -> bool {
-        self.begin_pinch_session(cursor, false)
+        self.begin_pinch_session(cursor, false, None)
     }
 
-    fn begin_pinch_session(&mut self, cursor: [f64; 2], from_scroll: bool) -> bool {
+    fn begin_pinch_session(
+        &mut self,
+        cursor: [f64; 2],
+        from_scroll: bool,
+        contact: Option<(InputDeviceId, PointerId)>,
+    ) -> bool {
         if self.capture.is_some() || !self.contains(cursor) {
             return false;
         }
         self.interrupt_motion(true, false);
         self.pinch = Some(PinchSessionState {
             from_scroll,
+            contact,
             start_center: self.center,
             start_zoom: self.zoom,
             anchor_data: self.screen_to_data(cursor),
@@ -809,6 +819,7 @@ impl ViewPanner {
     fn interrupt_motion(&mut self, cancel_zoom: bool, clear_pinch: bool) {
         self.pan_velocity = [0.0; 2];
         self.velocity_tracker.reset();
+        self.trackpad_pan = None;
         if cancel_zoom {
             self.settle_or_cancel_zoom_motion();
         }
