@@ -1394,9 +1394,9 @@ fn missing_replacement_content_is_a_structured_error() {
         let error = parse_blueprint(&invalid).unwrap_err();
         assert!(error.message.starts_with("E205:"), "{error}");
         let error = error.control_attachment().unwrap();
-        assert_eq!((error.tag, error.part), ("dialog", "content"));
+        assert_eq!((error.tag(), error.part()), ("dialog", "content"));
         assert!(matches!(
-            error.kind,
+            error.kind(),
             ControlAttachErrorKind::Missing {
                 minimum: 1,
                 actual: 0
@@ -1424,9 +1424,9 @@ fn alert_dialog_rejects_a_candidate_with_the_safe_action_outside_content() {
     let error = parse_blueprint(&invalid).unwrap_err();
     assert!(error.message.starts_with("E205:"), "{error}");
     let error = error.control_attachment().unwrap();
-    assert_eq!((error.tag, error.part), ("alert_dialog", "safe_action"));
+    assert_eq!((error.tag(), error.part()), ("alert_dialog", "safe_action"));
     assert!(matches!(
-        error.kind,
+        error.kind(),
         ControlAttachErrorKind::Misplaced(fret_data::schema::PartPlacement::DescendantOf(
             "content"
         ))

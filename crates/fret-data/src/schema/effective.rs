@@ -352,7 +352,7 @@ pub fn resolve_property_effects(
         registered_tag(registered, tag).and_then(TagSpec::authoring_descriptor)
         && let Some(property) = descriptor.effective_property(name)
     {
-        return Some(property.effects.clone());
+        return Some(property.effects().clone());
     }
     let canonical = canonical_property(tag, name);
     let (effects, _) = property_effects(tag, canonical);

@@ -302,30 +302,34 @@ fn semantic_token(query: &str) -> Option<&str> {
 fn descriptor_target(id: &str, tag: &TagDescriptor) -> Target {
     let mut rows = Vec::new();
     for port in &tag.ports {
-        let Some(property) = tag.properties.iter().find(|prop| prop.key == port.property) else {
+        let Some(property) = tag
+            .properties
+            .iter()
+            .find(|prop| prop.key() == port.property())
+        else {
             continue;
         };
-        let mode = if property.modes.contains(&BindingMode::Write) {
+        let mode = if property.modes().contains(&BindingMode::Write) {
             "<=>"
         } else {
             ":"
         };
         let mut row = format!(
             "port {} {mode} {}",
-            source_key(&property.key),
-            property.kind
+            source_key(property.key()),
+            property.kind()
         );
-        if property.nullable {
+        if property.nullable() {
             row.push('?');
         }
-        if let Some(request) = &port.request {
+        if let Some(request) = port.request() {
             let _ = write!(row, " on {}", source_key(request));
         }
-        if let Some(default) = &port.default {
+        if let Some(default) = port.default() {
             let _ = write!(row, " default via {}", source_key(default));
         }
         let policies = port
-            .commit
+            .commit()
             .iter()
             .map(|policy| match policy {
                 fret_data::schema::CommitPolicy::Change => ".change",
@@ -339,24 +343,24 @@ fn descriptor_target(id: &str, tag: &TagDescriptor) -> Target {
         rows.push((0, row));
     }
     for property in tag.properties.iter().filter(|property| {
-        property.port.is_none()
-            && (tag.positional.as_deref() == Some(&property.key)
+        property.port().is_none()
+            && (tag.positional.as_deref() == Some(property.key())
                 || !general_descriptor_properties().contains(property))
     }) {
-        let nullable = if property.nullable { "?" } else { "" };
-        let required = if property.required { " required" } else { "" };
+        let nullable = if property.nullable() { "?" } else { "" };
+        let required = if property.required() { " required" } else { "" };
         let mut row = format!(
             "prop {}: {}{nullable}{required}",
-            source_key(&property.key),
-            property.kind
+            source_key(property.key()),
+            property.kind()
         );
-        if tag.positional.as_deref() == Some(&property.key) {
+        if tag.positional.as_deref() == Some(property.key()) {
             row.push_str(" positional");
         }
-        rows.push((if property.required { 1 } else { 6 }, row));
+        rows.push((if property.required() { 1 } else { 6 }, row));
     }
     for event in &tag.events {
-        let payload = match &event.payload {
+        let payload = match event.payload() {
             PayloadDescriptor::None {} => String::new(),
             PayloadDescriptor::Value { kind, nullable, .. } => {
                 format!("{kind}{}", if *nullable { "?" } else { "" })
@@ -364,36 +368,36 @@ fn descriptor_target(id: &str, tag: &TagDescriptor) -> Target {
             PayloadDescriptor::Fields { fields } => fields
                 .iter()
                 .map(|field| {
-                    let nullable = if field.nullable { "?" } else { "" };
-                    format!("{}: {}{nullable}", field.name, field.kind)
+                    let nullable = if field.nullable() { "?" } else { "" };
+                    format!("{}: {}{nullable}", field.name(), field.kind())
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        rows.push((2, format!("event {}({payload})", source_key(&event.key))));
+        rows.push((2, format!("event {}({payload})", source_key(event.key()))));
     }
     for slot in &tag.slots {
-        let required = if slot.required { " required" } else { "" };
-        rows.push((3, format!("slot {}{required}", source_key(&slot.id))));
+        let required = if slot.required() { " required" } else { "" };
+        rows.push((3, format!("slot {}{required}", source_key(slot.id()))));
     }
     for part in &tag.parts {
-        let max = part.max.map_or("*".into(), |max| max.to_string());
-        let mut row = format!("as part {} {}..{max}", source_key(&part.id), part.min);
-        if let Some(parent) = &part.parent {
+        let max = part.max().map_or("*".into(), |max| max.to_string());
+        let mut row = format!("as part {} {}..{max}", source_key(part.id()), part.min());
+        if let Some(parent) = part.parent() {
             let _ = write!(row, " in {}", source_key(parent));
         }
-        if let Some(condition) = &part.required_when {
+        if let Some(condition) = part.required_when() {
             let _ = write!(row, " when {}", source_key(condition));
         }
-        rows.push((if part.min > 0 { 3 } else { 5 }, row));
+        rows.push((if part.min() > 0 { 3 } else { 5 }, row));
     }
     for part in &tag.public_parts {
         rows.push((
             3,
             format!(
                 "export part {} styles {}",
-                source_key(&part.key),
-                part.style_groups
+                source_key(part.key()),
+                part.style_groups()
                     .iter()
                     .cloned()
                     .collect::<Vec<_>>()
@@ -402,10 +406,10 @@ fn descriptor_target(id: &str, tag: &TagDescriptor) -> Target {
         ));
     }
     for output in &tag.outputs {
-        if output.visibility == OutputVisibility::Public {
+        if output.visibility() == OutputVisibility::Public {
             rows.push((
                 4,
-                format!("out {}: {}", source_key(&output.key), output.kind),
+                format!("out {}: {}", source_key(output.key()), output.kind()),
             ));
         }
     }

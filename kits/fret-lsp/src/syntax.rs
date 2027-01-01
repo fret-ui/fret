@@ -50,8 +50,8 @@ pub(crate) fn controller_wire_roles(
 ) -> impl Iterator<Item = (String, &fret_data::schema::PartDescriptor)> + '_ {
     tag.parts
         .iter()
-        .filter(|part| part.placement != Placement::Root && part.id != "root")
-        .map(|part| (pascal_case(&part.id), part))
+        .filter(|part| part.placement() != Placement::Root && part.id() != "root")
+        .map(|part| (pascal_case(part.id()), part))
 }
 
 pub(crate) fn bytes(span: TextRange) -> ByteSpan {

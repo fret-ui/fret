@@ -516,13 +516,8 @@ export component App() {
 fn material_binding(store: &mut DataStore, name: &str, id: MaterialId) -> BundleMaterialBinding {
     let path = store.path(name);
     assert!(store.set(path, 0.into()));
-    let fields = [("z", 0), ("a", 4)].map(|(name, offset)| UniformDescriptor {
-        name: name.into(),
-        kind: UniformType::Float,
-        offset,
-        required: true,
-        semantic: None,
-        default: None,
+    let fields = [("z", 0), ("a", 4)].map(|(name, offset)| {
+        UniformDescriptor::new(name.into(), UniformType::Float, offset).with_required(true)
     });
     let binding = BundleMaterialBinding::new(name, path, &fields).unwrap();
     let generation = store
@@ -645,14 +640,7 @@ const params: Params = {a: 3.0, z: 4.0}
     let wrong_layout = BundleMaterialBinding::new(
         "override",
         path,
-        &[UniformDescriptor {
-            name: "a".into(),
-            kind: UniformType::Float,
-            offset: 0,
-            required: true,
-            semantic: None,
-            default: None,
-        }],
+        &[UniformDescriptor::new("a".into(), UniformType::Float, 0).with_required(true)],
     )
     .unwrap();
     let generation = store

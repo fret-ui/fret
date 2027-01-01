@@ -14,7 +14,7 @@ use fret_data::{
         AssetUri, AssetWatches, LoadOutcome, PackageRoots,
     },
     patch::CompiledModule,
-    schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, StyleGroup, TypeId},
+    schema::{DescriptorCatalog, EngineSchemaManifest, StyleGroup, TypeId},
 };
 use fret_tooling::{
     ByteSpan, Diagnostic, MAX_SOURCE_FILE_BYTES, Source,
@@ -937,15 +937,9 @@ fn sort_issues(issues: &mut Vec<Issue>) {
 }
 
 fn check_manifest(module: &CompiledModule, expected: &EngineSchemaManifest) -> Result<(), String> {
-    let pins = EngineRegistryPins {
-        intrinsics: expected.intrinsics.clone(),
-        codecs: expected.codecs.clone(),
-        directives: expected.directives.clone(),
-        capabilities: expected.capabilities.clone(),
-        reflection: expected.reflection.clone(),
-    };
+    let pins = expected.registry_pins();
     let actual = module
-        .engine_schema_manifest(expected.engine_contract, pins)
+        .engine_schema_manifest(expected.engine_contract(), pins)
         .map_err(|error| error.to_string())?;
     if &actual == expected {
         Ok(())

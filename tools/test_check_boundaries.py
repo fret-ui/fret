@@ -2169,6 +2169,19 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
                 check_boundaries.check_public_structs({check_boundaries.ROOT / path: source}, errors)
                 self.assertEqual(errors, [f"{path}:1: {name} needs Default for downstream configuration"])
 
+    def test_data_schema_has_no_remaining_literal_seams(self):
+        self.assertFalse(any(path.startswith("crates/fret-data/src/schema")
+                             for path in check_boundaries.EXISTING_LITERAL_SEAMS))
+
+    def test_control_metadata_requires_a_default(self):
+        path = check_boundaries.ROOT / "crates/fret-data/src/schema.rs"
+        source = "#[non_exhaustive] pub struct ControlMetadata { pub keyed_parts: bool }"
+        errors = []
+        check_boundaries.check_public_structs({path: source}, errors)
+        self.assertEqual(errors, [
+            "crates/fret-data/src/schema.rs:1: ControlMetadata needs Default for downstream configuration"
+        ])
+
     def test_core_has_no_remaining_literal_seams(self):
         self.assertFalse(any(path.startswith("crates/fret-core/")
                              for path in check_boundaries.EXISTING_LITERAL_SEAMS))

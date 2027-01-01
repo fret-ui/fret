@@ -483,14 +483,8 @@ fn wrapped_control_root_self_part_satisfies_anatomy_and_keeps_part_contracts() {
     use fret_data::schema::{PartPlacement, PartSpec, TagSpec};
 
     const PARTS: &[PartSpec] = &[
-        PartSpec {
-            max_count: Some(1),
-            ..PartSpec::required("trigger")
-        },
-        PartSpec {
-            placement: PartPlacement::DescendantOf("item"),
-            ..PartSpec::optional("indicator")
-        },
+        PartSpec::required("trigger").with_max_count(1),
+        PartSpec::optional("indicator").with_placement(PartPlacement::DescendantOf("item")),
     ];
     let tags = [TagSpec::new("checkbox", &[]).with_parts(PARTS)];
 

@@ -763,7 +763,7 @@ impl ControlledPort {
         PortTransaction {
             id: self.id,
             root: self.root,
-            property: Some(self.spec.name),
+            property: Some(self.spec.name()),
             control: &mut self.state,
         }
     }
@@ -1080,7 +1080,7 @@ impl ControlledPort {
     }
 
     fn accepts_value(&self, value: &UiValue) -> bool {
-        match self.spec.kind {
+        match self.spec.kind() {
             PortKind::Bool => value.as_bool().is_some(),
             PortKind::Number => value.as_f64().is_some_and(f64::is_finite),
             PortKind::Scalar => {
@@ -1095,7 +1095,7 @@ impl ControlledPort {
     fn accepts_proposal(&self, proposal: &EditProposal) -> bool {
         self.accepts_value(proposal.value())
             && (matches!(proposal.mode(), EditMode::Absolute(_))
-                || matches!(self.spec.kind, PortKind::Number | PortKind::Scalar))
+                || matches!(self.spec.kind(), PortKind::Number | PortKind::Scalar))
     }
 
     /// Advances the frame number. Returns whether a submitted preview retired in this frame.
@@ -1262,7 +1262,7 @@ fn authored_read(
     } else if matches!(port, ValuePort::Local(_)) {
         let fallback = fallback?;
         Some(
-            spec.default_prop
+            spec.default_prop()
                 .and_then(|name| mount.active_prop(store, root, name))
                 .unwrap_or(fallback),
         )
@@ -1273,7 +1273,7 @@ fn authored_read(
     } else {
         Some(
             mount
-                .active_prop(store, root, spec.name)
+                .active_prop(store, root, spec.name())
                 .unwrap_or_default(),
         )
     }
@@ -1390,7 +1390,7 @@ impl BaseRuntime {
         ) {
             Some("default-value")
         } else {
-            control.spec.value_port().map(|port| port.name)
+            control.spec.value_port().map(|port| port.name())
         };
         Some(PortTransaction {
             id,
@@ -1442,11 +1442,7 @@ impl BaseRuntime {
                     .active_prop(store, root, "default-value")
                     .is_some_and(|value| value.as_bool().is_some())
             {
-                effective_spec = ControlPortSpec {
-                    name: "default-value",
-                    default_prop: None,
-                    ..spec
-                };
+                effective_spec = spec.with_name("default-value").with_default_prop(None);
                 uses_default_value_port = true;
                 ValuePort::resolve_live(tree, store, mount, root, id, effective_spec)
             } else {
@@ -1499,14 +1495,14 @@ impl BaseRuntime {
             let delta = if previous.mode() == next.mode() {
                 PortDelta::PathChanged {
                     control: id,
-                    port: spec.name,
+                    port: spec.name(),
                     previous: previous.clone(),
                     current: next.clone(),
                 }
             } else {
                 PortDelta::ModeChanged {
                     control: id,
-                    port: spec.name,
+                    port: spec.name(),
                     previous: previous.mode(),
                     current: next.mode(),
                 }
@@ -2672,7 +2668,7 @@ impl BaseRuntime {
         if let Some(spec) = control.spec.value_port() {
             self.delta.ports.push(PortDelta::ValueChanged {
                 control: id,
-                port: spec.name,
+                port: spec.name(),
                 previous,
                 current: value,
                 revision,

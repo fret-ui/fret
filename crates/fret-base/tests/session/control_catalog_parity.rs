@@ -91,21 +91,18 @@ fn exported_control_descriptors_match_runtime_and_are_enforced_by_the_compiler()
             .parts
             .iter()
             .filter(|part| {
-                part.placement != Placement::Root
-                    && part.min > 0
-                    && part
-                        .required_when
-                        .as_deref()
-                        .is_none_or(|part| part == "root")
+                part.placement() != Placement::Root
+                    && part.min() > 0
+                    && part.required_when().is_none_or(|part| part == "root")
             })
             .collect();
-        if required.is_empty() && authored.properties.iter().all(|prop| !prop.required) {
+        if required.is_empty() && authored.properties.iter().all(|prop| !prop.required()) {
             result.unwrap_or_else(|error| panic!("{tag}: {error:#?}"));
         } else {
             let error =
                 result.expect_err("the compiler must enforce required parts and properties");
             for part in required {
-                let message = format!("`{tag}` requires part `{}`", part.id);
+                let message = format!("`{tag}` requires part `{}`", part.id());
                 assert!(
                     error
                         .diagnostics
@@ -114,8 +111,8 @@ fn exported_control_descriptors_match_runtime_and_are_enforced_by_the_compiler()
                     "{tag}: {message}: {error:#?}"
                 );
             }
-            for prop in authored.properties.iter().filter(|prop| prop.required) {
-                let name = prop.key.replace('-', "_");
+            for prop in authored.properties.iter().filter(|prop| prop.required()) {
+                let name = prop.key().replace('-', "_");
                 let message = format!("`{tag}` requires property `{name}`");
                 assert!(
                     error
@@ -174,7 +171,7 @@ fn compiler_catalog_checks_property_types_write_modes_and_event_output_types() {
         toggle
             .effective_property("value")
             .unwrap()
-            .modes
+            .modes()
             .contains(&BindingMode::Write)
     );
     let source = r#"@fret(1)
@@ -224,8 +221,8 @@ fn toast_slot_tones_are_a_read_only_list_in_the_control_catalog() {
     let catalog = builtin_descriptor_catalog().unwrap();
     let viewport = catalog.get("fret-base", "toast_viewport").unwrap();
     let tones = viewport.value_output("slot_tones").unwrap();
-    assert_eq!(tones.kind, "List<String>?");
-    assert_eq!(tones.source, "root");
+    assert_eq!(tones.kind(), "List<String>?");
+    assert_eq!(tones.source(), "root");
     assert!(viewport.effective_property("slot_tones").is_none());
     let source = r#"@fret(1)
 export component Main() {
@@ -247,12 +244,12 @@ export component Main() {
 
     // A package catalog cannot change the element type accepted by the native host.
     let mut mismatched = viewport.clone();
-    mismatched
+    let tones = mismatched
         .outputs
         .iter_mut()
-        .find(|output| output.key == "slot_tones")
-        .unwrap()
-        .kind = "List<Int>?".into();
+        .find(|output| output.key() == "slot_tones")
+        .unwrap();
+    *tones = tones.clone().with_kind("List<Int>?".into());
     let blueprint = compiler_catalog(
         &source.replace("List<String>?", "List<Int>?"),
         [&mismatched],
@@ -266,8 +263,8 @@ fn combobox_selected_labels_are_a_read_only_nullable_list_in_the_control_catalog
     let catalog = builtin_descriptor_catalog().unwrap();
     let combobox = catalog.get("fret-base", "combobox").unwrap();
     let labels = combobox.value_output("selected_labels").unwrap();
-    assert_eq!(labels.kind, "List<String?>?");
-    assert_eq!(labels.source, "root");
+    assert_eq!(labels.kind(), "List<String?>?");
+    assert_eq!(labels.source(), "root");
     assert!(combobox.effective_property("selected_labels").is_none());
     let source = r#"@fret(1)
 export component Main() {
@@ -298,8 +295,8 @@ fn carousel_meta_outputs_are_read_only_scalars_in_the_control_catalog() {
         ("can_next", "Bool"),
     ] {
         let output = carousel.value_output(key).unwrap();
-        assert_eq!(output.kind, expected_kind, "{key}");
-        assert_eq!(output.source, "root", "{key}");
+        assert_eq!(output.kind(), expected_kind, "{key}");
+        assert_eq!(output.source(), "root", "{key}");
         assert!(carousel.effective_property(key).is_none(), "{key}");
     }
     let source = r#"@fret(1)
@@ -345,10 +342,10 @@ export component Main() {
 }"#;
     for (name, kind) in [("selected_item", "String?"), ("selected_index", "Int?")] {
         let output = radial.value_output(name).unwrap();
-        assert_eq!(output.kind, kind);
-        assert_eq!(output.source, "root");
+        assert_eq!(output.kind(), kind);
+        assert_eq!(output.source(), "root");
         assert!(radial.effective_property(name).is_none());
-        assert!(!radial.ports.iter().any(|port| port.id == name));
+        assert!(!radial.ports.iter().any(|port| port.id() == name));
         let required = source.replace(kind, kind.trim_end_matches('?'));
         let writable = source.replace("&wheel {", &format!("&wheel({name}: null) {{"));
         let two_way = source.replace(
@@ -837,7 +834,7 @@ fn controller_schema_matches_runtime() {
             spec.tag
         );
         for projection in runtime.projections {
-            if let Some(id) = projection.part {
+            if let Some(id) = projection.part() {
                 assert!(
                     runtime.parts.iter().any(|part| part.id() == id),
                     "{}: {id:?}",
@@ -854,10 +851,10 @@ fn controller_schema_matches_runtime() {
             assert_eq!(CONTROL_TAGS[i].wire_role(endpoint), Some(role.name));
             assert_eq!(WireRole::lookup(spec.name, role.nominal), Some(wire));
             let constraint = &constraints[j];
-            assert_eq!(role.name, constraint.name);
-            assert_eq!(role.max_count.map(usize::from), constraint.max_count);
+            assert_eq!(role.name, constraint.name());
+            assert_eq!(role.max_count.map(usize::from), constraint.max_count());
             assert_eq!(
-                constraint.min_count,
+                constraint.min_count(),
                 usize::from(matches!(
                     role.cardinality,
                     wire_table::Cardinality::One | wire_table::Cardinality::OneOrMore
@@ -866,13 +863,13 @@ fn controller_schema_matches_runtime() {
             assert_eq!(
                 role.paired_role
                     .map(|p| spec.roles[usize::from(p.0) - 1].name),
-                constraint.paired_key
+                constraint.paired_key()
             );
-            assert_eq!(constraint.required_when, part.required_when());
-            assert_eq!(constraint.placement, part.placement());
-            assert_eq!(constraint.role, part.role());
-            assert_eq!(constraint.routes, role.routes);
-            assert!(!constraint.live_bindings);
+            assert_eq!(constraint.required_when(), part.required_when());
+            assert_eq!(constraint.placement(), part.placement());
+            assert_eq!(constraint.role(), part.role());
+            assert_eq!(constraint.routes(), role.routes);
+            assert!(!constraint.live_bindings());
             assert_eq!(role.name, part.name());
             assert_eq!(
                 format!("{:?}", role.placement),
@@ -893,7 +890,7 @@ fn controller_schema_matches_runtime() {
                 runtime
                     .projections
                     .iter()
-                    .any(|p| p.part == Some(part.id()))
+                    .any(|p| p.part() == Some(part.id()))
             );
         }
     }
@@ -920,18 +917,18 @@ fn command_palette_query_port_is_writable_in_explicit_catalog() {
     let query_prop = palette
         .properties
         .iter()
-        .find(|prop| prop.key == "query")
+        .find(|prop| prop.key() == "query")
         .expect("command_palette query property");
-    assert!(query_prop.modes.contains(&BindingMode::Write));
-    assert!(query_prop.forward);
+    assert!(query_prop.modes().contains(&BindingMode::Write));
+    assert!(query_prop.forward());
     let query_port = palette
         .ports
         .iter()
-        .find(|port| port.id == "query")
+        .find(|port| port.id() == "query")
         .expect("command_palette query port");
-    assert_eq!(query_port.request.as_deref(), Some("query_change"));
+    assert_eq!(query_port.request(), Some("query_change"));
     assert_eq!(
-        query_port.commit,
+        query_port.commit(),
         vec![
             fret_data::schema::CommitPolicy::Change,
             fret_data::schema::CommitPolicy::Blur,

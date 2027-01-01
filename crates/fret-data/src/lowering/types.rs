@@ -506,7 +506,7 @@ impl Linker {
             for adapter in &descriptor.adapters {
                 span.ensure(
                     self.adapters
-                        .insert(adapter.id.as_str().into(), adapter.clone())
+                        .insert(adapter.id().into(), adapter.clone())
                         .is_none(),
                     "duplicate virtual adapter descriptor ID",
                 )?;
@@ -749,9 +749,9 @@ fn link_descriptor_types<'a>(
         {
             continue;
         }
-        let index = linker.reserve(span, &descriptor.id, true)?;
+        let index = linker.reserve(span, descriptor.id(), true)?;
         if let Some(package) = package {
-            linker.qualify_descriptor_type(index, package, &descriptor.id);
+            linker.qualify_descriptor_type(index, package, descriptor.id());
         }
         registered_records.push((descriptor, index));
     }
@@ -762,14 +762,14 @@ fn link_descriptor_types<'a>(
         {
             continue;
         }
-        let index = linker.reserve(span, &descriptor.id, true)?;
-        linker.qualify_descriptor_type(index, package, &descriptor.id);
+        let index = linker.reserve(span, descriptor.id(), true)?;
+        linker.qualify_descriptor_type(index, package, descriptor.id());
         registered_variants.push((descriptor, index));
     }
     for (descriptor, index) in registered_records {
         let mut fields = Vec::new();
-        for field in &descriptor.fields {
-            let ty = match field.kind.as_str() {
+        for field in descriptor.fields() {
+            let ty = match field.kind() {
                 "List" => {
                     let item = linker.intern(Type::Value);
                     linker.intern(Type::List(item))
@@ -777,37 +777,31 @@ fn link_descriptor_types<'a>(
                 "Scalar" => linker.intern(Type::Scalar("Number".into(), ValueKind::F64)),
                 kind => linker.read_metadata(span, kind)?,
             };
-            let ty = if field.nullable && linker.graph.nonnull(ty) == ty {
+            let ty = if field.nullable() && linker.graph.nonnull(ty) == ty {
                 linker.intern(Type::Nullable(ty))
             } else {
                 ty
             };
-            fields.push((field.key.as_str().into(), ty, field.required));
+            fields.push((field.key().into(), ty, field.required()));
         }
         linker.graph.nominal[index].1 = Members::Struct(fields);
     }
     for (descriptor, index) in registered_variants {
         let mut cases = Vec::new();
-        for case in &descriptor.cases {
-            let ty = if let Some(fields) = &case.fields {
+        for case in descriptor.cases() {
+            let ty = if let Some(fields) = case.fields() {
                 Some(linker.descriptor_fields(span, fields)?)
             } else {
-                case.payload
-                    .as_deref()
+                case.payload()
                     .map(|kind| linker.read_metadata(span, kind))
                     .transpose()?
             };
-            cases.push((case.name.as_str().into(), ty));
+            cases.push((case.name().into(), ty));
         }
-        linker.graph.nominal[index].1 = match descriptor.kind {
+        linker.graph.nominal[index].1 = match descriptor.kind() {
             crate::schema::VariantKind::Enum => Members::Enum(cases),
             crate::schema::VariantKind::Tagged => Members::Tagged(
-                need(
-                    descriptor.tag_field.as_deref(),
-                    span,
-                    "missing discriminant field",
-                )?
-                .into(),
+                need(descriptor.tag_field(), span, "missing discriminant field")?.into(),
                 cases
                     .into_iter()
                     .map(|(name, ty)| Ok((name, need(ty, span, "tagged case requires a record")?)))
@@ -852,13 +846,13 @@ impl Linker {
         let fields = fields
             .iter()
             .map(|field| {
-                let ty = self.read_metadata(span, &field.kind)?;
-                let ty = if field.nullable {
+                let ty = self.read_metadata(span, field.kind())?;
+                let ty = if field.nullable() {
                     self.nullable(ty)
                 } else {
                     ty
                 };
-                Ok((field.name.as_str().into(), ty))
+                Ok((field.name().into(), ty))
             })
             .collect::<Parsed<_>>()?;
         Ok(self.intern(Type::PayloadFields(fields)))

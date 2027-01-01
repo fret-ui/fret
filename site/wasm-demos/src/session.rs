@@ -97,18 +97,18 @@ fn trace_rows_descriptor() -> TagDescriptor {
         .try_descriptor("playground", 1, "playground.virtual")
         .unwrap();
     descriptor.key = "trace_viewport".into();
-    descriptor.adapters.push(AdapterDescriptor {
-        id: TRACE_ADAPTER.into(),
-        viewport: "root".into(),
-        topology: AdapterTopology::Fixed,
-        capacity: TRACE_CAPACITY as u32,
-        dimensions: 1,
-        row_type: Some("String".into()),
-        cell_type: None,
-        writable_fields: Default::default(),
-        reset: "playground.reset".into(),
-        lease: "playground.lease".into(),
-    });
+    descriptor.adapters.push(
+        AdapterDescriptor::new(
+            TRACE_ADAPTER.into(),
+            "root".into(),
+            AdapterTopology::Fixed,
+            1,
+            TRACE_CAPACITY as u32,
+            "playground.reset".into(),
+            "playground.lease".into(),
+        )
+        .with_row_type(Some("String".into())),
+    );
     descriptor
 }
 

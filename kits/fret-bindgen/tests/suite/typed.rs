@@ -30,13 +30,13 @@ fn engine_schema() -> EngineSchemaManifest {
         .unwrap()
         .engine_schema_manifest(
             1,
-            EngineRegistryPins {
-                intrinsics: "1".repeat(64),
-                codecs: "2".repeat(64),
-                directives: "3".repeat(64),
-                capabilities: "4".repeat(64),
-                reflection: "5".repeat(64),
-            },
+            EngineRegistryPins::new(
+                "1".repeat(64),
+                "2".repeat(64),
+                "3".repeat(64),
+                "4".repeat(64),
+                "5".repeat(64),
+            ),
         )
         .unwrap()
 }
@@ -71,7 +71,7 @@ fn generated_fixture_compiles_and_pins_the_descriptor_schema() {
         generated::ENGINE_SCHEMA_DIGEST,
         manifest.try_digest().unwrap()
     );
-    options.engine_schema.as_mut().unwrap().general_properties = "0".repeat(64);
+    options.engine_schema = Some(manifest.with_general_properties("0".repeat(64)));
     assert!(matches!(
         generate(&blueprint, &options),
         Err(Error::EngineSchemaMismatch { .. })

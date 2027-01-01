@@ -306,18 +306,20 @@ fn complete_tag_members(
     if site.is_none() || site == Some(D::Property) {
         for property in descriptor_properties(tag) {
             add(
-                &source_key(&property.key),
+                &source_key(property.key()),
                 C::Property,
-                format!("{} ({:?})", property.kind, property.modes),
+                format!("{} ({:?})", property.kind(), property.modes()),
             );
         }
         for port in &tag.ports {
             add(
-                &port.id,
+                port.id(),
                 C::Port,
                 format!(
                     "{:?} port: {} ({:?})",
-                    port.phase, port.property, port.commit
+                    port.phase(),
+                    port.property(),
+                    port.commit()
                 ),
             );
         }
@@ -329,35 +331,42 @@ fn complete_tag_members(
             .filter(|part| !crate::parts::is_implicit_root_part(part))
         {
             add(
-                &part.id,
+                part.id(),
                 C::Part,
-                format!("{:?}; min {}, max {:?}", part.placement, part.min, part.max),
+                format!(
+                    "{:?}; min {}, max {:?}",
+                    part.placement(),
+                    part.min(),
+                    part.max()
+                ),
             );
         }
     }
     if site.is_none() || site == Some(D::PublicPart) {
         for part in &tag.public_parts {
             add(
-                &part.key,
+                part.key(),
                 C::Part,
-                format!("Public part {} ({:?})", part.part, part.cardinality),
+                format!("Public part {} ({:?})", part.part(), part.cardinality()),
             );
         }
     }
     if site.is_none() || site == Some(D::Event) {
         for event in &tag.events {
-            add(&event.key, C::Event, format!("{:?}", event.payload));
+            add(event.key(), C::Event, format!("{:?}", event.payload()));
         }
     }
     if site.is_none() || site == Some(D::Output) {
         for output in &tag.outputs {
-            if output.visibility == OutputVisibility::Public {
+            if output.visibility() == OutputVisibility::Public {
                 add(
-                    &output.key,
+                    output.key(),
                     C::Output,
                     format!(
                         "{} from {} ({:?})",
-                        output.kind, output.source, output.usage
+                        output.kind(),
+                        output.source(),
+                        output.usage()
                     ),
                 );
             }
@@ -367,12 +376,12 @@ fn complete_tag_members(
         for directive in tag
             .directives
             .iter()
-            .filter(|directive| BuiltinDirective::from_name(&directive.key).is_some())
+            .filter(|directive| BuiltinDirective::from_name(directive.key()).is_some())
         {
             add(
-                &directive.key,
+                directive.key(),
                 C::Directive,
-                format!("{}; owners: {:?}", directive.payload, directive.owners),
+                format!("{}; owners: {:?}", directive.payload(), directive.owners()),
             );
         }
     }
@@ -1249,24 +1258,26 @@ pub(crate) fn member_detail(tag: &TagDescriptor, site: &DescriptorSite) -> Optio
             tag.package,
             tag.key,
             tag.contract,
-            tag.focus.owner,
+            tag.focus.owner(),
             tag.try_digest().unwrap_or_else(|error| error.to_string())
         )),
         D::Property => canonical_descriptor_property(tag, &site.name).map(|prop| {
             let mut text = format!(
                 "{}: {}{}\nBindings: {:?}",
-                prop.key,
-                prop.kind,
-                if prop.nullable { "?" } else { "" },
-                prop.modes
+                prop.key(),
+                prop.kind(),
+                if prop.nullable() { "?" } else { "" },
+                prop.modes()
             );
-            if let Some(port) = tag.ports.iter().find(|port| port.property == prop.key) {
+            if let Some(port) = tag.ports.iter().find(|port| port.property() == prop.key()) {
                 text.push_str(&format!(
                     "\n{:?} port {} (commit: {:?})",
-                    port.phase, port.id, port.commit
+                    port.phase(),
+                    port.id(),
+                    port.commit()
                 ));
             }
-            if let Some(docs) = builtin_property_docs(tag, &prop.key) {
+            if let Some(docs) = builtin_property_docs(tag, prop.key()) {
                 text.push_str("\n\n");
                 text.push_str(docs);
             }
@@ -1275,51 +1286,65 @@ pub(crate) fn member_detail(tag: &TagDescriptor, site: &DescriptorSite) -> Optio
         D::Part => tag
             .parts
             .iter()
-            .find(|part| part.id == site.name)
+            .find(|part| part.id() == site.name)
             .map(|part| {
                 format!(
                     "Part {} ({:?}; min {}, max {:?})",
-                    part.id, part.placement, part.min, part.max
+                    part.id(),
+                    part.placement(),
+                    part.min(),
+                    part.max()
                 )
             }),
         D::PublicPart => tag
             .public_parts
             .iter()
-            .find(|part| part.key == site.name)
+            .find(|part| part.key() == site.name)
             .map(|part| {
                 format!(
                     "Public part {} → {} ({:?})",
-                    part.key, part.part, part.cardinality
+                    part.key(),
+                    part.part(),
+                    part.cardinality()
                 )
             }),
         D::Event => tag
             .events
             .iter()
-            .find(|event| event.key == site.name)
+            .find(|event| event.key() == site.name)
             .map(|event| {
                 format!(
                     "Event {} from {}: {:?}",
-                    event.key, event.owner, event.payload
+                    event.key(),
+                    event.owner(),
+                    event.payload()
                 )
             }),
         D::Output => tag
             .outputs
             .iter()
-            .find(|output| output.key == site.name && output.visibility == OutputVisibility::Public)
+            .find(|output| {
+                output.key() == site.name && output.visibility() == OutputVisibility::Public
+            })
             .map(|output| {
                 format!(
                     "Output {}: {} from {} ({:?})",
-                    output.key, output.kind, output.source, output.usage
+                    output.key(),
+                    output.kind(),
+                    output.source(),
+                    output.usage()
                 )
             }),
         D::Directive => tag
             .directives
             .iter()
-            .find(|directive| directive.key == site.name)
+            .find(|directive| directive.key() == site.name)
             .map(|directive| {
                 format!(
                     "@{}({})\nOwners: {:?}",
-                    directive.key, directive.payload, directive.owners
+                    directive.key(),
+                    directive.payload(),
+                    directive.owners()
                 )
             }),
     }

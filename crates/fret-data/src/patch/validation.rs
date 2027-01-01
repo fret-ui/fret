@@ -49,12 +49,13 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
         }
         let mut projections = FxHashSet::default();
         for projection in tag.projections() {
-            if !projections.insert(projection.part) {
+            if !projections.insert(projection.part()) {
                 return fail(
                     Span::default(),
                     format!(
                         "`{}` has duplicate projections for {:?}",
-                        tag.tag, projection.part
+                        tag.tag,
+                        projection.part()
                     ),
                 );
             }
@@ -62,31 +63,39 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
         for port in tag
             .ports()
             .iter()
-            .filter(|port| port.kind != PortKind::Action)
+            .filter(|port| port.kind() != PortKind::Action)
         {
-            if port.phase == crate::schema::PortPhase::Presence
-                && (port.kind != PortKind::Bool
-                    || !tag.property(port.name).is_some_and(|prop| {
-                        matches!(prop.kind, PropType::Bool | PropType::Value(ValueKind::Bool))
+            if port.phase() == crate::schema::PortPhase::Presence
+                && (port.kind() != PortKind::Bool
+                    || !tag.property(port.name()).is_some_and(|prop| {
+                        matches!(
+                            prop.kind(),
+                            PropType::Bool | PropType::Value(ValueKind::Bool)
+                        )
                     }))
             {
                 return fail(
                     Span::default(),
-                    format!("`{}` has an invalid presence port `{}`", tag.tag, port.name),
+                    format!(
+                        "`{}` has an invalid presence port `{}`",
+                        tag.tag,
+                        port.name()
+                    ),
                 );
             }
-            if let Some(name) = port.default_prop
-                && (name == port.name
+            if let Some(name) = port.default_prop()
+                && (name == port.name()
                     || !tag
                         .property(name)
-                        .zip(tag.property(port.name))
-                        .is_some_and(|(default, value)| default.kind == value.kind))
+                        .zip(tag.property(port.name()))
+                        .is_some_and(|(default, value)| default.kind() == value.kind()))
             {
                 return fail(
                     Span::default(),
                     format!(
                         "`{}` port `{}` has invalid default_prop `{name}`",
-                        tag.tag, port.name
+                        tag.tag,
+                        port.name()
                     ),
                 );
             }
@@ -110,10 +119,10 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
         .chain(
             tag.projections()
                 .iter()
-                .filter_map(|projection| Some(("projections", projection.part?))),
+                .filter_map(|projection| Some(("projections", projection.part()?))),
         );
         for (field, part) in references {
-            if !tag.parts().iter().any(|declared| declared.name == part.0) {
+            if !tag.parts().iter().any(|declared| declared.name() == part.0) {
                 return fail(
                     Span::default(),
                     format!(
@@ -123,10 +132,14 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
                 );
             }
         }
-        for part in tag.parts().iter().filter(|part| part.paired_key.is_some()) {
-            let counterpart = part.paired_key.unwrap_or_default();
-            if counterpart == part.name
-                || ![part.name, counterpart]
+        for part in tag
+            .parts()
+            .iter()
+            .filter(|part| part.paired_key().is_some())
+        {
+            let counterpart = part.paired_key().unwrap_or_default();
+            if counterpart == part.name()
+                || ![part.name(), counterpart]
                     .into_iter()
                     .all(|name| metadata.keyed_parts.iter().any(|part| part.0 == name))
             {
@@ -134,7 +147,8 @@ pub(super) fn validate_control_descriptors(tags: &[TagSpec]) -> Parsed<()> {
                     Span::default(),
                     format!(
                         "`{}` has invalid keyed-part pairing `{}` / `{counterpart}`",
-                        tag.tag, part.name
+                        tag.tag,
+                        part.name()
                     ),
                 );
             }

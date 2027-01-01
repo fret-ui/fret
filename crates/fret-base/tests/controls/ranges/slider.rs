@@ -503,9 +503,9 @@ export component Orrery() {
             .contains("E205: invalid @wire cardinality for Slider::Thumb")
     );
     let error = error.control_attachment().unwrap();
-    assert_eq!(error.part, "thumb");
+    assert_eq!(error.part(), "thumb");
     assert!(matches!(
-        error.kind,
+        error.kind(),
         ControlAttachErrorKind::Missing {
             minimum: 1,
             actual: 0

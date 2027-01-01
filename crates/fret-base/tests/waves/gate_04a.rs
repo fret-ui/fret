@@ -329,9 +329,9 @@ fn invalid_candidates_preserve_the_previous_mount_focus_and_part_index() {
             "{error}"
         );
         let error = error.control_attachment().unwrap();
-        assert_eq!(error.part, part);
+        assert_eq!(error.part(), part);
         assert!(matches!(
-            error.kind,
+            error.kind(),
             ControlAttachErrorKind::Missing {
                 minimum: 1,
                 actual: 0
@@ -363,9 +363,9 @@ fn invalid_candidates_preserve_the_previous_mount_focus_and_part_index() {
             "{error}"
         );
         let error = error.control_attachment().unwrap();
-        assert_eq!(error.part, part);
+        assert_eq!(error.part(), part);
         assert!(matches!(
-            error.kind,
+            error.kind(),
             ControlAttachErrorKind::Duplicate {
                 maximum: 1,
                 actual: 2
@@ -378,7 +378,7 @@ fn invalid_candidates_preserve_the_previous_mount_focus_and_part_index() {
     );
     let error = parse_blueprint(&duplicate).unwrap_err();
     assert!(matches!(
-        error.control_attachment().unwrap().kind,
+        error.control_attachment().unwrap().kind(),
         ControlAttachErrorKind::Duplicate { .. }
     ));
     assert_eq!(ui.tree.len(), tree_len);
@@ -1882,9 +1882,9 @@ fn reload_rejects_a_controller_root_projecting_as_an_outer_part() {
         .unwrap_err()
         .control_attachment()
         .unwrap();
-    assert_eq!((error.tag, error.part), ("tabs", "tab"));
+    assert_eq!((error.tag(), error.part()), ("tabs", "tab"));
     assert_eq!(
-        error.kind,
+        error.kind(),
         ControlAttachErrorKind::ProjectionConflict {
             controller: "toggle"
         }

@@ -563,11 +563,9 @@ fn scoped_and_mixed_page_switches_publish_entering_rows_once() {
         .with_properties(&[PropSpec::new("value", PropType::Bool)])
         .with_parts(&[PartSpec::required("trigger")])
         .with_control_metadata(
-            &[ControlPortSpec {
-                default_prop: None,
-                request_action: None,
-                ..ControlPortSpec::value(PortKind::Bool)
-            }],
+            &[ControlPortSpec::value(PortKind::Bool)
+                .with_default_prop(None)
+                .with_request_action(None)],
             &[],
         );
     let source = format!(

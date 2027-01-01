@@ -67,28 +67,27 @@ pub(crate) fn describe_editors(descriptor: &mut TagDescriptor) {
         ("in_favorites", "Bool"),
         ("editor", "String"),
     ];
-    descriptor.types.push(TypeDescriptor {
-        id: "InspectorFieldRow".into(),
-        codec: "record".into(),
-        fields: required
+    descriptor.types.push(TypeDescriptor::new(
+        "InspectorFieldRow".into(),
+        "record".into(),
+        required
             .into_iter()
             .map(|field| (field, true))
             .chain(ROW_FIELDS.iter().copied().map(|field| (field, false)))
-            .map(|((key, kind), required)| FieldDescriptor {
-                key: key.into(),
-                kind: kind.into(),
-                nullable: !required,
-                required,
-                writable: editable_row_field(key),
+            .map(|((key, kind), required)| {
+                FieldDescriptor::new(key.into(), kind.into())
+                    .with_nullable(!required)
+                    .with_required(required)
+                    .with_writable(editable_row_field(key))
             })
             .collect(),
-    });
+    ));
     if let Some(rows) = descriptor
         .properties
         .iter_mut()
-        .find(|prop| prop.key == "editors")
+        .find(|prop| prop.key() == "editors")
     {
-        rows.kind = "List<InspectorFieldRow>".into();
+        rows.set_kind("List<InspectorFieldRow>".into());
     }
 }
 

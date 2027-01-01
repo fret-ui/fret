@@ -2474,7 +2474,7 @@ impl<'a> Build<'a> {
                 controller
                     .and_then(|tag| crate::schema::registered_tag(&self.mount.bundle.tags, tag))
                     .is_some_and(|spec| {
-                        spec.wire_id() == 0 && spec.parts().iter().any(|part| part.name == *name)
+                        spec.wire_id() == 0 && spec.parts().iter().any(|part| part.name() == *name)
                     })
             })
             .map(|(name, _)| SmolStr::new(name));
@@ -3070,7 +3070,7 @@ impl<'a> Build<'a> {
                 |spec| {
                     spec.parts()
                         .iter()
-                        .any(|part| part.name == name && part.max_count == Some(1))
+                        .any(|part| part.name() == name && part.max_count() == Some(1))
                 },
             )
     }
@@ -4229,10 +4229,10 @@ fn validate_host_properties(
     use fret_loader::*;
 
     for property in spec.properties() {
-        let key = style::property_key(spec.tag, property.name);
+        let key = style::property_key(spec.tag, property.name());
         let error = |missing| BundleError::ControlProperty {
             tag: spec.tag,
-            property: property.name,
+            property: property.name(),
             missing,
             site,
         };
@@ -4244,7 +4244,7 @@ fn validate_host_properties(
         }) {
             unconditional |= prop.guards.is_empty();
             let Some(expected) = spec
-                .authored_property_kind(property.name)
+                .authored_property_kind(property.name())
                 .and_then(crate::schema::PropType::value_kind)
             else {
                 continue;
@@ -4264,12 +4264,12 @@ fn validate_host_properties(
                 _ => None,
             };
             if actual.is_some_and(|kind| kind != expected)
-                || ty == TY_NULL_LITERAL && property.required
+                || ty == TY_NULL_LITERAL && property.required()
             {
                 return Err(error(false));
             }
         }
-        if property.required && !unconditional {
+        if property.required() && !unconditional {
             return Err(error(true));
         }
     }

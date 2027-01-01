@@ -185,19 +185,19 @@ mod descriptor_tests {
             catalog.validate_runtime(tag, "fret-base").unwrap();
             for part in tag.parts() {
                 assert!(
-                    part.name.split('_').all(|word| {
+                    part.name().split('_').all(|word| {
                         !word.is_empty()
                             && word
                                 .bytes()
                                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
                     }) && part
-                        .name
+                        .name()
                         .as_bytes()
                         .first()
                         .is_some_and(u8::is_ascii_lowercase),
                     "{} has a part outside the v1 identifier grammar: {}",
                     tag.tag,
-                    part.name
+                    part.name()
                 );
             }
         }
@@ -207,9 +207,9 @@ mod descriptor_tests {
             palette
                 .properties
                 .iter()
-                .find(|prop| prop.key == "open")
+                .find(|prop| prop.key() == "open")
                 .unwrap()
-                .modes
+                .modes()
                 .contains(&BindingMode::Write)
         );
         for key in ["placement-inset", "backdrop-blur"] {
@@ -217,23 +217,23 @@ mod descriptor_tests {
                 palette
                     .properties
                     .iter()
-                    .find(|prop| prop.key == key)
+                    .find(|prop| prop.key() == key)
                     .unwrap()
-                    .kind,
+                    .kind(),
                 "Length"
             );
         }
         let tree = catalog.get("fret-base", "tree_view").unwrap();
         assert!(
-            matches!(&tree.events.iter().find(|event| event.key == "rename").unwrap().payload, PayloadDescriptor::Value { kind, nullable: false, .. } if kind == "Object")
+            matches!(&tree.events.iter().find(|event| event.key() == "rename").unwrap().payload(), PayloadDescriptor::Value { kind, nullable: false, .. } if kind == "Object")
         );
         let dialog = catalog.get("fret-base", "alert_dialog").unwrap();
         let safe = dialog
             .parts
             .iter()
-            .find(|part| part.id == "safe_action")
+            .find(|part| part.id() == "safe_action")
             .unwrap();
-        assert_eq!(safe.placement, Placement::DescendantOf);
-        assert_eq!(safe.parent.as_deref(), Some("content"));
+        assert_eq!(safe.placement(), Placement::DescendantOf);
+        assert_eq!(safe.parent(), Some("content"));
     }
 }

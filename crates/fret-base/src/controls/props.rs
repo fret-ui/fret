@@ -9,13 +9,13 @@ use fret_data::UiValue;
 use fret_render::Color;
 use smol_str::SmolStr;
 
-pub(crate) const OPEN: crate::ControlPortSpec = crate::ControlPortSpec {
-    phase: fret_data::schema::PortPhase::Presence,
-    name: "open",
-    default_prop: Some("default-open"),
-    request_action: Some("open_change"),
-    kind: crate::PortKind::Bool,
-};
+pub(crate) const OPEN: crate::ControlPortSpec = crate::ControlPortSpec::new(
+    fret_data::schema::PortPhase::Presence,
+    "open",
+    crate::PortKind::Bool,
+)
+.with_default_prop(Some("default-open"))
+.with_request_action(Some("open_change"));
 
 pub(crate) const fn value_props(port: crate::ControlPortSpec) -> [fret_data::schema::PropSpec; 2] {
     port.value_and_default_properties()

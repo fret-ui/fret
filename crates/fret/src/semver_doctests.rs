@@ -228,3 +228,35 @@ mod base {}
 /// let _ = fret::devtools::OverlayToggles { ..Default::default() };
 /// ```
 mod devtools {}
+
+#[cfg(feature = "data")]
+/// Schema tables can be assembled and read during constant evaluation.
+///
+/// ```
+/// use fret::data::schema::{ControlMetadata, ControlPortSpec, PartId, PortKind, PortPhase, PropSpec};
+/// const META: ControlMetadata = ControlMetadata::new().with_focus_owner(Some(PartId("input")));
+/// const PORT: ControlPortSpec = ControlPortSpec::new(PortPhase::Value, "amount", PortKind::Number)
+///     .with_default_prop(Some("initial")).with_request_action(Some("change"));
+/// const PROPS: [PropSpec; 2] = PORT.value_and_default_properties().unwrap();
+/// const DEFAULT_NAME: &str = PROPS[1].name();
+/// assert_eq!(DEFAULT_NAME, "initial");
+/// assert_eq!(META.focus_owner(), Some(PartId("input")));
+/// assert_eq!(ControlMetadata::default(), ControlMetadata::EMPTY);
+/// ```
+///
+/// ```compile_fail,E0639
+/// let _ = fret::data::schema::ControlMetadata { ..Default::default() };
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(spec: fret::data::schema::PartSpec) { let _ = spec.name; }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(field: fret::data::schema::FieldDescriptor) { let _ = field.kind; }
+/// ```
+///
+/// ```compile_fail,E0616
+/// fn read(manifest: fret::data::schema::EngineSchemaManifest) { let _ = manifest.tags; }
+/// ```
+mod data {}

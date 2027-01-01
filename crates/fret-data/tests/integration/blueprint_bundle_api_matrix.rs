@@ -118,13 +118,11 @@ const DIALOG: CustomTagSpec = CustomTagSpec::new("dialog", &[])
     .with_properties(&[PropSpec::new("open", PropType::Bool)])
     .with_parts(&[PartSpec::required("content")])
     .with_control_metadata(
-        &[ControlPortSpec {
-            name: "open",
-            kind: PortKind::Bool,
-            phase: PortPhase::Presence,
-            default_prop: None,
-            request_action: None,
-        }],
+        &[ControlPortSpec::new(
+            PortPhase::Presence,
+            "open",
+            PortKind::Bool,
+        )],
         &[],
     );
 
@@ -135,11 +133,9 @@ const TOGGLE: CustomTagSpec = CustomTagSpec::new("toggle", &[])
     .with_properties(&[PropSpec::new("value", PropType::Bool)])
     .with_parts(&[PartSpec::required("trigger")])
     .with_control_metadata(
-        &[ControlPortSpec {
-            default_prop: None,
-            request_action: None,
-            ..ControlPortSpec::value(PortKind::Bool)
-        }],
+        &[ControlPortSpec::value(PortKind::Bool)
+            .with_default_prop(None)
+            .with_request_action(None)],
         &[],
     );
 

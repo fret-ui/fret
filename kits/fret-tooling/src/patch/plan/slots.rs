@@ -377,7 +377,7 @@ fn canonical(snapshot: &PatchSnapshot, uri: &str, node: &SyntaxNode, name: &str)
             .map_err(|error| PatchError::Ambiguous(error.to_string()))?
         {
             return Ok(canonical_descriptor_property(descriptor, name)
-                .map_or(name, |property| &property.key)
+                .map_or(name, |property| property.key())
                 .into());
         }
     }

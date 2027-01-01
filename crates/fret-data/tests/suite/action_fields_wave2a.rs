@@ -48,10 +48,14 @@ fn descriptor_named_fields_preserve_authored_order() {
     assert_eq!(parsed, reparsed);
     assert_eq!(parsed.try_digest().unwrap(), reparsed.try_digest().unwrap());
     let mut reordered = parsed.clone();
-    let PayloadDescriptor::Fields { fields } = &mut reordered.events[0].payload else {
+    let event = reordered.events.pop().unwrap();
+    let PayloadDescriptor::Fields { fields } = event.payload() else {
         panic!("expected named event fields");
     };
-    fields.reverse();
+    let fields = fields.iter().rev().cloned().collect();
+    reordered
+        .events
+        .push(event.with_payload(PayloadDescriptor::Fields { fields }));
     assert_ne!(
         parsed.try_digest().unwrap(),
         reordered.try_digest().unwrap()

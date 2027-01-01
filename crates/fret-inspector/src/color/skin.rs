@@ -64,34 +64,10 @@ const PROPS: &[CustomPropSpec] = &[
     },
 ];
 const PORTS: &[ControlPortSpec] = &[
-    ControlPortSpec {
-        phase: PortPhase::Value,
-        name: WIDE,
-        kind: PortKind::Value,
-        default_prop: None,
-        request_action: None,
-    },
-    ControlPortSpec {
-        phase: PortPhase::Value,
-        name: VIEW,
-        kind: PortKind::Value,
-        default_prop: None,
-        request_action: None,
-    },
-    ControlPortSpec {
-        phase: PortPhase::Value,
-        name: SWATCHES,
-        kind: PortKind::Value,
-        default_prop: None,
-        request_action: None,
-    },
-    ControlPortSpec {
-        phase: PortPhase::Presence,
-        name: "open",
-        kind: PortKind::Bool,
-        default_prop: None,
-        request_action: None,
-    },
+    ControlPortSpec::new(PortPhase::Value, WIDE, PortKind::Value),
+    ControlPortSpec::new(PortPhase::Value, VIEW, PortKind::Value),
+    ControlPortSpec::new(PortPhase::Value, SWATCHES, PortKind::Value),
+    ControlPortSpec::new(PortPhase::Presence, "open", PortKind::Bool),
 ];
 
 const fn one(name: &'static str) -> PartSpec {
@@ -246,12 +222,12 @@ impl ColorPickerParts {
             if let Some((index, spec)) = Self::SPECS
                 .iter()
                 .enumerate()
-                .find(|(_, spec)| spec.name == part)
+                .find(|(_, spec)| spec.name() == part)
             {
                 let count = &mut counts[index];
                 *count += 1;
-                if spec.max_count.is_some_and(|max| *count > max) {
-                    return Err(ColorSkinError::DuplicatePart(spec.name));
+                if spec.max_count().is_some_and(|max| *count > max) {
+                    return Err(ColorSkinError::DuplicatePart(spec.name()));
                 }
             }
             if let Some(track) = Track::named(part) {
@@ -292,8 +268,8 @@ impl ColorPickerParts {
             }
         }
         for (spec, count) in Self::SPECS.iter().zip(counts) {
-            if count < spec.min_count {
-                return Err(ColorSkinError::MissingPart(spec.name));
+            if count < spec.min_count() {
+                return Err(ColorSkinError::MissingPart(spec.name()));
             }
         }
         let plane = tracks

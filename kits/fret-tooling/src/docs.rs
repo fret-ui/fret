@@ -156,20 +156,22 @@ fn headless_role_docs(
             "Part Contract",
             tag.parts
                 .iter()
-                .filter(|part| part.id == role.name)
+                .filter(|part| part.id() == role.name)
                 .map(|part| {
                     let max = part
-                        .max
+                        .max()
                         .map_or_else(|| "profile limit".into(), |max| max.to_string());
                     let mut text = format!(
                         "`{}` - {:?} - {} to {max}",
-                        part.id, part.placement, part.min
+                        part.id(),
+                        part.placement(),
+                        part.min()
                     );
                     for (label, target) in [
-                        ("parent", &part.parent),
-                        ("required with", &part.required_when),
-                        ("key", &part.key),
-                        ("paired with", &part.pair),
+                        ("parent", part.parent()),
+                        ("required with", part.required_when()),
+                        ("key", part.key()),
+                        ("paired with", part.pair()),
                     ] {
                         if let Some(target) = target {
                             let _ = write!(text, " - {label} `{target}`");
@@ -183,19 +185,23 @@ fn headless_role_docs(
             "Events",
             tag.events
                 .iter()
-                .filter(|event| event.owner == role.name)
-                .map(|event| format!("`{}` - owner `{}`", event.key, event.owner)),
+                .filter(|event| event.owner() == role.name)
+                .map(|event| format!("`{}` - owner `{}`", event.key(), event.owner())),
         );
         section(
             &mut output,
             "Outputs",
             tag.outputs
                 .iter()
-                .filter(|item| item.source == role.name)
+                .filter(|item| item.source() == role.name)
                 .map(|item| {
                     format!(
                         "`{}` - `{}` from `{}` - {:?} - {:?}",
-                        item.key, item.kind, item.source, item.visibility, item.usage
+                        item.key(),
+                        item.kind(),
+                        item.source(),
+                        item.visibility(),
+                        item.usage()
                     )
                 }),
         );
@@ -204,11 +210,14 @@ fn headless_role_docs(
             "Public Parts",
             tag.public_parts
                 .iter()
-                .filter(|item| item.part == role.name)
+                .filter(|item| item.part() == role.name)
                 .map(|item| {
                     format!(
                         "`{}` - `{}` - {:?} - style groups {:?}",
-                        item.key, item.part, item.cardinality, item.style_groups
+                        item.key(),
+                        item.part(),
+                        item.cardinality(),
+                        item.style_groups()
                     )
                 }),
         );
@@ -237,18 +246,18 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         descriptor_properties(tag).map(|property| {
             let mut text = format!(
                 "`{}` - `{}` - {:?}",
-                source_key(&property.key),
+                source_key(property.key()),
                 source_type(property),
-                property.modes
+                property.modes()
             );
-            if property.required {
+            if property.required() {
                 text.push_str(" - required");
             }
-            if property.forward {
+            if property.forward() {
                 text.push_str(" - forwardable");
             }
             let aliases: Vec<_> = property
-                .aliases
+                .aliases()
                 .iter()
                 .map(|alias| source_key(alias))
                 .filter(|alias| canonical_descriptor_property(tag, alias).is_some())
@@ -256,24 +265,24 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
             if !aliases.is_empty() {
                 let _ = write!(text, " - aliases {aliases:?}");
             }
-            if let Some(codec) = &property.codec {
+            if let Some(codec) = property.codec() {
                 let _ = write!(text, " - codec `{codec}`");
             }
-            if let Some(default) = &property.default {
+            if let Some(default) = property.default() {
                 let _ = write!(
                     text,
                     " - default `{}`",
                     serde_json::to_string(default).expect("wire value serializes")
                 );
             }
-            if tag.template_ref_props.contains(&property.key) {
+            if tag.template_ref_props.contains(property.key()) {
                 let _ = write!(
                     text,
                     " - names a template in the declaring module (runtime key `{}`)",
-                    property.key
+                    property.key()
                 );
             }
-            if let Some(docs) = builtin_property_docs(tag, &property.key) {
+            if let Some(docs) = builtin_property_docs(tag, property.key()) {
                 let _ = write!(text, " - {docs}");
             }
             text
@@ -285,13 +294,15 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         tag.ports.iter().map(|port| {
             let mut text = format!(
                 "`{}` - {:?} - property `{}`",
-                port.id, port.phase, port.property
+                port.id(),
+                port.phase(),
+                port.property()
             );
-            if let Some(default) = &port.default {
+            if let Some(default) = port.default() {
                 let _ = write!(text, " - default `{default}`");
             }
-            if let Some(request) = &port.request {
-                let _ = write!(text, " - request `{request}` - commit {:?}", port.commit);
+            if let Some(request) = port.request() {
+                let _ = write!(text, " - request `{request}` - commit {:?}", port.commit());
             }
             text
         }),
@@ -301,17 +312,19 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         "Parts",
         tag.parts.iter().map(|part| {
             let max = part
-                .max
+                .max()
                 .map_or_else(|| "profile limit".into(), |max| max.to_string());
             let mut text = format!(
                 "`{}` - {:?} - {} to {max}",
-                part.id, part.placement, part.min
+                part.id(),
+                part.placement(),
+                part.min()
             );
             for (label, target) in [
-                ("parent", &part.parent),
-                ("required with", &part.required_when),
-                ("key", &part.key),
-                ("paired with", &part.pair),
+                ("parent", part.parent()),
+                ("required with", part.required_when()),
+                ("key", part.key()),
+                ("paired with", part.pair()),
             ] {
                 if let Some(target) = target {
                     let _ = write!(text, " - {label} `{target}`");
@@ -324,7 +337,7 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         &mut output,
         "Events",
         tag.events.iter().map(|event| {
-            let payload = match &event.payload {
+            let payload = match event.payload() {
                 PayloadDescriptor::None {} => "no payload".into(),
                 PayloadDescriptor::Value {
                     kind,
@@ -340,13 +353,13 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
                 PayloadDescriptor::Fields { fields } => fields
                     .iter()
                     .map(|field| {
-                        let nullable = if field.nullable { "?" } else { "" };
-                        format!("`{}: {}{nullable}`", field.name, field.kind)
+                        let nullable = if field.nullable() { "?" } else { "" };
+                        format!("`{}: {}{nullable}`", field.name(), field.kind())
                     })
                     .collect::<Vec<_>>()
                     .join(", "),
             };
-            format!("`{}` - owner `{}` - {payload}", event.key, event.owner)
+            format!("`{}` - owner `{}` - {payload}", event.key(), event.owner())
         }),
     );
     section(
@@ -355,14 +368,20 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         tag.outputs.iter().map(|item| {
             format!(
                 "`{}` - `{}` from `{}` - {:?} - {:?} - {:?}",
-                item.key, item.kind, item.source, item.owner, item.visibility, item.usage
+                item.key(),
+                item.kind(),
+                item.source(),
+                item.owner(),
+                item.visibility(),
+                item.usage()
             )
         }),
     );
     let _ = writeln!(
         output,
         "\n## Focus\n\nOwner `{}` - parked input `{}`",
-        tag.focus.owner, tag.focus.parked_input
+        tag.focus.owner(),
+        tag.focus.parked_input()
     );
     if let Some(part) = &tag.active_descendant {
         let _ = writeln!(output, "\nActive descendant `{part}`");
@@ -373,7 +392,10 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         tag.public_parts.iter().map(|item| {
             format!(
                 "`{}` - `{}` - {:?} - style groups {:?}",
-                item.key, item.part, item.cardinality, item.style_groups
+                item.key(),
+                item.part(),
+                item.cardinality(),
+                item.style_groups()
             )
         }),
     );
@@ -383,7 +405,11 @@ pub fn symbol_docs(tag: &TagDescriptor) -> Result<String, DescriptorError> {
         tag.directives.iter().map(|item| {
             format!(
                 "`@{}` - `{}` - owners {:?} - capabilities {:?} - dependencies {:?}",
-                item.key, item.payload, item.owners, item.capabilities, item.dependencies
+                item.key(),
+                item.payload(),
+                item.owners(),
+                item.capabilities(),
+                item.dependencies()
             )
         }),
     );
@@ -553,11 +579,11 @@ pub fn minimal_skin(tag: &TagDescriptor) -> Result<String, SkinError> {
         .zip(counts)
         .filter(|(part, count)| *count != 0 && !super::parts::is_implicit_root_part(part))
     {
-        match part.placement {
+        match part.placement() {
             Placement::Root if count == 1 && root.is_none() => root = Some(part),
-            Placement::Root => return Err(SkinError::UnsatisfiablePart(part.id.clone())),
+            Placement::Root => return Err(SkinError::UnsatisfiablePart(part.id().to_owned())),
             Placement::DescendantOf => children
-                .entry(part.parent.as_deref().unwrap_or("root"))
+                .entry(part.parent().unwrap_or("root"))
                 .or_default()
                 .push((part, count)),
             _ => children.entry("root").or_default().push((part, count)),
@@ -577,32 +603,32 @@ pub fn minimal_skin(tag: &TagDescriptor) -> Result<String, SkinError> {
         .properties
         .iter()
         .enumerate()
-        .filter(|(_, property)| property.required)
+        .filter(|(_, property)| property.required())
     {
-        let key = source_key(&property.key);
+        let key = source_key(property.key());
         if tag.key == "host_slot" && key == "key" {
             properties.push("key: \"control\"".into());
             continue;
         }
         let input = format!("skin_input_{index}");
-        let fixed = property.modes.contains(&BindingMode::Fixed);
-        let (mode, operator) = if property.modes.contains(&BindingMode::Read) || fixed {
+        let fixed = property.modes().contains(&BindingMode::Fixed);
+        let (mode, operator) = if property.modes().contains(&BindingMode::Read) || fixed {
             ("", ": ")
-        } else if property.modes.contains(&BindingMode::Write) {
+        } else if property.modes().contains(&BindingMode::Write) {
             ("inout ", " <=> ")
         } else {
             return Err(SkinError::InvalidSource(format!(
                 "no binding mode for `{key}`"
             )));
         };
-        if fixed && property.kind == "Object" {
+        if fixed && property.kind() == "Object" {
             properties.push(format!("{key}: {{}}"));
             continue;
         }
-        let ty = input_type(&property.kind, property.nullable);
-        input_types.extend(type_names(&property.kind));
+        let ty = input_type(property.kind(), property.nullable());
+        input_types.extend(type_names(property.kind()));
         let default = if mode.is_empty() {
-            sample_input(&property.kind, property.nullable, tag)
+            sample_input(property.kind(), property.nullable(), tag)
                 .map_or_else(String::new, |value| format!(" = {value}"))
         } else {
             String::new()
@@ -611,17 +637,17 @@ pub fn minimal_skin(tag: &TagDescriptor) -> Result<String, SkinError> {
         properties.push(format!("{key}{operator}{input}"));
     }
     if let Some(port) = presence_port(tag)
-        && !canonical_descriptor_property(tag, &port.property)
-            .is_some_and(|property| property.required)
+        && !canonical_descriptor_property(tag, port.property())
+            .is_some_and(|property| property.required())
         && let Some(property) =
-            canonical_descriptor_property(tag, port.default.as_deref().unwrap_or(&port.property))
-        && !property.required
-        && property.modes.contains(&BindingMode::Fixed)
+            canonical_descriptor_property(tag, port.default().unwrap_or(port.property()))
+        && !property.required()
+        && property.modes().contains(&BindingMode::Fixed)
     {
-        properties.push(format!("{}: true", source_key(&property.key)));
+        properties.push(format!("{}: true", source_key(property.key())));
     }
-    if let Some(key) = root.and_then(|part| part.key.as_deref())
-        && !canonical_descriptor_property(tag, key).is_some_and(|property| property.required)
+    if let Some(key) = root.and_then(|part| part.key())
+        && !canonical_descriptor_property(tag, key).is_some_and(|property| property.required())
     {
         properties.push(part_key(tag, tag, key, 0)?);
     }
@@ -636,15 +662,15 @@ pub fn minimal_skin(tag: &TagDescriptor) -> Result<String, SkinError> {
         let _ = write!(output, "({})", properties.join(", "));
     }
     if let Some(part) = root {
-        let _ = write!(output, " as part {}", source_key(&part.id));
+        let _ = write!(output, " as part {}", source_key(part.id()));
     }
     if children.is_empty() {
         output.push_str("\n}\n");
     } else {
         output.push_str(" {\n");
         write_parts(&mut output, tag, child_tag, &children, "root", 2)?;
-        if let Some(part) = root.filter(|part| part.id != "root") {
-            write_parts(&mut output, tag, child_tag, &children, &part.id, 2)?;
+        if let Some(part) = root.filter(|part| part.id() != "root") {
+            write_parts(&mut output, tag, child_tag, &children, part.id(), 2)?;
         }
         output.push_str("    }\n}\n");
     }
@@ -681,8 +707,8 @@ fn skin_catalog(tag: &TagDescriptor) -> Result<Cow<'static, DescriptorCatalog>, 
 pub(crate) fn source_type(property: &PropertyDescriptor) -> String {
     format!(
         "{}{}",
-        property.kind,
-        if property.nullable { "?" } else { "" }
+        property.kind(),
+        if property.nullable() { "?" } else { "" }
     )
 }
 
@@ -714,7 +740,7 @@ fn sample_input(kind: &str, nullable: bool, tag: &TagDescriptor) -> Option<&'sta
         _ if tag
             .types
             .iter()
-            .any(|record| record.id == kind && record.codec == "record") =>
+            .any(|record| record.id() == kind && record.codec() == "record") =>
         {
             "{}"
         }
@@ -734,13 +760,11 @@ fn write_input_types<'a>(
 ) {
     let mut records = BTreeSet::new();
     while let Some(record) = tag.types.iter().find(|record| {
-        record.codec == "record"
-            && names.contains(record.id.as_str())
-            && !records.contains(record.id.as_str())
+        record.codec() == "record" && names.contains(record.id()) && !records.contains(record.id())
     }) {
-        records.insert(record.id.as_str());
-        for field in &record.fields {
-            names.extend(type_names(&field.kind));
+        records.insert(record.id());
+        for field in record.fields() {
+            names.extend(type_names(field.kind()));
         }
     }
     if names.contains("Object") {
@@ -752,15 +776,15 @@ fn write_input_types<'a>(
     for record in tag
         .types
         .iter()
-        .filter(|record| records.contains(record.id.as_str()))
+        .filter(|record| records.contains(record.id()))
     {
-        let _ = writeln!(output, "struct {} {{", record.id);
-        for field in &record.fields {
-            let nullable = field.nullable || !field.required;
-            let name = source_key(&field.key);
-            let ty = input_type(&field.kind, nullable);
+        let _ = writeln!(output, "struct {} {{", record.id());
+        for field in record.fields() {
+            let nullable = field.nullable() || !field.required();
+            let name = source_key(field.key());
+            let ty = input_type(field.kind(), nullable);
             let _ = write!(output, "    {name}: {ty}");
-            if let Some(default) = sample_input(&field.kind, nullable, tag) {
+            if let Some(default) = sample_input(field.kind(), nullable, tag) {
                 let _ = write!(output, " = {default}");
             }
             output.push('\n');
@@ -796,31 +820,31 @@ fn write_parts(
                 ));
             }
             let _ = write!(output, "{indent}{}", child_tag.key);
-            if let Some(key) = &part.key {
+            if let Some(key) = part.key() {
                 let _ = write!(output, "({})", part_key(tag, child_tag, key, occurrence)?);
             }
             if tag.package == "fret-base" {
                 let controller = fret_compiler::hir::wire_table::CONTROLLERS
                     .iter()
                     .find(|c| c.tag == tag.key)
-                    .ok_or_else(|| SkinError::UnsatisfiablePart(part.id.clone()))?;
+                    .ok_or_else(|| SkinError::UnsatisfiablePart(part.id().to_owned()))?;
                 let role = controller
                     .roles
                     .iter()
-                    .find(|r| r.name == source_key(&part.id))
-                    .ok_or_else(|| SkinError::UnsatisfiablePart(part.id.clone()))?;
+                    .find(|r| r.name == source_key(part.id()))
+                    .ok_or_else(|| SkinError::UnsatisfiablePart(part.id().to_owned()))?;
                 let _ = write!(
                     output,
                     " @wire(headless::{}::{})",
                     controller.name, role.nominal
                 );
             } else {
-                let _ = write!(output, " as part {}", source_key(&part.id));
+                let _ = write!(output, " as part {}", source_key(part.id()));
             }
-            let has_children = occurrence == 0 && children.contains_key(part.id.as_str());
+            let has_children = occurrence == 0 && children.contains_key(part.id());
             if has_children {
                 output.push_str(" {\n");
-                write_parts(output, tag, child_tag, children, &part.id, depth + 1)?;
+                write_parts(output, tag, child_tag, children, part.id(), depth + 1)?;
                 let _ = writeln!(output, "{indent}}}");
             } else {
                 output.push('\n');
@@ -845,7 +869,7 @@ fn part_key(
     let expected = canonical_descriptor_property(tag, key).ok_or_else(error)?;
     let property = canonical_descriptor_property(owner, key)
         .or_else(|| canonical_descriptor_property(owner, &source_key(key)))
-        .filter(|property| property.modes.contains(&BindingMode::Fixed))
+        .filter(|property| property.modes().contains(&BindingMode::Fixed))
         .ok_or_else(error)?;
     let supports = |kind: &str, literal: &str| match kind {
         "RowKey" | "Any" | "Value" => true,
@@ -855,7 +879,7 @@ fn part_key(
     };
     let literal = ["String", "u64", "Int"]
         .into_iter()
-        .find(|literal| supports(&expected.kind, literal) && supports(&property.kind, literal))
+        .find(|literal| supports(expected.kind(), literal) && supports(property.kind(), literal))
         .ok_or_else(error)?;
     let value = match literal {
         "String" => format!("\"part-{occurrence}\""),

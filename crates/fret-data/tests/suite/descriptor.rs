@@ -89,13 +89,12 @@ const BADGE_TAG: CustomTagSpec = CustomTagSpec::new("badge", &[])
             .try_descriptor("test-controls", 1, "test-controls.badge")
             .unwrap();
         descriptor.positional = Some("caption".into());
-        descriptor
+        let caption = descriptor
             .properties
             .iter_mut()
-            .find(|prop| prop.key == "caption")
-            .unwrap()
-            .aliases
-            .insert("title".into());
+            .find(|prop| prop.key() == "caption")
+            .unwrap();
+        *caption = caption.clone().with_aliases(["title".into()].into());
         descriptor
     });
 
@@ -282,13 +281,10 @@ const RUNTIME_TAG: CustomTagSpec = CustomTagSpec::new("Scrubber", &[])
     .with_parts(&[PartSpec::required("track").with_max_count(1)])
     .with_properties(&[PropSpec::new("visible", PropType::Bool)])
     .with_control_metadata(
-        &[ControlPortSpec {
-            name: "visible",
-            kind: PortKind::Bool,
-            phase: PortPhase::Presence,
-            default_prop: None,
-            request_action: Some("visibility_change"),
-        }],
+        &[
+            ControlPortSpec::new(PortPhase::Presence, "visible", PortKind::Bool)
+                .with_request_action(Some("visibility_change")),
+        ],
         &[],
     )
     .with_port_commit_policies(&[("visible", &[CommitPolicy::Blur, CommitPolicy::Change])]);
@@ -357,7 +353,7 @@ export component Main() {
 #[test]
 fn frozen_scrubber_descriptor_round_trips_and_pins_behavior_digest() {
     let descriptor = load(SCRUBBER).unwrap();
-    assert_eq!(descriptor.ports[0].phase, PortPhase::Presence);
+    assert_eq!(descriptor.ports[0].phase(), PortPhase::Presence);
     assert_eq!(
         descriptor.try_digest().unwrap(),
         "3765d693ddfe34774091efac5d3953eaf743fbfcedabd669d5f9aa036589fb5f"
@@ -489,12 +485,15 @@ fn effective_properties_drive_root_grants_and_outputs() {
     let descriptor = locked_a();
     validate_descriptor(&descriptor).unwrap();
     assert_eq!(
-        descriptor.effective_property("bg").unwrap().key,
+        descriptor.effective_property("bg").unwrap().key(),
         "background"
     );
     assert_eq!(
-        descriptor.effective_property("font-size").unwrap().effects,
-        [PropertyEffect::Layout, PropertyEffect::Paint].into()
+        descriptor
+            .effective_property("font-size")
+            .unwrap()
+            .effects(),
+        &[PropertyEffect::Layout, PropertyEffect::Paint].into()
     );
     assert_eq!(
         resolve_property_effects("box", "pointer-filter", &[]),
@@ -525,8 +524,8 @@ fn effective_properties_drive_root_grants_and_outputs() {
         &[RUNTIME_TAG.with_authoring_descriptor(locked_a)],
     )
     .unwrap();
-    assert_eq!(output.kind, "Bool");
-    assert_eq!(output.usage, OutputUse::Value);
+    assert_eq!(output.kind(), "Bool");
+    assert_eq!(output.usage(), OutputUse::Value);
 }
 
 #[test]
@@ -538,30 +537,32 @@ fn manifest_pins_the_canonical_registry_and_rejects_unordered_tags() {
     let manifest = EngineSchemaManifest::from_catalog(
         2,
         &catalog,
-        EngineRegistryPins {
-            intrinsics: "1".repeat(64),
-            codecs: "2".repeat(64),
-            directives: "3".repeat(64),
-            capabilities: "4".repeat(64),
-            reflection: "5".repeat(64),
-        },
+        EngineRegistryPins::new(
+            "1".repeat(64),
+            "2".repeat(64),
+            "3".repeat(64),
+            "4".repeat(64),
+            "5".repeat(64),
+        ),
     )
     .unwrap();
     assert_eq!(
-        manifest.tags[0].descriptor,
+        manifest.tags()[0].descriptor(),
         locked_a().try_digest().unwrap()
     );
     assert_eq!(
-        manifest.tags[1].descriptor,
+        manifest.tags()[1].descriptor(),
         locked_b().try_digest().unwrap()
     );
     let pinned = manifest.try_digest().unwrap();
     let canonical = manifest.try_canonical_json().unwrap();
-    let mut decoded = EngineSchemaManifest::from_json(&canonical).unwrap();
+    let decoded = EngineSchemaManifest::from_json(&canonical).unwrap();
     assert_eq!(decoded.try_digest().unwrap(), pinned);
-    decoded.engine_contract += 1;
+    let revision = decoded.engine_contract() + 1;
+    let decoded = decoded.with_engine_contract(revision);
     assert_ne!(decoded.try_digest().unwrap(), pinned);
-    decoded.tags.reverse();
+    let reversed = decoded.tags().iter().rev().cloned().collect();
+    let decoded = decoded.with_tags(reversed);
     assert!(EngineSchemaManifest::from_json(&decoded.try_canonical_json().unwrap()).is_err());
     assert!(
         EngineSchemaManifest::from_json(&canonical.replace(
@@ -581,7 +582,7 @@ fn validates_uniform_layout_variants_and_two_axis_adapter_resource_contracts() {
         .replace(r#""adapters":[]"#, r#""adapters":[{"id":"cells","viewport":"track","topology":"bounded","dimensions":2,"capacity":32,"reset":"reset","lease":"lease","cell_type":"Int","writable_fields":[]}]"#)
         .replace(r#""material_uniforms":[]"#, r#""material_uniforms":[{"name":"color","type":"vec4","semantic":"linear-rgba","offset":0,"required":false,"default":[0,0,2,1]},{"name":"mask","type":"u32","offset":16,"required":false,"default":4294967295}]"#);
     let descriptor = load(&source).unwrap();
-    assert_eq!(descriptor.adapters[0].cell_type.as_deref(), Some("Int"));
+    assert_eq!(descriptor.adapters[0].cell_type(), Some("Int"));
     assert!(descriptor.adapters[0].admit_axes(8, 4, 1, 2));
     assert!(!descriptor.adapters[0].admit_axes(8, 4, 1, 5));
     assert!(!descriptor.adapters[0].admit_axes(u32::MAX, 4, 1, 2));
@@ -621,17 +622,21 @@ fn projected_part_roles_and_routes_are_declared() {
             .try_descriptor("third-party", 1, tag)
             .unwrap();
         let anchor = descriptor.part("anchor").unwrap();
-        assert_eq!(anchor.role, PartRole::Decorator);
+        assert_eq!(anchor.role(), PartRole::Decorator);
         assert_eq!(
-            anchor.routes.iter().map(String::as_str).collect::<Vec<_>>(),
+            anchor
+                .routes()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             ["context"]
         );
         let default = CustomTagSpec::new(tag, &[])
             .with_parts(const { &[PartSpec::required("trigger")] })
             .try_descriptor("fret-base", 1, tag)
             .unwrap();
-        assert_eq!(default.part("trigger").unwrap().role, PartRole::Primary);
-        assert!(default.part("trigger").unwrap().routes.is_empty());
+        assert_eq!(default.part("trigger").unwrap().role(), PartRole::Primary);
+        assert!(default.part("trigger").unwrap().routes().is_empty());
     }
 }
 
@@ -648,31 +653,25 @@ fn direct_descriptor_serialization_errors_cannot_become_digest_pins() {
 
 #[test]
 fn port_without_default_only_projects_the_live_property() {
-    let mut port = ControlPortSpec::value(PortKind::Bool);
-    port.default_prop = None;
+    let port = ControlPortSpec::value(PortKind::Bool).with_default_prop(None);
     let properties: Vec<_> = port.value_properties().collect();
     assert_eq!(properties.len(), 1);
-    assert_eq!(properties[0].name, "value");
+    assert_eq!(properties[0].name(), "value");
 }
 
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn out_of_range_part_cardinality_is_rejected_during_projection() {
     const LIMIT: usize = u32::MAX as usize;
-    const MIN_OVERFLOW: &[PartSpec] = &[PartSpec {
-        min_count: LIMIT + 1,
-        max_count: Some(LIMIT),
-        ..PartSpec::optional("track")
-    }];
-    const MAX_OVERFLOW: &[PartSpec] = &[PartSpec {
-        max_count: Some(LIMIT + 1),
-        ..PartSpec::optional("track")
-    }];
+    const MIN_OVERFLOW: &[PartSpec] = &[PartSpec::optional("track")
+        .with_min_count(LIMIT + 1)
+        .with_max_count(LIMIT)];
+    const MAX_OVERFLOW: &[PartSpec] = &[PartSpec::optional("track").with_max_count(LIMIT + 1)];
     for parts in [MIN_OVERFLOW, MAX_OVERFLOW] {
         let tag = CustomTagSpec::new("scrubber", &[]).with_parts(parts);
         let error = tag
             .try_descriptor("timeline", 1, "timeline.scrubber")
             .unwrap_err();
-        assert!(error.0.contains("part `track` count exceeds u32"));
+        assert!(error.message().contains("part `track` count exceeds u32"));
     }
 }

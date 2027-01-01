@@ -71,13 +71,11 @@ pub const ASSET_PICKER_TAG: CustomTagSpec = CustomTagSpec::new(
     PartSpec::optional(DROP_TARGET).with_max_count(1),
 ])
 .with_control_metadata(
-    &[ControlPortSpec {
-        phase: fret_data::schema::PortPhase::Value,
-        name: MODEL,
-        kind: PortKind::Value,
-        default_prop: None,
-        request_action: None,
-    }],
+    &[ControlPortSpec::new(
+        fret_data::schema::PortPhase::Value,
+        MODEL,
+        PortKind::Value,
+    )],
     &[],
 );
 

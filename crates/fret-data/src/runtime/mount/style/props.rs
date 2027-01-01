@@ -502,8 +502,9 @@ impl Projection<'_> {
                 let owned_by_controller = node.captures_control_properties()
                     && crate::schema::registered_tag(&input.mount.bundle.tags, &node.tag)
                         .is_some_and(|spec| {
-                            spec.properties()
-                                .any(|prop| property_matches(&node.tag, prop.name, "heading_level"))
+                            spec.properties().any(|prop| {
+                                property_matches(&node.tag, prop.name(), "heading_level")
+                            })
                         });
                 if !owned_by_controller {
                     self.semantics.level = Some(

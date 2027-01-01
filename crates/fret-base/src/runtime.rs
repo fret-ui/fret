@@ -1774,7 +1774,7 @@ impl BaseRuntime {
             control.has_value_output = control
                 .spec
                 .value_port()
-                .is_some_and(|port| mount.has_controller_output(root, port.name));
+                .is_some_and(|port| mount.has_controller_output(root, port.name()));
             if let Behavior::Carousel(carousel) = &mut control.behavior {
                 carousel.set_meta_output_mask(
                     mount.has_controller_output(root, carousel::PAGE_COUNT),
@@ -1800,14 +1800,14 @@ impl BaseRuntime {
                 .spec
                 .ports
                 .iter()
-                .filter(|port| port.kind == crate::PortKind::Action)
+                .filter(|port| port.kind() == crate::PortKind::Action)
             {
-                let event = EventKind::named(port.name);
+                let event = EventKind::named(port.name());
                 control.actions.extend(
                     std::iter::once(root)
                         .chain(control.parts.iter().map(|part| part.node))
                         .filter_map(|node| {
-                            Some(((port.name, node), mount.event_route(tree, node, &event)?))
+                            Some(((port.name(), node), mount.event_route(tree, node, &event)?))
                         }),
                 );
             }
@@ -1833,13 +1833,13 @@ impl BaseRuntime {
                         }
                         value
                     };
-                    if let Some(coercion) = coercions.clone().find(|entry| entry.runtime == prop)
-                        && let Some(value) = active(coercion.property)
+                    if let Some(coercion) = coercions.clone().find(|entry| entry.runtime() == prop)
+                        && let Some(value) = active(coercion.property())
                     {
                         use fret_core::layout::Length;
                         use fret_data::schema::PropertyCoercion;
 
-                        let value = match (coercion.conversion, value) {
+                        let value = match (coercion.conversion(), value) {
                             (PropertyCoercion::LengthPxToF64, UiValue::Length(Length::Px(px))) => {
                                 UiValue::F64(f64::from(px))
                             }
@@ -2250,7 +2250,8 @@ impl BaseRuntime {
                 .get(previous.owner.control)
                 .is_some_and(|control| {
                     control.spec.parts.iter().any(|part| {
-                        part.id() == previous.owner.part && part.to_part_spec().max_count == Some(1)
+                        part.id() == previous.owner.part
+                            && part.to_part_spec().max_count() == Some(1)
                     })
                 });
             let current = added.iter().position(|added| {

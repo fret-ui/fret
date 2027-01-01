@@ -110,13 +110,12 @@ const ROW_STATUS: &[&str] = &[
 ];
 const OPEN: P = P::OPEN.union(P::INVALID).union(P::READ_ONLY);
 const VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Value);
-const VISIBILITY: ControlPortSpec = ControlPortSpec {
-    name: "open",
-    kind: PortKind::Bool,
-    phase: fret_data::schema::PortPhase::Presence,
-    default_prop: None,
-    request_action: Some("open_change"),
-};
+const VISIBILITY: ControlPortSpec = ControlPortSpec::new(
+    fret_data::schema::PortPhase::Presence,
+    "open",
+    PortKind::Bool,
+)
+.with_request_action(Some("open_change"));
 const OPTION_PART: ControlPartSpec = ControlPartSpec::new(OPTION.0, Count::ZeroOrMore);
 const GROUP_PART: ControlPartSpec = ControlPartSpec::new(GROUP.0, Count::ZeroOrMore);
 const GROUP_LABEL_PART: ControlPartSpec = ControlPartSpec::new(GROUP_LABEL.0, Count::ZeroOrMore);
@@ -219,13 +218,13 @@ const RESULTS_REVISION: PropSpec = PropSpec::new("results-revision", PropType::A
 const LOADING_PROP: PropSpec = PropSpec::new("loading", PropType::Bool);
 const ERROR_PROP: PropSpec = PropSpec::new("error", PropType::Bool);
 const LOCAL_FILTER_PROP: PropSpec = PropSpec::new("local-filter", PropType::Bool);
-const QUERY: ControlPortSpec = ControlPortSpec {
-    name: "query",
-    kind: PortKind::String,
-    phase: fret_data::schema::PortPhase::Value,
-    default_prop: Some("default-query"),
-    request_action: Some("query_change"),
-};
+const QUERY: ControlPortSpec = ControlPortSpec::new(
+    fret_data::schema::PortPhase::Value,
+    "query",
+    PortKind::String,
+)
+.with_default_prop(Some("default-query"))
+.with_request_action(Some("query_change"));
 const QUERY_PROP: PropSpec = value_props(QUERY)[0];
 const RESULTS_HEIGHT: PropSpec = PropSpec::new("results-height", PropType::Scalar);
 const EDITOR_PROPERTIES: [PropSpec; 9] = [

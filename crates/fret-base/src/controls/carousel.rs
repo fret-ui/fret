@@ -58,11 +58,9 @@ const PARTS: [ControlPartSpec; 9] = [
     ControlPartSpec::new(STATUS.0, Count::ZeroOrOne),
     ControlPartSpec::new(AUTOPLAY_TOGGLE.0, Count::ZeroOrOne),
 ];
-const PAGE: ControlPortSpec = ControlPortSpec {
-    name: "page",
-    default_prop: Some("default-page"),
-    ..ControlPortSpec::value(PortKind::Value)
-};
+const PAGE: ControlPortSpec = ControlPortSpec::value(PortKind::Value)
+    .with_name("page")
+    .with_default_prop(Some("default-page"));
 const ROOT_ATTRS: &[&str] = &[
     "data-orientation",
     "data-autoplay",

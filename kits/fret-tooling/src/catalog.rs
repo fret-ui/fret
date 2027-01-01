@@ -258,17 +258,16 @@ pub(super) fn validate_descriptor(descriptor: &TagDescriptor) -> Result<Vec<u32>
         .properties
         .iter()
         .flat_map(|property| {
-            std::iter::once(property.key.as_str())
-                .chain(property.aliases.iter().map(String::as_str))
+            std::iter::once(property.key()).chain(property.aliases().iter().map(String::as_str))
         })
-        .chain(descriptor.parts.iter().map(|part| part.id.as_str()))
-        .chain(descriptor.outputs.iter().map(|output| output.key.as_str()))
-        .chain(descriptor.public_parts.iter().map(|part| part.key.as_str()))
+        .chain(descriptor.parts.iter().map(|part| part.id()))
+        .chain(descriptor.outputs.iter().map(|output| output.key()))
+        .chain(descriptor.public_parts.iter().map(|part| part.key()))
         .chain(
             descriptor
                 .directives
                 .iter()
-                .map(|directive| directive.key.as_str()),
+                .map(|directive| directive.key()),
         );
     for key in keys {
         // Runtime descriptors carry some hyphenated keys. Their v1 source
@@ -278,10 +277,10 @@ pub(super) fn validate_descriptor(descriptor: &TagDescriptor) -> Result<Vec<u32>
         }
     }
     for output in &descriptor.outputs {
-        if output.usage == OutputUse::PresenceBit && output.kind != "Bool" {
+        if output.usage() == OutputUse::PresenceBit && output.kind() != "Bool" {
             return Err(invalid(format!(
                 "presence-bit output `{}` requires Bool",
-                output.key
+                output.key()
             )));
         }
     }
@@ -290,19 +289,19 @@ pub(super) fn validate_descriptor(descriptor: &TagDescriptor) -> Result<Vec<u32>
         .parts
         .iter()
         .enumerate()
-        .map(|(index, part)| (part.id.as_str(), index))
+        .map(|(index, part)| (part.id(), index))
         .collect();
     if descriptor
         .parts
         .iter()
-        .filter(|part| part.placement == Placement::Root)
+        .filter(|part| part.placement() == Placement::Root)
         .count()
         > 1
         || descriptor.parts.iter().any(|part| {
-            if part.placement == Placement::Root {
-                part.min > 1 || part.max.is_some_and(|max| max > 1)
+            if part.placement() == Placement::Root {
+                part.min() > 1 || part.max().is_some_and(|max| max > 1)
             } else {
-                part.id == "root"
+                part.id() == "root"
             }
         })
     {
@@ -314,24 +313,26 @@ pub(super) fn validate_descriptor(descriptor: &TagDescriptor) -> Result<Vec<u32>
         let mut current = Some(index);
         while let Some(ancestor) = current.filter(|ancestor| !visited.contains(ancestor)) {
             if !ancestors.insert(ancestor) {
-                return Err(invalid(format!("cyclic part placement for `{}`", part.id)));
+                return Err(invalid(format!(
+                    "cyclic part placement for `{}`",
+                    part.id()
+                )));
             }
             current = descriptor.parts[ancestor]
-                .parent
-                .as_deref()
+                .parent()
                 .and_then(|parent| parts.get(parent).copied());
         }
         visited.append(&mut ancestors);
     }
     let counts = minimum_part_counts(descriptor, &parts)?;
     for public in &descriptor.public_parts {
-        if public.cardinality == PublicCardinality::One
-            && let Some(&index) = parts.get(public.part.as_str())
-            && (descriptor.parts[index].required_when.is_some() || counts[index] != 1)
+        if public.cardinality() == PublicCardinality::One
+            && let Some(&index) = parts.get(public.part())
+            && (descriptor.parts[index].required_when().is_some() || counts[index] != 1)
         {
             return Err(invalid(format!(
                 "public part `{}` requires an unconditional private part",
-                public.key
+                public.key()
             )));
         }
     }
@@ -363,23 +364,21 @@ fn minimum_part_counts(
     let mut counts = vec![0; descriptor.parts.len()];
     for (index, part) in descriptor.parts.iter().enumerate() {
         if let Some(&condition) = part
-            .required_when
-            .as_deref()
+            .required_when()
             .filter(|key| *key != "root")
             .and_then(|key| indices.get(key))
         {
-            edges[condition].push(Requirement::Present(index, part.min));
-        } else if part.min > 0 {
-            counts[index] = part.min;
+            edges[condition].push(Requirement::Present(index, part.min()));
+        } else if part.min() > 0 {
+            counts[index] = part.min();
             pending.push(index);
         }
-        if let Some(&pair) = part.pair.as_deref().and_then(|key| indices.get(key)) {
+        if let Some(&pair) = part.pair().and_then(|key| indices.get(key)) {
             edges[index].push(Requirement::SameCount(pair));
         }
-        if part.placement == Placement::DescendantOf
+        if part.placement() == Placement::DescendantOf
             && let Some(&parent) = part
-                .parent
-                .as_deref()
+                .parent()
                 .filter(|key| *key != "root")
                 .and_then(|key| indices.get(key))
         {
@@ -399,11 +398,12 @@ fn minimum_part_counts(
         }
     }
     for (part, &count) in descriptor.parts.iter().zip(&counts) {
-        if part.max.is_some_and(|max| count > max) || part.placement == Placement::Root && count > 1
+        if part.max().is_some_and(|max| count > max)
+            || part.placement() == Placement::Root && count > 1
         {
             return Err(invalid(format!(
                 "unsatisfiable part cardinality for `{}`",
-                part.id
+                part.id()
             )));
         }
     }
@@ -411,7 +411,7 @@ fn minimum_part_counts(
 }
 
 fn invalid(message: impl Into<String>) -> DescriptorError {
-    DescriptorError(message.into())
+    DescriptorError::new(message.into())
 }
 
 fn json<T: serde::de::DeserializeOwned>(source: &str) -> Result<T, DescriptorError> {
@@ -681,15 +681,15 @@ pub fn descriptor_properties<'a>(
     let declared = tag
         .properties
         .iter()
-        .filter(move |property| admits(&property.key));
+        .filter(move |property| admits(property.key()));
     let common: &'a [PropertyDescriptor] = general_descriptor_properties();
     let element: &'a [PropertyDescriptor] = native.map_or(&[], element_descriptor_properties);
     let inherited = common.iter().chain(element).filter(move |property| {
-        admits(&property.key)
+        admits(property.key())
             && !tag
                 .properties
                 .iter()
-                .any(|declared| matches_source_key(&declared.key, &property.key))
+                .any(|declared| matches_source_key(declared.key(), property.key()))
     });
     declared.chain(inherited)
 }
@@ -702,9 +702,9 @@ pub fn canonical_descriptor_property<'a>(
     let native = native_tag(tag);
     admits_property(tag, native, name).then_some(())?;
     descriptor_properties(tag).find(|property| {
-        matches_source_key(&property.key, name)
+        matches_source_key(property.key(), name)
             || property
-                .aliases
+                .aliases()
                 .iter()
                 .any(|alias| matches_source_key(alias, name))
     })
@@ -746,7 +746,7 @@ fn standard_own_properties() -> &'static BTreeMap<(String, String), BTreeSet<Str
                     try_authoring_descriptor(spec).expect("valid standard tag projection");
                 let keys = spec
                     .properties()
-                    .map(|property| source_property_key(property.name))
+                    .map(|property| source_property_key(property.name()))
                     .collect();
                 ((descriptor.package, descriptor.key), keys)
             })
@@ -813,27 +813,21 @@ fn authoring_property(tag: &TagDescriptor, name: &str) -> PropertyDescriptor {
         "icon" | "path" if tag.key == "icon" => "icon-path",
         _ => canonical_property(&tag.key, &runtime),
     };
-    let mut property = tag
+    let property = tag
         .properties
         .iter()
-        .find(|property| property.key == runtime)
+        .find(|property| property.key() == runtime)
         .cloned()
-        .unwrap_or_else(|| PropertyDescriptor {
-            key: name.into(),
-            kind: "Value".into(),
-            nullable: false,
-            modes: [BindingMode::Fixed, BindingMode::Read].into(),
-            forward: false,
-            port: None,
-            aliases: BTreeSet::new(),
-            codec: None,
-            required: false,
-            default: None,
-            effects: [PropertyEffect::Control].into(),
+        .map(|property| property.with_key(name.into()).with_aliases(BTreeSet::new()))
+        .unwrap_or_else(|| {
+            PropertyDescriptor::new(
+                name.into(),
+                "Value".into(),
+                [BindingMode::Fixed, BindingMode::Read].into(),
+                [PropertyEffect::Control].into(),
+            )
         });
-    property.key = name.into();
-    property.aliases.clear();
-    property.kind = match name {
+    let kind = match name {
         "w" | "h" | "size" | "len" => "Size",
         "line_height" => "RatioScale",
         "a11y" | "a11y_label" | "a11y_role" => "String",
@@ -841,16 +835,15 @@ fn authoring_property(tag: &TagDescriptor, name: &str) -> PropertyDescriptor {
         "text" | "content" if tag.key == "text" => "String",
         "rich" | "rich_text" | "text" | "content" if tag.key == "rich_text" => "RichText",
         _ => return property,
-    }
-    .into();
-    property
+    };
+    property.with_kind(kind.into())
 }
 
 /// Find the Presence port independently of the spelling of its property or ID.
 pub fn presence_port(tag: &TagDescriptor) -> Option<&PortDescriptor> {
     tag.ports
         .iter()
-        .find(|port| port.phase == PortPhase::Presence)
+        .find(|port| port.phase() == PortPhase::Presence)
 }
 
 #[cfg(test)]
@@ -879,7 +872,7 @@ mod authoring_properties_tests {
                 );
                 assert!(
                     !descriptor_properties(tag)
-                        .any(|entry| source_property_key(&entry.key) == property),
+                        .any(|entry| source_property_key(entry.key()) == property),
                     "{}: {property}",
                     tag.key
                 );
@@ -893,7 +886,7 @@ mod authoring_properties_tests {
         let grid = standard_catalog().get("fret-grid", "data_grid").unwrap();
         assert!(
             descriptor_properties(grid)
-                .any(|property| source_property_key(&property.key) == "tile_width")
+                .any(|property| source_property_key(property.key()) == "tile_width")
         );
     }
 }

@@ -58,7 +58,7 @@ fn protocol_name_matches(tag: &str, controller: &str) -> bool {
 pub(super) fn projected_part_role(spec: TagSpec, part: &str) -> Option<SemanticsRole> {
     spec.projections()
         .iter()
-        .find_map(|projection| (projection.part?.0 == part).then_some(projection.role))
+        .find_map(|projection| (projection.part()?.0 == part).then_some(projection.role()))
 }
 
 impl MountedBundle {
@@ -106,16 +106,16 @@ struct Site<'a> {
 
 impl Site<'_> {
     fn projects(&self, part: &PartSpec) -> bool {
-        part.role == PartRole::Decorator
+        part.role() == PartRole::Decorator
             && matches!(
                 self.attachment,
                 Some(Attachment::Admitted(route))
-                    if route.is_none_or(|route| part.routes.contains(&route))
+                    if route.is_none_or(|route| part.routes().contains(&route))
             )
     }
 
     fn may_gain_projected_part(&self, part: &PartSpec) -> bool {
-        part.role == PartRole::Decorator && matches!(self.attachment, Some(Attachment::Deferred))
+        part.role() == PartRole::Decorator && matches!(self.attachment, Some(Attachment::Deferred))
     }
 }
 
@@ -162,36 +162,31 @@ impl<'a> Anatomy<'a> {
             for part in spec.parts() {
                 let sites = self
                     .parts
-                    .get(&(root, part.name))
+                    .get(&(root, part.name()))
                     .map_or(&[][..], SmallVec::as_slice);
-                let error = |kind, span| ControlAttachError {
-                    tag: spec.tag,
-                    part: part.name,
-                    kind,
-                    span,
-                };
+                let error = |kind, span| ControlAttachError::new(spec.tag, part.name(), span, kind);
                 let projected = owner.projects(part);
                 let count = sites.len() + usize::from(projected);
-                let required = part.required_when.is_none_or(|name| {
+                let required = part.required_when().is_none_or(|name| {
                     self.parts.contains_key(&(root, name))
                         || spec
                             .parts()
                             .iter()
-                            .any(|companion| companion.name == name && owner.projects(companion))
+                            .any(|companion| companion.name() == name && owner.projects(companion))
                 });
                 if !owner.deferred
                     && required
-                    && count + usize::from(owner.may_gain_projected_part(part)) < part.min_count
+                    && count + usize::from(owner.may_gain_projected_part(part)) < part.min_count()
                 {
                     return Err(error(
                         ControlAttachErrorKind::Missing {
-                            minimum: part.min_count,
+                            minimum: part.min_count(),
                             actual: count,
                         },
                         owner.span,
                     ));
                 }
-                if let Some(maximum) = part.max_count
+                if let Some(maximum) = part.max_count()
                     && count > maximum
                 {
                     return Err(error(
@@ -204,18 +199,18 @@ impl<'a> Anatomy<'a> {
                             .map_or(owner.span, |&site| self.nodes[site].span),
                     ));
                 }
-                if projected && matches!(part.placement, PartPlacement::DescendantOf(_)) {
+                if projected && matches!(part.placement(), PartPlacement::DescendantOf(_)) {
                     return Err(error(
-                        ControlAttachErrorKind::Misplaced(part.placement),
+                        ControlAttachErrorKind::Misplaced(part.placement()),
                         owner.span,
                     ));
                 }
                 for &index in sites {
                     let site = &self.nodes[index];
                     if index == root {
-                        if matches!(part.placement, PartPlacement::DescendantOf(_)) {
+                        if matches!(part.placement(), PartPlacement::DescendantOf(_)) {
                             return Err(error(
-                                ControlAttachErrorKind::Misplaced(part.placement),
+                                ControlAttachErrorKind::Misplaced(part.placement()),
                                 site.span,
                             ));
                         }
@@ -224,8 +219,8 @@ impl<'a> Anatomy<'a> {
                     if let Some(controller) =
                         site.control.filter(|spec| !spec.projections().is_empty())
                         && spec.projections().iter().any(|projection| {
-                            projection.part.is_some_and(|name| name.0 == part.name)
-                                && projection.role != fret_core::semantics::SemanticsRole::Auto
+                            projection.part().is_some_and(|name| name.0 == part.name())
+                                && projection.role() != fret_core::semantics::SemanticsRole::Auto
                         })
                     {
                         return Err(error(
@@ -237,11 +232,11 @@ impl<'a> Anatomy<'a> {
                     }
                     let Some(parent) = site.parent else {
                         return Err(error(
-                            ControlAttachErrorKind::Misplaced(part.placement),
+                            ControlAttachErrorKind::Misplaced(part.placement()),
                             site.span,
                         ));
                     };
-                    let placed = match part.placement {
+                    let placed = match part.placement() {
                         PartPlacement::Descendant => true,
                         PartPlacement::DirectChild => parent == root,
                         PartPlacement::DirectChildOrChildOf(name) => {
@@ -257,7 +252,7 @@ impl<'a> Anatomy<'a> {
                     };
                     if !placed {
                         return Err(error(
-                            ControlAttachErrorKind::Misplaced(part.placement),
+                            ControlAttachErrorKind::Misplaced(part.placement()),
                             site.span,
                         ));
                     }
@@ -276,54 +271,54 @@ impl<'a> Anatomy<'a> {
             let Some(spec) = owner.control else { continue };
             let mut keys = BTreeMap::new();
             for part in spec.parts().iter().filter(|part| {
-                part.paired_key.is_some()
+                part.paired_key().is_some()
                     || spec
                         .parts()
                         .iter()
-                        .any(|other| other.paired_key == Some(part.name))
+                        .any(|other| other.paired_key() == Some(part.name()))
             }) {
                 let mut values = FxHashSet::default();
                 let mut known = true;
-                for &site in self.parts.get(&(root, part.name)).into_iter().flatten() {
+                for &site in self.parts.get(&(root, part.name())).into_iter().flatten() {
                     if let Some(key) = key(site) {
                         if !values.insert(key) {
-                            return Err(ControlAttachError {
-                                tag: spec.tag,
-                                part: part.name,
-                                span: self.nodes[site].span,
-                                kind: ControlAttachErrorKind::DuplicateKey,
-                            });
+                            return Err(ControlAttachError::new(
+                                spec.tag,
+                                part.name(),
+                                self.nodes[site].span,
+                                ControlAttachErrorKind::DuplicateKey,
+                            ));
                         }
                     } else if mounted {
-                        return Err(ControlAttachError {
-                            tag: spec.tag,
-                            part: part.name,
-                            span: self.nodes[site].span,
-                            kind: ControlAttachErrorKind::UnmatchedKey {
-                                part: part.paired_key.unwrap_or(part.name),
+                        return Err(ControlAttachError::new(
+                            spec.tag,
+                            part.name(),
+                            self.nodes[site].span,
+                            ControlAttachErrorKind::UnmatchedKey {
+                                part: part.paired_key().unwrap_or(part.name()),
                             },
-                        });
+                        ));
                     } else {
                         known = false;
                     }
                 }
-                keys.insert(part.name, (values, known));
+                keys.insert(part.name(), (values, known));
             }
             for part in spec.parts() {
-                let Some(other) = part.paired_key else {
+                let Some(other) = part.paired_key() else {
                     continue;
                 };
-                let (values, _) = &keys[part.name];
+                let (values, _) = &keys[part.name()];
                 let Some((other_keys, other_known)) = keys.get(other) else {
                     continue;
                 };
                 if !owner.deferred && *other_known && !values.is_subset(other_keys) {
-                    return Err(ControlAttachError {
-                        tag: spec.tag,
-                        part: other,
-                        span: owner.span,
-                        kind: ControlAttachErrorKind::UnmatchedKey { part: part.name },
-                    });
+                    return Err(ControlAttachError::new(
+                        spec.tag,
+                        other,
+                        owner.span,
+                        ControlAttachErrorKind::UnmatchedKey { part: part.name() },
+                    ));
                 }
             }
         }
@@ -387,29 +382,35 @@ impl MountedBundle {
                     .unwrap_or(0)
             };
             for part in &descriptor.parts {
-                if part.placement == crate::schema::Placement::Root {
+                if part.placement() == crate::schema::Placement::Root {
                     continue;
                 }
-                let actual = count(&part.id);
+                let actual = count(part.id());
                 let required = part
-                    .required_when
-                    .as_deref()
+                    .required_when()
                     .is_none_or(|dep| dep == "root" || count(dep) > 0);
-                if required && actual < part.min {
-                    return Err(format!("`{}` requires part `{}`", descriptor.key, part.id));
-                }
-                if part.max.is_some_and(|max| actual > max) {
+                if required && actual < part.min() {
                     return Err(format!(
-                        "`{}` has too many `{}` parts",
-                        descriptor.key, part.id
+                        "`{}` requires part `{}`",
+                        descriptor.key,
+                        part.id()
                     ));
                 }
-                if let Some(pair) = part.pair.as_deref()
+                if part.max().is_some_and(|max| actual > max) {
+                    return Err(format!(
+                        "`{}` has too many `{}` parts",
+                        descriptor.key,
+                        part.id()
+                    ));
+                }
+                if let Some(pair) = part.pair()
                     && actual != count(pair)
                 {
                     return Err(format!(
                         "`{}` part `{}` requires matching `{}` parts",
-                        descriptor.key, part.id, pair
+                        descriptor.key,
+                        part.id(),
+                        pair
                     ));
                 }
             }
@@ -593,7 +594,7 @@ impl FretBundle {
                             .zip(authored_part)
                             .filter(|(spec, name)| {
                                 spec.wire_id() == 0
-                                    && spec.parts().iter().any(|part| part.name == *name)
+                                    && spec.parts().iter().any(|part| part.name() == *name)
                             })
                             .map(|(_, name)| name);
                         let may_attach = parent.is_none()

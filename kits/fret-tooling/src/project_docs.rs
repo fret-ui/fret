@@ -175,7 +175,7 @@ pub fn project_symbol_docs(
     if let Some(property) = schema.property(query) {
         return Some(format!(
             "{} ({})\n",
-            property.key,
+            property.key(),
             crate::docs::source_type(property)
         ));
     }

@@ -827,29 +827,29 @@ fn unknown_member<'a>(
                 tag.properties
                     .iter()
                     .chain(general_descriptor_properties())
-                    .map(|p| p.key.as_str())
+                    .map(|p| p.key())
                     .collect(),
             )
         }
         D::Part => (
             C::UnknownPart,
-            tag.parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            tag.parts.iter().map(|p| p.id()).collect::<Vec<_>>(),
         ),
         D::PublicPart => (
             C::UnknownPublicPart,
-            tag.public_parts.iter().map(|p| p.key.as_str()).collect(),
+            tag.public_parts.iter().map(|p| p.key()).collect(),
         ),
         D::Event if tag.package == "fret-data" => return None,
         D::Event => (
             C::UnknownEvent,
-            tag.events.iter().map(|e| e.key.as_str()).collect(),
+            tag.events.iter().map(|e| e.key()).collect(),
         ),
         D::Output => (
             C::UnknownOutput,
             tag.outputs
                 .iter()
-                .filter(|o| o.visibility == fret_data::schema::OutputVisibility::Public)
-                .map(|o| o.key.as_str())
+                .filter(|o| o.visibility() == fret_data::schema::OutputVisibility::Public)
+                .map(|o| o.key())
                 .chain(
                     fret_data::schema::VISUAL_PROJECTION_STATES
                         .iter()
@@ -883,7 +883,7 @@ fn site_error(
         && site.kind == DescriptorSiteKind::Property
         && site.binding_write
         && let Some(property) = super::catalog::canonical_descriptor_property(tag, &site.name)
-        && !property.modes.contains(&BindingMode::Write)
+        && !property.modes().contains(&BindingMode::Write)
         && !native_record_port(tag, property)
     {
         return Some((
@@ -895,9 +895,9 @@ fn site_error(
         && let Some(directive) = tag
             .directives
             .iter()
-            .find(|directive| directive.key == site.name)
+            .find(|directive| directive.key() == site.name)
         && let Some(owner) = site.directive_owner
-        && !directive.owners.contains(owner)
+        && !directive.owners().contains(owner)
     {
         return Some((
             SourceDiagnosticCode::InvalidDirectiveOwner,
@@ -914,12 +914,12 @@ fn native_record_port(
     tag: &TagDescriptor,
     property: &fret_data::schema::PropertyDescriptor,
 ) -> bool {
-    property.kind == "Object"
+    property.kind() == "Object"
         && super::catalog::standard_catalog().get(&tag.package, &tag.key) == Some(tag)
         && tag.ports.iter().any(|port| {
-            port.property == property.key
-                && port.phase == fret_data::schema::PortPhase::Value
-                && port.request.is_none()
+            port.property() == property.key()
+                && port.phase() == fret_data::schema::PortPhase::Value
+                && port.request().is_none()
         })
 }
 
@@ -1024,7 +1024,7 @@ fn make_fix(
                 && other.container == corrected.container
                 && canonical_descriptor_property(tag, &other.name).map_or_else(
                     || unique_typo(&other.name, candidates.iter().copied()) == Some(replacement),
-                    |property| property.key == target.key,
+                    |property| property.key() == target.key(),
                 )
         }) {
             return None;

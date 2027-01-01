@@ -34,20 +34,20 @@ fn root_presentation_grants_reach_every_base_control_tag() {
     let manifest = program
         .engine_schema_manifest(
             1,
-            EngineRegistryPins {
-                intrinsics: digest.clone(),
-                codecs: digest.clone(),
-                directives: digest.clone(),
-                capabilities: digest.clone(),
-                reflection: digest,
-            },
+            EngineRegistryPins::new(
+                digest.clone(),
+                digest.clone(),
+                digest.clone(),
+                digest.clone(),
+                digest,
+            ),
         )
         .unwrap();
     assert_eq!(
         manifest
-            .tags
+            .tags()
             .iter()
-            .filter(|tag| tag.package == "fret-base")
+            .filter(|tag| tag.package() == "fret-base")
             .count(),
         CONTROL_TAGS.len()
     );

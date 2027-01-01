@@ -10,11 +10,11 @@ pub(super) const TAGS: &[CustomTagSpec] = &[
         .with_parts(&[])
         .with_control_metadata(
             &[],
-            &[ProjectionSpec {
-                part: None,
-                role: SemanticsRole::Group,
-                pseudo_states: PseudoState::empty(),
-                state_attrs: &[
+            &[ProjectionSpec::new(
+                None,
+                SemanticsRole::Group,
+                PseudoState::empty(),
+                &[
                     "data-graph-lod",
                     "data-graph-selection",
                     "data-graph-port-hover",
@@ -22,7 +22,7 @@ pub(super) const TAGS: &[CustomTagSpec] = &[
                     "data-graph-active-descendant",
                     "data-graph-active-port",
                 ],
-            }],
+            )],
         )
         .with_projected_contract("fret-graph", 1),
     CustomTagSpec::new("timeline_dope_sheet", &[]).with_projected_contract("fret-timeline", 1),
@@ -36,12 +36,12 @@ pub(super) const TAGS: &[CustomTagSpec] = &[
         ])
         .with_control_metadata(
             &[],
-            &[ProjectionSpec {
-                part: None,
-                role: SemanticsRole::ProgressIndicator,
-                pseudo_states: PseudoState::empty(),
-                state_attrs: &[],
-            }],
+            &[ProjectionSpec::new(
+                None,
+                SemanticsRole::ProgressIndicator,
+                PseudoState::empty(),
+                &[],
+            )],
         )
         .with_projected_contract("fret-game", 1),
     slotted_game_tag("game_compass_tape"),
@@ -61,9 +61,6 @@ const fn slotted_game_tag(tag: &'static str) -> CustomTagSpec {
     const PARTS: &[PartSpec] = &[PartSpec::optional("slot")];
     CustomTagSpec::new(tag, &[])
         .with_parts(PARTS)
-        .with_control_behavior(ControlMetadata {
-            keyed_parts: &[PartId("slot")],
-            ..ControlMetadata::EMPTY
-        })
+        .with_control_behavior(ControlMetadata::EMPTY.with_keyed_parts(&[PartId("slot")]))
         .with_projected_contract("fret-game", 1)
 }

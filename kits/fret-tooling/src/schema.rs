@@ -103,16 +103,16 @@ fn map_values<K, V: Serialize, S: serde::Serializer>(
 
 fn property_json(property: &PropertyDescriptor, tag: Option<&TagDescriptor>) -> Value {
     let mut entry = json!(property);
-    entry["name"] = json!(property.key);
-    entry["kind"] = json!(property.kind);
-    entry["aliases"] = json!(property.aliases);
-    entry["required"] = json!(property.required);
+    entry["name"] = json!(property.key());
+    entry["kind"] = json!(property.kind());
+    entry["aliases"] = json!(property.aliases());
+    entry["required"] = json!(property.required());
     let variants: Vec<_> = tag
         .into_iter()
         .flat_map(|tag| &tag.variants)
-        .filter(|variant| variant.id == property.kind)
-        .flat_map(|variant| &variant.cases)
-        .map(|case| &case.name)
+        .filter(|variant| variant.id() == property.kind())
+        .flat_map(|variant| variant.cases())
+        .map(|case| case.name())
         .collect();
     entry["enum_values"] = json!(variants);
     entry
@@ -500,7 +500,7 @@ impl ProjectSchema {
         }
         self.general_props
             .iter()
-            .find(|property| property.key == query || property.aliases.contains(query))
+            .find(|property| property.key() == query || property.aliases().contains(query))
     }
 
     pub(crate) fn expressions(&self) -> impl Iterator<Item = &Value> {

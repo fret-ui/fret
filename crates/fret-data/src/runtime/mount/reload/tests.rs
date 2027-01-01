@@ -1261,11 +1261,9 @@ fn prepare_controllers_converges_in_one_pass_when_native_output_is_unchanged() {
         .with_properties(&[PropSpec::new("value", PropType::Bool)])
         .with_parts(&[PartSpec::required("trigger")])
         .with_control_metadata(
-            &[ControlPortSpec {
-                default_prop: None,
-                request_action: None,
-                ..ControlPortSpec::value(PortKind::Bool)
-            }],
+            &[ControlPortSpec::value(PortKind::Bool)
+                .with_default_prop(None)
+                .with_request_action(None)],
             &[],
         );
     let source = r#"@fret(1)

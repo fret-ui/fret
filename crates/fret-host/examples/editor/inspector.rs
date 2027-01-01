@@ -87,13 +87,8 @@ impl WorkbenchInspector {
             ("hue", UniformType::Float, 4),
             ("linear", UniformType::Vec4, 16),
         ]
-        .map(|(name, kind, offset)| UniformDescriptor {
-            name: name.into(),
-            kind,
-            offset,
-            required: true,
-            semantic: None,
-            default: None,
+        .map(|(name, kind, offset)| {
+            UniformDescriptor::new(name.into(), kind, offset).with_required(true)
         });
         let material = BundleMaterialBinding::new("editor.color_plane", material_path, &uniforms)?;
         let selection = ui.store.path("editor.inspector_selection");

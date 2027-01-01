@@ -336,7 +336,7 @@ impl MountedBundle {
         let spec = crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[owner].tag)?;
         spec.parts()
             .iter()
-            .any(|entry| entry.name == part)
+            .any(|entry| entry.name() == part)
             .then_some(owner)
     }
 
@@ -741,8 +741,8 @@ fn attachment_routes(
         .chain(
             spec.parts()
                 .iter()
-                .filter(move |part| part.role == role)
-                .map(|part| part.routes),
+                .filter(move |part| part.role() == role)
+                .map(|part| part.routes()),
         )
 }
 

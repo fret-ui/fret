@@ -5,34 +5,27 @@ use fret_render::{MaterialId, MaterialShaderReflection};
 use fret_data::schema::{UniformSemantic, UniformType};
 
 fn field(name: &str, kind: UniformType, offset: u32) -> UniformDescriptor {
-    UniformDescriptor {
-        name: name.into(),
-        kind,
-        offset,
-        semantic: None,
-        required: true,
-        default: None,
-    }
+    UniformDescriptor::new(name.into(), kind, offset).with_required(true)
 }
 
 #[test]
 fn digest_checks_reflection_and_normalizes_uniform_order() {
-    let mut color = field("tint", UniformType::Vec4, 0);
-    color.semantic = Some(UniformSemantic::LinearRgba);
-    let mut gain = field("intensity", UniformType::Float, 16);
+    let color =
+        field("tint", UniformType::Vec4, 0).with_semantic(Some(UniformSemantic::LinearRgba));
+    let gain = field("intensity", UniformType::Float, 16);
     let digest = MaterialLayoutDigest::from_uniforms(&[color.clone(), gain.clone()]).unwrap();
-    gain.required = false;
+    let gain = gain.with_required(false);
     assert_eq!(
         MaterialLayoutDigest::from_uniforms(&[gain.clone(), color.clone()]).unwrap(),
         digest,
     );
     assert_eq!(digest.as_str().len(), 64);
-    color.semantic = None;
+    let color = color.with_semantic(None);
     assert_ne!(
         MaterialLayoutDigest::from_uniforms(&[color.clone(), gain.clone()]).unwrap(),
         digest
     );
-    gain.offset = 4;
+    let gain = gain.with_offset(4);
     assert!(MaterialLayoutDigest::from_uniforms(&[color, gain]).is_err());
     assert!(MaterialLayoutDigest::from_uniforms(&[field("bad", UniformType::Vec3, 4)]).is_err());
 }

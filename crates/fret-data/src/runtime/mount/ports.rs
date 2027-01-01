@@ -915,12 +915,12 @@ fn validate_native_output(
     ty: u16,
 ) -> Result<(), BundleError> {
     let output = crate::schema::value_output(tag, name, &mount.bundle.tags)
-        .filter(|output| output.owner == OutputOwner::Controller && output.source == "root")
+        .filter(|output| output.owner() == OutputOwner::Controller && output.source() == "root")
         .ok_or(rom::INVALID)?;
     let (kind, is_nullable) = output
-        .kind
+        .kind()
         .strip_suffix('?')
-        .map_or((output.kind.as_str(), false), |base| (base, true));
+        .map_or((output.kind(), false), |base| (base, true));
     let base = match kind {
         "Bool" => TY_BOOL_ID,
         "Int" => TY_INT_ID,
@@ -988,8 +988,8 @@ pub(super) fn link_native(
         }
         let default = retained
             .tag_spec(mount)
-            .and_then(|spec| spec.ports().iter().find(|port| port.name == name))
-            .and_then(|port| port.default_prop);
+            .and_then(|spec| spec.ports().iter().find(|port| port.name() == name))
+            .and_then(|port| port.default_prop());
         let mut inputs = SmallVec::new();
         for (live, property_name) in default
             .into_iter()

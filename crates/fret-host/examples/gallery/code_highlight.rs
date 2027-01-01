@@ -213,18 +213,18 @@ fn preset_tags() -> Vec<CustomTagSpec> {
                     .try_descriptor("playground", 1, "playground.virtual")
                     .unwrap();
                 descriptor.key = "trace_viewport".into();
-                descriptor.adapters.push(AdapterDescriptor {
-                    id: "trace_rows".into(),
-                    viewport: "root".into(),
-                    topology: AdapterTopology::Fixed,
-                    capacity: 32,
-                    dimensions: 1,
-                    row_type: Some("String".into()),
-                    cell_type: None,
-                    writable_fields: Default::default(),
-                    reset: "playground.reset".into(),
-                    lease: "playground.lease".into(),
-                });
+                descriptor.adapters.push(
+                    AdapterDescriptor::new(
+                        "trace_rows".into(),
+                        "root".into(),
+                        AdapterTopology::Fixed,
+                        1,
+                        32,
+                        "playground.reset".into(),
+                        "playground.lease".into(),
+                    )
+                    .with_row_type(Some("String".into())),
+                );
                 descriptor
             }),
     );

@@ -348,7 +348,7 @@ fn pin_anatomy_requires_exactly_one_input_part() {
         );
         let error = error.control_attachment().unwrap();
         assert_eq!(
-            (error.tag, error.part, error.kind),
+            (error.tag(), error.part(), error.kind()),
             ("pin_input", "input", expected)
         );
     }

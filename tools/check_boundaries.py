@@ -2768,114 +2768,6 @@ EXISTING_LITERAL_SEAMS = {
         ),
         "BundleExtern": "descriptor : ExternSlotDesc, name : & ' a str, type_id : u16",
     },
-    "crates/fret-data/src/schema.rs": {
-        "ControlAttachError": (
-            "tag : & ' static str, part : & ' static str, span : crate :: SourceSpan, kind : "
-            "ControlAttachErrorKind"
-        ),
-        "ControlMetadata": (
-            "focus_owner : Option < PartId >, active_descendant_target : Option < PartId >, keyed_parts : & ' "
-            "static [ PartId ], visual_outputs : & ' static [ & ' static str ], parked_input_keepalive : bool"
-        ),
-        "ControlPortSpec": (
-            "phase : PortPhase, name : & ' static str, kind : PortKind, default_prop : Option < & ' static "
-            "str >, request_action : Option < & ' static str >"
-        ),
-        "PartSpec": (
-            "name : & ' static str, min_count : usize, max_count : Option < usize >, required_when : Option < "
-            "& ' static str >, placement : PartPlacement, live_bindings : bool, paired_key : Option < & ' "
-            "static str >, role : PartRole, routes : & ' static [ & ' static str ]"
-        ),
-        "PortDomainSpec": (
-            "port : & ' static str, row_key : bool, integer_prop : Option < & ' static str >, nullable_prop : "
-            "Option < & ' static str >"
-        ),
-        "ProjectionSpec": (
-            "part : Option < PartId >, role : SemanticsRole, pseudo_states : PseudoState, state_attrs : & ' "
-            "static [ & ' static str ]"
-        ),
-        "PropSchema": (
-            "name : & ' a str, kind : PropType, edge : Option < ( & ' a str , & ' static [ & ' static str ; 6 "
-            "] ) >"
-        ),
-        "PropSpec": "name : & ' static str, kind : PropType, required : bool",
-        "PropertyCoercionSpec": "property : & ' static str, runtime : & ' static str, conversion : PropertyCoercion",
-        "ResetSpec": (
-            "id : & ' static str, revoke : & ' static [ & ' static str ], restore : & ' static [ & ' static "
-            "str ]"
-        ),
-    },
-    "crates/fret-data/src/schema/descriptor.rs": {
-        "AdapterDescriptor": (
-            "id : String, viewport : String, topology : AdapterTopology, dimensions : u32, capacity : u32, "
-            "reset : String, lease : String, row_type : Option < String >, cell_type : Option < String >, "
-            "writable_fields : BTreeSet < String >"
-        ),
-        "AssetDescriptor": "id : String, codec : String, capabilities : BTreeSet < String >",
-        "DescriptorError": "String",
-        "DirectiveDescriptor": (
-            "key : String, payload : String, owners : BTreeSet < String >, capabilities : BTreeSet < String "
-            ">, dependencies : BTreeSet < String >"
-        ),
-        "EventDescriptor": "key : String, owner : String, payload : PayloadDescriptor",
-        "FieldDescriptor": "key : String, kind : String, nullable : bool, required : bool, writable : bool",
-        "FocusDescriptor": "owner : String, parked_input : bool",
-        "GroupDescriptor": "id : String, properties : BTreeSet < String >",
-        "NamedPayloadField": "name : String, kind : String, nullable : bool",
-        "OutputDescriptor": (
-            "key : String, source : String, owner : OutputOwner, kind : String, visibility : "
-            "OutputVisibility, usage : OutputUse"
-        ),
-        "PartDescriptor": (
-            "id : String, role : PartRole, placement : Placement, min : u32, parent : Option < String >, "
-            "required_when : Option < String >, max : Option < u32 >, key : Option < String >, pair : Option "
-            "< String >, routes : BTreeSet < String >"
-        ),
-        "PortDescriptor": (
-            "id : String, property : String, default : Option < String >, request : Option < String >, phase "
-            ": PortPhase, commit : Vec < CommitPolicy >"
-        ),
-        "PortDomainDescriptor": (
-            "port : String, row_key : bool, integer_prop : Option < String >, nullable_prop : Option < String "
-            ">"
-        ),
-        "PropertyCoercionDescriptor": "property : String, runtime : String, conversion : PropertyCoercion",
-        "PropertyDescriptor": (
-            "key : String, kind : String, nullable : bool, modes : BTreeSet < BindingMode >, forward : bool, "
-            "port : Option < String >, aliases : BTreeSet < String >, codec : Option < String >, required : "
-            "bool, default : Option < WireValue >, effects : BTreeSet < PropertyEffect >"
-        ),
-        "PublicPartDescriptor": "key : String, part : String, cardinality : PublicCardinality, style_groups : BTreeSet < String >",
-        "ResetDescriptor": "id : String, revoke : BTreeSet < String >, restore : BTreeSet < String >",
-        "SlotDescriptor": (
-            "id : String, mode : SlotMode, exports : Vec < SlotExportDescriptor >, required : bool, part : "
-            "Option < String >"
-        ),
-        "SlotExportDescriptor": "name : String, kind : String, nullable : bool",
-        "TypeDescriptor": "id : String, codec : String, fields : Vec < FieldDescriptor >",
-        "UniformDescriptor": (
-            "name : String, kind : UniformType, offset : u32, required : bool, semantic : Option < "
-            "UniformSemantic >, default : Option < WireValue >"
-        ),
-        "VariantCaseDescriptor": "name : String, payload : Option < String >, fields : Option < Vec < NamedPayloadField > >",
-        "VariantDescriptor": (
-            "id : String, kind : VariantKind, cases : Vec < VariantCaseDescriptor >, tag_field : Option < "
-            "String >"
-        ),
-        "VirtualSourceDescriptor": "slot : String, rows : String",
-    },
-    "crates/fret-data/src/schema/manifest.rs": {
-        "EngineRegistryPins": (
-            "intrinsics : String, codecs : String, directives : String, capabilities : String, reflection : "
-            "String"
-        ),
-        "EngineSchemaManifest": (
-            "descriptor_schema : u32, engine_contract : u32, tags : Vec < TagPin >, general_properties : "
-            "String, intrinsics : String, codecs : String, directives : String, effects : String, "
-            "capabilities : String, reflection : String"
-        ),
-        "TagPin": "package : String, key : String, contract : u32, descriptor : String",
-    },
     "crates/fret-data/src/store/attribution.rs": {
         "WriteAttribution": (
             "source : WriteSource, root : PathId, epoch : Option < PublishBatchId >, caused_by : Option < "
@@ -2920,7 +2812,7 @@ DEFAULT_SEAM_SUFFIXES = (
     "AspectRatioSizing", "ControlSemantics", "TextShadow", "TextStroke", "ThemedBackground",
 )
 # Match individual names exactly so unrelated records such as BlockDropTarget stay independent.
-DEFAULT_SEAMS = (*DEFAULT_SEAM_SUFFIXES, "DropTarget")
+DEFAULT_SEAMS = (*DEFAULT_SEAM_SUFFIXES, "DropTarget", "ControlMetadata")
 
 
 def check_public_structs(
@@ -2931,7 +2823,7 @@ def check_public_structs(
 ) -> None:
     for label, count, ceiling in (
         ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 118),
-        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 90),
+        ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 53),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
         if count > ceiling:

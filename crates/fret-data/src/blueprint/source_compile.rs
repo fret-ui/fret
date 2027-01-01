@@ -339,12 +339,12 @@ fn wire_failure(
         ),
         _ => return None,
     };
-    Some(ControlAttachError {
-        tag: CONTROLLERS.iter().find(|c| c.id == wire.controller)?.tag,
-        part: wire.spec()?.name,
-        kind,
+    Some(ControlAttachError::new(
+        CONTROLLERS.iter().find(|c| c.id == wire.controller)?.tag,
+        wire.spec()?.name,
         span,
-    })
+        kind,
+    ))
 }
 
 pub(crate) fn finish_compilation<'a>(

@@ -1050,15 +1050,18 @@ fn incremental_rejection_and_parity_cover_utf16_recovery_and_import_edges() {
 fn checks_directive_owners_and_rejects_semantically_invalid_typo_fixes() {
     let catalog = scrubber();
     let mut tag = catalog.get("timeline", "Scrubber").unwrap().clone();
-    tag.directives.push(fret_data::schema::DirectiveDescriptor {
-        key: "visual_from".into(),
-        payload: "Bool".into(),
-        owners: ["skin".into()].into_iter().collect(),
-        capabilities: Default::default(),
-        dependencies: Default::default(),
-    });
-    tag.properties[1].key = "default_visible".into();
-    tag.ports[0].default = Some("default_visible".into());
+    tag.directives
+        .push(fret_data::schema::DirectiveDescriptor::new(
+            "visual_from".into(),
+            "Bool".into(),
+            ["skin".into()].into_iter().collect(),
+            Default::default(),
+            Default::default(),
+        ));
+    tag.properties[1] = tag.properties[1].clone().with_key("default_visible".into());
+    tag.ports[0] = tag.ports[0]
+        .clone()
+        .with_default(Some("default_visible".into()));
     let mut catalog = fret_data::schema::DescriptorCatalog::default();
     catalog.register(tag).unwrap();
     let scope = TagScope::default().with_package("timeline".into());

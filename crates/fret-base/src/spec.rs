@@ -27,26 +27,15 @@ pub(crate) const fn project(
     pseudo_states: PseudoState,
     state_attrs: &'static [&'static str],
 ) -> ProjectionSpec {
-    ProjectionSpec {
-        part,
-        role,
-        pseudo_states,
-        state_attrs,
-    }
+    ProjectionSpec::new(part, role, pseudo_states, state_attrs)
 }
 
 pub(crate) const fn action_port(name: &'static str) -> ControlPortSpec {
-    ControlPortSpec {
-        phase: fret_data::schema::PortPhase::Value,
-        name,
-        kind: PortKind::Action,
-        default_prop: None,
-        request_action: None,
-    }
+    ControlPortSpec::new(fret_data::schema::PortPhase::Value, name, PortKind::Action)
 }
 
 pub(crate) const fn value_ports(value: ControlPortSpec) -> [ControlPortSpec; 2] {
-    let Some(name) = value.request_action else {
+    let Some(name) = value.request_action() else {
         panic!("missing request action")
     };
     [value, action_port(name)]
@@ -266,8 +255,8 @@ impl ControlPartSpec {
         )
         .with_placement(self.placement)
         .with_role(self.role)
-        .with_routes(self.routes);
-        part.required_when = self.required_when;
+        .with_routes(self.routes)
+        .with_required_when(self.required_when);
         if matches!(
             self.cardinality,
             PartCardinality::ZeroOrOne | PartCardinality::One
@@ -279,11 +268,11 @@ impl ControlPartSpec {
 }
 
 /// Row adapters may use this reset protocol for controls that opt into it.
-pub const VIRTUAL_ROW_RESET: ResetSpec = ResetSpec {
-    id: "fret-base.row-reset",
-    revoke: &["edits", "input", "timers"],
-    restore: &["authored-value", "controller-state"],
-};
+pub const VIRTUAL_ROW_RESET: ResetSpec = ResetSpec::new(
+    "fret-base.row-reset",
+    &["edits", "input", "timers"],
+    &["authored-value", "controller-state"],
+);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TagMetadata {
@@ -365,13 +354,12 @@ impl ControlSpec {
 
     /// Returns the focus, identity, and visual declarations for authoring tools.
     pub const fn control_metadata(&self) -> ControlMetadata {
-        ControlMetadata {
-            focus_owner: self.focus_owner,
-            active_descendant_target: self.active_descendant_target,
-            keyed_parts: self.keyed_parts,
-            visual_outputs: self.visual_outputs,
-            parked_input_keepalive: self.parked_input_keepalive,
-        }
+        ControlMetadata::new()
+            .with_focus_owner(self.focus_owner)
+            .with_active_descendant_target(self.active_descendant_target)
+            .with_keyed_parts(self.keyed_parts)
+            .with_visual_outputs(self.visual_outputs)
+            .with_parked_input_keepalive(self.parked_input_keepalive)
     }
 
     /// Stable one-based index in the built-in protocol catalog.
@@ -463,8 +451,8 @@ impl ControlSpec {
         self.ports
             .iter()
             .find(|port| {
-                port.kind != PortKind::Action
-                    && (port.phase == PortPhase::Value || port.default_prop.is_some())
+                port.kind() != PortKind::Action
+                    && (port.phase() == PortPhase::Value || port.default_prop().is_some())
             })
             .copied()
     }
@@ -482,18 +470,18 @@ pub const AUTOCOMPLETE_OPTIONS_ADAPTER: &str = "autocomplete.options";
 pub const COMMAND_PALETTE_OPTIONS_ADAPTER: &str = "command-palette.options";
 
 fn collection_option_adapter(id: &str, lease: &str) -> Vec<fret_data::schema::AdapterDescriptor> {
-    vec![fret_data::schema::AdapterDescriptor {
-        id: id.into(),
-        viewport: "root".into(),
-        topology: fret_data::schema::AdapterTopology::Bounded,
-        capacity: 128,
-        dimensions: 1,
-        row_type: Some("Any".into()),
-        cell_type: None,
-        writable_fields: Default::default(),
-        reset: VIRTUAL_ROW_RESET.id.into(),
-        lease: lease.into(),
-    }]
+    vec![
+        fret_data::schema::AdapterDescriptor::new(
+            id.into(),
+            "root".into(),
+            fret_data::schema::AdapterTopology::Bounded,
+            1,
+            128,
+            VIRTUAL_ROW_RESET.id().into(),
+            lease.into(),
+        )
+        .with_row_type(Some("Any".into())),
+    ]
 }
 
 fn listbox_adapters() -> Vec<fret_data::schema::AdapterDescriptor> {
@@ -523,15 +511,12 @@ fn command_palette_adapters() -> Vec<fret_data::schema::AdapterDescriptor> {
 }
 
 fn tab_event_types() -> Vec<fret_data::schema::TypeDescriptor> {
-    vec![fret_data::schema::TypeDescriptor {
-        id: "TabCloseRequest".into(),
-        codec: "record".into(),
-        fields: vec![fret_data::schema::FieldDescriptor {
-            key: "key".into(),
-            kind: "RowKey".into(),
-            nullable: false,
-            required: true,
-            writable: false,
-        }],
-    }]
+    vec![fret_data::schema::TypeDescriptor::new(
+        "TabCloseRequest".into(),
+        "record".into(),
+        vec![
+            fret_data::schema::FieldDescriptor::new("key".into(), "RowKey".into())
+                .with_required(true),
+        ],
+    )]
 }

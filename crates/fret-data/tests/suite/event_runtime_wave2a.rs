@@ -291,24 +291,16 @@ fn named_input() -> TagDescriptor {
     let mut descriptor = CustomTagSpec::new("named_input", &[])
         .try_descriptor("test", 1, "test.named_input")
         .unwrap();
-    descriptor.events.push(EventDescriptor {
-        key: "select".into(),
-        owner: "root".into(),
-        payload: PayloadDescriptor::Fields {
+    descriptor.events.push(EventDescriptor::new(
+        "select".into(),
+        "root".into(),
+        PayloadDescriptor::Fields {
             fields: vec![
-                NamedPayloadField {
-                    name: "auto".into(),
-                    kind: "Bool".into(),
-                    nullable: false,
-                },
-                NamedPayloadField {
-                    name: "row".into(),
-                    kind: "u64".into(),
-                    nullable: false,
-                },
+                NamedPayloadField::new("auto".into(), "Bool".into()),
+                NamedPayloadField::new("row".into(), "u64".into()),
             ],
         },
-    });
+    ));
     descriptor
 }
 
@@ -714,18 +706,18 @@ fn viewport_descriptor() -> TagDescriptor {
     let mut descriptor = CustomTagSpec::new("viewport", &[])
         .try_descriptor("test", 1, "test.viewport")
         .unwrap();
-    descriptor.adapters.push(AdapterDescriptor {
-        id: "rows".into(),
-        viewport: "root".into(),
-        topology: AdapterTopology::Fixed,
-        capacity: 2,
-        dimensions: 1,
-        row_type: Some("Int".into()),
-        cell_type: None,
-        writable_fields: Default::default(),
-        reset: "test.reset".into(),
-        lease: "test.lease".into(),
-    });
+    descriptor.adapters.push(
+        AdapterDescriptor::new(
+            "rows".into(),
+            "root".into(),
+            AdapterTopology::Fixed,
+            1,
+            2,
+            "test.reset".into(),
+            "test.lease".into(),
+        )
+        .with_row_type(Some("Int".into())),
+    );
     descriptor
 }
 
@@ -1001,20 +993,16 @@ fn authored_edits_keep_the_skin_record_and_share_the_intent_transaction() {
         let mut descriptor = CustomTagSpec::new("axis_edit", &[])
             .try_descriptor("test", 1, "test.axis_edit")
             .unwrap();
-        descriptor.events.push(EventDescriptor {
-            key: "change".into(),
-            owner: "root".into(),
-            payload: PayloadDescriptor::Fields {
+        descriptor.events.push(EventDescriptor::new(
+            "change".into(),
+            "root".into(),
+            PayloadDescriptor::Fields {
                 fields: [("channel", "Int"), ("value", "Number")]
                     .into_iter()
-                    .map(|(name, kind)| NamedPayloadField {
-                        name: name.into(),
-                        kind: kind.into(),
-                        nullable: false,
-                    })
+                    .map(|(name, kind)| NamedPayloadField::new(name.into(), kind.into()))
                     .collect(),
             },
-        });
+        ));
         descriptor
     }
 

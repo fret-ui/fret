@@ -18,15 +18,6 @@ use super::{canonical_json as json, effective};
 pub const DESCRIPTOR_SCHEMA: u32 = 1;
 pub(crate) const MAX_NAMED_PAYLOAD_FIELDS: usize = 1024;
 
-macro_rules! record {
-    ($($(#[$doc:meta])* pub struct $name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? $(; $private:ident: $private_ty:ty)? })*) => {
-        $($(#[$doc])*
-        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        #[serde(deny_unknown_fields)]
-        pub struct $name { $($(#[$attr])* pub $field: $ty,)* $(#[serde(skip)] $private: $private_ty)? })*
-    };
-}
-
 macro_rules! closed_enum {
     ($(#[$doc:meta])* $name:ident { $($(#[$attr:meta])* $variant:ident),+ $(,)? }) => {
         $(#[$doc])*
@@ -201,76 +192,131 @@ closed_enum! {
     }
 }
 
-record! {
-    /// Authoring schema of a native or host-registered tag.
-    pub struct TagDescriptor {
-        /// Revision of the descriptor JSON format.
-        schema: u32,
-        /// Package providing the behavior.
-        package: String,
-        /// Stable authored tag key within the package.
-        key: String,
-        /// Revision of the runtime behavior contract.
-        contract: u32,
-        /// Runtime behavior registration used for this descriptor.
-        behavior: String,
-        /// Capabilities needed to use this tag.
-        #[serde(serialize_with = "serialize_set", deserialize_with = "unique_set")]
-        capabilities: BTreeSet<String>,
-        /// Local property contracts declared by the tag.
-        properties: Vec<PropertyDescriptor>,
-        /// Property taking the positional argument, when supported.
-        #[serde(deserialize_with = "required_nullable")]
-        positional: Option<String>,
-        /// Property groups exposed to the caller's root overrides.
-        forward_groups: Vec<GroupDescriptor>,
-        /// Named choices used by properties and payloads.
-        variants: Vec<VariantDescriptor>,
-        /// Content and relay slots exposed to the caller.
-        slots: Vec<SlotDescriptor>,
-        /// Editable value and presence ports.
-        ports: Vec<PortDescriptor>,
-        /// Requirements for authored controller attachments.
-        parts: Vec<PartDescriptor>,
-        /// Events available to handlers on the tag.
-        events: Vec<EventDescriptor>,
-        /// Projected values and capabilities supplied by the tag.
-        outputs: Vec<OutputDescriptor>,
-        /// Keyboard focus ownership contract.
-        focus: FocusDescriptor,
-        /// Part providing the active-descendant target.
-        #[serde(deserialize_with = "required_nullable")]
-        active_descendant: Option<String>,
-        /// Part endpoints exposed for external styling.
-        public_parts: Vec<PublicPartDescriptor>,
-        /// Virtual data adapters accepted by the tag.
-        adapters: Vec<AdapterDescriptor>,
-        /// Lifecycle resets applied on occupant replacement.
-        #[serde(deserialize_with = "required_nullable")]
-        reset_contract: Option<ResetDescriptor>,
-        /// Reflected fields in the tag's material uniforms.
-        material_uniforms: Vec<UniformDescriptor>,
-        /// Named payload and property types referenced by the descriptor.
-        types: Vec<TypeDescriptor>,
-        /// Asset formats required by the tag.
-        assets: Vec<AssetDescriptor>,
-        /// Authoring directives available on the tag.
-        directives: Vec<DirectiveDescriptor>,
-        /// Conversions from authored to runtime properties.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        property_coercions: Vec<PropertyCoercionDescriptor>,
-        /// Value-domain refinements for edit ports.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        port_domains: Vec<PortDomainDescriptor>,
-        /// Properties that name a checked template.
-        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-        #[serde(serialize_with = "serialize_set", deserialize_with = "unique_set")]
-        template_ref_props: BTreeSet<String>,
-        /// Admitted data origin of virtual rows.
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-        virtual_source: Option<VirtualSourceDescriptor>;
-        canonical_input: CanonicalInput
-    }
+/// Authoring schema of a native or host-registered tag.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagDescriptor {
+    /// Revision of the descriptor JSON format.
+    pub schema: u32,
+    /// Package providing the behavior.
+    pub package: String,
+    /// Stable authored tag key within the package.
+    pub key: String,
+    /// Revision of the runtime behavior contract.
+    pub contract: u32,
+    /// Runtime behavior registration used for this descriptor.
+    pub behavior: String,
+    /// Capabilities needed to use this tag.
+    #[serde(serialize_with = "serialize_set", deserialize_with = "unique_set")]
+    pub capabilities: BTreeSet<String>,
+    /// Local property contracts declared by the tag.
+    pub properties: Vec<PropertyDescriptor>,
+    /// Property taking the positional argument, when supported.
+    #[serde(deserialize_with = "required_nullable")]
+    pub positional: Option<String>,
+    /// Property groups exposed to the caller's root overrides.
+    pub forward_groups: Vec<GroupDescriptor>,
+    /// Named choices used by properties and payloads.
+    pub variants: Vec<VariantDescriptor>,
+    /// Content and relay slots exposed to the caller.
+    pub slots: Vec<SlotDescriptor>,
+    /// Editable value and presence ports.
+    pub ports: Vec<PortDescriptor>,
+    /// Requirements for authored controller attachments.
+    pub parts: Vec<PartDescriptor>,
+    /// Events available to handlers on the tag.
+    pub events: Vec<EventDescriptor>,
+    /// Projected values and capabilities supplied by the tag.
+    pub outputs: Vec<OutputDescriptor>,
+    /// Keyboard focus ownership contract.
+    pub focus: FocusDescriptor,
+    /// Part providing the active-descendant target.
+    #[serde(deserialize_with = "required_nullable")]
+    pub active_descendant: Option<String>,
+    /// Part endpoints exposed for external styling.
+    pub public_parts: Vec<PublicPartDescriptor>,
+    /// Virtual data adapters accepted by the tag.
+    pub adapters: Vec<AdapterDescriptor>,
+    /// Lifecycle resets applied on occupant replacement.
+    #[serde(deserialize_with = "required_nullable")]
+    pub reset_contract: Option<ResetDescriptor>,
+    /// Reflected fields in the tag's material uniforms.
+    pub material_uniforms: Vec<UniformDescriptor>,
+    /// Named payload and property types referenced by the descriptor.
+    pub types: Vec<TypeDescriptor>,
+    /// Asset formats required by the tag.
+    pub assets: Vec<AssetDescriptor>,
+    /// Authoring directives available on the tag.
+    pub directives: Vec<DirectiveDescriptor>,
+    /// Conversions from authored to runtime properties.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub property_coercions: Vec<PropertyCoercionDescriptor>,
+    /// Value-domain refinements for edit ports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub port_domains: Vec<PortDomainDescriptor>,
+    /// Properties that name a checked template.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    #[serde(serialize_with = "serialize_set", deserialize_with = "unique_set")]
+    pub template_ref_props: BTreeSet<String>,
+    /// Admitted data origin of virtual rows.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub virtual_source: Option<VirtualSourceDescriptor>,
+    #[serde(skip)]
+    canonical_input: CanonicalInput,
+}
+
+// Keep each wire field, its serde attributes and its public documentation together.
+// Owned values are borrowed by the accessors, including optional strings and slices.
+macro_rules! descriptor_records {
+    ($($(#[$doc:meta])* pub struct $name:ident {
+        $($(#[doc = $help:literal])* $(#[serde($($attr:tt)*)])* $field:ident: $ty:ident $(<$inner:ident $(<$item:ident>)?>)?,)*
+    })*) => {
+        $($(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { $($(#[serde($($attr)*)])* $field: $ty $(<$inner $(<$item>)?>)?,)* }
+        impl $name {
+            $(descriptor_records!(@get [$(#[doc = $help])*] $field: $ty $(<$inner $(<$item>)?>)?);)*
+        })*
+    };
+    (@get [$($doc:tt)*] $field:ident: String) => {
+        $($doc)* pub const fn $field(&self) -> &str { self.$field.as_str() }
+    };
+    (@get [$($doc:tt)*] $field:ident: Vec<$item:ty>) => {
+        $($doc)* pub const fn $field(&self) -> &[$item] { self.$field.as_slice() }
+    };
+    (@get [$($doc:tt)*] $field:ident: BTreeSet<$item:ty>) => {
+        $($doc)* pub const fn $field(&self) -> &BTreeSet<$item> { &self.$field }
+    };
+    (@get [$($doc:tt)*] $field:ident: PayloadDescriptor) => {
+        $($doc)* pub const fn $field(&self) -> &PayloadDescriptor { &self.$field }
+    };
+    (@get [$($doc:tt)*] $field:ident: Option<String>) => {
+        $($doc)* pub const fn $field(&self) -> Option<&str> {
+            match &self.$field { Some(s) => Some(s.as_str()), None => None }
+        }
+    };
+    (@get [$($doc:tt)*] $field:ident: Option<Vec<$item:ty> >) => {
+        $($doc)* pub const fn $field(&self) -> Option<&[$item]> {
+            match &self.$field { Some(v) => Some(v.as_slice()), None => None }
+        }
+    };
+    (@get [$($doc:tt)*] $field:ident: Option<WireValue>) => {
+        $($doc)* pub const fn $field(&self) -> Option<&WireValue> { self.$field.as_ref() }
+    };
+    (@get [$($doc:tt)*] $field:ident: Option<$item:ty>) => {
+        $($doc)* pub const fn $field(&self) -> Option<$item> { self.$field }
+    };
+    (@get [$($doc:tt)*] $field:ident: $ty:ident) => {
+        $($doc)* pub const fn $field(&self) -> $ty { self.$field }
+    };
+}
+
+descriptor_records! {
     /// Conversion from an authored property to one used by the runtime.
     pub struct PropertyCoercionDescriptor {
         /// Property supplied by the author.
@@ -364,7 +410,7 @@ record! {
         payload: Option<String>,
         /// Named fields of a record payload.
         #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-        fields: Option<Vec<NamedPayloadField>>,
+        fields: Option<Vec<NamedPayloadField> >,
     }
     /// Content supply and projection contract of a slot.
     pub struct SlotDescriptor {
@@ -598,6 +644,463 @@ record! {
     }
 }
 
+// Replacing owned fields drops the previous value. Only Copy replacements are const.
+macro_rules! refinements {
+    ($($( [$modifier:ident] )? fn $method:ident($field:ident: $ty:ty);)*) => {
+        $(#[doc = concat!("Replaces the [`", stringify!($field), "`](Self::", stringify!($field), ") field.")]
+        #[must_use]
+        pub $($modifier)? fn $method(mut self, $field: $ty) -> Self {
+            self.$field = $field;
+            self
+        })*
+    };
+}
+
+impl PropertyCoercionDescriptor {
+    /// Maps an authored property to its runtime representation.
+    pub const fn new(property: String, runtime: String, conversion: PropertyCoercion) -> Self {
+        Self {
+            property,
+            runtime,
+            conversion,
+        }
+    }
+
+    refinements! {
+        fn with_runtime(runtime: String);
+        [const] fn with_conversion(conversion: PropertyCoercion);
+    }
+}
+
+impl PortDomainDescriptor {
+    /// Declares a port domain with no additional constraints.
+    pub const fn new(port: String) -> Self {
+        Self {
+            port,
+            row_key: false,
+            integer_prop: None,
+            nullable_prop: None,
+        }
+    }
+
+    refinements! {
+        [const] fn with_row_key(row_key: bool);
+        fn with_integer_prop(integer_prop: Option<String>);
+        fn with_nullable_prop(nullable_prop: Option<String>);
+    }
+}
+
+impl VirtualSourceDescriptor {
+    /// Associates a slot with its inline row source.
+    pub const fn new(slot: String, rows: String) -> Self {
+        Self { slot, rows }
+    }
+
+    refinements! {
+        fn with_rows(rows: String);
+    }
+}
+
+impl PropertyDescriptor {
+    /// Specializes the author type of a property in a projected tag.
+    pub fn set_kind(&mut self, kind: String) {
+        self.kind = kind;
+    }
+
+    /// Declares a non-nullable property with the given binding modes and effects.
+    pub const fn new(
+        key: String,
+        kind: String,
+        modes: BTreeSet<BindingMode>,
+        effects: BTreeSet<PropertyEffect>,
+    ) -> Self {
+        Self {
+            key,
+            kind,
+            nullable: false,
+            modes,
+            forward: false,
+            port: None,
+            aliases: BTreeSet::new(),
+            codec: None,
+            required: false,
+            default: None,
+            effects,
+        }
+    }
+
+    refinements! {
+        [const] fn with_nullable(nullable: bool);
+        [const] fn with_forward(forward: bool);
+        fn with_port(port: Option<String>);
+        fn with_aliases(aliases: BTreeSet<String>);
+        fn with_codec(codec: Option<String>);
+        [const] fn with_required(required: bool);
+        fn with_default(default: Option<WireValue>);
+        fn with_key(key: String);
+        fn with_kind(kind: String);
+    }
+}
+
+impl GroupDescriptor {
+    /// Groups the canonical property names under a style group identifier.
+    pub const fn new(id: String, properties: BTreeSet<String>) -> Self {
+        Self { id, properties }
+    }
+
+    refinements! {
+        fn with_properties(properties: BTreeSet<String>);
+    }
+}
+
+impl VariantDescriptor {
+    /// Declares the admitted cases of a variant type.
+    pub const fn new(id: String, kind: VariantKind, cases: Vec<VariantCaseDescriptor>) -> Self {
+        Self {
+            id,
+            kind,
+            cases,
+            tag_field: None,
+        }
+    }
+
+    refinements! {
+        fn with_tag_field(tag_field: Option<String>);
+    }
+}
+
+impl VariantCaseDescriptor {
+    /// Declares a case without a payload.
+    pub const fn new(name: String) -> Self {
+        Self {
+            name,
+            payload: None,
+            fields: None,
+        }
+    }
+
+    refinements! {
+        fn with_payload(payload: Option<String>);
+        fn with_fields(fields: Option<Vec<NamedPayloadField>>);
+    }
+}
+
+impl SlotDescriptor {
+    /// Declares an optional slot and its exported values.
+    pub const fn new(id: String, mode: SlotMode, exports: Vec<SlotExportDescriptor>) -> Self {
+        Self {
+            id,
+            mode,
+            exports,
+            required: false,
+            part: None,
+        }
+    }
+
+    refinements! {
+        [const] fn with_required(required: bool);
+        fn with_part(part: Option<String>);
+    }
+}
+
+impl SlotExportDescriptor {
+    /// Declares a non-nullable slot export.
+    pub const fn new(name: String, kind: String) -> Self {
+        Self {
+            name,
+            kind,
+            nullable: false,
+        }
+    }
+
+    refinements! {
+        [const] fn with_nullable(nullable: bool);
+    }
+}
+
+impl PortDescriptor {
+    /// Declares a live port without a default property or request event.
+    pub const fn new(
+        id: String,
+        property: String,
+        phase: PortPhase,
+        commit: Vec<CommitPolicy>,
+    ) -> Self {
+        Self {
+            id,
+            property,
+            default: None,
+            request: None,
+            phase,
+            commit,
+        }
+    }
+
+    refinements! {
+        [const] fn with_phase(phase: PortPhase);
+        fn with_default(default: Option<String>);
+        fn with_request(request: Option<String>);
+    }
+}
+
+impl PartDescriptor {
+    /// Declares the minimum occurrences and placement of a part.
+    pub const fn new(id: String, role: PartRole, placement: Placement, min: u32) -> Self {
+        Self {
+            id,
+            role,
+            placement,
+            min,
+            parent: None,
+            required_when: None,
+            max: None,
+            key: None,
+            pair: None,
+            routes: BTreeSet::new(),
+        }
+    }
+
+    refinements! {
+        [const] fn with_min(min: u32);
+        [const] fn with_placement(placement: Placement);
+        fn with_parent(parent: Option<String>);
+        fn with_required_when(required_when: Option<String>);
+        [const] fn with_max(max: Option<u32>);
+        fn with_key(key: Option<String>);
+        fn with_pair(pair: Option<String>);
+        fn with_routes(routes: BTreeSet<String>);
+    }
+}
+
+impl EventDescriptor {
+    refinements! { fn with_payload(payload: PayloadDescriptor); }
+
+    /// Declares an event and the payload supplied by its owner.
+    pub const fn new(key: String, owner: String, payload: PayloadDescriptor) -> Self {
+        Self {
+            key,
+            owner,
+            payload,
+        }
+    }
+}
+
+impl NamedPayloadField {
+    /// Declares a non-nullable payload field.
+    pub const fn new(name: String, kind: String) -> Self {
+        Self {
+            name,
+            kind,
+            nullable: false,
+        }
+    }
+
+    refinements! {
+        [const] fn with_nullable(nullable: bool);
+    }
+}
+
+impl OutputDescriptor {
+    refinements! { fn with_kind(kind: String); }
+
+    /// Declares an output channel and its visibility and usage contract.
+    pub const fn new(
+        key: String,
+        source: String,
+        owner: OutputOwner,
+        kind: String,
+        visibility: OutputVisibility,
+        usage: OutputUse,
+    ) -> Self {
+        Self {
+            key,
+            source,
+            owner,
+            kind,
+            visibility,
+            usage,
+        }
+    }
+}
+
+impl FocusDescriptor {
+    /// Assigns focus ownership without retaining parked input.
+    pub const fn new(owner: String) -> Self {
+        Self {
+            owner,
+            parked_input: false,
+        }
+    }
+
+    refinements! {
+        [const] fn with_parked_input(parked_input: bool);
+    }
+}
+
+impl PublicPartDescriptor {
+    /// Exposes a part for the specified style groups.
+    pub const fn new(
+        key: String,
+        part: String,
+        cardinality: PublicCardinality,
+        style_groups: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            key,
+            part,
+            cardinality,
+            style_groups,
+        }
+    }
+
+    refinements! {
+        [const] fn with_cardinality(cardinality: PublicCardinality);
+    }
+}
+
+impl AdapterDescriptor {
+    /// Declares adapter limits and lifecycle contracts before selecting a row or cell type.
+    pub const fn new(
+        id: String,
+        viewport: String,
+        topology: AdapterTopology,
+        dimensions: u32,
+        capacity: u32,
+        reset: String,
+        lease: String,
+    ) -> Self {
+        Self {
+            id,
+            viewport,
+            topology,
+            dimensions,
+            capacity,
+            reset,
+            lease,
+            row_type: None,
+            cell_type: None,
+            writable_fields: BTreeSet::new(),
+        }
+    }
+
+    refinements! {
+        fn with_row_type(row_type: Option<String>);
+        fn with_cell_type(cell_type: Option<String>);
+        fn with_writable_fields(writable_fields: BTreeSet<String>);
+    }
+}
+
+impl ResetDescriptor {
+    /// Declares the capabilities revoked and state restored on reuse.
+    pub const fn new(id: String, revoke: BTreeSet<String>, restore: BTreeSet<String>) -> Self {
+        Self {
+            id,
+            revoke,
+            restore,
+        }
+    }
+
+    refinements! {
+        fn with_revoke(revoke: BTreeSet<String>);
+        fn with_restore(restore: BTreeSet<String>);
+    }
+}
+
+impl UniformDescriptor {
+    pub(crate) fn clear_authoring_constraints(&mut self) {
+        self.default = None;
+        self.required = false;
+    }
+
+    /// Declares an optional uniform at the supplied byte offset.
+    pub const fn new(name: String, kind: UniformType, offset: u32) -> Self {
+        Self {
+            name,
+            kind,
+            offset,
+            required: false,
+            semantic: None,
+            default: None,
+        }
+    }
+
+    refinements! {
+        [const] fn with_required(required: bool);
+        [const] fn with_offset(offset: u32);
+        [const] fn with_semantic(semantic: Option<UniformSemantic>);
+        fn with_default(default: Option<WireValue>);
+    }
+}
+
+impl TypeDescriptor {
+    /// Declares the fields and codec of a named type.
+    pub const fn new(id: String, codec: String, fields: Vec<FieldDescriptor>) -> Self {
+        Self { id, codec, fields }
+    }
+
+    refinements! {
+        fn with_fields(fields: Vec<FieldDescriptor>);
+    }
+}
+
+impl FieldDescriptor {
+    /// Declares a non-nullable, optional, read-only field.
+    pub const fn new(key: String, kind: String) -> Self {
+        Self {
+            key,
+            kind,
+            nullable: false,
+            required: false,
+            writable: false,
+        }
+    }
+
+    refinements! {
+        [const] fn with_nullable(nullable: bool);
+        [const] fn with_required(required: bool);
+        [const] fn with_writable(writable: bool);
+    }
+}
+
+impl AssetDescriptor {
+    /// Associates an asset kind with its codec and required capabilities.
+    pub const fn new(id: String, codec: String, capabilities: BTreeSet<String>) -> Self {
+        Self {
+            id,
+            codec,
+            capabilities,
+        }
+    }
+
+    refinements! {
+        fn with_capabilities(capabilities: BTreeSet<String>);
+    }
+}
+
+impl DirectiveDescriptor {
+    /// Declares a directive with the specified owners and dependencies.
+    pub const fn new(
+        key: String,
+        payload: String,
+        owners: BTreeSet<String>,
+        capabilities: BTreeSet<String>,
+        dependencies: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            key,
+            payload,
+            owners,
+            capabilities,
+            dependencies,
+        }
+    }
+
+    refinements! {
+        fn with_capabilities(capabilities: BTreeSet<String>);
+        fn with_dependencies(dependencies: BTreeSet<String>);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 /// Contract for the payload of one authored event.
@@ -700,7 +1203,30 @@ fn present_value<'de, D: serde::Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid tag descriptor: {0}")]
 /// A descriptor or engine schema fails parsing or semantic validation.
-pub struct DescriptorError(pub String);
+pub struct DescriptorError(String);
+
+impl DescriptorError {
+    /// Describes the validation failure without the display prefix.
+    pub const fn new(message: String) -> Self {
+        Self(message)
+    }
+
+    /// Returns the original validation message.
+    pub const fn message(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Adds the enclosing tag or registry name to the validation message.
+    #[must_use]
+    pub fn with_context(self, context: &str) -> Self {
+        Self::new(format!("{context}: {}", self.message()))
+    }
+
+    /// Takes the original validation message without copying it.
+    pub fn into_message(self) -> String {
+        self.0
+    }
+}
 
 fn require(condition: bool, message: impl Into<String>) -> Result<(), DescriptorError> {
     if condition {

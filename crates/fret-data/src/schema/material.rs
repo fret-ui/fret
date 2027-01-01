@@ -37,9 +37,9 @@ impl UniformField {
 
     pub(crate) fn from_descriptor(descriptor: &UniformDescriptor) -> Self {
         Self {
-            kind: descriptor.kind,
-            color: descriptor.semantic == Some(UniformSemantic::LinearRgba),
-            offset: descriptor.offset as usize,
+            kind: descriptor.kind(),
+            color: descriptor.semantic() == Some(UniformSemantic::LinearRgba),
+            offset: descriptor.offset() as usize,
         }
     }
 

@@ -211,12 +211,12 @@ const TIME_PICKER_PARTS: [PartSpec; 4] = [
 pub const CALENDAR_TAG: CustomTagSpec = CustomTagSpec::new("calendar", &[])
     .with_parts(&CALENDAR_PARTS)
     .with_control_metadata(&[], &CALENDAR_RULES)
-    .with_control_behavior(ControlMetadata {
-        focus_owner: Some(GRID),
-        active_descendant_target: Some(CELL),
-        keyed_parts: &[ROW, CELL, WEEKDAY_HEADER],
-        ..ControlMetadata::EMPTY
-    })
+    .with_control_behavior(
+        ControlMetadata::EMPTY
+            .with_focus_owner(Some(GRID))
+            .with_active_descendant_target(Some(CELL))
+            .with_keyed_parts(&[ROW, CELL, WEEKDAY_HEADER]),
+    )
     .with_projected_contract("fret-datetime", 1);
 
 /// Declares the date input and popup calendar contract for skins.
@@ -227,20 +227,14 @@ pub const DATE_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_picker", &[]
         optional_part(TRIGGER),
     ])
     .with_control_metadata(&[], DATE_RULES)
-    .with_control_behavior(ControlMetadata {
-        focus_owner: Some(INPUT),
-        ..ControlMetadata::EMPTY
-    })
+    .with_control_behavior(ControlMetadata::EMPTY.with_focus_owner(Some(INPUT)))
     .with_projected_contract("fret-datetime", 1);
 
 /// Declares the clock segments and time picker events available to skins.
 pub const TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("time_picker", &[])
     .with_parts(&TIME_PICKER_PARTS)
     .with_control_metadata(&[], TIME_RULES)
-    .with_control_behavior(ControlMetadata {
-        focus_owner: Some(HOUR),
-        ..ControlMetadata::EMPTY
-    })
+    .with_control_behavior(ControlMetadata::EMPTY.with_focus_owner(Some(HOUR)))
     .with_projected_contract("fret-datetime", 1);
 
 /// Declares the segmented civil date editor contract for skins.
@@ -255,10 +249,7 @@ pub const DATE_FIELD_TAG: CustomTagSpec = CustomTagSpec::new("date_field", &[])
             DATE_FIELD_RULES[2],
         ],
     )
-    .with_control_behavior(ControlMetadata {
-        focus_owner: Some(YEAR),
-        ..ControlMetadata::EMPTY
-    })
+    .with_control_behavior(ControlMetadata::EMPTY.with_focus_owner(Some(YEAR)))
     .with_projected_contract("fret-datetime", 1);
 
 const DATE_TIME_PICKER_RULES: [ProjectionSpec; 19] = [
@@ -308,12 +299,12 @@ pub const DATE_TIME_PICKER_TAG: CustomTagSpec = CustomTagSpec::new("date_time_pi
         optional_part(TIME_ERROR),
     ])
     .with_control_metadata(&[], &DATE_TIME_PICKER_RULES)
-    .with_control_behavior(ControlMetadata {
-        focus_owner: Some(YEAR),
-        active_descendant_target: Some(CELL),
-        keyed_parts: &[ROW, CELL, WEEKDAY_HEADER],
-        ..ControlMetadata::EMPTY
-    })
+    .with_control_behavior(
+        ControlMetadata::EMPTY
+            .with_focus_owner(Some(YEAR))
+            .with_active_descendant_target(Some(CELL))
+            .with_keyed_parts(&[ROW, CELL, WEEKDAY_HEADER]),
+    )
     .with_projected_contract("fret-datetime", 1);
 
 /// Add to the host's registered control tags before compiling and attaching through BaseRuntime.
@@ -331,12 +322,7 @@ const fn rule(
     pseudo_states: PseudoState,
     state_attrs: &'static [&'static str],
 ) -> ProjectionSpec {
-    ProjectionSpec {
-        part,
-        role,
-        pseudo_states,
-        state_attrs,
-    }
+    ProjectionSpec::new(part, role, pseudo_states, state_attrs)
 }
 
 const fn nav_rule(part: PartId) -> ProjectionSpec {

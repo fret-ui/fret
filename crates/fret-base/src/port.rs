@@ -149,14 +149,14 @@ impl ValuePort {
         control: ControlId,
         spec: ControlPortSpec,
     ) -> Self {
-        let write = mount.write_binding(root, spec.name);
+        let write = mount.write_binding(root, spec.name());
         let read = mount
-            .public_binding_path(root, spec.name)
+            .public_binding_path(root, spec.name())
             .or_else(|| write.map(|binding| binding.path()))
             .map_or(ReadPort::Literal, ReadPort::Binding);
         if let Some(write) = write {
             Self::TwoWay { read, write }
-        } else if mount.has_authored_prop(store, root, spec.name) {
+        } else if mount.has_authored_prop(store, root, spec.name()) {
             Self::Controlled { read }
         } else {
             Self::Local(LocalSlotId(control))
@@ -173,7 +173,7 @@ impl ValuePort {
     ) -> Self {
         let port = Self::resolve(mount, store, root, control, spec);
         if let Self::Controlled { read, .. } = &port
-            && let Some(request) = spec.request_action
+            && let Some(request) = spec.request_action()
             && let Some(EventRoute::Authored(generation)) =
                 mount.request_route(tree, store, root, &EventKind::named(request))
         {

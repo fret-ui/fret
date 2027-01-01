@@ -555,7 +555,7 @@ impl Inputs<'_> {
                     && spec
                         .parts()
                         .iter()
-                        .any(|part| part.name == name && part.max_count != Some(1))
+                        .any(|part| part.name() == name && part.max_count() != Some(1))
             };
             let mut matched = node.part_name.as_deref().is_some_and(is_owned_repeatable);
             let mut scan = node.parent;

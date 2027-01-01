@@ -71,13 +71,13 @@ const CONTENT_SCROLL_VIEWPORT: ControlPartSpec = ControlPartSpec {
     placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
     ..ControlPartSpec::new(SCROLL_VIEWPORT.0, Count::ZeroOrOne)
 };
-pub(crate) const ACTIVE_SNAP_POINT: ControlPortSpec = ControlPortSpec {
-    phase: fret_data::schema::PortPhase::Value,
-    name: "active-snap-point",
-    kind: crate::PortKind::Number,
-    default_prop: Some("default-snap-point"),
-    request_action: Some("active_snap_point_change"),
-};
+pub(crate) const ACTIVE_SNAP_POINT: ControlPortSpec = ControlPortSpec::new(
+    fret_data::schema::PortPhase::Value,
+    "active-snap-point",
+    crate::PortKind::Number,
+)
+.with_default_prop(Some("default-snap-point"))
+.with_request_action(Some("active_snap_point_change"));
 const OPEN_VALUE_PORTS: [ControlPortSpec; 2] = value_ports(OPEN);
 const SNAP_VALUE_PORTS: [ControlPortSpec; 2] = value_ports(ACTIVE_SNAP_POINT);
 const OPEN_PORTS: &[ControlPortSpec] = &[

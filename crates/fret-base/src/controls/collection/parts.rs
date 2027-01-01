@@ -264,7 +264,7 @@ impl BaseRuntime {
             collection.open_writer = writer;
         }
         if collection.palette() {
-            let root_query = mount.write_binding(control.root, QUERY.name);
+            let root_query = mount.write_binding(control.root, QUERY.name());
             let input_authored = collection
                 .parts
                 .input

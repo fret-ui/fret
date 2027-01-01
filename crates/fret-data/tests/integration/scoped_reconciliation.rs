@@ -81,9 +81,9 @@ export component Main() {
         else {
             panic!("expected a controller part rejection");
         };
-        assert_eq!(error.tag, "audit_control");
-        assert_eq!(error.part, "trigger");
-        assert_eq!(error.kind, kind);
+        assert_eq!(error.tag(), "audit_control");
+        assert_eq!(error.part(), "trigger");
+        assert_eq!(error.kind(), kind);
         assert_eq!(mounted.named_node("control"), Some(control));
         assert_eq!(mounted.named_node("trigger"), Some(part));
         assert_eq!(mounted.named_node("extra"), None);

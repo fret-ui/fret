@@ -240,8 +240,8 @@ impl MountedParts {
         let next = if mount.is_live_node(node) && boundary(tree, mount, node) == Some(self.root) {
             mount
                 .live_part(node)
-                .and_then(|name| self.spec.iter().find(|spec| spec.name == name))
-                .map(|spec| PartId(spec.name))
+                .and_then(|name| self.spec.iter().find(|spec| spec.name() == name))
+                .map(|spec| PartId(spec.name()))
                 .zip(tree.occupant_id(node))
         } else {
             None

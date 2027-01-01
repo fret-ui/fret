@@ -117,11 +117,7 @@ pub(crate) const RESIZABLE_PANEL_GROUP: ControlSpec = ControlSpec {
         value_props(GROUP_VALUE)[1],
         ORIENTATION,
         STEP,
-        PropSpec {
-            name: "panels",
-            kind: PropType::Any,
-            required: true,
-        },
+        PropSpec::new("panels", PropType::Any).with_required(true),
     ],
     ..SPLIT_PANE
 };

@@ -7,6 +7,7 @@ mod material_registry;
 mod named_icons;
 mod plan39_liveops;
 mod row_templates;
+mod schema_wire;
 mod scrub;
 mod settle;
 mod store_fallback;

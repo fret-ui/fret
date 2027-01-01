@@ -28,18 +28,18 @@ const PLAYHEAD: PartId = PartId("playhead");
 const HANDLE: PartId = PartId("handle");
 const VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::Number);
 const RULES: &[ProjectionSpec] = &[
-    ProjectionSpec {
-        part: Some(HANDLE),
-        role: SemanticsRole::Slider,
-        pseudo_states: PseudoState::READ_ONLY,
-        state_attrs: &["data-scrubbing"],
-    },
-    ProjectionSpec {
-        part: Some(PLAYHEAD),
-        role: SemanticsRole::Box,
-        pseudo_states: PseudoState::empty(),
-        state_attrs: &["data-state"],
-    },
+    ProjectionSpec::new(
+        Some(HANDLE),
+        SemanticsRole::Slider,
+        PseudoState::READ_ONLY,
+        &["data-scrubbing"],
+    ),
+    ProjectionSpec::new(
+        Some(PLAYHEAD),
+        SemanticsRole::Box,
+        PseudoState::empty(),
+        &["data-state"],
+    ),
 ];
 const TAG: CustomTagSpec = CustomTagSpec::new("timeline_scrubber", &[])
     .with_parts(&[
@@ -53,13 +53,12 @@ const TAG: CustomTagSpec = CustomTagSpec::new("timeline_scrubber", &[])
             .expect("port declares a default"),
     )
     .with_control_metadata(&[VALUE], RULES)
-    .with_control_behavior(ControlMetadata {
-        focus_owner: Some(HANDLE),
-        active_descendant_target: None,
-        keyed_parts: &[],
-        visual_outputs: &[],
-        parked_input_keepalive: false,
-    });
+    .with_control_behavior(
+        ControlMetadata::new()
+            .with_focus_owner(Some(HANDLE))
+            .with_keyed_parts(&[])
+            .with_visual_outputs(&[]),
+    );
 const TAGS: &[CustomTagSpec] = &[
     TAG,
     CustomTagSpec::new("nested", &[]).with_parts(&[PartSpec::optional(HANDLE.0)]),
@@ -508,10 +507,7 @@ fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
     assert!(scrubber.projector.project_part(
         &mut tree,
         &scrubber.parts,
-        &[ProjectionSpec {
-            state_attrs: &[],
-            ..RULES[1]
-        }],
+        &[RULES[1].with_state_attrs(&[])],
         playhead,
         Some(PLAYHEAD),
         Projection::default(),

@@ -456,7 +456,7 @@ pub fn plan_rename_with_catalog(
                 && tag
                     .parts
                     .iter()
-                    .any(|part| crate::docs::source_key(&part.id) == declaration.name)
+                    .any(|part| crate::docs::source_key(part.id()) == declaration.name)
             {
                 return Err(RenameError::Unsupported(declaration.kind));
             }

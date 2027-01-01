@@ -1266,13 +1266,11 @@ export component ControlledAlert() wraps headless::AlertDialog {
 }
 "#;
     static ALERT_PORTS: [fret_data::schema::ControlPortSpec; 1] =
-        [fret_data::schema::ControlPortSpec {
-            phase: fret_data::schema::PortPhase::Presence,
-            name: "open",
-            default_prop: None,
-            request_action: None,
-            kind: fret_data::schema::PortKind::Bool,
-        }];
+        [fret_data::schema::ControlPortSpec::new(
+            fret_data::schema::PortPhase::Presence,
+            "open",
+            fret_data::schema::PortKind::Bool,
+        )];
     static ALERT_PROPS: [fret_data::schema::PropSpec; 1] = [fret_data::schema::PropSpec::new(
         "open",
         fret_data::schema::PropType::Bool,

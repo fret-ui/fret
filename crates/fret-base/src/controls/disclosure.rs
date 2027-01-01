@@ -716,7 +716,7 @@ impl BaseRuntime {
         {
             self.delta.ports.push(PortDelta::ValueChanged {
                 control: id,
-                port: port.name,
+                port: port.name(),
                 previous: raw,
                 current: canonical.clone(),
                 revision: control.value_state.revision,

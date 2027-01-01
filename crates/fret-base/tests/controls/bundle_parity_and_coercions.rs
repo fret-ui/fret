@@ -328,11 +328,11 @@ export component Page() {
     ] {
         let spec = tag(overlay);
         assert!(
-            spec.properties().any(|p| p.name == "scrim-color"),
+            spec.properties().any(|p| p.name() == "scrim-color"),
             "{overlay} missing scrim-color property"
         );
         assert!(
-            spec.ports().iter().any(|p| p.name == "dismiss"),
+            spec.ports().iter().any(|p| p.name() == "dismiss"),
             "{overlay} missing dismiss port"
         );
         let desc = spec.try_descriptor("headless", 1, overlay).unwrap();
@@ -344,26 +344,26 @@ export component Page() {
     for menu in ["menu", "context_menu"] {
         let spec = tag(menu);
         assert!(
-            spec.properties().any(|p| p.name == "close-on-select"),
+            spec.properties().any(|p| p.name() == "close-on-select"),
             "{menu} missing close-on-select property"
         );
         assert!(
-            spec.ports().iter().any(|p| p.name == "dismiss"),
+            spec.ports().iter().any(|p| p.name() == "dismiss"),
             "{menu} missing dismiss port"
         );
     }
     assert!(
         tag("context_menu")
             .properties()
-            .any(|p| p.name == "placement-point")
+            .any(|p| p.name() == "placement-point")
     );
     for name in ["base_button", "hold_button", "menu", "menu_item"] {
         assert!(
-            tag(name).properties().any(|p| p.name == "arg"),
+            tag(name).properties().any(|p| p.name() == "arg"),
             "{name} missing arg property"
         );
     }
     let palette = tag("command_palette");
-    assert!(palette.ports().iter().any(|p| p.name == "select"));
-    assert!(palette.ports().iter().any(|p| p.name == "dismiss"));
+    assert!(palette.ports().iter().any(|p| p.name() == "select"));
+    assert!(palette.ports().iter().any(|p| p.name() == "dismiss"));
 }

@@ -49,13 +49,13 @@ const TOAST_PARTS: [ControlPartSpec; 5] = [
     ControlPartSpec::new(TOAST_ACTION.0, Count::ZeroOrMore),
     ControlPartSpec::new(TOAST_DISMISS.0, Count::ZeroOrMore),
 ];
-const EXPANDED: ControlPortSpec = ControlPortSpec {
-    phase: fret_data::schema::PortPhase::Value,
-    name: "expanded",
-    kind: PortKind::Bool,
-    default_prop: Some("default-expanded"),
-    request_action: Some("expanded_change"),
-};
+const EXPANDED: ControlPortSpec = ControlPortSpec::new(
+    fret_data::schema::PortPhase::Value,
+    "expanded",
+    PortKind::Bool,
+)
+.with_default_prop(Some("default-expanded"))
+.with_request_action(Some("expanded_change"));
 const TOAST_ATTRS: &[&str] = &[
     "data-state",
     "data-active",

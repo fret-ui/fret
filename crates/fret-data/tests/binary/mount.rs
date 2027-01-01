@@ -457,13 +457,11 @@ pub(super) const DIALOG: CustomTagSpec = CustomTagSpec::new("dialog", &[])
     .with_properties(&[PropSpec::new("open", PropType::Bool)])
     .with_parts(&[PartSpec::required("content")])
     .with_control_metadata(
-        &[ControlPortSpec {
-            name: "open",
-            kind: PortKind::Bool,
-            phase: PortPhase::Presence,
-            default_prop: None,
-            request_action: None,
-        }],
+        &[ControlPortSpec::new(
+            PortPhase::Presence,
+            "open",
+            PortKind::Bool,
+        )],
         &[],
     );
 

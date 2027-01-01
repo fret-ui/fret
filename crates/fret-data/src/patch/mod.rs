@@ -553,7 +553,7 @@ impl TagSpec {
         Some(
             self.parts()
                 .get(usize::from(wire.sub_role_id().checked_sub(1)?))?
-                .name,
+                .name(),
         )
     }
 
@@ -768,14 +768,14 @@ impl TagSpec {
     ) -> Option<crate::schema::PropertyCoercionSpec> {
         self.property_coercions
             .iter()
-            .find(|spec| spec.property == name)
+            .find(|spec| spec.property() == name)
             .copied()
     }
 
     pub(crate) fn authored_property_kind(&self, name: &str) -> Option<PropType> {
         self.property_coercion(name)
-            .map(|spec| spec.conversion.source_kind())
-            .or_else(|| self.property(name).map(|prop| prop.kind))
+            .map(|spec| spec.conversion().source_kind())
+            .or_else(|| self.property(name).map(|prop| prop.kind()))
     }
 
     /// Configures accepted kinds and constraints for writable ports.
@@ -790,7 +790,7 @@ impl TagSpec {
     pub(crate) fn port_domain(&self, name: &str) -> Option<crate::schema::PortDomainSpec> {
         self.port_domains
             .iter()
-            .find(|domain| domain.port == name)
+            .find(|domain| domain.port() == name)
             .copied()
     }
 
@@ -856,8 +856,8 @@ impl TagSpec {
     pub fn presence_property(&self) -> Option<&'static str> {
         self.ports
             .iter()
-            .find(|port| port.phase == crate::schema::PortPhase::Presence)
-            .map(|port| port.name)
+            .find(|port| port.phase() == crate::schema::PortPhase::Presence)
+            .map(|port| port.name())
     }
 
     /// Returns the control's declared visual and semantic projections.
@@ -880,22 +880,17 @@ impl TagSpec {
     pub fn properties(&self) -> impl Iterator<Item = PropSpec> + '_ {
         self.props
             .iter()
-            .map(|prop| PropSpec {
-                name: prop.name,
-                kind: PropType::Value(prop.kind),
-                required: prop.required,
+            .map(|prop| {
+                PropSpec::new(prop.name, PropType::Value(prop.kind)).with_required(prop.required)
             })
             .chain(self.properties.iter().copied())
-            .map(|mut prop| {
-                prop.name = canonical_property(self.tag, prop.name);
-                prop
-            })
+            .map(|prop| prop.with_name(canonical_property(self.tag, prop.name())))
     }
 
     /// Finds a tag-specific property by its authored or canonical name.
     pub fn property(&self, name: &str) -> Option<PropSpec> {
         let name = canonical_property(self.tag, name);
-        self.properties().find(|prop| prop.name == name)
+        self.properties().find(|prop| prop.name() == name)
     }
 
     /// A widget owns the parts below it, up to a nested widget's root.

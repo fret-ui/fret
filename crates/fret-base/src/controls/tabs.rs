@@ -507,7 +507,7 @@ impl Tabs {
         parts: &[PartBinding],
         keys: &crate::runtime::PartKeys,
     ) {
-        self.path_writer = mount.write_binding(root, VALUE.name).map(|write| {
+        self.path_writer = mount.write_binding(root, VALUE.name()).map(|write| {
             let path = write.path();
             let vector = store.vector_projection(path);
             TabPathWriter {

@@ -64,7 +64,7 @@ impl BaseRuntime {
         if control.spec.tag == COMMAND_PALETTE.tag && !control.secret {
             return self.collection(id)?.palette_output_value(name);
         }
-        (control.spec.value_port()?.name == name && !control.secret)
+        (control.spec.value_port()?.name() == name && !control.secret)
             .then(|| control.accepted_value().clone())
     }
 
@@ -379,9 +379,9 @@ impl BaseRuntime {
                 let authored = match &control.port {
                     ValuePort::Local(_) if control.local_edited => None,
                     ValuePort::Local(_) => port
-                        .default_prop
+                        .default_prop()
                         .and_then(|name| mount.projected_property(tree, store, control.root, name)),
-                    _ => mount.projected_property(tree, store, control.root, port.name),
+                    _ => mount.projected_property(tree, store, control.root, port.name()),
                 };
                 if let Behavior::Rating(rating) = &control.behavior {
                     let domain = RatingDomain::read(|name| {
@@ -399,7 +399,7 @@ impl BaseRuntime {
                     mount.publish_controller_sample(
                         store,
                         control.root,
-                        port.name,
+                        port.name(),
                         &accepted,
                         authored,
                     );
@@ -466,7 +466,7 @@ impl BaseRuntime {
                 }
             }
             if control.has_value_output {
-                mount.publish_controller_output(store, control.root, port.name, &value);
+                mount.publish_controller_output(store, control.root, port.name(), &value);
             }
         }
         self.scratch.value_output = pending;
@@ -624,7 +624,7 @@ impl BaseRuntime {
                 || candidate.has_output(CAN_NEXT));
         let Some(port) = spec
             .value_port()
-            .filter(|port| candidate.has_output(port.name) || selected_labels || carousel_meta)
+            .filter(|port| candidate.has_output(port.name()) || selected_labels || carousel_meta)
         else {
             return;
         };
@@ -635,9 +635,9 @@ impl BaseRuntime {
         let domain = (spec.kind == crate::ControlKind::Rating).then(|| {
             RatingDomain::read(|name| candidate.property(store, name).unwrap_or_default())
         });
-        let value = if let Some(value) = candidate.property(store, port.name) {
-            let read = candidate.read_binding(port.name);
-            let write = candidate.write_binding(port.name);
+        let value = if let Some(value) = candidate.property(store, port.name()) {
+            let read = candidate.read_binding(port.name());
+            let write = candidate.write_binding(port.name());
             let same_read = |previous: &ReadPort| match previous {
                 ReadPort::Literal => read.is_none(),
                 ReadPort::Binding(previous) => read == Some(*previous),
@@ -664,7 +664,7 @@ impl BaseRuntime {
         }) {
             previous.accepted_value().clone()
         } else if let Some(default) = port
-            .default_prop
+            .default_prop()
             .and_then(|name| candidate.property(store, name))
         {
             default
@@ -718,10 +718,10 @@ impl BaseRuntime {
             let disabled = candidate.property(store, "disabled") == Some(UiValue::Bool(true));
             let readonly = candidate.property(store, "read-only") == Some(UiValue::Bool(true));
             let read_secret = candidate
-                .read_binding(port.name)
+                .read_binding(port.name())
                 .or_else(|| {
                     candidate
-                        .write_binding(port.name)
+                        .write_binding(port.name())
                         .map(|binding| binding.path())
                 })
                 .is_some_and(|path| {
@@ -730,13 +730,13 @@ impl BaseRuntime {
                 });
             let port_writable = if read_secret || readonly {
                 false
-            } else if let Some(write) = candidate.write_binding(port.name) {
+            } else if let Some(write) = candidate.write_binding(port.name()) {
                 store.writer_authority(write.path()) != WriterAuthority::ReadOnly
-            } else if candidate.has_active_property(port.name) {
-                let has_input = candidate.property(store, port.name).is_some();
+            } else if candidate.has_active_property(port.name()) {
+                let has_input = candidate.property(store, port.name()).is_some();
                 has_input
                     && port
-                        .request_action
+                        .request_action()
                         .is_some_and(|request| candidate.has_authored_event(request))
             } else {
                 true
@@ -785,8 +785,8 @@ impl BaseRuntime {
                 edits.value(CAN_NEXT, UiValue::Bool(can_next));
             }
         }
-        if candidate.has_output(port.name) {
-            edits.value(port.name, value);
+        if candidate.has_output(port.name()) {
+            edits.value(port.name(), value);
         }
     }
 }

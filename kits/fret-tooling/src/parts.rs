@@ -11,13 +11,13 @@ use super::docs::source_key;
 use super::project_docs::{key_text, name};
 
 pub(crate) fn is_implicit_root_part(part: &PartDescriptor) -> bool {
-    part.placement == Placement::Root && part.id == "root" && part.key.is_none()
+    part.placement() == Placement::Root && part.id() == "root" && part.key().is_none()
 }
 
 pub(crate) fn owns_descendant_parts(tag: &TagDescriptor) -> bool {
     tag.parts
         .iter()
-        .any(|part| part.placement != Placement::Root)
+        .any(|part| part.placement() != Placement::Root)
 }
 
 pub(super) fn part_control<'a>(
@@ -94,9 +94,8 @@ pub(super) fn missing_part_key(
     let key = control
         .parts
         .iter()
-        .find(|descriptor| source_key(&descriptor.id) == part)?
-        .key
-        .as_deref()?;
+        .find(|descriptor| source_key(descriptor.id()) == part)?
+        .key()?;
     let supplied = ast::child::<ast::Actuals>(node).is_some_and(|actuals| {
         actuals
             .syntax()
@@ -138,7 +137,7 @@ pub(super) fn validate_control_parts(
         let part = tag
             .parts
             .iter()
-            .find(|part| source_key(&part.id) == part_id)
+            .find(|part| source_key(part.id()) == part_id)
             .ok_or_else(|| format!("unknown part `{part_id}`"))?;
         let is_root = node.range() == control.range();
         let mut ancestors = std::iter::successors(node.parent(), |parent| parent.parent())
@@ -148,13 +147,13 @@ pub(super) fn validate_control_parts(
                     && control.range().end >= node.range().end
             });
         let is_parent = |node: &SyntaxNode| {
-            let expected = part.parent.as_deref().unwrap_or("root");
+            let expected = part.parent().unwrap_or("root");
             (expected == "root" && node.range() == control.range())
                 || node_parts(node, tag)
                     .flatten()
                     .any(|id| id == source_key(expected))
         };
-        let placed = match part.placement {
+        let placed = match part.placement() {
             Placement::Root => is_root,
             Placement::Descendant => !is_root,
             Placement::Child => ancestors
@@ -168,7 +167,7 @@ pub(super) fn validate_control_parts(
         if !placed {
             return Err(format!("invalid placement for part `{part_id}`"));
         }
-        if let Some(part_key) = &part.key {
+        if let Some(part_key) = part.key() {
             let owner =
                 node_name(&node).and_then(|name| scope.resolve(catalog, &name).ok().flatten());
             let key = owner.and_then(|owner| {
@@ -181,8 +180,8 @@ pub(super) fn validate_control_parts(
                     .flat_map(|actuals| actuals.arguments())
                     .filter_map(|actual| actual.key().map(key_text))
                     .any(|item| {
-                        item == source_key(&key.key)
-                            || key.aliases.iter().any(|alias| source_key(alias) == item)
+                        item == source_key(key.key())
+                            || key.aliases().iter().any(|alias| source_key(alias) == item)
                     })
             });
             if !has_key {
@@ -191,27 +190,23 @@ pub(super) fn validate_control_parts(
                 ));
             }
         }
-        *counts.entry(&part.id).or_default() += 1;
+        *counts.entry(part.id()).or_default() += 1;
     }
     let count = |id: &str| counts.get(id).copied().unwrap_or(0);
     for part in &tag.parts {
         let actual = if is_implicit_root_part(part) {
-            count(&part.id).max(1)
+            count(part.id()).max(1)
         } else {
-            count(&part.id)
+            count(part.id())
         };
         let required = part
-            .required_when
-            .as_deref()
+            .required_when()
             .is_none_or(|id| id == "root" || count(id) != 0);
-        if (required && actual < part.min as usize)
-            || part.max.is_some_and(|max| actual > max as usize)
-            || part
-                .pair
-                .as_deref()
-                .is_some_and(|pair| count(pair) != actual)
+        if (required && actual < part.min() as usize)
+            || part.max().is_some_and(|max| actual > max as usize)
+            || part.pair().is_some_and(|pair| count(pair) != actual)
         {
-            return Err(format!("invalid cardinality for part `{}`", part.id));
+            return Err(format!("invalid cardinality for part `{}`", part.id()));
         }
     }
     Ok(())

@@ -42,7 +42,7 @@ pub(super) fn proposals(analysis: &Analysis<'_>, root: &SyntaxNode, out: &mut Ve
                     let Some(port) = writable_port(tag, &property) else {
                         continue;
                     };
-                    if port.request.as_deref().is_some_and(|event| {
+                    if port.request().is_some_and(|event| {
                         handlers(&node).any(|handler| handles(&handler, event))
                     }) {
                         continue;
@@ -213,10 +213,12 @@ pub(crate) fn writable_port<'a>(
     property: &str,
 ) -> Option<&'a PortDescriptor> {
     let property = canonical_descriptor_property(tag, property)?;
-    if !property.modes.contains(&BindingMode::Write) {
+    if !property.modes().contains(&BindingMode::Write) {
         return None;
     }
-    tag.ports.iter().find(|port| port.property == property.key)
+    tag.ports
+        .iter()
+        .find(|port| port.property() == property.key())
 }
 
 pub(crate) fn handlers(node: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> + '_ {
@@ -278,8 +280,7 @@ fn has_template_request(
             let Some((property, _)) = binding_key(&binding) else {
                 continue;
             };
-            let Some(request) =
-                writable_port(tag, &property).and_then(|port| port.request.as_deref())
+            let Some(request) = writable_port(tag, &property).and_then(|port| port.request())
             else {
                 continue;
             };

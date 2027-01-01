@@ -21,12 +21,12 @@ pub(super) const RESOURCE: CustomTagSpec = CustomTagSpec::new("game_resource_bar
     ])
     .with_control_metadata(
         &[],
-        &[ProjectionSpec {
-            part: None,
-            role: SemanticsRole::ProgressIndicator,
-            pseudo_states: PseudoState::empty(),
-            state_attrs: &[],
-        }],
+        &[ProjectionSpec::new(
+            None,
+            SemanticsRole::ProgressIndicator,
+            PseudoState::empty(),
+            &[],
+        )],
     )
     .with_projected_contract("fret-game", 1);
 pub(super) const COMPASS: CustomTagSpec = slot_tag("game_compass_tape");
@@ -44,10 +44,7 @@ pub(super) const WORLD_MARKERS: CustomTagSpec = slot_tag("game_world_markers")
 const fn slot_tag(name: &'static str) -> CustomTagSpec {
     CustomTagSpec::new(name, &[])
         .with_parts(SLOT_PARTS)
-        .with_control_behavior(ControlMetadata {
-            keyed_parts: &[SLOT],
-            ..ControlMetadata::EMPTY
-        })
+        .with_control_behavior(ControlMetadata::EMPTY.with_keyed_parts(&[SLOT]))
         .with_projected_contract("fret-game", 1)
 }
 

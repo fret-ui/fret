@@ -1037,13 +1037,8 @@ export component App() {
         ("turn", UniformType::Float, 4),
         ("vector", UniformType::Vec3, 16),
     ]
-    .map(|(name, kind, offset)| UniformDescriptor {
-        name: name.into(),
-        kind,
-        offset,
-        required: true,
-        semantic: None,
-        default: None,
+    .map(|(name, kind, offset)| {
+        UniformDescriptor::new(name.into(), kind, offset).with_required(true)
     });
     let binding = BundleMaterialBinding::new("effect", path, &uniforms).unwrap();
     let id = MaterialId(13);

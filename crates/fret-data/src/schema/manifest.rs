@@ -11,58 +11,276 @@ use super::{
 #[serde(deny_unknown_fields)]
 /// Version and descriptor digest for an admitted tag.
 pub struct TagPin {
+    package: String,
+    key: String,
+    contract: u32,
+    descriptor: String,
+}
+
+impl TagPin {
+    /// Pins a package tag to a behavior revision and descriptor digest.
+    pub const fn new(package: String, key: String, contract: u32, descriptor: String) -> Self {
+        Self {
+            package,
+            key,
+            contract,
+            descriptor,
+        }
+    }
+
     /// Package owning the tag.
-    pub package: String,
+    pub const fn package(&self) -> &str {
+        self.package.as_str()
+    }
+
     /// Stable key of the tag within the package.
-    pub key: String,
+    pub const fn key(&self) -> &str {
+        self.key.as_str()
+    }
+
     /// Behavior contract revision.
-    pub contract: u32,
+    pub const fn contract(&self) -> u32 {
+        self.contract
+    }
+
     /// SHA-256 digest of the canonical tag descriptor JSON.
-    pub descriptor: String,
+    pub const fn descriptor(&self) -> &str {
+        self.descriptor.as_str()
+    }
+
+    /// Replaces the pinned [`contract`](Self::contract) value.
+    #[must_use]
+    pub const fn with_contract(mut self, contract: u32) -> Self {
+        self.contract = contract;
+        self
+    }
+
+    /// Replaces the pinned [`descriptor`](Self::descriptor) value.
+    #[must_use]
+    pub fn with_descriptor(mut self, descriptor: String) -> Self {
+        self.descriptor = descriptor;
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// Compatibility pins for the engine and its linked authoring registries.
 pub struct EngineSchemaManifest {
-    /// Revision of the JSON tag descriptor format.
-    pub descriptor_schema: u32,
-    /// Revision used by the engine to identify its runtime contract.
-    pub engine_contract: u32,
-    /// Pinned tag behaviors in canonical order.
-    pub tags: Vec<TagPin>,
-    /// Digest of the common property registry.
-    pub general_properties: String,
-    /// Digest of the expression intrinsic registry.
-    pub intrinsics: String,
-    /// Digest of the registered wire codecs.
-    pub codecs: String,
-    /// Digest of the authored directive registry.
-    pub directives: String,
-    /// Digest of the declared property effects.
-    pub effects: String,
-    /// Digest of the host capability registry.
-    pub capabilities: String,
-    /// Digest of the reflection registry.
-    pub reflection: String,
+    descriptor_schema: u32,
+    engine_contract: u32,
+    tags: Vec<TagPin>,
+    general_properties: String,
+    intrinsics: String,
+    codecs: String,
+    directives: String,
+    effects: String,
+    capabilities: String,
+    reflection: String,
 }
 
 /// Digests of registry snapshots supplied by the linking environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineRegistryPins {
+    intrinsics: String,
+    codecs: String,
+    directives: String,
+    capabilities: String,
+    reflection: String,
+}
+
+impl EngineRegistryPins {
+    /// Pins the intrinsic, codec, directive, capability, and reflection registries.
+    pub const fn new(
+        intrinsics: String,
+        codecs: String,
+        directives: String,
+        capabilities: String,
+        reflection: String,
+    ) -> Self {
+        Self {
+            intrinsics,
+            codecs,
+            directives,
+            capabilities,
+            reflection,
+        }
+    }
+
     /// Digest of the expression intrinsic registry.
-    pub intrinsics: String,
+    pub const fn intrinsics(&self) -> &str {
+        self.intrinsics.as_str()
+    }
+
     /// Digest of the registered wire codecs.
-    pub codecs: String,
+    pub const fn codecs(&self) -> &str {
+        self.codecs.as_str()
+    }
+
     /// Digest of the authored directive registry.
-    pub directives: String,
+    pub const fn directives(&self) -> &str {
+        self.directives.as_str()
+    }
+
     /// Digest of the host capability registry.
-    pub capabilities: String,
+    pub const fn capabilities(&self) -> &str {
+        self.capabilities.as_str()
+    }
+
     /// Digest of the reflection registry.
-    pub reflection: String,
+    pub const fn reflection(&self) -> &str {
+        self.reflection.as_str()
+    }
+
+    /// Replaces the pinned [`intrinsics`](Self::intrinsics) value.
+    #[must_use]
+    pub fn with_intrinsics(mut self, intrinsics: String) -> Self {
+        self.intrinsics = intrinsics;
+        self
+    }
+
+    /// Replaces the pinned [`codecs`](Self::codecs) value.
+    #[must_use]
+    pub fn with_codecs(mut self, codecs: String) -> Self {
+        self.codecs = codecs;
+        self
+    }
+
+    /// Replaces the pinned [`directives`](Self::directives) value.
+    #[must_use]
+    pub fn with_directives(mut self, directives: String) -> Self {
+        self.directives = directives;
+        self
+    }
+
+    /// Replaces the pinned [`capabilities`](Self::capabilities) value.
+    #[must_use]
+    pub fn with_capabilities(mut self, capabilities: String) -> Self {
+        self.capabilities = capabilities;
+        self
+    }
+
+    /// Replaces the pinned [`reflection`](Self::reflection) value.
+    #[must_use]
+    pub fn with_reflection(mut self, reflection: String) -> Self {
+        self.reflection = reflection;
+        self
+    }
 }
 
 impl EngineSchemaManifest {
+    /// Assembles the supplied pins without validation. Use [`Self::validate`] before admission.
+    pub fn new(
+        descriptor_schema: u32,
+        engine_contract: u32,
+        tags: Vec<TagPin>,
+        general_properties: String,
+        effects: String,
+        pins: EngineRegistryPins,
+    ) -> Self {
+        let EngineRegistryPins {
+            intrinsics,
+            codecs,
+            directives,
+            capabilities,
+            reflection,
+        } = pins;
+        Self {
+            descriptor_schema,
+            engine_contract,
+            tags,
+            general_properties,
+            intrinsics,
+            codecs,
+            directives,
+            effects,
+            capabilities,
+            reflection,
+        }
+    }
+
+    /// Revision of the JSON tag descriptor format.
+    pub const fn descriptor_schema(&self) -> u32 {
+        self.descriptor_schema
+    }
+
+    /// Revision used by the engine to identify its runtime contract.
+    pub const fn engine_contract(&self) -> u32 {
+        self.engine_contract
+    }
+
+    /// Pinned tag behaviors in canonical order.
+    pub const fn tags(&self) -> &[TagPin] {
+        self.tags.as_slice()
+    }
+
+    /// Digest of the common property registry.
+    pub const fn general_properties(&self) -> &str {
+        self.general_properties.as_str()
+    }
+
+    /// Digest of the expression intrinsic registry.
+    pub const fn intrinsics(&self) -> &str {
+        self.intrinsics.as_str()
+    }
+
+    /// Digest of the registered wire codecs.
+    pub const fn codecs(&self) -> &str {
+        self.codecs.as_str()
+    }
+
+    /// Digest of the authored directive registry.
+    pub const fn directives(&self) -> &str {
+        self.directives.as_str()
+    }
+
+    /// Digest of the declared property effects.
+    pub const fn effects(&self) -> &str {
+        self.effects.as_str()
+    }
+
+    /// Digest of the host capability registry.
+    pub const fn capabilities(&self) -> &str {
+        self.capabilities.as_str()
+    }
+
+    /// Digest of the reflection registry.
+    pub const fn reflection(&self) -> &str {
+        self.reflection.as_str()
+    }
+
+    /// Copies the linked registry pins for rebuilding a manifest against a new catalog.
+    pub fn registry_pins(&self) -> EngineRegistryPins {
+        EngineRegistryPins::new(
+            self.intrinsics.clone(),
+            self.codecs.clone(),
+            self.directives.clone(),
+            self.capabilities.clone(),
+            self.reflection.clone(),
+        )
+    }
+
+    /// Replaces the common property registry digest.
+    #[must_use]
+    pub fn with_general_properties(mut self, digest: String) -> Self {
+        self.general_properties = digest;
+        self
+    }
+
+    /// Replaces the ordered tag pins.
+    #[must_use]
+    pub fn with_tags(mut self, tags: Vec<TagPin>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Replaces the engine contract revision.
+    #[must_use]
+    pub const fn with_engine_contract(mut self, engine_contract: u32) -> Self {
+        self.engine_contract = engine_contract;
+        self
+    }
+
     /// Builds a pinned manifest from a tag catalog and host registry digests.
     pub fn from_catalog(
         engine_contract: u32,
@@ -72,27 +290,23 @@ impl EngineSchemaManifest {
         let mut tags: Vec<_> = catalog
             .iter()
             .map(|tag| {
-                Ok(TagPin {
-                    package: tag.package.clone(),
-                    key: tag.key.clone(),
-                    contract: tag.contract,
-                    descriptor: tag.try_digest()?,
-                })
+                Ok(TagPin::new(
+                    tag.package.clone(),
+                    tag.key.clone(),
+                    tag.contract,
+                    tag.try_digest()?,
+                ))
             })
             .collect::<Result<_, DescriptorError>>()?;
         tags.sort_unstable_by(pin_order);
-        let manifest = Self {
-            descriptor_schema: DESCRIPTOR_SCHEMA,
+        let manifest = Self::new(
+            DESCRIPTOR_SCHEMA,
             engine_contract,
             tags,
-            general_properties: general_properties_digest()?,
-            effects: property_effects_digest()?,
-            intrinsics: pins.intrinsics,
-            codecs: pins.codecs,
-            directives: pins.directives,
-            capabilities: pins.capabilities,
-            reflection: pins.reflection,
-        };
+            general_properties_digest()?,
+            property_effects_digest()?,
+            pins,
+        );
         manifest.validate()?;
         Ok(manifest)
     }
@@ -100,15 +314,15 @@ impl EngineSchemaManifest {
     /// Parses a manifest from strict JSON and checks canonical stability.
     pub fn from_json(source: &str) -> Result<Self, DescriptorError> {
         let value = json::parse_descriptor_json(source)
-            .map_err(|error| DescriptorError(error.to_string()))?;
+            .map_err(|error| DescriptorError::new(error.to_string()))?;
         let manifest =
-            Self::deserialize(value).map_err(|error| DescriptorError(error.to_string()))?;
+            Self::deserialize(value).map_err(|error| DescriptorError::new(error.to_string()))?;
         manifest.validate()?;
         let round_trip = json::parse_descriptor_json(&manifest.try_canonical_json()?)
             .and_then(Self::deserialize)
-            .map_err(|error| DescriptorError(error.to_string()))?;
+            .map_err(|error| DescriptorError::new(error.to_string()))?;
         if manifest != round_trip {
-            return Err(DescriptorError(
+            return Err(DescriptorError::new(
                 "typed manifest changes under JCS canonicalization".into(),
             ));
         }
@@ -118,14 +332,16 @@ impl EngineSchemaManifest {
     /// Validates the revision, digest spellings, and tag pin order.
     pub fn validate(&self) -> Result<(), DescriptorError> {
         if self.descriptor_schema != DESCRIPTOR_SCHEMA {
-            return Err(DescriptorError("unknown manifest descriptor schema".into()));
+            return Err(DescriptorError::new(
+                "unknown manifest descriptor schema".into(),
+            ));
         }
         if !self
             .tags
             .windows(2)
             .all(|pins| pin_order(&pins[0], &pins[1]).is_lt())
         {
-            return Err(DescriptorError(
+            return Err(DescriptorError::new(
                 "manifest tag pins must be ordered and unique".into(),
             ));
         }
@@ -143,7 +359,7 @@ impl EngineSchemaManifest {
         .into_iter()
         .all(|digest| valid_digest(digest))
         {
-            return Err(DescriptorError(
+            return Err(DescriptorError::new(
                 "invalid manifest registry or tag pin".into(),
             ));
         }
@@ -290,5 +506,5 @@ pub fn property_effects_digest() -> Result<String, DescriptorError> {
 }
 
 fn canonical_json(value: &impl Serialize) -> Result<String, DescriptorError> {
-    json::try_to_string(value).map_err(|error| DescriptorError(error.to_string()))
+    json::try_to_string(value).map_err(|error| DescriptorError::new(error.to_string()))
 }

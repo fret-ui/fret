@@ -29,7 +29,7 @@ use fret_data::{
     asset::{AssetLoader, AssetProvider, AssetUri, LoadOutcome},
     patch::{CompiledModule, CustomTagSpec},
     runtime::{BundleError, FretBundle},
-    schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest},
+    schema::{DescriptorCatalog, EngineSchemaManifest},
 };
 use thiserror::Error;
 
@@ -648,14 +648,8 @@ fn check_engine_schema(
     expected: &EngineSchemaManifest,
 ) -> Result<String, Error> {
     expected.validate()?;
-    let pins = EngineRegistryPins {
-        intrinsics: expected.intrinsics.clone(),
-        codecs: expected.codecs.clone(),
-        directives: expected.directives.clone(),
-        capabilities: expected.capabilities.clone(),
-        reflection: expected.reflection.clone(),
-    };
-    let actual = compiled.engine_schema_manifest(expected.engine_contract, pins)?;
+    let pins = expected.registry_pins();
+    let actual = compiled.engine_schema_manifest(expected.engine_contract(), pins)?;
     let digest = expected.try_digest()?;
     if actual != *expected {
         return Err(Error::EngineSchemaMismatch {

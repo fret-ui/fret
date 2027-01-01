@@ -150,7 +150,7 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
     use std::path::Path;
 
     let mut contract = scrubber();
-    let mut property = contract.properties[1].clone();
+    let property = contract.properties[1].clone();
     for (key, kind) in [
         ("custom-label", "String"),
         ("dial_rotation", "Angle"),
@@ -159,9 +159,9 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
         ("glyph", "Asset"),
         ("increment", "Increment"),
     ] {
-        property.key = key.into();
-        property.kind = kind.into();
-        contract.properties.push(property.clone());
+        contract
+            .properties
+            .push(property.clone().with_key(key.into()).with_kind(kind.into()));
     }
     let variant = serde_json::json!({
         "id": "Increment", "kind": "enum", "cases": [{"name": "fine"}, {"name": "coarse"}]
@@ -178,11 +178,11 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
     contract.events.push(serde_json::from_value(event).unwrap());
     contract
         .property_coercions
-        .push(PropertyCoercionDescriptor {
-            property: "settle".into(),
-            runtime: "settle_ms".into(),
-            conversion: PropertyCoercion::DurationToMs,
-        });
+        .push(PropertyCoercionDescriptor::new(
+            "settle".into(),
+            "settle_ms".into(),
+            PropertyCoercion::DurationToMs,
+        ));
 
     let project = |contract: &TagDescriptor| {
         ProjectCatalog::load(None, Some(Path::new("controls.json")), |_| {
@@ -196,9 +196,9 @@ fn catalog_snapshots_preserve_types_and_survive_many_hot_edits() {
         descriptor
             .properties
             .iter()
-            .find(|prop| prop.key == "custom-label")
+            .find(|prop| prop.key() == "custom-label")
             .unwrap()
-            .kind,
+            .kind(),
         "String"
     );
     let mut changed = contract.clone();
@@ -280,21 +280,25 @@ fn external_entries_in_a_standard_package_need_an_explicit_import() {
 #[test]
 fn public_one_part_cannot_refer_to_a_conditional_private_part() {
     let mut tag = scrubber();
-    tag.parts[0].required_when = Some("marker".into());
+    tag.parts[0] = tag.parts[0]
+        .clone()
+        .with_required_when(Some("marker".into()));
     tag.public_parts
-        .push(fret_data::schema::PublicPartDescriptor {
-            key: "bar".into(),
-            part: "track".into(),
-            cardinality: fret_data::schema::PublicCardinality::One,
-            style_groups: Default::default(),
-        });
+        .push(fret_data::schema::PublicPartDescriptor::new(
+            "bar".into(),
+            "track".into(),
+            fret_data::schema::PublicCardinality::One,
+            Default::default(),
+        ));
     assert!(
         load_descriptor_catalog_json(&serde_json::to_string(&tag).unwrap())
             .unwrap_err()
             .to_string()
             .contains("invalid public part cardinality")
     );
-    tag.public_parts[0].cardinality = fret_data::schema::PublicCardinality::Optional;
+    tag.public_parts[0] = tag.public_parts[0]
+        .clone()
+        .with_cardinality(fret_data::schema::PublicCardinality::Optional);
     assert!(load_descriptor_catalog_json(&serde_json::to_string(&tag).unwrap()).is_ok());
 }
 
@@ -302,7 +306,7 @@ fn public_one_part_cannot_refer_to_a_conditional_private_part() {
 fn generated_skin_rejects_a_required_key_unavailable_on_part_nodes() {
     let source = scrubber_json().replace("item-key", "row-id");
     let mut tag = TagDescriptor::from_json(&source).unwrap();
-    tag.parts[1].min = 1;
+    tag.parts[1] = tag.parts[1].clone().with_min(1);
     assert!(
         minimal_skin(&tag)
             .unwrap_err()
@@ -483,11 +487,14 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
     let catalog = load_descriptor_catalog_json(&object).unwrap();
     let tag = catalog.get("timeline", "Scrubber").unwrap();
     assert_eq!(
-        canonical_descriptor_property(tag, "shown").unwrap().key,
+        canonical_descriptor_property(tag, "shown").unwrap().key(),
         "visible"
     );
-    assert_eq!(canonical_descriptor_property(tag, "bg").unwrap().key, "bg");
-    assert_eq!(presence_port(tag).unwrap().phase, PortPhase::Presence);
+    assert_eq!(
+        canonical_descriptor_property(tag, "bg").unwrap().key(),
+        "bg"
+    );
+    assert_eq!(presence_port(tag).unwrap().phase(), PortPhase::Presence);
     let skin = minimal_skin(tag).unwrap();
     assert!(skin.contains("default_visible: true"));
     assert!(skin.contains("col as part track"));
@@ -508,7 +515,7 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
         assert!(docs.contains(item), "{item}");
     }
     let mut ordinary = tag.clone();
-    ordinary.ports[0].phase = PortPhase::Value;
+    ordinary.ports[0] = ordinary.ports[0].clone().with_phase(PortPhase::Value);
     assert!(
         !minimal_skin(&ordinary)
             .unwrap()
@@ -519,9 +526,11 @@ fn scrubber_docs_and_skin_are_driven_by_the_descriptor() {
 #[test]
 fn skin_places_mandatory_children_and_reproduces_matching_part_keys() {
     let mut descriptor = scrubber();
-    descriptor.parts[1].placement = fret_data::schema::Placement::DescendantOf;
-    descriptor.parts[1].parent = Some("track".into());
-    descriptor.parts[1].min = 2;
+    descriptor.parts[1] = descriptor.parts[1]
+        .clone()
+        .with_placement(fret_data::schema::Placement::DescendantOf)
+        .with_parent(Some("track".into()))
+        .with_min(2);
     let skin = minimal_skin(&descriptor).unwrap();
     assert!(skin.contains(
         "        col as part track {\n            col(item_key: \"part-0\") as part marker"

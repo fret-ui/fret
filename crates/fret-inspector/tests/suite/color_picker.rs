@@ -48,13 +48,8 @@ fn ink_material(path: fret_data::PathId) -> BundleMaterialBinding {
         ("hue", UniformType::Float, 4),
         ("linear", UniformType::Vec4, 16),
     ]
-    .map(|(name, kind, offset)| UniformDescriptor {
-        name: name.into(),
-        kind,
-        offset,
-        required: true,
-        semantic: None,
-        default: None,
+    .map(|(name, kind, offset)| {
+        UniformDescriptor::new(name.into(), kind, offset).with_required(true)
     });
     BundleMaterialBinding::new("ink_material", path, &uniforms).unwrap()
 }

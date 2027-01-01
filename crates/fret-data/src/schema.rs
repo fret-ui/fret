@@ -107,12 +107,9 @@ impl PropType {
 /// An authored property and the kind of value consumed by its implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PropSpec {
-    /// Canonical property spelling.
-    pub name: &'static str,
-    /// Value domain consumed by the property.
-    pub kind: PropType,
-    /// Whether the author must supply a value.
-    pub required: bool,
+    name: &'static str,
+    kind: PropType,
+    required: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -150,28 +147,30 @@ pub enum PortPhase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Declared input, default, and request route of a control port.
 pub struct ControlPortSpec {
-    /// Stage of the write protocol that owns the port.
-    pub phase: PortPhase,
-    /// Property supplying the port's live input.
-    pub name: &'static str,
-    /// Accepted runtime value domain.
-    pub kind: PortKind,
-    /// Optional property supplying the initial uncontrolled value.
-    pub default_prop: Option<&'static str>,
-    /// Optional action raised when the host must settle a request.
-    pub request_action: Option<&'static str>,
+    phase: PortPhase,
+    name: &'static str,
+    kind: PortKind,
+    default_prop: Option<&'static str>,
+    request_action: Option<&'static str>,
 }
 
 impl ControlPortSpec {
+    /// Declares a port without a default property or request action.
+    pub const fn new(phase: PortPhase, name: &'static str, kind: PortKind) -> Self {
+        Self {
+            phase,
+            name,
+            kind,
+            default_prop: None,
+            request_action: None,
+        }
+    }
+
     /// Creates the conventional value port with default and change request names.
     pub const fn value(kind: PortKind) -> Self {
-        Self {
-            name: "value",
-            phase: PortPhase::Value,
-            kind,
-            default_prop: Some("default-value"),
-            request_action: Some("change"),
-        }
+        Self::new(PortPhase::Value, "value", kind)
+            .with_default_prop(Some("default-value"))
+            .with_request_action(Some("change"))
     }
 
     /// Returns the live value property and any configured default property.
@@ -201,23 +200,117 @@ impl ControlPortSpec {
         };
         PropSpec::new(self.name, kind)
     }
+
+    /// Stage of the write protocol that owns the port.
+    pub const fn phase(&self) -> PortPhase {
+        self.phase
+    }
+
+    /// Property supplying the port's live input.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Changes the port's live input property.
+    #[must_use]
+    pub const fn with_name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Accepted runtime value domain.
+    pub const fn kind(&self) -> PortKind {
+        self.kind
+    }
+
+    /// Optional property supplying the initial uncontrolled value.
+    pub const fn default_prop(&self) -> Option<&'static str> {
+        self.default_prop
+    }
+
+    /// Selects the initial uncontrolled value property, or clears it with `None`.
+    #[must_use]
+    pub const fn with_default_prop(mut self, default_prop: Option<&'static str>) -> Self {
+        self.default_prop = default_prop;
+        self
+    }
+
+    /// Optional action raised when the host must settle a request.
+    pub const fn request_action(&self) -> Option<&'static str> {
+        self.request_action
+    }
+
+    /// Sets the request action.
+    #[must_use]
+    pub const fn with_request_action(mut self, request_action: Option<&'static str>) -> Self {
+        self.request_action = request_action;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Visual state and semantic role projected onto a controller endpoint.
 pub struct ProjectionSpec {
+    part: Option<PartId>,
+    role: SemanticsRole,
+    pseudo_states: PseudoState,
+    state_attrs: &'static [&'static str],
+}
+
+impl ProjectionSpec {
+    /// Declares visual and semantic state for a root or named part.
+    pub const fn new(
+        part: Option<PartId>,
+        role: SemanticsRole,
+        pseudo_states: PseudoState,
+        state_attrs: &'static [&'static str],
+    ) -> Self {
+        Self {
+            part,
+            role,
+            pseudo_states,
+            state_attrs,
+        }
+    }
+
+    /// Sets the projected state attributes.
+    #[must_use]
+    pub const fn with_state_attrs(mut self, state_attrs: &'static [&'static str]) -> Self {
+        self.state_attrs = state_attrs;
+        self
+    }
+
+    /// Changes the semantic role while preserving projected visual state.
+    #[must_use]
+    pub const fn with_role(mut self, role: SemanticsRole) -> Self {
+        self.role = role;
+        self
+    }
+
     /// Target part, or the control root when omitted.
-    pub part: Option<PartId>,
+    pub const fn part(&self) -> Option<PartId> {
+        self.part
+    }
+
     /// Accessibility role of the projection target.
-    pub role: SemanticsRole,
+    pub const fn role(&self) -> SemanticsRole {
+        self.role
+    }
+
     /// Pseudo-state bits owned by the projection.
-    pub pseudo_states: PseudoState,
+    pub const fn pseudo_states(&self) -> PseudoState {
+        self.pseudo_states
+    }
+
     /// State attributes owned by the projection.
-    pub state_attrs: &'static [&'static str],
+    pub const fn state_attrs(&self) -> &'static [&'static str] {
+        self.state_attrs
+    }
 }
 
 /// Behavioral declarations for a control's root and named parts.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ControlMetadata {
     /// Primary focus owner. `None` means the control root.
     pub focus_owner: Option<PartId>,
@@ -240,6 +333,74 @@ impl ControlMetadata {
         visual_outputs: &[],
         parked_input_keepalive: false,
     };
+
+    /// Creates empty metadata for a control without special attachments.
+    pub const fn new() -> Self {
+        Self::EMPTY
+    }
+
+    /// Primary focus owner. `None` means the control root.
+    pub const fn focus_owner(&self) -> Option<PartId> {
+        self.focus_owner
+    }
+
+    /// Sets the focus owner.
+    #[must_use]
+    pub const fn with_focus_owner(mut self, focus_owner: Option<PartId>) -> Self {
+        self.focus_owner = focus_owner;
+        self
+    }
+
+    /// Part whose instances can be exposed as the active descendant.
+    pub const fn active_descendant_target(&self) -> Option<PartId> {
+        self.active_descendant_target
+    }
+
+    /// Sets the active descendant target.
+    #[must_use]
+    pub const fn with_active_descendant_target(
+        mut self,
+        active_descendant_target: Option<PartId>,
+    ) -> Self {
+        self.active_descendant_target = active_descendant_target;
+        self
+    }
+
+    /// Parts addressed by logical keys, including recycled row parts.
+    pub const fn keyed_parts(&self) -> &'static [PartId] {
+        self.keyed_parts
+    }
+
+    /// Sets the keyed parts.
+    #[must_use]
+    pub const fn with_keyed_parts(mut self, keyed_parts: &'static [PartId]) -> Self {
+        self.keyed_parts = keyed_parts;
+        self
+    }
+
+    /// Control-wide or shared state attributes, in addition to per-part outputs.
+    pub const fn visual_outputs(&self) -> &'static [&'static str] {
+        self.visual_outputs
+    }
+
+    /// Sets the visual outputs.
+    #[must_use]
+    pub const fn with_visual_outputs(mut self, visual_outputs: &'static [&'static str]) -> Self {
+        self.visual_outputs = visual_outputs;
+        self
+    }
+
+    /// Whether the control retains a resident editor while its surrounding UI is parked.
+    pub const fn parked_input_keepalive(&self) -> bool {
+        self.parked_input_keepalive
+    }
+
+    /// Controls whether a parked control keeps its editor resident.
+    #[must_use]
+    pub const fn with_parked_input_keepalive(mut self, parked_input_keepalive: bool) -> Self {
+        self.parked_input_keepalive = parked_input_keepalive;
+        self
+    }
 }
 
 pub(crate) fn is_identity_property(name: &str) -> bool {
@@ -254,6 +415,35 @@ impl PropSpec {
             kind,
             required: false,
         }
+    }
+
+    /// Changes the canonical property spelling.
+    #[must_use]
+    pub const fn with_name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Canonical property spelling.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Value domain consumed by the property.
+    pub const fn kind(&self) -> PropType {
+        self.kind
+    }
+
+    /// Whether the author must supply a value.
+    pub const fn required(&self) -> bool {
+        self.required
+    }
+
+    /// Specifies whether authors must supply this property.
+    #[must_use]
+    pub const fn with_required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
     }
 }
 
@@ -286,12 +476,9 @@ impl PropertyCoercion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Schema entry for a conversion at an authored property boundary.
 pub struct PropertyCoercionSpec {
-    /// Property spelling used in source.
-    pub property: &'static str,
-    /// Property spelling consumed by the runtime implementation.
-    pub runtime: &'static str,
-    /// Conversion from the authored domain to the runtime domain.
-    pub conversion: PropertyCoercion,
+    property: &'static str,
+    runtime: &'static str,
+    conversion: PropertyCoercion,
 }
 
 impl PropertyCoercionSpec {
@@ -307,20 +494,38 @@ impl PropertyCoercionSpec {
             conversion,
         }
     }
+
+    /// Property spelling used in source.
+    pub const fn property(&self) -> &'static str {
+        self.property
+    }
+
+    /// Property spelling consumed by the runtime implementation.
+    pub const fn runtime(&self) -> &'static str {
+        self.runtime
+    }
+
+    /// Conversion from the authored domain to the runtime domain.
+    pub const fn conversion(&self) -> PropertyCoercion {
+        self.conversion
+    }
+
+    /// Targets a different runtime property.
+    #[must_use]
+    pub const fn with_runtime(mut self, runtime: &'static str) -> Self {
+        self.runtime = runtime;
+        self
+    }
 }
 
 /// Optional refinements to a registered payload port's write domain.
 /// A RowKey port uses `PortKind::Value` for its runtime representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortDomainSpec {
-    /// Port whose accepted domain this entry refines.
-    pub port: &'static str,
-    /// Whether the port accepts stable collection keys.
-    pub row_key: bool,
-    /// Property that switches the port to an integer domain.
-    pub integer_prop: Option<&'static str>,
-    /// Property that permits null values on the port.
-    pub nullable_prop: Option<&'static str>,
+    port: &'static str,
+    row_key: bool,
+    integer_prop: Option<&'static str>,
+    nullable_prop: Option<&'static str>,
 }
 
 impl PortDomainSpec {
@@ -335,21 +540,44 @@ impl PortDomainSpec {
     }
 
     /// Allows stable row-key values on this port.
+    #[must_use]
     pub const fn with_row_key(mut self) -> Self {
         self.row_key = true;
         self
     }
 
     /// Uses the named property to choose the integer domain.
+    #[must_use]
     pub const fn with_integer_prop(mut self, property: &'static str) -> Self {
         self.integer_prop = Some(property);
         self
     }
 
     /// Uses the named property to choose whether the port accepts null.
+    #[must_use]
     pub const fn with_nullable_prop(mut self, property: &'static str) -> Self {
         self.nullable_prop = Some(property);
         self
+    }
+
+    /// Port whose accepted domain this entry refines.
+    pub const fn port(&self) -> &'static str {
+        self.port
+    }
+
+    /// Whether the port accepts stable collection keys.
+    pub const fn row_key(&self) -> bool {
+        self.row_key
+    }
+
+    /// Property that switches the port to an integer domain.
+    pub const fn integer_prop(&self) -> Option<&'static str> {
+        self.integer_prop
+    }
+
+    /// Property that permits null values on the port.
+    pub const fn nullable_prop(&self) -> Option<&'static str> {
+        self.nullable_prop
     }
 }
 
@@ -372,12 +600,53 @@ pub enum VirtualSourcePolicy {
 /// A static reset proof published by a controller registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResetSpec {
+    id: &'static str,
+    revoke: &'static [&'static str],
+    restore: &'static [&'static str],
+}
+
+impl ResetSpec {
+    /// Declares the capabilities revoked and restored on replacement.
+    pub const fn new(
+        id: &'static str,
+        revoke: &'static [&'static str],
+        restore: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            revoke,
+            restore,
+        }
+    }
+
     /// Identifier of the reset contract in the descriptor.
-    pub id: &'static str,
+    pub const fn id(&self) -> &'static str {
+        self.id
+    }
+
     /// Transient capabilities revoked when an occupant retires.
-    pub revoke: &'static [&'static str],
+    pub const fn revoke(&self) -> &'static [&'static str] {
+        self.revoke
+    }
+
     /// State restored when a new occupant enters.
-    pub restore: &'static [&'static str],
+    pub const fn restore(&self) -> &'static [&'static str] {
+        self.restore
+    }
+
+    /// Sets the capabilities to invalidate on retirement.
+    #[must_use]
+    pub const fn with_revoke(mut self, revoke: &'static [&'static str]) -> Self {
+        self.revoke = revoke;
+        self
+    }
+
+    /// Sets the state to restore on reuse.
+    #[must_use]
+    pub const fn with_restore(mut self, restore: &'static [&'static str]) -> Self {
+        self.restore = restore;
+        self
+    }
 }
 
 /// The allowed parent of a part within its owning controller.
@@ -396,27 +665,23 @@ pub enum PartPlacement {
 /// A named part's cardinality and placement within its owning controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartSpec {
-    /// Stable authored part name.
-    pub name: &'static str,
-    /// Minimum number of live parts.
-    pub min_count: usize,
-    /// Maximum number of live parts, if bounded.
-    pub max_count: Option<usize>,
-    /// Property enabling the minimum cardinality requirement.
-    pub required_when: Option<&'static str>,
-    /// Required containment relative to the owning control.
-    pub placement: PartPlacement,
-    /// Whether the part can carry live bindings.
-    pub live_bindings: bool,
-    /// Other part whose occurrence must share the same logical key.
-    pub paired_key: Option<&'static str>,
-    /// Interaction attachment role of this part.
-    pub role: PartRole,
-    /// Secondary routes this part may claim.
-    pub routes: &'static [&'static str],
+    name: &'static str,
+    min_count: usize,
+    max_count: Option<usize>,
+    required_when: Option<&'static str>,
+    placement: PartPlacement,
+    live_bindings: bool,
+    paired_key: Option<&'static str>,
+    role: PartRole,
+    routes: &'static [&'static str],
 }
 
 impl PartSpec {
+    /// Creates an optional descendant part.
+    pub const fn new(name: &'static str) -> Self {
+        Self::optional(name)
+    }
+
     /// Creates an optional descendant part.
     pub const fn optional(name: &'static str) -> Self {
         Self::at_least(name, 0)
@@ -444,60 +709,162 @@ impl PartSpec {
 
     /// Requires the part when the named companion part is present.
     pub const fn required_with(name: &'static str, companion: &'static str) -> Self {
-        Self {
-            required_when: Some(companion),
-            ..Self::required(name)
-        }
+        Self::required(name).with_required_when(Some(companion))
     }
 
     /// Restricts where the part may be authored.
+    #[must_use]
     pub const fn with_placement(mut self, placement: PartPlacement) -> Self {
         self.placement = placement;
         self
     }
 
     /// Sets the greatest allowed number of matching parts.
+    #[must_use]
     pub const fn with_max_count(mut self, max_count: usize) -> Self {
         self.max_count = Some(max_count);
         self
     }
 
     /// Maintains bindings for a hidden part whose values are read by its controller.
+    #[must_use]
     pub const fn with_live_bindings(mut self) -> Self {
         self.live_bindings = true;
         self
     }
 
     /// Requires a matching logical key on the named counterpart part.
+    #[must_use]
     pub const fn with_paired_key(mut self, counterpart: &'static str) -> Self {
         self.paired_key = Some(counterpart);
         self
     }
 
     /// Sets the controller attachment role of the part.
+    #[must_use]
     pub const fn with_role(mut self, role: PartRole) -> Self {
         self.role = role;
         self
     }
 
     /// Defines the secondary routes the part may own.
+    #[must_use]
     pub const fn with_routes(mut self, routes: &'static [&'static str]) -> Self {
         self.routes = routes;
         self
+    }
+
+    /// Stable authored part name.
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Minimum number of live parts.
+    pub const fn min_count(&self) -> usize {
+        self.min_count
+    }
+
+    /// Sets the minimum number of matching parts.
+    #[must_use]
+    pub const fn with_min_count(mut self, min_count: usize) -> Self {
+        self.min_count = min_count;
+        self
+    }
+
+    /// Maximum number of live parts, if bounded.
+    pub const fn max_count(&self) -> Option<usize> {
+        self.max_count
+    }
+
+    /// Property enabling the minimum cardinality requirement.
+    pub const fn required_when(&self) -> Option<&'static str> {
+        self.required_when
+    }
+
+    /// Enables the minimum count only when the named companion part is present.
+    #[must_use]
+    pub const fn with_required_when(mut self, required_when: Option<&'static str>) -> Self {
+        self.required_when = required_when;
+        self
+    }
+
+    /// Required containment relative to the owning control.
+    pub const fn placement(&self) -> PartPlacement {
+        self.placement
+    }
+
+    /// Whether the part can carry live bindings.
+    pub const fn live_bindings(&self) -> bool {
+        self.live_bindings
+    }
+
+    /// Other part whose occurrence must share the same logical key.
+    pub const fn paired_key(&self) -> Option<&'static str> {
+        self.paired_key
+    }
+
+    /// Interaction attachment role of this part.
+    pub const fn role(&self) -> PartRole {
+        self.role
+    }
+
+    /// Secondary routes this part may claim.
+    pub const fn routes(&self) -> &'static [&'static str] {
+        self.routes
     }
 }
 
 /// A rejected control anatomy, reported before the candidate reaches the retained tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlAttachError {
+    tag: &'static str,
+    part: &'static str,
+    span: crate::SourceSpan,
+    kind: ControlAttachErrorKind,
+}
+
+impl ControlAttachError {
+    /// Records an attachment failure at the supplied source span.
+    pub const fn new(
+        tag: &'static str,
+        part: &'static str,
+        span: crate::SourceSpan,
+        kind: ControlAttachErrorKind,
+    ) -> Self {
+        Self {
+            tag,
+            part,
+            span,
+            kind,
+        }
+    }
+
     /// Tag of the controller that could not attach.
-    pub tag: &'static str,
+    pub const fn tag(&self) -> &'static str {
+        self.tag
+    }
+
     /// Name of the part involved in the failure.
-    pub part: &'static str,
+    pub const fn part(&self) -> &'static str {
+        self.part
+    }
+
     /// Source location associated with the invalid attachment.
-    pub span: crate::SourceSpan,
+    pub const fn span(&self) -> crate::SourceSpan {
+        self.span
+    }
+
     /// Structured explanation of the failed attachment.
-    pub kind: ControlAttachErrorKind,
+    pub const fn kind(&self) -> ControlAttachErrorKind {
+        self.kind
+    }
+
+    /// Reports this failure at a different source location.
+    #[must_use]
+    pub const fn with_span(mut self, span: crate::SourceSpan) -> Self {
+        self.span = span;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1102,15 +1469,21 @@ fn patterned_kind(name: &str) -> Option<PropType> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// The resolved domain and optional edge expansion of one property.
 pub struct PropSchema<'a> {
-    /// Canonical name used after resolving aliases.
-    pub name: &'a str,
-    /// Domain admitted by this property.
-    pub kind: PropType,
-    /// Physical edge and logical alternatives for an edge shorthand.
-    pub edge: Option<(&'a str, &'static [&'static str; 6])>,
+    name: &'a str,
+    kind: PropType,
+    edge: Option<(&'a str, &'static [&'static str; 6])>,
 }
 
 impl<'a> PropSchema<'a> {
+    /// Creates a resolved property without an edge expansion.
+    pub const fn new(name: &'a str, kind: PropType) -> Self {
+        Self {
+            name,
+            kind,
+            edge: None,
+        }
+    }
+
     /// Looks up the canonical domain and edge expansion for a property on a tag.
     pub fn lookup(tag: &str, name: &'a str) -> Self {
         let name = canonical_property(tag, name);
@@ -1122,7 +1495,29 @@ impl<'a> PropSchema<'a> {
                 .or_else(|| tag_property_kind(BUILTIN_TAGS, "", name))
                 .unwrap_or(Any),
         };
-        Self { name, kind, edge }
+        Self::new(name, kind).with_edge(edge)
+    }
+
+    /// Canonical name used after resolving aliases.
+    pub const fn name(&self) -> &'a str {
+        self.name
+    }
+
+    /// Domain admitted by this property.
+    pub const fn kind(&self) -> PropType {
+        self.kind
+    }
+
+    /// Physical edge and logical alternatives for an edge shorthand.
+    pub const fn edge(&self) -> Option<(&'a str, &'static [&'static str; 6])> {
+        self.edge
+    }
+
+    /// Associates the physical edge with its logical alternatives.
+    #[must_use]
+    pub const fn with_edge(mut self, edge: Option<(&'a str, &'static [&'static str; 6])>) -> Self {
+        self.edge = edge;
+        self
     }
 }
 

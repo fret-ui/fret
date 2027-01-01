@@ -1140,8 +1140,8 @@ fn invalid_disclosure_skin_keeps_existing_parts_without_fallback() {
         let error = parse_blueprint(&candidate).unwrap_err();
         assert!(error.message.starts_with("E205:"), "{error}");
         let details = error.control_attachment().unwrap();
-        assert_eq!(details.part, "content");
-        assert_eq!(details.kind, expected);
+        assert_eq!(details.part(), "content");
+        assert_eq!(details.kind(), expected);
         assert_eq!(ui.mount.root(), root);
         assert_eq!(ui.node("ledger_content"), content);
         assert_eq!(ui.tree.len(), count);

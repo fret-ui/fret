@@ -24,9 +24,9 @@ With Perf Wave 6B merged to `main` (`da3897f2c`), the core runtime lock set is l
 - **`109-W1B` (`crates/fret-core` non-input, 63 structs: `188 → 125`)**:
   - Harden all 63 structs across `behaviors/`, `diagnostics.rs`, `layout*`, `observe.rs`, `resource.rs`, `runtime/`, `semantics*`, `state.rs`, `text/`, and `tree/`.
 - **`109-W1C` (`crates/fret-core` input, 35 structs: `125 → 90`)**:
-  - Hardened all 35 input structs. `DropTarget` keeps its default admission policy with `#[non_exhaustive]`. The other 34 expose constructors and read accessors. `fret-core` has no remaining literal exceptions. All 90 remaining exceptions are in `fret-data`.
+  - Hardened all 35 input structs. `DropTarget` keeps its default admission policy with `#[non_exhaustive]`. The other 34 expose constructors and read accessors. `fret-core` has no remaining literal exceptions. This left 90 exceptions in `fret-data`.
 - **`109-W2A` (`crates/fret-data` schema & descriptors, 37 structs: `90 → 53`)**:
-  - Harden all 37 structs across `schema.rs` (10), `schema/descriptor.rs` (24), and `schema/manifest.rs` (3) with `const`-friendly constructors/builders preserving zero-cost static tag tables (`CONTROL_TAGS`).
+  - Hardened all 37 structs across `schema.rs` (10), `schema/descriptor.rs` (24), and `schema/manifest.rs` (3). `ControlMetadata` keeps its empty default with `#[non_exhaustive]`. The other 36 expose private fields through read accessors. Static `CONTROL_TAGS` construction remains const. All 53 remaining exceptions are outside the schema module.
 - **`109-W2B` (`crates/fret-data` remaining, 53 structs: `53 → 0`)**:
   - Harden the final 53 structs across `action_wire.rs`, `asset*`, `atlas.rs`, `blueprint.rs`, `expr*`, `frame.rs`, `i18n.rs`, `patch*`, `reflect.rs`, `runtime*`, `store*`, and `value.rs`, emptying `EXISTING_LITERAL_SEAMS` to **`0`** across all 44 publishable crates.
 - **`109-W3` (Dual-Model Audit, Packaged Smoke & Full Ship)**:

@@ -60,7 +60,7 @@ fret-wgpu = { workspace = true, optional = true }
 
 [[test]]
 name = "api_stability"
-required-features = ["core", "render", "compiler", "host", "loader", "wgpu", "base", "devtools"]
+required-features = ["core", "render", "compiler", "host", "loader", "wgpu", "base", "devtools", "data"]
 
 [[example]]
 name = "hello_counter"

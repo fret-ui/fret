@@ -1688,13 +1688,8 @@ const replacement: Params = {a: 0.5, z: 1.0}
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let path = store.path("glow");
     assert!(store.set(path, 0.into()));
-    let uniforms = [("z", 0), ("a", 4)].map(|(name, offset)| UniformDescriptor {
-        name: name.into(),
-        kind: UniformType::Float,
-        offset,
-        required: true,
-        semantic: None,
-        default: None,
+    let uniforms = [("z", 0), ("a", 4)].map(|(name, offset)| {
+        UniformDescriptor::new(name.into(), UniformType::Float, offset).with_required(true)
     });
     let binding = BundleMaterialBinding::new("glow", path, &uniforms).unwrap();
     let id = MaterialId(13);

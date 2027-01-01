@@ -375,12 +375,7 @@ pub const PACKAGE: &str = "@proof/ramp";
 pub const RAMP: &str = "@proof/ramp/ramp.fret";
 const ENTRY: &str = "workbench.fret";
 const TRIGGER: PartId = PartId("trigger");
-const PROJECTIONS: &[ProjectionSpec] = &[ProjectionSpec {
-    part: Some(TRIGGER),
-    role: SemanticsRole::Switch,
-    pseudo_states: PseudoState::CHECKED,
-    state_attrs: &[],
-}];
+const PROJECTIONS: &[ProjectionSpec] = &[ProjectionSpec::new(Some(TRIGGER), SemanticsRole::Switch, PseudoState::CHECKED, &[])];
 const COMPARE: CustomTagSpec = CustomTagSpec::new("proof_compare", &[])
     .with_parts(&[PartSpec::required(TRIGGER.0)])
     .with_control_metadata(&[], PROJECTIONS);

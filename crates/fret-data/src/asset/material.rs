@@ -37,12 +37,11 @@ impl MaterialLayoutDigest {
         layout.material_uniforms.extend_from_slice(uniforms);
         validate_descriptor(&layout)?;
         for uniform in &mut layout.material_uniforms {
-            uniform.default = None;
-            uniform.required = false;
+            uniform.clear_authoring_constraints();
         }
         layout
             .material_uniforms
-            .sort_unstable_by_key(|uniform| uniform.offset);
+            .sort_unstable_by_key(|uniform| uniform.offset());
         Ok(Self(layout.try_digest()?.into()))
     }
 
@@ -124,11 +123,11 @@ pub fn validate_shader_reflection_against_layout(
     for field in reflection.payload_fields() {
         let matched = descriptors
             .iter()
-            .find(|descriptor| descriptor.name == field.name());
+            .find(|descriptor| descriptor.name() == field.name());
         match matched {
             Some(descriptor) => {
                 let range = UniformField::from_descriptor(descriptor).byte_range();
-                let expected_offset = descriptor.offset;
+                let expected_offset = descriptor.offset();
                 let expected_size = range.len() as u32;
                 if field.offset_bytes() != expected_offset || field.size_bytes() != expected_size {
                     return Err(MaterialLayoutReflectionError::PayloadFieldMismatch {

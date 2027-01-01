@@ -158,13 +158,13 @@ fn visual_property(analysis: &Analysis<'_>, site: &SyntaxNode, property: &str) -
                 .then(|| {
                     general_descriptor_properties()
                         .iter()
-                        .find(|prop| prop.key == property)
+                        .find(|prop| prop.key() == property)
                 })
                 .flatten()
         });
     if let Some(prop) = prop {
-        let paint = prop.effects.contains(&PropertyEffect::Paint);
-        return (paint, paint && prop.effects.len() == 1);
+        let paint = prop.effects().contains(&PropertyEffect::Paint);
+        return (paint, paint && prop.effects().len() == 1);
     }
     // `bg` is the v1 paint property. The runtime descriptor may expose the
     // decoded paint slot under its full name.

@@ -349,13 +349,7 @@ async fn engine_manifest_mismatch_is_reported_for_the_open_revision() {
     let manifest = EngineSchemaManifest::from_catalog(
         1,
         &DescriptorCatalog::default(),
-        EngineRegistryPins {
-            intrinsics: pin.clone(),
-            codecs: pin.clone(),
-            directives: pin.clone(),
-            capabilities: pin.clone(),
-            reflection: pin,
-        },
+        EngineRegistryPins::new(pin.clone(), pin.clone(), pin.clone(), pin.clone(), pin),
     )
     .unwrap();
     let mut lsp = Session::with_options(

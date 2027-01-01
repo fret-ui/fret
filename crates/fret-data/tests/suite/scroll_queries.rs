@@ -92,13 +92,8 @@ fn scroll_progress_packs_material_uniforms_from_both_axes() {
     let mut ui = Surface::default();
     let effect = ui.store.path("effect");
     assert!(ui.store.set(effect, 0.into()));
-    let uniforms = [("horizontal", 0), ("vertical", 4)].map(|(name, offset)| UniformDescriptor {
-        name: name.into(),
-        kind: UniformType::Float,
-        offset,
-        required: true,
-        semantic: None,
-        default: None,
+    let uniforms = [("horizontal", 0), ("vertical", 4)].map(|(name, offset)| {
+        UniformDescriptor::new(name.into(), UniformType::Float, offset).with_required(true)
     });
     let binding = BundleMaterialBinding::new("effect", effect, &uniforms).unwrap();
     let id = MaterialId(42);

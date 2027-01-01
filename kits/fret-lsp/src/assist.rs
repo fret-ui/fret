@@ -394,12 +394,12 @@ impl Assist<'_> {
                     Item::ENUM_MEMBER,
                     format!(
                         "{nominal_controller} role `{}` ({:?}, min {}, max {:?})",
-                        part.id, part.placement, part.min, part.max
+                        part.id(), part.placement(), part.min(), part.max()
                     ),
                 );
                 item.documentation = Some(format!(
                     "Headless controller wire role `headless::{nominal_controller}::{role_name}` (runtime part key `{}`).",
-                    part.id
+                    part.id()
                 ));
                 item
             })
@@ -469,7 +469,11 @@ impl Assist<'_> {
                 .slots
                 .iter()
                 .map(|slot| {
-                    Candidate::new(&slot.id, Item::REFERENCE, format!("{:?} slot", slot.mode))
+                    Candidate::new(
+                        slot.id(),
+                        Item::REFERENCE,
+                        format!("{:?} slot", slot.mode()),
+                    )
                 })
                 .collect(),
             K::PartSpec => tag
@@ -477,9 +481,9 @@ impl Assist<'_> {
                 .iter()
                 .map(|part| {
                     Candidate::new(
-                        &part.key,
+                        part.key(),
                         Item::REFERENCE,
-                        format!("{:?} public part", part.cardinality),
+                        format!("{:?} public part", part.cardinality()),
                     )
                 })
                 .collect(),
@@ -508,7 +512,7 @@ impl Assist<'_> {
                 let part_id = role.and_then(|role_name| {
                     controller_wire_roles(tag)
                         .find(|(nominal, _)| nominal == role_name)
-                        .map(|(_, part)| part.id.as_str())
+                        .map(|(_, part)| part.id())
                 });
                 Some((tag, part_id))
             });
@@ -530,7 +534,7 @@ impl Assist<'_> {
         for wire_path in owner.directives().filter_map(|d| d.wire_path()) {
             let full = path(&wire_path);
             if let Some((tag, Some((_, part)))) = self.resolve_headless(&full) {
-                choices.extend(event_choices(tag, &part.id));
+                choices.extend(event_choices(tag, part.id()));
             }
         }
         choices
@@ -1079,12 +1083,12 @@ impl Assist<'_> {
                     choices.iter().map(|choice| choice.label.clone()).collect();
                 for (tag, root) in self.forwarded_roots(&declaration) {
                     for property in descriptor_properties(tag) {
-                        let key = source_property_key(&property.key);
+                        let key = source_property_key(property.key());
                         if !inapplicable(tag, &key)
                             && forwarded_property(tag, &key, &root)
                             && names.insert(key.clone())
                         {
-                            let mut choice = intrinsic_candidate(&tag.key, &key, &property.kind);
+                            let mut choice = intrinsic_candidate(&tag.key, &key, property.kind());
                             choice.suffix = ": ";
                             choices.push(choice);
                         }
@@ -1096,13 +1100,13 @@ impl Assist<'_> {
                 let mut names = BTreeSet::new();
                 descriptor_properties(tag)
                     .filter_map(|property| {
-                        let key = source_property_key(&property.key);
+                        let key = source_property_key(property.key());
                         if inapplicable(tag, &key) || !names.insert(key.clone()) {
                             return None;
                         }
-                        let mut choice = intrinsic_candidate(&tag.key, &key, &property.kind);
+                        let mut choice = intrinsic_candidate(&tag.key, &key, property.kind());
                         choice.suffix = ": ";
-                        if let Some(extra) = builtin_property_docs(tag, &property.key) {
+                        if let Some(extra) = builtin_property_docs(tag, property.key()) {
                             let docs = choice.documentation.get_or_insert_with(String::new);
                             if !docs.is_empty() {
                                 docs.push_str(
@@ -1664,10 +1668,10 @@ impl Assist<'_> {
                 let detail = if let Some((role_name, part)) = role {
                     format!(
                         "Controller role `{name}`\n\nWire role `{role_name}` (runtime part key `{}`, placement `{:?}`, min {}, max {:?})\n\n{}",
-                        part.id,
-                        part.placement,
-                        part.min,
-                        part.max,
+                        part.id(),
+                        part.placement(),
+                        part.min(),
+                        part.max(),
                         descriptor_detail(tag, site),
                     )
                 } else {
@@ -1689,10 +1693,10 @@ impl Assist<'_> {
                         format!(
                             "Wire endpoint `{full}`\n\nBinds this node to `{}` role `{role_name}` (runtime part key `{}`, placement `{:?}`, min {}, max {:?}).\n\n{}",
                             controller_nominal_name(tag),
-                            part.id,
-                            part.placement,
-                            part.min,
-                            part.max,
+                            part.id(),
+                            part.placement(),
+                            part.min(),
+                            part.max(),
                             descriptor_detail(tag, site),
                         ),
                     ));
@@ -1866,36 +1870,41 @@ impl Assist<'_> {
                     && !inapplicable(tag, key.text())
                     && let Some(property) = canonical_descriptor_property(tag, key.text())
                 {
-                    let candidate = intrinsic_candidate(&tag.key, key.text(), &property.kind);
+                    let candidate = intrinsic_candidate(&tag.key, key.text(), property.kind());
                     let mut detail = format!(
                         "{}: {}{}\nBindings: {:?}\nEffects: {:?}",
                         key.text(),
                         candidate.detail,
-                        if candidate.documentation.is_none() && property.nullable {
+                        if candidate.documentation.is_none() && property.nullable() {
                             "?"
                         } else {
                             ""
                         },
-                        property.modes,
-                        property.effects
+                        property.modes(),
+                        property.effects()
                     );
-                    if let Some(default) = &property.default
+                    if let Some(default) = property.default()
                         && let Ok(value) = serde_json::to_string(default)
                     {
                         let _ = write!(detail, "\nDefault: {value}");
                     }
-                    if let Some(port) = tag.ports.iter().find(|port| port.property == property.key)
+                    if let Some(port) = tag
+                        .ports
+                        .iter()
+                        .find(|port| port.property() == property.key())
                     {
                         let _ = write!(
                             detail,
                             "\n{:?} port {} (commit: {:?})",
-                            port.phase, port.id, port.commit
+                            port.phase(),
+                            port.id(),
+                            port.commit()
                         );
                     }
                     if let Some(summary) = candidate.documentation {
                         let _ = write!(detail, "\n\n{summary}");
                     }
-                    if let Some(docs) = builtin_property_docs(tag, &property.key) {
+                    if let Some(docs) = builtin_property_docs(tag, property.key()) {
                         let _ = write!(detail, "\n\n{docs}");
                     }
                     return Some((range, detail));
@@ -2247,7 +2256,7 @@ fn host_property(tag: &TagDescriptor, key: &str) -> HostProperty {
     }
     match canonical_descriptor_property(tag, key) {
         Some(descriptor) => {
-            HostProperty::Applicable(intrinsic_candidate(&tag.key, key, &descriptor.kind))
+            HostProperty::Applicable(intrinsic_candidate(&tag.key, key, descriptor.kind()))
         }
         None => HostProperty::Unknown,
     }
@@ -2310,7 +2319,7 @@ fn forwarded_property(tag: &TagDescriptor, key: &str, root: &RootProperties) -> 
         || root.target.exclusions.contains_key(key)
         || general_descriptor_properties()
             .iter()
-            .any(|prop| source_property_key(&prop.key) == key)
+            .any(|prop| source_property_key(prop.key()) == key)
     {
         return false;
     }
@@ -2417,9 +2426,9 @@ fn event_choices<'a>(
 ) -> impl Iterator<Item = Candidate> + 'a {
     tag.events
         .iter()
-        .filter(move |event| event.owner == owner)
+        .filter(move |event| event.owner() == owner)
         .map(|event| {
-            let ty = match &event.payload {
+            let ty = match event.payload() {
                 PayloadDescriptor::None {} => String::new(),
                 PayloadDescriptor::Value { kind, nullable, .. } => {
                     format!("{kind}{}", if *nullable { "?" } else { "" })
@@ -2427,20 +2436,23 @@ fn event_choices<'a>(
                 PayloadDescriptor::Fields { fields } => fields
                     .iter()
                     .map(|field| {
-                        let nullable = if field.nullable { "?" } else { "" };
-                        format!("{}: {}{nullable}", field.name, field.kind)
+                        let nullable = if field.nullable() { "?" } else { "" };
+                        format!("{}: {}{nullable}", field.name(), field.kind())
                     })
                     .collect::<Vec<_>>()
                     .join(", "),
             };
-            Candidate::new(&event.key, Item::EVENT, format!("{}({ty})", event.key))
+            Candidate::new(event.key(), Item::EVENT, format!("{}({ty})", event.key()))
         })
 }
 
 fn descriptor_detail(tag: &TagDescriptor, node: &SyntaxNode) -> String {
     let mut detail = format!(
         "{}::{} (contract {})\nFocus: {}",
-        tag.package, tag.key, tag.contract, tag.focus.owner,
+        tag.package,
+        tag.key,
+        tag.contract,
+        tag.focus.owner(),
     );
     match tag.try_digest() {
         Ok(digest) => {

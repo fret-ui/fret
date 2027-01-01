@@ -14,30 +14,30 @@ fn inspector_descriptor() -> TagDescriptor {
         .try_descriptor("test-inspector", 1, "inspector")
         .unwrap();
     descriptor.outputs = vec![
-        OutputDescriptor {
-            key: "disabled".into(),
-            source: "root".into(),
-            owner: OutputOwner::Core,
-            kind: "Bool".into(),
-            visibility: OutputVisibility::Public,
-            usage: OutputUse::Value,
-        },
-        OutputDescriptor {
-            key: "rows".into(),
-            source: "root".into(),
-            owner: OutputOwner::Controller,
-            kind: "List<String>".into(),
-            visibility: OutputVisibility::Public,
-            usage: OutputUse::Value,
-        },
-        OutputDescriptor {
-            key: "value".into(),
-            source: "entries".into(),
-            owner: OutputOwner::Controller,
-            kind: "String?".into(),
-            visibility: OutputVisibility::Public,
-            usage: OutputUse::Value,
-        },
+        OutputDescriptor::new(
+            "disabled".into(),
+            "root".into(),
+            OutputOwner::Core,
+            "Bool".into(),
+            OutputVisibility::Public,
+            OutputUse::Value,
+        ),
+        OutputDescriptor::new(
+            "rows".into(),
+            "root".into(),
+            OutputOwner::Controller,
+            "List<String>".into(),
+            OutputVisibility::Public,
+            OutputUse::Value,
+        ),
+        OutputDescriptor::new(
+            "value".into(),
+            "entries".into(),
+            OutputOwner::Controller,
+            "String?".into(),
+            OutputVisibility::Public,
+            OutputUse::Value,
+        ),
     ];
     descriptor
 }

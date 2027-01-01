@@ -152,7 +152,7 @@ impl BlueprintError {
 
 impl From<crate::schema::ControlAttachError> for BlueprintError {
     fn from(error: crate::schema::ControlAttachError) -> Self {
-        let mut diagnostic = Self::new(error.span, error.to_string());
+        let mut diagnostic = Self::new(error.span(), error.to_string());
         diagnostic.kind = ValidationKind::ControlAttachment(Box::new(error));
         diagnostic
     }

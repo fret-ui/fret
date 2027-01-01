@@ -24,13 +24,12 @@ fn control_descriptor_references_must_name_declared_parts() {
     const MISSING: PartId = PartId("missing");
     const TAG: CustomTagSpec = CustomTagSpec::new("picker", &[])
         .with_parts(&[PartSpec::required("input"), PartSpec::optional("row")]);
-    const METADATA: ControlMetadata = ControlMetadata {
-        focus_owner: Some(INPUT),
-        active_descendant_target: Some(ROW),
-        keyed_parts: &[ROW],
-        visual_outputs: &["data-count"],
-        parked_input_keepalive: true,
-    };
+    const METADATA: ControlMetadata = ControlMetadata::new()
+        .with_focus_owner(Some(INPUT))
+        .with_active_descendant_target(Some(ROW))
+        .with_keyed_parts(&[ROW])
+        .with_visual_outputs(&["data-count"])
+        .with_parked_input_keepalive(true);
     let source = r#"@fret(1)
 export component Main() {
     picker &picker {
@@ -41,27 +40,12 @@ export component Main() {
 "#;
     let blueprint = fret_data::blueprint::parse_blueprint_with_tags(source, &[TAG]).unwrap();
     for (metadata, field) in [
+        (METADATA.with_focus_owner(Some(MISSING)), "focus_owner"),
         (
-            ControlMetadata {
-                focus_owner: Some(MISSING),
-                ..METADATA
-            },
-            "focus_owner",
-        ),
-        (
-            ControlMetadata {
-                active_descendant_target: Some(MISSING),
-                ..METADATA
-            },
+            METADATA.with_active_descendant_target(Some(MISSING)),
             "active_descendant_target",
         ),
-        (
-            ControlMetadata {
-                keyed_parts: &[MISSING],
-                ..METADATA
-            },
-            "keyed_parts",
-        ),
+        (METADATA.with_keyed_parts(&[MISSING]), "keyed_parts"),
     ] {
         let error = blueprint
             .clone()

@@ -146,11 +146,10 @@ impl ControlProjector {
                 .authored_semantics(node)
                 .is_some_and(|s| s.role == fret_core::semantics::SemanticsRole::Link)
             && let Some(rule) = spec.projections.iter().find(|rule| {
-                rule.part == part && rule.role == fret_core::semantics::SemanticsRole::Button
+                rule.part() == part && rule.role() == fret_core::semantics::SemanticsRole::Button
             })
         {
-            let mut link = *rule;
-            link.role = fret_core::semantics::SemanticsRole::Link;
+            let link = rule.with_role(fret_core::semantics::SemanticsRole::Link);
             self.project_rules_with_attrs_and_control(
                 tree,
                 node,
@@ -319,7 +318,7 @@ impl ControlProjector {
         extra_attrs: &[(&'static str, SmolStr)],
         single_control: Option<Option<NodeId>>,
     ) -> bool {
-        let Some(rule) = rules.iter().find(|rule| rule.part == part) else {
+        let Some(rule) = rules.iter().find(|rule| rule.part() == part) else {
             return false;
         };
         if self.tree != tree.id() || tree.kind(node).is_none() {
@@ -333,8 +332,8 @@ impl ControlProjector {
             mut semantics,
             attrs,
         } = projection;
-        semantics.role = rule.role;
-        semantics.owned = rule.pseudo_states;
+        semantics.role = rule.role();
+        semantics.owned = rule.pseudo_states();
         semantics.state = pseudo;
         let orientation = semantics.orientation;
         if let Some(target) = single_control {
@@ -343,8 +342,8 @@ impl ControlProjector {
             tree.set_control_semantics(node, Some(semantics));
         }
         let state = tree.pseudo_state(node);
-        tree.retain_state_attr_channel(node, self.channel, rule.state_attrs);
-        for &key in rule.state_attrs {
+        tree.retain_state_attr_channel(node, self.channel, rule.state_attrs());
+        for &key in rule.state_attrs() {
             let value = attrs
                 .iter()
                 .chain(extra_attrs.iter())
@@ -554,12 +553,12 @@ mod tests {
 
     use super::*;
 
-    const RULE: ProjectionSpec = ProjectionSpec {
-        part: None,
-        role: SemanticsRole::Slider,
-        pseudo_states: PseudoState::empty(),
-        state_attrs: &["data-active"],
-    };
+    const RULE: ProjectionSpec = ProjectionSpec::new(
+        None,
+        SemanticsRole::Slider,
+        PseudoState::empty(),
+        &["data-active"],
+    );
 
     #[test]
     fn retiring_a_target_does_not_clear_its_replacement_projection() {
@@ -643,12 +642,8 @@ mod tests {
             semantics::{A11yChange, SemanticsActions},
         };
 
-        const WRAPPER_RULE: ProjectionSpec = ProjectionSpec {
-            part: None,
-            role: SemanticsRole::Box,
-            pseudo_states: PseudoState::empty(),
-            state_attrs: &[],
-        };
+        const WRAPPER_RULE: ProjectionSpec =
+            ProjectionSpec::new(None, SemanticsRole::Box, PseudoState::empty(), &[]);
 
         let mut tree = UiTree::new();
         let node = tree.spawn(

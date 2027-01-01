@@ -2352,10 +2352,10 @@ fn invalid_part_cardinality_rejects_the_replacement_skin_without_detaching_live_
     let error = parse_blueprint(&source).unwrap_err();
     assert!(error.message.starts_with("E205:"), "{error}");
     let error = error.control_attachment().unwrap();
-    assert_eq!(error.tag, "field");
-    assert_eq!(error.part, "input");
+    assert_eq!(error.tag(), "field");
+    assert_eq!(error.part(), "input");
     assert!(matches!(
-        error.kind,
+        error.kind(),
         ControlAttachErrorKind::Missing {
             minimum: 1,
             actual: 0
@@ -2376,10 +2376,10 @@ fn invalid_part_cardinality_rejects_the_replacement_skin_without_detaching_live_
             .contains("E205: invalid @wire cardinality for Field::Label (2..2)")
     );
     let error = error.control_attachment().unwrap();
-    assert_eq!(error.tag, "field");
-    assert_eq!(error.part, "label");
+    assert_eq!(error.tag(), "field");
+    assert_eq!(error.part(), "label");
     assert!(matches!(
-        error.kind,
+        error.kind(),
         ControlAttachErrorKind::Duplicate {
             maximum: 1,
             actual: 2

@@ -22,13 +22,9 @@ use crate::{
     Grid, GridError, GridLayout, GridOptions, GridSelectionExpr, PoolChange, RowKey, ScrollAnchor,
 };
 
-const SELECTION: ControlPortSpec = ControlPortSpec {
-    phase: PortPhase::Value,
-    name: "selection",
-    kind: PortKind::Value,
-    default_prop: None,
-    request_action: Some("select"),
-};
+const SELECTION: ControlPortSpec =
+    ControlPortSpec::new(PortPhase::Value, "selection", PortKind::Value)
+        .with_request_action(Some("select"));
 
 /// Compile with this spec for the `data_grid` skin tag and enable `MountOptions::track_changes`.
 pub const DATA_GRID_TAG: CustomTagSpec = CustomTagSpec::new(
@@ -639,7 +635,7 @@ impl GridMounts {
         let (layout, options, multiple) = read_props(store, mounted, node)?;
         let list_port = multiple
             || matches!(
-                mounted.active_prop(store, node, SELECTION.name),
+                mounted.active_prop(store, node, SELECTION.name()),
                 Some(UiValue::List(_))
             );
         if let Some(entry) = self.entries.get_mut(&node) {

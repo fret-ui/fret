@@ -41,14 +41,8 @@ fn scene(prior: Option<&str>) -> (UiTree, DataStore, MountedBundle) {
     assert!(store.set(paths[1], true.into()));
     assert!(store.set(paths[2], vec![UiValue::I64(1), UiValue::I64(2)].into()));
     let path = store.path("effect");
-    let uniforms = [UniformDescriptor {
-        name: "strength".into(),
-        kind: UniformType::Float,
-        offset: 0,
-        required: true,
-        semantic: None,
-        default: None,
-    }];
+    let uniforms =
+        [UniformDescriptor::new("strength".into(), UniformType::Float, 0).with_required(true)];
     let materials = [BundleMaterialBinding::new("effect", path, &uniforms).unwrap()];
     let id = MaterialId(7);
     let generation = store

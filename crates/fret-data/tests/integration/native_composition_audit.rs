@@ -359,7 +359,7 @@ export component Main() {
             .unwrap_err();
         assert!(
             matches!(error, BundleError::ControlPart(part)
-            if part.part == "trigger" && part.kind == expected),
+            if part.part() == "trigger" && part.kind() == expected),
             "{error:?}"
         );
         assert_eq!(mount.decorator_attachments(), before);
@@ -404,7 +404,7 @@ fn registered_anatomy_checks_definite_source_and_active_bundle_parts() {
             .unwrap()
             .compile(&tags)
             .unwrap_err();
-        assert_eq!(error.control_attachment().unwrap().kind, kind);
+        assert_eq!(error.control_attachment().unwrap().kind(), kind);
     }
 
     let valid = bundle_with_tags(
@@ -432,7 +432,7 @@ export component Main() {
         .reload(&invalid, "Main", &mut tree, &mut store, options)
         .unwrap_err();
     assert!(
-        matches!(error, BundleError::ControlPart(part) if matches!(part.kind, ControlAttachErrorKind::Missing { .. }))
+        matches!(error, BundleError::ControlPart(part) if matches!(part.kind(), ControlAttachErrorKind::Missing { .. }))
     );
     assert_eq!(mount.named_node("trigger"), Some(trigger));
     assert!(tree.kind(trigger).is_some());

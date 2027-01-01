@@ -39,9 +39,9 @@ impl Capture {
                 };
                 let key = property_key(tag, name);
                 spec.properties()
-                    .find(|p| property_key(tag, p.name) == key)
+                    .find(|p| property_key(tag, p.name()) == key)
                     .is_some_and(|p| {
-                        p.kind == crate::schema::PropType::Value(crate::ValueKind::Vec2)
+                        p.kind() == crate::schema::PropType::Value(crate::ValueKind::Vec2)
                     })
             })
         {

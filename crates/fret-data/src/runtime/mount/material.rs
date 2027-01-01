@@ -44,7 +44,7 @@ impl BundleMaterialBinding {
             .unwrap_or_default()
             .next_multiple_of(16);
         let mut uniforms = uniforms.to_vec();
-        uniforms.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        uniforms.sort_unstable_by(|left, right| left.name().cmp(right.name()));
         Ok(Self {
             name: name.into(),
             path,
@@ -114,7 +114,7 @@ impl BundleMaterialBinding {
                                     .record_fields
                                     .get(&value.ty())?
                                     .iter()
-                                    .position(|name| name.as_str() == descriptor.name)?
+                                    .position(|name| name.as_str() == descriptor.name())?
                             };
                             let uniform = uniform_value(bundle, value.field(index)?, descriptor)?;
                             let field = UniformField::from_descriptor(descriptor);
@@ -184,7 +184,7 @@ fn uniform_value(
     value: vm::ValueRef<'_>,
     descriptor: &UniformDescriptor,
 ) -> Option<UiValue> {
-    if descriptor.semantic == Some(UniformSemantic::LinearRgba) {
+    if descriptor.semantic() == Some(UniformSemantic::LinearRgba) {
         return (value.ty() == TY_COLOR_ID).then(|| value.as_color().map(UiValue::Color))?;
     }
     let vector = |size| {
@@ -201,7 +201,7 @@ fn uniform_value(
         }
         Some(lanes)
     };
-    Some(match (descriptor.kind, value.ty()) {
+    Some(match (descriptor.kind(), value.ty()) {
         (UniformType::Float, TY_NUMBER_ID | fret_loader::TY_RATIO_ID) => {
             UiValue::F64(value.as_f64()?)
         }

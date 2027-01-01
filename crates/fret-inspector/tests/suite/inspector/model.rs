@@ -949,15 +949,18 @@ fn native_descriptor_owns_model_rows_and_edit_requests() {
     let tag = ModelInspectorParts::TAG_SPEC;
     let descriptor = tag.authoring_descriptor().unwrap();
     assert_eq!(
-        descriptor.effective_property("model").unwrap().kind,
+        descriptor.effective_property("model").unwrap().kind(),
         "InspectorModel"
     );
     assert_eq!(
-        descriptor.effective_property("rows").unwrap().kind,
+        descriptor.effective_property("rows").unwrap().kind(),
         "List<InspectorRow>"
     );
     assert_eq!(
-        descriptor.effective_property("edit_request").unwrap().kind,
+        descriptor
+            .effective_property("edit_request")
+            .unwrap()
+            .kind(),
         "String"
     );
     let mut catalog = fret_data::schema::DescriptorCatalog::default();

@@ -166,22 +166,18 @@ extern overlay_open: Bool = "open"
                 "@fret_ui/studio/color-picker-sv",
                 sv_path,
                 &[
-                    fret_data::schema::UniformDescriptor {
-                        name: "float_0".into(),
-                        kind: fret_data::schema::UniformType::Float,
-                        offset: 0,
-                        required: true,
-                        semantic: None,
-                        default: None,
-                    },
-                    fret_data::schema::UniformDescriptor {
-                        name: "float_4".into(),
-                        kind: fret_data::schema::UniformType::Float,
-                        offset: 4,
-                        required: true,
-                        semantic: None,
-                        default: None,
-                    },
+                    fret_data::schema::UniformDescriptor::new(
+                        "float_0".into(),
+                        fret_data::schema::UniformType::Float,
+                        0,
+                    )
+                    .with_required(true),
+                    fret_data::schema::UniformDescriptor::new(
+                        "float_4".into(),
+                        fret_data::schema::UniformType::Float,
+                        4,
+                    )
+                    .with_required(true),
                 ],
             )
             .unwrap();

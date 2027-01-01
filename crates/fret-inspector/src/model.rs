@@ -36,16 +36,8 @@ const COLOR_EDIT_REQUEST: &str = "color_edit_request";
 
 const MODEL_TAG: CustomTagSpec = CustomTagSpec::new(TAG, &[])
     .with_properties(&[
-        PropSpec {
-            name: MODEL,
-            kind: PropType::Value(ValueKind::Object),
-            required: true,
-        },
-        PropSpec {
-            name: ROWS,
-            kind: PropType::Value(ValueKind::List),
-            required: true,
-        },
+        PropSpec::new(MODEL, PropType::Value(ValueKind::Object)).with_required(true),
+        PropSpec::new(ROWS, PropType::Value(ValueKind::List)).with_required(true),
         PropSpec::new("editors", PropType::Value(ValueKind::List)),
         PropSpec::new(EDIT_REQUEST, PropType::Value(ValueKind::Str)),
         PropSpec::new(STUDIO_MODEL, PropType::Value(ValueKind::Object)),
@@ -65,20 +57,20 @@ fn descriptor() -> TagDescriptor {
         .try_descriptor("fret-inspector", 1, "fret-inspector.reflection_inspector")
         .unwrap();
     for property in &mut descriptor.properties {
-        if let Some(kind) = match property.key.as_str() {
+        if let Some(kind) = match property.key() {
             MODEL => Some("InspectorModel"),
             ROWS => Some("List<InspectorRow>"),
             _ => None,
         } {
-            property.kind = kind.into();
+            property.set_kind(kind.into());
         }
     }
-    descriptor.public_parts.push(PublicPartDescriptor {
-        key: "sections".into(),
-        part: "sections".into(),
-        cardinality: PublicCardinality::One,
-        style_groups: ["motion".into(), "paint".into(), "typography".into()].into(),
-    });
+    descriptor.public_parts.push(PublicPartDescriptor::new(
+        "sections".into(),
+        "sections".into(),
+        PublicCardinality::One,
+        ["motion".into(), "paint".into(), "typography".into()].into(),
+    ));
     descriptor.types = vec![
         record(
             "InspectorModel",
@@ -210,10 +202,10 @@ fn record<const N: usize, const M: usize>(
     fields: [(&str, &str, bool); N],
     optional: [(&str, &str); M],
 ) -> TypeDescriptor {
-    TypeDescriptor {
-        id: id.into(),
-        codec: "record".into(),
-        fields: fields
+    TypeDescriptor::new(
+        id.into(),
+        "record".into(),
+        fields
             .into_iter()
             .map(|(key, kind, nullable)| (key, kind, nullable, true))
             .chain(
@@ -221,15 +213,13 @@ fn record<const N: usize, const M: usize>(
                     .into_iter()
                     .map(|(key, kind)| (key, kind, true, false)),
             )
-            .map(|(key, kind, nullable, required)| FieldDescriptor {
-                key: key.into(),
-                kind: kind.into(),
-                nullable,
-                required,
-                writable: false,
+            .map(|(key, kind, nullable, required)| {
+                FieldDescriptor::new(key.into(), kind.into())
+                    .with_nullable(nullable)
+                    .with_required(required)
             })
             .collect(),
-    }
+    )
 }
 
 /// Host selection supplied through the native `model` port. Document and target IDs are lossless.
