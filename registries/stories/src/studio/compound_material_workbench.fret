@@ -179,14 +179,25 @@ component MaterialCommands(pending: String) {
             embedded: true,
             query <=> command_query,
             groups: [{ id: 1u64, heading: "Material tools", items: commands }],
-            sequences: [
-                { id: 1u64, strokes: ["Ctrl+K", "Ctrl+B"] },
-                { id: 2u64, strokes: ["Ctrl+K", "Ctrl+R"] },
-            ],
         ) {
             on open => set palette = true
             on close => set palette = false
             on select(_) => set palette = false
+            fill results {
+                studio::CommandPaletteGroup(heading: "Material tools") {
+                    studio::CommandPaletteOption(
+                        command: commands[0],
+                        item_key: commands[0].id,
+                        strokes: ["Ctrl+K", "Ctrl+B"],
+                    )
+                    studio::CommandPaletteOption(
+                        command: commands[1],
+                        item_key: commands[1].id,
+                        strokes: ["Ctrl+K", "Ctrl+R"],
+                    )
+                    studio::CommandPaletteOption(command: commands[2], item_key: commands[2].id)
+                }
+            }
         }
     }
 }

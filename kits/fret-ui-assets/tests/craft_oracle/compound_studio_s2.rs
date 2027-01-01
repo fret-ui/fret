@@ -20,7 +20,7 @@ export component Scene() {{
 #[test]
 fn resize_handle_discoverability() {
     let mut ui = scene(
-        r#"s::LogConsoleRoot(rows:[{id:7u64,message:"Build failed",detail:"Check the texture path"}],selected:7u64,details_open:true,view_height:320dp)"#,
+        r#"s::LogConsoleRoot(rows:[{id:7u64,message:"Build failed",detail:"Check the texture path"}],selected_entry:{entry:{id:7u64,message:"Build failed",detail:"Check the texture path"}},selected:7u64,details_open:true,view_height:320dp)"#,
     );
     let handle = crate::package_fixtures::endpoint(&ui, "handle");
     let rect = required_bounds(&ui, handle);
@@ -546,7 +546,7 @@ export component Scene() {
 #[test]
 fn controlled_log_details_update_by_key() {
     let mut ui = scene(
-        r#"s::LogConsoleRoot(rows:[{id:9u64,message: opened ? "Before" : "After",detail:opened ? "Before detail" : "After detail"}],selected:9u64,details_open:true,view_height:320dp)"#,
+        r#"s::LogConsoleRoot(rows:[{id:9u64,message: opened ? "Before" : "After",detail:opened ? "Before detail" : "After detail"}],selected_entry:{entry:{id:9u64,message: opened ? "Before" : "After",detail:opened ? "Before detail" : "After detail"}},selected:9u64,details_open:true,view_height:320dp)"#,
     );
     required_text(&ui, "Before detail");
     let state = ui
@@ -564,7 +564,7 @@ fn controlled_log_details_update_by_key() {
 #[test]
 fn embedded_palette_leaves_only_the_search_in_the_tab_order() {
     let mut ui = scene(
-        r#"s::CommandPaletteRoot(open <=> opened,embedded:true,pages:["Materials"],commands:[{id:1u64,label:"Bake",shortcut:"Ctrl+K Ctrl+B"}],sequences:[{id:1u64,strokes:["Ctrl+K","Ctrl+B"]}])"#,
+        r#"s::CommandPaletteRoot(open <=> opened,embedded:true,pages:["Materials"],commands:[{id:1u64,label:"Bake",shortcut:"Ctrl+K Ctrl+B"}]) { fill results { s::CommandPaletteOption(command:{id:1u64,label:"Bake",shortcut:"Ctrl+K Ctrl+B"},strokes:["Ctrl+K","Ctrl+B"]) } }"#,
     );
     let input = keyed(&ui, "studio_command_palette_search");
     let option = crate::package_fixtures::endpoint(&ui, "option");

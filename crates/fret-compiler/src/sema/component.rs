@@ -3277,10 +3277,10 @@ fn slot_wires(
     }
     for slot in b.slots().values() {
         let name = slot.name.and_then(|n| b.text(n)).unwrap_or_default();
-        if let Some(path) = slots.get(name).and_then(|a| a.wire.as_deref()) {
-            if let Some(block) = scope(slot.contract) {
-                sites.push((block, path.to_owned()));
-            }
+        if let Some(path) = slots.get(name).and_then(|a| a.wire.as_deref())
+            && let Some(block) = scope(slot.contract)
+        {
+            sites.push((block, path.to_owned()));
         }
     }
     for (id, node) in b.nodes().iter() {

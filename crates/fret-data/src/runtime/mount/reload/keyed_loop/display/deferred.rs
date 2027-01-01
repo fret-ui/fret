@@ -9,7 +9,7 @@ pub(in crate::runtime::mount::reload::keyed_loop) struct DeferredRows {
     template: Arc<Shape>,
     items: Arc<[UiValue]>,
     keys: Vec<Key>,
-    row_keys: Vec<Option<u64>>,
+    row_keys: Vec<Option<crate::ValueKey>>,
     identities: Vec<SiteIdentity>,
 }
 

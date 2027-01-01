@@ -32,8 +32,6 @@ export struct CommandStrokes {
 
 const no_strokes: List<String> = []
 
-context command_sequences: List<CommandStrokes> = []
-
 context command_sequence_table: KeyedTable<RowKey, CommandStrokes>? = null
 
 export component CommandPaletteRoot(
@@ -45,7 +43,6 @@ export component CommandPaletteRoot(
     inout? query: String,
     default_query: String = "",
     commands: List<CommandItem>? = null,
-    sequences: List<CommandStrokes> = [],
     sequence_table: KeyedTable<RowKey, CommandStrokes>? = null,
     groups: List<CommandGroupSection>? = null,
     pages: List<String> = [],
@@ -87,7 +84,6 @@ export component CommandPaletteRoot(
         scrim_color: $StudioTokens.scrim.modal,
         presentation: embedded ? .embedded : .modal,
     ) as export part studio_command_palette_root: Skin<Paint> {
-        provide command_sequences: sequences
         provide command_sequence_table: sequence_table
         when results_revision != null { results_revision: results_revision }
         when groups != null { item_metadata: groups }
@@ -389,14 +385,15 @@ export component CommandPaletteGroup(
     }
 }
 
-export component CommandPaletteOption(command: CommandItem, ...root: Props<Layout, Paint, A11y>) wraps headless::CommandPalette::Option {
-    consume command_sequences as sequences
+export component CommandPaletteOption(
+    command: CommandItem,
+    strokes: List<String> = [],
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::CommandPalette::Option {
     consume command_sequence_table as sequence_table
-    let strokes: List<String> = lookup(sequence_table, command.id)?.strokes ?? find_key(
-        sequences,
-        .id,
-        command.id,
-    )?.strokes ?? no_strokes
+    let resolved_strokes: List<String> = len(strokes) > 0 ? strokes : (
+        lookup(sequence_table, command.id)?.strokes ?? no_strokes
+    )
     row &option(
         w: 1fr,
         align_y: .center,
@@ -404,11 +401,11 @@ export component CommandPaletteOption(command: CommandItem, ...root: Props<Layou
         ...root,
         item_key: command.id,
         a11y_label: command.label,
-        aria_keyshortcuts: len(strokes) > 1 ? null : key_chord_aria(
+        aria_keyshortcuts: len(resolved_strokes) > 1 ? null : key_chord_aria(
             command.shortcut ?? "",
             $env.shortcut_uses_command,
         ),
-        a11y_description: len(strokes) > 1 ? command.shortcut : null,
+        a11y_description: len(resolved_strokes) > 1 ? command.shortcut : null,
         disabled: command.disabled,
     ) @container(axis: .inline) as export part option: Skin<Paint> {
         if let glyph = command.icon {
@@ -433,7 +430,7 @@ export component CommandPaletteOption(command: CommandItem, ...root: Props<Layou
             when container.w < 340dp { display: .none }
             slot {
                 if let chord = command.shortcut {
-                    CommandPaletteShortcut(chord: chord, strokes: strokes)
+                    CommandPaletteShortcut(chord: chord, strokes: resolved_strokes)
                 }
             }
         }

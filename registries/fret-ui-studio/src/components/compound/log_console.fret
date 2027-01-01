@@ -39,6 +39,7 @@ import { LogLevels, log_visible } from "../log_console_scan.fret"
 /// The details slot can supply a host selection outside the current window.
 export component LogConsoleRoot(
     rows: List<LogEntry> = [],
+    row_table: KeyedTable<RowKey, LogEntry>? = null,
     // The host can resolve a selected stable key outside the mounted window.
     selected_entry: VirtualLogEntry? = null,
     metadata: LogMetadata = {},
@@ -143,7 +144,7 @@ export component LogConsoleRoot(
                                             metadata: item.metadata,
                                         )
                                     }
-                                } else if let live = find_key(rows, .id, key) {
+                                } else if let live = lookup(row_table, key) {
                                     LogConsoleDetails(entry: live, metadata: metadata)
                                 } else if let item = snapshot {
                                     if key == item.entry.id {

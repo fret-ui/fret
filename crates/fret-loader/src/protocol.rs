@@ -160,7 +160,9 @@ impl ControllerProtocol {
                         self.role_index(target).is_some_and(|index| match kind {
                             WireEdgeKind::KitMultiRole => {
                                 target != r.name
-                                    && r.hosts.iter().all(|host| self.roles[index].accepts(host))
+                                    && r.hosts.iter().all(|host| {
+                                        self.roles.get(index).is_some_and(|dest| dest.accepts(host))
+                                    })
                             }
                             WireEdgeKind::PairedRole => target != r.name,
                             _ => true,

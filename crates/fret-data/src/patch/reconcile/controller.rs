@@ -22,7 +22,6 @@ pub trait MountPublication {
     fn allows_deferred_display_staging(&self) -> bool {
         false
     }
-    }
 
     /// Stage this wired part before expanding its children on replacement or first appearance.
     /// `prepare` can then suspend the body before it consumes the mount budget.
