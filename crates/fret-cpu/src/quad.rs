@@ -1,4 +1,4 @@
-//! Analytical quad paint and clip coverage matching the shared quad shader geometry.
+//! Analytical quad paint matching the shared quad shader geometry.
 
 use std::f32::consts::{FRAC_2_SQRT_PI, FRAC_PI_2, PI, SQRT_2, TAU};
 
@@ -12,10 +12,10 @@ use crate::geometry::axis_aligned;
 use crate::pixel::{Pixel, lerp, linear_to_srgb, premultiply, scale, src_over, srgb_to_linear};
 
 const CLEAR: Pixel = [0.0; 4];
-const MIN_AA: f32 = 0.00001;
+pub(crate) const MIN_AA: f32 = 0.00001;
 
 /// Columns are the local displacements for one physical pixel along X and Y.
-type Footprint = [[f32; 2]; 2];
+pub(crate) type Footprint = [[f32; 2]; 2];
 
 #[derive(Debug)]
 pub(crate) struct Quad {
@@ -498,66 +498,8 @@ impl Ring {
     }
 }
 
-pub(crate) fn clip_coverage(
-    contour: ClipContour<'_>,
-    point: [f32; 2],
-    pixel_to_local: Footprint,
-) -> f32 {
-    if let Some(polygon) = contour.polygon() {
-        let mut coverage = 1.0_f32;
-        for &[nx, ny, offset] in polygon.planes() {
-            let normal = [nx, ny];
-            let distance = dot(normal, point) + offset;
-            coverage = coverage.min(unit(0.5 - distance / normal_width(normal, pixel_to_local)));
-            if coverage == 0.0 {
-                break;
-            }
-        }
-        return coverage;
-    }
-    if contour.is_empty() {
-        return 0.0;
-    }
-    if contour.radii == [0.0; 4] {
-        if contour.hard || axis_aligned(pixel_to_local) || contour.axes == [false; 2] {
-            return if inside_rect(contour.bounds, contour.axes, point) {
-                1.0
-            } else {
-                0.0
-            };
-        }
-        let Rect {
-            x,
-            y,
-            width,
-            height,
-        } = contour.bounds;
-        let local = [point[0] - x, point[1] - y];
-        let size = [width, height];
-        return (0..2)
-            .filter(|&axis| contour.axes[axis])
-            .fold(1.0_f32, |coverage, axis| {
-                let distance = -local[axis].min(size[axis] - local[axis]);
-                let aa = length(pixel_to_local.map(|delta| delta[axis])).max(MIN_AA);
-                coverage.min(Edge { distance, aa }.coverage(0.0))
-            });
-    }
-    let shape = RoundBox::from_clip(contour);
-    let coverage = shape
-        .edge(centered(point, contour.bounds, shape.half), pixel_to_local)
-        .coverage(0.0);
-    contour.outer_boundary().map_or(coverage, |outer| {
-        let shape = RoundBox::from_clip(outer);
-        coverage.min(
-            shape
-                .edge(centered(point, outer.bounds, shape.half), pixel_to_local)
-                .coverage(0.0),
-        )
-    })
-}
-
 #[derive(Debug, Clone, Copy)]
-struct RoundBox {
+pub(crate) struct RoundBox {
     half: [f32; 2],
     radii: Radii,
     exponent: f32,
@@ -570,7 +512,12 @@ enum Radii {
 }
 
 impl RoundBox {
-    fn from_clip(contour: ClipContour<'_>) -> Self {
+    pub(crate) fn coverage(self, rect: Rect, point: [f32; 2], footprint: Footprint) -> f32 {
+        self.edge(centered(point, rect, self.half), footprint)
+            .coverage(0.0)
+    }
+
+    pub(crate) fn from_clip(contour: ClipContour<'_>) -> Self {
         let size = [contour.bounds.width, contour.bounds.height];
         let radii = if contour.is_elliptical() {
             let [lr, tb] = contour.insets;
@@ -1185,7 +1132,7 @@ fn oklab_to_linear([l, a, b]: [f32; 3]) -> [f32; 3] {
 }
 
 #[inline]
-fn inside_rect(rect: Rect, [clip_x, clip_y]: [bool; 2], [x, y]: [f32; 2]) -> bool {
+pub(crate) fn inside_rect(rect: Rect, [clip_x, clip_y]: [bool; 2], [x, y]: [f32; 2]) -> bool {
     (!clip_x || (x >= rect.x && x < rect.x + rect.width))
         && (!clip_y || (y >= rect.y && y < rect.y + rect.height))
 }
@@ -1203,11 +1150,11 @@ fn centered([x, y]: [f32; 2], rect: Rect, [hw, hh]: [f32; 2]) -> [f32; 2] {
     [x - rect.x - hw, y - rect.y - hh]
 }
 
-fn dot([x, y]: [f32; 2], [u, v]: [f32; 2]) -> f32 {
+pub(crate) fn dot([x, y]: [f32; 2], [u, v]: [f32; 2]) -> f32 {
     x * u + y * v
 }
 
-fn length([x, y]: [f32; 2]) -> f32 {
+pub(crate) fn length([x, y]: [f32; 2]) -> f32 {
     let length = (x * x + y * y).sqrt();
     if length.is_finite() && (length > 0.0 || (x == 0.0 && y == 0.0)) {
         length
@@ -1216,7 +1163,7 @@ fn length([x, y]: [f32; 2]) -> f32 {
     }
 }
 
-fn normal_width(normal: [f32; 2], footprint: Footprint) -> f32 {
+pub(crate) fn normal_width(normal: [f32; 2], footprint: Footprint) -> f32 {
     length(footprint.map(|step| dot(normal, step))).max(MIN_AA)
 }
 

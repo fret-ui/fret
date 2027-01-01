@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 mod blur;
+mod clip;
 mod geometry;
 mod glyph;
 mod pixel;
@@ -32,7 +33,7 @@ pub use texture::{CpuSampler, CpuTexture, CpuTextureAddress, CpuTextureFilter};
 
 use geometry::PixelRect;
 use raster::{Band, Frame, Scratch};
-use scene::{Scene, Setup, replay_halo};
+use scene::{Scene, Setup};
 
 const MAX_WORLD_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_WORLD_INTERMEDIATE_BYTES: u64 = 256 * 1024 * 1024;
@@ -386,11 +387,8 @@ impl CpuUiRenderer {
         if dirty.is_empty() {
             return Ok(CpuFrameStats::default());
         }
-        let halo = replay_halo(list, scale, extent, self.backdrop);
-        let mut replay = [PixelRect::default(); DamageRegion::MAX_RECTS];
-        for (region, &dirty) in replay.iter_mut().zip(dirty) {
-            *region = dirty.expand(halo, extent);
-        }
+        let mut regions = [PixelRect::default(); DamageRegion::MAX_RECTS];
+        let replay = &mut regions[..count];
         let material = self.material.as_deref();
         let stats = self.scene.prepare(
             &Setup {
@@ -398,16 +396,17 @@ impl CpuUiRenderer {
                 fonts,
                 textures: &self.textures,
                 material,
-                replay: &replay[..count],
+                replay: dirty,
                 extent,
                 scale,
                 backdrop: self.backdrop,
             },
+            replay,
             (&mut self.glyphs, &mut self.private_glyphs),
         );
         let result = stats.and_then(|mut stats| {
             if let Some(budget) = intermediate_budget
-                && raster::peak_canvas_bytes(&self.scene, dirty, halo, extent) > budget
+                && raster::peak_canvas_bytes(&mut self.scene, replay) > budget
             {
                 return Err(CpuRenderError::AllocationLimit);
             }
@@ -421,7 +420,7 @@ impl CpuUiRenderer {
                 glyph_presentation: self.glyph_presentation,
                 extent,
                 scale,
-                halo,
+                replay,
             };
             let band = Band {
                 pixels: target.pixels,
@@ -535,7 +534,7 @@ impl CpuUiRenderer {
         scale_factor: f32,
         fonts: &dyn FontResolver,
     ) -> Result<CpuFrameStats, CpuRenderError> {
-        check_world_preflight_budget(list, [width, height], scale_factor)?;
+        check_world_preflight_budget(list, [width, height], scale_factor, world)?;
         let len = (width as usize)
             .checked_mul(height as usize)
             .and_then(|pixels| pixels.checked_mul(4))
@@ -614,6 +613,7 @@ fn check_world_preflight_budget(
     list: &DrawList,
     [width, height]: [u32; 2],
     scale_factor: f32,
+    world: &mut WorldRaster,
 ) -> Result<(), CpuRenderError> {
     let panel_pixels = u64::from(width) * u64::from(height);
     let rgba8_bytes = panel_pixels.saturating_mul(4);
@@ -625,8 +625,11 @@ fn check_world_preflight_budget(
     }
     let extent = PixelRect::new(width as usize, height as usize);
     let mut transform_depth = 0usize;
-    let mut stack: Vec<u64> = Vec::new();
-    let mut depth_peak: Vec<u64> = vec![root_bytes];
+    let stack = &mut world.stack;
+    let depth_peak = &mut world.depth_peak;
+    stack.clear();
+    depth_peak.clear();
+    depth_peak.push(root_bytes);
     for command in list.commands() {
         match *command {
             DrawCmd::PushTransform(_) => transform_depth += 1,
@@ -683,6 +686,8 @@ fn check_world_preflight_budget(
 
 #[derive(Default)]
 struct WorldRaster {
+    stack: Vec<u64>,
+    depth_peak: Vec<u64>,
     list: DrawList,
     pixels: Vec<u8>,
 }
@@ -802,13 +807,13 @@ impl WorldImage<'_> {
             return None;
         }
         let [x, y] = [x, y].map(|value| value * self.scale - 0.5);
+        let decode = &*pixel::SRGB8_TO_LINEAR;
         let texel = |x: i32, y: i32| {
             let x = x.clamp(0, self.size[0] as i32 - 1) as usize;
             let y = y.clamp(0, self.size[1] as i32 - 1) as usize;
             let offset = 4 * (y * self.size[0] as usize + x);
-            let unit = |channel| f32::from(self.pixels[offset + channel]) / 255.0;
-            let alpha = unit(3);
-            let linear = |channel| pixel::srgb_to_linear(unit(channel)) * alpha;
+            let alpha = f32::from(self.pixels[offset + 3]) / 255.0;
+            let linear = |channel: usize| decode[self.pixels[offset + channel] as usize] * alpha;
             [linear(0), linear(1), linear(2), alpha]
         };
         let (left, top) = (x.floor() as i32, y.floor() as i32);

@@ -471,3 +471,51 @@ fn world_skips_backdrop_blur_to_match_gpu_world_contract() {
         assert_eq!(actual, expected);
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn warmed_world_panel_reuses_nested_canvas_budget_stacks() {
+    let mut list = DrawList::new();
+    let bounds = Rect::new(0.0, 0.0, PANEL[0], PANEL[1]);
+    for _ in 0..2 {
+        list.push(DrawCmd::PushLayer {
+            bounds,
+            opacity: 0.8,
+            blend_mode: BlendMode::SrcOver,
+            effect: None,
+        });
+    }
+    list.push_quad(
+        bounds,
+        Color::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopLayer]);
+    let mut renderer = CpuUiRenderer::new();
+    let [width, height] = SIZE;
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    let fonts = font_resolver(|_| None);
+    let mut paint = || {
+        renderer
+            .render_world(
+                &list,
+                CpuTarget::new(
+                    &mut pixels,
+                    width,
+                    height,
+                    width as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
+                surface(1.0, 0.2),
+                camera(1.0),
+                &fonts,
+            )
+            .unwrap();
+    };
+    paint();
+    let allocations = allocation_counter::measure(paint);
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}

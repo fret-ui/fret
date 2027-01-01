@@ -5,11 +5,11 @@ use fret_render::{
 use rustc_hash::FxHashMap;
 
 use crate::blur::{Blur, LayerFilters};
+use crate::clip::ClipGeometry;
 use crate::geometry::{PixelRect, contains};
 use crate::pixel::{
     Pixel, blend, dither_srgb, filter, lerp, premultiply, rgba8, saturate, scale, src_over, unit,
 };
-use crate::quad::{Quad, clip_coverage};
 use crate::scene::{Draw, Layer, Op, Scene, blur_radius};
 use crate::texture::Sprite;
 use crate::{
@@ -26,7 +26,7 @@ pub(crate) struct Frame<'a> {
     pub glyph_presentation: (GammaParams, ColorTransfer),
     pub extent: PixelRect,
     pub scale: f32,
-    pub halo: usize,
+    pub replay: &'a [PixelRect],
 }
 
 #[derive(Debug, Default)]
@@ -52,19 +52,14 @@ pub(crate) fn reserve_vec<T>(buf: &mut Vec<T>, len: usize) -> Result<(), CpuRend
     Ok(())
 }
 
-pub(crate) fn peak_canvas_bytes(
-    scene: &Scene,
-    damage: &[PixelRect],
-    halo: usize,
-    extent: PixelRect,
-) -> u64 {
+pub(crate) fn peak_canvas_bytes(scene: &mut Scene, regions: &[PixelRect]) -> u64 {
     let pixel_bytes = size_of::<Pixel>() as u64;
     let coverage_bytes = size_of::<f32>() as u64;
     let mut filter_peak = 0;
-    let mut depth_peak: Vec<(u64, u64)> = Vec::new();
-    let mut rects: Vec<PixelRect> = Vec::new();
-    for &region in damage {
-        let replay = region.expand(halo, extent);
+    let depth_peak = &mut scene.depth_peak;
+    let rects = &mut scene.canvas_stack;
+    depth_peak.clear();
+    for &replay in regions {
         if replay.is_empty() {
             continue;
         }
@@ -114,7 +109,8 @@ pub(crate) fn peak_canvas_bytes(
         }
     }
     depth_peak
-        .into_iter()
+        .iter()
+        .copied()
         .fold(filter_peak, |total, (px, cov)| {
             total.saturating_add(px).saturating_add(cov)
         })
@@ -207,7 +203,11 @@ impl Frame<'_> {
             if dirty.is_empty() {
                 continue;
             }
-            let replay = dirty.expand(self.halo, self.extent);
+            let replay = if dirty == region {
+                self.replay[i]
+            } else {
+                self.scene.replay_region(dirty, self.extent)
+            };
             self.replay(scratch, replay)?;
             let canvas = &scratch.canvases[0];
             for y in dirty.y0..dirty.y1 {
@@ -406,30 +406,36 @@ impl Frame<'_> {
             return;
         }
         let command = &self.list.commands()[draw.command];
-        let snap = draw.space.pixel_snap(self.scale, self.list.pixel_origin());
-        let snapped = |bounds| snap.map_or(bounds, |snap| snap.rect(bounds));
+        let snapped = |bounds| {
+            draw.space
+                .pixel_snap(self.scale, self.list.pixel_origin())
+                .map_or(bounds, |snap| snap.rect(bounds))
+        };
         let derivative = draw.space.derivative;
         let local = |x, y| draw.space.inverse.point(self.point(x, y));
-        let clip = |x, y| self.coverage(draw.clip, x, y);
+        let clip = |x, y| {
+            if draw.clip_needed {
+                self.coverage(draw.clip, x, y)
+            } else {
+                1.0
+            }
+        };
         match *command {
             DrawCmd::SdfQuad { .. } => {
-                if let Some(quad) =
-                    Quad::new(self.list, command, snap, derivative, |_| draw.ring_visible)
-                {
-                    paint_pixels(canvas, pixels, |x, y| {
-                        let ring_clip = if draw.ring_visible {
-                            self.coverage(draw.ring_clip, x, y)
-                        } else {
-                            0.0
-                        };
-                        let color = quad.paint_clipped(local(x, y), clip(x, y), ring_clip);
-                        if root {
-                            dither_srgb(color, x as usize, y as usize)
-                        } else {
-                            color
-                        }
-                    });
-                }
+                let quad = &self.scene.quads[draw.quad.expect("prepared quad")];
+                paint_pixels(canvas, pixels, |x, y| {
+                    let ring_clip = if draw.ring_clip_needed {
+                        self.coverage(draw.ring_clip, x, y)
+                    } else {
+                        1.0
+                    };
+                    let color = quad.paint_clipped(local(x, y), clip(x, y), ring_clip);
+                    if root {
+                        dither_srgb(color, x as usize, y as usize)
+                    } else {
+                        color
+                    }
+                });
             }
             DrawCmd::Sprite {
                 bounds,
@@ -458,6 +464,7 @@ impl Frame<'_> {
                 let contour = ClipBox::new(bounds, paint_params.corners)
                     .with_corner_smoothing(paint_params.corner_smoothing)
                     .resolve(None);
+                let contour = ClipGeometry::from_box(contour, derivative);
                 let antialias = draw.space.antialias_texture_edges(paint_params.corners);
                 let sprite = Sprite {
                     texture,
@@ -477,7 +484,7 @@ impl Frame<'_> {
                     if !antialias && !contains(bounds, point) {
                         return [0.0; 4];
                     }
-                    let coverage = clip(x, y).min(clip_coverage(contour, point, derivative));
+                    let coverage = clip(x, y).min(contour.coverage(point, derivative, &[]));
                     if coverage == 0.0 {
                         return [0.0; 4];
                     }
@@ -561,11 +568,12 @@ impl Frame<'_> {
             } => {
                 let bounds = snapped(bounds);
                 let contour = ClipBox::new(bounds, corners).resolve(None);
+                let contour = ClipGeometry::from_box(contour, derivative);
                 let opacity = unit(opacity);
                 let backdrop_coverage = |x, y| {
                     let point = local(x, y);
                     if contains(bounds, point) {
-                        opacity * clip(x, y).min(clip_coverage(contour, point, derivative))
+                        opacity * clip(x, y).min(contour.coverage(point, derivative, &[]))
                     } else {
                         0.0
                     }
@@ -642,8 +650,7 @@ impl Frame<'_> {
     }
 
     fn coverage(&self, clip: Option<usize>, x: i64, y: i64) -> f32 {
-        self.scene
-            .coverage(self.list, clip, [x, y], self.point(x, y))
+        self.scene.coverage(clip, [x, y], self.point(x, y))
     }
 }
 

@@ -183,7 +183,7 @@ fn glyph_scale_animation_reuses_masks_and_keeps_resting_dpr_size() {
             GlyphVariant::new(glyph.key, 0, 0, false),
             BakedGlyphRepresentation::Coverage,
         );
-        assert!(cache.entries.contains_key(&resting_key), "DPR {dpr}");
+        assert!(cache.index.contains_key(&resting_key), "DPR {dpr}");
 
         for frame in 0..FRAMES {
             let zoom = 1.0 + 0.5 * frame as f32 / (FRAMES - 1) as f32;
@@ -191,7 +191,7 @@ fn glyph_scale_animation_reuses_masks_and_keeps_resting_dpr_size() {
             render(&mut cache, transform);
         }
         assert_eq!(lookups.get(), 3, "DPR {dpr}");
-        assert_eq!(cache.entries.len(), 3, "DPR {dpr}");
+        assert_eq!(cache.index.len(), 3, "DPR {dpr}");
         assert_eq!(
             render(&mut cache, Affine2d::IDENTITY).bounds,
             resting.bounds,
@@ -318,9 +318,15 @@ fn lru_evicts_cold_masks_and_keeps_prepared_samples_alive() {
     raster(&mut cache, &c);
     let key = |icon: &Icon| MaskKey::Icon(icon.id(), [24, 24]);
     assert_eq!(cache.resident_bytes(), 2 * bytes);
-    assert!(cache.entries.contains_key(&key(&a)));
-    assert!(!cache.entries.contains_key(&key(&b)));
-    assert!(cache.entries.contains_key(&key(&c)));
+    assert!(cache.index.contains_key(&key(&a)));
+    assert!(!cache.index.contains_key(&key(&b)));
+    assert!(cache.index.contains_key(&key(&c)));
+    assert_eq!(cache.slots.len(), 2);
+    cache.set_max_bytes(bytes);
+    assert_eq!(cache.slots.len(), 1);
+    assert_eq!(cache.resident_bytes(), bytes);
+    assert_eq!(cache.index.get(&key(&c)), Some(&cache.newest));
+    assert_eq!(cache.oldest, cache.newest);
     cache.set_max_bytes(0);
     assert_eq!(cache.resident_bytes(), 0);
     assert_eq!(
@@ -396,11 +402,11 @@ fn empty_glyphs_share_the_byte_budget() {
                 .is_none()
         );
     }
-    assert_eq!(cache.entries.len(), 2);
+    assert_eq!(cache.index.len(), 2);
     assert_eq!(cache.resident_bytes(), 2 * ENTRY_OVERHEAD);
     cache.clear();
     assert_eq!(cache.resident_bytes(), 0);
-    assert!(cache.entries.is_empty());
+    assert!(cache.index.is_empty());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -499,7 +505,7 @@ fn pixel_grid_reuses_content_across_font_namespaces_and_skips_optical_transfer()
         }
     }
     assert_eq!(cache.rasterizations, 1);
-    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.index.len(), 1);
     cache.set_max_bytes(0);
     assert_eq!(cache.resident_bytes(), 0);
 }

@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use fret_render::{BlendMode, Color, ColorMatrix};
 
 /// Premultiplied linear RGBA.
@@ -112,6 +114,76 @@ pub(crate) fn linear_to_srgb(value: f32) -> f32 {
     }
 }
 
+pub(crate) static SRGB8_TO_LINEAR: LazyLock<[f32; 256]> =
+    LazyLock::new(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)));
+
+// Index by exponent and six high mantissa bits, using seven for [0.5, 1).
+// Concavity bounds each bucket's code span by its left derivative times
+// its width. The worst cases are 112.1 * 0.25^(1/2.4) / 64 < 0.984 and
+// 112.1 * 0.5^(1/2.4) / 128 < 0.657. Thus each has at most one transition.
+// Pack the base code and first offset rounding up (or the bucket width).
+const BASE: u32 = (127 - 11) << 23;
+const HALF: u32 = 0.5f32.to_bits();
+const SPLIT: usize = 10 * 64;
+static ENCODE: [u32; SPLIT + 128] = {
+    let mut table = [0; SPLIT + 128];
+    let mut code = 2;
+    let mut i = 0;
+    let mut start = BASE;
+    while i < table.len() {
+        let width = if i < SPLIT { 1 << 17 } else { 1 << 16 };
+        let mut lo = 0;
+        let mut hi = width;
+        // Invert the half-code threshold at compile time. Compare x^5
+        // with y^12 for the 2.4 power to avoid a libm dependency.
+        let mid = (code as f64 + 0.5) / 255.0;
+        let y = (mid + 0.055) / 1.055;
+        let cube = y * y * y;
+        while lo < hi {
+            let offset = (lo + hi) / 2;
+            let x = f32::from_bits(start + offset) as f64;
+            let below = if mid <= 0.04045 {
+                x * 12.92 < mid
+            } else {
+                x * x * x * x * x < cube * cube * cube * cube
+            };
+            if below {
+                lo = offset + 1;
+            } else {
+                hi = offset;
+            }
+        }
+        table[i] = (lo << 8) | code;
+        if lo < width {
+            code += 1;
+        }
+        start += width;
+        i += 1;
+    }
+    table
+};
+
+#[inline]
+pub(crate) fn linear_to_srgb8(value: f32) -> u8 {
+    if value < f32::from_bits(BASE) {
+        return quantize(value * 12.92);
+    }
+    if value >= 1.0 {
+        return 255;
+    }
+    if value.is_nan() {
+        return 0;
+    }
+    let bits = value.to_bits();
+    let (index, offset) = if bits < HALF {
+        (((bits - BASE) >> 17) as usize, bits & 0x1ffff)
+    } else {
+        (SPLIT + ((bits - HALF) >> 16) as usize, bits & 0xffff)
+    };
+    let entry = ENCODE[index];
+    entry as u8 + u8::from(offset >= entry >> 8)
+}
+
 /// The same framebuffer-space IGN and sRGB step as `fret_dither_sdr` in WGSL.
 #[inline]
 pub(crate) fn dither_srgb([r, g, b, a]: Pixel, x: usize, y: usize) -> Pixel {
@@ -141,13 +213,43 @@ pub(crate) fn rgba8([r, g, b, a]: Pixel) -> [u8; 4] {
     if alpha == 0 {
         return [0; 4];
     }
-    let encode = |v: f32| quantize(linear_to_srgb(unit(v / a)));
+    let encode = |v: f32| linear_to_srgb8(v / a);
     [encode(r), encode(g), encode(b), alpha]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn srgb8_is_monotone_and_within_one_code_for_every_unit_float() {
+        for (code, &value) in SRGB8_TO_LINEAR.iter().enumerate() {
+            assert_eq!(linear_to_srgb8(value), code as u8);
+        }
+        assert_eq!(linear_to_srgb8(f32::NAN), 0);
+        assert_eq!(linear_to_srgb8(f32::NEG_INFINITY), 0);
+        assert_eq!(linear_to_srgb8(f32::INFINITY), 255);
+        // Nonnegative IEEE-754 patterns are already in numeric order.
+        let mut previous = 0;
+        let mut differences = 0;
+        for bits in 0..=1.0f32.to_bits() {
+            let value = f32::from_bits(bits);
+            let code = linear_to_srgb8(value);
+            let reference = quantize(linear_to_srgb(value));
+            assert!(code >= previous && code - previous <= 1, "{value}");
+            assert!(code.abs_diff(reference) <= 1, "{value}");
+            differences += u32::from(code != reference);
+            previous = code;
+        }
+        println!(
+            "{differences} one-code differences across {} unit floats",
+            1.0f32.to_bits() + 1
+        );
+        assert!(
+            differences < (1.0f32.to_bits() - BASE) / 1000,
+            "{differences}"
+        );
+    }
 
     #[test]
     fn ign_spans_adjacent_srgb_levels_and_preserves_alpha_and_endpoints() {

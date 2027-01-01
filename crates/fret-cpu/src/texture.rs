@@ -1,14 +1,10 @@
-use std::sync::OnceLock;
-
 use fret_render::{
     BgImagePaint, Color, GpuBgImagePayload, Rect, TextureFit, TexturePaint, TextureSampling,
     UvRect, linear_region_uv, map_bg_image_local_to_uv, map_sprite_local_to_uv, nearest_region_uv,
 };
 
 use crate::CpuRenderError;
-use crate::pixel::{Pixel, lerp, linear_to_srgb, premultiply, quantize, srgb_to_linear, unit};
-
-static SRGB_DECODING: OnceLock<[f32; 256]> = OnceLock::new();
+use crate::pixel::{Pixel, SRGB8_TO_LINEAR, lerp, linear_to_srgb8, premultiply, unit};
 
 /// How texels contribute to a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,7 +72,7 @@ impl CpuTexture {
         if width == 0 || height == 0 || len != Some(bytes.len()) {
             return Err(CpuRenderError::InvalidTexture);
         }
-        let decode = decoding();
+        let decode = &*SRGB8_TO_LINEAR;
         let texels = bytes
             .as_chunks::<4>()
             .0
@@ -86,7 +82,7 @@ impl CpuTexture {
                     if a == 255 {
                         s
                     } else {
-                        quantize(linear_to_srgb(decode[s as usize] * (f32::from(a) / 255.0)))
+                        linear_to_srgb8(decode[s as usize] * (f32::from(a) / 255.0))
                     }
                 };
                 [encode(r), encode(g), encode(b), a]
@@ -126,7 +122,7 @@ impl CpuTexture {
             };
             value * extent
         });
-        let decode = decoding();
+        let decode = &*SRGB8_TO_LINEAR;
         let texel = |coords: [i64; 2]| {
             let [x, y] = std::array::from_fn(|axis| {
                 let extent = i64::from(self.size[axis]);
@@ -157,10 +153,6 @@ impl CpuTexture {
         let row = |y| lerp(texel([left, y]), texel([left + 1, y]), dx);
         lerp(row(top), row(top + 1), dy)
     }
-}
-
-fn decoding() -> &'static [f32; 256] {
-    SRGB_DECODING.get_or_init(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)))
 }
 
 pub(crate) struct Sprite<'a> {

@@ -1,15 +1,16 @@
 use std::ops::Range;
 
 use fret_render::{
-    Affine2d, BlendMode, ClipShape, Color, DrawCmd, DrawList, FontResolver, GlyphRunSource,
-    LayerEffect, PixelSnap, Rect, TextureId, layer_pixel_bounds,
+    Affine2d, BlendMode, Color, DrawCmd, DrawList, FontResolver, GlyphRunSource, LayerEffect, Rect,
+    TextureId, layer_pixel_bounds,
 };
 use rustc_hash::FxHashMap;
 
+use crate::clip::{ClipGeometry, ResolvedClip};
 use crate::geometry::{PixelRect, Space, affine};
 use crate::glyph::{CpuGlyphCache, GlyphPass, GlyphReplay, PlacedMask};
 use crate::pixel::unit;
-use crate::quad::{Quad, clip_coverage};
+use crate::quad::Quad;
 use crate::{BackdropPolicy, CpuFrameStats, CpuMaterialHook, CpuRenderError, CpuTexture};
 
 pub(crate) struct Setup<'a> {
@@ -28,10 +29,22 @@ pub(crate) struct Scene {
     pub ops: Vec<Op>,
     pub masks: Vec<(PlacedMask, Color)>,
     pub layers: Vec<Layer>,
-    clips: Vec<Clip>,
+    pub quads: Vec<Quad>,
+    clips: Vec<ResolvedClip>,
+    planes: Vec<[f32; 4]>,
     transforms: Vec<Option<Space>>,
     clip_stack: Vec<(usize, Option<usize>)>,
     layer_stack: Vec<usize>,
+    backdrops: Vec<(PixelRect, usize)>,
+    spatial: Vec<SpatialInput>,
+    pub canvas_stack: Vec<PixelRect>,
+    pub depth_peak: Vec<(u64, u64)>,
+}
+
+#[derive(Debug)]
+struct SpatialInput {
+    output: PixelRect,
+    source: PixelRect,
 }
 
 #[derive(Debug)]
@@ -49,7 +62,9 @@ pub(crate) struct Draw {
     pub ring_clip: Option<usize>,
     pub bounds: PixelRect,
     pub masks: Range<usize>,
-    pub ring_visible: bool,
+    pub quad: Option<usize>,
+    pub clip_needed: bool,
+    pub ring_clip_needed: bool,
 }
 
 #[derive(Debug)]
@@ -93,26 +108,21 @@ impl Layer {
     }
 }
 
-#[derive(Debug)]
-struct Clip {
-    shape: ClipShape,
-    space: Option<Space>,
-    snap: Option<PixelSnap>,
-    parent: Option<usize>,
-    surface_bounds: Rect,
-    bounds: PixelRect,
-}
-
 impl Scene {
     pub fn prepare(
         &mut self,
         setup: &Setup<'_>,
+        replay: &mut [PixelRect],
         (glyphs, private_glyphs): (&mut CpuGlyphCache, &mut Option<Box<CpuGlyphCache>>),
     ) -> Result<CpuFrameStats, CpuRenderError> {
         self.ops.clear();
+        self.backdrops.clear();
+        self.spatial.clear();
         self.masks.clear();
         self.layers.clear();
         self.clips.clear();
+        self.planes.clear();
+        self.quads.clear();
         self.transforms.clear();
         self.clip_stack.clear();
         self.layer_stack.clear();
@@ -121,6 +131,23 @@ impl Scene {
             setup.scale,
             fret_render::SnapMode::Pixel,
         ));
+        // Layer crops depend on the ink inside them. For partial updates, stage
+        // root draws until all crops and backdrop reads are known. In particular
+        // an unrelated shadow must not trigger viewport-wide glyph rasterization.
+        let staged = setup.replay != [setup.extent]
+            && setup.list.summary().is_none_or(|s| s.has_layers_or_blurs())
+            && setup.list.commands().iter().any(|command| match *command {
+                DrawCmd::BackdropBlur {
+                    radius, opacity, ..
+                } => setup.backdrop == BackdropPolicy::Blur && radius > 0.0 && opacity > 0.0,
+                DrawCmd::PushLayer {
+                    effect: Some(id), ..
+                } => setup
+                    .list
+                    .layer_effect(id)
+                    .is_some_and(LayerEffect::is_spatial),
+                _ => false,
+            });
         let surface = setup.logical_extent();
         let mut stats = CpuFrameStats::default();
         for (index, command) in setup.list.commands().iter().enumerate() {
@@ -176,38 +203,19 @@ impl Scene {
                         .list
                         .resolve_clip(shape, snap)
                         .ok_or(CpuRenderError::InvalidDrawList)?;
+                    let geometry = space.map_or(ClipGeometry::Empty, |space| {
+                        ClipGeometry::new(contour, space.derivative, &mut self.planes)
+                    });
                     let make_clip = |parent: Option<usize>| {
-                        let parent_surface =
-                            parent.map_or(scope_clip, |id| self.clips[id].surface_bounds);
-                        let parent_pixels = parent.map_or(scope_pixels, |id| self.clips[id].bounds);
-                        let surface_bounds = space
-                            .filter(|_| !contour.is_empty())
-                            .and_then(|space| {
-                                if contour.axes == [false; 2] {
-                                    return Some(parent_surface);
-                                }
-                                let mut bounds = contour.coarse_bounds(space.world);
-                                if !contour.hard
-                                    && (contour.polygon().is_some()
-                                        || contour.radii != [0.0; 4]
-                                        || snap.is_none())
-                                {
-                                    // Shaped clips include their AA fringe in the coarse bounds.
-                                    bounds = bounds.outset(Default::default(), setup.scale.recip());
-                                }
-                                parent_surface.intersection(bounds)
-                            })
-                            .unwrap_or_default();
-                        let bounds =
-                            PixelRect::cover(surface_bounds, parent_pixels, setup.scale, 0.0);
-                        Clip {
-                            shape,
+                        ResolvedClip::new(
+                            contour,
+                            geometry,
                             space,
-                            snap,
-                            parent,
-                            surface_bounds,
-                            bounds,
-                        }
+                            setup.scale,
+                            snap.is_some(),
+                            (scope_clip, scope_pixels),
+                            parent.map(|id| (id, &self.clips[id])),
+                        )
                     };
                     let full = make_clip(clip);
                     let hard = contour.hard.then(|| make_clip(ring_clip));
@@ -343,21 +351,31 @@ impl Scene {
                 } => {}
                 _ if visible => {
                     if let Some(space) = space {
-                        self.draw(
-                            setup,
-                            (glyphs, private_glyphs),
-                            &mut stats,
-                            (scope_clip, scope_pixels, spatial_input),
-                            Draw {
-                                command: index,
-                                space,
-                                clip,
-                                ring_clip,
-                                bounds: clip_bounds,
-                                masks: 0..0,
-                                ring_visible: false,
-                            },
-                        );
+                        let mut draw = Draw {
+                            command: index,
+                            space,
+                            clip,
+                            ring_clip,
+                            bounds: clip_bounds,
+                            masks: 0..0,
+                            quad: None,
+                            clip_needed: false,
+                            ring_clip_needed: false,
+                        };
+                        let defer = staged
+                            && parent.is_none()
+                            && !matches!(command, DrawCmd::BackdropBlur { .. });
+                        if defer
+                            || self.prepare_draw(
+                                setup,
+                                (glyphs, private_glyphs),
+                                &mut stats,
+                                (scope_clip, scope_pixels, staged || spatial_input),
+                                &mut draw,
+                            )
+                        {
+                            self.ops.push(Op::Draw(draw));
+                        }
                     } else {
                         stats.unsupported_slots +=
                             usize::from(matches!(command, DrawCmd::RenderSlot { .. }));
@@ -372,17 +390,63 @@ impl Scene {
         {
             return Err(CpuRenderError::InvalidDrawList);
         }
+        self.compute_replay_regions(setup.replay, setup.extent, replay);
+        if staged {
+            let resolved = Setup { replay, ..*setup };
+            // Compact in place and repair layer jump targets after culling.
+            let mut ops = std::mem::take(&mut self.ops);
+            let mut cursor = 0;
+            stats.commands_drawn = 0;
+            ops.retain_mut(|op| {
+                match op {
+                    Op::Begin(id) => self.layer_stack.push(*id),
+                    Op::End(id) => {
+                        self.layer_stack.pop();
+                        self.layers[*id].end = cursor + 1;
+                    }
+                    Op::Draw(draw) => {
+                        if self.layer_stack.is_empty()
+                            && !matches!(
+                                setup.list.commands()[draw.command],
+                                DrawCmd::BackdropBlur { .. }
+                            )
+                        {
+                            if !self.prepare_draw(
+                                &resolved,
+                                (glyphs, private_glyphs),
+                                &mut stats,
+                                (surface, setup.extent, false),
+                                draw,
+                            ) {
+                                return false;
+                            }
+                        } else if resolved.intersects(draw.bounds) {
+                            stats.commands_drawn += 1;
+                        } else if !self
+                            .layer_stack
+                            .last()
+                            .is_some_and(|&id| self.layers[id].spatial_input)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                cursor += 1;
+                true
+            });
+            self.ops = ops;
+        }
         Ok(stats)
     }
 
-    fn draw(
+    fn prepare_draw(
         &mut self,
         setup: &Setup<'_>,
         (glyphs, private_glyphs): (&mut CpuGlyphCache, &mut Option<Box<CpuGlyphCache>>),
         stats: &mut CpuFrameStats,
         (scope_clip, scope_pixels, spatial_input): (Rect, PixelRect, bool),
-        mut draw: Draw,
-    ) {
+        draw: &mut Draw,
+    ) -> bool {
         let command = &setup.list.commands()[draw.command];
         let snap = draw
             .space
@@ -422,10 +486,9 @@ impl Scene {
                     draw.space.derivative,
                     ring_visible,
                 ) else {
-                    return;
+                    return false;
                 };
-                draw.ring_visible = quad.has_ring();
-                let (clip, pixels) = if draw.ring_visible {
+                let (clip, pixels) = if quad.has_ring() {
                     (
                         draw.ring_clip,
                         draw.ring_clip
@@ -434,7 +497,12 @@ impl Scene {
                 } else {
                     (draw.clip, draw.bounds)
                 };
-                include(quad.bounds(), quad.aa_padding(), clip, pixels)
+                let bounds = include(quad.bounds(), quad.aa_padding(), clip, pixels);
+                if intersects(bounds) {
+                    draw.quad = Some(self.quads.len());
+                    self.quads.push(quad);
+                }
+                bounds
             }
             DrawCmd::Sprite {
                 bounds,
@@ -459,7 +527,7 @@ impl Scene {
                 let bounds = draw_bounds(snapped(bounds), pad);
                 if !setup.textures.contains_key(&texture) {
                     stats.missing_textures += usize::from(intersects(bounds));
-                    return;
+                    return false;
                 }
                 bounds
             }
@@ -472,7 +540,7 @@ impl Scene {
                 gradient,
             } => {
                 if draw.bounds.is_empty() || unit(color.a) == 0.0 {
-                    return;
+                    return false;
                 }
                 let mut bounds = PixelRect::default();
                 let start = self.masks.len();
@@ -492,7 +560,7 @@ impl Scene {
                             .and_then(|end| setup.list.glyphs().get(start..end))
                         else {
                             stats.unsupported_commands += 1;
-                            return;
+                            return false;
                         };
                         let layer = self.layer_stack.last().map(|&id| &self.layers[id]);
                         let needed = |pixels: PixelRect| {
@@ -505,7 +573,7 @@ impl Scene {
                                     }))
                         };
                         if !needed(draw.bounds) {
-                            return;
+                            return false;
                         }
                         let clip_fully_replayed = spatial_input || setup.covers(draw.bounds);
                         let ink_needed = |local| {
@@ -596,7 +664,7 @@ impl Scene {
                 ..
             } => {
                 if blur_radius(radius, setup.scale, setup.extent) == 0 || unit(opacity) == 0.0 {
-                    return;
+                    return false;
                 }
                 if matches!(setup.backdrop, BackdropPolicy::Blur) {
                     blur = blur_radius(radius, setup.scale, setup.extent);
@@ -612,24 +680,27 @@ impl Scene {
                 let bounds = draw_bounds(bounds, 0.0);
                 if !setup.material.is_some_and(|hook| hook.supports(material)) {
                     stats.unsupported_materials += usize::from(intersects(bounds));
-                    return;
+                    return false;
                 }
                 if unit(opacity) == 0.0 {
-                    return;
+                    return false;
                 }
                 bounds
             }
             DrawCmd::RenderSlot { bounds, .. } => {
                 stats.unsupported_slots += usize::from(intersects(draw_bounds(bounds, 0.0)));
-                return;
+                return false;
             }
             _ => {
                 stats.unsupported_commands += 1;
-                return;
+                return false;
             }
         };
         if bounds.is_empty() {
-            return;
+            return false;
+        }
+        if blur != 0 {
+            self.backdrops.push((bounds, blur));
         }
         if let Some(&layer) = self.layer_stack.last() {
             let layer = &mut self.layers[layer];
@@ -644,34 +715,103 @@ impl Scene {
             layer.seeded |= blur != 0 && layer.mode == BlendMode::SrcOver;
         }
         if intersects(bounds) {
+            let needed = |clip: Option<usize>| {
+                clip.is_some_and(|id| bounds.intersection(self.clips[id].inner_rect) != bounds)
+            };
+            draw.clip_needed = needed(draw.clip);
+            draw.ring_clip_needed =
+                draw.quad.is_some_and(|id| self.quads[id].has_ring()) && needed(draw.ring_clip);
             draw.bounds = bounds;
             stats.commands_drawn += 1;
-            self.ops.push(Op::Draw(draw));
+            true
+        } else {
+            false
         }
     }
 
-    pub fn coverage(
-        &self,
-        list: &DrawList,
-        mut index: Option<usize>,
-        pixel: [i64; 2],
-        point: [f32; 2],
-    ) -> f32 {
+    // Use finalized layer bounds, which include child ink outside the declared
+    // bounds. In particular a nested destination mask can cover its whole parent.
+    fn compute_replay_regions(
+        &mut self,
+        dirty: &[PixelRect],
+        extent: PixelRect,
+        replay: &mut [PixelRect],
+    ) {
+        if self
+            .layers
+            .iter()
+            .any(|l| l.visible && l.effect.is_spatial())
+        {
+            let stack = &mut self.canvas_stack;
+            stack.clear();
+            stack.push(extent);
+            let mut cursor = 0;
+            while let Some(op) = self.ops.get(cursor) {
+                match *op {
+                    Op::Begin(id) => {
+                        let layer = &self.layers[id];
+                        let parent = *stack.last().unwrap();
+                        let source = layer.canvas_bounds(parent, stack.len() > 1);
+                        if !layer.visible || source.is_empty() {
+                            cursor = layer.end;
+                            continue;
+                        }
+                        if layer.effect.is_spatial() {
+                            self.spatial.push(SpatialInput {
+                                output: source
+                                    .intersection(parent)
+                                    .intersection(layer.output_clip.1),
+                                source: source.intersection(extent),
+                            });
+                        }
+                        stack.push(source);
+                    }
+                    Op::End(_) => {
+                        stack.pop();
+                    }
+                    Op::Draw(_) => {}
+                }
+                cursor += 1;
+            }
+        }
+        for (out, &rect) in replay.iter_mut().zip(dirty) {
+            *out = self.replay_region(rect, extent);
+        }
+    }
+
+    pub fn replay_region(&self, dirty: PixelRect, extent: PixelRect) -> PixelRect {
+        let mut base = dirty;
+        while base != extent {
+            // A backdrop only reads earlier paint. Sweep backwards once per
+            // spatial closure step, restarting from the unblurred base so a
+            // single blur never recursively samples its own output.
+            let mut replay = base;
+            for &(output, radius) in self.backdrops.iter().rev() {
+                let hit = replay.intersection(output);
+                if !hit.is_empty() {
+                    replay = replay.union(hit.expand(radius, extent));
+                }
+            }
+            let previous = base;
+            for layer in &self.spatial {
+                if !replay.intersection(layer.output).is_empty() {
+                    // Keep the entire crop and its downsampling grid origin.
+                    // Off-viewport input lives on the layer canvas itself.
+                    base = base.union(layer.source);
+                }
+            }
+            if base == previous {
+                return replay;
+            }
+        }
+        base
+    }
+
+    pub fn coverage(&self, mut index: Option<usize>, pixel: [i64; 2], point: [f32; 2]) -> f32 {
         let mut coverage = 1.0_f32;
         while let Some(id) = index {
             let clip = &self.clips[id];
-            if !clip.bounds.contains(pixel[0], pixel[1]) {
-                return 0.0;
-            }
-            if let Some(space) = clip.space
-                && let Some(contour) = list.resolve_clip(clip.shape, clip.snap)
-            {
-                coverage = coverage.min(clip_coverage(
-                    contour,
-                    space.inverse.point(point),
-                    space.derivative,
-                ));
-            }
+            coverage = coverage.min(clip.coverage(pixel, point, &self.planes));
             if coverage == 0.0 {
                 break;
             }
@@ -775,34 +915,4 @@ pub(crate) fn blur_radius(radius: f32, scale: f32, extent: PixelRect) -> usize {
     } else {
         0
     }
-}
-
-pub(crate) fn replay_halo(
-    list: &DrawList,
-    scale: f32,
-    extent: PixelRect,
-    backdrop: BackdropPolicy,
-) -> usize {
-    // A pixel can sample through more than one earlier blur. Use the sum of the
-    // kernel radii so any dirty tile matches a complete paint-order replay.
-    list.commands().iter().fold(0_usize, |total, command| {
-        if matches!(*command, DrawCmd::PushLayer { effect: Some(id), opacity, blend_mode, .. }
-            if (unit(opacity) > 0.0 || blend_mode.clears_without_source()) && list.layer_effect(id).is_some_and(LayerEffect::is_spatial))
-        {
-            // Preserve the layer crop and the origin of its downsampling grid during replay.
-            return extent.width().max(extent.height());
-        }
-        if let DrawCmd::BackdropBlur {
-            radius, opacity, ..
-        } = *command
-            && backdrop == BackdropPolicy::Blur
-            && unit(opacity) > 0.0
-        {
-            total
-                .saturating_add(blur_radius(radius, scale, extent))
-                .min(extent.width().max(extent.height()))
-        } else {
-            total
-        }
-    })
 }

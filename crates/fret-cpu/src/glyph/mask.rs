@@ -1,7 +1,4 @@
-use std::{
-    fmt,
-    sync::{Arc, LazyLock},
-};
+use std::{fmt, sync::Arc};
 
 use fret_render::raster::{RasterContent, RasterImage};
 use fret_render::{
@@ -10,16 +7,19 @@ use fret_render::{
     raster::GlyphPlacement,
 };
 
-use crate::pixel::{Pixel, lerp, premultiply, scale, srgb_to_linear};
+use crate::pixel::{Pixel, SRGB8_TO_LINEAR, lerp, premultiply, scale};
 
-static SRGB8_TO_LINEAR: LazyLock<[f32; 256]> =
-    LazyLock::new(|| std::array::from_fn(|channel| srgb_to_linear(channel as f32 / 255.0)));
+fn mtsdf_field([r, g, b, a]: Pixel) -> f32 {
+    let msdf = r.min(g).max(r.max(g).min(b));
+    if (msdf - a).abs() > 0.25 { a } else { msdf }
+}
 
 #[derive(Clone)]
 enum Samples {
     Alpha(Arc<[u8]>),
     Color(Arc<[[u8; 4]]>),
     Distance(Arc<[u8]>),
+    Mtsdf(Arc<[[u8; 4]]>),
 }
 
 /// A shared raster mask placed in the active transform's local coordinates.
@@ -73,14 +73,7 @@ impl PlacedMask {
             ColorRgba8 => Samples::Color(Arc::from(tile.pixels.as_chunks::<4>().0)),
             CoverageR8 => Samples::Alpha(Arc::from(tile.pixels)),
             SdfR8 => Samples::Distance(Arc::from(tile.pixels)),
-            MtsdfRgba8 => Samples::Distance(
-                tile.pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| p[3])
-                    .collect(),
-            ),
+            MtsdfRgba8 => Samples::Mtsdf(Arc::from(tile.pixels.as_chunks::<4>().0)),
         };
         let kind = if matches!(samples, Samples::Color(_)) {
             GlyphMaskKind::ColorBitmap
@@ -106,7 +99,9 @@ impl PlacedMask {
 
     pub(super) fn place_glyph(mut self, placement: GlyphPlacement) -> Option<Self> {
         let kind = match self.samples {
-            Samples::Alpha(_) | Samples::Distance(_) => GlyphMaskKind::MonochromeText,
+            Samples::Alpha(_) | Samples::Distance(_) | Samples::Mtsdf(_) => {
+                GlyphMaskKind::MonochromeText
+            }
             Samples::Color(_) => GlyphMaskKind::ColorBitmap,
         };
         self.meta = placement.mask_meta(kind, self.bounds, self.extent.map(|n| n as u32));
@@ -135,7 +130,7 @@ impl PlacedMask {
     pub(super) fn sample_bytes(&self) -> usize {
         match &self.samples {
             Samples::Alpha(data) | Samples::Distance(data) => data.len(),
-            Samples::Color(data) => data.len() * 4,
+            Samples::Color(data) | Samples::Mtsdf(data) => data.len() * 4,
         }
     }
 
@@ -151,7 +146,7 @@ impl PlacedMask {
         color: Color,
         coverage: GlyphCoverage,
     ) -> Option<Pixel> {
-        let Samples::Distance(data) = &self.samples else {
+        if !matches!(self.samples, Samples::Distance(_) | Samples::Mtsdf(_)) {
             return None;
         };
         let Rect {
@@ -168,9 +163,22 @@ impl PlacedMask {
             let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
             let tx = u - x0 as f32;
             let ty = v - y0 as f32;
-            let read = |x, y| f32::from(data[(y * w + x) as usize]) / 255.0;
-            let row = |y| read(x0, y) + (read(x1, y) - read(x0, y)) * tx;
-            row(y0) + (row(y1) - row(y0)) * ty
+            let index = |x, y| (y * w + x) as usize;
+            match &self.samples {
+                Samples::Distance(data) => {
+                    let read = |x, y| f32::from(data[index(x, y)]) / 255.0;
+                    let row = |y| read(x0, y) + (read(x1, y) - read(x0, y)) * tx;
+                    row(y0) + (row(y1) - row(y0)) * ty
+                }
+                Samples::Mtsdf(data) => {
+                    // As in glyph.wgsl, interpolate before selecting the median,
+                    // including for both derivative peers.
+                    let read = |x, y| data[index(x, y)].map(|v| f32::from(v) / 255.0);
+                    let row = |y| lerp(read(x0, y), read(x1, y), tx);
+                    mtsdf_field(lerp(row(y0), row(y1), ty))
+                }
+                _ => unreachable!(),
+            }
         };
         let field = sample(point);
         // Derivatives use pairs of fragments from the same viewport-aligned quad.
@@ -226,7 +234,7 @@ impl PlacedMask {
                         color.a,
                     );
                 }
-                Samples::Distance(_) => unreachable!(),
+                Samples::Distance(_) | Samples::Mtsdf(_) => unreachable!(),
             };
             return premultiply(color.modulate_alpha(f32::from(alpha) / 255.0));
         }
@@ -265,7 +273,9 @@ impl PlacedMask {
                 });
                 return scale(lerp(lerp(tl, tr, tx), lerp(bl, br, tx), ty), color.a);
             }
-            Samples::Distance(_) => unreachable!("distance masks use the pixel footprint"),
+            Samples::Distance(_) | Samples::Mtsdf(_) => {
+                unreachable!("distance masks use the pixel footprint")
+            }
         };
         let [tl, tr, bl, br] = alpha.map(|a| f32::from(a) / 255.0);
         let top = tl + (tr - tl) * tx;
@@ -284,6 +294,44 @@ impl PlacedMask {
 mod tests {
     use super::*;
     use fret_render::{ColorTransfer, glyph::GammaParams};
+
+    #[test]
+    fn sharp_corner_interpolates_channels_before_guarded_median() {
+        assert_eq!(mtsdf_field([0.75, 1.0, 0.0, 0.5]), 0.75);
+        assert_eq!(mtsdf_field([0.75, 1.0, 0.0, 0.49]), 0.49);
+        let mut mask = PlacedMask {
+            bounds: Rect::new(0.0, 0.0, 2.0, 2.0),
+            hint_independent: false,
+            extent: [2, 2],
+            // Each texel has a low median, but the two edge colors cross
+            // above the threshold at the center of the four taps.
+            samples: Samples::Mtsdf(Arc::from([
+                [220, 90, 0, 110],
+                [80, 210, 0, 110],
+                [210, 80, 0, 110],
+                [90, 220, 0, 110],
+            ])),
+            meta: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, 0, false),
+        };
+        let sample = |mask: &PlacedMask| {
+            mask.sample_distance(
+                [1.0, 1.0],
+                [[1.0, 0.0], [0.0, 1.0]],
+                [0, 0],
+                Color::WHITE,
+                GlyphCoverage::new(Color::WHITE, GammaParams::default(), ColorTransfer::Linear),
+            )
+            .unwrap()[3]
+        };
+        assert_eq!(mask.sample_bytes(), 16);
+        // The center median is 150 and the peer medians are 85 and 150.
+        let expected = (150.0 - 128.0) / 65.0 + 0.5;
+        assert!((sample(&mask) - expected).abs() < 1e-6);
+        mask.samples = Samples::Distance(Arc::from([110; 4]));
+        assert_eq!(sample(&mask), 0.0);
+        mask.samples = Samples::Mtsdf(Arc::from([[255, 255, 0, 110]; 4]));
+        assert_eq!(sample(&mask), 0.0);
+    }
 
     #[test]
     fn snapped_monochrome_masks_fetch_the_containing_texel() {

@@ -5,8 +5,18 @@ use fret_render::{
 
 use super::{
     BackgroundClip, BorderStyle, BorderWidths, CLEAR, ClipBox, Color, DrawCmd, DrawList, FRAC_PI_2,
-    Footprint, Pixel, PixelSnap, Quad, Rect, clip_coverage,
+    Footprint, Pixel, PixelSnap, Quad, Rect,
 };
+
+fn clip_coverage(
+    contour: fret_render::ClipContour<'_>,
+    point: [f32; 2],
+    footprint: Footprint,
+) -> f32 {
+    let mut planes = Vec::new();
+    crate::clip::ClipGeometry::new(contour, footprint, &mut planes)
+        .coverage(point, footprint, &planes)
+}
 
 const IDENTITY: Footprint = [[1.0, 0.0], [0.0, 1.0]];
 const RED: Color = Color::from_linear(1.0, 0.0, 0.0, 1.0);
