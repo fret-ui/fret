@@ -43,8 +43,12 @@ impl Features {
     pub(super) const DIRECTION: u16 = 4096;
     pub(super) const CONTROL: u16 = 8192;
     pub(super) const SEEDED_FOREGROUND: u16 = 16384;
-    const PUBLISHED: u16 =
-        Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF | Self::SEEDED_FOREGROUND;
+    pub(super) const SEEDED_STYLE: u16 = 32768;
+    const PUBLISHED: u16 = Self::SPLIT
+        | Self::TYPOGRAPHY
+        | Self::TEXT_LEAF
+        | Self::SEEDED_FOREGROUND
+        | Self::SEEDED_STYLE;
 
     pub(super) fn published(self) -> u16 {
         self.0 & Self::PUBLISHED

@@ -41,6 +41,8 @@ pub(super) struct StructuralSites {
 
 #[derive(Clone, Copy)]
 pub(super) enum AttachMode {
+    // Build::finish already indexed this exact occupant for cold projection.
+    Indexed,
     Fresh,
     Survivor,
     Reparented,
@@ -140,7 +142,7 @@ impl NodeLifecycle {
             AttachMode::Reopened => {
                 tables.frozen_bindings.remove(&id);
             }
-            AttachMode::Fresh | AttachMode::Survivor => {}
+            AttachMode::Indexed | AttachMode::Fresh | AttachMode::Survivor => {}
         }
         if tables
             .pseudo_previews
@@ -155,7 +157,9 @@ impl NodeLifecycle {
         {
             tables.inspected_node = None;
         }
-        control_changes.attach(node, index);
+        if !matches!(mode, AttachMode::Indexed) {
+            control_changes.attach(node, index);
+        }
         if let Some(token) = ctx.binding_mount {
             ctx.store.track_mount_node(token, id, node.host_container);
         }

@@ -354,6 +354,41 @@ pub(super) fn clip_path(
     fret_core::ClipPath::polygon(points)
 }
 
+pub(super) fn set_display_text(
+    tree: &mut UiTree,
+    node: NodeId,
+    bundle: &FretBundle,
+    text: vm::Text<'_>,
+    previous_hash: Option<u64>,
+    projected_hash: &mut Option<u64>,
+) -> Result<(), BundleError> {
+    let is_rich = matches!(tree.kind(node), Some(NodeKind::RichText(_)));
+    if let Some(resolved) = text.resolve(tree, bundle.text_bytes()) {
+        let hash = fret_loader::blake3_64(resolved.as_bytes());
+        *projected_hash = Some(hash);
+        if !is_rich && previous_hash == Some(hash) {
+            return Ok(());
+        }
+    }
+    if is_rich {
+        tree.node_mut(node)
+            .map_err(tree_error)?
+            .set_kind(NodeKind::Text(Default::default()))
+            .map_err(tree_error)?;
+    }
+    let reference = match text {
+        vm::Text::Ref(text) | vm::Text::InlineRef { text, .. } => text,
+        vm::Text::Borrowed(text) | vm::Text::InlineBorrowed { text, .. } => {
+            tree.push_scratch_str(text).ok_or(super::QUOTA)?
+        }
+        vm::Text::Shared(text) | vm::Text::InlineShared { text, .. } => {
+            tree.push_scratch_str(text).ok_or(super::QUOTA)?
+        }
+    };
+    tree.set_node_text_from_str_ref(node, bundle.text_bytes(), reference);
+    Ok(())
+}
+
 pub(super) fn set_text(
     tree: &mut UiTree,
     node: NodeId,
@@ -401,31 +436,7 @@ pub(super) fn set_text(
             }
             return Ok(());
         }
-        let is_rich = matches!(tree.kind(node), Some(NodeKind::RichText(_)));
-        if let Some(resolved) = text.resolve(tree, bundle.text_bytes()) {
-            let hash = fret_loader::blake3_64(resolved.as_bytes());
-            *projected_hash = Some(hash);
-            if !is_rich && previous_hash == Some(hash) {
-                return Ok(());
-            }
-        }
-        if is_rich {
-            tree.node_mut(node)
-                .map_err(tree_error)?
-                .set_kind(NodeKind::Text(Default::default()))
-                .map_err(tree_error)?;
-        }
-        let reference = match text {
-            vm::Text::Ref(text) | vm::Text::InlineRef { text, .. } => text,
-            vm::Text::Borrowed(text) | vm::Text::InlineBorrowed { text, .. } => {
-                tree.push_scratch_str(text).ok_or(super::QUOTA)?
-            }
-            vm::Text::Shared(text) | vm::Text::InlineShared { text, .. } => {
-                tree.push_scratch_str(text).ok_or(super::QUOTA)?
-            }
-        };
-        tree.set_node_text_from_str_ref(node, bundle.text_bytes(), reference);
-        return Ok(());
+        return set_display_text(tree, node, bundle, text, previous_hash, projected_hash);
     }
     let single = value.as_span();
     let count = if single.is_some() {

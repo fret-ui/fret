@@ -675,9 +675,30 @@ export component Main() {
     col &table { for n in items key n { DetailedOrder(n: n) } }
 }"#].concat();
     let bundle = FretBundle::compile_single_module(&source).unwrap();
+    use crate::runtime::mount::style::FUSED_PUBLICATIONS;
+    FUSED_PUBLICATIONS.set([0; 2]);
     let mut fast = View::new(&bundle, &[1, 2], true);
+    assert_eq!(FUSED_PUBLICATIONS.get(), [5, 8]);
     let (mut full, _) = traced(true, || View::new(&bundle, &[1, 2], true));
     fast.check_publication(&mut full);
+    assert!(
+        fast.mount
+            .bundle
+            .instances
+            .iter()
+            .map(|f| f.identity)
+            .eq(full.mount.bundle.instances.iter().map(|f| f.identity))
+    );
+    for (a, b) in fast
+        .mount
+        .bundle
+        .scopes
+        .iter()
+        .zip(full.mount.bundle.scopes.iter())
+    {
+        assert_eq!(a.members.nodes, b.members.nodes);
+        assert_eq!(a.members.frames, b.members.frames);
+    }
     let image = &fast.mount.bundle;
     let rows: Vec<_> = image.nodes.iter().filter(|n| n.keyed_row).collect();
     let dynamic = [0, 1, 0, 1, 1, 1, 0, 2, 1, 0, 0, 1, 1];
@@ -1290,4 +1311,103 @@ export component Main() {
             TextColorSpec::Explicit(Color::from_srgb8(255, 0, 0, 255))
         );
     }
+}
+
+#[test]
+fn direct_record_arguments_share_storage_through_cold_and_inserted_rows() {
+    use crate::runtime::mount::style;
+    let bundle = FretBundle::compile_single_module(r#"@fret(1)
+struct Order { id: Int, title: String }
+extern readonly orders: List<Order>
+component Title(order: Order) { text(order.title, color: order.id == 2 ? #001122 : #334455) }
+component OrderItem(order: Order) { row(h: 20px) { Title(order: order) } }
+export component Main() { col &table { for order in orders key order.id { OrderItem(order: order) } } }
+"#).unwrap();
+    let ty = (fret_loader::FIRST_NOMINAL_TYPE_ID..fret_loader::NULLABLE_TYPE_BIT)
+        .find(|&ty| bundle.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::Struct))
+        .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("orders");
+    let paths = [path];
+    let fields = [(ty, &["id", "title"][..])];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with_record_fields(&fields);
+    let mut rows = vec![
+        UiValue::from(vec![UiValue::I64(1), "One".into()]),
+        UiValue::Object(
+            std::collections::BTreeMap::from([
+                ("id".into(), UiValue::I64(2)),
+                ("title".into(), "Two".into()),
+            ])
+            .into(),
+        ),
+    ];
+    assert!(store.set(path, rows.clone().into()));
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    rows.push(UiValue::from(vec![UiValue::I64(3), "Three".into()]));
+    assert!(store.set(path, rows.clone().into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let mut count = 0;
+    for (i, frame) in mount.bundle.instances.indexed() {
+        for arg in &frame.actuals {
+            count += 1;
+            let shared = &frame.parameters[&arg.slot];
+            let original = mount.bundle.instances[arg.source]
+                .parameters
+                .values()
+                .next()
+                .unwrap();
+            assert!(match (shared, original) {
+                (UiValue::List(a), UiValue::List(b)) => Arc::ptr_eq(a, b),
+                (UiValue::Object(a), UiValue::Object(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            });
+            let inputs = style::Inputs::app(
+                &mount,
+                &store,
+                Some(arg.source),
+                arg.theme_parent,
+                Some(&tree),
+            );
+            let measured = allocation_counter::measure(|| {
+                let value = style::argument(i, arg.slot, arg.binding, &inputs, &mut tree).unwrap();
+                assert_eq!(&value, shared);
+            });
+            assert_eq!(measured.count_total, 0);
+        }
+    }
+    assert_eq!(count, 6);
+    let table = mount.named_node("table").unwrap();
+    for (&id, expected) in tree.children(table).iter().zip(["One", "Two", "Three"]) {
+        assert_eq!(
+            tree.text_content(tree.children(id)[0]).unwrap().as_str(),
+            expected
+        );
+    }
+    rows[1] = UiValue::from(vec![UiValue::I64(2), UiValue::Null]);
+    assert!(!store.set(path, rows.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(table).len(), 3);
+    // A lazy record field must still be checked if the source is a stored
+    // parameter rather than a schema-validated host write.
+    let (target, arg) = mount
+        .bundle
+        .instances
+        .indexed()
+        .find_map(|(i, f)| Some((i, *f.actuals.first()?)))
+        .unwrap();
+    let source = &mut mount.bundle.instances[arg.source];
+    *source.parameters.values_mut().next().unwrap() =
+        UiValue::from(vec![UiValue::I64(1), UiValue::Null]);
+    let inputs = style::Inputs::app(
+        &mount,
+        &store,
+        Some(arg.source),
+        arg.theme_parent,
+        Some(&tree),
+    );
+    assert!(style::argument(target, arg.slot, arg.binding, &inputs, &mut tree).is_none());
 }

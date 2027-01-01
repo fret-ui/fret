@@ -131,7 +131,7 @@ impl MountCommitPipeline {
             mount.bind_source(tree, mount.bundle.root, owner, record);
         }
         for index in 0..mount.bundle.nodes.len() {
-            mount.attach_node(tree, store, index, AttachMode::Fresh);
+            mount.attach_node(tree, store, index, AttachMode::Indexed);
         }
         Self::publish(
             mount,

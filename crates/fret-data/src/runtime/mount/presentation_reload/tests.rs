@@ -26,7 +26,7 @@ export component Main() {{
     let scene = |bundle: &FretBundle, env| {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let items = store.path("items");
-        assert!(store.set(items, UiValue::from(vec![UiValue::I64(1)])));
+        assert!(store.set(items, UiValue::from(vec![UiValue::I64(1), UiValue::I64(2)])));
         let options = BundleMountOptions::default().with_environment(env);
         let mount = bundle
             .mount(
@@ -36,7 +36,7 @@ export component Main() {{
                 options.with_extern_paths(&[items]),
             )
             .unwrap();
-        let id = tree.children(mount.named_node("list").unwrap())[0];
+        let id = tree.children(mount.named_node("list").unwrap())[1];
         (mount, tree, store, id)
     };
     for (from, to, relink) in [
@@ -67,7 +67,7 @@ export component Main() {{
         ] {
             mount.set_surface_environment(env);
             mount.flush(&mut tree, &mut store).unwrap();
-            assert_eq!(tree.children(mount.named_node("list").unwrap()), [id]);
+            assert_eq!(tree.children(mount.named_node("list").unwrap())[1], id);
             let (_, cold, _, fresh) = scene(&next, env);
             assert_eq!(
                 tree.style(id),
@@ -785,4 +785,57 @@ export component Main() {
             assert_eq!(tree.style(id).unwrap().opacity, expected);
         }
     }
+}
+
+#[test]
+fn template_readers_match_individual_sites_after_retirement_and_slot_reuse() {
+    use crate::UiValue;
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+tokens Palette as ui { ink: Color = #123456 }
+skin Cell { bg: #778899
+    when .hover { bg: #abcdef } }
+component Item(n: Int) {
+    row(skin: Cell, w: 70px, h: 20dp, hit: .opaque, opacity: n == 1 ? 0.5 : 1.0) {
+        text(f"ID {n}", font_size: 12px, color: #111111, selectable: false)
+        text("Fixed", color: $ui.ink, font_size: 1rem)
+    }
+}
+export component Main() { col &list { for n in items key n { Item(n: n) } } }
+"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    let values =
+        |ids: &[i64]| UiValue::from(ids.iter().copied().map(UiValue::I64).collect::<Vec<_>>());
+    assert!(store.set(items, values(&[1, 2, 3, 4])));
+    let paths = [items];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    for ids in [&[4, 2][..], &[4, 2, 5, 6, 7]] {
+        assert!(store.set(items, values(ids)));
+        mount.flush(&mut tree, &mut store).unwrap();
+    }
+    let sites = &mount.bundle.lifecycle.presentation_sites;
+    assert_eq!(sites.templates.groups.len(), 2);
+    assert!(sites.templates.groups.iter().all(|g| g.len() == 5));
+    // Force the ungrouped reference index without changing the authored DAGs.
+    for node in mount.bundle.nodes.iter_mut() {
+        node.detach_properties();
+    }
+    let reference = Sites::build(&mount);
+    for dag in 0..bundle.dag_count() as u32 {
+        assert_eq!(
+            sites.affected(&[dag], false, false),
+            reference.affected(&[dag], false, false),
+            "dag {dag}"
+        );
+    }
+    assert_eq!(
+        sites.affected(&[], true, false),
+        reference.affected(&[], true, false)
+    );
+    assert!(sites.shared.len() < reference.shared.len());
 }

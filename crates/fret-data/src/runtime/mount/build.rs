@@ -241,13 +241,17 @@ impl NodeDefaults {
         let node = if let Some(node) = retained {
             node
         } else {
-            let (kind, style) = initial
-                .and_then(|plan| plan.spawn_values(kind))
-                .unwrap_or((kind, &self.style));
+            let (kind, style) = if let Some(seed) = initial.and_then(|plan| plan.spawn_values(kind))
+            {
+                published |= super::dirty::Features::SEEDED_STYLE;
+                seed
+            } else {
+                (kind, &self.style)
+            };
             // UiTree installs a foreground override at spawn. The first cascade
             // must own it even when the winning declaration is .inherit.
             if style.text_color != fret_render::Color::BLACK {
-                published =
+                published |=
                     super::dirty::Features::TYPOGRAPHY | super::dirty::Features::SEEDED_FOREGROUND;
             }
             let node = match parent {
@@ -340,6 +344,7 @@ struct Build<'a> {
     deferred_nodes: usize,
     deferred_frames: usize,
     defer_display: bool,
+    cold_display: bool,
     scoped: bool,
     non_isolated: bool,
     seeded_entry: bool,
@@ -769,6 +774,7 @@ impl MountedBundle {
             prior_state.as_ref(),
             previous.map(|(_, reconcile)| reconcile),
         );
+        build.cold_display &= row_seed.is_none();
         if reset
             || !previous.is_some_and(|(prior, ..)| {
                 Arc::ptr_eq(&prior.bundle.rom, &build.mount.bundle.rom)
@@ -1069,6 +1075,7 @@ impl<'a> Build<'a> {
             deferred_frames: 0,
             // Direct controller callbacks supply a retained output reader but
             // have no publication capability. They need every candidate.
+            cold_display: prior.is_none(),
             defer_display: !window_only
                 && !mode.replaces_image()
                 && (retained_output.is_none() || allows_deferred_display_staging),
@@ -1465,7 +1472,7 @@ impl<'a> Build<'a> {
                     theme_parent,
                     Some(self.tree),
                 );
-                style::owned(&self.mount.bundle.program, actual.value, &inputs, self.tree)
+                style::argument(id, slot, actual.value, &inputs, self.tree)
             } else if let Some(default) = default {
                 if mode == 0 {
                     self.mount.bundle.instances[id]
@@ -3641,12 +3648,11 @@ impl<'a> Build<'a> {
         if frame.ordinal == 1
             && frame.count >= 2
             && !frame.site.keyed_row
-            && self.defer_display
+            && (self.cold_display || self.defer_display && self.prior_state.is_some())
             // Only the prototype has run since loop entry, including any
             // forwarded component handlers. Earlier siblings are irrelevant.
             && self.mount.bundle.lifecycle.events.event_sites.len() == frame.event_start
             && self.entering.is_none()
-            && let Some(prior) = self.prior_state
             && let Some(items) = &frame.items
             && let Some(scope) = frame.site.scope
         {
@@ -3657,13 +3663,20 @@ impl<'a> Build<'a> {
                 &mut self.scopes[scope],
                 self.tree,
                 self.store,
-                prior,
+                self.prior_state,
                 items,
                 |extra_nodes, extra_frames| {
                     MountLimitResource::Nodes.check(nodes.saturating_add(extra_nodes), limit)?;
                     MountLimitResource::Frames.check(frames.saturating_add(extra_frames), limit)
                 },
             )? {
+                if self.cold_display {
+                    // Insert before closing the expansion so its dense ranges
+                    // own the new frames, nodes and sibling offsets exactly once.
+                    self.mount
+                        .insert_cold_rows(&mut self.scopes[scope], self.tree, self.store)?;
+                    return Ok(None);
+                }
                 let (nodes, frames) = self.scopes[scope].deferred_counts();
                 self.deferred_nodes += nodes;
                 self.deferred_frames += frames;

@@ -243,9 +243,15 @@ pub(super) struct Constant {
     pub(super) captured: OnceLock<Option<UiValue>>,
 }
 
-// These are the only projection outputs written by the admitted declarations.
-// Completion (including automatic hit testing) still runs after the dynamic slots.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum InitialProjection {
+    Static,
+    DynamicSlots { text: Option<usize> },
+    Cascade,
+}
+
 pub(super) struct Resting {
+    pub(super) projection: InitialProjection,
     pub(super) style: NodeStyle,
     pub(super) text: Option<(NodeKind, u64)>,
     pub(super) metrics: fret_core::runtime::TextMetrics,
@@ -390,7 +396,7 @@ impl InitialPlan {
                 dynamic.push(i);
             }
         }
-        if dynamic.len() == self.declarations.len() {
+        if dynamic.len() == self.declarations.len() && !node.keyed_row {
             return None;
         }
         let capture = mount.host.inputs.capture_properties;
@@ -454,15 +460,49 @@ impl InitialPlan {
         {
             return None;
         }
-        let text = match projection.staged_text? {
+        let dynamic_text = text.and_then(|slot| dynamic.iter().position(|&i| i == slot));
+        let text = match projection.staged_text.take()? {
             Some(StagedEditorText::Public(value)) => {
                 let hash = blake3_64(value.as_bytes());
                 Some((NodeKind::Text(value), hash))
             }
-            None if text.is_none_or(|slot| dynamic.contains(&slot)) => None,
+            None if text.is_none() || dynamic_text.is_some() => None,
             _ => return None,
         };
+        // Complete hit and focus policy before spawning only when no dynamic
+        // declaration can change it. Otherwise retain the uncompleted base.
+        let projection_kind = if projection.style.w
+            == Some(fret_core::layout::AxisSizing::SplitLead)
+            || projection.style.display_mode == fret_core::layout::DisplayMode::None
+            || projection
+                .style
+                .decoration
+                .as_ref()
+                .is_some_and(|d| d.gradient.is_some())
+            || dynamic.iter().any(|&i| {
+                let d = &self.declarations[i];
+                d.capture != Capture::Plain
+                    || match d.binding.key.builtin() {
+                        Some(Text | Content | W | H | Opacity | Color) => false,
+                        Some(Bg) => {
+                            projection.hit.is_none()
+                                && projection.style.pointer_filter
+                                    == fret_core::PointerFilter::IgnoreSelf
+                        }
+                        _ => true,
+                    }
+            }) {
+            InitialProjection::Cascade
+        } else {
+            projection.complete_style(matches!(node.defaults.kind, NodeKind::Text(_)));
+            if dynamic.is_empty() {
+                InitialProjection::Static
+            } else {
+                InitialProjection::DynamicSlots { text: dynamic_text }
+            }
+        };
         Some(Resting {
+            projection: projection_kind,
             style: projection.style,
             text,
             metrics: projection.typography.metrics,

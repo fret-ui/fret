@@ -720,7 +720,7 @@ impl ValueStep {
         match (frame, self.value) {
             (Some(frame), Value::Live(binding)) => mount.evaluate_live(frame, binding, store, tree),
             (Some(frame), value) => {
-                let next = mount.linked_parameter(value, self.read(mount), store, tree);
+                let next = mount.linked_parameter(frame, value, self.read(mount), store, tree);
                 replace_sample(&mut mount.bundle.instances[frame].parameters, slot, next)
             }
             (None, Value::Live(LiveBinding::Value { binding, .. })) => {
@@ -1152,7 +1152,7 @@ pub(super) fn refresh_cold_dag(
                     mount.evaluate_live(instance, binding, store, tree);
                 } else {
                     let read = reads.get(&(instance, id));
-                    let value = mount.linked_parameter(value, read, store, tree);
+                    let value = mount.linked_parameter(instance, value, read, store, tree);
                     mount.bundle.instances[instance]
                         .parameters
                         .insert(id, value);
@@ -1654,6 +1654,7 @@ impl MountedBundle {
                 self.evaluate_live(index, binding, store, tree);
             } else {
                 let value = self.linked_parameter(
+                    index,
                     step,
                     self.bundle.port_schedule.read(index, slot),
                     store,
@@ -1666,6 +1667,7 @@ impl MountedBundle {
 
     fn linked_parameter(
         &self,
+        target: usize,
         step: Value,
         read: Option<&Read>,
         store: &DataStore,
@@ -1681,7 +1683,7 @@ impl MountedBundle {
                     actual.theme_parent,
                     Some(tree),
                 );
-                style::owned(&self.bundle.program, actual.binding, &inputs, tree)
+                style::argument(target, actual.slot, actual.binding, &inputs, tree)
             }
             Value::Output => read.and_then(|read| {
                 if read.ty & NULLABLE_TYPE_BIT != 0

@@ -1990,9 +1990,8 @@ export component Main() {
             let ReloadPayload::KeyedLoops(keyed) = &prepared.payload else {
                 panic!("expected keyed update")
             };
-            if round > 0 {
-                assert!(keyed.reuses_shape(&mount), "{items:?}");
-            }
+            // The cold walk has already proved the shape before the first sort.
+            assert!(keyed.reuses_shape(&mount), "{items:?}");
             let measured = allocation_counter::measure(|| {
                 mount
                     .publish_reconciliation(*prepared, &mut tree, &mut store)

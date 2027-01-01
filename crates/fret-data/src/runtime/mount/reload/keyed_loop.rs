@@ -1160,9 +1160,14 @@ impl MountedBundle {
             let added = insertion
                 .map(|insert| match *insert {
                     Insertion::Staged(insert) => self.insert_rows(insert, &mut live, tree, store),
-                    Insertion::Display(insert) => {
-                        self.insert_display_rows(insert, &mut live, tree, store, scratch, &items)
-                    }
+                    Insertion::Display(insert) => self.insert_display_rows(
+                        insert,
+                        &mut live,
+                        tree,
+                        display::DisplayTarget::Keyed(store),
+                        scratch,
+                        &items,
+                    ),
                 })
                 .transpose()?
                 .unwrap_or_default();

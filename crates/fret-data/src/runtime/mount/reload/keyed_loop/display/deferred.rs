@@ -200,14 +200,18 @@ impl MountedBundle {
         anchor: &mut StructureScope,
         tree: &mut UiTree,
         store: &DataStore,
-        prior: &PriorState<'_>,
+        prior: Option<&PriorState<'_>>,
         items: &Arc<[UiValue]>,
         check_capacity: impl FnOnce(usize, usize) -> Result<(), BundleError>,
     ) -> Result<bool, BundleError> {
         let Some(live) = anchor.keyed.as_deref() else {
             return Ok(false);
         };
-        let old = prior.mount();
+        #[cfg(all(test, feature = "source"))]
+        if prior.is_none() && style::FORCE_CASCADE.get() {
+            return Ok(false);
+        }
+        let old = prior.map_or(self, PriorState::mount);
         let key = live.dags[1];
         if !anchor.local
             || !live.flat
@@ -221,7 +225,7 @@ impl MountedBundle {
             || !old.bundle.virtual_windows.is_empty()
             || self.bundle.program.reads_containers()
             || self.keyed_template(live).is_none()
-            || prior.has_keyed_loop(live.identity.reload)
+            || prior.is_some_and(|old| old.has_keyed_loop(live.identity.reload))
             || self.bundle.rom.reads_keyed_table(&self.bundle.program, key)
             || self
                 .bundle
@@ -255,9 +259,10 @@ impl MountedBundle {
         // plan_reload matches by site, not by the presence of a loop cache.
         // An enclosing edit can have discarded that cache while keeping rows.
         let mut identities = Vec::with_capacity(count * (row.nodes.len() + row.frames.len()));
-        for &key in &scratch.keys {
+        for &key in &scratch.keys[usize::from(prior.is_none())..] {
             let base = identities.len();
             template.append_identities(self, row_identity(live.identity, key), &mut identities)?;
+            let Some(prior) = prior else { continue };
             let (frames, nodes) = identities[base..].split_at(row.frames.len());
             if frames
                 .iter()
@@ -295,33 +300,9 @@ impl MountedBundle {
         let (nodes, frames) = anchor.deferred_counts();
         let parent = anchor.parent;
         let mut live = anchor.keyed.take().ok_or(rom::INVALID)?;
-        let DeferredRows {
-            template,
-            items,
-            keys,
-            row_keys,
-            identities,
-        } = *live.deferred.take().ok_or(rom::INVALID)?;
-        let prototype = &live.rows[0];
-        let last = self.bundle.nodes[*prototype.roots.last().ok_or(rom::INVALID)?].node;
-        live.parent = tree.parent(last).ok_or(rom::INVALID)?;
         let first_node = self.bundle.nodes.len();
         let first_frame = self.bundle.instances.len();
-        let mut scratch = KeyedLoopScratch {
-            entering: (1..items.len()).map(|i| (i, 0)).collect(),
-            keys,
-            row_keys,
-            ..Default::default()
-        };
-        let display = DisplayRows {
-            target: DisplayTarget::Candidate(parent),
-            template: Arc::clone(&template),
-            nodes: (first_node..first_node + nodes).collect(),
-            identities,
-            events: RowEvents::without_handlers((first_frame..first_frame + frames).collect()),
-        };
-        let rows =
-            self.insert_display_rows(display, &mut live, tree, store, &mut scratch, &items)?;
+        self.insert_tail(&mut live, parent, tree, store)?;
         for i in first_node..first_node + nodes {
             let id = self.bundle.nodes[i].node;
             structure.record_parent(id, None, tree.parent(id));
@@ -337,8 +318,6 @@ impl MountedBundle {
                 }
             }
         }
-        live.rows.extend(rows);
-        live.shape = Some(template);
         let anchor = &mut self.bundle.scopes[scope];
         anchor.members.nodes.extend(first_node..first_node + nodes);
         anchor
@@ -346,6 +325,62 @@ impl MountedBundle {
             .frames
             .extend(first_frame..first_frame + frames);
         anchor.keyed = Some(live);
+        Ok(())
+    }
+
+    pub(in crate::runtime::mount) fn insert_cold_rows(
+        &mut self,
+        anchor: &mut StructureScope,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<(), BundleError> {
+        let live = anchor.keyed.as_deref_mut().ok_or(rom::INVALID)?;
+        self.insert_tail(live, anchor.parent, tree, store)
+    }
+
+    fn insert_tail(
+        &mut self,
+        live: &mut RetainedKeyedLoop,
+        parent: Option<usize>,
+        tree: &mut UiTree,
+        store: &DataStore,
+    ) -> Result<(), BundleError> {
+        let DeferredRows {
+            template,
+            items,
+            keys,
+            row_keys,
+            identities,
+        } = *live.deferred.take().ok_or(rom::INVALID)?;
+        let nodes = (items.len() - 1) * template.nodes.len();
+        let frames = (items.len() - 1) * (1 + template.calls.len());
+        let prototype = &live.rows[0];
+        let last = self.bundle.nodes[*prototype.roots.last().ok_or(rom::INVALID)?].node;
+        live.parent = tree.parent(last).ok_or(rom::INVALID)?;
+        let first_node = self.bundle.nodes.len();
+        let first_frame = self.bundle.instances.len();
+        let mut scratch = KeyedLoopScratch {
+            entering: (1..items.len()).map(|i| (i, 0)).collect(),
+            keys,
+            row_keys,
+            ..Default::default()
+        };
+        let display = DisplayRows {
+            template: Arc::clone(&template),
+            nodes: (first_node..first_node + nodes).collect(),
+            identities,
+            events: RowEvents::without_handlers((first_frame..first_frame + frames).collect()),
+        };
+        let rows = self.insert_display_rows(
+            display,
+            live,
+            tree,
+            DisplayTarget::Candidate(store, parent),
+            &mut scratch,
+            &items,
+        )?;
+        live.rows.extend(rows);
+        live.shape = Some(template);
         Ok(())
     }
 }

@@ -135,6 +135,36 @@ export component Main() {
     assert_eq!(scene.frame(0.).wake(), WakeDemand::Parked);
 }
 
+#[test]
+fn sorted_record_components_keep_their_bindings_parked() {
+    let source = r#"@fret(1)
+struct Order { id: Int, title: String }
+extern readonly orders: List<Order>
+component OrderItem(order: Order) {
+    row(h: 24px, bg: order.id == 1 ? #123456 : #abcdef) {
+        text(order.title, w: 20px, hit: .none)
+    }
+}
+export component Main() {
+    col &table { for order in orders key order.id { OrderItem(order: order) } }
+}
+"#;
+    let mut rows: Vec<UiValue> = (0..32)
+        .map(|i| UiValue::from(vec![UiValue::I64(i), format!("Row {i}").into()]))
+        .collect();
+    let mut scene = Scene::new(source, &[("orders", rows.clone().into())]);
+    scene.frame(0.);
+    let table = scene.node("table");
+    let mut expected = scene.tree.children(table).to_vec();
+    rows.reverse();
+    expected.reverse();
+    scene.set("orders", rows);
+    assert_eq!(scene.mount.last_flush_node_count(), 0);
+    assert_eq!(scene.tree.children(table), expected);
+    scene.frame(0.);
+    assert_eq!(scene.frame(0.).wake(), WakeDemand::Parked);
+}
+
 const SAME_NODE: &str = r##"@fret(1)
 extern readonly offset: Length = "offset"
 extern readonly width: Length = "width"
