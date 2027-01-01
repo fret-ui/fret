@@ -34,6 +34,7 @@ pub(in crate::runtime::mount) struct RetainedKeyedLoop {
     rows: Vec<Row>,
     // A validated display preorder survives membership changes, including zero rows.
     shape: Option<Arc<display::Shape>>,
+    deferred: Option<Box<display::DeferredRows>>,
     vacant_nodes: Vec<usize>,
     vacant_frames: Vec<usize>,
     flat: bool,
@@ -61,6 +62,7 @@ impl RetainedKeyedLoop {
             max,
             rows: Vec::new(),
             shape: None,
+            deferred: None,
             vacant_nodes: Vec::new(),
             vacant_frames: Vec::new(),
             flat: true,
@@ -74,7 +76,8 @@ impl RetainedKeyedLoop {
         nodes: impl Fn(usize) -> usize,
     ) {
         self.outer = frames(self.outer);
-        self.shape = None;
+        // Scoped publication only rebases freshly built rows. Shape offsets
+        // are relative to their row, including all lexical ancestor depths.
         for row in &mut self.rows {
             for frame in &mut row.frames {
                 *frame = frames(*frame);
@@ -98,39 +101,6 @@ impl RetainedKeyedLoop {
         self.rows.iter().flat_map(|row| row.roots.iter().copied())
     }
 
-    pub(super) fn reanchor(
-        &mut self,
-        parent: NodeId,
-        children: &[NodeId],
-        nodes: &super::super::Slots<super::super::Retained>,
-        anchor: usize,
-        owner: Option<usize>,
-    ) {
-        self.set_parent(parent);
-        if let Some(&first) = self.rows.iter().flat_map(|r| &r.roots).next() {
-            self.first = children
-                .iter()
-                .position(|&node| node == nodes[first].node)
-                .unwrap_or(children.len());
-        } else if self.rows.is_empty() {
-            // A staged empty loop has no live row to locate. Anchor it to the
-            // following authored sibling, including any preceding host children.
-            self.first = Self::empty_loop_position(children, nodes, anchor, owner);
-        }
-    }
-
-    fn empty_loop_position(
-        children: &[NodeId],
-        nodes: &super::super::Slots<super::super::Retained>,
-        anchor: usize,
-        owner: Option<usize>,
-    ) -> usize {
-        nodes
-            .get(anchor)
-            .filter(|node| node.parent == owner)
-            .and_then(|next| children.iter().position(|&child| child == next.node))
-            .unwrap_or(children.len())
-    }
     pub(in crate::runtime::mount) fn begin_row(&mut self, hash: u64, duplicate: u32) {
         self.rows.push(Row {
             key: (hash, duplicate),
@@ -343,6 +313,60 @@ fn key_hash(key: &UiValue, ordinal: usize) -> u64 {
 }
 
 impl MountedBundle {
+    fn sample_row_keys(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        live: &RetainedKeyedLoop,
+        parent: Option<usize>,
+        items: &[UiValue],
+        scratch: &mut KeyedLoopScratch,
+    ) -> bool {
+        let key = live.dags[1];
+        let Some(dag) = self.bundle.program.dag(key) else {
+            return false;
+        };
+        let [item_slot, index_slot] = live.slots;
+        scratch.keys.clear();
+        scratch.row_keys.clear();
+        scratch.counts.clear();
+        let direct = dag.ops.len() == 8
+            && dag
+                .sources()
+                .any(|s| s.opcode == OP_LOAD_PARAM && Some(s.a) == item_slot);
+        let mut proven_keys = true;
+        for (i, item) in items.iter().enumerate() {
+            let row_key;
+            let hash = if direct {
+                row_key = crate::ValueKey::try_from(item).ok();
+                proven_keys &= matches!(item, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
+                key_hash(item, i)
+            } else {
+                let mut params = SmallVec::<[_; 2]>::new();
+                if let Some(slot) = item_slot {
+                    params.push((slot, item.clone()));
+                }
+                if let Some(slot) = index_slot {
+                    params.push((slot, UiValue::I64(i as i64)));
+                }
+                let input = style::Inputs::app(self, store, Some(live.outer), parent, Some(tree))
+                    .with_loop_params(&params);
+                let value =
+                    style::owned_dag(&self.bundle.program, key, &input, tree).unwrap_or_default();
+                row_key = crate::ValueKey::try_from(&value).ok();
+                proven_keys &= matches!(value, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
+                key_hash(&value, i)
+            };
+            scratch.row_keys.push(row_key);
+            let duplicate = scratch.counts.entry(hash).or_default();
+            // Duplicate ordinals belong to the general reconciliation path.
+            proven_keys &= *duplicate == 0;
+            scratch.keys.push((hash, *duplicate));
+            *duplicate += 1;
+        }
+        proven_keys
+    }
+
     #[inline(never)]
     pub(super) fn prepare_keyed(
         &self,
@@ -432,43 +456,7 @@ impl MountedBundle {
         let scratch = lease.buffer.as_deref_mut().ok_or(rom::INVALID)?;
         scratch.before.clear();
         scratch.after.clear();
-        scratch.keys.clear();
-        scratch.counts.clear();
-        let direct = dag.ops.len() == 8
-            && dag
-                .sources()
-                .any(|s| s.opcode == OP_LOAD_PARAM && Some(s.a) == item_slot);
-        let mut proven_keys = true;
-        for (i, item) in items.iter().enumerate() {
-            let row_key;
-            let hash = if direct {
-                row_key = crate::ValueKey::try_from(item).ok();
-                proven_keys &= matches!(item, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
-                key_hash(item, i)
-            } else {
-                let mut params = SmallVec::<[_; 2]>::new();
-                if let Some(slot) = item_slot {
-                    params.push((slot, item.clone()));
-                }
-                if let Some(slot) = index_slot {
-                    params.push((slot, UiValue::I64(i as i64)));
-                }
-                let input =
-                    style::Inputs::app(self, store, Some(live.outer), anchor.parent, Some(tree))
-                        .with_loop_params(&params);
-                let value =
-                    style::owned_dag(&self.bundle.program, key, &input, tree).unwrap_or_default();
-                row_key = crate::ValueKey::try_from(&value).ok();
-                proven_keys &= matches!(value, UiValue::Str(_) | UiValue::I64(_) | UiValue::U64(_));
-                key_hash(&value, i)
-            };
-            scratch.row_keys.push(row_key);
-            let duplicate = scratch.counts.entry(hash).or_default();
-            // Duplicate ordinals belong to the general reconciliation path.
-            proven_keys &= *duplicate == 0;
-            scratch.keys.push((hash, *duplicate));
-            *duplicate += 1;
-        }
+        let proven_keys = self.sample_row_keys(tree, store, live, anchor.parent, &items, scratch);
         scratch.match_rows(&live.rows);
         let membership = !scratch.entering.is_empty() || !scratch.leaving.is_empty();
         let nested = !anchor.members.scopes.is_empty();

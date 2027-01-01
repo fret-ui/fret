@@ -568,15 +568,23 @@ impl Instances {
     pub(super) fn quad_kind(&self, batch: &Batch, batcher: &Batcher) -> u16 {
         use super::UsedPipelines;
         let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
+        let mut kind = UsedPipelines::ROUNDED_QUAD;
         for &entry in entries {
             let words = self.record(entry, 4);
             let [_, _, decoration, scroll_or_ring] = words[3];
-            if decoration != 0 || scroll_or_ring != 0 || super::quad_style::has_pattern(words[2][1])
-            {
+            let flags = words[2][1];
+            if scroll_or_ring != 0 || super::quad_style::has_pattern(flags) {
                 return UsedPipelines::QUAD;
             }
+            if decoration != 0 {
+                // The one-based handle indexes the second word of the record directly.
+                if !super::quad_style::shadow_only(flags, self.extra[decoration as usize]) {
+                    return UsedPipelines::QUAD;
+                }
+                kind = UsedPipelines::SHADOW_QUAD;
+            }
         }
-        UsedPipelines::ROUNDED_QUAD
+        kind
     }
 
     pub(super) fn raster_kind(&self, batch: &Batch, batcher: &Batcher) -> u16 {

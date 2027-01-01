@@ -938,6 +938,12 @@ impl WgpuUiRenderer {
                     continue;
                 }
                 Draw(pipeline) => {
+                    let pipeline = match pipeline {
+                        DrawPipeline::Quad if used.has(super::UsedPipelines::INDEXED_GRADIENT) => {
+                            DrawPipeline::GradientQuad
+                        }
+                        other => other,
+                    };
                     if active_pipeline != Some(pipeline) {
                         pass.mark_batch(op);
                         let pipelines = pipelines.expect("pipelines for a drawable batch");

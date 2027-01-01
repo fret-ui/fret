@@ -1726,7 +1726,7 @@ impl WgpuUiRenderer {
                     BatchResources::None
                 }
                 Draw(DrawPipeline::Quad) => {
-                    if !used.has(UsedPipelines::QUAD) {
+                    if !used.has(UsedPipelines::QUAD | UsedPipelines::INDEXED_GRADIENT) {
                         used.mark(geometry.instances.quad_kind(batch, &geometry.batcher));
                     }
                     BatchResources::None
@@ -3046,7 +3046,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
             .each_ref()
             .map(|module| module.get().is_some())
     };
-    assert_eq!(modules(&renderer), [false; 8]);
+    assert_eq!(modules(&renderer), [false; 9]);
     assert!(renderer.pipelines.is_empty());
     assert!(renderer.layer_pipelines.is_empty());
     assert!(renderer.backdrop_pipelines.is_none());
@@ -3080,7 +3080,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
 
     assert_eq!(
         modules(&renderer),
-        [true, false, false, false, false, false, false, true]
+        [true, false, false, false, false, false, false, true, false]
     );
     assert_eq!(renderer.pipelines.len(), 1);
     let pipelines = &renderer.pipelines[&target];
@@ -3174,6 +3174,82 @@ fn reuse_reclaims_over_budget_private_pages_after_inflight_pins_release() {
             ),
             (0, 0, 0)
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn active_border_colors_and_shadows_select_one_contour_pipeline() {
+    use fret_render::{
+        BorderColors, BorderWidths, BoxShadow, Color, Corners, QuadDecoration, QuadPaint,
+    };
+
+    let (adapter, device, queue) = super::noop_device();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let surface = UiSurface::Offscreen {
+        width: 96.,
+        height: 64.,
+        scale_factor: 1.,
+    };
+    let colors = BorderColors {
+        bottom: Color::WHITE,
+        ..BorderColors::uniform(Color::BLACK)
+    };
+    for (widths, shadow, full) in [
+        ([0.; 4], false, false),
+        ([0., 0., 0., 2.], false, false),
+        ([2., 0., 1., 0.], false, false),
+        ([2., 0., 0., 2.], false, true),
+        ([0., 0., 0., 2.], true, false),
+        ([2., 0., 0., 2.], true, true),
+    ] {
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let mut list = DrawList::new();
+        let has_border = widths != [0.; 4];
+        let id = list
+            .push_decoration(&QuadDecoration::default().with(|d| d.border_colors = Some(colors)));
+        list.push_quad(
+            Rect::new(4., 4., 32., 32.),
+            Color::BLACK,
+            BorderWidths(widths),
+            1.,
+            QuadPaint::default().with(|q| {
+                if has_border {
+                    q.corners = Corners::all(4.);
+                }
+                q.decoration = Some(id);
+            }),
+        );
+        if shadow {
+            let id = list.push_decoration(&QuadDecoration::default().with(|d| {
+                d.shadows
+                    .push(BoxShadow::default().with_blur(3.).with_color(Color::BLACK));
+            }));
+            list.push_quad(
+                Rect::new(48., 4., 32., 32.),
+                Color::WHITE,
+                Default::default(),
+                1.,
+                QuadPaint::default().with(|q| q.decoration = Some(id)),
+            );
+        }
+        renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        let set = &renderer.pipelines[&target];
+        assert_eq!(set.rounded_quad.get().is_some(), !full && !shadow);
+        assert_eq!(set.shadow_quad.get().is_some(), !full && shadow);
+        assert_eq!(set.quad.get().is_some(), full);
+        assert!(set.simple_quad.get().is_none());
+        if !shadow {
+            let words = &state.frame_buffers.uploads.instances.words;
+            assert_eq!(words[3][2] != 0, full);
+            assert_eq!(
+                words.len() - state.geometry.instances.extra_start() as usize,
+                3 * usize::from(has_border) + 6 * usize::from(full)
+            );
+        }
     }
 }
 

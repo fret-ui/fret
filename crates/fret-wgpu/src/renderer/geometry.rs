@@ -2346,7 +2346,8 @@ mod tests {
             let set = &cold.pipelines[&target];
             assert!(set.simple_quad.get().is_some());
             assert_eq!(set.rounded_quad.get().is_some(), rounded && !shadow);
-            assert_eq!(set.quad.get().is_some(), shadow);
+            assert_eq!(set.shadow_quad.get().is_some(), shadow);
+            assert!(set.quad.get().is_none());
             assert_eq!(set.simple_glyph.get().is_some(), rounded && !extra_glyph);
             assert_eq!(set.glyph.get().is_some(), extra_glyph);
         }

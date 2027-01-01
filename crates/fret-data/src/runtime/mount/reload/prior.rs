@@ -19,6 +19,7 @@ thread_local! {
 pub(in crate::runtime::mount) struct PriorIndices {
     pub(super) instances: FxHashMap<u64, Option<usize>>,
     pub(super) nodes: FxHashMap<u64, Option<usize>>,
+    pub(super) keyed_loops: std::sync::OnceLock<FxHashSet<u64>>,
     mode: ReconcileMode,
 }
 

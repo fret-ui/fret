@@ -986,6 +986,11 @@ impl MountPublication for BasePublication<'_> {
         Ok(())
     }
 
+    fn allows_deferred_display_staging(&self) -> bool {
+        self.admission.is_none()
+            && self.controls.protocols.is_empty()
+            && self.mount_controls.iter().all(|(_, c)| c.protocols.is_empty())
+    }
     fn defer_reload_children(&self, controller: u8, role: &str) -> bool {
         controller == crate::controls::tabs::SPEC.wire_id() && role == crate::registry::PANEL.0
     }

@@ -90,12 +90,32 @@ impl<T: SharedPayload> Entries<T> {
     }
 
     pub(super) fn clear(&mut self) {
-        self.items.clear();
-        self.probes.clear();
+        self.items = FxHashMap::default();
+        self.probes = Vec::new();
         self.oldest = None;
         self.newest = None;
         self.bytes = 0;
         self.transient = None;
+    }
+
+    // Rehash only during bulk retirement. Leave room for the next page to grow.
+    pub(super) fn reclaim_sparse_storage(&mut self, bulk: bool) {
+        if self.items.is_empty() {
+            self.items = FxHashMap::default();
+        } else if bulk
+            && self.items.capacity() >= 1024
+            && self.items.len() < self.items.capacity() / 4
+        {
+            self.items.shrink_to(self.items.len() * 2);
+        }
+        if self.probes.is_empty() {
+            self.probes = Vec::new();
+        } else if bulk
+            && self.probes.capacity() >= 1024
+            && self.probes.len() < self.probes.capacity() / 4
+        {
+            self.probes.shrink_to(self.probes.len() * 2);
+        }
     }
 
     pub(super) fn get(&self, key: LayoutKey) -> Option<&T> {
@@ -324,5 +344,63 @@ impl Entries<CachedTextLayout> {
         }
         self.touch(key);
         &self.items[&key].value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NodeKind, NodeStyle, UiTree, text::TextLayoutCache};
+
+    #[test]
+    fn single_removals_keep_storage_until_a_bulk_prune_or_unmount() {
+        let mut tree = UiTree::new();
+        let mut cache = TextLayoutCache::new();
+        cache.bind_tree(&tree, 1.);
+        let page = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let add = |tree: &mut UiTree, entries: &mut Entries<CachedTextLayout>| {
+            let node = tree
+                .spawn_child(page, NodeKind::Text("x".into()), NodeStyle::default())
+                .unwrap();
+            let key = (tree.id(), node);
+            let entry = entries.begin(key);
+            entry.probe = Some(super::super::ProbeLayout {
+                layout: Default::default(),
+                width: None,
+                cap_trim: None,
+                same_lines: None,
+            });
+            entries.finish(key);
+            node
+        };
+        let nodes = (0..1500)
+            .map(|_| add(&mut tree, &mut cache.entries))
+            .collect::<Vec<_>>();
+        let capacities = |entries: &Entries<CachedTextLayout>| {
+            (entries.items.capacity(), entries.probes.capacity())
+        };
+        let initial = capacities(&cache.entries);
+        for &node in &nodes[..1200] {
+            assert!(tree.remove_subtree(node));
+            let prune = allocation_counter::measure(|| cache.bind_tree(&tree, 1.));
+            assert_eq!(prune.count_total, 0, "{prune:?}");
+        }
+        cache.bind_tree(&tree, 1.);
+        assert!(cache.entries.items.capacity() >= 1024);
+        assert_eq!(cache.entries.probes.capacity(), initial.1);
+        for &node in &nodes[1200..1400] {
+            assert!(tree.remove_subtree(node));
+        }
+        cache.bind_tree(&tree, 1.);
+        let compact = capacities(&cache.entries);
+        assert!(compact.0 < initial.0 && compact.1 < initial.1);
+        assert!(compact.0 >= 200 && compact.1 >= 200);
+        for _ in 0..100 {
+            add(&mut tree, &mut cache.entries);
+        }
+        assert_eq!(capacities(&cache.entries), compact);
+        assert!(tree.remove_subtree(page));
+        cache.bind_tree(&tree, 1.);
+        assert_eq!(capacities(&cache.entries), (0, 0));
     }
 }

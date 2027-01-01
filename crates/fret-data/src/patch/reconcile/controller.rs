@@ -16,6 +16,14 @@ pub trait MountPublication {
         Ok(())
     }
 
+    /// Whether preparation can inspect just the first row of a fresh, inert
+    /// display loop. Opt in only if omitted rows cannot affect any decision.
+    /// A separate admission hook always receives a fully expanded candidate.
+    fn allows_deferred_display_staging(&self) -> bool {
+        false
+    }
+    }
+
     /// Stage this wired part before expanding its children on replacement or first appearance.
     /// `prepare` can then suspend the body before it consumes the mount budget.
     fn defer_reload_children(&self, _controller: u8, _role: &str) -> bool {
@@ -113,7 +121,11 @@ pub trait MountPublication {
     }
 }
 
-impl MountPublication for () {}
+impl MountPublication for () {
+    fn allows_deferred_display_staging(&self) -> bool {
+        true
+    }
+}
 
 /// Lets a kit validate typed parts before reload and install bindings after publication.
 pub trait MountAdmission {

@@ -1902,6 +1902,9 @@ fn dashboard() -> (UiTree, NodeId, NodeId) {
                     s.width = Length::Percent(100.);
                     s.height = Length::Px(52.);
                     s.align_items = AlignItems::CENTER;
+                    s.padding.left = Some(Length::Px(24.));
+                    s.padding.right = Some(Length::Px(24.));
+                    s.border_width_overrides[3] = Some(1.);
                     s.flex_shrink = 0.;
                     s.background = Color::WHITE;
                 }),
@@ -1922,25 +1925,30 @@ fn dashboard() -> (UiTree, NodeId, NodeId) {
                     } else {
                         AxisSizing::Length(Length::Px(width))
                     });
-                    s.height = Length::Px(height);
+                    if let Some(height) = height {
+                        s.height = Length::Px(height);
+                    }
+                    if width == 300. {
+                        s.gap = Length::Px(12.);
+                    }
                     s.flex_direction = FlexDirection::Row;
                     s.align_items = AlignItems::CENTER;
                 }),
             )
             .unwrap()
         };
-        cell(row, 116., 24., "Order 42");
-        let account = cell(row, 300., 28., "");
-        let avatar = cell(account, 28., 28., "");
-        cell(avatar, 28., 20., "AB");
-        cell(account, 200., 24., "Account");
-        let status = cell(row, 160., 24., "");
-        let pill = cell(status, 100., 24., "");
-        cell(pill, 90., 20., "Pending");
-        let progress = cell(row, 0., 6., "");
-        let bar = cell(progress, 120., 6., "");
-        cell(bar, 60., 6., "");
-        last = cell(row, 120., 24., "$123.00");
+        cell(row, 116., None, "Order 42");
+        let account = cell(row, 300., None, "");
+        let avatar = cell(account, 28., Some(28.), "");
+        cell(avatar, 28., None, "AB");
+        cell(account, 200., None, "Account");
+        let status = cell(row, 160., None, "");
+        let pill = cell(status, 100., Some(24.), "");
+        cell(pill, 90., None, "Pending");
+        let progress = cell(row, 0., None, "");
+        let bar = cell(progress, 120., Some(6.), "");
+        cell(bar, 60., Some(6.), "");
+        last = cell(row, 120., None, "$123.00");
     }
     assert_eq!(tree.len(), 39_001);
     (tree, root, last)
@@ -2015,7 +2023,8 @@ fn dashboard_resize_reuses_vertical_bands_without_allocating() {
             &mut frame.out,
         );
         let stats = frame.cache.last_stats();
-        assert_eq!(tree.local_bounds(last).unwrap().x, width - 120.);
+        assert_eq!(tree.local_bounds(last).unwrap().x, width - 24. - 120.);
+        assert_eq!(tree.take_resized_rows(), if cold { 0 } else { 3000 });
         if cold {
             let mut fixed = Vec::new();
             for &row in tree.children(root) {

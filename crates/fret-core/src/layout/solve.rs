@@ -796,6 +796,8 @@ pub(super) struct LayoutCaches {
     #[cfg(test)]
     watched_probes: FxHashMap<NodeId, usize>,
     #[cfg(test)]
+    resized_rows: usize,
+    #[cfg(test)]
     probes: usize,
     #[cfg(test)]
     text_misses: usize,
@@ -2362,11 +2364,16 @@ mod single_line {
         frozen: bool,
         definite_height: bool,
         cross_size: Option<f32>,
-        cross_min: Option<f32>,
-        cross_max: Option<f32>,
-        cross_floor: f32,
-        cross_margin: f32,
+        bounds: CrossBounds,
         stretch: bool,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct CrossBounds {
+        min: Option<f32>,
+        max: Option<f32>,
+        floor: f32,
+        margin: f32,
     }
 
     impl Item {
@@ -2660,10 +2667,12 @@ mod single_line {
                 cross: 0.,
                 margin: margin.width,
                 cross_size: size.height,
-                cross_min: min.height,
-                cross_max: max.height,
-                cross_floor: a.size((padding + border).sum_axes()).height,
-                cross_margin: margin.height,
+                bounds: CrossBounds {
+                    min: min.height,
+                    max: max.height,
+                    floor: a.size((padding + border).sum_axes()).height,
+                    margin: margin.height,
+                },
                 violation: 0.,
                 frozen: false,
                 stretch,
@@ -2741,9 +2750,12 @@ mod single_line {
             known: Option<f32>,
         ) -> f32 {
             let a = self.axis;
-            let min = i.cross_min;
-            let max = i.cross_max;
-            let margin = i.cross_margin;
+            let CrossBounds {
+                min,
+                max,
+                margin,
+                floor,
+            } = i.bounds;
             if let Some(line) = known
                 && i.stretch
             {
@@ -2757,46 +2769,61 @@ mod single_line {
                 };
                 i.cross = (line - margin).max(0.).maybe_clamp(min, max);
             } else {
-                let floor = i.cross_floor;
-                let cross = i.cross_size;
-                let value = cross.unwrap_or_else(|| {
-                    let available = self
-                        .available
-                        .height
-                        .map_definite_value(|v| (v - margin).max(0.))
-                        .maybe_clamp(min, max)
-                        .maybe_max(floor);
-                    let output = tree.compute_child_layout(
-                        i.id,
-                        LayoutInput {
-                            run_mode: RunMode::ComputeSize,
-                            sizing_mode: SizingMode::ContentSize,
-                            axis: if a.row {
-                                RequestedAxis::Vertical
-                            } else {
-                                RequestedAxis::Horizontal
-                            },
-                            known_dimensions: a.size(Size {
-                                width: Some(i.main),
-                                height: None,
-                            }),
-                            known_dimensions_are_definite: Size {
-                                width: true,
-                                height: i.definite_height,
-                            },
-                            parent_size: a.size(self.inner),
-                            available_space: a.size(Size {
-                                width: AvailableSpace::Definite((outer_main - i.margin).max(0.)),
-                                height: available,
-                            }),
-                            vertical_margins_are_collapsible: taffy::Line::FALSE,
-                        },
-                    );
-                    a.size(output.size).height
+                let value = i.cross_size.unwrap_or_else(|| {
+                    self.intrinsic_cross(tree, i.column(), outer_main, i.bounds)
                 });
                 i.cross = value.maybe_clamp(min, max).max(floor);
             }
             i.cross + margin
+        }
+
+        fn intrinsic_cross(
+            &self,
+            tree: &mut Solve<'_>,
+            i: Column,
+            outer_main: f32,
+            bounds: CrossBounds,
+        ) -> f32 {
+            let a = self.axis;
+            let CrossBounds {
+                min,
+                max,
+                margin,
+                floor,
+            } = bounds;
+            let available = self
+                .available
+                .height
+                .map_definite_value(|v| (v - margin).max(0.))
+                .maybe_clamp(min, max)
+                .maybe_max(floor);
+            let output = tree.compute_child_layout(
+                i.id,
+                LayoutInput {
+                    run_mode: RunMode::ComputeSize,
+                    sizing_mode: SizingMode::ContentSize,
+                    axis: if a.row {
+                        RequestedAxis::Vertical
+                    } else {
+                        RequestedAxis::Horizontal
+                    },
+                    known_dimensions: a.size(Size {
+                        width: Some(i.main),
+                        height: None,
+                    }),
+                    known_dimensions_are_definite: Size {
+                        width: true,
+                        height: i.definite_height,
+                    },
+                    parent_size: a.size(self.inner),
+                    available_space: a.size(Size {
+                        width: AvailableSpace::Definite((outer_main - i.margin).max(0.)),
+                        height: available,
+                    }),
+                    vertical_margins_are_collapsible: taffy::Line::FALSE,
+                },
+            );
+            a.size(output.size).height
         }
     }
 
@@ -2984,7 +3011,7 @@ mod single_line {
                 },
             });
             let mut overflow = Edges::ZERO;
-            for (order, i) in items.enumerate() {
+            for (order, mut i) in items.enumerate() {
                 let child = node_id(i.id);
                 let s = tree.outer_style(child);
                 let axes = s.overflow;
@@ -2992,12 +3019,14 @@ mod single_line {
                     && !axes.x.is_scroll_container()
                     && !axes.y.is_scroll_container();
                 let visible = axes.map(|axis| propagate && axis == Overflow::Visible);
+                // Fixed columns keep both their width and the row's cross constraint.
+                // Even an intrinsic height, its offset and its baseline stay valid.
                 if let Some(baselines) = reused.filter(|_| i.grow == 0.) {
                     let mut layout = tree.nodes[child].measured;
                     let x = if reverse_main {
-                        cursor - offset - layout.size.width
+                        cursor - offset - layout.margin.right - layout.size.width
                     } else {
-                        cursor + offset
+                        cursor + offset + layout.margin.left
                     };
                     if layout.location.x != x {
                         layout.location.x = x;
@@ -3006,7 +3035,7 @@ mod single_line {
                     if order == 0 {
                         output.baselines = baselines;
                     }
-                    let advance = offset + layout.size.width;
+                    let advance = offset + i.margin + layout.size.width;
                     if reverse_main {
                         cursor -= advance;
                     } else {
@@ -3022,8 +3051,24 @@ mod single_line {
                 let border = s.border().resolve_or_zero(width, no_calc);
                 let margin = s.margin().resolve_or_zero(width, no_calc);
                 let edges = a.edges(margin);
+                let align = self.line.align(s);
+                // The row plan already settled main sizes. Probe only the intrinsic
+                // height of a growing column, with the same constraints as a cold line.
+                if reused.is_some() && !i.definite_height {
+                    let bounds = CrossBounds {
+                        min: s.min_size.height.into_option(),
+                        max: s.max_size.height.into_option(),
+                        floor: (padding + border).sum_axes().height,
+                        margin: edges.top + edges.bottom,
+                    };
+                    i.cross = self
+                        .line
+                        .intrinsic_cross(tree, i, size.width, bounds)
+                        .maybe_clamp(bounds.min, bounds.max)
+                        .max(bounds.floor);
+                }
                 let remaining = cross - (i.cross + (edges.top + edges.bottom));
-                let shift = match self.line.align(s) {
+                let shift = match align {
                     Align::CENTER => remaining / 2.,
                     Align::END | Align::FLEX_END if !reverse_cross => remaining,
                     Align::END | Align::FLEX_END => 0.,
@@ -3269,6 +3314,10 @@ mod single_line {
         {
             if let Some((size, free)) = plan.resize(tree, node, input, known, inner) {
                 let cross = (size.height - inset.sum_axes().height).max(0.);
+                #[cfg(test)]
+                {
+                    tree.caches.resized_rows += 1;
+                }
                 let output = container.place(
                     tree,
                     plan.columns.iter().copied(),
@@ -3915,6 +3964,10 @@ mod reveal_tests {
 
 #[cfg(test)]
 impl crate::UiTree {
+    pub(crate) fn take_resized_rows(&mut self) -> usize {
+        std::mem::take(&mut self.layout.caches.resized_rows)
+    }
+
     pub(crate) fn watch_layout_probes(&mut self, id: NodeId) {
         self.layout.caches.watched_probes.insert(id, 0);
     }
@@ -4673,6 +4726,148 @@ and here"
             cold.register_font_bytes(ttf_noto_sans::REGULAR);
             for (id, rect) in tree.clean_layout_rects(Some(row), metrics, &mut cold, 1.) {
                 assert_eq!(tree.local_bounds(id), Some(rect), "{pass} {id:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_height_columns_match_full_flex_across_wrap_and_clamp() {
+        use crate::layout::AxisSizing;
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for align in [
+                AlignItems::START,
+                AlignItems::CENTER,
+                AlignItems::END,
+                AlignItems::STRETCH,
+            ] {
+                let build = || {
+                    let mut tree = UiTree::new();
+                    let root = tree.spawn(
+                        NodeKind::Box,
+                        NodeStyle::default().with(|s| {
+                            s.flex_direction = FlexDirection::Column;
+                            s.width = Length::Percent(100.);
+                            s.height = Length::Percent(100.);
+                            s.overflow_y = Overflow::Scroll;
+                        }),
+                    );
+                    let mut wrapping = root;
+                    for header in [true, false] {
+                        let row = tree
+                            .spawn_child(
+                                root,
+                                NodeKind::Box,
+                                NodeStyle::default().with(|s| {
+                                    s.width = Length::Percent(100.);
+                                    s.height = Length::Px(if header { 44. } else { 52. });
+                                    s.flex_shrink = 0.;
+                                    s.flex_direction = FlexDirection::Row;
+                                    s.align_items = if header { AlignItems::CENTER } else { align };
+                                    s.padding.left = Some(Length::Px(24.));
+                                    s.padding.right = Some(Length::Px(24.));
+                                    s.border_width_overrides[3] = Some(1.);
+                                }),
+                            )
+                            .unwrap();
+                        for w in [116., 300., 160., 0., 120.] {
+                            let kind = if header && w == 300. {
+                                NodeKind::Box
+                            } else if w == 0. {
+                                NodeKind::Text(
+                                    "The quick brown fox crosses the field before sunset".into(),
+                                )
+                            } else {
+                                NodeKind::Text("Order".into())
+                            };
+                            let cell = tree
+                                .spawn_child(
+                                    row,
+                                    kind,
+                                    NodeStyle::default().with(|s| {
+                                        s.w = Some(if w == 0. {
+                                            AxisSizing::Fr(1.)
+                                        } else {
+                                            AxisSizing::Length(Length::Px(w))
+                                        });
+                                        if !header {
+                                            s.margin = EdgeInsets::all(Length::Px(1.25));
+                                        }
+                                    }),
+                                )
+                                .unwrap();
+                            if header && w == 300. {
+                                tree.spawn_child(
+                                    cell,
+                                    NodeKind::Text("Sort by account".into()),
+                                    NodeStyle::default(),
+                                )
+                                .unwrap();
+                            }
+                            if !header && w == 0. {
+                                wrapping = cell;
+                            }
+                        }
+                    }
+                    (tree, root, wrapping)
+                };
+                let (mut tree, root, wrapping) = build();
+                let mut text = TextLayoutCache::new();
+                text.register_font_bytes(ttf_noto_sans::REGULAR);
+                let mut wide = 0.;
+                for width in [1280., 860., 320., 1200., 861.] {
+                    let metrics = ViewportMetrics::new([width, 80.]);
+                    tree.layout(
+                        LayoutPass::new(metrics)
+                            .with_direction(direction)
+                            .with_text(&mut text, 1.),
+                    );
+                    let height = tree.local_bounds(wrapping).unwrap().height;
+                    if width == 1280. {
+                        wide = height;
+                    }
+                    if width == 860. || width == 861. {
+                        assert_eq!(
+                            tree.take_resized_rows(),
+                            2,
+                            "{direction:?} {align:?} {width}"
+                        );
+                        assert_eq!(height > wide, align != AlignItems::STRETCH);
+                    } else {
+                        assert_eq!(tree.take_resized_rows(), 0);
+                    }
+                    let (mut reference, ..) = build();
+                    reference.layout.caches.reference_flex = true;
+                    let mut cold = TextLayoutCache::new();
+                    cold.register_font_bytes(ttf_noto_sans::REGULAR);
+                    reference.layout(
+                        LayoutPass::new(metrics)
+                            .with_direction(direction)
+                            .with_text(&mut cold, 1.),
+                    );
+                    for (id, rect) in tree.clean_layout_rects(Some(root), metrics, &mut cold, 1.) {
+                        let actual = tree.layout.nodes[id].measured;
+                        let expected = reference.layout.nodes[id].measured;
+                        assert_eq!(tree.local_bounds(id), Some(rect));
+                        assert_eq!(actual, expected, "{direction:?} {align:?} {width} {id:?}");
+                        assert_eq!(layout_bits(actual), layout_bits(expected));
+                        assert_eq!(
+                            actual.scrollable_overflow_rect.is_reversed(),
+                            expected.scrollable_overflow_rect.is_reversed()
+                        );
+                        assert_eq!(tree.scroll_limit(id), reference.scroll_limit(id));
+                        let baseline = |tree: &UiTree| {
+                            tree.layout
+                                .caches
+                                .entries
+                                .final_baseline(tree.layout.nodes[id].cache_id)
+                        };
+                        assert_eq!(
+                            baseline(&tree),
+                            baseline(&reference),
+                            "{direction:?} {align:?} {width} {id:?}"
+                        );
+                    }
+                }
             }
         }
     }

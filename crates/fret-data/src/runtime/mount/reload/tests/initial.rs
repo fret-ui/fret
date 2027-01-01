@@ -1,5 +1,7 @@
 //! Compare linked display publication with the full cascade in rendered order.
 use super::*;
+
+mod deferred;
 use crate::runtime::mount::style::{FORCE_CASCADE, TRACE_PROJECTIONS};
 use fret_core::{
     Direction, PseudoState, TextColorSpec,
@@ -610,6 +612,16 @@ export component Main() {{
                 .unwrap()
                 .unwrap();
             assert_eq!(plan.plan.scoped.is_some(), target == 1);
+            let candidate = plan.candidate().unwrap();
+            assert_eq!(
+                candidate
+                    .bundle
+                    .nodes
+                    .iter()
+                    .filter(|n| n.keyed_row)
+                    .count(),
+                width
+            );
             mount
                 .publish_reconciliation(*plan, &mut tree, &mut store)
                 .unwrap();

@@ -1043,6 +1043,8 @@ fn prepare_bundle_candidate(
         // A selected body may introduce another controller. Defer each new part
         // for one pass, then let the controller's normal dormancy decision win.
         let deferred = std::cell::RefCell::new(SmallVec::<[u64; 4]>::new());
+        let allows_deferred_display_staging =
+            controllers.allows_deferred_display_staging() && controllers.admission(mount).is_none();
         let (prepared, _) = store.prepare_mount_result(owner, |store| {
             prepare(
                 tree,
@@ -1055,6 +1057,7 @@ fn prepare_bundle_candidate(
                         || !outputs.is_empty()
                         || controllers.pending(tree, store, mount),
                     dormant_children: dormant.as_ref(),
+                    allows_deferred_display_staging,
                     defer_children: Some(&|id, controller, role| {
                         if !controllers.defer_reload_children(controller, role)
                             || reviewed.contains(&id)

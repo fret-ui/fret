@@ -513,17 +513,14 @@ impl Page {
             let payload = if count == 1 {
                 &bytes[first.offset..first.offset + len]
             } else {
-                merged.resize(len, 0);
-                let mut x = 0;
-                for tile in &remaining[..count] {
-                    let tile_stride = (tile.size.width * bpp) as usize;
-                    for row in 0..size.height as usize {
+                merged.clear();
+                merged.reserve(len);
+                for row in 0..size.height as usize {
+                    for tile in &remaining[..count] {
+                        let tile_stride = (tile.size.width * bpp) as usize;
                         let src = tile.offset + row * tile_stride;
-                        let dst = row * stride as usize + x;
-                        merged[dst..dst + tile_stride]
-                            .copy_from_slice(&bytes[src..src + tile_stride]);
+                        merged.extend_from_slice(&bytes[src..src + tile_stride]);
                     }
-                    x += tile_stride;
                 }
                 &merged[..]
             };

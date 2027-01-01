@@ -337,6 +337,9 @@ struct Build<'a> {
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
     entering: Option<&'a [(usize, u32)]>,
     deferred_admission: bool,
+    deferred_nodes: usize,
+    deferred_frames: usize,
+    defer_display: bool,
     scoped: bool,
     non_isolated: bool,
     seeded_entry: bool,
@@ -693,6 +696,7 @@ struct FinishComponent {
 }
 
 struct LoopFrame {
+    event_start: usize,
     site: Site,
     source: u32,
     key: u32,
@@ -1036,13 +1040,14 @@ impl<'a> Build<'a> {
             inherited_themes: _,
             dormant_children: _,
             defer_children,
-            retained_output: _,
+            retained_output,
+            allows_deferred_display_staging,
             controller_outputs: _,
             input_seats: _,
             admission,
             restricted_interaction: _,
             edit_pins,
-            window_only: _,
+            window_only,
             prior_tree,
             scopes,
         } = reconcile.unwrap_or_default();
@@ -1071,6 +1076,13 @@ impl<'a> Build<'a> {
             prior_layout: prior.zip(prior_tree),
             entering: scopes.and_then(|s| s.entering),
             deferred_admission: admission == super::ReconcileAdmission::Deferred,
+            deferred_nodes: 0,
+            deferred_frames: 0,
+            // Direct controller callbacks supply a retained output reader but
+            // have no publication capability. They need every candidate.
+            defer_display: !window_only
+                && !mode.replaces_image()
+                && (retained_output.is_none() || allows_deferred_display_staging),
             scoped: scopes.is_some(),
             non_isolated: false,
             seeded_entry: scopes.is_some(),
@@ -1082,13 +1094,17 @@ impl<'a> Build<'a> {
     }
 
     fn check_staging_nodes(&self, attempted: usize) -> Result<(), BundleError> {
-        self.mount
-            .check_mount_nodes_with_limit(attempted, self.staging_limit())
+        self.mount.check_mount_nodes_with_limit(
+            attempted.saturating_add(self.deferred_nodes),
+            self.staging_limit(),
+        )
     }
 
     fn check_staging_frames(&self, attempted: usize) -> Result<(), BundleError> {
-        self.mount
-            .check_mount_frames_with_limit(attempted, self.staging_limit())
+        self.mount.check_mount_frames_with_limit(
+            attempted.saturating_add(self.deferred_frames),
+            self.staging_limit(),
+        )
     }
 
     fn check_scoped_isolation(&mut self, node: Option<usize>) -> bool {
@@ -1209,6 +1225,8 @@ impl<'a> Build<'a> {
         self.loop_dags.clear();
         self.scopes.clear();
         self.expansions.clear();
+        self.deferred_nodes = 0;
+        self.deferred_frames = 0;
         self.mount.bundle.boundaries.clear();
         self.controller_scopes.clear();
         self.slot_theme_roots.clear();
@@ -3558,10 +3576,16 @@ impl<'a> Build<'a> {
             streaming: scoped_identity(streaming_loop_identity, record.streaming_site),
         };
         let staging_limit = self.staging_limit();
+        let deferred_frames = self.deferred_frames;
         let check_count = |mount: &MountedBundle, count| {
             MountLimitResource::check_bounded(count, max)?;
             // Every iteration creates a frame, but its body may emit zero or many nodes.
-            let frames = mount.bundle.instances.len().saturating_add(count);
+            let frames = mount
+                .bundle
+                .instances
+                .len()
+                .saturating_add(deferred_frames)
+                .saturating_add(count);
             mount.check_mount_frames_with_limit(frames, staging_limit)
         };
         let (items, window) = if virtualized {
@@ -3637,6 +3661,7 @@ impl<'a> Build<'a> {
             )));
         }
         Ok(Some(Box::new(LoopFrame {
+            event_start: self.mount.bundle.lifecycle.events.event_sites.len(),
             site,
             source,
             key,
@@ -3669,6 +3694,38 @@ impl<'a> Build<'a> {
                 self.mount,
                 frame.site.parent,
             );
+        }
+        if frame.ordinal == 1
+            && frame.count >= 2
+            && !frame.site.keyed_row
+            && self.defer_display
+            // Only the prototype has run since loop entry, including any
+            // forwarded component handlers. Earlier siblings are irrelevant.
+            && self.mount.bundle.lifecycle.events.event_sites.len() == frame.event_start
+            && self.entering.is_none()
+            && let Some(prior) = self.prior_state
+            && let Some(items) = &frame.items
+            && let Some(scope) = frame.site.scope
+        {
+            let limit = self.staging_limit();
+            let nodes = self.mount.bundle.nodes.len() + self.deferred_nodes;
+            let frames = self.mount.bundle.instances.len() + self.deferred_frames;
+            if self.mount.defer_display_rows(
+                &mut self.scopes[scope],
+                self.tree,
+                self.store,
+                prior,
+                items,
+                |extra_nodes, extra_frames| {
+                    MountLimitResource::Nodes.check(nodes.saturating_add(extra_nodes), limit)?;
+                    MountLimitResource::Frames.check(frames.saturating_add(extra_frames), limit)
+                },
+            )? {
+                let (nodes, frames) = self.scopes[scope].deferred_counts();
+                self.deferred_nodes += nodes;
+                self.deferred_frames += frames;
+                return Ok(None);
+            }
         }
         if let Some((id, first_node, row_ordinal)) = frame.active_row.take()
             && let Some((adapter, snapshot, window, occupants)) = &mut frame.window

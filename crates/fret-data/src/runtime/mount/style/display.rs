@@ -220,7 +220,7 @@ pub(in crate::runtime::mount) struct InitialPlan {
     pub(super) skin: Option<(u32, u32)>,
     pub(super) declarations: Box<[Declaration]>,
     pub(super) inline_start: usize,
-    pub(super) deferrable: bool,
+    pub(in crate::runtime::mount) deferrable: bool,
     pub(super) decorative: bool,
     winners: Box<[usize]>,
 }
