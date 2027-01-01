@@ -2133,7 +2133,7 @@ impl UiTree {
             Some(AxisSizing::Clamp { min, value, max }) => {
                 fixed_len(value)
                     && (min == Length::Auto || fixed_len(min))
-                    && (max == Length::Auto || fixed_len(max))
+                    && max.is_none_or(fixed_len)
             }
             Some(_) => false,
             None => fixed_len(legacy),

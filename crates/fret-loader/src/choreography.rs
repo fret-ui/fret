@@ -1,5 +1,11 @@
 //! Resolves exact and wildcard choreography edges for a closed state domain.
 
+/// Returns the bounded matrix size, including the null state of an optional observer.
+pub fn choreography_slots(variants: usize, nullable: bool) -> Option<usize> {
+    let cases = variants.checked_add(usize::from(nullable))?;
+    cases.checked_mul(cases).filter(|&count| count <= 16_384)
+}
+
 /// Resolves a transition table in row-major order, including an empty diagonal.
 /// `None` on either side of an edge denotes a wildcard. Exact edges win over
 /// either wildcard. Two wildcard edges of equal rank require an exact edge.
@@ -7,7 +13,7 @@ pub fn resolve_choreography<'a>(
     cases: usize,
     edges: impl IntoIterator<Item = (Option<&'a [u32]>, Option<&'a [u32]>)>,
 ) -> Option<Vec<Option<usize>>> {
-    let slots = cases.checked_mul(cases).filter(|&count| count <= 16_384)?;
+    let slots = choreography_slots(cases, false)?;
     let mut exact = vec![None; slots];
     let mut exits = vec![None; cases];
     let mut entries = vec![None; cases];
@@ -70,4 +76,18 @@ pub fn resolve_choreography<'a>(
         }
     }
     Some(exact)
+}
+
+#[test]
+fn choreography_domain_includes_nullable_state() {
+    for variants in [127, 128, 129] {
+        for nullable in [false, true] {
+            let states = variants + usize::from(nullable);
+            assert_eq!(
+                choreography_slots(variants, nullable),
+                (states <= 128).then_some(states * states)
+            );
+        }
+    }
+    assert_eq!(choreography_slots(usize::MAX, true), None);
 }

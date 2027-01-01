@@ -752,3 +752,36 @@ fn unknown_revisions_pass_through_and_invalid_modules_fail_closed() {
     let oversized = " ".repeat(ParseLimits::default().max_bytes as usize + 1);
     assert_eq!(format_source(&oversized), Err(FormatError::OutputLimit));
 }
+
+#[test]
+fn hard_line_continuations_and_match_arms_are_idempotent() {
+    let source = r#"@fret(1)
+skin S(a: Bool) { match a { true => { bg: #fff }, false => { bg: #000 } } }
+component C() {
+    let n = data
+        ?.item
+        ?.count
+        ?? 0
+    let b = n
+        != 1
+        && n
+        == 2
+        || false
+    let mixed = match b { true
+        | false
+        => 1
+        , _ => 0 }
+    let signed = match n { 1 => 3
+        - 2
+        -2 => 2, _ => 0 }
+    let s = match k {
+        .A => b
+            ? "yes"
+            : "no"
+        .B => "other",
+    }
+    match b { true => { text(s) }, false => { frame() } }
+}"#;
+    let formatted = format_source(source).unwrap();
+    assert_eq!(format_source(&formatted).unwrap(), formatted);
+}

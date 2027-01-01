@@ -113,6 +113,11 @@ fn public_direction_and_packed_slots_have_stable_representations() {
     assert_eq!(size_of::<LayoutNodeFlags>(), 4);
     assert_eq!(LayoutNodeFlags::all().bits().count_ones(), 20);
     assert_eq!(size_of::<CompactAxisSizing>(), 4);
+    assert!(size_of::<AxisSizing>() <= 3 * size_of::<layout::Length>() + 4);
+    assert_eq!(
+        size_of::<Option<layout::Length>>(),
+        size_of::<layout::Length>()
+    );
     assert_eq!(size_of::<Option<NonZeroU32>>(), 4);
 }
 
@@ -286,11 +291,31 @@ fn metrics_inherit_and_deduplicate_with_token_provenance() {
     );
     assert_eq!(
         pool.intern(TextMetrics {
-            line_height: MetricField::Literal(f32::NAN),
+            line_height: MetricField::Literal(fret_core::text::LineHeight::FontSizeRelative(
+                f32::NAN
+            )),
             ..merged
         }),
         None
     );
+    for n in [0., -1., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        use fret_core::text::LineHeight;
+        for h in [
+            LineHeight::Absolute(n),
+            LineHeight::FontSizeRelative(n),
+            LineHeight::MetricsRelative(n),
+        ] {
+            assert_eq!(
+                pool.intern(TextMetrics {
+                    line_height: MetricField::Literal(h),
+                    ..merged
+                }),
+                None
+            );
+        }
+    }
+    assert!(std::mem::size_of::<TextMetrics>() <= 128);
+    assert_eq!(std::mem::align_of::<TextMetrics>(), 4);
     // Node-local Length::Calc handles must not alias across nodes in the global TextMetricsPool.
     let mut style_a = fret_core::NodeStyle::default();
     let _ = style_a.apply_property("width", &fret_core::UiValue::from("calc(1rem + 2px)"));

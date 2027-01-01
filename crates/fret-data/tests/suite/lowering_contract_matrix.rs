@@ -305,7 +305,7 @@ fn expected(
             A::Clamp {
                 min,
                 value: Percent(50.),
-                max: Px(140.),
+                max: Some(Px(140.)),
             },
             140.,
         ),
@@ -313,7 +313,7 @@ fn expected(
             A::Clamp {
                 min,
                 value: Percent(50.),
-                max: Auto,
+                max: None,
             },
             200.,
         ),
@@ -361,7 +361,7 @@ fn expected(
             A::Clamp {
                 min,
                 value: Percent(50.),
-                max: sum([Px(8. * density), Rem(2.)]),
+                max: Some(sum([Px(8. * density), Rem(2.)])),
             },
             2. * rem + 8. * density,
         ),
@@ -2032,5 +2032,596 @@ fn fixed_property_overrides_retire_deferred_paint_across_resize() {
         assert_eq!(tree.style(id).unwrap().backdrop_blur, h * 0.05);
         assert_eq!(tree.transform(id).unwrap().translate[..2], [7., h * 0.25]);
         assert_clean(&mounted);
+    }
+}
+
+#[test]
+fn ratio_div_round_trip() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+        col {
+            frame &dynamic(opacity: ratio_div(2, amount, 1))
+            frame &constant(opacity: ratio_div(2, 3, 0))
+        }
+    }"#,
+    );
+    let dynamic = mount.named_node("dynamic").unwrap();
+    let fixed = mount.named_node("constant").unwrap();
+    let path = store.path("amount");
+    for (den, expected) in [(-1., 0f32), (0., 1.), (1., 1.), (3., 2. / 3.)] {
+        assert!(store.set(path, fret_data::UiValue::F64(den)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        assert_eq!(
+            tree.style(dynamic).unwrap().opacity.to_bits(),
+            expected.to_bits()
+        );
+        assert_eq!(
+            tree.style(fixed).unwrap().opacity.to_bits(),
+            (2f32 / 3.).to_bits()
+        );
+    }
+}
+
+#[test]
+fn query_paint_resize() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+        col(w:100vw,h:80px) @container(axis:.inline) {
+            frame &target(size:10px,bg:#000) { when container.w > 100px { bg:#fff; opacity:0.5; blend_mode:.multiply } }
+        }
+    }"#,
+    );
+    let node = mount.named_node("target").unwrap();
+    for width in [80., 160., 90.] {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([width, 180.])));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        let style = tree.style(node).unwrap();
+        assert_eq!(style.opacity, if width > 100. { 0.5 } else { 1. });
+        assert_eq!(
+            style.blend_mode,
+            if width > 100. {
+                fret_render::BlendMode::Multiply
+            } else {
+                fret_render::BlendMode::SrcOver
+            }
+        );
+        assert_eq!(style.background.r, if width > 100. { 1. } else { 0. });
+        assert!(!mount.has_pending_container_feedback(&tree, mount.root()));
+    }
+}
+
+#[test]
+fn size_helper_axes() {
+    let (mut tree, _, mount) = mount(
+        r#"export component Main(){
+        col(w:400px,h:100px) {
+            frame &first(w:clamp(240dp,50%,.unbounded),h:10px)
+            frame &second(w:at_least(240dp,50%),h:10px)
+            frame &third(w:at_most(320dp),h:10px) { frame(w:400px) }
+            frame &fourth(w:at_most(50%,320dp),h:10px)
+        }
+    }"#,
+    );
+    layout(&mut tree);
+    for (name, width) in [
+        ("first", 240.),
+        ("second", 240.),
+        ("third", 320.),
+        ("fourth", 200.),
+    ] {
+        assert_eq!(
+            tree.local_bounds(mount.named_node(name).unwrap())
+                .unwrap()
+                .width,
+            width,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn precise_line_height() {
+    use fret_core::text::LineHeight;
+    let (mut tree, _, mount) = mount(
+        r#"tokens Type { body: TextStyle = {font_size:13dp,line_height:20dp}; other: TextStyle = {line_height:24dp} }
+    export component Main(){
+        col(text_style:$Type.body) {
+            text &inherited("a")
+            text &absolute("a",line_height:22dp)
+            text &projected("a",line_height:$Type.other.line_height)
+            rich_text &rich_label(rich([span("One"), span(" two", font_weight:700)]),line_height:20dp)
+            text &relative("a",line_height:1.4x)
+        }
+    }"#,
+    );
+    let ids = [
+        "inherited",
+        "absolute",
+        "relative",
+        "projected",
+        "rich_label",
+    ]
+    .map(|name| mount.named_node(name).unwrap());
+    let mut measured = [false; 5];
+    let mut measure = |node, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+        if let Some(i) = ids.iter().position(|&id| id == node) {
+            assert_eq!(style.font_size, 13.);
+            assert_eq!(
+                style.line_height,
+                if i == 2 {
+                    LineHeight::FontSizeRelative(1.4)
+                } else {
+                    LineHeight::Absolute([20., 22., 0., 24., 20.][i])
+                }
+            );
+            measured[i] = true;
+        }
+        Size {
+            width: 20.,
+            height: 20.,
+        }
+    };
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+    assert_eq!(measured, [true; 5]);
+}
+
+#[test]
+fn precise_line_height_environment() {
+    use fret_core::text::LineHeight;
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+            col {
+                text &scaled("a", line_height:1.25rem)
+                text &mixed("b", line_height:calc(1rem + 4dp))
+                text &fixed("c", w:80px, h:20px, font_size:14px, line_height:20px)
+            }
+        }"#,
+    );
+    let ids = ["scaled", "mixed", "fixed"].map(|name| mount.named_node(name).unwrap());
+    for scale in [1., 1.5, 1.] {
+        let env = fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.)
+            .with_font_scale(scale);
+        mount.set_surface_environment(env);
+        mount.flush(&mut tree, &mut store).unwrap();
+        let root = env.viewport.root_font_size;
+        let mut measured = [false; 3];
+        let mut measure = |node, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+            if let Some(i) = ids.iter().position(|&id| id == node) {
+                assert_eq!(
+                    style.line_height,
+                    LineHeight::Absolute([root * 1.25, root + 4., 20.][i]),
+                    "index {i}, root {root}"
+                );
+                measured[i] = true;
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(env.viewport).with_measure(&mut measure));
+        assert!(measured[0] && measured[1]);
+        if scale != 1. {
+            assert!(!measured[2], "fixed px line box must reuse its measurement");
+        }
+    }
+}
+
+#[test]
+fn logical_offsets_share_direction_and_placement() {
+    use fret_core::Direction;
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+        stack(w:100px,h:50px) {
+            frame &logical(size:20px, anchor:.start, offset_inline:5px, offset_block:2px)
+            frame &legacy(size:20px, anchor:.start, offset_x:5px, offset_y:2px)
+        }
+    }"#,
+    );
+    let ids = ["logical", "legacy"].map(|name| mount.named_node(name).unwrap());
+    for (direction, expected) in [(Direction::Ltr, 5.), (Direction::Rtl, 75.)] {
+        tree.set_root_language(direction, None);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100., 50.])));
+        let [a, b] = ids.map(|id| tree.local_bounds(id).unwrap());
+        assert_eq!(a, b);
+        assert_eq!(a.x, expected);
+    }
+}
+
+#[test]
+fn dynamic_size_helpers() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+        col(w:400px,h:100px) {
+            frame &low(w:at_least(changed ? 300dp : 240dp, 50%), h:10px)
+            frame &high(w:at_most(50%, changed ? 180dp : 320dp), h:10px)
+        }
+    }"#,
+    );
+    let path = store.path("changed");
+    for (flag, expected) in [
+        (false, [240., 200.]),
+        (true, [300., 180.]),
+        (false, [240., 200.]),
+    ] {
+        store.try_set(path, flag.into()).unwrap();
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        assert_eq!(
+            ["low", "high"].map(|name| tree
+                .local_bounds(mount.named_node(name).unwrap())
+                .unwrap()
+                .width),
+            expected
+        );
+    }
+}
+
+#[test]
+fn projected_line_height_and_inline_metrics() {
+    use fret_core::text::LineHeight::*;
+    let (mut tree, mut store, mut mount) = mount(
+        r#"tokens T {
+        a:TextStyle = {line_height:1.5x}
+        b:TextStyle = {line_height:2rem}
+    }
+    export component Main(){
+        let lh = $T.b.line_height
+        col {
+            text &inline_static("a",text_style:{font_size:13dp,line_height:19dp})
+            text &inline_live("b",text_style:{font_size:13dp,line_height:changed ? 23dp : 25dp})
+            text &local_height("c",line_height:lh)
+            text &choice("d",line_height:changed ? $T.a.line_height : $T.b.line_height)
+            text &matched("e",line_height:match changed {true => $T.a.line_height,false => $T.b.line_height})
+        }
+    }"#,
+    );
+    let ids = [
+        "inline_static",
+        "inline_live",
+        "local_height",
+        "choice",
+        "matched",
+    ]
+    .map(|name| mount.named_node(name).unwrap());
+    let view = ViewportMetrics::new([400., 300.]);
+    let mut seen = [None; 5];
+    for changed in [false, true, false] {
+        let path = store.path("changed");
+        let _ = store.set(path, changed.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        let mut measure = |node, _: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+            if let Some(i) = ids.iter().position(|&id| id == node) {
+                if i < 2 {
+                    assert_eq!(s.font_size, 13.);
+                }
+                seen[i] = Some(s.line_height);
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(view).with_measure(&mut measure));
+        let rem = Absolute(2. * view.root_font_size);
+        let selected = if changed { FontSizeRelative(1.5) } else { rem };
+        assert_eq!(
+            seen,
+            [
+                Absolute(19.),
+                Absolute(if changed { 23. } else { 25. }),
+                rem,
+                selected,
+                selected
+            ]
+            .map(Some)
+        );
+    }
+}
+
+#[test]
+fn line_height_switches_domains_with_the_lexical_theme() {
+    use fret_core::text::LineHeight::*;
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+    tokens T { a: TextStyle={ line_height:1.75x } }
+    theme big for T { a={line_height:31px} }
+    export component Main(){col @theme(apply:changed ? big : T){text("a",line_height:$T.a.line_height)}}"#,
+    );
+    let path = store.path("changed");
+    for (flag, expected) in [
+        (false, FontSizeRelative(1.75)),
+        (true, Absolute(31.)),
+        (false, FontSizeRelative(1.75)),
+    ] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        let mut seen = false;
+        let mut measure = |_, kind: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+            if matches!(kind, NodeKind::Text(_)) {
+                assert_eq!(s.line_height, expected);
+                seen = true;
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+        assert!(seen);
+    }
+}
+
+#[test]
+fn rtl_is_a_structural_query_in_both_pseudo_encodings() {
+    for (wide, extra) in [
+        (false, ""),
+        (true, "frame { when .focus_within { bg:#123 } }"),
+    ] {
+        let body = format!(
+            "export component Main() {{col(w:100vw) @container(axis:.inline) {{frame {{ when container.w > 30dp && .rtl {{bg:#abc}}; when container.w > 30dp && .high_contrast {{opacity:0.5}} }} {extra} }} }}"
+        );
+        let bundle = FretBundle::compile_single_module(&format!("@fret(1)\n{body}")).unwrap();
+        let rom = bundle
+            .section(fret_loader::SectionKind::TemplateRom)
+            .unwrap();
+        let flags = u32::from_le_bytes(rom[12..16].try_into().unwrap());
+        assert_eq!(flags & fret_loader::TEMPLATE_WIDE_PSEUDO != 0, wide);
+        let _ = mount(&body);
+    }
+}
+
+#[test]
+fn percent_host_line_box_falls_back_to_its_parent() {
+    use fret_core::text::LineHeight;
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly height:Length="height"
+export component Main(){
+    let mixed = calc(height + 4dp)
+    col(line_height:17dp) {
+        text &direct("live",line_height:height)
+        text &stored("stored",line_height:mixed)
+    }
+}"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let path = store.path("height");
+    assert!(store.set(path, fret_data::UiValue::Length(Length::Px(28.))));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[path]),
+        )
+        .unwrap();
+    for (value, expected) in [
+        (Length::Px(28.), 28.),
+        (Length::Percent(50.), 17.),
+        (Length::Px(31.), 31.),
+    ] {
+        let _ = store.set(path, fret_data::UiValue::Length(value));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let stored = mount.named_node("stored").unwrap();
+        let mut seen = [false; 2];
+        let mut measure = |id, kind: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+            if matches!(kind, NodeKind::Text(_)) {
+                let index = usize::from(id == stored);
+                let expected = if id == stored && !matches!(value, Length::Percent(_)) {
+                    expected + 4.
+                } else {
+                    expected
+                };
+                assert_eq!(s.line_height, LineHeight::Absolute(expected));
+                seen[index] = true;
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+        assert_eq!(seen, [true, true]);
+    }
+}
+
+#[test]
+fn ratio_div_mixed_arms() {
+    let (mut tree, mut store, mut ui) = mount(
+        r#"export component Main(){
+        let b = changed
+        let x = amount
+        let n = changed ? 9223372036854775807 : 9223372036854775806
+        col {
+            frame &a(opacity:ratio_div(b ? n : x,4,0))
+            frame &b1(opacity:ratio_div(b ? x : n,4,0))
+            frame &c(opacity:ratio_div(b ? n : 1.2,4,0))
+            frame &d(opacity:ratio_div(match b {true=>n,false=>x},4,0))
+            frame &e(opacity:ratio_div(1,b ? n : x,0))
+        }
+    }"#,
+    );
+    let amount = store.path("amount");
+    assert!(store.set(amount, fret_data::UiValue::F64(2.)));
+    for b in [true, false] {
+        let flag = store.path("changed");
+        let _ = store.set(flag, b.into());
+        ui.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&ui);
+        let got = ["a", "b1", "c", "d", "e"]
+            .map(|name| tree.style(ui.named_node(name).unwrap()).unwrap().opacity);
+        assert_eq!(
+            got,
+            if b {
+                [1., 0.5, 1., 1., 1. / (i64::MAX as f32)]
+            } else {
+                [0.5, 1., 0.3, 0.5, 0.5]
+            }
+        );
+    }
+}
+
+#[test]
+fn ratio_div_nonfinite_environment() {
+    let (mut tree, mut store, mut ui) = mount(
+        r#"export component Main(){frame &a(opacity:ratio_div(2,$env.sdr_white_scale,50%))}"#,
+    );
+    for scale in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 8.] {
+        let mut env =
+            fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.);
+        env.sdr_white_scale = scale;
+        ui.set_surface_environment(env);
+        ui.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&ui);
+        assert_eq!(
+            tree.style(ui.named_node("a").unwrap()).unwrap().opacity,
+            if scale.is_finite() { 0.25 } else { 0.5 }
+        );
+    }
+}
+
+#[test]
+fn line_height_only_dependencies() {
+    use fret_core::text::LineHeight;
+    let (mut tree, mut store, mut ui) = mount(
+        r#"tokens T {a:TextStyle={line_height:2rem}; b:TextStyle={line_height:20dp}}
+    export component Main(){col {
+        text &a("a",text_style:$T.a)
+        text &b("b",line_height:$T.a.line_height)
+        text &c("c",text_style:$T.b)
+        text &d("d",line_height:$T.b.line_height)
+        text &e("e",line_height:20dp)
+        text &f("f",line_height:2rem)
+    }}"#,
+    );
+    let ids = ["a", "b", "c", "d", "e", "f"].map(|name| ui.named_node(name).unwrap());
+    let mut heights = [None; 6];
+    for (font, hud) in [(1., 1.), (2., 1.), (2., 1.5), (1., 1.5), (1., 1.)] {
+        let env = fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.)
+            .with_font_scale(font)
+            .with_hud_scale(hud);
+        ui.set_surface_environment(env);
+        ui.flush(&mut tree, &mut store).unwrap();
+        let mut measure = |node, _: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+            if let Some(i) = ids.iter().position(|&id| id == node) {
+                heights[i] = Some(s.line_height);
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(env.viewport).with_measure(&mut measure));
+        let rem = env.viewport.root_font_size * 2.;
+        let dp = 20. * hud;
+        assert_eq!(
+            heights,
+            [rem, rem, dp, dp, dp, rem].map(|n| Some(LineHeight::Absolute(n)))
+        );
+    }
+}
+
+#[test]
+fn style_and_height_branches() {
+    use fret_core::text::LineHeight::*;
+    let (mut tree, mut store, mut ui) = mount(
+        r#"tokens T {a:TextStyle={line_height:29dp}; b:TextStyle={line_height:1.75x}}
+    export component Main(){
+        let local:TextStyle = changed ? {font_size:12dp,line_height:20dp} : {font_size:14dp,line_height:24dp}
+        col(font_size:16px) {
+            text &a("a",text_style:changed ? {font_size:12dp,line_height:20dp} : {font_size:14dp,line_height:24dp})
+            text &b("b",text_style:match changed {true=>{line_height:20dp},false=>{line_height:24dp}})
+            text &c("c",text_style:changed ? {font_size:12dp,line_height:1.4x} : {font_size:14dp,line_height:1.5x})
+            text &d("d",text_style:changed ? {font_size:18dp,line_height:1.4x} : {line_height:24dp})
+            text &e("e",line_height:changed ? $T.b.line_height : 20dp)
+            text &f("f",line_height:changed ? $T.a.line_height : 1.5x)
+            text &g("g",line_height:changed ? 20dp : 1.4x)
+            text &h("h",text_style:{line_height:match changed {true=>20dp,false=>1.4x}})
+            text &i("i",text_style:local)
+        }
+    }"#,
+    );
+    let ids =
+        ["a", "b", "c", "d", "e", "f", "g", "h", "i"].map(|name| ui.named_node(name).unwrap());
+    let mut seen = [None; 9];
+    for b in [false, true, false] {
+        let flag = store.path("changed");
+        let _ = store.set(flag, b.into());
+        ui.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&ui);
+        let mut measure = |node, _: &NodeKind, s: ResolvedTextStyle<'_>, _, _| {
+            if let Some(i) = ids.iter().position(|&id| id == node) {
+                let expected_size = if i == 3 && b {
+                    18.
+                } else if matches!(i, 0 | 2 | 8) {
+                    if b { 12. } else { 14. }
+                } else {
+                    16.
+                };
+                assert_eq!(s.font_size, expected_size, "node {i}");
+                seen[i] = Some(s.line_height);
+            }
+            Size {
+                width: 20.,
+                height: 20.,
+            }
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+        let x = FontSizeRelative;
+        let px = Absolute;
+        let expected = if b {
+            [
+                px(20.),
+                px(20.),
+                x(1.4),
+                x(1.4),
+                x(1.75),
+                px(29.),
+                px(20.),
+                px(20.),
+                px(20.),
+            ]
+        } else {
+            [
+                px(24.),
+                px(24.),
+                x(1.5),
+                px(24.),
+                px(20.),
+                x(1.5),
+                x(1.4),
+                x(1.4),
+                px(24.),
+            ]
+        };
+        assert_eq!(seen, expected.map(Some));
+    }
+}
+
+#[test]
+fn nonfinite_arithmetic_still_faults() {
+    use fret_data::{expr::EvalFault, runtime::LowerFaultKind};
+    let (mut tree, mut store, mut ui) =
+        mount(r#"export component Main(){frame(opacity:ratio($env.sdr_white_scale + 1))}"#);
+    for scale in [f32::INFINITY, f32::NAN] {
+        let mut env =
+            fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.);
+        env.sdr_white_scale = scale;
+        ui.clear_lower_faults();
+        ui.set_surface_environment(env);
+        ui.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            ui.lower_faults()[0].kind(),
+            LowerFaultKind::Vm(EvalFault::NonFinite)
+        );
     }
 }

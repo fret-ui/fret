@@ -367,6 +367,8 @@ macro_rules! impl_builtin_props {
             #[must_use]
             pub fn from_name(name: &str) -> Option<Self> {
                 match name {
+                    "offset_inline" => Some(Self::OffsetX),
+                    "offset_block" => Some(Self::OffsetY),
                     "translate_x" => Some(Self::X),
                     "translate_y" => Some(Self::Y),
                     $($c_name => Some(Self::$c_var),)*
@@ -422,7 +424,6 @@ impl_builtin_props! {
         (RowSpan, "row_span", Int, false, CAP_PLACEMENT, true, "Grid row span (`row_span`)."),
         (SplitScope, "split_scope", Record, false, CAP_LAYOUT_SHARED, true, "Split-pane layout configuration (`split_scope`)."),
         (Pad, "pad", Insets, false, CAP_BOX_LAYOUT, true, "Padding shorthand (`pad`)."),
-        (Padding, "padding", Insets, false, CAP_BOX_LAYOUT, true, "Padding shorthand alias (`padding`)."),
         (PadX, "pad_x", Length, false, CAP_BOX_LAYOUT, true, "Horizontal padding (`pad_x`)."),
         (PadY, "pad_y", Length, false, CAP_BOX_LAYOUT, true, "Vertical padding (`pad_y`)."),
         (PadStart, "pad_start", Length, false, CAP_BOX_LAYOUT, true, "Logical inline-start padding (`pad_start`)."),
@@ -729,6 +730,9 @@ impl BuiltinProp {
                             | Self::NineSliceY
                     ) && base == TY_STRING_ID)
             }
+            D::RatioScale if prop == Self::LineHeight => {
+                matches!(base, TY_RATIO_SCALE_ID | TY_LENGTH_ID | TY_LINE_HEIGHT_ID)
+            }
             D::Size => matches!(base, TY_LENGTH_ID | TY_SIZE_SPEC_ID),
             D::Insets => nominal || base == TY_LENGTH_ID,
             D::Number | D::Opacity | D::Ratio => {
@@ -924,10 +928,11 @@ impl BuiltinProp {
         let count = usize::from(count);
         if self == Self::TextStyle {
             return count == Self::TEXT_STYLE_FIELDS.len()
-                && Self::TEXT_STYLE_FIELDS
-                    .iter()
-                    .enumerate()
-                    .all(|(i, prop)| child(i as u16) == prop.abi_type());
+                && Self::TEXT_STYLE_FIELDS.iter().enumerate().all(|(i, prop)| {
+                    let actual = child(i as u16);
+                    actual == prop.abi_type()
+                        || (*prop == Self::LineHeight && actual == Some(crate::TY_LINE_HEIGHT_ID))
+                });
         }
         self.record_fields().is_some_and(|fields| {
             count == fields.len()
@@ -1060,6 +1065,11 @@ impl BuiltinProp {
             Some(ty) if self.nullable() => Some(ty | crate::NULLABLE_TYPE_BIT),
             ty => ty,
         }
+    }
+
+    /// Whether a container's own query would feed back into its measured box.
+    pub fn changes_container_box(self) -> bool {
+        self == Self::Visible || (self.in_capability("Placement") && self != Self::ZIndex)
     }
 
     /// Whether a root forwarding capability includes this property.
@@ -1375,8 +1385,6 @@ define_keyword_enum! {
         Row => "row",
         /// Stack vertically.
         Col => "col",
-        /// Alias for col.
-        Column => "column",
     }
 }
 
@@ -1413,8 +1421,6 @@ define_keyword_enum! {
         Row => "row",
         /// Vertical column flow.
         Col => "col",
-        /// Vertical column flow alias.
-        Column => "column",
         /// Horizontal axis alias.
         X => "x",
         /// Vertical axis alias.
@@ -1435,8 +1441,6 @@ define_keyword_enum! {
         Row => "row",
         /// Vertical column axis alias.
         Col => "col",
-        /// Vertical column axis full alias.
-        Column => "column",
     }
 }
 
@@ -2512,7 +2516,7 @@ impl AuthoringSchema {
         ("masonry", "use `grid_lanes(cols: ..., gap: ...)`"),
         (
             "grid_lanes_direction",
-            "use `grid_lanes(dir: .row)` or `grid_lanes(dir: .column)`",
+            "use `grid_lanes(dir: .row)` or `grid_lanes(dir: .col)`",
         ),
         ("flex_wrap", "use `wrap: true` on `row`, `col`, or `flow`"),
         (
@@ -2533,6 +2537,7 @@ impl AuthoringSchema {
             "grid_column",
             "use `grid_col` and `col_span` on a grid child",
         ),
+        ("padding", "use pad for the padding shorthand"),
         ("padding_left", "use `pad_start` for the logical start edge"),
         ("padding_right", "use `pad_end` for the logical end edge"),
         ("padding_top", "use `pad_top` for the top edge"),
@@ -3838,7 +3843,7 @@ mod layout_capabilities {
             ),
             (
                 CAP_BOX_LAYOUT,
-                "wrap align align_x align_y distribute cross_stretch pad padding pad_x pad_y pad_start pad_end pad_top pad_bottom gap gap_x gap_y row_gap column_gap border_width border_x_width border_y_width border_start_width border_end_width border_left_width border_right_width border_top_width border_bottom_width dir axis reverse cols rows dense fit_tolerance min_lines",
+                "wrap align align_x align_y distribute cross_stretch pad pad_x pad_y pad_start pad_end pad_top pad_bottom gap gap_x gap_y row_gap column_gap border_width border_x_width border_y_width border_start_width border_end_width border_left_width border_right_width border_top_width border_bottom_width dir axis reverse cols rows dense fit_tolerance min_lines",
             ),
             (
                 CAP_LAYOUT_SHARED,
@@ -3858,7 +3863,8 @@ mod layout_capabilities {
             .filter(|prop| prop.mod_caps() & CAP_LAYOUT != 0)
             .map(|prop| (prop.as_str(), prop.mod_caps()))
             .collect();
-        assert_eq!(expected.len(), 81);
+        assert_eq!(expected.len(), 80);
+        assert_eq!(BuiltinProp::from_name("padding"), None);
         assert_eq!(expected, actual);
         for prop in BuiltinProp::ALL {
             assert_eq!(

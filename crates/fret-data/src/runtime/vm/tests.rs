@@ -724,3 +724,56 @@ fn length_division_requires_commensurable_units_and_avoids_density_drift() {
         );
     }
 }
+
+#[test]
+fn ratio_div_preserves_integer_branches_and_signed_zero() {
+    // Compare the f64 VM result before a paint property narrows or canonicalizes it.
+    let mut tree = UiTree::new();
+    for (operand, divisor) in [
+        ("b ? n : 1", "4"),
+        ("match b { true=>n, false=>1 }", "4"),
+        ("n", "-4"),
+        ("1", "n"),
+        ("-0", "n"),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+const half:Ratio=ratio_div(1,0,50%)
+export component Main(n:Int, b:Bool){{frame(opacity:ratio_div({operand},{divisor},half))}}"#
+        );
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let dag = dag_id(&bundle, OP_PURE_ARITH, |_| true);
+        for n in [i64::MAX, i64::MIN, -1, 0, 1, 3, 4] {
+            for flag in [false, true] {
+                let inputs = Inputs {
+                    account: Some(&UiValue::I64(n)),
+                    flag,
+                    ..Default::default()
+                };
+                let num = match operand {
+                    "1" => 1,
+                    "-0" => 0,
+                    "n" => n,
+                    _ if flag => n,
+                    _ => 1,
+                };
+                let den = match divisor {
+                    "n" => n,
+                    "-4" => -4,
+                    _ => 4,
+                };
+                let expected = if den == 0 {
+                    0.5
+                } else {
+                    (num as f64 / den as f64).clamp(0., 1.)
+                };
+                let result = evaluate(&bundle, dag, &inputs, &mut tree).unwrap();
+                assert_eq!(
+                    result.value().as_f64().unwrap().to_bits(),
+                    expected.to_bits(),
+                    "{operand} / {divisor}, n={n}, b={flag}"
+                );
+            }
+        }
+    }
+}

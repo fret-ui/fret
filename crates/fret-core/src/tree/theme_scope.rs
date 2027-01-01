@@ -511,6 +511,9 @@ impl ThemeScopes {
         let viewport = frozen.and_then(|style| style.viewport).unwrap_or(viewport);
         macro_rules! field {
             ($name:ident, $flag:ident, $variant:ident, $index:literal) => {
+                field!($name, $flag, $variant, $index, Some)
+            };
+            ($name:ident, $flag:ident, $variant:ident, $index:literal,$decode:expr) => {
                 if present.contains(Flags::$flag) {
                     match metrics.$name {
                         MetricField::Literal(value) => Some(value),
@@ -521,7 +524,7 @@ impl ThemeScopes {
                             },
                             |row| row.tokens[$index],
                         ) {
-                            Some(ThemeMetricValue::$variant(value)) => Some(value),
+                            Some(ThemeMetricValue::$variant(value)) => ($decode)(value),
                             _ => None,
                         },
                     }
@@ -543,8 +546,11 @@ impl ThemeScopes {
         if let Some(weight) = field!(font_weight, OVERRIDE_FONT_WEIGHT, Number, 2) {
             style.font_weight = FontWeight::new(weight);
         }
-        if let Some(height) = field!(line_height, OVERRIDE_LINE_HEIGHT, Number, 3) {
-            style.line_height = LineHeight::FontSizeRelative(height.max(0.0));
+        if let Some(height) = field!(line_height, OVERRIDE_LINE_HEIGHT, Number, 3, |n| Some(
+            LineHeight::FontSizeRelative(n)
+        )) && TextMetrics::valid_line_height(height)
+        {
+            style.line_height = height;
         }
         if let Some(align) = field!(text_align, OVERRIDE_TEXT_ALIGN, Alignment, 4) {
             style.alignment = align;
@@ -582,6 +588,17 @@ fn text_length(length: Length, viewport: ViewportMetrics) -> Option<f32> {
         _ => return None,
     };
     px.is_finite().then_some(px)
+}
+
+impl TextMetrics {
+    /// Store a finite positive line box in resolved pixels.
+    pub fn set_absolute_line_height(&mut self, pixels: f32) -> bool {
+        if !pixels.is_finite() || pixels <= 0.0 {
+            return false;
+        }
+        self.line_height = MetricField::Literal(LineHeight::Absolute(pixels));
+        true
+    }
 }
 
 impl UiTree {

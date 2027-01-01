@@ -760,9 +760,25 @@ fn group_style(node: &GreenNode, token: K) -> Option<(K, Style)> {
             |child| matches!(child, GreenElement::Node(child) if kinds.contains(&child.kind())),
         )
     };
+    if (owner, token) == (K::MatchExpr, K::LBrace) {
+        let mut needs_comma = false;
+        for child in node.children() {
+            match child {
+                GreenElement::Node(arm) if arm.kind() == K::ValueArm => {
+                    if needs_comma {
+                        return Some((K::RBrace, Style::Block));
+                    }
+                    needs_comma = true;
+                }
+                GreenElement::Token(token) if token.kind() == K::Comma => needs_comma = false,
+                _ => {}
+            }
+        }
+        return list(K::RBrace, 1, true);
+    }
     match (owner, token) {
         (
-            K::Enum | K::ImportList | K::RecordExpr | K::MatchExpr | K::ExportPartGroup | K::ExportOnGroup | K::ExportSlotGroup | K::ThemePatch,
+            K::Enum | K::ImportList | K::RecordExpr | K::ExportPartGroup | K::ExportOnGroup | K::ExportSlotGroup | K::ThemePatch,
             K::LBrace,
         ) => list(K::RBrace, 1, true),
         (_, K::LBrace) => Some((K::RBrace, Style::Block)),

@@ -211,19 +211,95 @@ fn as_track_size(value: Expr) -> Expr {
 fn bits(ty: u16, value: u64) -> Expr {
     Expr::new(ty, E::Constant(Constant::Bits(value)))
 }
-pub(super) fn branch(condition: Expr, yes: Expr, no: Expr) -> Expr {
+fn as_number(value: Expr) -> Expr {
+    if value.ty == TY_NUMBER_ID {
+        return value;
+    }
+    if let Some(number) = crate::model::tokens::fold_unary(dag::ARITH_NUMBER, &value) {
+        return bits(TY_NUMBER_ID, number);
+    }
     Expr::new(
-        if no.ty == TY_NULL_LITERAL {
-            yes.ty | NULLABLE_TYPE_BIT
-        } else if yes.ty == TY_NULL_LITERAL {
-            no.ty | NULLABLE_TYPE_BIT
-        } else if yes.ty & !NULLABLE_TYPE_BIT == no.ty & !NULLABLE_TYPE_BIT {
-            yes.ty | no.ty
-        } else {
-            yes.ty
+        TY_NUMBER_ID,
+        E::Unary {
+            opcode: OP_PURE_ARITH,
+            mode: dag::ARITH_NUMBER,
+            value,
         },
+    )
+}
+
+pub(super) fn branch(condition: Expr, yes: Expr, no: Expr) -> Expr {
+    // PHI preserves the selected payload. Widen inside the selected arm only.
+    let (yes, no) = match (yes.ty, no.ty) {
+        (TY_INT_ID, TY_NUMBER_ID) => (as_number(yes), no),
+        (TY_NUMBER_ID, TY_INT_ID) => (yes, as_number(no)),
+        _ => (yes, no),
+    };
+    Expr::new(
+        merge_branch_types(yes.ty, no.ty).unwrap_or(yes.ty),
         E::Branch { condition, yes, no },
     )
+}
+// Guard division with branches so a zero divisor never reaches the VM.
+// Saturate large quotients before evaluating a potentially overflowing divide.
+fn ratio_div(num: Expr, den: Expr, fallback: Expr) -> Expr {
+    if let Some(value) = crate::model::tokens::fold_ratio_div(&num, &den, &fallback) {
+        return value;
+    }
+    let op = |ty, mode, left, right| {
+        Expr::new(
+            ty,
+            E::Binary {
+                opcode: OP_PURE_ARITH,
+                mode,
+                left,
+                right,
+            },
+        )
+    };
+    let unary = |ty, mode, value| {
+        Expr::new(
+            ty,
+            E::Unary {
+                opcode: OP_PURE_ARITH,
+                mode,
+                value,
+            },
+        )
+    };
+    let number = |v: f64| bits(TY_NUMBER_ID, v.to_bits());
+    let ratio = |v: f64| bits(TY_RATIO_ID, v.to_bits());
+    let saturate = |v| unary(TY_RATIO_ID, dag::ARITH_RATIO, v);
+    // Widen integer inputs before abs, including i64::MIN.
+    let num = as_number(num);
+    let den = as_number(den);
+    let fallback = saturate(as_number(fallback));
+    let abs = |v| unary(TY_NUMBER_ID, dag::ARITH_ABS, v);
+    let n = abs(num.clone());
+    let d = abs(den.clone());
+    let finite = |v| unary(TY_BOOL_ID, ARITH_IS_FINITE, v);
+    let positive = |v| op(TY_BOOL_ID, dag::ARITH_GT, v, number(0.0));
+    let same_sign = Expr::new(
+        TY_BOOL_ID,
+        E::Binary {
+            opcode: OP_EQ_NE_CMP,
+            mode: 0,
+            left: positive(num.clone()),
+            right: positive(den.clone()),
+        },
+    );
+    let quotient = saturate(op(TY_NUMBER_ID, dag::ARITH_DIV, num, den));
+    let bounded = branch(
+        op(TY_BOOL_ID, dag::ARITH_GE, n.clone(), d.clone()),
+        branch(same_sign, ratio(1.0), ratio(0.0)),
+        quotient,
+    );
+    let valid = branch(
+        finite(n),
+        branch(finite(d.clone()), positive(d), bits(TY_BOOL_ID, 0)),
+        bits(TY_BOOL_ID, 0),
+    );
+    crate::model::tokens::fold(branch(valid, bounded, fallback))
 }
 fn dimensional(ty: u16) -> bool {
     matches!(ty, TY_LENGTH_ID | TY_ANGLE_ID | TY_DURATION_ID)
@@ -317,17 +393,7 @@ impl Owner<'_, '_> {
         if want.map(crate::model::types::base) == Some(TY_NUMBER_ID)
             && matches!(value.ty, TY_INT_ID | TY_RATIO_ID)
         {
-            if let Some(number) = crate::model::tokens::fold_unary(dag::ARITH_NUMBER, &value) {
-                return Ok(bits(TY_NUMBER_ID, number));
-            }
-            return Ok(Expr::new(
-                TY_NUMBER_ID,
-                E::Unary {
-                    opcode: OP_PURE_ARITH,
-                    mode: dag::ARITH_NUMBER,
-                    value,
-                },
-            ));
+            return Ok(as_number(value));
         }
         if want.map(crate::model::types::base) == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID
         {
@@ -355,6 +421,7 @@ impl EmitFrame<'_, '_, '_, '_> {
             .copied()
             .flatten();
         let want = match (b.exprs().get(id), operand) {
+            (_, _) if want.map(crate::model::types::base) == Some(TY_LINE_HEIGHT_ID) => None,
             // Parse a percentage in its source domain before widening to the ABI slot.
             (
                 Some(HirExpr::Literal(Literal::Length(_))),
@@ -369,7 +436,25 @@ impl EmitFrame<'_, '_, '_, '_> {
             ) if b.text(*n) == Some("0") => Some(TY_LENGTH_ID),
             _ => want,
         };
+        let inferred_enum = if want.is_none()
+            && matches!(
+                b.exprs().get(id),
+                Some(HirExpr::DotMember { .. } | HirExpr::Match { .. } | HirExpr::Ternary { .. })
+            ) {
+            self.typed_body(self.origin)
+                .and_then(|typed| {
+                    let ty = typed.types.strip_option(typed.expr_type(id)?);
+                    typed.types.is_enum(ty).then(|| (typed.types.clone(), ty))
+                })
+                .and_then(|(arena, ty)| {
+                    let imported = self.resolver.types.import(&arena, ty, &BTreeMap::new());
+                    self.projected_type(imported)
+                })
+        } else {
+            None
+        };
         let want = want
+            .or(inferred_enum)
             .or_else(|| self.image.layouts.get(&(self.origin, id)).copied())
             .map(|t| t & !NULLABLE_TYPE_BIT);
         match *b.exprs().get(id).ok_or(INVALID)? {
@@ -1039,6 +1124,15 @@ impl Owner<'_, '_> {
             .resolve(self.origin.file, &schema)
             .ok_or(INVALID)?
             .owner;
+        let projection = key.rsplit_once('.').filter(|(parent, _)| {
+            !self.image.token_ids.contains_key(&(owner, key.clone()))
+                && self
+                    .image
+                    .token_ids
+                    .get(&(owner, (*parent).to_owned()))
+                    .is_some_and(|&(_, _, ty)| Some(ty) == self.image.text_style_ty)
+        });
+        let key = projection.map_or_else(|| key.clone(), |(parent, _)| parent.to_owned());
         let (a, slot, ty) = if let Some(env) = self.defaults.as_deref_mut() {
             let table = env.inputs.tables.get(&owner.file).ok_or(INVALID)?;
             let schema = table.tokens.get(&owner).ok_or(INVALID)?;
@@ -1060,14 +1154,27 @@ impl Owner<'_, '_> {
         } else {
             return Err(LoadError::TokenAbiMismatch);
         };
-        Ok(Expr::new(
+        let receiver = Expr::new(
             ty,
             E::Load {
                 opcode: OP_LOAD_TOKEN,
                 a,
                 b: slot,
             },
-        ))
+        );
+        if let Some((_, member)) = projection {
+            let (index, ty) = self.image.types.field(ty, member).ok_or(INVALID)?;
+            Ok(Expr::new(
+                ty,
+                E::Field {
+                    receiver,
+                    index,
+                    optional: false,
+                },
+            ))
+        } else {
+            Ok(receiver)
+        }
     }
 }
 
@@ -1300,14 +1407,7 @@ impl EmitFrame<'_, '_, '_, '_> {
             no = as_size(no);
         }
         self.compatible_layers(&mut yes, &mut no)?;
-        let ty = match (yes.ty, no.ty) {
-            (TY_NULL_LITERAL, t) | (t, TY_NULL_LITERAL) => t | NULLABLE_TYPE_BIT,
-            (a, b) if a & !NULLABLE_TYPE_BIT == b & !NULLABLE_TYPE_BIT => a | b,
-            _ => yes.ty,
-        };
-        let mut result = branch(test, yes, no);
-        result.ty = ty;
-        Ok(result)
+        Ok(branch(test, yes, no))
     }
 
     async fn expr_unary(&mut self, op: UnaryOp, expr: ExprId, want: Option<u16>) -> Result<Expr> {
@@ -2480,6 +2580,23 @@ impl EmitFrame<'_, '_, '_, '_> {
         args: &[HirArg],
         want: Option<u16>,
     ) -> Result<Option<Expr>> {
+        if let ("calc", [HirArg::Value(value)]) = (name, args) {
+            return self.expr(*value, Some(TY_LENGTH_ID)).await.map(Some);
+        }
+        if name == "ratio_div" {
+            let [
+                HirArg::Value(num),
+                HirArg::Value(den),
+                HirArg::Value(fallback),
+            ] = args
+            else {
+                return Err(INVALID);
+            };
+            let num = self.expr(*num, None).await?;
+            let den = self.expr(*den, None).await?;
+            let fallback = self.expr(*fallback, Some(TY_RATIO_ID)).await?;
+            return Ok(Some(ratio_div(num, den, fallback)));
+        }
         if name == "lookup" {
             let [HirArg::Value(table), HirArg::Value(key)] = args else {
                 return Err(INVALID);
@@ -2784,6 +2901,14 @@ impl EmitFrame<'_, '_, '_, '_> {
             }
             _ => (name, args),
         };
+        let size_clamp = sema::size_clamp(name, args)
+            .filter(|_| name != "clamp" || want == Some(TY_SIZE_SPEC_ID));
+        let name = if size_clamp.is_some() { "clamp" } else { name };
+        let want = if size_clamp.is_some() {
+            Some(TY_SIZE_SPEC_ID)
+        } else {
+            want
+        };
         let (arity, opcode, mode) = match name {
             "key_chord_caption" => (2, OP_KEY_CHORD, KEY_CHORD_CAPTION),
             "key_chord_aria" => (2, OP_KEY_CHORD, KEY_CHORD_ARIA),
@@ -2793,12 +2918,21 @@ impl EmitFrame<'_, '_, '_, '_> {
                 None => return Ok(None),
             },
         };
-        if args.len() != arity {
+        if size_clamp.is_none() && args.len() != arity {
             return Err(INVALID);
         }
         let mut values = Vec::with_capacity(arity);
-        for (idx, arg) in args.iter().enumerate() {
-            let HirArg::Value(e) = *arg else {
+        for idx in 0..arity {
+            let e = if let Some(bounds) = size_clamp {
+                let Some(e) = *bounds.get(idx).ok_or(INVALID)? else {
+                    let tag = *[LEN_TAG_DP, 1, 8].get(idx).ok_or(INVALID)?;
+                    values.push(bits(TY_SIZE_SPEC_ID, length_bits(tag, 0.)));
+                    continue;
+                };
+                e
+            } else if let HirArg::Value(e) = *args.get(idx).ok_or(INVALID)? {
+                e
+            } else {
                 return Err(INVALID);
             };
             let hint = match name {
@@ -2835,14 +2969,7 @@ impl EmitFrame<'_, '_, '_, '_> {
             };
             let mut value = self.expr(e, hint).await?;
             if hint == Some(TY_NUMBER_ID) && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
-                value = crate::model::tokens::fold(Expr::new(
-                    TY_NUMBER_ID,
-                    E::Unary {
-                        opcode: OP_PURE_ARITH,
-                        mode: dag::ARITH_NUMBER,
-                        value,
-                    },
-                ));
+                value = as_number(value);
             }
             if hint == Some(TY_TRACK_SIZE_ID) {
                 value = as_track_size(value);
@@ -3008,3 +3135,24 @@ impl EmitFrame<'_, '_, '_, '_> {
 }
 
 type SkinOperand = (u16, Option<String>, ExprId, u16);
+
+#[test]
+fn constant_ratio_div_has_one_dag_node_and_preserves_signed_zero() {
+    for (num, den, expected) in [
+        (i64::MIN, i64::MIN, 1f64),
+        (i64::MAX, 1, 1.),
+        (0, -4, -0.),
+        (1, 0, 0.5),
+        (1, 4, 0.25),
+    ] {
+        let expr = ratio_div(
+            bits(TY_INT_ID, num as u64),
+            bits(TY_INT_ID, den as u64),
+            bits(TY_RATIO_ID, 0.5f64.to_bits()),
+        );
+        assert_eq!(expr.preorder().count(), 1);
+        assert!(
+            matches!(expr.kind,E::Constant(Constant::Bits(value)) if value==expected.to_bits())
+        );
+    }
+}

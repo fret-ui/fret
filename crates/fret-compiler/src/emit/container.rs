@@ -109,7 +109,9 @@ pub(crate) fn bundle(
     } else {
         0
     };
+    let mut typography = fret_loader::TypographyFeatures::default();
     for section in &sections {
+        required_features |= typography.observe(section.kind, &section.bytes, role)?;
         required_features |= match section.kind {
             SectionKind::TemplateRom => fret_loader::template_rom_features(
                 &section.bytes,

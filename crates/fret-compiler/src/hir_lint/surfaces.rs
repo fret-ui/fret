@@ -164,7 +164,9 @@ impl Walk<'_> {
                     .is_some_and(|(n, u)| n > 0. && matches!(u, "dp" | "rem" | "px"))
             };
             if popup && fixed(w)
-                || content && (!popup && fixed(w) || w.clamp().is_some_and(|[lo, _, _]| fixed(lo)))
+                || content
+                    && (!popup && fixed(w)
+                        || w.clamp().is_some_and(|[lo, _, _]| lo.is_some_and(fixed)))
             {
                 let code = if popup && fixed(w) {
                     "unbounded_popup_width"
@@ -433,10 +435,9 @@ impl Walk<'_> {
                 };
                 let size = skin_argument(r.universe, self.owner, b, node, size).unwrap_or(size);
                 for v in size.variants() {
-                    let v = v.clamp().map_or(
-                        v,
-                        |[_, pref, hi]| if pref.dot() == Some("fit") { hi } else { pref },
-                    );
+                    let v = v.clamp().map_or(v, |[_, pref, hi]| {
+                        pref.filter(|p| p.dot() != Some("fit")).or(hi).unwrap_or(v)
+                    });
                     let Some((extent, "dp" | "px")) = v.number() else {
                         continue;
                     };

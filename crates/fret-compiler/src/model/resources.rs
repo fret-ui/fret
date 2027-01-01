@@ -161,7 +161,18 @@ pub(crate) fn mod_property_cost(
             LEN_TAG_REM => !(0.5..=4.0).contains(&v),
             _ => true,
         }),
-        "line_height" => number.is_some_and(|n| !(0.8..=3.0).contains(&n)),
+        "line_height" => {
+            number.is_some_and(|n| !(0.8..=3.0).contains(&n))
+                || value.ty == TY_LENGTH_ID
+                    && crate::emit::pools::calc_terms(value).is_some_and(|terms| {
+                        fret_loader::mod_line_height_pixels(
+                            terms
+                                .into_iter()
+                                .map(|(unit, bits)| (unit, f32::from_bits(bits))),
+                        )
+                        .is_none()
+                    })
+        }
         "letter_spacing" => length.is_some_and(|(tag, v)| match tag {
             LEN_TAG_DP | LEN_TAG_PX => v.abs() > 8.0,
             LEN_TAG_REM => !(-0.1..=0.5).contains(&v),

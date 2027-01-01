@@ -39,6 +39,21 @@ impl<'a> Parser<'a> {
         let mut comparison = None;
         let mut chain = 0;
         loop {
+            // Only operators that cannot start the next statement or arm may
+            // continue a completed operand. Leave lower powers to the caller.
+            if self.kind() == K::Newline
+                && self.head_after_newlines().is_some_and(|t| {
+                    t.kind == K::QuestionDot
+                        || (matches!(
+                            t.kind,
+                            K::Question | K::Coalesce | K::And | K::Or | K::EqEq | K::NotEq
+                        ) || self.value_arm
+                            && (t.kind != K::Minus || !self.negative_arm_ahead()))
+                            && infix(t.kind).is_some_and(|(power, _, _)| power >= min)
+                })
+            {
+                self.newlines();
+            }
             let kind = self.kind();
             let postfix = matches!(kind, K::Dot | K::QuestionDot | K::LBracket);
             let infix = infix(kind).filter(|&(power, _, _)| power >= min);
@@ -62,6 +77,7 @@ impl<'a> Parser<'a> {
                 self.newlines();
                 if kind == K::Question {
                     self.pratt(0, allow_record);
+                    self.lines_before(K::Colon);
                     if self.expect_cont(K::Colon) {
                         self.pratt(power, allow_record);
                     }
@@ -163,16 +179,38 @@ impl<'a> Parser<'a> {
         self.finish(mark, kind);
     }
 
+    // A minus is also a binary operator. Only a negative pattern followed by
+    // an arm delimiter starts a new arm on the next line.
+    fn negative_arm_ahead(&self) -> bool {
+        let mut kinds = self
+            .tokens
+            .iter()
+            .map(|t| t.kind)
+            .filter(|k| !k.is_trivia());
+        kinds.next() == Some(K::Minus)
+            && kinds.next() == Some(K::NumCandidate)
+            && matches!(kinds.next(), Some(K::Arrow | K::Pipe))
+    }
+
     fn match_value(&mut self) {
         self.node(K::MatchExpr, |p| {
             p.bump();
             p.expr_no_record();
-            p.args(K::LBrace, K::RBrace, true, |p| {
+            p.block(|p| {
                 p.node(K::ValueArm, |p| {
-                    p.arm_pattern();
-                    p.expect_cont(K::Arrow);
+                    p.with_mode(NlMode::Soft, |p| {
+                        p.arm_pattern();
+                        p.expect_cont(K::Arrow);
+                    });
+                    p.newlines();
+                    let outer = std::mem::replace(&mut p.value_arm, true);
                     p.expr();
+                    p.value_arm = outer;
                 });
+                p.lines_before(K::Comma);
+                if !matches!(p.kind(), K::Newline | K::RBrace | K::Eof) {
+                    p.expect(K::Comma);
+                }
             });
         });
     }

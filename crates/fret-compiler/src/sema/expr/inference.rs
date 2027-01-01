@@ -153,6 +153,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let Some(&expr) = self.body.exprs().get(expr_id) else {
             return self.resolver.types.unknown();
         };
+        // A line-height target constrains result arms, never arithmetic inputs.
+        let height = want
+            .filter(|&t| self.resolver.types.as_primitive(t) == Some(PrimitiveType::LineHeight));
+        let want = want.filter(|_| {
+            height.is_none() || matches!(expr, HirExpr::Ternary { .. } | HirExpr::Match { .. })
+        });
         let before = self.resolver.diagnostics.len();
         if let HirExpr::Literal(Literal::Length(n)) = expr
             && let Some((_, unit)) = self.body.text(n).and_then(split_numeric)
@@ -295,6 +301,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         };
         if let Some(slot) = self.expr_types.get_mut(expr_id.index()) {
             *slot = Some(recorded);
+        }
+        if let Some(height) = height
+            && !self.resolver.types.is_option(ty)
+            && self.valid_line_height(expr_id, env, ty)
+        {
+            return height;
         }
         ty
     }

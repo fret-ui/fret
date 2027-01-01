@@ -85,7 +85,7 @@ fn nested_tabs_and_visual_mod() {
     let tags = CONTROL_TAGS.iter().map(|s| s.tag).collect::<Vec<_>>();
     let options = CompileOptions::default().with_pack_mod(true);
     let fs = packages(
-        "@mod override Card {part content {bg:#0000ff;when .high_contrast {opacity:0.9} when .disabled {opacity:0.7} when .first_item {opacity:0.45}}}",
+        "@mod override Card {part content {bg:#0000ff;when .high_contrast {opacity:0.9;radius:12px} when .disabled {opacity:0.7;radius:6px} when .first_item {opacity:0.45;radius:2px}}}",
     );
     let result = compile_package_with_host_tags(&fs, "host", None, &Default::default(), &tags);
     let bundle = FretBundle::from_fretb(
@@ -174,16 +174,21 @@ fn nested_tabs_and_visual_mod() {
         .unwrap();
     assert_eq!(tree.style(visual).unwrap().background.b, 1.);
     assert_eq!(tree.style(visual).unwrap().opacity, 0.45);
+    assert_eq!(tree.style(visual).unwrap().corners.top_left, 2.0);
     tree.set_pseudo_state(visual, fret_core::PseudoState::DISABLED, true);
     base.flush_bundle(&mut tree, &mut store, &mut mount)
         .unwrap();
     assert_eq!(tree.style(visual).unwrap().opacity, 0.7);
+    assert_eq!(tree.style(visual).unwrap().corners.top_left, 6.0);
     let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([300., 200.]), 1., 1.);
     environment.high_contrast = true;
     mount.set_surface_environment(environment);
     base.flush_bundle(&mut tree, &mut store, &mut mount)
         .unwrap();
-    assert_eq!(tree.style(visual).unwrap().opacity, 0.9);
+    // High-contrast tier 3.3 beats disabled tier 3.2 on unprotected geometry, while post-Mod
+    // accessibility enforcement restores App opacity under high contrast.
+    assert_eq!(tree.style(visual).unwrap().corners.top_left, 12.0);
+    assert_eq!(tree.style(visual).unwrap().opacity, 1.0);
     base.handle(
         &mut tree,
         &mut store,

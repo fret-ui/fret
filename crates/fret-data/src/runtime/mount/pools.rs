@@ -254,13 +254,10 @@ impl PoolUnits {
             for _ in 0..count {
                 let record = reader.record(TEXT_METRIC_RECORD_LEN)?;
                 let mut mask = 0;
-                // Only font size and letter spacing are length columns.
-                for offset in [8, 7 * 8] {
-                    if record.byte(offset)? == METRIC_LITERAL {
-                        mask |= units.length((
-                            u32::from(record.byte(offset + 1)?),
-                            record.word(offset + 4)?,
-                        ));
+                for offset in [8, 3 * 8, 7 * 8] {
+                    let tag = u32::from(record.byte(offset + 1)?);
+                    if record.byte(offset)? == METRIC_LITERAL && tag != 0 {
+                        mask |= units.length((tag, record.word(offset + 4)?));
                     }
                 }
                 units.metrics.push(mask);
@@ -324,6 +321,9 @@ impl Pools {
                 let mut units = 0;
                 if style.present_mask() & (1 << 1) != 0 {
                     units |= self.units.length(style.font_size_parts());
+                }
+                if style.present_mask() & (1 << 3) != 0 && style.line_height_parts().0 != 0 {
+                    units |= self.units.length(style.line_height_parts());
                 }
                 if style.present_mask() & (1 << 6) != 0 {
                     units |= self.units.length(style.letter_spacing_parts());

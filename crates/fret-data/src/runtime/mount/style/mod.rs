@@ -202,6 +202,8 @@ pub(super) struct Inputs<'a> {
     node: Option<usize>,
     hud_factor: f32,
     pub(super) layer: Option<&'a ModLayer>,
+    /// Scoped to a single metric evaluation, including only executed VM arms.
+    pub(super) mod_token_read: Option<&'a std::cell::Cell<bool>>,
     pseudo: PseudoBits,
     rtl: bool,
     environment: Option<crate::SurfaceEnvironment>,
@@ -287,6 +289,7 @@ impl<'a> Inputs<'a> {
             node,
             hud_factor: mount.hud_factor(node),
             layer: None,
+            mod_token_read: None,
             pseudo: PseudoBits::default(),
             rtl,
             environment: mount.host.environment,
@@ -888,6 +891,11 @@ impl vm::VmInputs for Inputs<'_> {
             }
             OP_LOAD_TOKEN => {
                 let (token, bundle, pools) = self.token(a, b)?;
+                if let Some(read) = self.mod_token_read
+                    && bundle.header().role == fret_loader::BundleRole::Mod
+                {
+                    read.set(true);
+                }
                 let token = match token {
                     pools::TokenValue::Packed(value) => value,
                     pools::TokenValue::Text(text) => {

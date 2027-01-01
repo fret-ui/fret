@@ -49,8 +49,10 @@ crate::fingerprint::abi_constants! { TYPE_CONSTANTS;
     pub const TY_SIZE_SPEC_ID: u16 = 20;
     /// Built-in wire type ID for grid tracks.
     pub const TY_TRACK_SIZE_ID: u16 = 21;
+    /// Tagged line height, carrying either a ratio scale or a non-percent length.
+    pub const TY_LINE_HEIGHT_ID: u16 = 22;
     /// Exclusive upper bound for built-in base IDs.
-    pub const BUILTIN_TYPE_LIMIT: u16 = 22;
+    pub const BUILTIN_TYPE_LIMIT: u16 = 23;
     /// Nullable encoding reserved for a literal null.
     pub const TY_NULL_LITERAL: u16 = NULLABLE_TYPE_BIT | TY_NULL_BASE_ID;
     /// Lowest assignable nominal type ID.
@@ -116,7 +118,7 @@ pub const fn builtin_coarse_ty(base_ty: u16) -> Option<u8> {
         TY_INT_ID | TY_U64_ID => Some(1),
         TY_NUMBER_ID => Some(2),
         TY_RATIO_ID | TY_RATIO_SCALE_ID => Some(3),
-        TY_LENGTH_ID | TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID => Some(4),
+        TY_LENGTH_ID | TY_LINE_HEIGHT_ID | TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID => Some(4),
         TY_ANGLE_ID => Some(5),
         TY_DURATION_ID => Some(6),
         TY_COLOR_ID => Some(7),
@@ -387,11 +389,19 @@ pub fn verify_imported_token_slot(
     Ok(())
 }
 
+// The two LineHeight alternatives are already tagged by their VM payload.
+const fn line_height_member(ty: u16) -> bool {
+    matches!(ty, TY_LENGTH_ID | TY_RATIO_SCALE_ID | TY_LINE_HEIGHT_ID)
+}
+
 /// Branch type join `(T, T) -> T`, `(T, Null) -> T?`, `(T, T?) -> T?`.
 #[inline]
 pub const fn merge_branch_types(ta: u16, tb: u16) -> Option<u16> {
     if ta == tb {
         return Some(ta);
+    }
+    if line_height_member(ta) && line_height_member(tb) {
+        return Some(TY_LINE_HEIGHT_ID);
     }
     if ta == TY_NULL_LITERAL && (tb & !NULLABLE_TYPE_BIT) != TY_NULL_BASE_ID {
         return Some(tb | NULLABLE_TYPE_BIT);
@@ -407,10 +417,10 @@ pub const fn merge_branch_types(ta: u16, tb: u16) -> Option<u16> {
     None
 }
 
-/// Exact slot assignment match: requires exact equality, or for nullable slots `TY_NULL_LITERAL` / non-null base.
+/// Accepts exact types, the two tagged line-height alternatives, and nullable lifts.
 #[inline]
 pub const fn type_assignable_to_slot(val_ty: u16, slot_ty: u16) -> bool {
-    if val_ty == slot_ty {
+    if val_ty == slot_ty || (slot_ty == TY_LINE_HEIGHT_ID && line_height_member(val_ty)) {
         return true;
     }
     if (slot_ty & NULLABLE_TYPE_BIT) != 0 {

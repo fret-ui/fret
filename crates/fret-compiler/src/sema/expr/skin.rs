@@ -2,45 +2,107 @@
 
 use super::*;
 
+// Match only axes supplied by this node. A block-axis host can still
+// query an enclosing inline-axis host and vice versa.
+fn container_axes(body: &BodyHir, id: Option<NodeId>) -> u8 {
+    let Some(node) = id.and_then(|id| body.nodes().get(id)) else {
+        return 0;
+    };
+    let axis = crate::sema::component::structure::node_items(body, node).find_map(|stmt| {
+        let HirStmt::Attach(id) = stmt else {
+            return None;
+        };
+        let attachment = body.attachments().get(id)?;
+        if !matches!(
+            attachment.kind,
+            crate::hir::AttachmentKind::Directive(fret_syntax::BuiltinDirective::Container)
+        ) {
+            return None;
+        }
+        attachment
+            .args
+            .get(body.args())?
+            .iter()
+            .find_map(|arg| match *arg {
+                HirArg::Named(name, value) if body.text(name) == Some("axis") => {
+                    dot_member_name(body, unwrap_group(body, value))
+                }
+                _ => None,
+            })
+    });
+    match axis {
+        Some("inline") => 1,
+        Some("block") => 2,
+        Some("size" | "both") => 3,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct StyleGuard {
+    axes: u8,
+    interactive: bool,
+}
+impl StyleGuard {
+    pub(super) fn queries_container(self) -> bool {
+        self.axes != 0
+    }
+    fn add_axes(&mut self, body: &BodyHir, env: &LocalEnv, e: ExprId) {
+        provenance::any(body, e, env, |_, expr| {
+            if let HirExpr::Field { base, field, .. } = expr
+                && body_path_string(body, base).as_deref() == Some("container")
+            {
+                self.axes |= match body.text(field) {
+                    Some("w") => 1,
+                    Some("h") => 2,
+                    _ => 0,
+                };
+            }
+            false
+        });
+    }
+    fn invalid(self) -> bool {
+        self.queries_container() && self.interactive
+    }
+    fn changes_box(self, axes: u8, property: Option<fret_loader::schema::BuiltinProp>) -> bool {
+        self.axes & axes != 0 && property.is_some_and(|p| p.changes_container_box())
+    }
+}
+
+impl LocalEnv {
+    pub(super) fn changes_queried_box(
+        &self,
+        body: &BodyHir,
+        prop: Option<fret_loader::schema::BuiltinProp>,
+    ) -> bool {
+        self.style_guard.queries_container()
+            && self
+                .style_guard
+                .changes_box(container_axes(body, self.native_node), prop)
+    }
+}
+
 impl<'a> StatementFrame<'_, '_, 'a> {
     pub(super) async fn check_rule(&mut self, rid: Handle<crate::hir::RuleArm>, env: &LocalEnv) {
         if let Some(rule) = self.body.rules().get(rid) {
             let mut branch_env = env.clone();
+
             for (condition, block) in crate::sema::rule_branches(self.body, rule) {
                 let mut local = branch_env.clone();
                 if let Some(e) = condition {
-                    let mut guard = branch_env.clone();
-                    guard.in_pseudo = true;
-                    guard.container_query = provenance::any(
-                        self.body,
-                        e,
-                        &guard,
-                        |_, x| matches!(x, HirExpr::Field { base, .. } if body_path_string(self.body, base).as_deref() == Some("container")),
-                    );
-                    let boolean = self.prim(PrimitiveType::Bool);
-                    let ty = self.check_expr(e, &guard, Some(boolean));
-                    if !self.resolver.types.is_indeterminate(ty) && ty != boolean {
-                        self.expr_error(e, "E205", "when guard must be Bool");
+                    let guard = self.resolve_style_guard(&branch_env, e);
+                    if guard.style_guard.invalid() {
+                        self.expr_error(
+                            e,
+                            "E308",
+                            "container queries require non-interactive guards",
+                        );
                     }
+                    local.style_guard = guard.style_guard;
+                    branch_env.style_guard = guard.style_guard;
                     // Later arms also depend on the negation of this guard.
-                    let restricted = guard.container_query
-                        || provenance::any(self.body, e, &guard, |id, expr| match expr {
-                            HirExpr::DotMember { name, .. } => {
-                                self.body.text(name).is_some_and(|name| {
-                                    crate::sema::lut::pseudo::<u32>(name).is_some()
-                                        || matches!(
-                                            name,
-                                            "rtl" | "high_contrast" | "reduced_motion"
-                                        )
-                                })
-                            }
-                            HirExpr::Field { .. } => {
-                                crate::sema::component::state_receiver(self.body, id).is_some()
-                            }
-                            _ => false,
-                        });
-                    local.restrict_hud_scale |= restricted;
-                    branch_env.restrict_hud_scale |= restricted;
+                    local.restrict_hud_scale |= guard.restrict_hud_scale;
+                    branch_env.restrict_hud_scale |= guard.restrict_hud_scale;
                     self.assume(e, true, &mut local);
                     self.assume(e, false, &mut branch_env);
                     local.scroll_guard |= self.reads_scroll(e, env);
@@ -52,6 +114,48 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 }
 
 impl<'a> ExprChecker<'a> {
+    fn resolve_style_guard(&mut self, env: &LocalEnv, e: ExprId) -> LocalEnv {
+        let mut guard = env.clone();
+        guard.in_pseudo = true;
+        // Axes determine the dimensional comparison rules. Dot members must
+        // wait until typing distinguishes enum variants from predicates.
+        guard.style_guard.add_axes(self.body, env, e);
+        let boolean = self.prim(PrimitiveType::Bool);
+        let ty = self.check_expr(e, &guard, Some(boolean));
+        if !self.resolver.types.is_indeterminate(ty) && ty != boolean {
+            self.expr_error(e, "E205", "when guard must be Bool");
+        }
+        guard.restrict_hud_scale |= guard.style_guard.queries_container();
+        provenance::any(self.body, e, env, |id, expr| {
+            match expr {
+                HirExpr::DotMember { name, .. } if self.expr_types[id.index()] == Some(boolean) => {
+                    let name = self.body.text(name).unwrap_or_default();
+                    let read = match name {
+                        "high_contrast" | "reduced_motion" => Some((0, true)),
+                        "rtl" => {
+                            crate::sema::lut::pseudo::<u16>(name).map(|m| (u32::from(m), false))
+                        }
+                        _ => crate::sema::lut::pseudo::<u32>(name).map(|m| (m, true)),
+                    };
+                    if let Some((mask, wide)) = read {
+                        guard.restrict_hud_scale = true;
+                        guard.style_guard.interactive |=
+                            !fret_loader::PseudoStateMask::allowed_in_container(mask, wide);
+                    }
+                }
+                HirExpr::Field { .. }
+                    if crate::sema::component::state_receiver(self.body, id).is_some() =>
+                {
+                    guard.restrict_hud_scale = true;
+                    guard.style_guard.interactive = true;
+                }
+                _ => {}
+            }
+            false
+        });
+        guard
+    }
+
     pub(super) fn check_skin_spread(&mut self, block: Block, env: &LocalEnv) {
         let body = self.body;
         let Some(target) = body
@@ -91,6 +195,7 @@ impl<'a> ExprChecker<'a> {
             }
             return;
         };
+        self.check_expanded_guard(target, owner, env);
         self.binding_targets.insert(
             target.index(),
             BindingTarget::Declaration(owner, ItemKind::Skin),
@@ -198,9 +303,120 @@ impl<'a> ExprChecker<'a> {
                 }
                 _ => {
                     frame.check_skin_args(eid, env);
+                    let head = match frame.body.exprs().get(eid) {
+                        Some(HirExpr::Call { callee, .. }) => *callee,
+                        _ => eid,
+                    };
+                    if let Some(owner) = body_path_string(frame.body, head)
+                        .and_then(|name| frame.universe.resolve(frame.owner.file, &name))
+                        .filter(|sym| sym.kind == ItemKind::Skin)
+                        .map(|sym| sym.owner)
+                    {
+                        frame.check_expanded_guard(eid, owner, env);
+                    }
                     frame.check_expr(eid, env, None)
                 }
             }
         })
+    }
+}
+
+impl ExprChecker<'_> {
+    // Follow spreads with the caller's guard, but resolve names in each skin's
+    // own module. Visiting each (skin, guard) once bounds diamonds and cycles.
+    fn check_expanded_guard(&mut self, site: ExprId, owner: OwnerId, env: &LocalEnv) {
+        use fret_loader::schema::BuiltinProp;
+        let axes = container_axes(self.body, env.native_node);
+        if axes == 0 && env.style_guard == StyleGuard::default() {
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![(owner, env.style_guard)];
+        while let Some((owner, guard)) = pending.pop() {
+            if !seen.insert((owner, guard)) {
+                continue;
+            }
+            let Some((snapshot, _, body)) = self.universe.body(owner) else {
+                continue;
+            };
+            let mut skin_checker = None;
+            let mut blocks: Vec<_> = body
+                .skins()
+                .values()
+                .iter()
+                .map(|skin| (skin.effects, guard))
+                .collect();
+            while let Some((block, guard)) = blocks.pop() {
+                for &stmt in body.block(block).unwrap_or_default() {
+                    match stmt {
+                        HirStmt::Rule(id) => {
+                            let Some(rule) = body.rules().get(id) else {
+                                continue;
+                            };
+                            let mut branch = guard;
+                            for (condition, child) in crate::sema::rule_branches(body, rule) {
+                                if let Some(e) = condition {
+                                    let (checker, scope) = skin_checker.get_or_insert_with(|| {
+                                        let mut checker = ExprChecker::new(
+                                            self.universe,
+                                            owner,
+                                            snapshot,
+                                            body,
+                                            0,
+                                        );
+                                        let scope = checker.skin_scope();
+                                        (checker, scope)
+                                    });
+                                    scope.style_guard = branch;
+                                    branch = checker.resolve_style_guard(scope, e).style_guard;
+                                }
+                                if branch.invalid() {
+                                    self.expr_error(
+                                        site,
+                                        "E308",
+                                        "container queries require non-interactive guards",
+                                    );
+                                    return;
+                                }
+                                blocks.push((child, branch));
+                            }
+                        }
+                        HirStmt::SkinMatch(_) => blocks.extend(
+                            crate::sema::rule_blocks(body, stmt)
+                                .into_iter()
+                                .map(|child| (child, guard)),
+                        ),
+                        HirStmt::Control(Control::Scope, child) => blocks.push((child, guard)),
+                        HirStmt::Control(Control::Spread(_), child) => {
+                            for &item in body.block(child).unwrap_or_default() {
+                                if let HirStmt::Expr(e) = item
+                                    && let Some(name) = body_path_string(body, e)
+                                    && let Some(sym) = self.universe.resolve(owner.file, &name)
+                                    && sym.kind == ItemKind::Skin
+                                {
+                                    pending.push((sym.owner, guard));
+                                }
+                            }
+                        }
+                        HirStmt::Attr(id) => {
+                            if let Some(HirAttr::Property(Some(key), _)) = body.attrs().get(id)
+                                && guard.changes_box(
+                                    axes,
+                                    body.text(*key).and_then(BuiltinProp::from_name),
+                                )
+                            {
+                                self.expr_error(
+                                    site,
+                                    "E304",
+                                    "a container query cannot change its own outer box",
+                                );
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }

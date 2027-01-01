@@ -722,7 +722,7 @@ fn typography_projects_all_fields_and_reset_uses_the_host_baseline() {
             font_family: Literal(3),
             font_size: Token(schema, slot),
             font_weight: Literal(650.),
-            line_height: Literal(1.25),
+            line_height: Literal(fret_core::text::LineHeight::FontSizeRelative(1.25)),
             text_align: Literal(Alignment::Center),
             font_style: Literal(FontStyle::Italic),
             font_numeric: Literal(true),
@@ -948,4 +948,41 @@ fn text_input_emits_authored_change_event_with_draft_and_suppresses_secrets() {
     );
     let events = tree.take_authored_events();
     assert!(!events.iter().any(|(_, event)| event.handler == 2));
+}
+
+#[test]
+fn absolute_line_height_measures_exactly_and_invalidates_the_cache() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| s.align_items = AlignItems::START),
+    );
+    let label = tree
+        .spawn_child(root, NodeKind::Text("WW".into()), NodeStyle::default())
+        .unwrap();
+    let mut text = TextLayoutCache::new();
+    assert_eq!(text.register_font_bytes(font_test_data::AHEM), 1);
+    let mut metrics = TextMetrics {
+        font_size: MetricField::Literal(Length::Px(13.)),
+        ..Default::default()
+    };
+    for height in [20., 26., 20.] {
+        assert!(metrics.set_absolute_line_height(height));
+        assert!(tree.set_node_typography(
+            root,
+            metrics,
+            InkSlotId::default(),
+            Flags::OVERRIDE_FONT_SIZE | Flags::OVERRIDE_LINE_HEIGHT
+        ));
+        tree.layout(LayoutPass::new(ViewportMetrics::new([240., 100.])).with_text(&mut text, 1.));
+        assert_eq!(tree.bounds(label).unwrap().height, height);
+    }
+    text.track_reshapes(8);
+    for root_font_size in [24., 16.] {
+        let mut viewport = ViewportMetrics::new([240., 100.]);
+        viewport.root_font_size = root_font_size;
+        tree.layout(LayoutPass::new(viewport).with_text(&mut text, 1.));
+        assert_eq!(tree.bounds(label).unwrap().height, 20.);
+        assert_eq!(text.drain_reshapes().0.count(), 0);
+    }
 }

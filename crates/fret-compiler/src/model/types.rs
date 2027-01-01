@@ -556,7 +556,11 @@ impl Types {
                 .map(|prop| {
                     Ok((
                         prop.as_str().to_owned(),
-                        prop.abi_type().ok_or(TypeError::Unknown)?,
+                        if prop == BuiltinProp::LineHeight {
+                            TY_LINE_HEIGHT_ID
+                        } else {
+                            prop.abi_type().ok_or(TypeError::Unknown)?
+                        },
                     ))
                 })
                 .collect::<Result<_, TypeError>>()?,

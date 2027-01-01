@@ -228,40 +228,11 @@ impl Image {
         admission: &mut StaticAdmissionSummary,
     ) -> Result<Vec<BuiltOverride>> {
         let mut parts = BTreeMap::new();
-        let mut seen = BTreeSet::new();
-        let mut pending: Vec<crate::query::FileId> = target
-            .and_then(|p| i.specs.get(&p))
-            .map(|spec| {
-                spec.entry
-                    .into_iter()
-                    .chain(spec.exports.values().copied())
-                    .collect()
-            })
+        let endpoint_names = target
+            .map(|pkg| component_endpoints(i, pkg))
+            .transpose()?
+            .map(|e| e.endpoint_names)
             .unwrap_or_default();
-        let mut endpoints = BTreeMap::<(&str, &str), usize>::new();
-        while let Some(file) = pending.pop() {
-            if !seen.insert(file) {
-                continue;
-            }
-            let Some(scope) = i.scopes.get(&file) else {
-                continue;
-            };
-            pending.extend(scope.direct_imports.values().copied());
-            let Some(snap) = i.snapshots.get(&file) else {
-                continue;
-            };
-            let Some(lib) = i.libraries.get(&scope.package) else {
-                continue;
-            };
-            for (_, h) in snap.items().items().iter() {
-                if let Some(c) = lib.component(OwnerId::new(file, h.key)) {
-                    for part in c.contract.parts.keys() {
-                        *endpoints.entry((c.name(), part)).or_default() += 1;
-                    }
-                }
-            }
-        }
-
         for &origin in patches {
             let name = i
                 .tables
@@ -300,22 +271,7 @@ impl Image {
                         .get(&sym.package)
                         .and_then(|lib| lib.component(sym.owner))
                         .ok_or(INVALID)?;
-                    endpoint = c.name().to_owned();
-                    if c.contract
-                        .parts
-                        .keys()
-                        .any(|key| endpoints.get(&(c.name(), key)).is_some_and(|&n| n > 1))
-                    {
-                        let spec = i.specs.get(&sym.package).ok_or(INVALID)?;
-                        let rel = i
-                            .paths
-                            .get(&sym.owner.file)
-                            .ok_or(INVALID)?
-                            .strip_prefix(&spec.root)
-                            .ok_or(INVALID)?
-                            .trim_start_matches('/');
-                        endpoint = format!("{}/{rel}::{}", spec.name, c.name());
-                    }
+                    endpoint = endpoint_names.get(&sym.owner).ok_or(INVALID)?.clone();
                     if caps & !c.contract.parts.get(part).copied().ok_or(INVALID)? != 0 {
                         self.diagnostic = Some(CompilerDiagnostic::error(
                             "E412",

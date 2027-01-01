@@ -211,6 +211,7 @@ fn container_digest() -> Digest {
         ABI_FEAT_SPLIT_LAYOUT_CAPS,
         ABI_FEAT_BOUNDED_LOOKUP_OP,
         ABI_FEAT_HAS_SLOT_OP,
+        ABI_FEAT_ABSOLUTE_LINE_HEIGHT,
     ] {
         hash.update(&value.to_le_bytes());
     }

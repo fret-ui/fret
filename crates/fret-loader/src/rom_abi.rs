@@ -100,6 +100,12 @@ impl PseudoStateMask {
     /// Reserved high bits (`24..=31`, `0xFF00_0000`) that MUST be zero in `.fretb`.
     pub const RESERVED_BITS: u32 = !Self::VALID_BITS;
 
+    /// Container guards can read lexical contrast (zero) and compact RTL.
+    /// Wide images encode RTL as a view token, so bit six is interactive there.
+    pub const fn allowed_in_container(mask: u32, wide: bool) -> bool {
+        mask == 0 || (!wide && mask == 1 << 6)
+    }
+
     /// Decodes a 32-bit pseudo-state mask, rejecting any non-zero reserved high bit (`24..=31`).
     #[inline]
     pub const fn from_raw(raw: u32) -> Result<Self, LoadError> {
@@ -852,6 +858,41 @@ pub(crate) fn symbol_text(symbols: &[u8], id: u32) -> Option<&str> {
     .ok()
 }
 
+/// Shares native host classification between feature discovery and binding verification.
+pub(crate) struct BindingHosts {
+    stack: [(usize, Option<u32>); MAX_TREE_DEPTH],
+    depth: usize,
+}
+impl BindingHosts {
+    /// Starts outside any node.
+    pub(crate) fn new() -> Self {
+        Self {
+            stack: [(0, None); MAX_TREE_DEPTH],
+            depth: 0,
+        }
+    }
+    /// Returns a host symbol only for native property records in preorder.
+    pub(crate) fn visit(
+        &mut self,
+        index: usize,
+        record: &RomTreeRecord<'_>,
+    ) -> Result<Option<u32>, LoadError> {
+        while self.depth > 0 && self.stack.get(self.depth - 1).ok_or(INVALID)?.0 <= index {
+            self.depth -= 1;
+        }
+        if record.tag == RomRecordTag::Node {
+            let host = (record.flags & ROM_NODE_COMPONENT == 0).then_some(record.symbol);
+            *self.stack.get_mut(self.depth).ok_or(INVALID)? = (record.end, host);
+            self.depth += 1;
+        } else if matches!(record.tag, RomRecordTag::Actual | RomRecordTag::Property)
+            && self.depth > 0
+        {
+            return Ok(self.stack.get(self.depth - 1).ok_or(INVALID)?.1);
+        }
+        Ok(None)
+    }
+}
+
 /// Cross-reference property bindings after the symbol and DAG sections have
 /// both been located. Replay the verified preorder using a bounded host stack.
 pub(crate) fn verify_template_bindings(
@@ -881,37 +922,22 @@ pub(crate) fn verify_template_bindings(
             .0;
         let mut tree = RomTree::new(&mut records, owner.binding_count)?;
         let mut wrapper = None;
-        let mut hosts = [(0usize, None); MAX_TREE_DEPTH];
-        let mut depth = 0;
+        let mut hosts = BindingHosts::new();
         for index in 0..tree.record_count() {
-            while depth > 0 && hosts.get(depth - 1).ok_or(INVALID)?.0 <= index {
-                depth -= 1;
-            }
             let r = tree.read_record()?;
-            if r.tag == RomRecordTag::WrapsClause && depth == 0 {
+            let host = hosts.visit(index, &r)?;
+            if r.tag == RomRecordTag::WrapsClause && hosts.depth == 0 {
                 wrapper = Some(string(r.symbol).ok_or(INVALID)?);
-                continue;
             }
-            if r.tag == RomRecordTag::Node {
-                let host = if r.flags & ROM_NODE_COMPONENT == 0 {
-                    Some(r.symbol)
-                } else {
-                    if depth == 0 && wrapper.is_some_and(|tag| BuiltinProp::Min.accepts_host(tag)) {
-                        let callee = u32::from_le_bytes(*r.payload.first().ok_or(INVALID)?);
-                        delegated.insert(u16::try_from(callee).map_err(|_| INVALID)?);
-                    }
-                    None
-                };
-                *hosts.get_mut(depth).ok_or(INVALID)? = (r.end, host);
-                depth += 1;
-                continue;
+            if r.tag == RomRecordTag::Node
+                && r.flags & ROM_NODE_COMPONENT != 0
+                && hosts.depth == 1
+                && wrapper.is_some_and(|tag| BuiltinProp::Min.accepts_host(tag))
+            {
+                let callee = u32::from_le_bytes(*r.payload.first().ok_or(INVALID)?);
+                delegated.insert(u16::try_from(callee).map_err(|_| INVALID)?);
             }
-            if !matches!(r.tag, RomRecordTag::Actual | RomRecordTag::Property) || depth == 0 {
-                continue;
-            }
-            let Some(host) = hosts.get(depth - 1).ok_or(INVALID)?.1 else {
-                continue;
-            };
+            let Some(host) = host else { continue };
             for &reference in r.refs {
                 let host = string(host).ok_or(INVALID)?;
                 let binding = SafeBytes(
@@ -959,7 +985,7 @@ pub(crate) fn verify_template_bindings(
                     .ok_or(INVALID)?;
                 // A delegated root's controller is resolved by the caller at mount.
                 if matches!(prop, BuiltinProp::Min | BuiltinProp::Max)
-                    && depth == 1
+                    && hosts.depth == 1
                     && wrapper.is_none()
                     && !prop.accepts_host(host)
                 {
@@ -967,8 +993,12 @@ pub(crate) fn verify_template_bindings(
                     if !prop.accepts_numeric_bound(ty) {
                         return Err(INVALID);
                     }
-                } else if !(prop.accepts_binding(host, wrapper.filter(|_| depth == 1), ty, ops)
-                    || tree.forwarded_actual(&r) && prop.accepts_forwarded_param(ty, ops))
+                } else if !(prop.accepts_binding(
+                    host,
+                    wrapper.filter(|_| hosts.depth == 1),
+                    ty,
+                    ops,
+                ) || tree.forwarded_actual(&r) && prop.accepts_forwarded_param(ty, ops))
                 {
                     return Err(INVALID);
                 }

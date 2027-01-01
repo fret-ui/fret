@@ -489,3 +489,18 @@ pub(crate) fn rule_blocks(b: &BodyHir, s: HirStmt) -> Vec<crate::hir::Block> {
         _ => Vec::new(),
     }
 }
+
+/// Omitted bounds and preference mean zero, fit and unbounded, respectively.
+pub(crate) fn size_clamp(
+    name: &str,
+    args: &[crate::hir::HirArg],
+) -> Option<[Option<crate::hir::ExprId>; 3]> {
+    use crate::hir::HirArg::Value;
+    Some(match (name, args) {
+        ("clamp", [Value(a), Value(b), Value(c)]) => [Some(*a), Some(*b), Some(*c)],
+        ("at_least", [Value(a), Value(b)]) => [Some(*a), Some(*b), None],
+        ("at_most", [Value(c)]) => [None, None, Some(*c)],
+        ("at_most", [Value(b), Value(c)]) => [None, Some(*b), Some(*c)],
+        _ => return None,
+    })
+}

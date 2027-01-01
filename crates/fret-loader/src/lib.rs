@@ -25,6 +25,8 @@ pub mod host_bus;
 /// ROM paint handles, image templates and text metric validation.
 pub mod ink_and_text;
 pub mod rom_abi;
+mod typography;
+pub use typography::*;
 pub mod schema;
 pub mod state_scope;
 pub mod theme_patch;
@@ -34,7 +36,7 @@ pub mod wire;
 
 pub use admission::*;
 pub use blake3::*;
-pub use choreography::resolve_choreography;
+pub use choreography::{choreography_slots, resolve_choreography};
 pub use container::*;
 pub use error::*;
 pub use expr_dag::*;

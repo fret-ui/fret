@@ -147,9 +147,9 @@ fn protected_in_high_contrast(prop: BuiltinProp) -> bool {
         | Margin | MarginX | MarginY | MarginStart | MarginEnd | MarginTop | MarginBottom
         | Inset | InsetStart | InsetEnd | InsetTop | InsetBottom | Len | Overscroll
         | ScrollBounce | SplitScope | SafeArea | EnsureVisibleKey | Wrap | Align | AlignX
-        | AlignY | Distribute | CrossStretch | Pad | Padding | PadX | PadY | PadStart | PadEnd
-        | PadTop | PadBottom | Gap | GapX | GapY | RowGap | ColumnGap | Dir | Axis | Reverse
-        | Cols | Rows | Dense | FitTolerance | MinLines => false,
+        | AlignY | Distribute | CrossStretch | Pad | PadX | PadY | PadStart | PadEnd | PadTop
+        | PadBottom | Gap | GapX | GapY | RowGap | ColumnGap | Dir | Axis | Reverse | Cols
+        | Rows | Dense | FitTolerance | MinLines => false,
         PixelSnap | Radius | CornerSmoothing | RadiusTopStart | RadiusTopEnd
         | RadiusBottomStart | RadiusBottomEnd | Fit | Sampling | Src | Image | Icon | Path
         | ViewBox | Texture | FallbackTexture | Uv | NineSlice | InsetScale | NineSliceX
@@ -3111,6 +3111,22 @@ impl<'a> Projection<'a> {
                 tree,
             );
         }
+        let mod_read = std::cell::Cell::new(false);
+        let mut metric_input;
+        let input = if matches!(
+            binding.key,
+            PropKey::Builtin(BuiltinProp::LineHeight | BuiltinProp::TextStyle)
+        ) && !input.mount.host.mods.is_empty()
+        {
+            metric_input = *input;
+            metric_input.mod_token_read = Some(&mod_read);
+            // A cached scalar has no token provenance. Re-evaluate the metric
+            // when overlays can supply a value in the current lexical scope.
+            metric_input.reuse_scroll_values = false;
+            &metric_input
+        } else {
+            input
+        };
         let evaluated = input.evaluate_style(bundle, binding.dag, tree, |value, tree| {
             if let Some(cache) = constant {
                 cache.literal.get_or_init(|| value.literal());

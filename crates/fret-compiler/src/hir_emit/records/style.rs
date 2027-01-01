@@ -111,6 +111,18 @@ impl Owner<'_, '_> {
         } else {
             None
         };
+        let label = if param.is_none()
+            && tag != Tag::CommandContext
+            && matches!(label, "offset_block" | "offset_inline")
+        {
+            let canonical = fret_loader::schema::BuiltinProp::from_name(label)
+                .ok_or(INVALID)?
+                .as_str();
+            self.rec_mut(r)?.name = Some(canonical.to_owned());
+            canonical
+        } else {
+            label
+        };
         let native = node
             .as_ref()
             .filter(|_| param.is_none())
@@ -134,6 +146,9 @@ impl Owner<'_, '_> {
             .map(|(name, _)| self.image.prelude(name))
             .transpose()?;
         let hint = param.or(expected).or_else(|| {
+            if tag == Tag::CommandContext {
+                return None;
+            }
             if let Some(native) = native {
                 match native {
                     NativeProperty::Exact(ty @ (TY_LENGTH_ID | TY_DURATION_ID)) => {
@@ -153,6 +168,11 @@ impl Owner<'_, '_> {
                 }
             }
         });
+        let hint = if param.is_none() && label == "line_height" {
+            None
+        } else {
+            hint
+        };
         // Direction keywords share spelling with state predicates.
         let hint = hint.or_else(|| {
             (label == "direction" || matches!(native, Some(NativeProperty::Keyword(_))))

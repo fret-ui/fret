@@ -1584,3 +1584,27 @@ export component App() {
         1,
     );
 }
+
+#[test]
+fn size_shorthands_preserve_fractional_axis_provenance() {
+    for (sizing, count) in [
+        ("at_most(320dp)", 1),
+        ("clamp(0dp,.fit,320dp)", 1),
+        ("at_least(24dp,80dp)", 0),
+        ("clamp(24dp,80dp,.unbounded)", 0),
+    ] {
+        let out = check(
+            &format!("export component App() {{ col {{ row(w:{sizing}) {{ col(w:1fr) }} }} }}"),
+            "",
+        );
+        assert!(out.fretb.is_some(), "{sizing} {:?}", out.diagnostics);
+        assert_eq!(
+            out.diagnostics
+                .iter()
+                .filter(|d| d.code == "unbounded_fr_in_intrinsic_flex")
+                .count(),
+            count,
+            "{sizing}"
+        );
+    }
+}

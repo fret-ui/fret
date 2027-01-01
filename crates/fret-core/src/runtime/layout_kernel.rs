@@ -163,8 +163,8 @@ pub enum AxisSizing {
         min: Length,
         /// Preferred value.
         value: Length,
-        /// Upper bound.
-        max: Length,
+        /// Optional upper bound.
+        max: Option<Length>,
     },
     /// Hugs the intrinsic content size.
     Fit,
@@ -272,6 +272,11 @@ pub fn single_cell_track(
 }
 
 impl AxisSizing {
+    /// Construct a CSS-ordered length clamp with an optional finite maximum.
+    pub fn length_clamp(min: Length, value: Length, max: Option<Length>) -> Self {
+        Self::Clamp { min, value, max }
+    }
+
     /// Select a track using the solver's supply proof, including ratio-locked axes.
     pub(crate) fn cell_track(self, external: bool, stretched: bool) -> &'static [TrackSize] {
         use AxisSizing::*;
@@ -287,7 +292,7 @@ impl AxisSizing {
         use AxisSizing::*;
         match self {
             Length(length) => [Some(length), None, None],
-            Clamp { min, value, max } => [Some(min), Some(value), Some(max)],
+            Clamp { min, value, max } => [Some(min), Some(value), max],
             BoundedFit { min, max } | ClampFr { min, max, .. } => [Some(min), max, None],
             ShrinkableFit { min } => [Some(min), None, None],
             Auto | Fit | Fr(_) | SplitLead | FlexFit(_) => [None; 3],
@@ -326,7 +331,11 @@ pub(crate) fn project_axis_to_taffy(
     let zero = LengthPercentageAuto::length(0.0);
     let (min, preferred, max) = match sizing {
         Length(length) => (auto, resolve_len(length), auto),
-        Clamp { min, value, max } => (resolve_len(min), resolve_len(value), resolve_len(max)),
+        Clamp { min, value, max } => (
+            resolve_len(min),
+            resolve_len(value),
+            max.map_or(auto, resolve_len),
+        ),
         BoundedFit { min, max } | ClampFr { min, max, .. } => (
             resolve_len(min),
             auto,
