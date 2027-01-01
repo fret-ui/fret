@@ -721,6 +721,32 @@ impl SharedGpuContext {
         }))
     }
 
+    /// Installs an application-created cache for subsequent pipeline compilation.
+    /// Returns false without calling the factory if the device lacks pipeline caching.
+    /// Create a fresh cache on the supplied device for each generation. The application
+    /// owns validation of persisted bytes and any backend-specific cache creation.
+    pub fn install_pipeline_cache(
+        &mut self,
+        create: impl FnOnce(&wgpu::Adapter, &wgpu::Device) -> wgpu::PipelineCache,
+    ) -> bool {
+        let Some(cache) = self
+            .renderer
+            .create_pipeline_cache(|device| create(&self.adapter, device))
+        else {
+            return false;
+        };
+        self.renderer
+            .set_pipeline_cache(Some(cache))
+            .expect("cache was created by this renderer");
+        true
+    }
+
+    /// Snapshots the attached cache after compilation, when supported by the backend.
+    /// Persist these opaque bytes in the application, scoped to the matching adapter and driver.
+    pub fn pipeline_cache_data(&self) -> Option<Vec<u8>> {
+        self.renderer.pipeline_cache()?.as_wgpu().get_data()
+    }
+
     /// Borrows the adapter used to check surface compatibility and capabilities.
     pub fn adapter(&self) -> &wgpu::Adapter {
         &self.adapter
@@ -837,6 +863,19 @@ mod error_scope_tests {
         fn submit_finished(&self) {
             self.0.fetch_add(4, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn unsupported_device_skips_cache_factory_and_export() {
+        let Some((instance, adapter)) = adapter() else {
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let config = SharedGpuConfig::new(instance, adapter, device, queue, Arc::default());
+        let mut gpu = SharedGpuContext::from_shared(&config).unwrap().unwrap();
+        assert!(!gpu.install_pipeline_cache(|_, _| panic!("feature not enabled")));
+        assert!(gpu.pipeline_cache_data().is_none());
     }
 
     #[test]

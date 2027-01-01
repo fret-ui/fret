@@ -687,6 +687,15 @@ impl NativeWindow {
     }
 
     pub(super) fn invalidate_display_refresh(&mut self) {
+        #[cfg(feature = "backend-wgpu")]
+        if matches!(
+            self.options.display_color,
+            crate::surface::DisplayColor::Hdr { .. }
+        ) && let Some(graphics) = &mut self.gpu
+        {
+            graphics.invalidate_configuration();
+            self.surface_dirty = true;
+        }
         #[cfg(any(
             feature = "backend-wgpu",
             all(feature = "backend-cpu", feature = "devtools")

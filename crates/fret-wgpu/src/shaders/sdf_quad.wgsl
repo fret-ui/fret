@@ -265,6 +265,7 @@ fn outer_shadow_mask(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>,
     return blurred_rounded_rect(caster_point, caster_size, caster_radii, shadow.z, exponent);
 }
 
+// --- stacked shadows ---
 fn inset_hole_mask(p: vec2<f32>, half_size: vec2<f32>, radii: FretRadii, elliptical: bool,
                    offset: vec2<f32>, spread: vec2<f32>, blur: f32, exponent: f32,
                    pixel_to_local: mat2x2<f32>) -> f32 {
@@ -330,6 +331,24 @@ fn quad_shadows(shadow_base: u32, packed: u32, p: vec2<f32>, size: vec2<f32>,
     return QuadShadows(outer, inset);
 }
 
+// --- single outer shadow ---
+fn single_outer_shadow(address: u32, p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>,
+                       flags: u32, pixel_to_local: mat2x2<f32>) -> vec4<f32> {
+    let color = fret_float_word(address);
+    if color.a <= 0.0 { return vec4<f32>(0.0); }
+    return color * outer_shadow_mask(p, size, radii, fret_float_word(address + 1u),
+                                     fret_corner_exponent(flags), pixel_to_local);
+}
+
+fn basic_color(shape: QuadContour, fill: vec4<f32>, padding_box: bool,
+               outer: vec4<f32>) -> vec4<f32> {
+    let border = select(src_over(shape.border, fill), shape.border, padding_box);
+    let band = max(shape.coverage - shape.inner_coverage, 0.0);
+    var color = fill * shape.inner_coverage + border * band;
+    color += outer * max(1.0 - color.a, 0.0);
+    return color;
+}
+
 // --- shadow quad ---
 @fragment
 fn fs_shadow(input: FretVertex) -> @location(0) vec4<f32> {
@@ -345,18 +364,77 @@ fn fs_shadow(input: FretVertex) -> @location(0) vec4<f32> {
     if clip == 0.0 { discard; }
     let fill = fret_premultiply(fret_float_word(word + 1u));
     let shape = quad_contour(refs.y, flags, half_size, p, pixel_to_local);
-    var shadows = QuadShadows(vec4<f32>(0.0), vec4<f32>(0.0));
+    var outer = vec4<f32>(0.0);
     if refs.z != 0u {
-        let base = fret_aux_record(refs.z);
-        shadows = quad_shadows(base + 2u, fret_instances[base + 1u].z, p, bounds.zw,
-                               shape, shape.inner_coverage, fret_corner_exponent(flags), pixel_to_local);
+        outer = single_outer_shadow(fret_aux_record(refs.z) + 2u, p, bounds.zw, shape.radii, flags, pixel_to_local);
     }
-    let band = max(shape.coverage - shape.inner_coverage, 0.0);
-    var color = src_over(shadows.inset, fill) * shape.inner_coverage + src_over(shape.border, fill) * band;
-    color += shadows.outer * max(1.0 - color.a, 0.0);
-    let faded = (color * clip) * style.z;
+    let faded = (basic_color(shape, fill, false, outer) * clip) * style.z;
     fret_discard_transparent(faded.a);
     return fret_dither_sdr(fret_target_color(faded), input.position.xy);
+}
+
+// --- gradient output ---
+// Hardware sRGB encoders can disagree by a code near half-byte boundaries.
+// For opaque gradients, resolve the dithered code before the attachment conversion.
+// Allow interpolation noise at a fully covered edge. Partial coverage stays linear
+// until blending completes.
+fn quad_output(faded: vec4<f32>, position: vec2<f32>, gradient: bool) -> vec4<f32> {
+    let color = fret_dither_sdr(fret_target_color(faded), position);
+    if gradient && color.a >= 0.99999 && (fret_globals.flags & FRET_DITHER_HARDWARE_SRGB) != 0u {
+        let encoded = round(fret_linear_to_srgb(color.rgb) * 255.0) / 255.0;
+        return vec4<f32>(fret_srgb_to_linear(encoded), color.a);
+    }
+    return color;
+}
+
+// --- basic decoration ---
+const PADDING_BOX_CLIP_FLAG: u32 = 2u;
+
+@fragment
+fn fs_decorated_basic(input: FretVertex) -> @location(0) vec4<f32> {
+    let word = input.instance;
+    let refs = fret_instances[word + 3u];
+    let style = fret_float_word(word + 2u);
+    let flags = bitcast<u32>(style.y);
+    let bounds = fret_float_word(word);
+    let half_size = bounds.zw * 0.5;
+    let p = input.point - bounds.xy - half_size;
+    let pixel_to_local = mat2x2<f32>(dpdx(p), dpdy(p));
+    let clip = fret_clip_coverage(input, refs.x);
+    var fill = fret_premultiply(fret_float_word(word + 1u));
+    var shape = quad_contour(refs.y, flags, half_size, p, pixel_to_local);
+    var outline = vec4<f32>(0.0);
+    var outer = vec4<f32>(0.0);
+    var padding_box = false;
+    var gradient = false;
+    if refs.z != 0u {
+        let base = fret_aux_record(refs.z);
+        let header = fret_instances[base + 1u];
+        let packed = header.z;
+        // A decoration with no paint bits is a solid inner outline. Its outer
+        // edge coincides with the contour, but its host clip can differ.
+        if packed == 0u {
+            let ink = fret_float_word(base) * fret_clip_coverage(input, refs.w);
+            let inside = sdf_coverage(shape.distance + bitcast<f32>(header.x), shape.aa);
+            let edges = vec3<f32>(shape.coverage, shape.inner_coverage, inside);
+            let weights = floor(edges * 1024.0 + 0.5) / 1024.0;
+            outline = ink * (weights.x - weights.z);
+            shape.coverage = weights.x - outline.a;
+            shape.inner_coverage = weights.y - ink.a * max(weights.y - weights.z, 0.0);
+        }
+        padding_box = (packed & PADDING_BOX_CLIP_FLAG) != 0u;
+        gradient = header.w != 0u;
+        if gradient {
+            let amount = fret_linear_position(fret_float_word(base + 2u), p, bounds.zw);
+            fill = fret_inline_color(base + 2u, (packed >> 8u) & 15u, (packed >> 12u) & 3u, amount);
+        }
+        if (packed & 4u) != 0u {
+            outer = single_outer_shadow(base + 2u + header.w, p, bounds.zw, shape.radii, flags, pixel_to_local);
+        }
+    }
+    let faded = (outline + basic_color(shape, fill, padding_box, outer) * clip) * style.z;
+    fret_discard_transparent(faded.a);
+    return quad_output(faded, input.position.xy, gradient);
 }
 
 // --- decorated quad ---
@@ -646,6 +724,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
     }
     var inner_weight = inner_coverage;
     var box_weight = coverage;
+    var gradient = false;
     var dash = 1.0;
     var padding_box = false;
     var ring = vec4<f32>(0.0);
@@ -660,7 +739,8 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         padding_box = (!dashed || gradient_border) && (packed & PADDING_BOX_CLIP_FLAG) != 0u;
         let kind = (packed >> 6u) & 3u;
         let stop_count = (packed >> 8u) & 15u;
-        if kind != 0u {
+        gradient = kind != 0u;
+        if gradient {
             fill = fret_gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
         }
         if dashed && coverage > inner_coverage {
@@ -708,7 +788,7 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
     // Fade the entire quad after blending its premultiplied paint layers.
     let faded = (ring + color * clip) * style.z;
     fret_discard_transparent(faded.a);
-    return fret_dither_sdr(fret_target_color(faded), input.position.xy);
+    return quad_output(faded, input.position.xy, gradient);
 }
 
 @fragment

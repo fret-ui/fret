@@ -351,9 +351,14 @@ fn uniform_only_settings_reuse_geometry_and_change_rendered_pixels() {
         height: 96.0,
         scale_factor: 1.0,
     };
+    let rebuilt = prepare(&mut renderer, &mut state, resized);
+    assert_eq!(rebuilt.quad_instances, first.quad_instances);
+    assert!(rebuilt.instance_upload_bytes < first.instance_upload_bytes);
     assert_eq!(
-        prepare(&mut renderer, &mut state, resized).instance_upload_bytes,
-        first.instance_upload_bytes
+        state.prepare_reuse_outcome(),
+        Some(fret_wgpu::PrepareReuseOutcome::Miss(
+            fret_wgpu::PrepareFallbackReason::SurfaceChanged
+        ))
     );
     assert_no_upload(prepare(&mut renderer, &mut state, resized));
 }

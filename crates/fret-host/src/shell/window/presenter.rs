@@ -155,6 +155,20 @@ impl SurfaceSchedule {
         }
     }
 
+    pub(super) fn resize(
+        &mut self,
+        pacing: &mut super::WindowPacing,
+        old: [u32; 2],
+        new: [u32; 2],
+    ) {
+        // A pending callback or timer already covers the new extent. Preserve its original
+        // deadline and any outstanding suboptimal/outdated configuration request.
+        if old.contains(&0) != new.contains(&0) {
+            pacing.reset();
+        }
+        self.configuration_rejected = false;
+    }
+
     fn wake(&mut self, now: Instant, mut request: impl FnMut()) -> Option<Instant> {
         if self.configuration_rejected {
             return None;
@@ -233,14 +247,14 @@ impl NativeWindow {
         if self.coordinates.pixels != pixels {
             #[cfg(target_os = "windows")]
             self.invalidate_ime_area();
-            self.coordinates.pixels = pixels;
-            self.extracted = None;
             #[cfg(feature = "backend-wgpu")]
             {
                 self.surface_dirty = true;
-                self.surface_schedule = SurfaceSchedule::default();
-                self.pacing.reset();
+                self.surface_schedule
+                    .resize(&mut self.pacing, self.coordinates.pixels, pixels);
             }
+            self.coordinates.pixels = pixels;
+            self.extracted = None;
             #[cfg(feature = "backend-cpu")]
             if let Some(cpu) = &mut self.cpu {
                 cpu.invalidate();
@@ -283,13 +297,17 @@ impl NativeWindow {
                 self.surface_dirty = true;
                 let size = self.window.surface_size();
                 if size.width == 0 || size.height == 0 {
+                    graphics.invalidate_configuration();
                     self.surface_schedule.reconfigure_at = None;
                     self.resize(size, None);
                     return Ok(false);
                 }
-                let result = graphics
-                    .reconfigure(gpu, size.into(), policy)
-                    .map(|ready| ready.then(|| configured_pixels(size, &graphics.config)));
+                let result = if self.surface_schedule.reconfigure_at.is_some() {
+                    graphics.reconfigure(gpu, size.into(), policy)
+                } else {
+                    graphics.resize(gpu, size.into(), policy)
+                }
+                .map(|ready| ready.then(|| configured_pixels(size, &graphics.config)));
                 let Some(pixels) = self.surface_schedule.finish_configuration(
                     result,
                     &mut self.gpu,

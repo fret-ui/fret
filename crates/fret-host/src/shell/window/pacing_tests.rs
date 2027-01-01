@@ -120,6 +120,29 @@ fn rested_redraw_and_early_followups_use_one_grid_edge_per_frame() {
 }
 
 #[test]
+fn extent_changes_keep_callback_timeout_and_scheduled_recovery() {
+    let start = Instant::now();
+    let mut pacing = pacing(start, true);
+    let mut schedule = presenter::SurfaceSchedule::default();
+    schedule.advance(crate::surface::SurfaceAcquireOutcome::Suboptimal, start);
+    pacing.request(start, || {});
+    let deadline = pacing.request_deadline().unwrap();
+    for width in 800..820 {
+        schedule.resize(&mut pacing, [width, 600], [width + 1, 600]);
+        pacing.request(start + Duration::from_millis(5), || {
+            panic!("duplicate redraw")
+        });
+        assert_eq!(pacing.request_deadline(), Some(deadline));
+        assert_eq!(schedule.reconfigure_at, Some(start));
+    }
+    pacing.timer_redraw();
+    assert!(pacing.admit_at(deadline - start));
+    pacing.request(deadline, || {});
+    schedule.resize(&mut pacing, [820, 600], [0, 0]);
+    assert_eq!(pacing.request_deadline(), None);
+}
+
+#[test]
 fn missing_callbacks_escape_and_visibility_can_restart_pacing() {
     let start = Instant::now();
     let mut pacing = pacing(start, true);

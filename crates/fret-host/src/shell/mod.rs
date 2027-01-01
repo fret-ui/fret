@@ -2581,6 +2581,7 @@ struct StartupPhases {
     backend: Option<String>,
     adapter: Option<String>,
     dx12_compiler: Option<String>,
+    cache_attached: bool,
     shader_module: std::time::Duration,
     pipeline_work: std::time::Duration,
     pipeline_wall: std::time::Duration,
@@ -2651,7 +2652,7 @@ impl StartupTrace {
                 "first_layout_ms={:.3} first_prepare_ms={:.3} first_submit_ms={:.3} total_to_present_ms={:.3} ",
                 "shader_module_ms={:.3} pipeline_ms={:.3} pipeline_work_ms={:.3} pipeline_wall_ms={:.3} geometry_ms={:.3} glyph_ms={:.3} upload_ms={:.3} ",
                 "prepare_other_ms={:.3} shader_module_count={} pipeline_count={} target_format={} ",
-                "backend={} adapter={:?} WGPU_DX12_COMPILER={:?}"
+                "backend={} adapter={:?} WGPU_DX12_COMPILER={:?} cache_attached={}"
             ),
             ms(p.instance),
             ms(p.window),
@@ -2680,6 +2681,7 @@ impl StartupTrace {
             p.backend.as_deref().unwrap_or("none"),
             p.adapter.as_deref().unwrap_or("none"),
             p.dx12_compiler.as_deref().unwrap_or("unset"),
+            p.cache_attached,
         );
     }
 }
@@ -2837,6 +2839,8 @@ records! {
         gpu_wake: Option<crate::surface::DeviceWakeSubscription>,
         #[cfg(feature = "backend-wgpu")]
         gpu_warmup: Option<Box<gpu::GpuWarmup>>,
+        #[cfg(feature = "backend-wgpu")]
+        pipeline_cache_factory: Option<Box<gpu::PipelineCacheFactory>>,
         #[cfg(feature = "backend-wgpu")]
         resume_warmup: bool,
         rendering: crate::surface::SurfaceRuntime,
@@ -3237,6 +3241,8 @@ impl HostSession {
                 gpu_wake: None,
                 #[cfg(feature = "backend-wgpu")]
                 gpu_warmup,
+                #[cfg(feature = "backend-wgpu")]
+                pipeline_cache_factory: None,
                 #[cfg(feature = "backend-wgpu")]
                 resume_warmup: false,
                 proxy: None,

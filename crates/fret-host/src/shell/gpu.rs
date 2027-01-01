@@ -160,7 +160,25 @@ fn observe_gpu(
     })))
 }
 
+pub(super) type PipelineCacheFactory = dyn Fn(&wgpu::Adapter, &wgpu::Device) -> wgpu::PipelineCache;
+
 impl HostSession {
+    /// Opts into a device-local pipeline cache at startup and on every GPU rebuild.
+    /// The factory runs on the host thread only for devices with PIPELINE_CACHE enabled.
+    /// Create the cache on the supplied device. Retain a clone to call get_data() after
+    /// compilation or use [SharedGpuContext::pipeline_cache_data] from a GPU callback.
+    #[must_use]
+    pub fn with_pipeline_cache(
+        mut self,
+        create: impl Fn(&wgpu::Adapter, &wgpu::Device) -> wgpu::PipelineCache + 'static,
+    ) -> Self {
+        if let Some(gpu) = &mut self.rendering.gpu {
+            gpu.install_pipeline_cache(&create);
+        }
+        self.pipeline_cache_factory = Some(Box::new(create));
+        self
+    }
+
     pub(super) fn prefers_hardware_gpu(&self) -> bool {
         cfg!(feature = "backend-cpu")
             && self.config.backend == HostBackend::Auto
@@ -214,8 +232,11 @@ impl HostSession {
         }
         let prefer_hardware = self.prefers_hardware_gpu();
         if self.rendering.ensure_gpu(surface, prefer_hardware)?
-            && let Some(gpu) = &self.rendering.gpu
+            && let Some(gpu) = &mut self.rendering.gpu
         {
+            if let Some(create) = &self.pipeline_cache_factory {
+                gpu.install_pipeline_cache(create);
+            }
             if let Some(trace) = &self.driver.startup {
                 trace.identify_gpu(&gpu.adapter);
             }
@@ -375,6 +396,9 @@ impl HostSession {
             return Err(gpu_error("replacement GPU ownership is unavailable"));
         };
         self.rendering.recovery_observer = Some(Arc::clone(&gpu.errors));
+        if let Some(create) = &self.pipeline_cache_factory {
+            gpu.install_pipeline_cache(create);
+        }
         let windows = surfaces
             .into_iter()
             .map(|(id, size, surface, policy)| {

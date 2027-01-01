@@ -256,7 +256,11 @@ impl HostSession {
                 .start_gpu_window(&handle)?
                 .ok_or_else(|| gpu_error("GPU startup surface unavailable"))?;
             if candidate.adapter.is_surface_supported(&surface) {
-                self.install_gpu(*candidate);
+                let mut gpu = *candidate;
+                if let Some(create) = &self.pipeline_cache_factory {
+                    gpu.install_pipeline_cache(create);
+                }
+                self.install_gpu(gpu);
             } else {
                 drop(candidate);
                 self.request_surface_gpu(&surface)?;

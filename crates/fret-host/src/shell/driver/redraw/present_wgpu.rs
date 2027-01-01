@@ -618,6 +618,9 @@ impl<A: HostApp> Driver<A> {
         }
         window.window.pre_present_notify();
         gpu.queue.present(frame);
+        if let Some(trace) = &host.driver.startup {
+            trace.phases().cache_attached = gpu.renderer.pipeline_cache().is_some();
+        }
         gpu.submissions.note_presented();
         window.texture_revision = host.rendering.uploads.revision();
         let presented_at = Instant::now();
@@ -809,6 +812,9 @@ impl<A: HostApp> Driver<A> {
             }
             window.window.pre_present_notify();
             gpu.queue.present(frame);
+            if let Some(trace) = &host.driver.startup {
+                trace.phases().cache_attached = gpu.renderer.pipeline_cache().is_some();
+            }
             gpu.submissions.note_presented();
             window.texture_revision = host.rendering.uploads.revision();
             let presented_at = Instant::now();

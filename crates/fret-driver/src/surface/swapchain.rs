@@ -22,7 +22,7 @@ pub enum DisplayColor {
 }
 
 /// Window presentation preferences resolved against surface and display capabilities.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct GpuOptions {
     /// Linear background color before target encoding and alpha premultiplication.
@@ -64,7 +64,7 @@ impl Default for GpuOptions {
 }
 
 /// Native presentation settings and a low-latency swapchain hint.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct SwapchainPolicy {
     /// Color, transparency, clearing, and presentation preferences for this swapchain.
@@ -326,6 +326,65 @@ mod tests {
             present_modes: vec![PresentMode::Fifo],
             alpha_modes: vec![Alpha::PreMultiplied],
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn extent_only_resize_skips_coalesced_extents_and_refreshes_on_invalidation() {
+        let policy = SwapchainPolicy::default();
+        let (config, _) = calibrated_configuration(
+            &capabilities(),
+            [4096, 600],
+            4096,
+            policy,
+            &Default::default(),
+        )
+        .unwrap();
+        let calibration = SurfaceCalibration {
+            white: 1.5,
+            headroom: Some(3.),
+        };
+        let cached = Some((policy, calibration));
+        let resize = |size| {
+            resize_configuration(&config, size, 4096, policy, cached, || {
+                panic!("extent-only capability query")
+            })
+            .unwrap()
+        };
+        for size in [[4096, 600], [8192, 600]] {
+            assert!(resize(size).is_none());
+        }
+        let (grown, retained) = resize([4096, 640]).unwrap();
+        assert_eq!(retained, calibration);
+        assert_eq!(
+            grown,
+            wgpu::SurfaceConfiguration {
+                height: 640,
+                ..config.clone()
+            }
+        );
+        let mut hdr = policy;
+        hdr.options.color = DisplayColor::Hdr {
+            paper_white_nits: None,
+        };
+        let mut transparent = policy;
+        transparent.options.transparent = true;
+        let mut immediate = policy;
+        immediate.options.present_mode = PresentMode::Immediate;
+        for (next, cache) in [
+            (policy, None),
+            (hdr, cached),
+            (transparent, cached),
+            (immediate, cached),
+            (SwapchainPolicy::transient(policy.options), cached),
+        ] {
+            let refreshed = resize_configuration(&config, [4096, 600], 4096, next, cache, || {
+                Ok((config.clone(), SurfaceCalibration::SDR))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(refreshed.1, SurfaceCalibration::SDR);
         }
     }
 
@@ -648,6 +707,34 @@ pub struct WindowGpu {
     pub clear_color: wgpu::Color,
     /// Linear scale applied to SDR reference white on this target.
     pub paper_white: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    resize_cache: Option<(SwapchainPolicy, SurfaceCalibration)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resize_configuration(
+    current: &wgpu::SurfaceConfiguration,
+    size: [u32; 2],
+    limit: u32,
+    policy: SwapchainPolicy,
+    cached: Option<(SwapchainPolicy, SurfaceCalibration)>,
+    select: impl FnOnce() -> Result<(wgpu::SurfaceConfiguration, SurfaceCalibration), GpuError>,
+) -> Result<Option<(wgpu::SurfaceConfiguration, SurfaceCalibration)>, GpuError> {
+    let Some((_, calibration)) = cached.filter(|(old, _)| *old == policy) else {
+        return select().map(Some);
+    };
+    let [width, height] = size.map(|axis| axis.min(limit).max(1));
+    if [width, height] == [current.width, current.height] {
+        return Ok(None);
+    }
+    Ok(Some((
+        wgpu::SurfaceConfiguration {
+            width,
+            height,
+            ..current.clone()
+        },
+        calibration,
+    )))
 }
 
 impl WindowGpu {
@@ -665,7 +752,43 @@ impl WindowGpu {
         size: [u32; 2],
         policy: SwapchainPolicy,
     ) -> Result<bool, GpuError> {
-        let (config, calibration) = select_configuration(&self.surface, gpu, size, policy)?;
+        self.invalidate_configuration();
+        self.resize(gpu, size, policy)
+    }
+
+    /// Forces fresh capability and display calibration queries on the next resize.
+    /// Call this when the window changes displays or the presentation environment changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn invalidate_configuration(&mut self) {
+        self.resize_cache = None;
+    }
+
+    /// Applies a coalesced extent change, retaining a compatible presentation configuration.
+    /// Use [Self::reconfigure] for outdated or suboptimal surfaces, even at the same extent.
+    /// Returns false on device loss.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resize(
+        &mut self,
+        gpu: &SharedGpuContext,
+        size: [u32; 2],
+        policy: SwapchainPolicy,
+    ) -> Result<bool, GpuError> {
+        if gpu.errors.is_lost() {
+            return Ok(false);
+        }
+        let Some((config, calibration)) = resize_configuration(
+            &self.config,
+            size,
+            gpu.device.limits().max_texture_dimension_2d,
+            policy,
+            self.resize_cache,
+            || select_configuration(&self.surface, gpu, size, policy),
+        )?
+        else {
+            return Ok(true);
+        };
+        // A failed configure can leave the backend without the old swapchain.
+        self.invalidate_configuration();
         if !pollster::block_on(checked_surface_configuration(
             &gpu.device,
             &gpu.errors,
@@ -694,6 +817,7 @@ impl WindowGpu {
         );
         self.paper_white = calibration.white;
         self.config = config;
+        self.resize_cache = Some((policy, calibration));
         Ok(true)
     }
 
@@ -860,6 +984,8 @@ impl WindowGpu {
             config,
             clear_color,
             paper_white: calibration.white,
+            #[cfg(not(target_arch = "wasm32"))]
+            resize_cache: Some((policy, calibration)),
         }
     }
 }
