@@ -89,6 +89,11 @@ impl ScrollMode {
         }
     }
 
+    pub(super) fn reverses_wheel(self, offset: f64, delta: f32) -> bool {
+        matches!(self, Self::Wheel { target, velocity }
+            if (target - offset) * f64::from(delta) < 0.0 || velocity * delta < 0.0)
+    }
+
     pub(super) fn wheel_to(self, target: f64) -> Self {
         let velocity = match self {
             Self::Wheel { velocity, .. } => velocity,

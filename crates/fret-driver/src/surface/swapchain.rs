@@ -651,6 +651,11 @@ pub struct WindowGpu {
 }
 
 impl WindowGpu {
+    /// Target of the native UI pass, before any final SDR presentation blit.
+    pub fn composition_target(&self) -> fret_wgpu::PassTargetKey {
+        fret_wgpu::PassTargetKey::new(self.pass.sdr_surface_format().unwrap_or(self.config.format))
+    }
+
     /// Reconfigures a native swapchain after all acquired textures have been released.
     /// Publishes the new configuration and calibration only after validation succeeds.
     #[cfg(not(target_arch = "wasm32"))]

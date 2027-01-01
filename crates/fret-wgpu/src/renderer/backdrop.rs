@@ -1250,7 +1250,11 @@ impl BackdropPipelines {
                 blend: None,
                 constants: &[],
             }
-            .build(device, renderer.raw_pipeline_cache())
+            .build(
+                device,
+                renderer.raw_pipeline_cache(),
+                renderer.startup.as_deref(),
+            )
         };
         let (copy, reduce, gaussian) = (
             post(debug_labels::PIPELINE_BACKDROP_SEED, "fs_scene_copy"),
@@ -1276,7 +1280,11 @@ impl BackdropPipelines {
                 blend: None,
                 constants: &[],
             }
-            .build(device, renderer.raw_pipeline_cache()),
+            .build(
+                device,
+                renderer.raw_pipeline_cache(),
+                renderer.startup.as_deref(),
+            ),
             layout,
             scene_textures,
             scene_mask_textures,
@@ -1413,7 +1421,7 @@ impl WgpuUiRenderer {
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     constants: &[],
                 }
-                .build(&self.device, cache),
+                .build(&self.device, cache, self.startup.as_deref()),
             );
         }
         let scene_layout = || {
@@ -1439,7 +1447,7 @@ impl WgpuUiRenderer {
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     constants: color_matrix_constants(true),
                 }
-                .build(&self.device, cache),
+                .build(&self.device, cache, self.startup.as_deref()),
             );
         }
         for (variant, needed) in scene_masks.into_iter().enumerate() {
@@ -1460,7 +1468,7 @@ impl WgpuUiRenderer {
                         blend: None,
                         constants: color_matrix_constants(filtered),
                     }
-                    .build(&self.device, cache),
+                    .build(&self.device, cache, self.startup.as_deref()),
                     second: None,
                 });
                 continue;
@@ -1490,7 +1498,7 @@ impl WgpuUiRenderer {
                     }),
                     constants: color_matrix_constants(filtered),
                 }
-                .build(&self.device, cache),
+                .build(&self.device, cache, self.startup.as_deref()),
                 second: Some(
                     RenderPipelineSpec {
                         label: debug_labels::PIPELINE_BACKDROP_DST_IN_UNDERLAY,
@@ -1509,7 +1517,7 @@ impl WgpuUiRenderer {
                         }),
                         constants: color_matrix_constants(filtered),
                     }
-                    .build(&self.device, cache),
+                    .build(&self.device, cache, self.startup.as_deref()),
                 ),
             });
         }
@@ -1560,7 +1568,7 @@ impl WgpuUiRenderer {
                         blend: Some(blend),
                         constants: &[],
                     }
-                    .build(&self.device, cache)
+                    .build(&self.device, cache, self.startup.as_deref())
                 };
                 // The live attachment can contain slots absent from the captured prefix.
                 let [coverage, source] = BackdropPipelines::COMPOSITE_STAGES;

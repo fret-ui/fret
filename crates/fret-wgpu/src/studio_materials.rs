@@ -67,49 +67,67 @@ pub fn register_quad_material(
         wgpu::TextureFormat::Rgba16Float,
         wgpu::TextureFormat::Rgb10a2Unorm,
     ];
-    let missing: Vec<_> = FORMATS
-        .into_iter()
-        .filter(|&format| {
-            let target = PassTargetKey::new(format);
-            renderer.validate_target(target).is_ok()
-                && !renderer.has_material_for_target(name, target)
-        })
-        .collect();
-    if missing.is_empty() {
-        return renderer.material_id(name);
-    }
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
-        source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{wgsl}").into()),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(crate::debug_labels::PIPELINE_LAYOUT_QUAD_MATERIAL),
-        bind_group_layouts: &[Some(renderer.material_layout())],
-        immediate_size: 0,
-    });
+    register_targets(
+        device,
+        renderer,
+        name,
+        wgsl,
+        FORMATS.map(PassTargetKey::new),
+    )
+}
+
+fn register_targets(
+    device: &wgpu::Device,
+    renderer: &mut WgpuUiRenderer,
+    name: &str,
+    wgsl: &str,
+    targets: impl IntoIterator<Item = PassTargetKey>,
+) -> Option<MaterialId> {
     let mut id = renderer.material_id(name);
-    for format in missing {
+    let mut resources = None;
+    for target in targets {
+        if renderer.has_material_for_target(name, target)
+            || renderer.validate_target(target).is_err()
+        {
+            continue;
+        }
+        let (shader, layout) = resources.get_or_insert_with(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(crate::debug_labels::SHADER_QUAD_MATERIAL),
+                source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{wgsl}").into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(crate::debug_labels::PIPELINE_LAYOUT_QUAD_MATERIAL),
+                bind_group_layouts: &[Some(renderer.material_layout())],
+                immediate_size: 0,
+            });
+            (shader, layout)
+        });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(crate::debug_labels::PIPELINE_QUAD_MATERIAL),
-            layout: Some(&layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: target.cull_mode(),
                 ..Default::default()
             },
-            depth_stencil: None,
-            multisample: Default::default(),
+            depth_stencil: target.depth_stencil(),
+            multisample: wgpu::MultisampleState {
+                count: target.sample_count(),
+                ..Default::default()
+            },
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: target.color_format(),
                     blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -119,7 +137,7 @@ pub fn register_quad_material(
         });
         let registered = renderer.register_material(
             name,
-            MaterialDesc::new(PassTargetKey::new(format), pipeline)
+            MaterialDesc::new(target, pipeline)
                 .with_shader_clipping(true)
                 .with_batching(true),
         );
@@ -136,6 +154,19 @@ pub fn register_studio_materials(
     renderer: &mut WgpuUiRenderer,
 ) -> MaterialId {
     register_quad_material(device, renderer, SV_MATERIAL, COLOR_SHADER).unwrap_or(MaterialId(0))
+}
+
+/// Registers the picker only for this composition target, reusing the shared material ID.
+/// Returns the null ID when the target is unsupported.
+pub fn register_studio_materials_for_target(
+    device: &wgpu::Device,
+    renderer: &mut WgpuUiRenderer,
+    target: PassTargetKey,
+) -> MaterialId {
+    if renderer.validate_target(target).is_err() {
+        return MaterialId(0);
+    }
+    register_targets(device, renderer, SV_MATERIAL, COLOR_SHADER, [target]).unwrap_or(MaterialId(0))
 }
 
 const COLOR_SHADER: &str = r"
@@ -305,7 +336,19 @@ fn studio_materials_prepare_hdr_draws_and_preserve_checkerboard_edge_parity() {
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
-    let material = register_studio_materials(&device, &mut renderer);
+    let target = PassTargetKey::new(wgpu::TextureFormat::Bgra8UnormSrgb);
+    let material = register_studio_materials_for_target(&device, &mut renderer, target);
+    assert_ne!(material, MaterialId(0));
+    assert_eq!(
+        register_studio_materials_for_target(&device, &mut renderer, target),
+        material
+    );
+    assert!(renderer.has_material_for_target(SV_MATERIAL, target));
+    assert!(!renderer.has_material_for_target(
+        SV_MATERIAL,
+        PassTargetKey::new(wgpu::TextureFormat::Rgba16Float)
+    ));
+    assert_eq!(register_studio_materials(&device, &mut renderer), material);
     assert_eq!(register_studio_materials(&device, &mut renderer), material);
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();

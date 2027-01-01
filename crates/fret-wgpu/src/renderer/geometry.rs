@@ -726,6 +726,8 @@ impl WgpuUiRenderer {
                         }
                         continue;
                     };
+                    let _glyph =
+                        super::prepare_span(self.startup.as_deref(), crate::PrepareStage::Glyph);
                     let raw_source = source;
                     let source = resolve_glyph_run(list, source)?;
                     let run = next_run(&mut runs, cmd_index);

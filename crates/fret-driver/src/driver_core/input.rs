@@ -43,6 +43,7 @@ pub struct DriverInput<'a> {
     event: &'a InputEvent,
     origin: InputOrigin,
     scroll: Option<NativeScroll>,
+    wheel_glide: bool,
     pointer: (Option<InputDeviceId>, Option<PhysicalPress>),
 }
 
@@ -53,6 +54,7 @@ impl<'a> DriverInput<'a> {
             event,
             origin,
             scroll: None,
+            wheel_glide: false,
             pointer: (None, None),
         }
     }
@@ -60,6 +62,12 @@ impl<'a> DriverInput<'a> {
     /// Attaches the native scroll sequence for this event, when available.
     pub fn with_scroll(mut self, scroll: Option<NativeScroll>) -> Self {
         self.scroll = scroll;
+        self
+    }
+
+    /// Enables animation for discrete, unhandled native wheel ticks only.
+    pub fn with_wheel_glide(mut self, enabled: bool) -> Self {
+        self.wheel_glide = enabled;
         self
     }
 
@@ -111,6 +119,7 @@ pub fn dispatch_cleanup(
         event,
         origin,
         scroll,
+        wheel_glide: _,
         pointer: (device, press),
     } = input;
     // Cleanup has no controller callback to complete a deferred handoff.
@@ -237,6 +246,7 @@ pub fn dispatch_input_with_files(
         event,
         origin,
         scroll,
+        wheel_glide,
         pointer,
     }: DriverInput<'_>,
     files: &[fret_core::input::FileMetadata],
@@ -268,11 +278,12 @@ pub fn dispatch_input_with_files(
                 handle,
             )
         } else {
-            tree.dispatch_discrete_scroll_with(
+            tree.dispatch_discrete_scroll_with_glide(
                 root,
                 scroll.sample,
                 scroll.modifiers,
                 Default::default(),
+                wheel_glide && origin == InputOrigin::Real,
                 handle,
             )
         };
@@ -391,6 +402,7 @@ export component Main() {
                     event: &event,
                     origin: InputOrigin::Real,
                     scroll: None,
+                    wheel_glide: false,
                     pointer: (None, None),
                 },
                 |_| Some("９８-７６５４".into()),
@@ -471,6 +483,7 @@ export component Main() {
                     event,
                     origin: InputOrigin::Real,
                     scroll: None,
+                    wheel_glide: false,
                     pointer,
                 },
                 |_| None,
@@ -598,6 +611,7 @@ export component Main() {
                 event: &InputEvent::PointerCancel { id },
                 origin: InputOrigin::Real,
                 scroll: None,
+                wheel_glide: false,
                 pointer,
             },
             seat,
@@ -663,6 +677,7 @@ export component Main() {
                 event: &blur,
                 origin: InputOrigin::Real,
                 scroll: None,
+                wheel_glide: false,
                 pointer: (None, None),
             },
             seat,

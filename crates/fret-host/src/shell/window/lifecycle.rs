@@ -76,6 +76,12 @@ pub(in crate::session) fn window_attributes(config: &HostConfig) -> WindowAttrib
     attributes
 }
 
+#[cfg(feature = "backend-wgpu")]
+enum PendingGpu {
+    Worker(Box<super::super::gpu::GpuWarmup>),
+    Synchronous(wgpu::Surface<'static>),
+}
+
 impl HostSession {
     #[cfg(feature = "system-fonts")]
     pub(in crate::session) fn update_font_density(&mut self, id: HostWindowId, scale: f32) {
@@ -115,11 +121,18 @@ impl HostSession {
         let window = self.open_cpu_window(event_loop, attributes, options)?;
         #[cfg(not(feature = "backend-cpu"))]
         let window = {
-            let window = self.create_native_window(event_loop, attributes, options)?;
+            #[cfg(not(feature = "backend-wgpu"))]
+            let (window, ()) =
+                self.create_native_window(event_loop, attributes, options, |_, _| ())?;
             #[cfg(feature = "backend-wgpu")]
             let window = {
-                let mut window = window;
-                self.open_gpu_window(&mut window)?;
+                let (mut window, pending) = self.create_native_window(
+                    event_loop,
+                    attributes,
+                    options,
+                    Self::start_gpu_window,
+                )?;
+                self.open_gpu_window(&mut window, pending?)?;
                 window
             };
             window
@@ -141,12 +154,13 @@ impl HostSession {
         Ok(())
     }
 
-    fn create_native_window(
-        &self,
+    fn create_native_window<T>(
+        &mut self,
         event_loop: &dyn ActiveEventLoop,
         attributes: WindowAttributes,
         options: WindowOptions,
-    ) -> Result<NativeWindow, HostError> {
+        start_backend: impl FnOnce(&mut Self, &Arc<dyn Window>) -> T,
+    ) -> Result<(NativeWindow, T), HostError> {
         #[cfg(feature = "backend-wgpu")]
         let options = {
             let mut options = options;
@@ -168,6 +182,13 @@ impl HostSession {
         let window: Arc<dyn Window> = event_loop
             .create_window(attributes.with_theme(options.theme))?
             .into();
+        if let (Some(trace), Some(start)) = (&self.driver.startup, start) {
+            trace.phases().window += start.elapsed();
+        }
+        // Keep surface creation on the native thread. The owned device request
+        // overlaps AccessKit, IME, platform preferences, pacing and font setup.
+        let pending = start_backend(self, &window);
+        let start = self.driver.startup.as_ref().map(|_| Instant::now());
         if options.theme.is_some() {
             window.set_theme(options.theme);
         }
@@ -186,35 +207,57 @@ impl HostSession {
             self.text
                 .select_initial_density(window.coordinates.dpi() as f32);
         }
-        Ok(window)
+        Ok((window, pending))
     }
 
     #[cfg(feature = "backend-wgpu")]
-    fn open_gpu_window(&mut self, window: &mut NativeWindow) -> Result<(), HostError> {
-        // The popup route is attached after native creation. Attach later windows on
-        // their first redraw, when their presentation policy is known.
-        if self.rendering.gpu.is_some() {
-            return Ok(());
-        }
-        if let Some(instance) = &self.rendering.instance
-            && self.lost_gpu().is_none()
+    fn start_gpu_window(
+        &mut self,
+        window: &Arc<dyn Window>,
+    ) -> Result<Option<PendingGpu>, HostError> {
+        // Later windows attach on first redraw once their popup policy is known.
+        if self.rendering.gpu.is_some() || self.rendering.gpu_suspended || self.lost_gpu().is_some()
         {
+            return Ok(None);
+        }
+        self.receive_instance()?;
+        let Some(instance) = &self.rendering.instance else {
+            return Ok(None);
+        };
+        let start = self.driver.startup.as_ref().map(|_| Instant::now());
+        let surface = crate::surface::create_surface(instance, Arc::clone(window))?;
+        if let (Some(trace), Some(start)) = (&self.driver.startup, start) {
+            trace.phases().surface += start.elapsed();
+            self.rendering.observe_gpu_startup(trace.clone());
+        }
+        Ok(Some(if let Some(mut warmup) = self.gpu_warmup.take() {
+            warmup.request(surface)?;
+            PendingGpu::Worker(warmup)
+        } else {
+            PendingGpu::Synchronous(surface)
+        }))
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    fn open_gpu_window(
+        &mut self,
+        window: &mut NativeWindow,
+        pending: Option<PendingGpu>,
+    ) -> Result<(), HostError> {
+        if let Some(pending) = pending {
             let trace = self.driver.startup.clone();
-            let start = trace.as_ref().map(|_| Instant::now());
-            let surface = crate::surface::create_surface(instance, Arc::clone(&window.window))?;
-            let device_start = trace.as_ref().zip(start).map(|(trace, start)| {
-                trace.phases().surface += start.elapsed();
-                self.rendering.observe_gpu_startup(trace.clone());
-                Instant::now()
-            });
-            self.ensure_gpu(Some(&surface))?;
-            let configure_start = trace.as_ref().zip(device_start).map(|(trace, start)| {
-                let mut phases = trace.phases();
-                let renderer = phases.renderer_start.take().unwrap_or_else(Instant::now);
-                phases.adapter_device += renderer.saturating_duration_since(start);
-                phases.renderer += renderer.elapsed();
-                Instant::now()
-            });
+            let surface = match pending {
+                PendingGpu::Worker(warmup) => self.finish_gpu_warmup(&warmup)?,
+                PendingGpu::Synchronous(surface) => {
+                    let start = trace.as_ref().map(|_| Instant::now());
+                    self.ensure_gpu(Some(&surface))?;
+                    if let (Some(trace), Some(start)) = (&trace, start) {
+                        trace.device_finished(start);
+                    }
+                    surface
+                }
+            };
+            let configure_start = trace.as_ref().map(|_| Instant::now());
             let size = window.inner_size;
             if let Some(gpu) = &self.rendering.gpu {
                 let result = WindowGpu::new_with_policy(
@@ -251,8 +294,13 @@ impl HostSession {
         if self.config.backend == HostBackend::Cpu || self.rendering.cpu.is_some() {
             return self.open_cpu_window(event_loop, attributes, options);
         }
-        let mut window = self.create_native_window(event_loop, attributes.clone(), options)?;
-        match self.open_gpu_window(&mut window) {
+        let (mut window, pending) = self.create_native_window(
+            event_loop,
+            attributes.clone(),
+            options,
+            Self::start_gpu_window,
+        )?;
+        match pending.and_then(|pending| self.open_gpu_window(&mut window, pending)) {
             Err(error) if self.windows.is_empty() && self.prefers_hardware_gpu() => {
                 // Release the GPU's window surface before initializing software presentation.
                 drop(window);
@@ -274,8 +322,12 @@ impl HostSession {
         attributes: WindowAttributes,
         options: WindowOptions,
     ) -> Result<NativeWindow, HostError> {
-        let mut window =
-            self.create_native_window(event_loop, attributes.with_transparent(false), options)?;
+        let (mut window, ()) = self.create_native_window(
+            event_loop,
+            attributes.with_transparent(false),
+            options,
+            |_, _| (),
+        )?;
         let display = match &mut self.cpu_display {
             Some(display) => display,
             slot => slot.insert(

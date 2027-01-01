@@ -492,16 +492,7 @@ pub struct SharedGpuContext {
     textures: GpuTextureCache,
 }
 
-/// Optional synchronous notifications for measuring native GPU startup in the host.
-/// Callbacks run on the calling thread and must not re-enter the runtime.
-pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe {
-    /// The device is available and renderer construction is about to begin.
-    fn renderer_started(&self);
-    /// The first window command buffer is ready for queue submission.
-    fn submit_started(&self);
-    /// The first window queue submission has returned.
-    fn submit_finished(&self);
-}
+pub use fret_wgpu::GpuStartupObserver;
 
 /// Submission state shared by the windows using one context.
 #[derive(Debug, Default)]
@@ -517,6 +508,11 @@ fn window_submissions_remain_unwind_safe() {
 }
 
 impl WindowSubmissions {
+    /// Borrows the startup observer until the first submission consumes it.
+    pub fn startup_observer(&self) -> Option<&Arc<dyn GpuStartupObserver>> {
+        self.startup.as_ref()
+    }
+
     /// Submits a completed frame to the device's queue and returns its submission index.
     pub fn submit(
         &mut self,
@@ -595,7 +591,8 @@ impl SharedGpuContext {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn request_observed(
+    /// Requests a compatible native device with optional host startup notifications.
+    pub fn request_observed(
         instance: &wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
         requirements: &GpuRequirements,

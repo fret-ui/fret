@@ -170,6 +170,73 @@ fn virtual_list() -> (
 }
 
 #[test]
+fn native_wheel_glides_reverses_and_stops_requesting_frames() {
+    use crate::driver_core::NativeScroll;
+    use fret_core::{
+        InputDeviceId, InputOrigin, PhysicalSequenceId, ScrollPhase, ScrollSample, ScrollSourceId,
+    };
+    for reduced in [false, true] {
+        let (mut ui, mut app, mut input, viewport) = virtual_list();
+        ui.tree.set_reduced_motion(reduced);
+        let mut text = TextLayoutCache::new();
+        input.delta_seconds = 1.0 / 144.0;
+        let mut frame = |ui: &mut HostedSurface| {
+            let result = ui
+                .step_with_app(SURFACE, input, &mut text, &mut app)
+                .unwrap();
+            redraw_after_frame(ui, RedrawPolicy::OnDemand, result)
+        };
+        frame(&mut ui);
+        let wheel = |ui: &mut HostedSurface, delta, serial| {
+            let source = ScrollSourceId {
+                device: InputDeviceId(2),
+                pointer: PointerId::Mouse,
+                sequence: PhysicalSequenceId(serial),
+            };
+            let sample = ScrollSample {
+                source,
+                phase: ScrollPhase::Moved,
+                delta: [0., delta],
+                point: [50., 10.],
+                time_ns: serial * 1_000_000,
+            };
+            let scroll = NativeScroll::new(sample, Default::default(), None);
+            assert!(
+                crate::session::input::dispatch_surface_input_at(
+                    ui,
+                    &scroll.event(),
+                    InputOrigin::Real,
+                    Some(scroll),
+                    (Some(source.device), None),
+                    std::time::Instant::now(),
+                    |_| None
+                )
+                .consumed
+            );
+        };
+        wheel(&mut ui, 48., 1);
+        if reduced {
+            assert_eq!(ui.tree.scroll_offset(viewport)[1], 48.);
+            assert!(!frame(&mut ui));
+            continue;
+        }
+        assert_eq!(ui.tree.scroll_offset(viewport)[1], 0.);
+        for _ in 0..6 {
+            assert!(frame(&mut ui));
+        }
+        let visible = ui.tree.scroll_offset(viewport)[1];
+        assert!(visible > 0. && visible < 48.);
+        wheel(&mut ui, -24., 2);
+        assert!(frame(&mut ui));
+        assert!(ui.tree.scroll_offset(viewport)[1] < visible);
+        assert!((0..144).any(|_| !frame(&mut ui)));
+        assert_eq!(ui.tree.scroll_offset(viewport)[1], 0.);
+        assert!(!ui.tree.has_active_animations());
+        assert!(!frame(&mut ui));
+    }
+}
+
+#[test]
 fn continuous_input_scrolls_committed_rows_until_frame_admission() {
     use crate::HostWindowId;
     use crate::session::input::surface_input;

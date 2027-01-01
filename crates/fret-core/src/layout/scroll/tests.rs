@@ -485,7 +485,7 @@ fn nonfinite_rebound_state_settles_without_publishing_overshoot() {
 }
 
 #[test]
-fn wheel_glide_retargets_without_resetting_velocity() {
+fn wheel_glide_preserves_forward_velocity_but_reverses_on_the_next_frame() {
     let (mut tree, root) = page();
     layout(&mut tree);
     tree.set_wheel_glide(root, true);
@@ -498,15 +498,89 @@ fn wheel_glide_retargets_without_resetting_velocity() {
     assert!(wheel_velocity(motion) > 0.0);
 
     assert!(wheel(&mut tree, root, 60.0));
-    assert!(wheel(&mut tree, root, -30.0));
     let next = tree.scroll_motion.tracks[&root].axes[1];
     assert_eq!(wheel_velocity(next), wheel_velocity(motion));
     assert_eq!(next.lease, motion.lease);
     assert_eq!(tree.scroll_offset(root)[1], before);
+    assert_eq!(tree.wheel_glide_target(root, 1), Some(140.0));
+    let visible = tree.scroll_offset_f64(root)[1];
+    assert!(wheel(&mut tree, root, -5.0));
+    assert_eq!(tree.wheel_glide_target(root, 1), Some(visible - 5.0));
+    assert_eq!(
+        wheel_velocity(tree.scroll_motion.tracks[&root].axes[1]),
+        0.0
+    );
+    assert!(tree.tick_scroll_motion(1.0 / 144.0));
+    assert!(tree.scroll_offset_f64(root)[1] < visible);
     let _ = tree.tick_scroll_motion(1.0);
-    assert_eq!(tree.scroll_offset(root)[1], 110.0);
+    assert_eq!(tree.scroll_offset_f64(root)[1], visible - 5.0);
     assert!(tree.scroll_write_lease(root, 1).is_none());
     assert!(!tree.scroll_motion.running());
+}
+
+#[test]
+fn wheel_glide_cancels_at_an_edge_and_on_surface_retirement() {
+    for cancel in [UiTree::cancel_surface_scroll, UiTree::blur_surface_scroll] {
+        let (mut tree, root) = page();
+        layout(&mut tree);
+        assert!(wheel(&mut tree, root, 20.0));
+        assert_eq!(tree.scroll_offset(root)[1], 20.0);
+        assert!(tree.set_scroll_offset(root, [0.0; 2]));
+        tree.set_wheel_glide(root, true);
+        assert!(wheel(&mut tree, root, 80.0));
+        assert!(!wheel(&mut tree, root, -30.0));
+        assert!(!tree.scroll_motion.running());
+        assert!(wheel(&mut tree, root, 80.0));
+        assert!(tree.tick_scroll_motion(0.025));
+        let visible = tree.scroll_offset_f64(root);
+        cancel(&mut tree, root);
+        assert!(!tree.scroll_motion.running());
+        assert!(tree.scroll_write_lease(root, 1).is_none());
+        assert!(!tree.tick_scroll_motion(1.0));
+        assert_eq!(tree.scroll_offset_f64(root), visible);
+    }
+}
+
+#[test]
+fn wheel_glide_yields_to_trackpad_touch_and_programmatic_writes() {
+    for takeover in 0..3 {
+        let (mut tree, root) = page();
+        layout(&mut tree);
+        tree.set_wheel_glide(root, true);
+        assert!(wheel(&mut tree, root, 80.0));
+        assert!(tree.tick_scroll_motion(0.025));
+        let visible = tree.scroll_offset_f64(root)[1];
+        match takeover {
+            0 => {
+                assert!(
+                    scroll(
+                        &mut tree,
+                        root,
+                        source(3),
+                        ScrollPhase::Started,
+                        [0., 12.],
+                        1
+                    )
+                    .consumed
+                );
+            }
+            1 => {
+                for (phase, y) in [
+                    (PointerPhase::Down(PointerButton::Primary), 60.),
+                    (PointerPhase::Move([0., -18.]), 42.),
+                ] {
+                    let _ = tree.dispatch(
+                        root,
+                        phase.at(PointerId::Touch(1), [20., y]),
+                        Default::default(),
+                    );
+                }
+            }
+            _ => assert!(tree.set_scroll_offset(root, [0., 30.])),
+        }
+        assert!(tree.scroll_offset_f64(root)[1] > visible);
+        assert_eq!(tree.wheel_glide_target(root, 1), None);
+    }
 }
 
 #[test]

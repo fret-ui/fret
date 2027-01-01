@@ -970,6 +970,24 @@ impl RendererPipelineCache {
     }
 }
 
+struct PrepareSpan<'a>(&'a dyn crate::GpuStartupObserver);
+
+impl Drop for PrepareSpan<'_> {
+    fn drop(&mut self) {
+        self.0.prepare_finished();
+    }
+}
+
+fn prepare_span(
+    observer: Option<&dyn crate::GpuStartupObserver>,
+    stage: crate::PrepareStage,
+) -> Option<PrepareSpan<'_>> {
+    observer.map(|observer| {
+        observer.prepare_started(stage);
+        PrepareSpan(observer)
+    })
+}
+
 /// Device-shared pipelines, glyph atlas, textures, and custom materials.
 pub struct WgpuUiRenderer {
     device: wgpu::Device,
@@ -981,6 +999,7 @@ pub struct WgpuUiRenderer {
     sdf_layout: wgpu::BindGroupLayout,
     samplers: FxHashMap<TextureSamplerDesc, ImageSampler>,
     shaders: BuiltinShaders,
+    startup: Option<Arc<dyn crate::GpuStartupObserver>>,
     pipeline_cache: Option<RendererPipelineCache>,
     pipelines: FxHashMap<PassTargetKey, PipelineSet>,
     layer_pipelines: FxHashMap<(PassTargetKey, BlendMode, bool), LayerBlendPipelines>,
@@ -1100,6 +1119,7 @@ impl WgpuUiRenderer {
             sdf_layout,
             samplers,
             shaders,
+            startup: None,
             pipeline_cache: None,
             pipelines: FxHashMap::default(),
             layer_pipelines: FxHashMap::default(),

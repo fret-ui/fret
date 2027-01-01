@@ -91,6 +91,7 @@ fn fret_glyph_output(input: FretVertex, refs: vec4<u32>, mask: f32, sd: f32, cli
     return out;
 }
 
+// --- raster glyph ---
 @fragment
 fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     let word = input.instance;
@@ -123,6 +124,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     return fret_glyph_output(input, refs, select(texel.r, texel.a, kind == COLOR_TINT_MASK || kind == COLOR_BITMAP), 0.0, clip, texel);
 }
 
+// --- distance glyph ---
 fn fret_median3(r: f32, g: f32, b: f32) -> f32 {
     return max(min(r, g), min(max(r, g), b));
 }

@@ -131,10 +131,20 @@ impl UiTree {
         let mut changed = false;
         let mut visual_changed = false;
         for axis in 0..2 {
-            let existing = self.wheel_glide_target(id, axis).filter(|_| {
+            if delta[axis] == 0.0 || !delta[axis].is_finite() {
+                continue;
+            }
+            let pending = self.wheel_glide_target(id, axis);
+            let existing = pending.filter(|_| {
                 let prior = self.scroll_motion.tracks[&id].axes[axis];
-                prior.owner == Some(owner) && prior.seat == seat
+                prior.owner == Some(owner)
+                    && prior.seat == seat
+                    && !prior.mode.reverses_wheel(offset[axis], delta[axis])
             });
+            // Cancel even at a hard edge where the entire delta passes to an ancestor.
+            if pending.is_some() && existing.is_none() {
+                self.stop_scroll_axes(id, [axis == 0, axis == 1]);
+            }
             let extent = f64::from(limit[axis]);
             let target = existing
                 .unwrap_or(offset[axis])

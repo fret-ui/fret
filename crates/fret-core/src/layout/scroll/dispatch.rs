@@ -92,7 +92,7 @@ impl UiTree {
         let allow_controller = matches!(sample.phase, ScrollPhase::Started | ScrollPhase::Moved)
             && self.scroll_session_state(root, sample.source)
                 != Some(ScrollSessionState::RetiredTail);
-        self.dispatch_wheel_event_with(root, sample, event, options, |tree, event| {
+        self.dispatch_wheel_event_with(root, sample, event, options, false, |tree, event| {
             allow_controller.then(|| handle(tree, event)).flatten()
         })
     }
@@ -108,9 +108,24 @@ impl UiTree {
         options: DispatchOptions<'_>,
         handle: impl FnOnce(&mut UiTree, &InputEvent) -> Option<InputResponse>,
     ) -> InputResponse {
+        self.dispatch_discrete_scroll_with_glide(root, sample, modifiers, options, false, handle)
+    }
+
+    /// Offers a discrete sample to the controller first. When requested, enable glide
+    /// just for the fallback route, preserving persistent per-viewport preferences.
+    #[must_use]
+    pub fn dispatch_discrete_scroll_with_glide(
+        &mut self,
+        root: NodeId,
+        sample: ScrollSample,
+        modifiers: Modifiers,
+        options: DispatchOptions<'_>,
+        glide: bool,
+        handle: impl FnOnce(&mut UiTree, &InputEvent) -> Option<InputResponse>,
+    ) -> InputResponse {
         let event =
             PointerPhase::Wheel(sample.delta, modifiers).at(sample.source.pointer, sample.point);
-        self.dispatch_wheel_event_with(root, sample, event, options, handle)
+        self.dispatch_wheel_event_with(root, sample, event, options, glide, handle)
     }
 
     fn dispatch_wheel_event_with(
@@ -119,6 +134,7 @@ impl UiTree {
         sample: ScrollSample,
         event: InputEvent,
         options: DispatchOptions<'_>,
+        glide: bool,
         handle: impl FnOnce(&mut UiTree, &InputEvent) -> Option<InputResponse>,
     ) -> InputResponse {
         self.start_number_wheel_dispatch();
@@ -135,13 +151,38 @@ impl UiTree {
             response.pointer_device = context.device;
             self.finish_input_dispatch(root, context.seat, response)
         } else {
-            self.dispatch_input_with_context(
+            let mut enabled = smallvec::SmallVec::<[NodeId; 4]>::new();
+            if glide && !self.reduced_motion() {
+                let mut hit = context.hit_at(self, sample.point);
+                while let Some(node) = hit {
+                    let id = self.wheel_scroll_target(node);
+                    if self.styles.flags[id].scroll_axes().contains(&true)
+                        && !self.scroll_motion.wheel_glides.contains_key(id)
+                    {
+                        self.set_wheel_glide(id, true);
+                        enabled.push(id);
+                    }
+                    if node == root
+                        || self.layers.is_layer_root(node)
+                        || self.styles.flags[node].stops_scroll_bubble()
+                    {
+                        break;
+                    }
+                    hit = self.parent(node);
+                }
+            }
+            let response = self.dispatch_input_with_context(
                 context,
                 event.into(),
                 options.drop_allowed,
                 None,
                 None,
-            )
+            );
+            for id in enabled {
+                // Removing the temporary policy must leave the spring running.
+                self.scroll_motion.wheel_glides.remove(id);
+            }
+            response
         };
         self.scroll_motion.sample = previous;
         response

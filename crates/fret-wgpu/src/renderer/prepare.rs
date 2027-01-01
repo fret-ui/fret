@@ -837,6 +837,11 @@ impl WgpuUiRenderer {
         self.prepare_ring(state, draw_list, target, surface, upload, config)
     }
 
+    /// Observes one ring preparation. The observer is released before recording.
+    pub fn observe_ring_prepare(&mut self, observer: Arc<dyn crate::GpuStartupObserver>) {
+        self.startup = Some(observer);
+    }
+
     /// Stages a configured frame in an open ring. Finish the ring before submission
     /// and acknowledge the token, or use [StagingUploadToken::submit_with_recording].
     pub fn prepare_ring<'state>(
@@ -853,8 +858,10 @@ impl WgpuUiRenderer {
             upload,
             atlas_staged: false,
         };
-        let (_, paint_uploads) =
-            self.prepare_frame(state, draw_list, target, surface, inputs, &mut uploads)?;
+        let prepared = self.prepare_frame(state, draw_list, target, surface, inputs, &mut uploads);
+        let observer = self.startup.take();
+        let (_, paint_uploads) = prepared?;
+        let _upload = super::prepare_span(observer.as_deref(), crate::PrepareStage::Upload);
         if let Some(frame) = &mut state.prepared {
             frame.awaiting_staging_submission = true;
         }
@@ -952,6 +959,10 @@ impl WgpuUiRenderer {
         } else {
             target
         };
+        let observer = self.startup.clone();
+        if let Some(trace) = &observer {
+            trace.prepare_target(target);
+        }
         use fret_render::GlyphRunSource;
         let summary = list.summary();
         let public = state.sandbox.is_none()
@@ -1357,6 +1368,8 @@ impl WgpuUiRenderer {
                 }
             }
         }
+        let geometry_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Geometry);
+        let fonts_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Glyph);
         let mut faces = self.faces.take();
         if public
             && let Some(fonts) = fonts
@@ -1419,6 +1432,7 @@ impl WgpuUiRenderer {
             pass.public_atlas = a.revisions();
             faces.remember(a, list.font_scope());
         }
+        drop(fonts_span);
         let collected = match admitted {
             Some(stats) => Ok(stats),
             None if !offsets.is_empty() => {
@@ -1484,6 +1498,8 @@ impl WgpuUiRenderer {
             pins.clear();
             return Err(RenderError::InstanceBufferFull);
         }
+        drop(geometry_span);
+        let upload_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Upload);
         let (atlas, private) = if let Some(s) = state.sandbox.as_deref_mut() {
             (Some(&mut s.public), &mut s.private)
         } else {
@@ -1555,6 +1571,7 @@ impl WgpuUiRenderer {
             uploads.buffer(buffer, offset, bytes)
         })
         .inspect_err(|_| pins.clear())?;
+        drop(upload_span);
         pass.unresolved_font = unresolved_font.get();
         let mut backdrop_ct = 0;
         let mut captures_in_layer = false;
@@ -1788,6 +1805,7 @@ impl WgpuUiRenderer {
                 state.backdrop.as_deref(),
             );
         }
+        let paint_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Upload);
         let paint_uploads = self
             .stage_paint(
                 &mut state.paint_buffers,
@@ -1801,6 +1819,7 @@ impl WgpuUiRenderer {
                 state.resources.clear();
                 state.revisions.textures.clear();
             })?;
+        drop(paint_span);
         self.ensure_used_pipelines(target, used_root);
         if let Some(layer_target) = layer_target {
             self.ensure_used_pipelines(layer_target, used_layer);
@@ -1901,8 +1920,11 @@ impl WgpuUiRenderer {
             &mut state.glyph_ink,
             None,
         ));
+        let observer = self.startup.clone();
+        let geometry_span = super::prepare_span(observer.as_deref(), crate::PrepareStage::Geometry);
         let collected =
             self.walk_geometry(&mut geometry, list, pass, &mut revisions, fonts, glyphs);
+        drop(geometry_span);
         if let Some(sandbox) = state.sandbox.as_deref_mut() {
             sandbox.public.clear_superseded_pins();
             if let Some(private) = &mut sandbox.private {
@@ -2723,7 +2745,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
             .each_ref()
             .map(|module| module.get().is_some())
     };
-    assert_eq!(modules(&renderer), [false; 4]);
+    assert_eq!(modules(&renderer), [false; 6]);
     assert!(renderer.pipelines.is_empty());
     assert!(renderer.layer_pipelines.is_empty());
     assert!(renderer.backdrop_pipelines.is_none());
@@ -2755,7 +2777,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
         .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
         .unwrap();
 
-    assert_eq!(modules(&renderer), [true, false, true, false]);
+    assert_eq!(modules(&renderer), [true, false, true, false, false, false]);
     assert_eq!(renderer.pipelines.len(), 1);
     let pipelines = &renderer.pipelines[&target];
     assert!(pipelines.simple_quad.get().is_some());

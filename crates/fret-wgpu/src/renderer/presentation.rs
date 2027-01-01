@@ -309,7 +309,7 @@ impl WgpuUiRenderer {
                 blend: None,
                 constants: &[("FRET_PRESENT_PREMULTIPLIED", f64::from(premultiplied))],
             }
-            .build(device, self.raw_pipeline_cache());
+            .build(device, self.raw_pipeline_cache(), self.startup.as_deref());
             SrgbBlit { layout, pipeline }
         })
     }

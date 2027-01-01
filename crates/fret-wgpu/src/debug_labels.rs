@@ -150,6 +150,10 @@ gpu_labels! {
 
     // Built-in draws
     /// Built-in quad shader module.
+    SHADER_SIMPLE_QUAD = "fret.wgpu.quad.simple_shader";
+    /// Distance field glyph shader module.
+    SHADER_DISTANCE_GLYPH = "fret.wgpu.glyph.distance_shader";
+    /// Decorated quad shader module.
     SHADER_QUAD = "fret.wgpu.quad.shader";
     /// Shared batched custom quad-material shader module.
     SHADER_QUAD_MATERIAL = "fret.wgpu.quad_material.shader";

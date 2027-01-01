@@ -18,7 +18,15 @@ pub(super) fn sync_gpu_uploads(
     profiler: Option<&mut dyn ProfilerSink>,
 ) -> Result<(), HostError> {
     let _prepare = ProfileGuard::new(profiler, ProfileSpan::Prepare);
-    gpu.sync_uploads(uploads)?;
+    let observer = gpu.submissions.startup_observer().cloned();
+    if let Some(trace) = &observer {
+        trace.prepare_started(fret_wgpu::PrepareStage::Upload);
+    }
+    let result = gpu.sync_uploads(uploads);
+    if let Some(trace) = observer {
+        trace.prepare_finished();
+    }
+    result?;
     Ok(())
 }
 
@@ -176,6 +184,9 @@ impl WindowEncoder<'_> {
             let staged = {
                 let mut frame_encoder =
                     EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_UPLOAD);
+                if let Some(trace) = submissions.startup_observer() {
+                    renderer.observe_ring_prepare(trace.clone());
+                }
                 renderer.prepare_ring(
                     pass,
                     list,
@@ -474,6 +485,12 @@ impl<A: HostApp> Driver<A> {
         let mut frame_encoder =
             EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_FRAME);
         let revision = ui.store.value_revision();
+        let target = window
+            .gpu
+            .as_ref()
+            .ok_or(HostError::WindowUnavailable(id))?
+            .composition_target();
+        self.app.prepare_gpu_target(surface, gpu, target);
         let FrameRequests { redraw, siblings } =
             self.app
                 .before_frame(surface, ui, gpu, &mut frame_encoder, input, &mut host.text);
@@ -666,6 +683,11 @@ impl<A: HostApp> Driver<A> {
                 .get_or_insert_with(|| fret_wgpu::VelloLayerRenderer::new(&gpu.device, &gpu.queue))
                 .begin_prepass();
             let mut continuous = false;
+            let target = window
+                .gpu
+                .as_ref()
+                .ok_or(HostError::WindowUnavailable(HostWindowId::PRIMARY))?
+                .composition_target();
             let composed = compose_dock(
                 dock,
                 display,
@@ -689,6 +711,7 @@ impl<A: HostApp> Driver<A> {
                     continuous |=
                         host.driver
                             .continues(surface, false, app.sim_clock_active(surface));
+                    app.prepare_gpu_target(surface, gpu, target);
                     let requests =
                         app.before_frame(surface, ui, gpu, &mut frame_encoder, input, text);
                     #[cfg(feature = "vello")]
