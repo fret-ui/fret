@@ -77,7 +77,7 @@ pub(super) enum SingleLineFit {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Metrics {
-    pub(super) same_lines: Option<(SameLines, MeasuredText)>,
+    pub(super) same_lines: Option<(SameLines, f32, MeasuredText)>,
     // Exact physical constraint when an interval cannot be proved.
     pub(super) definite: Option<(super::WidthKey, MeasuredText)>,
     pub(super) single_line: Option<(SingleLineFit, MeasuredText)>,
@@ -274,7 +274,7 @@ impl Metrics {
                 {
                     return Some(size);
                 }
-                if let Some((range, size)) = self.same_lines
+                if let Some((range, _, size)) = self.same_lines
                     && range.fits(width)
                 {
                     return Some(size);
@@ -289,6 +289,25 @@ impl Metrics {
                 .then_some(size)
             }
         }
+    }
+
+    // A proof already stores the current result. Use the other slot for the
+    // previous width so a resize reversal needs neither a shape nor a reflow.
+    pub(super) fn record_wrap(&mut self, width: f32, size: MeasuredText, range: Option<SameLines>) {
+        if !width.is_finite() || width < 0. {
+            self.definite = Some((physical_width(width), size));
+            return;
+        }
+        let range = range.filter(|r| r.fits(width)).unwrap_or(SameLines {
+            widest: width,
+            max_same_width: width,
+            source_advances: false,
+        });
+        let (_, previous, result) = self
+            .same_lines
+            .replace((range, width, size))
+            .unwrap_or((range, width, size));
+        self.definite = Some((physical_width(previous), result));
     }
 
     pub(super) fn record(&mut self, width: AvailableSpace, scale: f32, size: MeasuredText) {
@@ -382,12 +401,11 @@ impl MeasuredTemplates {
         &mut self,
         index: Option<usize>,
         input: MeasureInput<'_>,
-        width: AvailableSpace,
-        size: MeasuredText,
         metrics: Metrics,
     ) {
         if let Some(i) = index {
             self.0[..=i].rotate_right(1);
+            self.0[0].metrics = metrics;
         } else {
             if self.0.len() == TEMPLATE_COUNT {
                 self.0.pop();
@@ -403,8 +421,6 @@ impl MeasuredTemplates {
                 },
             );
         }
-        self.0[0].metrics = metrics;
-        self.0[0].metrics.record(width, input.scale, size);
     }
 }
 
@@ -468,6 +484,12 @@ impl MeasuredEntry {
         // Reuse spilled text storage when a warmed label changes its value every frame.
         let mut text = previous.map_or_else(SmallVec::new, |entry| entry.text);
         text.clear();
+        // Static paragraphs pay for one exact spill. Subsequent appends amortize growth.
+        if text.spilled() {
+            text.reserve(input.text.len());
+        } else {
+            text.reserve_exact(input.text.len());
+        }
         text.extend_from_slice(input.text.as_bytes());
         let payload_bytes = spilled_bytes(&text);
         entries.insert(
@@ -661,6 +683,91 @@ mod tests {
     }
 
     #[test]
+    fn clipped_digit_templates_keep_both_widths_across_frame_binds() {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut tree = UiTree::new();
+        let label = "12345678";
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.into()), NodeStyle::default()),
+        );
+        let style = TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.word_break = crate::text::WordBreak::BreakAll;
+            s.max_lines = std::num::NonZeroU32::new(1);
+        });
+        let frame = |cache: &mut TextLayoutCache, width| {
+            cache.bind_tree(&tree, 1.);
+            cache.measure_intrinsic(
+                key,
+                label,
+                style.resolved(10.),
+                AvailableSpace::Definite(width),
+                1.,
+            )
+        };
+        let widths = [25., 45.];
+        let sizes = widths.map(|width| frame(&mut cache, width));
+        assert_ne!(sizes[0], sizes[1]);
+        assert_eq!(cache.shaper.templates.0.len(), 1);
+        assert_eq!(cache.measured.len(), 0);
+        let shapes = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                for (width, size) in widths.into_iter().zip(sizes) {
+                    assert_eq!(frame(&mut cache, width), size);
+                    assert!(cache.measure_scratch.is_some());
+                }
+            }
+        });
+        assert_eq!(cache.shape_count(), shapes);
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
+    }
+
+    #[test]
+    fn streaming_text_grows_geometrically_after_the_first_spill() {
+        let mut tree = UiTree::new();
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text("".into()), NodeStyle::default()),
+        );
+        let mut entries = Entries::new(64 * 1024);
+        let style = TextStyle::default();
+        let mut text = String::with_capacity(4096);
+        let mut append = |entries: &mut Entries<MeasuredEntry>| {
+            text.push('a');
+            let input = MeasureInput {
+                text: &text,
+                style: style.resolved(12.),
+                scale: 1.,
+                font_rev: 0,
+            };
+            assert!(MeasuredEntry::store(
+                entries,
+                key,
+                input,
+                Metrics::default(),
+                0
+            ));
+        };
+        for _ in 0..25 {
+            append(&mut entries);
+        }
+        let base = entries.used_bytes() - 25;
+        let growth = allocation_counter::measure(|| {
+            for _ in 25..4096 {
+                append(&mut entries);
+                assert_eq!(
+                    entries.used_bytes(),
+                    base + entries.get(key).unwrap().text.capacity()
+                );
+            }
+        });
+        assert!(growth.count_total <= 9, "{growth:?}");
+    }
+
+    #[test]
     fn template_hits_and_updates_preserve_recency_and_exclude_rtl() {
         let style = TextStyle::default();
         let input = |text| MeasureInput {
@@ -681,10 +788,12 @@ mod tests {
             first_line: None,
         };
         let width = AvailableSpace::Definite(40.);
+        let mut metrics = Metrics::default();
+        metrics.record(width, 1., size);
         for label in ["A1", "B1", "C1"] {
-            templates.store(None, input(label), width, size, Metrics::default());
+            templates.store(None, input(label), metrics);
         }
-        templates.store(Some(2), input("A2"), width, size, Metrics::default());
+        templates.store(Some(2), input("A2"), metrics);
         assert_eq!(templates.find(input("C2")), Some(1));
         templates.get(2, width, &mut Metrics::default()).unwrap();
         assert_eq!(templates.find(input("B2")), Some(0));
@@ -919,6 +1028,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn alternating_measure_and_paint_swap_shared_breaks_without_allocating() {
+        let ahem = || {
+            let mut cache = TextLayoutCache::new();
+            cache.register_font_bytes(font_test_data::AHEM);
+            cache
+        };
+        let mut tree = UiTree::new();
+        let label = "abc def ghi jkl ".repeat(10);
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        );
+        let style = TextStyle::default().with(|s| {
+            s.font_family = "Ahem".into();
+            s.alignment = Alignment::Start;
+            s.white_space = WhiteSpace::Normal;
+        });
+        let style = style.resolved(10.);
+        let widths = [95., 45.];
+        let expected = widths.map(|width| {
+            let mut cold = ahem();
+            let glyphs = cold
+                .shape_glyph_runs(key, &label, style, Some(width), 1.)
+                .to_vec();
+            let size = cold.measure_intrinsic(
+                key,
+                label.as_str(),
+                style,
+                AvailableSpace::Definite(width),
+                1.,
+            );
+            (size, glyphs)
+        });
+        assert_ne!(expected[0].0, expected[1].0);
+        let mut cache = ahem();
+        let frame = |cache: &mut TextLayoutCache, i: usize| {
+            let width = widths[i];
+            assert_eq!(
+                cache.measure_intrinsic(
+                    key,
+                    label.as_str(),
+                    style,
+                    AvailableSpace::Definite(width),
+                    1.
+                ),
+                expected[i].0
+            );
+            assert_eq!(
+                cache.shape_glyph_runs(key, &label, style, Some(width), 1.),
+                expected[i].1
+            );
+            Arc::as_ptr(&cache.entries.get(key).unwrap().layout)
+        };
+        let layouts = [0, 1].map(|i| frame(&mut cache, i));
+        assert_ne!(layouts[0], layouts[1]);
+        let warm = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                for i in [0, 1] {
+                    assert_eq!(frame(&mut cache, i), layouts[i]);
+                    let spare = cache.entries.get(key).unwrap().probe.as_ref().unwrap();
+                    assert_eq!(Arc::as_ptr(&spare.layout), layouts[1 - i]);
+                }
+            }
+        });
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
     }
 
     #[test]
@@ -1216,6 +1393,75 @@ mod tests {
         actual.clear();
         assert_eq!(actual.measured.len(), 0);
         assert!(actual.measure_scratch.is_none());
+    }
+
+    #[test]
+    fn unique_wrapping_messages_reuse_widths_and_release_page_storage() {
+        const BUDGET: usize = 8 * 1024 * 1024;
+        let mut tree = UiTree::new();
+        let page = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let rows = (0..3000)
+            .map(|i| {
+                let label = format!("Message {i}: {}", LABEL.repeat(5));
+                let id = tree
+                    .spawn_child(
+                        page,
+                        NodeKind::Text(label.as_str().into()),
+                        NodeStyle::default(),
+                    )
+                    .unwrap();
+                ((tree.id(), id), label)
+            })
+            .collect::<Vec<_>>();
+        let mut cache = cache(BUDGET);
+        cache.bind_tree(&tree, 1.);
+        let style = TextStyle::default();
+        let style = style.resolved(14.);
+        let measure = |cache: &mut TextLayoutCache, width: f32| {
+            let mut height = 0.;
+            for (key, label) in &rows {
+                height += cache
+                    .measure_intrinsic(
+                        *key,
+                        label.as_str(),
+                        style,
+                        AvailableSpace::Definite(width),
+                        1.,
+                    )
+                    .1;
+            }
+            height
+        };
+        let mut expected = [0.; 2];
+        let cold = allocation_counter::measure(|| {
+            expected[0] = measure(&mut cache, 440.);
+            for (key, label) in &rows[..16] {
+                cache.shape_glyph_runs(*key, label.as_str(), style, Some(440.), 1.);
+            }
+            expected[1] = measure(&mut cache, 185.);
+        });
+        // Include transient allocations, retained hash buckets and private Parley
+        // buffers, which the cache's payload estimates cannot observe directly.
+        assert!(cold.bytes_total < 32 * 1024 * 1024, "{cold:?}");
+        assert!(expected[1] > expected[0]);
+        assert_eq!(cache.measured.len(), rows.len());
+        assert!(cache.measured.used_bytes() <= cache.measured.budget());
+        assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        assert!(cold.bytes_current <= BUDGET as i64);
+        let shapes = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            assert_eq!(measure(&mut cache, 440.), expected[0]);
+            assert_eq!(measure(&mut cache, 185.), expected[1]);
+        });
+        assert_eq!(cache.shape_count(), shapes);
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
+        assert!(tree.remove_subtree(page));
+        let retired = allocation_counter::measure(|| cache.prune_removed(&tree));
+        assert_eq!(cache.measured.used_bytes(), 0);
+        assert_eq!(cache.entries.used_bytes(), 0);
+        assert!(cold.bytes_current + retired.bytes_current < 2 * 1024 * 1024);
+        cache.clear();
+        assert!(cache.shaper.short_layouts.is_empty());
     }
 
     #[test]
