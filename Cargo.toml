@@ -95,7 +95,7 @@ fret-wgpu = { version = "0.1.0", path = "crates/fret-wgpu" }
 fret-a11y = { version = "0.1.0", path = "crates/fret-a11y" }
 
 [profile.dev]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
@@ -117,53 +117,58 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.fret-datetime]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-dockspace]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-dopesheet]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-editor]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-editor-core]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-game]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-graph]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-grid]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-rich-doc]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-rich-editor]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-table]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-test]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
 
 [profile.dev.package.fret-tooling]
-opt-level = 0
+opt-level = 1
 debug = "line-tables-only"
+
+# Opt-in fast local compile profile for rapid targeted CPU iteration (`--cargo-profile fast-dev`).
+[profile.fast-dev]
+inherits = "dev"
+opt-level = 0
