@@ -12,6 +12,7 @@ const OUTSET_AA_FLAG: u32 = 2;
 const RING_FLAG: u32 = 4;
 const PROJECTED_AA_FLAG: u32 = 8;
 const PATTERN_SHIFT: u32 = 4;
+const INDEXED_GRADIENT_FLAG: u32 = 1 << 6;
 const DASHED_FLAG: u32 = 1;
 const PADDING_BOX_CLIP_FLAG: u32 = 2;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1 << 14;
@@ -19,6 +20,14 @@ const BORDER_GRADIENT_FLAG: u32 = 1 << 15;
 
 pub(super) fn has_pattern(flags: u32) -> bool {
     (flags >> PATTERN_SHIFT) & 3 != 0
+}
+
+pub(super) fn shadow_only(flags: u32, header: Word) -> bool {
+    // Bits 2..6 are the shadow count. Higher bytes hold inset and spread masks.
+    const SHADOW_COUNT: u32 = 0xf << 2;
+    flags & RING_FLAG == 0
+        && header[2] & 0xffff & !SHADOW_COUNT == 0
+        && header[2] & SHADOW_COUNT != 0
 }
 
 pub(super) struct PackedQuadStyle<'a> {
@@ -110,7 +119,7 @@ pub(super) struct QuadRasterStyle {
 
 #[inline]
 pub(super) fn pack_quad_style(
-    border_color: Color,
+    mut border_color: Color,
     border_width: BorderWidths,
     corners: Corners,
     opacity: f32,
@@ -158,9 +167,24 @@ pub(super) fn pack_quad_style(
         let border_gradient = decoration
             .border_gradient
             .filter(|gradient| !gradient.stops().is_empty());
-        let border_colors = decoration
-            .border_colors
-            .filter(|_| border_gradient.is_none());
+        let border_colors = decoration.border_colors.filter(|colors| {
+            if border_gradient.is_some() {
+                return false;
+            }
+            // Both arrays use the physical order left, right, top, bottom.
+            let mut active = widths
+                .into_iter()
+                .zip(colors.to_array())
+                .filter_map(|(width, color)| (width > 0.0).then_some(color));
+            let Some(first) = active.next() else {
+                return false;
+            };
+            if active.any(|color| color.to_array() != first.to_array()) {
+                return true;
+            }
+            border_color = first;
+            false
+        });
         let features = (u32::from(decoration.border_style == BorderStyle::Dashed) * DASHED_FLAG)
             | (u32::from(decoration.background_clip == BackgroundClip::PaddingBox)
                 * PADDING_BOX_CLIP_FLAG)
@@ -195,6 +219,9 @@ pub(super) fn pack_quad_style(
     }
     if !projected && !analytic {
         flags |= SIMPLE_PRIMITIVE_FLAG;
+    }
+    if indexed_gradient {
+        flags |= INDEXED_GRADIENT_FLAG;
     }
     let pattern_word = if has_pattern {
         flags |= pattern.pattern_id() << PATTERN_SHIFT;
@@ -477,6 +504,61 @@ mod tests {
             assert_eq!(pair[0].map(f32::from_bits), [0.5; 4]);
             assert_eq!(pair[1], [0, (index as f32 + 1.0).to_bits(), 0, 0]);
         }
+    }
+
+    #[test]
+    fn shadow_slice_accepts_inset_masks_but_rejects_other_paint() {
+        let header = |features| [0, 0, (1 << 2) | (1 << 16) | (1 << 24) | features, 0];
+        assert!(shadow_only(0, header(0)));
+        assert!(!shadow_only(RING_FLAG, header(0)));
+        for feature in [
+            DASHED_FLAG,
+            PADDING_BOX_CLIP_FLAG,
+            1 << 6,
+            PER_SIDE_BORDER_COLOR_FLAG,
+            BORDER_GRADIENT_FLAG,
+        ] {
+            assert!(!shadow_only(0, header(feature)));
+        }
+    }
+
+    #[test]
+    fn only_active_border_colors_need_decoration_words() {
+        let colors = BorderColors {
+            left: Color::BLACK,
+            right: Color::WHITE,
+            top: Color::TRANSPARENT,
+            bottom: Color::WHITE.modulate_alpha(0.5),
+        };
+        let decoration = QuadDecoration::default().with(|d| d.border_colors = Some(colors));
+        let pack = |widths| {
+            pack_quad_style(
+                Color::BLACK,
+                BorderWidths(widths),
+                Corners::all(4.),
+                1.,
+                Some((decoration.as_view(), true)),
+                QuadRasterStyle::default(),
+            )
+        };
+        assert!(pack([0.; 4]).decoration.is_none());
+        for (index, color) in colors.to_array().into_iter().enumerate() {
+            let mut widths = [0.; 4];
+            widths[index] = 2.;
+            let style = pack(widths);
+            assert_eq!(style.contour.unwrap().border_color, color.to_array());
+            assert!(style.decoration.is_none());
+        }
+        let mut words = Vec::new();
+        pack([0., 1., 0., 2.]).decoration.unwrap().write(&mut words);
+        assert_eq!(words.len(), 6);
+        assert_eq!(words[1][2], PER_SIDE_BORDER_COLOR_FLAG);
+        assert_eq!(
+            &words[2..],
+            &colors
+                .to_array()
+                .map(|c| premultiplied(c).map(f32::to_bits))
+        );
     }
 
     #[test]

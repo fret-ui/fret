@@ -29,6 +29,7 @@ impl UsedPipelines {
     pub(super) const EXTERNAL: u16 = 1 << 7;
     pub(super) const ROUNDED_QUAD: u16 = 1 << 8;
     pub(super) const SIMPLE_GLYPH: u16 = 1 << 9;
+    pub(super) const SHADOW_QUAD: u16 = 1 << 10;
     #[cfg(target_os = "windows")]
     #[cfg(test)]
     const ALL: Self = Self(u16::MAX);
@@ -46,7 +47,12 @@ impl UsedPipelines {
     }
 
     pub(super) fn selected(mut self) -> Self {
-        if self.has(Self::QUAD) {
+        // The indexed entry has the extra paint binding and can also read solid fills.
+        if self.has(Self::INDEXED_GRADIENT) {
+            self.0 &= !(Self::QUAD | Self::SHADOW_QUAD | Self::ROUNDED_QUAD);
+        } else if self.has(Self::QUAD) {
+            self.0 &= !(Self::SHADOW_QUAD | Self::ROUNDED_QUAD);
+        } else if self.has(Self::SHADOW_QUAD) {
             self.0 &= !Self::ROUNDED_QUAD;
         }
         if self.has(Self::GLYPH) {
@@ -58,6 +64,7 @@ impl UsedPipelines {
 
 #[derive(Debug, Default)]
 pub(super) struct PipelineSet {
+    pub(super) shadow_quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) rounded_quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) simple_glyph: OnceLock<wgpu::RenderPipeline>,
     pub(super) simple_quad: OnceLock<wgpu::RenderPipeline>,
@@ -77,25 +84,27 @@ impl PipelineSet {
         &mut OnceLock<wgpu::RenderPipeline>,
         usize,
         &'static str,
-    ); 10] {
+    ); 11] {
         use UsedPipelines as P;
         let [gradient, image] = &mut self.paint;
         [
-            (P::SIMPLE_QUAD, &mut self.simple_quad, 0, "fs_simple"),
+            // Cold jobs retain this order, with the costliest build on the caller.
             (P::QUAD, &mut self.quad, 4, "fs_main"),
+            (P::INDEXED_GRADIENT, gradient, 4, "fs_gradient"),
+            (P::EXTERNAL, &mut self.external, 3, "fs_main"),
+            (P::SHADOW_QUAD, &mut self.shadow_quad, 8, "fs_shadow"),
             (P::ROUNDED_QUAD, &mut self.rounded_quad, 6, "fs_rounded"),
-            (P::SPRITE, &mut self.sprite, 1, "fs_main"),
             (P::GLYPH, &mut self.glyph, 2, "fs_main"),
-            (P::SIMPLE_GLYPH, &mut self.simple_glyph, 7, "fs_simple"),
             (
                 P::DISTANCE_GLYPH,
                 &mut self.distance_glyph,
                 5,
                 "fs_distance",
             ),
-            (P::EXTERNAL, &mut self.external, 3, "fs_main"),
-            (P::INDEXED_GRADIENT, gradient, 4, "fs_gradient"),
+            (P::SPRITE, &mut self.sprite, 1, "fs_main"),
             (P::BG_IMAGE, image, 1, "fs_bg_image"),
+            (P::SIMPLE_QUAD, &mut self.simple_quad, 0, "fs_simple"),
+            (P::SIMPLE_GLYPH, &mut self.simple_glyph, 7, "fs_simple"),
         ]
     }
 
@@ -154,7 +163,7 @@ impl PipelineSet {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        workers::compile(&jobs, device, cache, startup, workers::pool)?;
+        workers::compile(&jobs, device, cache, startup, workers::worker)?;
         #[cfg(target_arch = "wasm32")]
         for (slot, pipeline) in jobs {
             slot.get_or_init(|| pipeline.spec().build(device, cache, observer));
@@ -174,6 +183,12 @@ impl PipelineSet {
                 .rounded_quad
                 .get()
                 .expect("rounded quad pipeline prepared");
+        }
+        if used.has(UsedPipelines::SHADOW_QUAD) {
+            return self
+                .shadow_quad
+                .get()
+                .expect("shadow quad pipeline prepared");
         }
         self.quad.get().expect("quad pipeline prepared")
     }
@@ -236,13 +251,13 @@ pub(super) struct LayerBlendPipelines {
 
 #[derive(Debug, Default)]
 pub(super) struct BuiltinShaders {
-    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 8],
+    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 9],
     paint_layouts: [OnceLock<PaintLayout>; 2],
     pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {
-    const SOURCES: [(&str, &str, &str, &str); 8] = [
+    const SOURCES: [(&str, &str, &str, &str); 9] = [
         (
             debug_labels::SHADER_SIMPLE_QUAD,
             debug_labels::PIPELINE_LAYOUT_QUAD,
@@ -291,6 +306,12 @@ impl BuiltinShaders {
             debug_labels::PIPELINE_SIMPLE_GLYPH,
             include_str!("../shaders/glyph.wgsl"),
         ),
+        (
+            debug_labels::SHADER_SHADOW_QUAD,
+            debug_labels::PIPELINE_LAYOUT_QUAD,
+            debug_labels::PIPELINE_SHADOW_QUAD,
+            include_str!("../shaders/sdf_quad.wgsl"),
+        ),
     ];
 
     pub(super) fn source(index: usize) -> String {
@@ -298,7 +319,7 @@ impl BuiltinShaders {
         let mut source = String::from(FRAME_SHADER_PRELUDE);
         source.push_str(PRIMITIVE_SHADER_PRELUDE);
         match index {
-            0 | 4 | 6 => {
+            0 | 4 | 6 | 8 => {
                 let (vertex, fragments) = wgsl
                     .split_once("// --- simple quad ---")
                     .expect("quad vertex");
@@ -308,11 +329,17 @@ impl BuiltinShaders {
                 let (contour, rest) = rest
                     .split_once("// --- rounded quad ---")
                     .expect("quad contour");
-                let (rounded, decorated) = rest
+                let (rounded, rest) = rest
+                    .split_once("// --- shadow helpers ---")
+                    .expect("rounded quad");
+                let (shadows, rest) = rest
+                    .split_once("// --- shadow quad ---")
+                    .expect("shadow helpers");
+                let (shadow, decorated) = rest
                     .split_once("// --- decorated quad ---")
                     .expect("quad fragments");
                 if index == 4 {
-                    source.extend([vertex, GRADIENT, contour, decorated]);
+                    source.extend([vertex, GRADIENT, contour, shadows, decorated]);
                 } else {
                     let (start, rest) = vertex
                         .split_once("// --- scroll branch ---")
@@ -329,6 +356,8 @@ impl BuiltinShaders {
                     source.extend([start, padding, projected]);
                     if index == 0 {
                         source.push_str(simple);
+                    } else if index == 8 {
+                        source.extend([contour, shadows, shadow]);
                     } else {
                         source.extend([contour, rounded]);
                     }
@@ -394,7 +423,8 @@ impl BuiltinShaders {
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some(layout_label),
-                    bind_group_layouts: &layouts[..if matches!(index, 0 | 4 | 6) { 1 } else { 2 }],
+                    bind_group_layouts: &layouts
+                        [..if matches!(index, 0 | 4 | 6 | 8) { 1 } else { 2 }],
                     immediate_size: 0,
                 });
             (module, layout)
@@ -725,7 +755,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     for (index, (name, ..)) in BuiltinShaders::SOURCES.into_iter().enumerate() {
         let source = BuiltinShaders::source(index);
         let (module, info) = validate(name, &source);
-        if matches!(index, 0 | 2 | 5 | 6 | 7) {
+        if matches!(index, 0 | 2 | 5 | 6 | 7 | 8) {
             assert!(!source.contains("fn fret_sample_image"));
             assert!(!source.contains("fn fret_image_vertex"));
         }
@@ -743,20 +773,24 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
             }
             _ => {}
         }
-        if matches!(index, 0 | 6 | 7) {
-            let entry = if index == 6 {
-                "fs_rounded"
-            } else {
-                "fs_simple"
+        if matches!(index, 0 | 6 | 7 | 8) {
+            let entry = match index {
+                6 => "fs_rounded",
+                8 => "fs_shadow",
+                _ => "fs_simple",
             };
+            assert_eq!(source.contains("fn erf7"), index == 8);
+            assert_eq!(source.contains("shadow_count"), index == 8);
             let fragments = module
                 .entry_points
                 .iter()
                 .filter(|point| point.stage == ShaderStage::Fragment);
             assert!(fragments.map(|point| point.name.as_str()).eq([entry]));
             for excluded in [
-                "erf7",
-                "shadow_count",
+                "border_side",
+                "premultiplied_oklab",
+                "PADDING_BOX_CLIP_FLAG",
+                "ring_coverage",
                 "fret_gradient_fill",
                 "fret_mix_oklch_lab",
                 "dash_coverage",
@@ -896,6 +930,38 @@ fn cold_pipeline_workers_share_caller_modules_and_skip_warm_slots() {
             | UsedPipelines::SPRITE
             | UsedPipelines::EXTERNAL,
     );
+    for count in 2..=4 {
+        let mut cold = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut selected = UsedPipelines::default();
+        for &bit in &[
+            UsedPipelines::ROUNDED_QUAD,
+            UsedPipelines::SIMPLE_QUAD,
+            UsedPipelines::SIMPLE_GLYPH,
+            UsedPipelines::SPRITE,
+        ][..count]
+        {
+            selected.mark(bit);
+        }
+        PipelineSet::ensure_used(&mut cold, target, selected, observer).unwrap();
+        let mut pipelines = events.pipelines.lock().unwrap();
+        assert_eq!(pipelines.len(), count);
+        pipelines.retain(|id| *id != current().id());
+        assert_eq!(pipelines.len(), count - 1);
+        let workers: std::collections::HashSet<_> = pipelines.drain(..).collect();
+        assert_eq!(workers.len(), if count < 4 { 1 } else { 2 });
+        events.modules.lock().unwrap().clear();
+    }
+    let borrowed = Events::default();
+    let mut serial = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    PipelineSet::ensure_used(
+        &mut serial,
+        target,
+        used,
+        Some(StartupObserver::Borrowed(&borrowed)),
+    )
+    .unwrap();
+    assert_eq!(*borrowed.pipelines.lock().unwrap(), [current().id(); 6]);
+
     let mut worker_ids = std::collections::HashSet::new();
     for round in 1..=4 {
         renderer.pipelines.clear();
@@ -907,7 +973,14 @@ fn cold_pipeline_workers_share_caller_modules_and_skip_warm_slots() {
             let threads: std::collections::HashSet<_> =
                 pipelines[(round - 1) * 6..].iter().copied().collect();
             assert_eq!(threads.len(), 3);
-            assert!(!threads.contains(&current().id()));
+            assert!(threads.contains(&current().id()));
+            assert_eq!(
+                pipelines[(round - 1) * 6..]
+                    .iter()
+                    .filter(|&&id| id == current().id())
+                    .count(),
+                1
+            );
             if worker_ids.is_empty() {
                 worker_ids = threads;
             } else {

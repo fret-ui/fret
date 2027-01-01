@@ -295,7 +295,7 @@ impl<A: HostApp> Driver<A> {
             .filter(|_| !self.session.exiting && !self.session.rendering.gpu_suspended);
         #[cfg(not(feature = "backend-wgpu"))]
         let gpu_retry = None;
-        let dock_scroll = self
+        let mut frame_deadline = self
             .session
             .dock
             .as_ref()
@@ -329,7 +329,6 @@ impl<A: HostApp> Driver<A> {
             .map(|ms| now + Duration::from_millis(ms))
             .into_iter()
             .chain(gpu_retry)
-            .chain(dock_scroll)
             .chain(dock_timer)
             .chain(a11y_deadline)
             .chain(
@@ -425,10 +424,10 @@ impl<A: HostApp> Driver<A> {
                     host.modal_redraw.schedule(&window.window, None);
                     window.request_redraw();
                 } else {
-                    deadline = deadline.into_iter().chain(Some(sim)).min();
+                    frame_deadline = frame_deadline.into_iter().chain(Some(sim)).min();
                 }
             }
-            deadline = deadline
+            frame_deadline = frame_deadline
                 .into_iter()
                 .chain(window.redraw_before(now, timer_deadline))
                 .chain(window.redraw_before(now, caret_deadline))
@@ -443,7 +442,7 @@ impl<A: HostApp> Driver<A> {
                     host.modal_redraw.schedule(&window.window, None);
                     self.timer_frames.push(window.window.id());
                 } else {
-                    deadline = deadline.into_iter().chain(Some(at)).min();
+                    frame_deadline = frame_deadline.into_iter().chain(Some(at)).min();
                 }
             }
         }
@@ -469,7 +468,13 @@ impl<A: HostApp> Driver<A> {
         if raw_release_wait == RawReleaseWait::Poll {
             event_loop.set_control_flow(ControlFlow::Poll);
         } else {
-            crate::session::window::wait_until(event_loop, now, deadline);
+            let wake = frame_deadline
+                .map(|at| now + self.wait_pacer.wait_for(at.saturating_duration_since(now)));
+            crate::session::window::wait_until(
+                event_loop,
+                now,
+                deadline.into_iter().chain(wake).min(),
+            );
         }
     }
 

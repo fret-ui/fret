@@ -9,43 +9,26 @@ use std::{
 use super::super::{Observer, RenderError, registry::poll_validation};
 use super::{BuiltinPipeline, StartupObserver};
 
-const WORKERS: usize = 3;
 type Job = Box<dyn FnOnce() + Send>;
 type Slot<'a> = (&'a OnceLock<wgpu::RenderPipeline>, BuiltinPipeline);
 
-pub(super) struct Pool(Vec<mpsc::SyncSender<Job>>);
-
-impl Pool {
-    fn start(
-        mut spawn: impl FnMut(usize, mpsc::Receiver<Job>) -> std::io::Result<()>,
-    ) -> Option<Self> {
-        let mut workers = Vec::with_capacity(WORKERS);
-        for index in 0..WORKERS {
-            let (sender, receiver) = mpsc::sync_channel(1);
-            // Dropping the earlier senders also shuts down a partially started pool.
-            spawn(index, receiver).ok()?;
-            workers.push(sender);
-        }
-        Some(Self(workers))
-    }
+fn start_worker(index: usize) -> Option<mpsc::Sender<Job>> {
+    let (sender, receiver) = mpsc::channel::<Job>();
+    thread::Builder::new()
+        .name(format!("fret-pipeline-{index}"))
+        .spawn(move || {
+            for job in receiver {
+                job();
+            }
+        })
+        .ok()?;
+    Some(sender)
 }
 
-pub(super) fn pool() -> Option<&'static Pool> {
+pub(super) fn worker(index: usize) -> Option<&'static mpsc::Sender<Job>> {
     // wgpu retains error scopes by thread ID for the lifetime of each device.
-    static POOL: OnceLock<Option<Pool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        Pool::start(|index, receiver| {
-            thread::Builder::new()
-                .name(format!("fret-pipeline-{index}"))
-                .spawn(move || {
-                    for job in receiver {
-                        job();
-                    }
-                })?;
-            Ok(())
-        })
-    })
-    .as_ref()
+    static WORKERS: [OnceLock<Option<mpsc::Sender<Job>>>; 2] = [const { OnceLock::new() }; 2];
+    WORKERS[index].get_or_init(|| start_worker(index)).as_ref()
 }
 
 fn checked_build(
@@ -70,15 +53,16 @@ pub(super) fn compile<'a>(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
     startup: Option<StartupObserver<'_>>,
-    get_pool: impl FnOnce() -> Option<&'a Pool>,
+    get_worker: impl Fn(usize) -> Option<&'a mpsc::Sender<Job>>,
 ) -> Result<(), RenderError> {
     let observer = startup.map(StartupObserver::get);
+    let count = if jobs.len() >= 4 { 2 } else { 1 };
     if jobs.len() > 1
         && !matches!(startup, Some(StartupObserver::Borrowed(_)))
-        && let Some(pool) = get_pool()
+        && let Some(workers) = (0..count).map(get_worker).collect::<Option<Vec<_>>>()
     {
         let (send, results) = mpsc::channel();
-        for (index, (_, pipeline)) in jobs.iter().enumerate() {
+        for (index, (_, pipeline)) in jobs.iter().enumerate().skip(1) {
             let device = device.clone();
             let cache = cache.cloned();
             let pipeline = pipeline.clone();
@@ -94,12 +78,15 @@ pub(super) fn compile<'a>(
                 let _ = reply.send((index, result));
             };
             // Disconnected workers leave their slots empty for the serial pass.
-            let _ = pool.0[index % WORKERS].send(Box::new(job));
+            let _ = workers[(index - 1) % count].send(Box::new(job));
         }
         drop(send);
+        let heaviest = catch_unwind(AssertUnwindSafe(|| {
+            checked_build(&jobs[0].1, device, cache, observer)
+        }));
         // Finish every outstanding callback before propagating a panic to the caller.
         let mut panic = None;
-        for (index, result) in results {
+        for (index, result) in std::iter::once((0, heaviest)).chain(results) {
             match result {
                 Ok(Some(pipeline)) => {
                     let _ = jobs[index].0.set(pipeline);
@@ -155,13 +142,13 @@ mod tests {
         let (device, pipeline) = fixture();
         let slots = [OnceLock::new(), OnceLock::new()];
         let jobs = [(&slots[0], pipeline.clone()), (&slots[1], pipeline)];
-        let mut attempted = false;
-        let unavailable = Pool::start(|_, _| {
-            attempted = true;
-            Err(std::io::ErrorKind::WouldBlock.into())
-        });
-        assert!(attempted && unavailable.is_none());
-        compile(&jobs, &device, None, None, || unavailable.as_ref()).unwrap();
+        let attempted = std::cell::Cell::new(false);
+        compile(&jobs, &device, None, None, |_| {
+            attempted.set(true);
+            None
+        })
+        .unwrap();
+        assert!(attempted.get());
         assert!(slots.iter().all(|slot| slot.get().is_some()));
     }
 
@@ -175,14 +162,14 @@ mod tests {
         let jobs = [(&good, pipeline.clone()), (&rejected, invalid)];
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         assert!(matches!(
-            compile(&jobs, &device, None, None, pool),
+            compile(&jobs, &device, None, None, worker),
             Err(RenderError::PipelineCreation(_))
         ));
         let error = pollster::block_on(scope.pop()).expect("caller validation scope");
         assert!(error.to_string().contains("missing_fragment"), "{error}");
         assert!(good.get().is_some());
         assert!(rejected.get().is_none());
-        compile(&[(&rejected, pipeline)], &device, None, None, pool).unwrap();
+        compile(&[(&rejected, pipeline)], &device, None, None, worker).unwrap();
         assert!(rejected.get().is_some());
     }
 }

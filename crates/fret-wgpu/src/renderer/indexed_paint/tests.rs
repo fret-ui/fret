@@ -348,6 +348,42 @@ fn record(
 }
 
 #[test]
+fn indexed_gradient_and_solid_shadows_share_one_pipeline() {
+    use fret_render::{BoxShadow, QuadDecoration, QuadPaint};
+
+    let (mut renderer, queue) = setup(wgpu::Limits::default());
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let shadow = list.push_decoration(&QuadDecoration::default().with(|d| {
+        d.shadows
+            .push(BoxShadow::default().with_blur(3.).with_color(Color::BLACK));
+    }));
+    list.push_quad(
+        QUAD,
+        Color::WHITE,
+        Default::default(),
+        1.,
+        QuadPaint::default().with(|q| q.decoration = Some(shadow)),
+    );
+    let index = list
+        .paint_payloads_mut()
+        .push_dynamic_gradient(gradient(0.5))
+        .unwrap();
+    list.push_gradient_quad(IMAGE, index, Default::default(), 1., Default::default());
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    let set = &renderer.pipelines[&TARGET];
+    assert!(set.paint[IndexedPaint::Gradient as usize].get().is_some());
+    assert!(set.quad.get().is_none());
+    assert!(set.shadow_quad.get().is_none());
+    assert!(set.rounded_quad.get().is_none());
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    record(&renderer, &state, &mut encoder, TARGET);
+    queue.submit([encoder.finish()]);
+}
+
+#[test]
 fn wave3c_two_storage_bindings_keep_legacy_draws_available() {
     let (mut renderer, queue) = setup(crate::RendererRequirements::baseline().required_limits());
     let mut state = renderer.create_pass_state();

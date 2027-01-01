@@ -10,6 +10,7 @@ mod hostile;
 mod input;
 mod multiview;
 mod redraw;
+mod wait_pacer;
 #[cfg(feature = "external-driver")]
 pub(super) use redraw::RedrawActions;
 
@@ -60,6 +61,7 @@ pub(super) struct Driver<A> {
     pending_raw_releases: Vec<input::PendingRawRelease>,
     pending_wheel: Option<input::WheelBatch>,
     semantic_flushes: BTreeMap<SurfaceId, Option<Instant>>,
+    wait_pacer: wait_pacer::WaitPacer,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
     #[cfg(feature = "backend-wgpu")]
@@ -129,6 +131,7 @@ impl<A> Driver<A> {
             pending_raw_releases: Vec::new(),
             pending_wheel: None,
             semantic_flushes: BTreeMap::new(),
+            wait_pacer: Default::default(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
             #[cfg(feature = "backend-wgpu")]
@@ -2171,11 +2174,20 @@ impl<A: HostApp> Driver<A> {
 }
 
 impl<A: HostApp> ApplicationHandler for Driver<A> {
-    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, _cause: StartCause) {
+    fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached {
+            start,
+            requested_resume,
+        } = cause
+            && requested_resume > start
+        {
+            self.wait_pacer
+                .observe(requested_resume - start, start.elapsed());
+        }
         #[cfg(target_os = "macos")]
         let _menu_scope = fret_platform_macos::MacOsPopup::defer_tracking();
         #[cfg(target_os = "macos")]
-        if _cause == StartCause::Init
+        if cause == StartCause::Init
             && let Some(menus) = &self.session.macos_menus
         {
             // winit has now installed its default main menu.
