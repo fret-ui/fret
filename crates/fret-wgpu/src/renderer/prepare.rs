@@ -1699,23 +1699,34 @@ impl WgpuUiRenderer {
         let mut indexed_paint = [false; 2];
         let mut used_root = UsedPipelines::default();
         let mut used_layer = UsedPipelines::default();
-        let mut bind_texture = |textures: &super::TextureRegistry, id| -> Result<(), RenderError> {
-            let id = TextureId(id);
-            let texture = state
-                .revisions
-                .textures
-                .get_mut(&id)
-                .ok_or(RenderError::MissingTexture(id))?;
-            if texture.binding.is_none() {
-                texture.binding = Some(
-                    textures
-                        .get(&id)
-                        .filter(|slot| slot.geometry_revision == texture.geometry_revision)
-                        .ok_or(RenderError::InvalidatedTextureCandidate)?,
-                );
-            }
-            Ok(())
-        };
+        // An SDR presentation pass can composite into a linear float intermediate.
+        // Isolated layers are also linear and never inherit the root calibration.
+        let simple_root = !signature.world_space
+            && state.hdr_headroom.is_none()
+            && (state.sdr_surface.is_some()
+                || matches!(
+                    target.color_format().remove_srgb_suffix(),
+                    wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+                ));
+        let mut bind_texture =
+            |textures: &super::TextureRegistry, id| -> Result<bool, RenderError> {
+                let id = TextureId(id);
+                let texture = state
+                    .revisions
+                    .textures
+                    .get_mut(&id)
+                    .ok_or(RenderError::MissingTexture(id))?;
+                let slot = match &mut texture.binding {
+                    Some(slot) => slot,
+                    None => texture.binding.insert(
+                        textures
+                            .get(&id)
+                            .filter(|slot| slot.geometry_revision == texture.geometry_revision)
+                            .ok_or(RenderError::InvalidatedTextureCandidate)?,
+                    ),
+                };
+                slot.simple_sampling()
+            };
         for (index, batch) in geometry.batcher.batches.iter().enumerate() {
             let (batch_target, used) = if let Some(scope) = batch.key.scope.checked_sub(1) {
                 if geometry.layers.draws[scope as usize].pixels.is_none() {
@@ -1726,6 +1737,15 @@ impl WgpuUiRenderer {
                 (layer_target.expect("active layer target"), &mut used_layer)
             } else {
                 (target, &mut used_root)
+            };
+            // Classify whole batches after sorting. Never split or reorder overlapping images.
+            let simple = || {
+                (batch.key.scope != 0 || simple_root)
+                    && geometry.instances.simple_images(
+                        batch,
+                        &geometry.batcher,
+                        &geometry.gpu_clips,
+                    )
             };
             let resources = match batch.key.op {
                 Draw(DrawPipeline::SimpleQuad) => {
@@ -1780,20 +1800,23 @@ impl WgpuUiRenderer {
                         distance,
                     }
                 }
-                Draw(DrawPipeline::Sprite(id)) => {
-                    bind_texture(&self.textures, id)?;
-                    used.mark(UsedPipelines::SPRITE);
-                    BatchResources::None
+                Draw(DrawPipeline::Sprite(id) | DrawPipeline::External(id)) => {
+                    if bind_texture(&self.textures, id)? && simple() {
+                        used.mark(UsedPipelines::SIMPLE_EXTERNAL);
+                        BatchResources::SimpleImage
+                    } else {
+                        used.mark(if matches!(batch.key.op, Draw(DrawPipeline::Sprite(_))) {
+                            UsedPipelines::SPRITE
+                        } else {
+                            UsedPipelines::EXTERNAL
+                        });
+                        BatchResources::None
+                    }
                 }
                 Draw(DrawPipeline::BgImage(id)) => {
                     bind_texture(&self.textures, id)?;
                     indexed_paint[IndexedPaint::BgImage as usize] = true;
                     used.mark(UsedPipelines::BG_IMAGE);
-                    BatchResources::None
-                }
-                Draw(DrawPipeline::External(id)) => {
-                    bind_texture(&self.textures, id)?;
-                    used.mark(UsedPipelines::EXTERNAL);
                     BatchResources::None
                 }
                 PreparedOp::Backdrop(id) => {
@@ -1808,6 +1831,7 @@ impl WgpuUiRenderer {
                     BatchResources::None
                 }
                 PreparedOp::Layer(id) => {
+                    let mut resources = BatchResources::None;
                     let layer = geometry
                         .layers
                         .bind_batches(id, index, &geometry.batcher.batches);
@@ -1867,11 +1891,14 @@ impl WgpuUiRenderer {
                                 matches!(mode, BlendMode::Screen | BlendMode::Multiply)
                                     || scene_mask,
                             );
+                        } else if simple() {
+                            used.mark(UsedPipelines::SIMPLE_EXTERNAL);
+                            resources = BatchResources::SimpleImage;
                         } else {
                             used.mark(UsedPipelines::EXTERNAL);
                         }
                     }
-                    BatchResources::None
+                    resources
                 }
                 Draw(DrawPipeline::Custom(id)) => {
                     let id = MaterialId(id);

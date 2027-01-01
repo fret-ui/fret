@@ -927,6 +927,10 @@ impl BackdropState {
         renderer.pipelines.entry(key).or_default();
         let mut prefix_used = UsedPipelines::default();
         for (index, batch) in prefix {
+            if matches!(resources[index], BatchResources::SimpleImage) {
+                prefix_used.mark(UsedPipelines::SIMPLE_EXTERNAL);
+                continue;
+            }
             match batch.key.op {
                 Draw(DrawPipeline::SimpleQuad) => prefix_used.mark(UsedPipelines::SIMPLE_QUAD),
                 Draw(DrawPipeline::Quad) => {

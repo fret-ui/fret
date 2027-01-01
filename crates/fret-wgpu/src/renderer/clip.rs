@@ -66,6 +66,13 @@ pub(crate) struct GpuClip {
 
 const _: () = assert!(size_of::<GpuClip>() == 112);
 
+impl GpuClip {
+    pub(super) fn is_rect(&self) -> bool {
+        // The head already contains the intersection of all axis-aligned rectangles.
+        self.meta[0] == 0 && self.meta[1] & 1 == 0
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ClipRecord {
     gpu: GpuClip,

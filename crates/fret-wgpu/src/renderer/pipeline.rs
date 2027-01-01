@@ -33,6 +33,7 @@ impl UsedPipelines {
     pub(super) const SIMPLE_GLYPH: u16 = 1 << 9;
     pub(super) const SHADOW_QUAD: u16 = 1 << 10;
     pub(super) const DECORATED_QUAD: u16 = 1 << 11;
+    pub(super) const SIMPLE_EXTERNAL: u16 = 1 << 12;
     #[cfg(target_os = "windows")]
     #[cfg(test)]
     const ALL: Self = Self(u16::MAX);
@@ -79,6 +80,7 @@ pub(super) struct PipelineSet {
     pub(super) glyph: OnceLock<wgpu::RenderPipeline>,
     pub(super) distance_glyph: OnceLock<wgpu::RenderPipeline>,
     pub(super) external: OnceLock<wgpu::RenderPipeline>,
+    pub(super) simple_external: OnceLock<wgpu::RenderPipeline>,
     pub(super) paint: [OnceLock<wgpu::RenderPipeline>; 2],
 }
 
@@ -90,7 +92,7 @@ impl PipelineSet {
         &mut OnceLock<wgpu::RenderPipeline>,
         usize,
         &'static str,
-    ); 12] {
+    ); 13] {
         use UsedPipelines as P;
         let [gradient, image] = &mut self.paint;
         [
@@ -115,6 +117,12 @@ impl PipelineSet {
             ),
             (P::SPRITE, &mut self.sprite, 1, "fs_main"),
             (P::BG_IMAGE, image, 1, "fs_bg_image"),
+            (
+                P::SIMPLE_EXTERNAL,
+                &mut self.simple_external,
+                3,
+                "fs_external_simple",
+            ),
             (P::SIMPLE_QUAD, &mut self.simple_quad, 0, "fs_simple"),
             (P::SIMPLE_GLYPH, &mut self.simple_glyph, 7, "fs_simple"),
         ]
@@ -140,6 +148,7 @@ impl PipelineSet {
             let (bit, index, fragment_entry) = job?;
             let (module, layout) = shaders.shader(renderer, index, observer);
             let (layout, label) = match bit {
+                UsedPipelines::SIMPLE_EXTERNAL => (layout, debug_labels::PIPELINE_SIMPLE_EXTERNAL),
                 UsedPipelines::INDEXED_GRADIENT => (
                     &shaders
                         .paint_layout(renderer, IndexedPaint::Gradient)
@@ -211,10 +220,6 @@ impl PipelineSet {
         self.quad.get().expect("quad pipeline prepared")
     }
 
-    pub(super) fn sprite(&self) -> &wgpu::RenderPipeline {
-        self.sprite.get().expect("sprite pipeline prepared")
-    }
-
     pub(super) fn glyph(&self, used: UsedPipelines) -> &wgpu::RenderPipeline {
         if used.has(UsedPipelines::SIMPLE_GLYPH) {
             return self
@@ -231,8 +236,38 @@ impl PipelineSet {
             .expect("distance glyph pipeline prepared")
     }
 
-    pub(super) fn external(&self) -> &wgpu::RenderPipeline {
-        self.external.get().expect("external pipeline prepared")
+    pub(super) fn image(
+        &self,
+        renderer: &WgpuUiRenderer,
+        target: PassTargetKey,
+        simple: bool,
+        sprite: bool,
+    ) -> &wgpu::RenderPipeline {
+        if simple {
+            return self
+                .simple_external
+                .get()
+                .expect("simple image pipeline prepared");
+        }
+        // A live sampler swap or calibration change can require the full shader
+        // after prepare. Populate the same slot as the normal cold pipeline jobs.
+        let (slot, index) = if sprite {
+            (&self.sprite, 1)
+        } else {
+            (&self.external, 3)
+        };
+        slot.get_or_init(|| {
+            let (module, layout) = renderer.shaders.shader(renderer, index, None);
+            BuiltinPipeline {
+                label: BuiltinShaders::SOURCES[index].2,
+                layout: layout.clone(),
+                module: module.clone(),
+                target,
+                fragment_entry: "fs_main",
+            }
+            .spec()
+            .build(&renderer.device, renderer.raw_pipeline_cache(), None)
+        })
     }
 
     pub(super) fn paint(&self, kind: IndexedPaint) -> &wgpu::RenderPipeline {
@@ -919,6 +954,38 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
             assert!(used_by.eq([(ShaderStage::Fragment, entry)]));
         }
         if index == 3 {
+            // Inspect Naga's actual per-entry call graph, including transitive callees.
+            let reachable = |entry| {
+                let (module, _) = process_overrides(
+                    &module,
+                    &info,
+                    Some((ShaderStage::Fragment, entry)),
+                    &Default::default(),
+                )
+                .unwrap();
+                module
+                    .functions
+                    .iter()
+                    .filter_map(|(_, f)| f.name.clone())
+                    .collect::<Vec<_>>()
+            };
+            let simple = reachable("fs_external_simple");
+            let full = reachable("fs_main");
+            assert!(simple.len() * 2 < full.len(), "{simple:?} vs {full:?}");
+            for name in [
+                "fret_sample_image",
+                "fret_sample_raster_tile",
+                "fret_address_texel",
+                "fret_atlas_lod",
+                "apply_color_matrix",
+                "converge_highlights",
+                "fret_clip_coverage",
+            ] {
+                assert!(
+                    !simple.iter().any(|helper| helper == name),
+                    "unexpected {name}"
+                );
+            }
             let constants = COLOR_MATRIX_CONSTANTS
                 .iter()
                 .map(|&(name, value)| (name.to_owned(), value))

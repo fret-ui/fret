@@ -240,6 +240,16 @@ fn fret_load_linear(tex: texture_2d<f32>, pixel: vec2<i32>, level: u32,
     return fret_sampled_linear(textureLoad(tex, xy, level), flags);
 }
 
+fn fret_nearest_pixel(position: vec2<f32>, rect: vec4<f32>, size: vec2<i32>) -> vec2<i32> {
+    let extent = vec2<f32>(size);
+    let pixel = vec2<i32>(floor(position));
+    let lo = saturate(min(rect.xy, rect.zw));
+    let hi = saturate(max(rect.xy, rect.zw));
+    let first = clamp(vec2<i32>(floor(lo * extent)), vec2<i32>(0), size - 1);
+    let last = clamp(vec2<i32>(ceil(hi * extent)) - 1, first, size - 1);
+    return select(pixel, clamp(pixel, first, last), fret_atlas_axes(rect));
+}
+
 fn fret_sample_image_level(tex: texture_2d<f32>, coord: vec2<f32>, rect: vec4<f32>, level: u32,
                            address: vec2<u32>, flags: u32, linear: bool) -> vec4<f32> {
     let size = vec2<i32>(textureDimensions(tex, level));
@@ -260,12 +270,7 @@ fn fret_sample_image_level(tex: texture_2d<f32>, coord: vec2<f32>, rect: vec4<f3
         }
     }
     if !linear {
-        let pixel = vec2<i32>(floor(position));
-        let lo = saturate(min(rect.xy, rect.zw));
-        let hi = saturate(max(rect.xy, rect.zw));
-        let first = clamp(vec2<i32>(floor(lo * extent)), vec2<i32>(0), size - 1);
-        let last = clamp(vec2<i32>(ceil(hi * extent)) - 1, first, size - 1);
-        let limited = select(pixel, clamp(pixel, first, last), fret_atlas_axes(rect));
+        let limited = fret_nearest_pixel(position, rect, size);
         return fret_load_linear(tex, limited, level, size, address, flags);
     }
     let p = position - 0.5;

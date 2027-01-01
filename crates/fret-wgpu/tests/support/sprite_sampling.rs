@@ -18,6 +18,234 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 const WHITE: [u8; 4] = [255; 4];
 
 #[test]
+fn simple_images_match_full_shaders_and_pixel_aligned_cpu_output() {
+    use super::{gpu_harness::capture_artifact, read_layers};
+    use fret_cpu::{CpuTexture, CpuUiRenderer};
+    use fret_render::{AlphaMode, BlendMode, ClipShape, ColorTransfer, SurfaceMapping};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut cpu = CpuUiRenderer::new();
+    let id = TextureId(1);
+    let atlas = texture(
+        &device,
+        2,
+        2,
+        FORMAT,
+        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let texels = [RED, GREEN, BLUE, WHITE];
+    put(&queue, &atlas, texels.as_flattened());
+    cpu.register_texture(
+        id,
+        CpuTexture::from_rgba8(2, 2, texels.as_flattened()).unwrap(),
+    );
+    renderer
+        .register_external_texture(id, texture_desc(&atlas))
+        .unwrap();
+    let srgb = TARGET.with_color_format(FORMAT.add_srgb_suffix());
+    let viewport = Rect::new(0., 0., SIDE as f32, SIDE as f32);
+    let render = |renderer: &mut WgpuUiRenderer, list: &DrawList, target, transfer, full| {
+        let mut state = renderer.create_pass_state();
+        state.set_target_encoding(transfer);
+        // Calibration selects the full entries. Reset only the uniforms before recording
+        // so both runs use identical output transforms, textures and instance data.
+        if full {
+            state.set_surface_calibration(SurfaceMapping::new(
+                [SIDE as f32; 2],
+                viewport,
+                1.,
+                1.,
+                [0.; 4],
+            ));
+        }
+        renderer
+            .prepare(&mut state, &queue, list, target, SURFACE)
+            .unwrap();
+        state.clear_surface_calibration();
+        read_layers::<[u8; 4]>(&device, &queue, renderer, &mut state, target)
+    };
+    let mut list = DrawList::new();
+    let nearest = TexturePaint::default().with(|p| p.sampling = TextureSampling::Nearest);
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        9., 4., 103., 56.,
+    ))));
+    list.push_external_texture_paint(
+        Rect::new(0., 0., 64., 64.),
+        id,
+        UvRect::FULL,
+        Color::WHITE,
+        nearest,
+    );
+    list.push_sprite(
+        Rect::new(60., 0., 64., 64.),
+        id,
+        UvRect::FULL,
+        Color::WHITE,
+        nearest,
+    );
+    list.push(DrawCmd::PopClip);
+    for (width, height) in [(100., 48.), (101., 49.)] {
+        let mut list = list.clone();
+        let bounds = Rect::new(12., 70., width, height);
+        list.push(DrawCmd::PushLayer {
+            bounds,
+            opacity: 1.,
+            blend_mode: BlendMode::SrcOver,
+            effect: None,
+        });
+        list.push_sprite(bounds, id, UvRect::FULL, Color::WHITE, nearest);
+        list.push(DrawCmd::PopLayer);
+        let actual = render(&mut renderer, &list, srgb, ColorTransfer::Linear, false);
+        let full = render(&mut renderer, &list, srgb, ColorTransfer::Linear, true);
+        let reference = render_cpu(&mut cpu, &list, 1.);
+        write_diff(&format!("simple-images-{width}"), &actual, &reference);
+        for (i, (&gpu, &cpu)) in actual.iter().zip(&reference).enumerate() {
+            let (x, y) = (i as u32 % SIDE, i as u32 / SIDE);
+            assert_eq!(gpu, full[i], "full shader at {x},{y}");
+            // With odd extents a pixel center can land exactly on the texel boundary.
+            // GPU interpolation can round either way there, even in the full shader.
+            let dx = x as f32 + 0.5 - bounds.x;
+            let dy = y as f32 + 0.5 - bounds.y;
+            let tie = (0.0..width).contains(&dx)
+                && (0.0..height).contains(&dy)
+                && (dx == width * 0.5 || dy == height * 0.5);
+            if !tie {
+                assert_eq!(gpu, cpu, "CPU at {x},{y}");
+            }
+        }
+    }
+
+    // Overlap, fractional alpha, non-black transparent borders, reversed atlas UVs,
+    // and a cropped translucent layer exercise the paths that differ from a sprite.
+    let bounds = Rect::new(12., 70., 101., 49.);
+    let uv = UvRect {
+        u0: 0.93,
+        v0: 0.05,
+        u1: 0.1,
+        v1: 0.91,
+    };
+    let tint = Color::from_linear(0.85, 0.48, 0.66, 0.73);
+    let mut list = DrawList::new();
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        7.25, 5.5, 110., 113.,
+    ))));
+    list.push_external_texture(
+        Rect::new(0., 0., 80., 78.),
+        id,
+        UvRect::FULL,
+        tint,
+        Default::default(),
+    );
+    list.push_sprite(
+        Rect::new(50., 0., 74., 91.),
+        id,
+        uv,
+        tint,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopClip);
+    list.push(DrawCmd::PushLayer {
+        bounds,
+        opacity: 0.75,
+        blend_mode: BlendMode::SrcOver,
+        effect: None,
+    });
+    list.push_external_texture(bounds, id, uv, tint, Default::default());
+    list.push(DrawCmd::PopLayer);
+    for alpha in [AlphaMode::Straight, AlphaMode::Premultiplied] {
+        let transparent = if alpha == AlphaMode::Straight {
+            [128, 255, 23, 0]
+        } else {
+            [0; 4]
+        };
+        put(
+            &queue,
+            &atlas,
+            [RED, transparent, [44, 85, 94, 118], WHITE].as_flattened(),
+        );
+        renderer
+            .register_external_texture(id, texture_desc(&atlas).with(|d| d.alpha = alpha))
+            .unwrap();
+        for (target, transfer) in [
+            (TARGET, ColorTransfer::Linear),
+            (TARGET, ColorTransfer::Srgb),
+            (srgb, ColorTransfer::Linear),
+        ] {
+            let simple = render(&mut renderer, &list, target, transfer, false);
+            let full = render(&mut renderer, &list, target, transfer, true);
+            let name = format!("{alpha:?}-{:?}-{transfer:?}", target.color_format());
+            capture_artifact(&format!("{name}.png"), [SIDE; 2], &simple);
+            assert_eq!(
+                simple.iter().zip(&full).filter(|(a, b)| a != b).count(),
+                0,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn simple_images_follow_sampler_replacements_without_repreparing() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let atlas = texture(
+        &device,
+        2,
+        1,
+        FORMAT,
+        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    put(&queue, &atlas, [RED, GREEN].as_flattened());
+    let id = TextureId(7);
+    renderer
+        .register_external_texture(id, texture_desc(&atlas))
+        .unwrap();
+    let mut list = DrawList::new();
+    let uv = UvRect {
+        u0: 1.,
+        u1: 2.,
+        ..UvRect::FULL
+    };
+    for (i, push) in [DrawList::push_external_texture_paint, DrawList::push_sprite]
+        .into_iter()
+        .enumerate()
+    {
+        push(
+            &mut list,
+            Rect::new(0., i as f32 * 8., 2., 8.),
+            id,
+            uv,
+            Color::WHITE,
+            Default::default(),
+        );
+    }
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    for (mode, expected) in [
+        (wgpu::AddressMode::Repeat, RED),
+        (wgpu::AddressMode::ClampToEdge, GREEN),
+    ] {
+        let desc = texture_desc(&atlas).with(|desc| desc.sampler.address_mode_u = mode);
+        assert!(renderer.update_external_texture(id, desc).unwrap());
+        let pixels = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [projection()],
+            (TARGET, None),
+        );
+        for y in [4, 12] {
+            assert_eq!(at(&pixels, 0, y), expected);
+            assert_eq!(at(&pixels, 1, y), GREEN);
+        }
+    }
+}
+
+#[test]
 fn registered_nearest_clamps_fractional_and_reversed_uvs_at_base_level() {
     use fret_cpu::{CpuSampler, CpuTexture, CpuTextureFilter, CpuUiRenderer};
 

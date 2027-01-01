@@ -151,7 +151,10 @@ pub(crate) struct ImageInstance {
 impl ImageInstance {
     // Premultiplied color with sampling clamped to the occupied layer texels.
     pub(super) const ISOLATED_LAYER_FLAGS: u32 = 1 | 4;
+    pub(super) const NEAREST: u32 = 1 << 11;
     pub(super) const EXPAND_AFFINE_EDGE: u32 = 1 << 12;
+    // Sprites saturate unit coordinates and bypass external-image dithering.
+    const SPRITE: u32 = 1 << 13;
 
     pub fn new(bounds: Rect, tint: Color, uv: UvRect, clip: u32, flags: u32) -> Self {
         Self {
@@ -174,6 +177,7 @@ impl ImageInstance {
         paint: TexturePaint,
         instances: &mut Instances,
     ) -> Self {
+        self.meta[1] |= Self::SPRITE;
         let style = paint.nine_slice_style;
         let insets = paint.nine_slice.unwrap_or_default().sanitized();
         let widths = insets.to_array();
@@ -600,6 +604,23 @@ impl Instances {
             }
         }
         UsedPipelines::SIMPLE_GLYPH
+    }
+
+    pub(super) fn simple_images(
+        &self,
+        batch: &Batch,
+        batcher: &Batcher,
+        clips: &[super::clip::GpuClip],
+    ) -> bool {
+        let entries = &batcher.permutation[batch.start as usize..batch.end as usize];
+        entries.iter().all(|&entry| {
+            let [clip, flags, payload, extra] = self.record(entry, 4)[3];
+            let allowed = 1 | ImageInstance::SPRITE | ImageInstance::NEAREST;
+            (flags == ImageInstance::ISOLATED_LAYER_FLAGS || flags & !allowed == 0)
+                && payload == 0
+                && extra == 0
+                && (clip == 0 || clips[clip as usize - 1].is_rect())
+        })
     }
 
     fn record(&self, entry: u32, stride: usize) -> &[Word] {
