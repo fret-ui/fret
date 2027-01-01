@@ -63,7 +63,7 @@ export component Main() {{
             base,
             base.with_hud_scale(2.),
             base,
-            base.with(|env| env.viewport.root_font_size = 24.),
+            base.with(|env| env.viewport = env.viewport.with_root_font_size(24.)),
         ] {
             mount.set_surface_environment(env);
             mount.flush(&mut tree, &mut store).unwrap();
