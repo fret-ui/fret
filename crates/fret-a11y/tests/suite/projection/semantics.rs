@@ -881,3 +881,46 @@ fn tree_grid_exposes_rows_and_distinct_visible_column_labels() {
         [projection.id(leaf)]
     );
 }
+
+#[test]
+fn password_recovers_controller_and_feedback_relations_after_privacy_changes() {
+    let mut tree = UiTree::new();
+    let root = box_node(&mut tree, None);
+    let password = box_node(&mut tree, Some(root));
+    let label = box_node(&mut tree, Some(root));
+    tree.node_mut(password)
+        .unwrap()
+        .set_semantics(Some(
+            SemanticsNode::new(R::TextInput).with(|s| s.flags = F::SECRET),
+        ))
+        .unwrap();
+    tree.set_control_semantics(
+        password,
+        Some(ControlSemantics {
+            role: R::TextInput,
+            labelled_by: Some(label),
+            ..Default::default()
+        }),
+    );
+    tree.set_control_semantic_feedback(
+        password,
+        Some(ControlSemantics {
+            additional_descriptions: [label].into_iter().collect(),
+            ..Default::default()
+        }),
+    );
+    let mut projection = Projection::new(TreeId::ROOT);
+    for hidden in [true, false, true, false] {
+        tree.node_mut(label)
+            .unwrap()
+            .set_semantics(Some(
+                SemanticsNode::default().with(|s| s.flags.set(F::AGENT_HIDDEN, hidden)),
+            ))
+            .unwrap();
+        let update = projection.update(&mut tree, root);
+        let field = node(&update, projection.id(password));
+        let expected = (!hidden).then(|| projection.id(label));
+        assert_eq!(field.labelled_by(), expected.as_slice());
+        assert_eq!(field.described_by(), expected.as_slice());
+    }
+}

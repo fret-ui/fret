@@ -748,6 +748,91 @@ mod tests {
     }
 
     #[test]
+    fn nested_pinned_item_follows_the_realized_editor_and_custom_text_addresses() {
+        use crate::{Accessibility, GraftTarget, VirtualItem, VirtualViewport};
+        use fret_core::{
+            FocusMode, NodeKind, NodeStyle,
+            semantics::{SemanticsNode, SemanticsRole},
+        };
+        for kind in [NodeKind::Box, NodeKind::Text("editable".into())] {
+            let editable = matches!(kind, NodeKind::Text(_));
+            let mut tree = UiTree::new();
+            let focusable = || NodeStyle::default().with(|s| s.focus_mode = FocusMode::All);
+            let list = tree.spawn(NodeKind::Box, focusable());
+            tree.node_mut(list)
+                .unwrap()
+                .set_semantics(Some(SemanticsNode::new(SemanticsRole::ListBox)))
+                .unwrap();
+            let body = tree
+                .spawn_child(list, NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            let leaf = tree.spawn_child(body, kind, focusable()).unwrap();
+            assert!(tree.set_focus_in(list, list));
+            let mut bridge = Accessibility::default();
+            bridge.set_active(true);
+            bridge.set_frame_node_budget(std::num::NonZeroUsize::new(1));
+            bridge.set_virtual_viewport(
+                &tree,
+                VirtualViewport::new(list, 20, 0..0)
+                    .with_focused_item(Some((19, VirtualItem::new("pin", Some(leaf))))),
+                |_| None,
+            );
+            let mut cache = TextLayoutCache::new();
+            cache.register_font_bytes(ttf_noto_sans::REGULAR);
+            let target = GraftTarget::new(TreeId::ROOT, 1.);
+            let mut consumer = Tree::new(
+                bridge
+                    .update(&tree, list, &mut cache, target)
+                    .pop()
+                    .unwrap(),
+                true,
+            );
+            let owner = bridge.published_id(list).unwrap();
+            let original = bridge.published_id(leaf).unwrap();
+            assert_eq!(consumer.state().focus_in_tree().locate().0, original);
+            let mut prior = original;
+            let source = Source::new("custom".into());
+            for mode in ["custom", "plain", "editor", "custom", "editor", "plain"] {
+                if !editable && mode == "editor" {
+                    continue;
+                }
+                if mode == "custom" {
+                    bridge.publish_custom_text(&tree, leaf, &source).unwrap();
+                } else {
+                    bridge.clear_custom_text(leaf);
+                    if editable {
+                        tree.set_text_input(leaf, (mode == "editor").then(Default::default));
+                    }
+                }
+                let [update]: [_; 1] = bridge
+                    .update(&tree, list, &mut cache, target)
+                    .try_into()
+                    .unwrap();
+                let current = bridge.published_id(leaf).unwrap();
+                assert_ne!(prior, current);
+                assert_eq!(update.focus, current);
+                consumer.update_and_process_changes(update, &mut Changes);
+                let state = consumer.state();
+                assert_eq!(state.focus_in_tree().locate().0, current);
+                assert_eq!(
+                    state
+                        .node_by_tree_local_id(owner, TreeId::ROOT)
+                        .unwrap()
+                        .active_descendant()
+                        .unwrap()
+                        .locate()
+                        .0,
+                    current
+                );
+                assert!(state.node_by_tree_local_id(prior, TreeId::ROOT).is_none());
+                assert!(!bridge.virtual_targets.contains_key(&prior));
+                assert_eq!(bridge.virtual_targets[&current].container, list);
+                prior = current;
+            }
+        }
+    }
+
+    #[test]
     fn staged_runs_stay_private_until_the_entire_deferred_slot_commits() {
         use crate::{Accessibility, GraftTarget};
         use fret_core::{FocusMode, NodeKind, NodeStyle};

@@ -30,6 +30,16 @@ pub struct SemanticPresentation {
 impl SemanticPresentation {
     /// Computes the currently exposed surface and layer roots.
     pub fn new(tree: &UiTree, surface: NodeId, semantics: &mut SemanticsProjection<'_>) -> Self {
+        let mut scope = Self::branches(tree, surface, semantics);
+        scope.attach_submenus(tree, semantics, &VirtualWindows::default());
+        scope
+    }
+
+    pub(super) fn branches(
+        tree: &UiTree,
+        surface: NodeId,
+        semantics: &mut SemanticsProjection<'_>,
+    ) -> Self {
         let mut modals = FxHashSet::default();
         let mut occluded = FxHashSet::default();
         let mut layers = Vec::new();
@@ -101,41 +111,6 @@ impl SemanticPresentation {
                 roots.push(id);
             }
         }
-        let mut submenu_parents = FxHashMap::default();
-        let mut submenus = FxHashMap::<_, Vec<_>>::default();
-        for (layer, _) in layers {
-            let Some(parent) = layer
-                .parent_layer
-                .filter(|parent| openings.contains_key(parent))
-            else {
-                continue;
-            };
-            let mut is_menu = |id| {
-                semantics
-                    .node(id)
-                    .is_some_and(|node| node.role == SemanticsRole::Menu)
-            };
-            if !openings.contains_key(&layer.root) || !is_menu(layer.root) || !is_menu(parent) {
-                continue;
-            }
-            // The anchor can be authored outside the parent menu or hidden during a patch.
-            let anchor = layer.anchor.filter(|&anchor| {
-                ancestors(tree, anchor)
-                    .take_while(|id| !occluded.contains(id))
-                    .any(|id| id == parent)
-                    && semantics.node(anchor).is_some_and(|node| {
-                        matches!(
-                            node.role,
-                            SemanticsRole::MenuItem
-                                | SemanticsRole::MenuItemCheckBox
-                                | SemanticsRole::MenuItemRadio
-                        ) && NodeEligibility::projects_semantics(node.flags)
-                    })
-            });
-            let owner = anchor.unwrap_or(parent);
-            submenu_parents.insert(layer.root, owner);
-            submenus.entry(owner).or_default().push(layer.root);
-        }
         let surface_modal = tree
             .active_modal(surface)
             .map(|layer| layer.root)
@@ -147,8 +122,55 @@ impl SemanticPresentation {
             modals,
             surface_modal,
             occluded,
-            submenu_parents,
-            submenus,
+            submenu_parents: FxHashMap::default(),
+            submenus: FxHashMap::default(),
+        }
+    }
+
+    // Resolve detached owners after stale window bindings have been revoked.
+    pub(super) fn attach_submenus(
+        &mut self,
+        tree: &UiTree,
+        semantics: &mut SemanticsProjection<'_>,
+        windows: &VirtualWindows,
+    ) {
+        if self.openings.len() < 2 {
+            return;
+        }
+        for layer in tree.layers().paint_order() {
+            let Some(parent) = layer
+                .parent_layer
+                .filter(|parent| self.openings.contains_key(parent))
+            else {
+                continue;
+            };
+            let mut is_menu = |id| {
+                semantics
+                    .node(id)
+                    .is_some_and(|node| node.role == SemanticsRole::Menu)
+            };
+            if !self.openings.contains_key(&layer.root) || !is_menu(layer.root) || !is_menu(parent)
+            {
+                continue;
+            }
+            // The anchor can be authored outside the parent menu or hidden during a patch.
+            let anchor = layer.anchor.filter(|&anchor| {
+                windows.allows_path(tree, anchor)
+                    && ancestors(tree, anchor)
+                        .take_while(|id| !self.occluded.contains(id))
+                        .any(|id| id == parent)
+                    && semantics.node(anchor).is_some_and(|node| {
+                        matches!(
+                            node.role,
+                            SemanticsRole::MenuItem
+                                | SemanticsRole::MenuItemCheckBox
+                                | SemanticsRole::MenuItemRadio
+                        ) && NodeEligibility::projects_semantics(node.flags)
+                    })
+            });
+            let owner = anchor.unwrap_or(parent);
+            self.submenu_parents.insert(layer.root, owner);
+            self.submenus.entry(owner).or_default().push(layer.root);
         }
     }
 

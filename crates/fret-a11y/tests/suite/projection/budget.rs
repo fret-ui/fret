@@ -553,3 +553,189 @@ fn table_metadata_tracks_deferred_rows_without_crossing_nested_tables() {
     }
     state.settle(&mut tree, root);
 }
+
+#[test]
+fn inactive_bridge_ignores_demands() {
+    let mut tree = UiTree::new();
+    let root = box_node(&mut tree, None);
+    let mut bridge = Accessibility::default();
+    bridge.ensure_node_projected(root);
+    assert!(!bridge.has_pending_projection());
+    bridge.set_active(true);
+    bridge.ensure_node_projected(root);
+    assert!(bridge.has_pending_projection());
+    bridge.set_active(false);
+    bridge.ensure_node_projected(root);
+    assert!(!bridge.has_pending_projection());
+}
+
+#[test]
+fn focused_link_user_resolves_a_deferred_label_without_an_extra_tick() {
+    let mut tree = UiTree::new();
+    let root = box_node(&mut tree, None);
+    let mut state = Replay::new(1);
+    state.tick(&mut tree, root);
+    let source = spawn_input(&mut tree, root, "input");
+    let label = box_node(&mut tree, Some(root));
+    semantics(
+        &mut tree,
+        source,
+        SemanticsNode::new(R::TextInput).with(|s| s.labelled_by = Some(label)),
+    );
+    state.tick(&mut tree, root);
+    assert!(state.projection.bridge.published_id(label).is_none());
+    assert!(tree.set_focus_in(root, source));
+    state.tick(&mut tree, root);
+    assert_eq!(
+        state.graph.nodes[&state.projection.id(source)].labelled_by(),
+        [state.projection.id(label)]
+    );
+    assert!(!state.projection.bridge.has_pending_projection());
+    let p = &mut state.projection;
+    p.bridge
+        .update_if_active(&tree, root, &mut p.text, p.target, |_| {
+            panic!("unexpected follow-up factory")
+        });
+    assert!(p.updates(&mut tree, root).is_empty());
+}
+
+#[test]
+fn exact_value_intents_do_not_outlive_deferred_nodes() {
+    use fret_a11y::{A11yFrame, A11yValueUpdate};
+    use fret_core::semantics::SemanticsFlags as F;
+    for policy in [A11yValueUpdate::Commit, A11yValueUpdate::Cancel] {
+        for change in ["delete", "hide", "recycle", "reinsert"] {
+            let mut tree = UiTree::new();
+            let root = box_node(&mut tree, None);
+            let mut p = Projection::new(TreeId::ROOT);
+            p.bridge.set_frame_node_budget(NonZeroUsize::new(1));
+            let mut consumer = Tree::new(p.update(&mut tree, root), true);
+            let first = box_node(&mut tree, Some(root));
+            let deferred = box_node(&mut tree, Some(root));
+            let mut tick = |p: &mut Projection, tree: &UiTree, frame| {
+                for update in p
+                    .bridge
+                    .update_with_dt(tree, root, &mut p.text, p.target, frame)
+                {
+                    replay(&mut consumer, update);
+                }
+                assert_eq!(p.bridge.next_update_after(), None, "{policy:?}, {change}");
+            };
+            let values = [(deferred, policy)];
+            tick(&mut p, &tree, A11yFrame::default().with_values(&values));
+            p.id(first);
+            assert!(p.bridge.published_id(deferred).is_none());
+            match change {
+                "delete" | "reinsert" => assert!(tree.remove_subtree(deferred)),
+                "hide" => semantics(
+                    &mut tree,
+                    deferred,
+                    SemanticsNode::default().with(|s| s.flags = F::HIDDEN),
+                ),
+                "recycle" => {
+                    tree.retire_occupant(deferred).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            tick(&mut p, &tree, A11yFrame::default());
+            assert!(!p.bridge.has_pending_projection());
+            if change == "reinsert" {
+                let replacement = box_node(&mut tree, Some(root));
+                tick(&mut p, &tree, A11yFrame::default());
+                p.id(replacement);
+                assert!(!p.bridge.has_pending_projection());
+            }
+        }
+    }
+}
+
+#[test]
+fn losing_the_last_deferred_row_refreshes_enclosing_table_metadata() {
+    use fret_core::semantics::SemanticsFlags as F;
+    for (role, tree_grid) in [(R::Table, false), (R::Grid, false), (R::Grid, true)] {
+        for change in ["delete", "hide", "move"] {
+            let mut tree = UiTree::new();
+            let root = box_node(&mut tree, None);
+            let mut state = Replay::new(1);
+            state.tick(&mut tree, root);
+            let table = box_node(&mut tree, Some(root));
+            semantics(
+                &mut tree,
+                table,
+                SemanticsNode::new(role).with(|s| s.tree_grid = tree_grid),
+            );
+            let group = box_node(&mut tree, Some(table));
+            let row = box_node(&mut tree, Some(group));
+            let row_semantics = SemanticsNode::new(R::Row).with(|s| s.size_of_set = Some(7));
+            semantics(&mut tree, row, row_semantics.clone());
+            state.tick(&mut tree, root);
+            let id = state.projection.id(table);
+            assert_eq!(state.graph.nodes[&id].column_count(), Some(7));
+            state.tick(&mut tree, root);
+            state.projection.id(group);
+            assert!(state.projection.bridge.published_id(row).is_none());
+            match change {
+                "delete" => assert!(tree.remove_subtree(row)),
+                "hide" => semantics(&mut tree, row, row_semantics.with(|s| s.flags = F::HIDDEN)),
+                "move" => tree.append_child(root, row).unwrap(),
+                _ => unreachable!(),
+            }
+            state.tick(&mut tree, root);
+            state.settle(&mut tree, root);
+            assert_eq!(state.graph.nodes[&id].column_count(), None);
+        }
+    }
+}
+
+#[test]
+fn deferred_cell_entering_flow_rebuilds_the_grid() {
+    use fret_core::{layout::Position, semantics::A11yChange};
+    for moved in [true, false] {
+        let mut tree = UiTree::new();
+        let root = box_node(&mut tree, None);
+        let mut state = Replay::new(1);
+        state.tick(&mut tree, root);
+        let grid = box_node(&mut tree, Some(root));
+        semantics(&mut tree, grid, SemanticsNode::new(R::Grid));
+        let sibling = box_node(&mut tree, Some(grid));
+        semantics(&mut tree, sibling, SemanticsNode::new(R::GridCell));
+        let cell = box_node(&mut tree, Some(grid));
+        semantics(&mut tree, cell, SemanticsNode::new(R::GridCell));
+        let position = |tree: &mut UiTree, position| {
+            tree.node_mut(cell)
+                .unwrap()
+                .edit_style(|s| s.position = position)
+                .unwrap();
+        };
+        for (node, x) in [(sibling, 0.), (cell, 20.)] {
+            tree.node_mut(node)
+                .unwrap()
+                .set_bounds(Rect::new(x, 0., 10., 10.))
+                .unwrap();
+        }
+        position(&mut tree, Position::Absolute);
+        state.tick(&mut tree, root);
+        assert!(state.projection.bridge.published_id(cell).is_none());
+        let mut cursor = tree.subscribe_a11y();
+        position(&mut tree, Position::Relative);
+        if moved {
+            tree.node_mut(cell)
+                .unwrap()
+                .set_bounds(Rect::new(10., 0., 10., 10.))
+                .unwrap();
+            assert_eq!(
+                cursor.pull(&tree).unwrap().collect::<Vec<_>>(),
+                [(cell, A11yChange::Transform)]
+            );
+        }
+        state.tick(&mut tree, root);
+        if moved {
+            assert!(!state.projection.bridge.has_pending_projection());
+        }
+        state.settle(&mut tree, root);
+        assert_eq!(
+            state.graph.nodes[&state.projection.id(grid)].row_count(),
+            Some(1)
+        );
+    }
+}

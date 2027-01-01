@@ -1090,3 +1090,85 @@ fn native_custom_text_delivers_one_update_per_scroll_for_100k_lines() {
         ));
     }
 }
+
+#[test]
+fn dock_accessibility_decline_is_scoped_to_one_activation_and_wait_turn() {
+    use crate::session::{SurfaceCoordinates, Surfaces, docking::DockAccessibility};
+    use fret_core::behaviors::KeepLifecycle;
+    use std::time::Instant;
+
+    let (ui, viewport) = accessibility_scroll_surface();
+    let tree_id = ui.tree_id;
+    let mut surfaces = Surfaces::from([(SURFACE, (Box::new(ui), KeepLifecycle::Keep))]);
+    let mut text = TextLayoutCache::new();
+    let bounds = Rect::new(0., 0., 100., 30.);
+    let placement = fret_dockspace::PanePlacement::new(
+        dockspace::SurfaceId::const_new::<1>(),
+        dockspace::ItemId::try_new(SURFACE.0).unwrap(),
+        bounds,
+        bounds,
+    );
+    let now = Instant::now();
+    let mut publish =
+        |dock: &mut DockAccessibility, surfaces: &mut Surfaces, consumer: Option<&mut Consumer>| {
+            let mut consumer = consumer;
+            let mut offers = 0;
+            dock.publish_to_adapter(
+                (&[(SURFACE, placement)], None, |_| true),
+                Some(SURFACE),
+                SurfaceCoordinates::new([100, 30], 1., 1.).mapping(),
+                (surfaces, &mut text, &mut ()),
+                now,
+                |produce| {
+                    offers += 1;
+                    if let Some(consumer) = &mut consumer {
+                        consumer.deliver(produce());
+                    }
+                },
+            );
+            offers
+        };
+    let mut dock = DockAccessibility::default();
+    dock.set_active(true);
+    assert_eq!(publish(&mut dock, &mut surfaces, None), 1);
+    // A new request can arrive before the previous decline reaches wait.
+    dock.set_active(false);
+    dock.set_active(true);
+    assert!(dock.publish_on_wait(false));
+    let mut consumer = Consumer::default();
+    assert!(publish(&mut dock, &mut surfaces, Some(&mut consumer)) >= 2);
+    assert_eq!(dock.take_deadline(now), None);
+    let bridge = &dock.panes[&SURFACE].bridge;
+    let id = bridge.published_id(viewport).unwrap();
+    assert_eq!(bridge.published_node(tree_id, id), Some(viewport));
+    assert!(
+        consumer
+            .tree()
+            .state()
+            .node_by_tree_local_id(id, tree_id)
+            .is_some()
+    );
+
+    // A redraw decline suppresses a second batch even with dirty semantics.
+    dock.panes
+        .get_mut(&SURFACE)
+        .unwrap()
+        .bridge
+        .set_frame_node_budget(std::num::NonZeroUsize::new(1));
+    let ui = &mut surfaces.get_mut(&SURFACE).unwrap().0;
+    for _ in 0..2 {
+        ui.tree
+            .spawn_child(ui.root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+    }
+    let mut offers = publish(&mut dock, &mut surfaces, None);
+    assert!(!dock.publish_on_wait(false));
+    if dock.publish_on_wait(true) {
+        offers += publish(&mut dock, &mut surfaces, None);
+    }
+    assert_eq!(offers, 1);
+    assert_eq!(dock.take_deadline(now), None);
+    assert!(dock.publish_on_wait(false));
+    assert!(publish(&mut dock, &mut surfaces, Some(&mut Consumer::default())) >= 2);
+    assert!(!dock.publish_on_wait(false));
+}

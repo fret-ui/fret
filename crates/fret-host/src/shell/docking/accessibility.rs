@@ -50,6 +50,8 @@ pub(in crate::session) struct DockAccessibility {
     pub(in crate::session) active: bool,
     pub(in crate::session) next_scroll_update: Option<Instant>,
     projection_dirty: bool,
+    // Only the current activation's latest batch can suppress a wait-time retry.
+    declined: bool,
     pub(in crate::session) pending_projection: bool,
     splitter_focus: Option<dockspace::SplitterId>,
     modal_scope: DockModalScope,
@@ -198,7 +200,7 @@ impl DockAccessibility {
         changed
     }
 
-    pub(in crate::session) fn retry_projection(&mut self) {
+    fn retry_projection(&mut self) {
         self.pending_projection = false;
         self.next_scroll_update = None;
         self.projection_dirty = self.active;
@@ -211,11 +213,23 @@ impl DockAccessibility {
         }
     }
 
-    pub(in crate::session) fn needs_publish(&self) -> bool {
+    pub(in crate::session) fn publish_on_wait(&self, semantics_changed: bool) -> bool {
         self.active
-            && (self.projection_dirty
+            && !self.declined
+            && (semantics_changed
+                || self.projection_dirty
                 || self.pending_projection
                 || self.next_scroll_update.is_some())
+    }
+
+    pub(in crate::session) fn take_deadline(&mut self, now: Instant) -> Option<Instant> {
+        if std::mem::take(&mut self.declined) {
+            // Leave the fresh projection for the next external event.
+            return None;
+        }
+        self.pending_projection
+            .then_some(now)
+            .or(self.next_scroll_update)
     }
 
     pub(in crate::session) fn chrome_action(
@@ -257,6 +271,39 @@ impl DockAccessibility {
             now,
             deliver,
         );
+    }
+
+    pub(in crate::session) fn publish_to_adapter(
+        &mut self,
+        frame: (
+            &[(SurfaceId, PanePlacement)],
+            Option<DockA11yChrome<'_>>,
+            impl Fn(SurfaceId) -> bool,
+        ),
+        focused: Option<SurfaceId>,
+        mapping: SurfaceMapping,
+        context: (
+            &mut crate::session::Surfaces,
+            &mut TextLayoutCache,
+            &mut impl HostApp,
+        ),
+        now: Instant,
+        mut offer: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
+    ) {
+        // The window, pane grafts and final focus update are a single transaction.
+        // A declined factory invalidates the batch, including any accepted prefix.
+        let mut accepted = true;
+        self.publish_with_chrome(frame, focused, mapping, context, now, |update| {
+            if accepted {
+                let mut pending = Some(update);
+                offer(&mut || pending.take().expect("one AccessKit update per factory"));
+                accepted = pending.is_none();
+            }
+        });
+        self.declined = !accepted;
+        if !accepted {
+            self.retry_projection();
+        }
     }
 
     pub(in crate::session) fn publish_with_chrome(

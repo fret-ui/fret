@@ -160,44 +160,13 @@ impl std::ops::DerefMut for WindowOptions {
     }
 }
 
-// Dock chrome and pane updates share the native adapter. Keep a declined
-// factory observable until pacing decides whether to schedule another batch.
-pub(super) struct WindowAdapter {
-    inner: Adapter,
-    pub(super) declined: bool,
-}
-
-impl WindowAdapter {
-    pub(super) fn update_if_active(&mut self, produce: impl FnOnce() -> accesskit::TreeUpdate) {
-        let mut accepted = false;
-        self.inner.update_if_active(|| {
-            accepted = true;
-            produce()
-        });
-        self.declined |= !accepted;
-    }
-}
-
-impl std::ops::Deref for WindowAdapter {
-    type Target = Adapter;
-    fn deref(&self) -> &Adapter {
-        &self.inner
-    }
-}
-
-impl std::ops::DerefMut for WindowAdapter {
-    fn deref_mut(&mut self) -> &mut Adapter {
-        &mut self.inner
-    }
-}
-
 records! {
     pub(super) struct NativeWindow {
         pub(super) popout_hook: Option<PopoutHitTestRegistration>,
         // Rust drops fields in declaration order. Remove our subclass before AccessKit.
         #[cfg(target_os="macos")]
         macos_ime:Option<fret_platform_macos::MacOsIme>,
-        pub(super) accesskit: WindowAdapter,
+        pub(super) accesskit: Adapter,
         // The adapter detaches its input context and subclass while the HWND is still alive.
         #[cfg(all(target_os = "windows", not(test)))]
         windows_ime: Option<fret_platform_windows::WindowsIme>,
@@ -340,7 +309,7 @@ impl NativeWindow {
                 fake_winit_ime: false,
                 #[cfg(target_os="macos")]
                 macos_ime,
-                window, inner_size, coordinates, accesskit: WindowAdapter { inner: accesskit, declined: false },
+                window, inner_size, coordinates, accesskit,
                 #[cfg(feature = "backend-wgpu")]
                 gpu: None,
                 #[cfg(feature = "backend-wgpu")]
@@ -436,7 +405,6 @@ impl NativeWindow {
     }
 
     pub(super) fn set_accessibility_active(&mut self, active: bool) {
-        self.accesskit.declined = false;
         self.a11y.set_active(active);
         self.a11y_sampled_at = None;
     }

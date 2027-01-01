@@ -422,6 +422,12 @@ impl Window {
         self.items.iter()
     }
 
+    pub(super) fn exposure_dependencies(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.items()
+            .filter(|item| !item.revoked && (item.pinned || item.overscan))
+            .filter_map(|item| Some(item.binding?.occupant.node))
+    }
+
     pub(super) fn slot(&self, node: NodeId) -> Option<&WindowItem> {
         self.slots.get(&node).map(|&index| &self.items[index])
     }
