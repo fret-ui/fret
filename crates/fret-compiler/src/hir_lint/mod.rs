@@ -111,6 +111,96 @@ fn contrast(fg: Option<&V>, bg: Option<&V>) -> ProofStatus {
         _ => ProofStatus::Unknown,
     }
 }
+fn place_index(b: &BodyHir, index: ExprId) -> Option<String> {
+    let index = sema::unwrap_group(b, index);
+    let value = match *b.exprs().get(index)? {
+        HirExpr::Literal(Literal::Int(token)) => b.text(token)?.replace('_', ""),
+        _ => sema::body_path_string(b, index)?,
+    };
+    Some(format!("[{value}]"))
+}
+fn read_place(b: &BodyHir, mut id: ExprId) -> Option<(ExprId, String)> {
+    let mut fields = Vec::new();
+    loop {
+        let (base, part) = match *b.exprs().get(id)? {
+            HirExpr::Field {
+                base,
+                field,
+                optional: false,
+                ..
+            } => (base, format!(".{}", b.text(field)?)),
+            HirExpr::Index {
+                base,
+                index,
+                optional: false,
+            } => (base, place_index(b, index).unwrap_or_else(|| "[…]".into())),
+            _ => break,
+        };
+        fields.push(part);
+        id = sema::unwrap_group(b, base);
+    }
+    let mut path = sema::body_path_string(b, id)?;
+    for field in fields.into_iter().rev() {
+        path.push_str(&field);
+    }
+    Some((id, path))
+}
+fn write_place(b: &BodyHir, block: Block) -> Option<String> {
+    let mut path = read_place(b, result(b, block)?)?.1;
+    for &s in b.block(block)? {
+        match s {
+            HirStmt::Control(Control::Field, f) => {
+                let field = b.block(f)?.iter().find_map(|s| match *s {
+                    HirStmt::Modifier(n) | HirStmt::Label(n) | HirStmt::Binder(n) => b.text(n),
+                    _ => None,
+                })?;
+                path.push('.');
+                path.push_str(field);
+            }
+            HirStmt::Control(Control::Index, block) => {
+                path.push_str(&place_index(b, result(b, block)?)?)
+            }
+            _ => {}
+        }
+    }
+    Some(path)
+}
+// Only a write to the projected place inside its change handler provides writeback.
+fn writes_back(b: &BodyHir, node: &HirNode, name: &str, local: &str) -> bool {
+    let mut pending = vec![(node.children, false, false)];
+    while let Some((block, handler, write)) = pending.pop() {
+        for &stmt in b.block(block).unwrap_or_default() {
+            let HirStmt::Control(control, inner) = stmt else {
+                continue;
+            };
+            match control {
+                Control::On(_)
+                    if block_name(b, inner).is_some_and(|event| {
+                        event == "change" || event.strip_suffix("_change") == Some(name)
+                    }) =>
+                {
+                    pending.push((inner, true, false))
+                }
+                Control::Set | Control::WriteIntent if handler => pending.push((inner, true, true)),
+                Control::Place if write && write_place(b, inner).as_deref() == Some(local) => {
+                    return true;
+                }
+                Control::Scope
+                | Control::Handler
+                | Control::Targets
+                | Control::If
+                | Control::IfLet
+                | Control::Else
+                | Control::Match
+                | Control::Arm
+                | Control::For => pending.push((inner, handler, write)),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 fn pointer_handler(event: &str) -> bool {
     event.starts_with("pointer_") || matches!(event, "press" | "activate" | "click" | "tap")
 }
@@ -239,6 +329,39 @@ impl Walk<'_> {
             );
         }
     }
+    fn readonly_inout(
+        &mut self,
+        node: &HirNode,
+        attr: Handle<HirAttr>,
+        name: &str,
+        expr: ExprId,
+        kind: InoutKind,
+        resolver: &mut HirResolver<'_>,
+    ) {
+        let b = self.b;
+        let expr = sema::unwrap_group(b, expr);
+        if let Some((root, local)) = read_place(b, expr)
+            && self
+                .inputs
+                .typed
+                .get(&self.owner)
+                .is_some_and(|body| body.writable_reads.contains(&root))
+        {
+            if !writes_back(b, node, name, &local) {
+                self.lint(
+                    attr,
+                    "W_READONLY_INOUT_BINDING",
+                    &format!("one-way input disables writeback, use `{name} <=> {local}`"),
+                );
+            }
+        } else if kind == InoutKind::LocalState
+            && resolver
+                .eval_const_expr(self.owner, b, expr, &BTreeMap::new(), None)
+                .is_some()
+        {
+            self.lint(attr, "W_READONLY_INOUT_BINDING", &format!("constant input locks `{name}`, omit it for local state or bind writable state with <=>"));
+        }
+    }
     fn node(
         &mut self,
         id: NodeId,
@@ -313,6 +436,11 @@ impl Walk<'_> {
                             } else if let Some(sym) =
                                 resolver.universe.resolve(self.owner.file, &tag)
                             {
+                                if let Some(kind) =
+                                    callee.and_then(|c| c.parameters.get(name)?.inout_kind)
+                                {
+                                    self.readonly_inout(node, a, name, e, kind, resolver);
+                                }
                                 self.param_value(a, sym.owner, name, e, resolver);
                             }
                         }

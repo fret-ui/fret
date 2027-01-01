@@ -89,3 +89,47 @@ fn signed_bundles_use_the_injected_verifier() -> Result<(), BundleError> {
     assert!(bundle.header().signature_verified);
     Ok(())
 }
+
+#[test]
+fn legacy_wire_payload_keeps_its_binding() -> Result<(), BundleError> {
+    let mut bytes = build_app(
+        r#"@fret(1)
+component Leaf() { col { slot item(data: 42) } }
+export component App() { Leaf() { fill item(value) { text(f"{value}", key: "wire") } } }"#,
+    )?;
+    let profile = MountProfile::default();
+    let image = FretBundle::from_fretb(&bytes, &profile)?;
+    assert_eq!(
+        image.header().abi_contract.required_features & fret_loader::ABI_FEAT_WIRED_SLOT,
+        0
+    );
+    let wire = (0..bytes.len() as u32)
+        .find(|&id| image.string(id) == Some("wire"))
+        .ok_or(INVALID)?;
+    let record = bytes
+        .windows(20)
+        .position(|header| {
+            let header = SafeBytes::new(header);
+            header.u16_le(0) == Some(fret_loader::RomRecordTag::SlotHeadArg as u16)
+                && header.u16_le(2) == Some(1)
+                && header.u32_le(8).and_then(|id| image.string(id)) == Some("data")
+                && header.u16_le(18) == Some(0)
+        })
+        .ok_or(INVALID)?;
+    bytes
+        .get_mut(record + 8..record + 12)
+        .ok_or(INVALID)?
+        .copy_from_slice(&wire.to_le_bytes());
+    reseal(&mut bytes)?;
+    let legacy = FretBundle::from_fretb(&bytes, &profile)?;
+    let mut tree = fret_core::UiTree::new();
+    let mount = legacy.mount(
+        "App",
+        &mut tree,
+        &mut fret_data::DataStore::new(),
+        Default::default(),
+    )?;
+    let text = tree.find_by_key(mount.root(), "wire").ok_or(INVALID)?;
+    assert_eq!(tree.text_content(text).ok_or(INVALID)?.as_str(), "42");
+    Ok(())
+}

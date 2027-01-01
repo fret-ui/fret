@@ -385,7 +385,7 @@ pub fn plan_rename_with_catalog(
         // A named binder is lexical. Its payload key belongs to the slot API.
         let slot = target_index.references.iter().find(|r| {
             r.kind == ReferenceKind::Slot
-                && covers(declaration.scope, r.span.bytes.start)
+                && covers(declaration.declaration.bytes, r.span.bytes.start)
                 && r.span.bytes.start < declaration.span.bytes.start
         });
         if let Some(slot) = slot
@@ -410,7 +410,7 @@ pub fn plan_rename_with_catalog(
         declaration.kind
     };
     let reserved_slot_key = declaration.kind == S::Field
-        && matches!(new_name, "anchor" | "handle" | "part" | "relay")
+        && matches!(new_name, "anchor" | "handle" | "part" | "wire")
         && (SymbolSite {
             index: target_index,
             id: target.1,

@@ -777,20 +777,75 @@ impl Image {
         }
         if let Some(wrap) = wrap {
             self.controllers.insert(origin, wrap.path.clone());
-            let mut hash = crate::Blake3Hasher::new();
-            for (n, (ty, writable)) in params {
-                hash.update(&count(n.len())?.to_le_bytes());
-                hash.update(n.as_bytes());
-                hash.update(&self.types.abi_hash(ty).to_le_bytes());
-                hash.update(&[u8::from(writable)]);
-            }
-            let protocol_hash = u64::from_le_bytes(
-                hash.finalize()
-                    .get(..8)
-                    .ok_or(INVALID)?
-                    .try_into()
-                    .map_err(|_| INVALID)?,
-            );
+            let protocol_hash = if let Some(protocol) = r.universe.protocol(file, &wrap.path) {
+                // Sema has proved the declared ports against this specialization.
+                self.attachments
+                    .register(&wrap.path, protocol)
+                    .protocol_hash()
+            } else {
+                use crate::hir::wire_table::{CONTROLLERS, Cardinality, Ownership, Placement};
+                fn field(bytes: &mut Vec<u8>, s: &str) {
+                    bytes.extend((s.len() as u64).to_le_bytes());
+                    bytes.extend(s.as_bytes());
+                }
+                let mut bytes = b"fret.controller.wrap".to_vec();
+                field(&mut bytes, &wrap.path);
+                let spec = wrap
+                    .path
+                    .strip_prefix("headless::")
+                    .and_then(|s| s.split("::").next())
+                    .and_then(|name| CONTROLLERS.iter().find(|c| c.name == name));
+                bytes.push(spec.map_or(0, |s| s.id.0));
+                if let Some(spec) = spec {
+                    field(&mut bytes, spec.tag);
+                    bytes.extend(count(spec.roles.len())?.to_le_bytes());
+                    for role in spec.roles {
+                        bytes.extend([role.wire.controller.0, role.wire.role.0]);
+                        field(&mut bytes, role.nominal);
+                        field(&mut bytes, role.name);
+                        bytes.push(match role.cardinality {
+                            Cardinality::ZeroOrOne => 0,
+                            Cardinality::One => 1,
+                            Cardinality::ZeroOrMore => 2,
+                            Cardinality::OneOrMore => 3,
+                        });
+                        let (placement, parent) = match role.placement {
+                            Placement::Descendant => (0, ""),
+                            Placement::DescendantOf(v) => (1, v),
+                            Placement::DirectChild => (2, ""),
+                            Placement::DirectChildOrChildOf(v) => (3, v),
+                        };
+                        bytes.push(placement);
+                        field(&mut bytes, parent);
+                        bytes.push(match role.ownership {
+                            Ownership::Primary => 0,
+                            Ownership::Decorator => 1,
+                        });
+                        bytes.extend(role.max_count.map_or(u32::MAX, u32::from).to_le_bytes());
+                        bytes.extend([
+                            role.paired_role.map_or(0, |id| id.0),
+                            u8::from(role.projected),
+                        ]);
+                        bytes.extend(count(role.routes.len())?.to_le_bytes());
+                        for route in role.routes {
+                            field(&mut bytes, route);
+                        }
+                    }
+                }
+                bytes.extend(count(params.len())?.to_le_bytes());
+                for (n, (ty, writable)) in params {
+                    field(&mut bytes, n);
+                    bytes.extend(self.types.abi_hash(ty).to_le_bytes());
+                    bytes.push(u8::from(writable));
+                }
+                let outputs = &i.contracts.get(&origin).ok_or(INVALID)?.outputs;
+                bytes.extend(count(outputs.len())?.to_le_bytes());
+                for (name, out) in outputs {
+                    field(&mut bytes, name);
+                    field(&mut bytes, &out.ty_label);
+                }
+                blake3_64(&bytes)
+            };
             let spec = i.specs.get(&scope.package).ok_or(INVALID)?;
             let path = i
                 .paths
@@ -1094,7 +1149,7 @@ impl Image {
                 {
                     if let HirStmt::Forward(h) = *s
                         && let Some(f) = b.forwards().get(h)
-                        && !f.has_binder_list
+                        && (!f.has_binder_list || f.kind == ForwardKind::Slot)
                     {
                         let slot = f.inner.and_then(|k| b.text(k)).unwrap_or_default();
                         if matches!(f.kind, ForwardKind::Slot | ForwardKind::Event) {
@@ -1115,7 +1170,9 @@ impl Image {
                             }
                             ForwardKind::Part => 0,
                         };
-                        plan.forwarded = plan.forwarded.checked_add(short(n)?).ok_or(CAP)?;
+                        if !f.has_binder_list {
+                            plan.forwarded = plan.forwarded.checked_add(short(n)?).ok_or(CAP)?;
+                        }
                     }
                 }
             }

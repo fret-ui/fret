@@ -419,6 +419,9 @@ struct ActiveControls {
 /// Retains controls for one tree and store. A presenter supplies input events and frame numbers.
 #[derive(Debug, Default)]
 pub struct BaseRuntime {
+    protocols: Vec<fret_data::runtime::ControllerProtocol>,
+    protocol_handlers: FxHashMap<u64, crate::WireHandler>,
+    admitted_protocols: FxHashMap<InstanceId, u64>,
     frame_view: Option<(NodeId, fret_core::layout::ViewportMetrics)>,
     owner: Option<(TreeId, StoreId)>,
     seat_scopes: FxHashMap<InstanceId, input::SeatScopes>,
@@ -451,6 +454,79 @@ pub struct BaseRuntime {
 }
 
 impl BaseRuntime {
+    /// Registers one nominal controller and its input handler independently of built-in tags.
+    pub fn register_protocol(
+        &mut self,
+        protocol: fret_data::runtime::ControllerProtocol,
+        handler: crate::WireHandler,
+    ) -> Result<(), BundleError> {
+        if !protocol.is_valid()
+            || self.protocols.iter().any(|p| {
+                p.namespace() == protocol.namespace() && p.controller() == protocol.controller()
+            })
+        {
+            return Err(BundleError::Mount {
+                code: "E205",
+                message: "invalid or duplicate controller protocol",
+            });
+        }
+        self.protocol_handlers
+            .insert(protocol.protocol_hash(), handler);
+        self.protocols.push(protocol);
+        Ok(())
+    }
+    /// Delivers input to an active nominal endpoint and every routed role of its owner.
+    pub fn dispatch_wire(
+        &self,
+        mount: &MountedBundle,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        node: NodeId,
+        value: fret_data::UiValue,
+    ) -> Result<(), BundleError> {
+        self.check_bundle_owner(tree, store, mount)?;
+        let error = || BundleError::Mount {
+            code: "E205",
+            message: "unregistered controller endpoint",
+        };
+        if self.admitted_protocols.get(&mount.root_instance())
+            != Some(&mount.structure_generation())
+        {
+            return Err(error());
+        }
+        let source = mount.custom_wire_endpoint(node).ok_or_else(error)?;
+        let owner = mount.wire_owner(node).ok_or_else(error)?;
+        let handler = self
+            .protocol_handlers
+            .get(&source.protocol_hash())
+            .ok_or_else(error)?;
+        handler(tree, store, owner, node, source.role(), None, &value);
+        for &(kind, target) in mount.wire_routes(node) {
+            use fret_data::runtime::WireEdgeKind;
+            let mut deliver = |dest| -> Result<(), BundleError> {
+                let role = mount.custom_wire_endpoint(dest).ok_or_else(error)?.role();
+                handler(tree, store, owner, dest, role, Some(kind), &value);
+                Ok(())
+            };
+            match kind {
+                WireEdgeKind::RouteForward => {
+                    for dest in mount.wire_targets(owner, target) {
+                        deliver(dest)?;
+                    }
+                }
+                WireEdgeKind::PairedRole | WireEdgeKind::DelegatedTrigger => {
+                    deliver(mount.paired_wire_target(node, target).ok_or_else(error)?)?
+                }
+                // A secondary role belongs to the same physical host.
+                WireEdgeKind::KitMultiRole => {
+                    let role = mount.resolve_wire(target).ok_or_else(error)?.role();
+                    handler(tree, store, owner, node, role, Some(kind), &value);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Registers a row model for the next attached mount. For an existing mount,
     /// use [`DataStore::register_transactional_row_source`].
     pub fn set_transactional_row_source(&mut self, source: PathId) {
@@ -537,6 +613,9 @@ impl BaseRuntime {
                 format!("conflicting built-in control descriptor for `{tag}`"),
             ));
         }
+        mount
+            .validate_protocols(&self.protocols)
+            .map_err(|_| BlueprintError::new(Default::default(), "invalid controller protocol"))?;
         for source in self.unassigned_row_sources.drain() {
             store.register_transactional_row_source(mount, source);
         }
@@ -555,6 +634,7 @@ impl BaseRuntime {
         mount: &MountedBundle,
     ) -> Result<(), BundleError> {
         self.check_bundle_owner(tree, store, mount)?;
+        mount.validate_protocols(&self.protocols)?;
         if conflicting_control_tag(mount.registered_tags()).is_some() {
             return Err(BundleError::Mount {
                 code: "E205",
@@ -580,6 +660,12 @@ impl BaseRuntime {
         entry: &str,
         options: BundleMountOptions<'_>,
     ) -> Result<fret_data::patch::PatchImpactReport, BundleError> {
+        if !bundle.accepts_protocols(&self.protocols) {
+            return Err(BundleError::Mount {
+                code: "E205",
+                message: "unregistered or incompatible controller protocol",
+            });
+        }
         self.reload_bundle_with(
             tree,
             store,
@@ -603,6 +689,12 @@ impl BaseRuntime {
         entry: &str,
         options: BundleMountOptions<'_>,
     ) -> Result<fret_data::patch::PatchImpactReport, BundleError> {
+        if !bundle.accepts_protocols(&self.protocols) {
+            return Err(BundleError::Mount {
+                code: "E205",
+                message: "unregistered or incompatible controller protocol",
+            });
+        }
         self.reload_bundle_with(
             tree,
             store,
@@ -654,6 +746,7 @@ impl BaseRuntime {
         nodes: impl Iterator<Item = NodeId>,
     ) {
         self.owner = Some((tree.id(), store.id()));
+        self.record_protocol_admission(mount);
         self.projector
             .get_or_insert_with(|| ControlProjector::new(tree));
         self.reconcile_controls(
@@ -662,6 +755,13 @@ impl BaseRuntime {
             mount,
             &MountDelta::default().with(|options| options.spawned = nodes.collect()),
         );
+    }
+
+    fn record_protocol_admission(&mut self, mount: &MountedBundle) {
+        if !self.protocols.is_empty() {
+            self.admitted_protocols
+                .insert(mount.root_instance(), mount.structure_generation());
+        }
     }
 
     /// Flushes verified bundle bindings and applies their controller delta.
@@ -682,7 +782,8 @@ impl BaseRuntime {
         let view = self.controller_view(tree, mount.root());
         let force_branch_scan = self.bundle_tabs_pending(store, mount)
             || self.radial_bindings_pending(tree, store, mount);
-        let presence = mount.flush_with_controller_view(
+        let mut validated = false;
+        let presence = mount.flush_with_controller_admission(
             tree,
             store,
             force_branch_scan,
@@ -697,10 +798,18 @@ impl BaseRuntime {
                 );
                 self.stage_candidate_value(tree, view, store, instance, &candidate, edits);
             },
+            |candidate| {
+                candidate.validate_protocols(&self.protocols)?;
+                validated = true;
+                Ok(())
+            },
         )?;
         self.finish_bundle_flush(tree, store, mount, &presence, &[]);
         if mount.publish_resumed_bindings(tree, store)? {
             self.sync_bundle_resumption(tree, store, mount);
+        }
+        if validated && self.admitted_protocols.contains_key(&instance) {
+            self.record_protocol_admission(mount);
         }
         if mount.root() != NodeId::default() {
             self.settle_ime_announcements_for_mount(tree, mount.root_instance());
@@ -914,6 +1023,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         instance: InstanceId,
     ) {
+        self.admitted_protocols.remove(&instance);
         self.retire_seat_scopes(tree, instance);
         self.floating.clear_placement(instance);
         let mut removed = SmallVec::new();

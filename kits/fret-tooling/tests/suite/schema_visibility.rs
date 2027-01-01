@@ -584,7 +584,7 @@ component Body(flag: Bool) {
 }
 export component Panel(flag: Bool = false) {
     Body(flag: flag) {
-        fill body(relay: true) { slot editor(label: "Title") { text("Default") } }
+        fill body => slot editor(label: "Title") { text("Default") }
     }
 }
 "#;
@@ -633,8 +633,8 @@ skin ContentSkin { part content { color: $T.c } }
 component Chrome() { row(skin: ChromeSkin) { slot body(part: chrome) } }
 component Content() { row(skin: ContentSkin) { slot body(part: content) } }
 export component Panel(flag: Bool = false) {
-    if flag { FIRST() { fill body(relay: true) { slot editor { frame } } } }
-    else { SECOND() { fill body(relay: true) { slot editor { frame } } } }
+    if flag { FIRST() { fill body => slot editor { frame } } }
+    else { SECOND() { fill body => slot editor { frame } } }
 }
 "#;
     let forward = library_schema_json(

@@ -349,7 +349,9 @@ impl DocumentIndex {
                 }
             }
             K::SlotHeadArg => {
-                if let Some(token) = named_token(node, 0) {
+                if key(node).is_none()
+                    && let Some(token) = named_token(node, 0)
+                {
                     // The unnamed slot has no separate symbol. Its payload is
                     // addressed directly through the component by an unnamed fill.
                     let scope = if slot_owner(node).is_some_and(|slot| key(slot).is_some()) {
@@ -536,7 +538,17 @@ impl DocumentIndex {
             K::Let => (S::Local, after(owner, scope_of(owner, LEXICAL_SCOPES))),
             K::FnParam => (S::Local, scope_of(owner, &[K::FnDecl])),
             K::BindField => (S::Local, after(owner, scope_of(owner, &[K::On]))),
-            K::FillArg => (S::SlotBinding, scope_of(owner, &[K::FillSlot])),
+            K::FillArg => {
+                let Some(fill) = ancestor(owner, K::FillSlot) else {
+                    return;
+                };
+                let Some(body) = child(fill, K::SlotDelegation).or_else(|| child(fill, K::Body))
+                else {
+                    return;
+                };
+                self.declare(fill, S::SlotBinding, &token, bytes(body.range()));
+                return;
+            }
             K::ForNode => {
                 let Some(source) = child(owner, K::ForSource) else {
                     return;

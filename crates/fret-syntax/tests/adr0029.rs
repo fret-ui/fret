@@ -344,7 +344,7 @@ fn node_directives_and_header_share_the_nominal_role_path() {
     for bad in [
         "@item_group(true)",
         "@wire()",
-        "@wire(foo::Bar::Baz)",
+        "@wire(foo::bar::Baz)",
         "@wire(headless::Tabs)",
         "@wire(headless::Tabs::Panel, extra)",
         r#"@wire(headless::"Tabs"::Panel)"#,
@@ -572,11 +572,7 @@ fn incomplete_filters_and_directives_keep_completed_arguments() {
         assert!(prepared.source.starts_with(prefix), "{tail}: {prepared:?}");
         valid(&prepared.source);
     }
-    for bad in [
-        "@wire(42)",
-        "@wire(other::Tabs::Panel)",
-        "@theme(patch: invalid)",
-    ] {
+    for bad in ["@wire(42)", "@wire(other::Tabs)", "@theme(patch: invalid)"] {
         let p = parse_body_item(&format!("row {bad} {{ export on next }}"));
         assert_eq!(p.diagnostics().len(), 1, "{bad}: {:?}", p.diagnostics());
         assert_eq!(nodes::<ast::ExportOn>(&p).len(), 1);
@@ -847,4 +843,17 @@ fn misplaced_positional_directives_are_not_first_properties() {
             DiagnosticCode::InvalidPositionalProperty
         );
     }
+}
+
+#[test]
+fn nominal_wire_and_guarded_fill_syntax() {
+    let p = valid(
+        "@fret(1)\ncomponent Panel() { row @wire(foo::Bar::Baz) { fill a(x) when enabled => slot b(x: x) { row }; fill c when enabled { row } } }",
+    );
+    let fills = nodes::<ast::FillSlot>(&p);
+    assert_eq!(fills.len(), 2);
+    assert!(fills.iter().all(|f| f.guard().is_some()));
+    let old = parse("@fret(1)\ncomponent Panel() { row { fill body(relay: true) { slot } } }");
+    assert!(!old.is_ok());
+    assert!(format!("{:?}", old.diagnostics()).contains("=> slot"));
 }

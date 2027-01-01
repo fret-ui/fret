@@ -39,6 +39,7 @@ pub(crate) fn state_receiver(b: &BodyHir, id: ExprId) -> Option<StateReceiver> {
 enum Site {
     Prop(u16, String),
     Role(u8, u8),
+    Custom(String),
     Slot(String),
     Fill(String, Option<Box<Site>>),
 }
@@ -148,6 +149,18 @@ fn placed_at(placement: Placement, roles: &[Option<&str>]) -> bool {
 }
 
 impl Counts {
+    fn add_custom(&mut self, path: &str, protocol: &fret_loader::ControllerProtocol, role: usize) {
+        self.add(Site::Custom(path.to_owned()));
+        for (kind, target) in protocol.roles()[role].edges() {
+            if kind == fret_loader::WireEdgeKind::KitMultiRole {
+                self.add(Site::Custom(format!(
+                    "{}::{}::{target}",
+                    protocol.namespace(),
+                    protocol.controller()
+                )));
+            }
+        }
+    }
     fn add_roles(&mut self, roles: &WireCounts) {
         for (&(controller, role), &(lo, hi)) in roles {
             let entry = self.sites.entry(Site::Role(controller, role)).or_default();
@@ -212,6 +225,8 @@ struct Tree {
     controller: Option<&'static ControllerSpec>,
     slot_controllers: BTreeSet<u8>,
     nested_controller: bool,
+    protocol: Option<String>,
+    projected_role: Option<String>,
     fill: Option<(OwnerId, NodeId)>,
 }
 impl Tree {
@@ -220,6 +235,16 @@ impl Tree {
         self.providers.clear();
     }
     fn fill(&mut self, c: &ComponentContract, name: &str, id: NodeId) -> bool {
+        if let Some(owner) = c.state_scopes.slot_protocols.get(name) {
+            self.protocol = owner.clone();
+            if owner.is_some() {
+                self.controller = None;
+                self.slot_controllers.clear();
+            }
+        }
+        if let Some(path) = c.slots.get(name).and_then(|s| s.wire.as_ref()) {
+            self.projected_role = Some(path.clone());
+        }
         if c.state_scopes.portal_slots.contains(name) {
             self.portal(id);
         }
@@ -273,6 +298,8 @@ struct Check<'a, 'b> {
     b: &'a BodyHir,
     root: Option<NodeId>,
     exclusive_roots: &'a BTreeSet<NodeId>,
+    slot_contracts: &'b BTreeMap<String, SlotAcc>,
+    slot_wires: &'b BTreeMap<NodeId, String>,
     root_wire: Option<WireRole>,
     atoms: BTreeMap<String, u16>,
     body_exclusions: BTreeSet<String>,
@@ -283,7 +310,7 @@ struct Check<'a, 'b> {
     has_reads: bool,
 }
 impl Check<'_, '_> {
-    fn caps(&mut self, caps: crate::hir::Slice<crate::hir::CapRef>) -> Counts {
+    fn caps(&mut self, caps: crate::hir::Slice<crate::hir::CapRef>, spread: bool) -> Counts {
         let mut result = Counts::default();
         let b = self.b;
         for cap in caps.get(b.caps().values()).unwrap_or_default() {
@@ -303,7 +330,7 @@ impl Check<'_, '_> {
                         format!("invalid exclusion {name} - {k}"),
                     );
                 }
-                excluded.extend(crate::sema::root_keys(k));
+                excluded.extend(crate::sema::root_exclusion_keys(b, k, mask, spread));
             }
             for bit in (0..u16::BITS)
                 .map(|i| 1u16 << i)
@@ -353,6 +380,17 @@ impl Check<'_, '_> {
         });
     }
     fn slot(&mut self, k: &str, t: &Tree) {
+        if t.protocol.is_some() && t.controller.is_none() {
+            self.scopes
+                .slot_protocols
+                .entry(k.to_owned())
+                .and_modify(|existing| {
+                    if *existing != t.protocol {
+                        *existing = None;
+                    }
+                })
+                .or_insert_with(|| t.protocol.clone());
+        }
         self.scopes
             .at_slots
             .entry(k.to_owned())
@@ -408,6 +446,7 @@ impl Check<'_, '_> {
                 Walk::Loop => {
                     let loop_counts = counts.last_mut().expect("loop path counts");
                     for bounds in loop_counts.sites.values_mut() {
+                        bounds.0 = 0;
                         bounds.1 = u32::MAX;
                     }
                     for prop in loop_counts.props.values_mut() {
@@ -607,6 +646,26 @@ impl Check<'_, '_> {
                     self.slot(sname, &t);
                     let mut c = Counts::default();
                     c.add(Site::Slot(sname.into()));
+                    let mut t = t;
+                    if let Some(path) = self
+                        .slot_contracts
+                        .get(sname)
+                        .and_then(|slot| slot.wire.as_ref())
+                        && let Some((protocol, role)) =
+                            self.r.universe.protocol_role(self.owner.file, path)
+                    {
+                        if t.controller.is_some()
+                            || t.protocol.as_deref() != path.rsplit_once("::").map(|v| v.0)
+                        {
+                            self.r.error_owner(
+                                self.owner,
+                                "E205",
+                                format!("slot wire {path} requires its controller owner"),
+                            );
+                        }
+                        c.add_custom(path, protocol, role);
+                        Rc::make_mut(&mut t).projected_role = Some(path.clone());
+                    }
                     result.push(c);
                     pending.push(Walk::Merge { alternative: false });
                     pending.push(Walk::SlotFallback(sname.to_owned()));
@@ -621,6 +680,32 @@ impl Check<'_, '_> {
                             .effective_outer
                             .and_then(|s| b.text(s))
                             .unwrap_or_default();
+                        if let Some(path) = self
+                            .slot_contracts
+                            .get(sname)
+                            .and_then(|slot| slot.wire.as_deref())
+                        {
+                            if let Some(wire) = builtin_wire(path) {
+                                if t.controller.is_some_and(|ctrl| ctrl.id != wire.controller)
+                                    || (!t.slot_controllers.is_empty()
+                                        && !t.slot_controllers.contains(&wire.controller.0))
+                                {
+                                    self.r.error_owner(
+                                        self.owner,
+                                        "E205",
+                                        format!("wrong controller owner for forwarded slot {path}"),
+                                    );
+                                }
+                            } else if t.projected_role.as_deref() != Some(path)
+                                && t.protocol.as_deref() != path.rsplit_once("::").map(|v| v.0)
+                            {
+                                self.r.error_owner(
+                                    self.owner,
+                                    "E205",
+                                    format!("wrong controller owner for forwarded slot {path}"),
+                                );
+                            }
+                        }
                         self.slot(sname, &t);
                         let mut c = Counts::default();
                         c.add(Site::Slot(sname.into()));
@@ -740,7 +825,34 @@ impl Check<'_, '_> {
             );
         }
         let root_wire = self.root_wire.filter(|_| self.root == Some(id));
-        let mut wire = root_wire.or_else(|| c.and_then(|c| c.wraps.as_ref()?.wire_role));
+        let mut wire = root_wire
+            .or_else(|| self.slot_wires.get(&id).and_then(|p| builtin_wire(p)))
+            .or_else(|| c.and_then(|c| c.wraps.as_ref()?.wire_role));
+        let custom = explicit_wire(b, node).or_else(|| self.slot_wires.get(&id).cloned());
+        if let Some(path) = custom
+            && let Some((protocol, role)) = self.r.universe.protocol_role(self.owner.file, &path)
+        {
+            let projected = t.projected_role.as_ref() == Some(&path);
+            let owner = path.rsplit_once("::").map(|(prefix, _)| prefix);
+            let host = c.map_or(Some(tag.as_str()), |contract| {
+                contract.native_host.as_deref()
+            });
+            if wire.is_some()
+                || host.is_none_or(|host| !protocol.roles()[role].accepts(host))
+                || !projected && (t.controller.is_some() || t.protocol.as_deref() != owner)
+            {
+                self.r.error_at(
+                    self.owner,
+                    id,
+                    "E205",
+                    format!("wrong controller owner or host kind for {path}"),
+                );
+            }
+            if !projected {
+                counts.add_custom(&path, protocol, role);
+            }
+        }
+        t.projected_role = None;
         let mut attached = false;
         let mut local_providers = BTreeSet::new();
         for stmt in node_items(b, node) {
@@ -826,14 +938,17 @@ impl Check<'_, '_> {
                                 }
                             }
                             SpreadCaps::Explicit(slice) => {
-                                let parts = self.caps(slice);
+                                let parts = self.caps(slice, true);
                                 if let Some(c) = c
                                     && parts.props.keys().any(|k| match k {
                                         Site::Prop(bit, name) => {
                                             bit & !c.root_capability_mask.unwrap_or_default() != 0
                                                 || c.root_exclusions.contains(name)
                                         }
-                                        Site::Role(_, _) | Site::Slot(_) | Site::Fill(..) => false,
+                                        Site::Role(_, _)
+                                        | Site::Custom(_)
+                                        | Site::Slot(_)
+                                        | Site::Fill(..) => false,
                                     })
                                 {
                                     self.r.error_at_with_help(
@@ -1139,9 +1254,13 @@ pub(super) fn validate<'a>(
     root: Option<NodeId>,
     exclusive_roots: &'a BTreeSet<NodeId>,
     wraps: Option<&WrappedControllerSummary>,
+    (slot_wires, slot_contracts): (&BTreeMap<NodeId, String>, &BTreeMap<String, SlotAcc>),
 ) -> (BTreeSet<String>, ScopeContract) {
     let mut tree = Tree::default();
     if let Some(w) = wraps {
+        if r.universe.protocol(owner.file, &w.path).is_some() {
+            tree.protocol = Some(w.path.clone());
+        }
         let rest = w.path.strip_prefix("headless::").unwrap_or_default();
         let ctrl = CONTROLLERS
             .iter()
@@ -1197,6 +1316,8 @@ pub(super) fn validate<'a>(
         b,
         root,
         exclusive_roots,
+        slot_wires,
+        slot_contracts,
         root_wire: wraps.and_then(|w| w.wire_role),
         atoms,
         body_exclusions,
@@ -1210,10 +1331,27 @@ pub(super) fn validate<'a>(
             .any(|(id, _)| state_receiver(b, id).is_some()),
     };
     if let Some(caps) = b.params().values().iter().find_map(|p| p.caps) {
-        check.grant = check.caps(caps);
+        check.grant = check.caps(caps, false);
     }
     let controller = tree.controller;
     let counts = check.walk(b.root().fields, tree);
+    if let Some(p) = wraps.and_then(|w| check.r.universe.protocol(owner.file, &w.path)) {
+        for role in p.roles() {
+            let path = format!("{}::{}::{}", p.namespace(), p.controller(), role.name());
+            let (lo, hi) = counts
+                .sites
+                .get(&Site::Custom(path.clone()))
+                .copied()
+                .unwrap_or_default();
+            if !role.accepts_range(lo, hi) {
+                check.r.error_owner(
+                    owner,
+                    "E205",
+                    format!("invalid @wire cardinality for {path} ({lo}..{hi})"),
+                );
+            }
+        }
+    }
     let owns_controller = controller.is_some() && wraps.is_some_and(|w| w.wire_role.is_none());
     if let Some(ctrl) = controller
         && owns_controller
@@ -1233,7 +1371,7 @@ pub(super) fn validate<'a>(
                 Site::Role(ctrl_id, role_id) => {
                     check.scopes.wire_roles.insert((ctrl_id, role_id), range);
                 }
-                Site::Slot(_) | Site::Fill(..) | Site::Prop(..) => {}
+                Site::Custom(_) | Site::Slot(_) | Site::Fill(..) | Site::Prop(..) => {}
             }
         }
     }

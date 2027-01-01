@@ -451,7 +451,7 @@ component Inner(flag: Bool) {
     }
 }
 export component Outer(flag: Bool = false) {
-    Inner(flag: flag) { fill body(relay: true) { slot editor { frame } } }
+    Inner(flag: flag) { fill body => slot editor { frame } }
 }
 "#;
     let tight = source
@@ -480,8 +480,8 @@ skin ContentSkin { part content { color: #fff } }
 component Chrome() { row(skin: ChromeSkin) { slot body(part: chrome) } }
 component Content() { row(skin: ContentSkin) { slot body(part: content) } }
 export component Panel(flag: Bool = false) {
-    if flag { FIRST() { fill body(relay: true) { slot editor { frame } } } }
-    else { SECOND() { fill body(relay: true) { slot editor { frame } } } }
+    if flag { FIRST() { fill body => slot editor { frame } } }
+    else { SECOND() { fill body => slot editor { frame } } }
 }
 "#;
     let forward = library(

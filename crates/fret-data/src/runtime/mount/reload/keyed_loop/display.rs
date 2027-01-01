@@ -256,7 +256,7 @@ impl MountedBundle {
         if members != row.nodes.len() {
             return None;
         }
-        let group = frame.loop_inputs?.group;
+        let group = frame.loop_inputs.as_ref()?.group;
         // Rebase and parent changes discard the proof. After a presentation
         // edit, take the new shared plans from the surviving row.
         if let Some(shape) = anchor.keyed.as_ref()?.shape.as_ref()
@@ -425,7 +425,7 @@ impl MountedBundle {
         self.keyed_template(live)?;
         let row = live.rows.first()?;
         let frame = &self.bundle.instances[row.frames[0]];
-        let inputs = frame.loop_inputs?;
+        let inputs = frame.loop_inputs.as_ref()?;
         if inputs.parent != live.outer
             || frame.lexical_parent != Some(live.outer)
             || inputs.source != Some(live.dags[0])
@@ -602,7 +602,9 @@ impl MountedBundle {
                     identity: identities.next().ok_or(rom::INVALID)?,
                     loop_inputs: Some(LoopInputs {
                         frame,
-                        row_key: scratch.row_keys[ordinal].map(|key| (live.dags[1], key)),
+                        row_key: scratch.row_keys[ordinal]
+                            .clone()
+                            .map(|key| (live.dags[1], key)),
                         group: template.group,
                         duplicate_group: false,
                         parent: live.outer,

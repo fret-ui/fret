@@ -711,3 +711,61 @@ fn host_owned_segmented_value_waits_for_a_receipt() {
     ));
     assert_eq!(ui.tree.state_attr(second, "data-pressed"), Some("true"));
 }
+
+#[test]
+fn dynamic_multiple_dispatches_specialized_row_key_payloads() {
+    let single = r#"Choice(value: one, multiple: false, label: "single") { on changed(next) => set one = next }"#;
+    let multi = r#"Choice(value: many, multiple: true, label: "multi") { on changed(next) => set many = next }"#;
+    for (first, second) in [(single, multi), (multi, single)] {
+        let source = format!(
+            r#"@fret(1)
+component Choice<T>(value:T, multiple:Bool, label:String) {{
+    event changed(T)
+    toggle_group(value:value, multiple:multiple) {{
+        on change(next) => emit self::changed(next)
+        row(key:label, item_key:7u64, w:100px,h:28px) @wire(headless::ToggleGroup::Item)
+    }}
+}}
+export component Main() {{
+    state one: RowKey? = null
+    state many: List<RowKey> = []
+    col {{ {first}
+        {second}
+        text(one == 7u64 ? "selected" : "empty",key:"one")
+        text(len(many) == 1 ? "selected" : "empty",key:"many")
+    }}
+}}"#
+        );
+        let mut ui = Harness::new(&source, DataStore::new());
+        for (key, label) in [("single", "one"), ("multi", "many")] {
+            assert_eq!(
+                ui.tree.text_content(ui.node(label)).unwrap().as_str(),
+                "empty"
+            );
+            let node = ui.node(key);
+            for event in crate::common::click_events(ui.center(node)) {
+                ui.dispatch(event);
+            }
+            fret_base::UiSurfaceRuntime::new(
+                fret_data::frame::SurfaceFrame::new(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    &mut ui.text,
+                    &mut fret_core::paint::PaintCache::default(),
+                    &mut fret_render::DrawList::default(),
+                ),
+                &mut ui.base,
+            )
+            .publish([&mut ui.mount], |_, _, _, _| {})
+            .unwrap();
+            ui.base
+                .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+                .unwrap();
+            assert_eq!(
+                ui.tree.text_content(ui.node(label)).unwrap().as_str(),
+                "selected",
+                "{key}"
+            );
+        }
+    }
+}

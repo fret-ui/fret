@@ -132,6 +132,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "a lint override repeats the effective level",
     },
     LintRuleSpec {
+        name: "W_READONLY_INOUT_BINDING",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "one-way input disables writeback on an inout parameter",
+    },
+    LintRuleSpec {
         name: "no_raw_duration",
         group: LintGroup::Craft,
         default_level: LintLevel::Warn,

@@ -361,6 +361,7 @@ fn is_capability_alias(name: &str) -> bool {
             | "Layout"
             | "Placement"
             | "BoxLayout"
+            | "LayoutShared"
             | "Paint"
             | "Composite"
             | "Typography"

@@ -58,3 +58,6 @@ fn builtin_token_input(
     }
     bits.map(vm::Input::Bits)
 }
+
+/// Controller contracts and endpoint identities shared by host and compiler.
+pub use fret_loader::{ControllerProtocol, ProtocolRole, WireEdgeKind, WireEndpoint};

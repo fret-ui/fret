@@ -10,8 +10,10 @@ impl<'a> ExprChecker<'a> {
         mask: u16,
         excluded: &BTreeSet<String>,
     ) -> bool {
-        let denied =
-            |atom: &str| crate::sema::root_caps(atom) & !mask != 0 || excluded.contains(atom);
+        let denied = |atom: &str| {
+            crate::sema::root_caps(atom) & !mask != 0
+                || crate::sema::root_keys(atom).any(|k| excluded.contains(k))
+        };
         let record_denied = |id: ExprId| {
             let ty = self.expr_types.get(id.index()).copied().flatten();
             fields.iter().any(|&(field, atom)| {
@@ -796,6 +798,14 @@ impl<'a> ExprChecker<'a> {
                             .types
                             .import(&self.resolver.types, v, &TypeSubst::new());
                     sub_subst.insert(k.clone(), copied);
+                }
+                for (name, (expr, _)) in &seen_props {
+                    if let Some(mode) = controllers::flag(self.body, *expr, env).or_else(|| {
+                        body_path_string(self.body, *expr)
+                            .and_then(|key| self.boolean_actuals.get(&key).copied())
+                    }) {
+                        sub.boolean_actuals.insert(name.clone(), mode);
+                    }
                 }
                 sub.check_component_with_subst(
                     &sub_subst,

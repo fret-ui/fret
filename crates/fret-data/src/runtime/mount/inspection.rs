@@ -598,7 +598,7 @@ impl MountedBundle {
                 if prop.directive.is_some() {
                     continue;
                 }
-                let Some(name) = self.bundle.program.string(prop.binding.name) else {
+                let Some(name) = prop.binding.property_name(&self.bundle.program) else {
                     continue;
                 };
                 // Ordinary ancestors can also invalidate a descendant controller's target.
@@ -639,9 +639,8 @@ impl MountedBundle {
                 .iter()
                 .rev()
                 .find(|prop| {
-                    self.bundle
-                        .program
-                        .string(prop.binding.name)
+                    prop.binding
+                        .property_name(&self.bundle.program)
                         .is_some_and(|key| {
                             style::property_matches(&node.tag, key, name)
                                 || style::property_matches(&node.tag, name, key)
@@ -813,7 +812,9 @@ impl MountedBundle {
         loop {
             let frame = self.bundle.instances.get(instance)?;
             if let Some(inputs) = &frame.loop_inputs {
-                let (dag, key) = inputs.row_key?;
+                let &(dag, crate::ValueKey::U64(key)) = inputs.row_key.as_ref()? else {
+                    return None;
+                };
                 let (known, paths) =
                     self.property_reads(smallvec::smallvec![(Some(instance), dag)]);
                 return (known

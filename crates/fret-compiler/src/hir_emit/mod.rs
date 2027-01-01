@@ -1381,6 +1381,17 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         section(SectionKind::SkinAndKeyframe, ns, style),
     ];
     sections.extend(std::mem::take(&mut image.pools.pools).finish()?);
+    let slot_features = built_templates
+        .iter()
+        .flat_map(|template| &template.records)
+        .filter(|record| !record.payload.is_empty())
+        .fold(0, |bits, record| {
+            bits | match record.tag {
+                Tag::FillSlot => ABI_FEAT_GUARDED_FILL,
+                Tag::SlotHeadArg => ABI_FEAT_WIRED_SLOT,
+                _ => 0,
+            }
+        });
     let (hash, version) = match role {
         BundleRole::App => {
             let mut template = Vec::new();
@@ -1543,8 +1554,15 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             dags.bytes,
         ));
     }
-    let (bytes, presentation_hash) =
-        container::bundle(role, hash, sections, uses_hdr, version, &profile)?;
+    let (bytes, presentation_hash) = container::bundle(
+        role,
+        hash,
+        sections,
+        uses_hdr,
+        slot_features,
+        version,
+        &profile,
+    )?;
 
     let icon_assets: Vec<_> = resources
         .assets

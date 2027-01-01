@@ -1414,7 +1414,7 @@ fn slot_placement<'a>(
                         && let Some((callee, part, ref inner_cs)) = call
                     {
                         let slot = forward.inner.and_then(|k| b.text(k)).unwrap_or_default();
-                        return slot_placement(
+                        let mut placement = slot_placement(
                             u,
                             callee,
                             slot,
@@ -1423,7 +1423,9 @@ fn slot_placement<'a>(
                             lut,
                             resolver,
                             depth + 1,
-                        );
+                        )?;
+                        placement.interactive |= pos.interactive;
+                        return Some(placement);
                     }
                 }
                 HirStmt::Control(Control::Fill(_), a) => {

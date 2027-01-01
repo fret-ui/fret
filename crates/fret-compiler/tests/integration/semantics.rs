@@ -793,3 +793,58 @@ fn container_classification() {
         "E304",
     );
 }
+
+#[test]
+fn slot_reader_requirements_are_independent() {
+    use fret_loader::*;
+    for guard in [false, true] {
+        for wire in [false, true] {
+            let source = format!(
+                r#"component Area() wraps headless::ScrollArea {{ col {{ slot viewport{} {{ col }} }} }}
+export component Main() {{ Area() {{ fill viewport{} {{ row }} }} }}"#,
+                if wire {
+                    "(wire: headless::ScrollArea::Viewport)"
+                } else {
+                    ""
+                },
+                if guard { " when true" } else { "" }
+            );
+            let source = if wire {
+                source
+            } else {
+                source.replace(" wraps headless::ScrollArea", "")
+            };
+            let result = compile(&mut MemoryPackageFs::new(), &source, "");
+            let bytes = result
+                .fretb
+                .unwrap_or_else(|| panic!("{:?}", result.diagnostics));
+            let verify = |b: &[u8]| {
+                verify_fretb_envelope(
+                    b,
+                    None,
+                    &MountProfile::default(),
+                    blake3_128_domain,
+                    |_, _| false,
+                )
+                .map(|(h, _)| h.abi_contract.required_features)
+            };
+            let flags = verify(&bytes).unwrap();
+            for (bit, required) in [(ABI_FEAT_GUARDED_FILL, guard), (ABI_FEAT_WIRED_SLOT, wire)] {
+                assert_eq!(flags & bit != 0, required);
+                if !required {
+                    continue;
+                }
+                let mut bad = bytes.to_vec();
+                bad[FRETB_ABI_CONTRACT_OFFSET..FRETB_DIGEST_OFFSET]
+                    .copy_from_slice(&AbiContract::with_features(flags & !bit).to_le_bytes());
+                let digest = blake3_128_domain(
+                    DOMAIN_CONTENT,
+                    &bad[..FRETB_DIGEST_OFFSET],
+                    &bad[FRETB_HEADER_LEN..],
+                );
+                bad[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
+                assert_eq!(verify(&bad), Err(LoadError::IncompatibleAbiFingerprint));
+            }
+        }
+    }
+}

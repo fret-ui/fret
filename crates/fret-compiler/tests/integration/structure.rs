@@ -363,7 +363,7 @@ component Repeater() {
         for item in [1, 2] key item { slot item(anchor: true) }
     }
 }
-component Relay() { Repeater() { fill item(relay: true) { slot } } }
+component Relay() { Repeater() { fill item => slot } }
 "#;
     contains(
         &app(&format!(
@@ -1638,4 +1638,241 @@ export component App() {
     };
     assert_eq!(grant.path, "app/src/main.fret");
     assert!(grant.message.contains("export part `front`"), "{grant:?}");
+}
+
+#[test]
+fn keyframe_markers_require_zero_payload() {
+    contains(
+        &app(
+            "action reached(Int)\nkeyframes flash { from { emit reached(7) } }\nexport component App() { row }\n",
+        ),
+        "E504",
+    );
+    clean(&app(
+        "action reached()\nkeyframes flash { from { emit reached() } }\nexport component App() { row }\n",
+    ));
+}
+
+#[test]
+fn readonly_inout_binding_distinguishes_controlled_defaults() {
+    for (arg, count) in [
+        ("open: true", 1),
+        ("open: flag", 1),
+        ("open: input", 1),
+        ("open <=> flag", 0),
+        ("", 0),
+    ] {
+        let result = app(&format!(
+            r#"
+component Panel(inout open: Bool = state(false)) {{ row }}
+
+export component App(inout input: Bool) {{
+    state flag: Bool = false
+    col {{ Panel({arg}) }}
+}}
+"#
+        ));
+        clean(&result);
+        assert_eq!(
+            result
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "W_READONLY_INOUT_BINDING")
+                .count(),
+            count,
+            "{arg} {:#?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn root_shorthands_respect_atomic_exclusions() {
+    for (cap, denied, allowed) in [
+        (
+            "Placement - margin_top",
+            ["margin", "margin_y", "margin_top"],
+            ["margin_x", "margin_bottom"],
+        ),
+        (
+            "BoxLayout - pad_start",
+            ["pad", "pad_x", "pad_start"],
+            ["pad_end", "pad_y"],
+        ),
+    ] {
+        let check = |key: &str| {
+            app(&format!(
+                "component Boxed(...root: Props<{cap}>) {{ row(...root) }}\nexport component Main() {{ Boxed({key}: 1dp) }}\n"
+            ))
+        };
+        for key in denied {
+            contains(&check(key), "E412");
+        }
+        for key in allowed {
+            clean(&check(key));
+        }
+    }
+    clean(&app(
+        "component Split(...root: Props<Layout, Paint>) { row(...root<Placement, LayoutShared>) { col(...root<BoxLayout, Paint>) } }\nexport component Main() { Split(margin: 1dp, pad: 2dp, overflow: .clip, border: { width: 1dp, color: #fff }) }\n",
+    ));
+}
+
+#[test]
+fn slot_wire_requires_one_compatible_root() {
+    let source = r#"
+component Area() wraps headless::ScrollArea {
+    col { slot viewport(wire: headless::ScrollArea::Viewport) { col } }
+}
+export component Main() { Area() { fill viewport when true { row } } }
+"#;
+    clean(&app(source));
+    clean(&app(&source.replace(
+        "{ row }",
+        "{ row @wire(headless::ScrollArea::Viewport) }",
+    )));
+    contains(
+        &app(&source.replace("{ row }", "{ row @wire(headless::Button::Trigger) }")),
+        "E205",
+    );
+    contains(&app(&source.replace("{ row }", "{ row; row }")), "E410");
+    contains(&app(&source.replace("{ col }", "{}")), "E410");
+}
+
+#[test]
+fn dynamic_multiple_named_field_agrees_with_specialization() {
+    for (ty, initial, multiple, field) in [
+        ("RowKey?", "7u64", "false", "key"),
+        ("List<RowKey>", "[7u64]", "true", "keys"),
+    ] {
+        let source = format!(
+            r#"
+component Choice<T>(value:T, multiple:Bool) {{
+    event changed(T)
+    toggle_group(value:value,multiple:multiple) {{
+        on change({field}: next) => emit self::changed(next)
+        row @wire(headless::ToggleGroup::Item)
+    }}
+}}
+export component Main() {{ state v:{ty} = {initial}
+ Choice(value:v,multiple:{multiple}) }}"#
+        );
+        clean(&app(&source));
+        let wrong = if field == "key" { "keys" } else { "key" };
+        contains(
+            &app(&source.replace(&format!("{field}: next"), &format!("{wrong}: next"))),
+            "E205",
+        );
+        contains(
+            &app(&source.replace(
+                &format!("multiple:{multiple}"),
+                &format!("multiple:{}", multiple != "true"),
+            )),
+            "E205",
+        );
+    }
+    contains(
+        &app(
+            "export component Main(m:Bool) { toggle_group(multiple:m) { on change(key: next) => {} ; row @wire(headless::ToggleGroup::Item) } }",
+        ),
+        "E205",
+    );
+}
+#[test]
+fn shadowed_slot_fill_respects_the_guarded_fallback_path() {
+    let source = "component Panel() { row { slot face { slot content {} } } }\nexport component Main(show:Bool) { Panel() { fill content { frame }; fill face when show { row } } }";
+    let out = usage(source, "deny");
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+}
+#[test]
+fn readonly_inout_tracks_fields_externs_and_handler_targets() {
+    let source = r#"
+struct Model { open: Bool; other: Bool }
+extern flag: Bool
+component Panel(inout open: Bool = state(false)) { event change(Bool); event reset(Bool); row }
+export component Main() {
+ state model: Model = { open: false, other: false }
+ col { Panel(open: model.open); Panel(open: flag) }
+}"#;
+    for (handler, count) in [
+        ("", 2),
+        ("on change(v) => { if v { set model.open = v } }", 1),
+        ("on reset(v) => set model.open = v", 2),
+        ("on change(v) => set model.other = v", 2),
+    ] {
+        let out = app(&source.replace(
+            "open: model.open)",
+            &format!("open: model.open) {{ {handler} }}"),
+        ));
+        clean(&out);
+        assert_eq!(
+            out.diagnostics
+                .iter()
+                .filter(|d| d.code == "W_READONLY_INOUT_BINDING")
+                .count(),
+            count,
+            "{handler} {:?}",
+            out.diagnostics
+        );
+    }
+}
+#[test]
+fn root_shorthands_overflow_respects_each_axis() {
+    let source = "component Panel(...root: Props<LayoutShared - overflow_x>) { row(...root) }\nexport component Main() { Panel(overflow_y: .clip) }";
+    clean(&app(source));
+    for name in ["overflow", "overflow_x"] {
+        contains(&app(&source.replace("overflow_y", name)), "E412");
+    }
+}
+
+#[test]
+fn readonly_inout_compares_indexed_writes() {
+    for (index, write, expected) in [
+        ("0", "", 1),
+        ("0", "1", 1),
+        ("0", "0", 0),
+        ("cursor", "cursor", 0),
+        ("cursor", "0", 1),
+    ] {
+        let handler = if write.is_empty() {
+            String::new()
+        } else {
+            format!("on change(next) => set flags[{write}] = next")
+        };
+        let output = app(&format!(
+            r#"
+component Panel(inout open: Bool = state(false)) {{ event change(Bool); row }}
+export component Main(cursor: Int) {{
+    state flags: List<Bool> = [true, false]
+    Panel(open: flags[{index}]) {{ {handler} }}
+}}"#
+        ));
+        clean(&output);
+        assert_eq!(
+            output
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code == "W_READONLY_INOUT_BINDING")
+                .count(),
+            expected,
+            "{index} {handler} {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn guarded_root_slots_include_the_nearest_omitted_branch() {
+    for fallback in ["", " { row; row }"] {
+        let source = format!(
+            r#"
+component Leaf() {{ slot body{fallback} }}
+component Relay() {{ Leaf() {{ fill body => slot outer }} }}
+component Host() {{ col {{ slot target(anchor: true) }} }}
+export component Main(flag: Bool) {{ Host() {{ fill target {{ Relay() {{ fill outer when flag {{ row }} }} }} }} }}"#
+        );
+        contains(&app(&source), "E410");
+        clean(&app(
+            &source.replace("=> slot outer", "=> slot outer { row }")
+        ));
+    }
 }

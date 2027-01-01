@@ -28,7 +28,7 @@ impl NativeOutput {
 }
 
 type Fields = Vec<(Option<String>, TypeId)>;
-fn flag(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<bool> {
+pub(super) fn flag(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<bool> {
     let e = body_path_string(b, e)
         .and_then(|name| env.immutable.get(&name).copied())
         .unwrap_or(e);
@@ -330,7 +330,12 @@ impl ExprChecker<'_> {
             }
         }
     }
-    pub(super) fn controller_event(&mut self, env: &LocalEnv, event: &str) -> Option<Fields> {
+    pub(super) fn controller_event(
+        &mut self,
+        env: &LocalEnv,
+        event: &str,
+        named: Option<&str>,
+    ) -> Option<Fields> {
         use Controller::*;
         use PrimitiveType as P;
         let b = self.body;
@@ -415,6 +420,42 @@ impl ExprChecker<'_> {
                 },
                 _ => None,
             });
+        if ctrl == ToggleGroup && matches!(event, "change" | "select") {
+            let dynamic = prop("multiple").is_some() && mode("multiple").is_none();
+            let actual = prop("multiple")
+                .and_then(|id| body_path_string(b, id))
+                .and_then(|n| self.boolean_actuals.get(&n).copied());
+            let ty = binding.or(val_ty);
+            if conditional("multiple") || dynamic && ty.is_none() {
+                self.resolver.error_owner(
+                    self.owner,
+                    "E205",
+                    "dynamic multiple requires a typed selection value",
+                );
+                return None;
+            }
+            if let Some(ty) = ty
+                && !matches!(self.resolver.types.get(ty), TypeKind::TypeParam { .. })
+            {
+                let payload =
+                    crate::sema::toggle_payload(Some(ty), mode("multiple").or(actual), |v| {
+                        self.resolver.types.list_elem(v).is_some()
+                    });
+                let key = self
+                    .resolver
+                    .types
+                    .list_elem(ty)
+                    .unwrap_or_else(|| self.resolver.types.strip_option(ty));
+                if payload.is_none()
+                    || dynamic
+                        && !(self.resolver.types.is_discrete_key(key)
+                            || matches!(self.resolver.types.get(key), TypeKind::TypeParam { .. }))
+                {
+                    self.resolver.error_owner(self.owner,"E205","multiple and selection disagree, expected a key for single selection or List<Key> for multiple selection");
+                    return None;
+                }
+            }
+        }
         let mut item = binding
             .or(val_ty)
             .map(|t| self.resolver.types.list_elem(t).unwrap_or(t))
@@ -448,7 +489,10 @@ impl ExprChecker<'_> {
                     if self.resolver.types.is_indeterminate(t) {
                         continue;
                     }
-                    if slot.is_some_and(|prev| prev != t) {
+                    if slot.is_some_and(|prev| {
+                        prev != t
+                            && !matches!(self.resolver.types.get(prev), TypeKind::TypeParam { .. })
+                    }) {
                         self.resolver
                             .error_at(self.owner, id, "E205", "conflicting RowKey type");
                     }
@@ -518,6 +562,19 @@ impl ExprChecker<'_> {
                     }
                     return None;
                 };
+                if ctrl == ToggleGroup
+                    && prop("multiple").is_some()
+                    && mode("multiple").is_none()
+                    && let Some(ty) = binding.or(val_ty)
+                {
+                    if matches!(self.resolver.types.get(ty), TypeKind::TypeParam { .. }) {
+                        // The specialization selects the field. Preserve T for either named spelling.
+                        return one(if named == Some("keys") { "keys" } else { "key" }, ty);
+                    }
+                    if self.resolver.types.list_elem(ty).is_some() {
+                        return one("keys", ty);
+                    }
+                }
                 if mode("multiple") == Some(true)
                     || prop("selection_mode").and_then(|e| dot_member_name(b, e))
                         == Some("multiple")

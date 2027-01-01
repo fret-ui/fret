@@ -55,7 +55,7 @@ impl Owner<'_, '_> {
                     let mask = b.text(cap.name).and_then(sema::cap_bit).ok_or(INVALID)?;
                     for &k in cap.exclusions.get(b.names()).ok_or(INVALID)? {
                         let name = b.text(k).ok_or(INVALID)?;
-                        for key in sema::root_exclusion_keys(name, mask) {
+                        for key in sema::root_exclusion_keys(b, name, mask, true) {
                             r.symbols.push((r.payload.len(), key.to_owned()));
                             r.payload.push(0);
                         }
@@ -422,11 +422,9 @@ impl Owner<'_, '_> {
                 self.rec_mut(r)?.payload.push(mode as u32);
                 expr = expression::constant(V::Int(0), Some(TY_LENGTH_ID))?;
             }
-            let pair = match label {
-                "radius_start" => Some(["radius_top_start", "radius_bottom_start"]),
-                "radius_end" => Some(["radius_top_end", "radius_bottom_end"]),
-                "radius_top" => Some(["radius_top_start", "radius_top_end"]),
-                "radius_bottom" => Some(["radius_bottom_start", "radius_bottom_end"]),
+            let mut corners = sema::root_keys(label).skip(1);
+            let pair = match (corners.next(), corners.next(), corners.next()) {
+                (Some(a), Some(b), None) => Some([a, b]),
                 _ => None,
             };
             if let Some([first, second]) = pair {

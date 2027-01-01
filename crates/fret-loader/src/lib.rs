@@ -48,6 +48,8 @@ pub use schema::*;
 pub use state_scope::*;
 pub use theme_patch::*;
 pub use type_table::*;
+mod protocol;
+pub use protocol::{ControllerProtocol, ProtocolPort, ProtocolRole};
 pub use wire::*;
 
 /// Maximum size of an atlas JSON descriptor at compile time and runtime.

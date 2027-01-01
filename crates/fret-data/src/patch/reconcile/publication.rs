@@ -1107,6 +1107,9 @@ fn prepare_bundle_candidate(
                 }
                 continue;
             }
+            if let Some(view) = plan.controller_view(mount) {
+                controllers.validate_candidate(mount, view.mount())?;
+            }
         }
         return Ok(prepared);
     }

@@ -526,3 +526,21 @@ export component Main() { Panel &outer(w: 75px, pad: 12px) }
     assert_eq!(inner.padding.start, fret_core::layout::Length::Px(12.0));
     assert_ne!(inner.w, outer.w);
 }
+
+#[test]
+fn root_shorthands_preserve_independent_gap_and_overflow_axes() {
+    let source = r#"@fret(1)
+component Panel(gap:Length,...root: Props<BoxLayout,LayoutShared - overflow_x>) {
+    col(...root<BoxLayout - gap, LayoutShared - overflow_x>) { row(gap:gap) }
+}
+export component Main() { Panel &panel(gap:4px, gap_x:9px, overflow_y:.clip) }"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut tree = UiTree::new();
+    let mount = bundle
+        .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
+        .unwrap();
+    let style = tree.style(mount.named_node("panel").unwrap()).unwrap();
+    assert_eq!(style.overflow_y, fret_core::layout::Overflow::Clip);
+    assert_ne!(style.overflow_x, fret_core::layout::Overflow::Clip);
+    assert_eq!(style.column_gap, Some(fret_core::layout::Length::Px(9.0)));
+}

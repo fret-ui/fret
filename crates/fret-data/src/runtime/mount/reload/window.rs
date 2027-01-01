@@ -457,6 +457,7 @@ impl MountedBundle {
                 }
                 let slots = self.bundle.instances[slot.frames.start]
                     .loop_inputs
+                    .as_ref()
                     .ok_or(rom::INVALID)?;
                 let mut changes = SmallVec::<[(u16, UiValue); 2]>::new();
                 let old_item =
@@ -661,7 +662,7 @@ impl MountedBundle {
                 return Ok(None);
             }
             let next = if frame == root {
-                let Some(inputs) = instance.loop_inputs else {
+                let Some(inputs) = &instance.loop_inputs else {
                     return Ok(None);
                 };
                 if inputs.source.is_some()
@@ -1379,6 +1380,7 @@ export component Main() {
     let frame = row.frames.start;
     let slot = mount.bundle.instances[frame]
         .loop_inputs
+        .as_ref()
         .unwrap()
         .item
         .unwrap();

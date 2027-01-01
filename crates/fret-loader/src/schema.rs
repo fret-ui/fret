@@ -1078,6 +1078,7 @@ impl BuiltinProp {
             "Layout" => CAP_LAYOUT,
             "Placement" => CAP_PLACEMENT,
             "BoxLayout" => CAP_BOX_LAYOUT,
+            "LayoutShared" => CAP_LAYOUT_SHARED,
             "Paint" => CAP_PAINT,
             "Composite" => CAP_COMPOSITE,
             "Typography" => CAP_TYPOGRAPHY,
@@ -3526,6 +3527,102 @@ pub const VIRTUAL_CELL_FIELDS: [(&str, VirtualCellFieldKind); 6] = [
     ("value", VirtualCellFieldKind::Payload),
 ];
 
+/// Authored border fields and the atomic root properties they write.
+pub fn border_fields(key: &str) -> Option<[(&'static str, &'static str); 3]> {
+    let (width, color) = match key {
+        "border" => ("border_width", "border_color"),
+        "border_start" => ("border_start_width", "border_start_color"),
+        "border_end" => ("border_end_width", "border_end_color"),
+        "border_top" => ("border_top_width", "border_top_color"),
+        "border_bottom" => ("border_bottom_width", "border_bottom_color"),
+        _ => return None,
+    };
+    Some([
+        ("color", color),
+        ("style", "border_style"),
+        ("width", width),
+    ])
+}
+
+/// Independent leaves assigned by a root property, with aliases canonicalized.
+pub fn root_atoms(key: &str) -> impl Iterator<Item = &str> {
+    root_keys(key).filter(|atom| *atom == "self_align" || root_keys(atom).nth(1).is_none())
+}
+
+/// The authored property and all subordinate properties it can assign.
+/// A border record may be projected field by field before this expansion.
+pub fn root_keys(key: &str) -> impl Iterator<Item = &str> {
+    fn children(key: &str) -> &'static [&'static str] {
+        match key {
+            "border_width" => &[
+                "border_x_width",
+                "border_y_width",
+                "border_start_width",
+                "border_end_width",
+                "border_left_width",
+                "border_right_width",
+                "border_top_width",
+                "border_bottom_width",
+            ],
+            "border_x_width" => &[
+                "border_start_width",
+                "border_end_width",
+                "border_left_width",
+                "border_right_width",
+            ],
+            "border_y_width" => &["border_top_width", "border_bottom_width"],
+            "pad" | "padding" => &[
+                "pad_x",
+                "pad_y",
+                "pad_start",
+                "pad_end",
+                "pad_top",
+                "pad_bottom",
+            ],
+            "pad_x" => &["pad_start", "pad_end"],
+            "pad_y" => &["pad_top", "pad_bottom"],
+            "margin" => &[
+                "margin_x",
+                "margin_y",
+                "margin_start",
+                "margin_end",
+                "margin_top",
+                "margin_bottom",
+            ],
+            "margin_x" => &["margin_start", "margin_end"],
+            "margin_y" => &["margin_top", "margin_bottom"],
+            "inset" => &["inset_top", "inset_bottom", "inset_start", "inset_end"],
+            "gap" => &["gap_x", "gap_y", "row_gap", "column_gap"],
+            "gap_x" => &["column_gap"],
+            "gap_y" => &["row_gap"],
+            "size" => &["w", "h"],
+            "overflow" => &["overflow_x", "overflow_y"],
+            "self_align" => &["self_align_y", "self_cross_align"],
+            "self_align_y" => &["self_align", "self_cross_align"],
+            "self_cross_align" => &["self_align_y", "self_align"],
+            "radius" => &[
+                "radius_top_start",
+                "radius_top_end",
+                "radius_bottom_start",
+                "radius_bottom_end",
+            ],
+            "radius_start" => &["radius_top_start", "radius_bottom_start"],
+            "radius_end" => &["radius_top_end", "radius_bottom_end"],
+            "radius_top" => &["radius_top_start", "radius_top_end"],
+            "radius_bottom" => &["radius_bottom_start", "radius_bottom_end"],
+            _ => &[],
+        }
+    }
+    std::iter::once(key)
+        .chain(children(key).iter().copied())
+        .chain(
+            border_fields(key)
+                .into_iter()
+                .flatten()
+                .flat_map(|(_, atom)| std::iter::once(atom).chain(children(atom).iter().copied())),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3877,4 +3974,25 @@ mod layout_capabilities {
             );
         }
     }
+}
+
+#[test]
+fn root_shorthands_follow_alignment_and_overflow_writes() {
+    use std::collections::BTreeSet;
+    assert_eq!(root_keys("align").collect::<Vec<_>>(), ["align"]);
+    assert_eq!(
+        root_keys("overflow").collect::<Vec<_>>(),
+        ["overflow", "overflow_x", "overflow_y"]
+    );
+    let aliases = ["self_align", "self_align_y", "self_cross_align"];
+    for name in aliases {
+        assert_eq!(
+            root_keys(name).collect::<BTreeSet<_>>(),
+            BTreeSet::from(aliases)
+        );
+    }
+    assert_eq!(
+        root_keys("self_align_x").collect::<Vec<_>>(),
+        ["self_align_x"]
+    );
 }

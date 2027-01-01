@@ -97,6 +97,12 @@ impl Owner<'_, '_> {
         if let Some(w) = a.wire {
             return self.wire(w);
         }
+        if d == D::Wire {
+            let &[HirArg::Value(e)] = a.args.get(b.args()).ok_or(INVALID)? else {
+                return Err(INVALID);
+            };
+            return self.nominal_wire(&sema::body_path_string(b, e).ok_or(INVALID)?);
+        }
         if d == D::ItemGroup {
             let node = self
                 .records

@@ -124,3 +124,14 @@ mod public_boundary_contracts {
 }
 
 pub use runtime::drag_number::{NumberFormatOptions, NumberParseStatus, NumberSyntax};
+
+/// Receives the owner, active target, nominal role, optional route and input value.
+pub type WireHandler = fn(
+    &mut fret_core::UiTree,
+    &mut fret_data::DataStore,
+    fret_core::NodeId,
+    fret_core::NodeId,
+    &str,
+    Option<fret_data::runtime::WireEdgeKind>,
+    &fret_data::UiValue,
+);

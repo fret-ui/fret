@@ -925,7 +925,7 @@ impl ExportOn {
         }
     }
 }
-accessors!(FillSlot, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
+accessors!(FillSlot, guard -> Expr, name -> SurfaceKey, body -> Body, delegation -> SlotDelegation);
 accessors!(SlotDelegation, name -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 impl SlotDelegation {
     /// Returns the explicit outer slot name, or `None` for the default slot.
@@ -935,12 +935,6 @@ impl SlotDelegation {
 }
 iterators!(FillSlot, arguments -> FillArg);
 accessors!(FillArg, key -> SurfaceKey, binder -> LocalBind);
-impl FillArg {
-    /// Whether the fill argument enables relay with `true`.
-    pub fn is_relay(&self) -> bool {
-        word(self.syntax(), "true")
-    }
-}
 accessors!(Slot, key -> SurfaceKey, arguments -> SlotArgs, body -> Body);
 iterators!(SlotArgs, arguments -> SlotHeadArg);
 accessors!(SlotHeadArg, expression -> Expr, key -> SurfaceKey, reference -> Ref, parameter -> Name);

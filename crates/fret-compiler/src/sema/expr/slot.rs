@@ -35,7 +35,10 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                                     _ => None,
                                 }),
                             ) {
-                                if matches!(k, "anchor" | "handle" | "part" | "relay") {
+                                if k == "wire" {
+                                    continue;
+                                }
+                                if matches!(k, "anchor" | "handle" | "part") {
                                     self.check_expr(eid, env, None);
                                     continue;
                                 }
@@ -108,7 +111,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 .events
                 .get(inner)
                 .cloned()
-                .or_else(|| self.controller_event(env, inner))
+                .or_else(|| self.controller_event(env, inner, None))
             else {
                 let owner = self.owner;
                 self.resolver
@@ -139,6 +142,21 @@ impl<'a> StatementFrame<'_, '_, 'a> {
         let stmts = self.body.block(fwd.payload).unwrap_or_default();
         let fill_env = self.fill_environment(env, inner, stmts);
         let mut payload = env.attached.slots.get(inner).cloned().unwrap_or_default();
+        if fwd.has_binder_list
+            && stmts
+                .iter()
+                .filter(|s| matches!(s, HirStmt::Control(Control::Bind(false), _)))
+                .count()
+                != payload.len()
+        {
+            let owner = self.owner;
+            self.resolver.error_at(
+                owner,
+                fid,
+                "E410",
+                "a forwarding binder list must cover every payload field, use _ for ignored fields",
+            );
+        }
         for stmt in stmts {
             if let HirStmt::Control(Control::Scope, block) = *stmt {
                 let explicit = self.slot_fields(block, &fill_env).await;
@@ -153,6 +171,15 @@ impl<'a> StatementFrame<'_, '_, 'a> {
 
 impl<'a> ExprChecker<'a> {
     fn fill_environment(&mut self, env: &LocalEnv, fill_name: &str, stmts: &[HirStmt]) -> LocalEnv {
+        for stmt in stmts {
+            if let HirStmt::Expr(id) = *stmt {
+                let expected = self.prim(PrimitiveType::Bool);
+                let ty = self.check_expr(id, env, Some(expected));
+                if ty != expected && !self.resolver.types.is_indeterminate(ty) {
+                    self.expr_error(id, "E205", "fill guard must be Bool");
+                }
+            }
+        }
         let mut fill_env = env.clone();
         let callee_fields = env
             .attached
@@ -165,10 +192,7 @@ impl<'a> ExprChecker<'a> {
         self.check_fill_fields(fill_name, callee_fields, stmts);
         let mut pos_idx = 0usize;
         for s in stmts {
-            if let HirStmt::Control(Control::Bind(is_relay), arg_b) = *s {
-                if is_relay {
-                    continue;
-                }
+            if let HirStmt::Control(Control::Bind(false), arg_b) = *s {
                 let astmts = self.body.block(arg_b).unwrap_or_default();
                 let key = astmts.iter().find_map(|x| match *x {
                     HirStmt::Label(sym) => self.body.text(sym),
@@ -210,7 +234,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             .unwrap_or_default();
 
         // Omitting the binder list ignores the payload. An explicit list,
-        // including the relay form, must account for its declared arity.
+        // including a forwarded list, must account for its declared arity.
         if parens
             && !stmts
                 .iter()

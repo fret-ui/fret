@@ -152,7 +152,7 @@ import {
     WorkbenchTitlebarActions,
     AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
-    CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
+    CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, ColorPickerView, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
     IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
@@ -171,6 +171,7 @@ export component RegistryStudio() {
     state scrub: Number? = 12.25
     state search: String = ""
     state picker_open: Bool = true
+    state picker: ColorPickerView = { linear: #336699, hex: "#336699" }
     state hex: String = "#336699"
     state timeline_mode: String = "DopeSheet"
 
@@ -407,7 +408,7 @@ export component RegistryStudio() {
             AssetPickerRow(row_key: 1u64, label: "Mesh")
             PreviewAssetRow(asset: { id: 1u64, name: "Mesh", label: "Preview mesh" })
             WorkbenchColorPicker(color: #336699, label: "Light tint")
-            ColorPickerPopover(picker_view: { linear: #336699, hex: "#336699" })
+            ColorPickerPopover(picker_view <=> picker)
             ColorPickerPopover(hex <=> hex)
             ColorPickerPalette(swatches: { recent: [{ id: 1u64, color: #336699, display: #336699, label: "Slate blue" }] })
             TreeOutliner(mode: .Inline, items: [{ id: 1u64, label: "Scene", branch: true, expanded: true }])

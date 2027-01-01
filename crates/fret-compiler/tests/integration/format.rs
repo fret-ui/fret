@@ -125,6 +125,7 @@ export slot title=heading
 export part{trigger @deprecated(note:"Old"), label=caption :Skin<Paint>,}
 export on{edit @deprecated(note:"Old"), outer_filter=filter,}
 fill body(value:v)=>slot editor(value:v)
+fill guarded(x) when show=>slot outer(value:x){frame}
 fill loading=>slot
 fill footer=>slot bottom{text("fallback")}
 fill=>slot
@@ -143,6 +144,7 @@ fill=>slot
         "export slot error",
         "export slot title = heading",
         "fill body(value: v) => slot editor(value: v)",
+        "fill guarded(x) when show => slot outer(value: x)",
     ] {
         assert!(formatted.contains(clause), "{formatted}");
     }
@@ -414,7 +416,7 @@ col &root(... root,w:1fr,h:1fr,skin:[VeryLongGallerySkin(disabled:phase==.Cold),
       }else{match phase{.Cold=>emit save(label:"cold",data:current)
         _=>emit write_intent(secondary??value,value)}}
     }
-    fill first(row:local,relay:true){ text(local) }
+    fill first(row:local) when phase==.Hot => slot detail(row:local) { text(local) }
     command_context { mask forward; help: true }
     slot detail(handle:&root, part:canvas, anchor:true){text("empty")}
     scroll_view(@scroll_scope, w:100dp) {

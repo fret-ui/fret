@@ -135,7 +135,9 @@ impl HirFlow<'_> {
                 continue;
             };
             for (name, slot) in &c.slots {
-                let supplied = self.find_fill_cardinality(node, name);
+                let supplied = self
+                    .fill_task(node, name, slot.fallback_cardinality)
+                    .map(|task| self.flow(task));
                 if supplied.map_or(slot.required, |card| {
                     slot.cardinality == SlotCardinality::ExactOne && card != FlowCardinality::ONE
                 }) {

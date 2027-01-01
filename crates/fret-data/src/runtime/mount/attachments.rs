@@ -13,8 +13,9 @@ pub(super) struct Site {
     pub(super) patches: smallvec::SmallVec<[abi::ThemeContextId; 1]>,
     portal: bool,
     pub(super) wire: WireAttachment,
-    custom: Option<u32>,
-    multi_role: Option<WireAttachment>,
+    pub(super) custom: Option<u32>,
+    multi_role: Option<abi::WireEndpoint>,
+    routes: Vec<(abi::WireEdgeKind, abi::WireEndpoint)>,
     providers: Vec<u16>,
     consumers: Vec<Watch>,
 }
@@ -31,6 +32,7 @@ impl Site {
     pub(super) fn has_bindings(&self) -> bool {
         self.portal
             || self.custom.is_some()
+            || !self.routes.is_empty()
             || self.multi_role.is_some()
             || !self.patches.is_empty()
             || !self.providers.is_empty()
@@ -41,6 +43,7 @@ impl Site {
         other: &Self,
         own_controller: Option<u8>,
     ) -> Result<(), LoadError> {
+        self.routes.extend_from_slice(&other.routes);
         self.group |= other.group;
         self.portal |= other.portal;
         self.patches.extend_from_slice(&other.patches);
@@ -55,8 +58,8 @@ impl Site {
         self.consumers.extend_from_slice(&other.consumers);
         Ok(())
     }
-    fn attach_multi_role(&mut self, wire: WireAttachment) -> Result<(), LoadError> {
-        if wire.is_present() {
+    fn attach_multi_role(&mut self, wire: abi::WireEndpoint) -> Result<(), LoadError> {
+        if !matches!(wire,abi::WireEndpoint::BuiltIn(w) if !w.is_present()) {
             if self.multi_role.is_some_and(|existing| existing != wire) {
                 return Err(INVALID);
             }
@@ -83,12 +86,12 @@ impl Site {
             && wire.controller_id() != self.wire.controller_id()
         {
             let self_wire = std::mem::replace(&mut self.wire, wire);
-            return self.attach_multi_role(self_wire);
+            return self.attach_multi_role(abi::WireEndpoint::BuiltIn(self_wire));
         }
         if own_controller == Some(wire.controller_id())
             && self.wire.controller_id() != wire.controller_id()
         {
-            return self.attach_multi_role(wire);
+            return self.attach_multi_role(abi::WireEndpoint::BuiltIn(wire));
         }
         Err(INVALID)
     }
@@ -115,6 +118,8 @@ pub(super) struct Index {
     sites: FxHashMap<(u16, usize), Site>,
     radii: FxHashMap<(u16, u32), abi::RomCornerRadiusSpec>,
     wires: bool,
+    routed: rustc_hash::FxHashSet<abi::WireEndpoint>,
+    paired_roles: rustc_hash::FxHashSet<abi::WireEndpoint>,
 }
 impl Index {
     pub(super) fn radius(&self, owner: u16, binding: u32) -> Option<abi::RomCornerRadiusSpec> {
@@ -182,7 +187,7 @@ impl Index {
                         } else if let Some(&edge) = owner.payload(r).first() {
                             let edge = bundle.wire_edges().get(edge as usize).ok_or(INVALID)?;
                             if edge.owner_id != owner.id
-                                || edge.source_wire != wire
+                                || edge.source_wire != abi::WireEndpoint::BuiltIn(wire)
                                 || edge.node_record_index as usize != node
                             {
                                 return Err(INVALID);
@@ -261,6 +266,15 @@ impl Index {
             });
         }
         for edge in bundle.wire_edges() {
+            if matches!(
+                edge.kind,
+                abi::WireEdgeKind::PairedRole | abi::WireEdgeKind::DelegatedTrigger
+            ) {
+                result.paired_roles.insert(edge.target_wire);
+            }
+            if edge.kind != abi::WireEdgeKind::KitMultiRole {
+                result.routed.insert(edge.target_wire);
+            }
             let owner = rom.owners.get(&edge.owner_id).ok_or(INVALID)?;
             let record = owner
                 .records
@@ -269,12 +283,18 @@ impl Index {
             if record.tag != Tag::Node {
                 return Err(INVALID);
             }
-            let wire = result
-                .get(edge.owner_id, edge.node_record_index as usize)
-                .map_or(WireAttachment::default(), |site| site.wire);
-            if wire != edge.source_wire {
+            let site = result
+                .sites
+                .get_mut(&(edge.owner_id, edge.node_record_index as usize))
+                .ok_or(INVALID)?;
+            let source = site
+                .custom
+                .and_then(|idx| bundle.wire_index(idx))
+                .unwrap_or(abi::WireEndpoint::BuiltIn(site.wire));
+            if source != edge.source_wire {
                 return Err(INVALID);
             }
+            site.routes.push((edge.kind, edge.target_wire));
             if edge.kind == abi::WireEdgeKind::KitMultiRole {
                 let site = result
                     .sites
@@ -356,6 +376,15 @@ pub(super) struct Mounted {
     pub(super) sites: FxHashMap<usize, Site>,
     pub(super) visual: FxHashMap<usize, Option<SmolStr>>,
     owners: FxHashMap<usize, usize>,
+    controllers: FxHashMap<usize, FxHashMap<u16, u32>>,
+    pub(super) pairs: PairIndex,
+    targets: FxHashMap<(usize, abi::WireEndpoint), Vec<usize>>,
+}
+#[derive(Default)]
+pub(super) struct PairIndex {
+    resolved: FxHashMap<(usize, abi::WireEndpoint), usize>,
+    targets: FxHashMap<(usize, abi::WireEndpoint, Option<crate::ValueKey>), usize>,
+    used: rustc_hash::FxHashSet<(abi::WireEndpoint, usize)>,
 }
 impl Mounted {
     pub(super) fn watches(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
@@ -370,6 +399,310 @@ impl Mounted {
 }
 
 impl MountedBundle {
+    pub(super) fn link_pairing_inputs(&self, reads: &mut Vec<super::build::LoopRead>) {
+        let paired = &self.bundle.rom.attachments.paired_roles;
+        if paired.is_empty() {
+            return;
+        }
+        for (&index, site) in &self.bundle.lifecycle.attachments.sites {
+            let Some(endpoint) = site
+                .custom
+                .and_then(|id| self.bundle.program.wire_index(id))
+            else {
+                continue;
+            };
+            if !paired.contains(&endpoint)
+                && !site.routes.iter().any(|(kind, _)| {
+                    matches!(
+                        kind,
+                        abi::WireEdgeKind::PairedRole | abi::WireEdgeKind::DelegatedTrigger
+                    )
+                })
+            {
+                continue;
+            }
+            let node = &self.bundle.nodes[index];
+            let read = |instance, dag| super::build::LoopRead {
+                instance,
+                dag,
+                theme_parent: Some(index),
+                scope: None,
+            };
+            for prop in node
+                .props()
+                .iter()
+                .filter(|prop| self.bundle.program.string(prop.binding.name) == Some("item_key"))
+            {
+                reads.push(read(node.prop_instance(prop), prop.binding.dag));
+                reads.extend(
+                    prop.guards
+                        .iter()
+                        .map(|guard| read(guard.instance, guard.dag)),
+                );
+            }
+        }
+    }
+
+    /// Verifies the active role hosts, routes, owners and cardinalities at host attachment.
+    pub fn validate_protocols(
+        &self,
+        protocols: &[abi::ControllerProtocol],
+    ) -> Result<(), BundleError> {
+        if !self.bundle.program.has_protocols() {
+            return Ok(());
+        }
+        if !self.bundle.program.accepts_protocols(protocols) {
+            return Err(INVALID.into());
+        }
+        let attached = &self.bundle.lifecycle.attachments;
+        for (&i, site) in &self.bundle.lifecycle.attachments.sites {
+            if site.custom.is_none() {
+                continue;
+            }
+            let node = self.bundle.nodes.get(i).ok_or(INVALID)?.node;
+            let Some(ep) = self.custom_wire_endpoint(node) else {
+                continue;
+            };
+            let owner = self.wire_owner(node).ok_or(INVALID)?;
+            let p = protocols
+                .iter()
+                .find(|p| p.namespace() == ep.namespace() && p.controller() == ep.controller())
+                .ok_or(INVALID)?;
+            let role = p.role_index(ep.role()).ok_or(INVALID)?;
+            let spec = p.roles().get(role).ok_or(INVALID)?;
+            let routes = self.wire_routes(node);
+            let host = self.live_tag(node).ok_or(INVALID)?;
+            if !spec.accepts(host)
+                || routes.len() != spec.edges().count()
+                || !spec.edges().all(|(kind, target)| {
+                    if kind == abi::WireEdgeKind::KitMultiRole
+                        && !p
+                            .role_index(target)
+                            .is_some_and(|i| p.roles()[i].accepts(host))
+                    {
+                        return false;
+                    }
+                    routes.iter().any(|&(k, e)| {
+                        k == kind
+                            && self.resolve_wire(e).is_some_and(|dest| {
+                                dest.protocol_hash() == ep.protocol_hash() && dest.role() == target
+                            })
+                    })
+                })
+            {
+                return Err(INVALID.into());
+            }
+            if !attached
+                .controllers
+                .contains_key(&self.live_node_index(owner).ok_or(INVALID)?)
+            {
+                return Err(INVALID.into());
+            }
+        }
+        for (&index, counts) in &attached.controllers {
+            let node = self.bundle.nodes.get(index).ok_or(INVALID)?;
+            let name = self
+                .bundle
+                .program
+                .string(node.wrapped_symbol.ok_or(INVALID)?)
+                .ok_or(INVALID)?;
+            let p = protocols
+                .iter()
+                .find(|p| name.rsplit_once("::") == Some((p.namespace(), p.controller())))
+                .ok_or(INVALID)?;
+            if !self.controller_wraps().iter().any(|wrap| {
+                wrap.controller_tag_hash() == p.tag_hash()
+                    && wrap.protocol_hash() == p.protocol_hash()
+            }) {
+                return Err(INVALID.into());
+            }
+            for (ordinal, role) in p.roles().iter().enumerate() {
+                let count = counts.get(&(ordinal as u16)).copied().unwrap_or_default();
+                if !role.accepts_range(count, count) {
+                    return Err(INVALID.into());
+                }
+            }
+            if !self.is_live_node(node.node) {
+                return Err(INVALID.into());
+            }
+        }
+        Ok(())
+    }
+    /// Target of an instance-scoped route resolved during topology validation.
+    pub fn paired_wire_target(&self, source: NodeId, target: abi::WireEndpoint) -> Option<NodeId> {
+        let index = self.live_node_index(source)?;
+        let dest = *self
+            .bundle
+            .lifecycle
+            .attachments
+            .pairs
+            .resolved
+            .get(&(index, target))?;
+        let node = self.bundle.nodes.get(dest)?.node;
+        self.is_live_node(node).then_some(node)
+    }
+    pub(super) fn pair_routes(
+        &self,
+        tree: &mut super::UiTree,
+        store: &super::DataStore,
+        pairs: &mut PairIndex,
+    ) -> Result<(), BundleError> {
+        let attached = &self.bundle.lifecycle.attachments;
+        let PairIndex {
+            resolved,
+            targets: keyed,
+            used,
+        } = pairs;
+        resolved.clear();
+        keyed.clear();
+        used.clear();
+        let mut instance = |index: usize| -> Result<Option<crate::ValueKey>, BundleError> {
+            let node = self.bundle.nodes.get(index).ok_or(INVALID)?;
+            if let Some(prop) = node.props().iter().rev().find(|prop| {
+                self.bundle.program.string(prop.binding.name) == Some("item_key")
+                    && super::style::gates_pass(self, &prop.guards, store, tree, index)
+            }) {
+                let input = super::style::Inputs::app(
+                    self,
+                    store,
+                    Some(node.prop_instance(prop)),
+                    Some(index),
+                    Some(tree),
+                );
+                let value = super::vm::evaluate_with(
+                    &self.bundle.program,
+                    prop.binding.dag,
+                    &input,
+                    tree,
+                    |result, scratch| result.value().to_owned_value(scratch),
+                )
+                .map_err(|_| INVALID)?
+                .map_err(|_| INVALID)?;
+                if value != crate::UiValue::Null {
+                    return Ok(Some(
+                        crate::ValueKey::try_from(&value).map_err(|_| INVALID)?,
+                    ));
+                }
+            }
+            let mut frame = node.instance;
+            loop {
+                let current = self.bundle.instances.get(frame).ok_or(INVALID)?;
+                if let Some(inputs) = &current.loop_inputs
+                    && let Some((_, key)) = &inputs.row_key
+                {
+                    return Ok(Some(key.clone()));
+                }
+                let Some((parent, _)) = current.caller else {
+                    break;
+                };
+                frame = parent;
+            }
+            Ok(tree
+                .key(node.node)
+                .filter(|key| !key.is_empty())
+                .map(|s| crate::ValueKey::Str(s.into())))
+        };
+        for (&(owner, role), targets) in &attached.targets {
+            if !matches!(role, abi::WireEndpoint::Custom { .. })
+                || !self.bundle.rom.attachments.paired_roles.contains(&role)
+            {
+                continue;
+            }
+            for &i in targets {
+                let id = instance(i)?;
+                if (id.is_none() && targets.len() != 1)
+                    || keyed.insert((owner, role, id), i).is_some()
+                {
+                    return Err(INVALID.into());
+                }
+            }
+        }
+        for (&source, site) in &attached.sites {
+            if site.custom.is_none() {
+                continue;
+            }
+            for &(kind, target) in &site.routes {
+                if !matches!(
+                    kind,
+                    abi::WireEdgeKind::PairedRole | abi::WireEdgeKind::DelegatedTrigger
+                ) {
+                    continue;
+                }
+                let owner = *attached.owners.get(&source).ok_or(INVALID)?;
+                let targets = attached.targets.get(&(owner, target)).ok_or(INVALID)?;
+                let dest = if let [only] = targets.as_slice()
+                    && kind == abi::WireEdgeKind::DelegatedTrigger
+                {
+                    *only
+                } else {
+                    *keyed
+                        .get(&(owner, target, instance(source)?))
+                        .ok_or(INVALID)?
+                };
+                if kind == abi::WireEdgeKind::PairedRole
+                    && !used.insert((
+                        site.custom
+                            .and_then(|idx| self.bundle.program.wire_index(idx))
+                            .ok_or(INVALID)?,
+                        dest,
+                    ))
+                {
+                    return Err(INVALID.into());
+                }
+                resolved.insert((source, target), dest);
+            }
+        }
+        Ok(())
+    }
+    /// Returns the active built-in or nominal endpoint of a retained node.
+    pub fn wire_endpoint(&self, node: NodeId) -> Option<abi::WireEndpoint> {
+        let wire = self.wire_attachment(node)?;
+        if wire.is_custom() {
+            let site = self
+                .bundle
+                .lifecycle
+                .attachments
+                .sites
+                .get(&self.live_node_index(node)?)?;
+            self.bundle.program.wire_index(site.custom?)
+        } else {
+            Some(abi::WireEndpoint::BuiltIn(wire))
+        }
+    }
+    /// Iterates active targets in this controller instance in retained order.
+    pub fn wire_targets(
+        &self,
+        owner: NodeId,
+        endpoint: abi::WireEndpoint,
+    ) -> impl Iterator<Item = NodeId> + '_ {
+        self.live_node_index(owner)
+            .and_then(|index| {
+                self.bundle
+                    .lifecycle
+                    .attachments
+                    .targets
+                    .get(&(index, endpoint))
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|&index| {
+                let node = self.bundle.nodes.get(index)?.node;
+                self.is_live_node(node).then_some(node)
+            })
+    }
+    /// Relationships originating at this node, resolved in the active bundle.
+    pub fn wire_routes(&self, node: NodeId) -> &[(abi::WireEdgeKind, abi::WireEndpoint)] {
+        self.live_node_index(node)
+            .and_then(|i| self.bundle.lifecycle.attachments.sites.get(&i))
+            .map_or(&[], |s| s.routes.as_slice())
+    }
+    /// Returns the nominal role identified by a route destination.
+    pub fn resolve_wire(
+        &self,
+        endpoint: abi::WireEndpoint,
+    ) -> Option<crate::runtime::CustomWireEndpoint<'_>> {
+        self.bundle.program.resolve_custom_wire(endpoint)
+    }
     /// Resolves a live custom attachment. Built-in and unwired nodes return None.
     pub fn custom_wire_endpoint(
         &self,
@@ -474,13 +807,13 @@ impl MountedBundle {
                 },
             )
         };
-        let site = self.bundle.lifecycle.attachments.sites.get_mut(&index);
+        let mut site = self.bundle.lifecycle.attachments.sites.get_mut(&index);
         if site.as_ref().is_some_and(|site| site.portal)
             || self.bundle.lifecycle.structure.portal_sites.last() == Some(&index)
         {
             *portal = Some(index);
         }
-        if let Some(site) = site {
+        if let Some(site) = site.as_deref_mut() {
             for &scope in &site.providers {
                 let scope = key(scope)?;
                 undo.push((scope, active.insert(scope, (index, *portal))));
@@ -492,6 +825,66 @@ impl MountedBundle {
                 }
                 watch.anchor = anchor;
             }
+        }
+        if let Some(name) = node
+            .wrapped_symbol
+            .and_then(|sym| self.bundle.program.string(sym))
+            && self.bundle.program.has_protocols()
+            && self.bundle.program.is_custom_controller(name)
+        {
+            self.bundle
+                .lifecycle
+                .attachments
+                .controllers
+                .entry(index)
+                .or_default();
+        }
+        if node.wire.is_custom() {
+            let endpoint = site
+                .as_ref()
+                .and_then(|s| self.bundle.program.custom_endpoint(s.custom?))
+                .ok_or(INVALID)?;
+            if let Some((frame, wrapper)) = stack.iter().rev().find_map(|frame| {
+                Some((
+                    frame,
+                    self.bundle
+                        .program
+                        .string(self.bundle.nodes[frame.index].wrapped_symbol?)?,
+                ))
+            }) {
+                if wrapper.rsplit_once("::") != Some((endpoint.namespace(), endpoint.controller()))
+                {
+                    return Err(INVALID.into());
+                }
+                self.bundle
+                    .lifecycle
+                    .attachments
+                    .owners
+                    .insert(index, frame.index);
+                let role = site
+                    .as_ref()
+                    .and_then(|s| self.bundle.program.wire_index(s.custom?))
+                    .ok_or(INVALID)?;
+                let abi::WireEndpoint::Custom { role_idx, .. } = role else {
+                    return Err(INVALID.into());
+                };
+                let secondary = site.as_ref().ok_or(INVALID)?.multi_role;
+                let attached = &mut self.bundle.lifecycle.attachments;
+                let counts = attached.controllers.get_mut(&frame.index).ok_or(INVALID)?;
+                *counts.entry(role_idx).or_default() += 1;
+                if let Some(abi::WireEndpoint::Custom { role_idx, .. }) = secondary {
+                    *counts.entry(role_idx).or_default() += 1;
+                }
+                if self.bundle.rom.attachments.routed.contains(&role) {
+                    attached
+                        .targets
+                        .entry((frame.index, role))
+                        .or_default()
+                        .push(index);
+                }
+            }
+            // Unowned leaves are inspectable in a raw bundle. Host admission
+            // requires a live owner before any endpoint can receive input.
         }
         if node.wire.is_builtin_present() {
             let controller = node.wire.controller_id();
@@ -521,6 +914,16 @@ impl MountedBundle {
                     .attachments
                     .owners
                     .insert(index, owner.map_or(index, |frame| frame.index));
+                let role = abi::WireEndpoint::BuiltIn(node.wire);
+                if self.bundle.rom.attachments.routed.contains(&role) {
+                    self.bundle
+                        .lifecycle
+                        .attachments
+                        .targets
+                        .entry((owner.map_or(index, |frame| frame.index), role))
+                        .or_default()
+                        .push(index);
+                }
             }
         }
         self.bind_part_name(index)
@@ -545,14 +948,19 @@ impl MountedBundle {
             crate::schema::registered_tag(&self.bundle.tags, &self.bundle.nodes[index].tag)
                 .filter(|spec| spec.is_part_boundary())
         };
-        let role = owner.and_then(|root| boundary(root)?.wire_role(node.wire));
+        let role = if node.wire.is_custom() {
+            self.custom_wire_endpoint(node.node).map(|p| p.role())
+        } else {
+            owner.and_then(|root| boundary(root)?.wire_role(node.wire))
+        };
+        let role = role.map(SmolStr::new);
         let builtin_parent = node.part_name.is_some()
             && std::iter::successors(node.parent, |&index| self.bundle.nodes[index].parent)
                 .find_map(boundary)
                 .is_some_and(|spec| spec.wire_id() != 0);
         let node = &mut self.bundle.nodes[i];
         if builtin_parent || owner.is_some() {
-            let next = role.filter(|_| owner != Some(i)).map(SmolStr::new);
+            let next = role.clone().filter(|_| owner != Some(i));
             if node.part_name != next {
                 self.bundle
                     .lifecycle
@@ -562,9 +970,9 @@ impl MountedBundle {
             }
         }
         if owner == Some(i) {
-            node.self_part = role.map(SmolStr::new);
+            node.self_part = role;
         }
-        if let Some(wire) = self
+        if let Some(abi::WireEndpoint::BuiltIn(wire)) = self
             .bundle
             .lifecycle
             .attachments
@@ -599,7 +1007,16 @@ impl MountedBundle {
         {
             return false;
         }
-        if left.and_then(|s| s.multi_role) != right.and_then(|s| s.multi_role) {
+        let left_role = left.and_then(|s| s.multi_role);
+        let right_role = right.and_then(|s| s.multi_role);
+        let same_role = match (left_role, right_role) {
+            (
+                Some(a @ abi::WireEndpoint::Custom { .. }),
+                Some(b @ abi::WireEndpoint::Custom { .. }),
+            ) => self.resolve_wire(a) == next.resolve_wire(b),
+            _ => left_role == right_role,
+        };
+        if !same_role {
             return false;
         }
         if self.bundle.nodes[old].wire.is_custom()

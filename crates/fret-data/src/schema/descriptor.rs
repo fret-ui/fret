@@ -1865,7 +1865,7 @@ pub fn validate_descriptor(descriptor: &TagDescriptor) -> Result<(), DescriptorE
         )?;
         require(
             slot.exports.iter().all(|export| {
-                !matches!(export.name.as_str(), "anchor" | "relay" | "handle" | "part")
+                !matches!(export.name.as_str(), "anchor" | "wire" | "handle" | "part")
                     && valid_separate_nullable(&export.kind, d)
             }),
             "invalid slot export",

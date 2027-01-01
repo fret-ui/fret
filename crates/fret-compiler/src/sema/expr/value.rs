@@ -94,6 +94,9 @@ impl<'a> ExprChecker<'a> {
             return self.resolver.types.unknown();
         };
         if let Some(local) = env.locals.get(name) {
+            if local.writable {
+                self.writable_reads.insert(expr_id);
+            }
             if local.unbacked {
                 self.expr_error(
                     expr_id,
@@ -124,6 +127,9 @@ impl<'a> ExprChecker<'a> {
     fn resolve_global_value(&mut self, expr_id: ExprId, name: &str, env: &LocalEnv) -> TypeId {
         if let Some(sym) = self.universe.resolve(self.owner.file, name) {
             if let Some((_, _, declaration)) = self.universe.body(sym.owner) {
+                if sym.kind==ItemKind::Extern && !declaration.block(declaration.root().fields).unwrap_or_default().iter().any(|s|matches!(*s,HirStmt::Modifier(k) if declaration.text(k)==Some("readonly"))) {
+                    self.writable_reads.insert(expr_id);
+                }
                 for &stmt in declaration
                     .block(declaration.root().fields)
                     .unwrap_or_default()

@@ -1560,3 +1560,61 @@ fn dependency_budget_exhaustion_is_distinct_from_legacy_metadata() {
         "dependency facade expansion exceeded",
     );
 }
+
+#[test]
+fn changing_a_slot_wire_is_a_breaking_contract_change() {
+    let source = r#"@fret(1)
+export component Area() wraps headless::ScrollArea {
+    col { slot viewport(wire: headless::ScrollArea::Viewport) { col } }
+}
+"#;
+    let wired = reflect_root(source);
+    let plain = reflect_root(
+        &source
+            .replace("wire: headless::ScrollArea::Viewport", "anchor: true")
+            .replace("{ col }", "{ col @wire(headless::ScrollArea::Viewport) }"),
+    );
+    breaking(
+        &plain,
+        &wired,
+        "library_breaking_slot",
+        "changed its controller role",
+    );
+    breaking(
+        &wired,
+        &plain,
+        "library_breaking_slot",
+        "changed its controller role",
+    );
+}
+
+#[test]
+fn narrower_atomic_root_grants_are_breaking() {
+    for (cap, atom) in [
+        ("Placement", "margin_top"),
+        ("BoxLayout", "pad_x"),
+        ("LayoutShared", "overflow_x"),
+        ("Paint", "border_color"),
+    ] {
+        let source =
+            format!("@fret(1)\nexport component Panel(...root: Props<{cap}>) {{ row(...root) }}");
+        let old = reflect_root(&source);
+        let new = reflect_root(&source.replace(cap, &format!("{cap} - {atom}")));
+        breaking(&old, &new, "library_breaking_part", atom);
+        assert!(compare(&new, &old).is_empty());
+    }
+}
+
+#[test]
+fn size_and_both_axis_exclusions_are_equivalent() {
+    let surface = |caps: &str| {
+        reflect_root(&format!(
+            "@fret(1)\nexport component Panel(...root: Props<Placement - {caps}>) {{ row(...root) }}"
+        ))
+    };
+    let axes = surface("w - h");
+    let size = surface("size");
+    assert!(compare(&axes, &size).is_empty());
+    assert!(compare(&size, &axes).is_empty());
+    breaking(&surface("w"), &size, "library_breaking_part", "h");
+}

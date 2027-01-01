@@ -88,11 +88,23 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             }
             ForwardKind::Slot => {
                 let r = self.start(Tag::FillSlot, inner);
+                self.fill_guard(f.payload, r)?;
                 let old = self.locals.clone();
-                if f.has_binder_list {
-                    self.fill_args(f.payload, r, inner, tag)?;
-                }
-                let fields = if f.has_binder_list {
+                let payload = nested(b, f.payload, Control::Scope).unwrap_or(f.payload);
+                let explicit = nested(b, payload, Control::Payload(true)).ok();
+                let inherit = explicit.is_none_or(|block| {
+                    !b.block(block).unwrap_or_default().iter().any(|s| {
+                        let HirStmt::Control(Control::Payload(false), arg) = *s else {
+                            return false;
+                        };
+                        b.block(arg)
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|part| matches!(part, HirStmt::Binder(_)))
+                    })
+                });
+                let bound = self.fill_args(f.payload, inner, tag)?;
+                let fields = if !inherit {
                     Vec::new()
                 } else {
                     tag.and_then(|tag| self.resolver.universe.resolve(self.origin.file, tag))
@@ -106,6 +118,10 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 };
                 let mut args = Vec::new();
                 for (i, (_, ty)) in fields.into_iter().enumerate() {
+                    if let Some(value) = bound.get(&i) {
+                        args.push(value.clone());
+                        continue;
+                    }
                     let slot = self.image.next_slot;
                     self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
                     let arg = self.start(Tag::FillArg, None);
@@ -122,16 +138,8 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                     ));
                 }
                 let slot = self.start(Tag::Slot, outer);
-                let payload = nested(b, f.payload, Control::Scope).unwrap_or(f.payload);
-                if nested(b, payload, Control::Payload(true)).is_ok() {
-                    self.slot_args(payload, outer)?;
-                } else if !args.is_empty() {
-                    let head = self.start(Tag::SlotArgs, None);
-                    for (i, value) in args.into_iter().enumerate() {
-                        let rec = self.start(Tag::SlotHeadArg, None);
-                        self.bind(rec, "slot", value, Some(short(i)?))?;
-                    }
-                    self.end(head)?;
+                if explicit.is_some() || !args.is_empty() {
+                    self.slot_args(explicit, outer, args)?;
                 }
                 if let Ok(body) = nested(b, payload, Control::Scope) {
                     self.block(body, Tag::Body, None).await?;
@@ -202,8 +210,9 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 _ => None,
             });
         let r = self.start(Tag::FillSlot, name);
+        self.fill_guard(block, r)?;
         let outer = self.locals.clone();
-        self.fill_args(block, r, name, tag)?;
+        self.fill_args(block, name, tag)?;
         self.block(nested(b, block, Control::Scope)?, Tag::Body, None)
             .await?;
         self.locals = outer;
@@ -212,17 +221,27 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
 }
 
 impl Owner<'_, '_> {
+    fn fill_guard(&mut self, block: Block, r: usize) -> Result<()> {
+        for stmt in self.body.block(block).ok_or(INVALID)? {
+            if let HirStmt::Expr(id) = *stmt {
+                let value = self.expr(id, Some(TY_BOOL_ID))?;
+                let dag = self.bind(r, "fill_guard", value, None)?;
+                self.rec_mut(r)?.payload.push(dag);
+            }
+        }
+        Ok(())
+    }
     fn fill_args(
         &mut self,
         block: Block,
-        r: usize,
         name: Option<&str>,
         tag: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<BTreeMap<usize, Expr>> {
+        let mut bound = BTreeMap::new();
         let b = self.body;
         let mut position = 0usize;
         for s in b.block(block).ok_or(INVALID)? {
-            let HirStmt::Control(Control::Bind(relay), args) = *s else {
+            let HirStmt::Control(Control::Bind(false), args) = *s else {
                 continue;
             };
             let mut field = None;
@@ -235,10 +254,6 @@ impl Owner<'_, '_> {
                 }
             }
             let arg = self.start(Tag::FillArg, field);
-            if relay {
-                self.rec_mut(r)?.flags = ROM_FILL_RELAY;
-                continue;
-            }
             if let Some(n) = binder {
                 self.start(Tag::LocalBind, Some(n));
                 self.end(arg)?;
@@ -267,40 +282,66 @@ impl Owner<'_, '_> {
                     self.rec_mut(arg)?
                         .payload
                         .extend([count(index)?, u32::from(slot)]);
-                    self.locals.insert(
-                        n.to_owned(),
-                        Expr::new(
-                            ty,
-                            E::Load {
-                                opcode: OP_LOAD_PARAM,
-                                a: slot,
-                                b: 0,
-                            },
-                        ),
+                    let value = Expr::new(
+                        ty,
+                        E::Load {
+                            opcode: OP_LOAD_PARAM,
+                            a: slot,
+                            b: 0,
+                        },
                     );
+                    bound.insert(index, value.clone());
+                    self.locals.insert(n.to_owned(), value);
                 }
             }
             position += 1;
         }
-        Ok(())
+        Ok(bound)
     }
-    fn slot_args(&mut self, contract: Block, name: Option<&str>) -> Result<()> {
+    fn slot_args(
+        &mut self,
+        body: Option<Block>,
+        name: Option<&str>,
+        inherited: Vec<Expr>,
+    ) -> Result<()> {
         let b = self.body;
         let mut fields = Vec::new();
         let args = self.start(Tag::SlotArgs, None);
-        let body = nested(b, contract, Control::Payload(true))?;
-        for s in b.block(body).ok_or(INVALID)? {
+        for (i, value) in inherited.into_iter().enumerate() {
+            let rec = self.start(Tag::SlotHeadArg, None);
+            self.bind(rec, "slot", value, Some(short(i)?))?;
+        }
+        for s in body.and_then(|block| b.block(block)).unwrap_or_default() {
             let HirStmt::Control(Control::Payload(false), arg) = *s else {
                 return Err(INVALID);
             };
             let mut label = None;
+            let mut config = None;
             let mut expr = None;
             for part in b.block(arg).ok_or(INVALID)? {
                 match *part {
-                    HirStmt::Binder(k) | HirStmt::Label(k) => label = b.text(k),
+                    HirStmt::Binder(k) | HirStmt::Label(k) => {
+                        label = b.text(k);
+                        config = config.or(label);
+                    }
                     HirStmt::Expr(e) => expr = Some(e),
                     _ => {}
                 }
+            }
+            if config == Some("wire") {
+                let path = sema::body_path_string(b, expr.ok_or(INVALID)?).ok_or(INVALID)?;
+                let rec = self.start(Tag::SlotHeadArg, label);
+                let wire = if let Some(w) = sema::component::builtin_wire(&path) {
+                    WireAttachment::from_builtin_present(w.controller.0, w.role.0)?
+                } else {
+                    WireAttachment::CUSTOM
+                };
+                self.rec_mut(rec)?.payload.push(u32::from(wire.to_u16()));
+                if wire.is_custom() {
+                    self.rec_mut(rec)?.symbols.push((1, path));
+                    self.rec_mut(rec)?.payload.push(0);
+                }
+                continue;
             }
             let rec = self.start(Tag::SlotHeadArg, label);
             if let Some(&HirExpr::HandleRef(k)) = expr.and_then(|e| b.exprs().get(e)) {
@@ -316,6 +357,9 @@ impl Owner<'_, '_> {
             }
         }
         self.end(args)?;
+        if fields.is_empty() {
+            return Ok(());
+        }
         self.image
             .slot_fields
             .insert((self.origin, name.unwrap_or_default().to_owned()), fields);
@@ -329,7 +373,11 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
         let slot = b.slots().get(id).ok_or(INVALID)?;
         let r = self.start(Tag::Slot, slot.name.and_then(|s| b.text(s)));
         if slot.has_argument_list {
-            self.slot_args(slot.contract, slot.name.and_then(|k| b.text(k)))?;
+            self.slot_args(
+                Some(nested(b, slot.contract, Control::Payload(true))?),
+                slot.name.and_then(|k| b.text(k)),
+                Vec::new(),
+            )?;
         }
         if slot.has_fallback {
             self.block(nested(b, slot.contract, Control::Scope)?, Tag::Body, None)

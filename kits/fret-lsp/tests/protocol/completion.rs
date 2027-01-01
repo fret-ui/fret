@@ -996,24 +996,6 @@ component Card() { row { slot footer(label: "label", count: 3) } }
             "count",
             "co",
         ),
-        (
-            "Card { fill footer(label: _, count: _, rel|) { slot forwarded } }",
-            "relay",
-            "relay: true",
-            "rel",
-        ),
-        (
-            "Card { fill footer(label: _, count: _, relay: tr|) { slot forwarded } }",
-            "true",
-            "true",
-            "tr",
-        ),
-        (
-            "Card { fill footer(label: _, count: _, relay: |) { slot forwarded } }",
-            "true",
-            "true",
-            "",
-        ),
     ]
     .into_iter()
     .enumerate()
@@ -1063,11 +1045,9 @@ async fn unclosed_fill_completes_remaining_named_arguments_after_trivia() {
             .request_at("textDocument/completion", &file, &source, cursor)
             .await;
         let items = items.as_array().unwrap();
-        assert_eq!(items.len(), 2, "{suffix:?}");
-        for (item, (label, text)) in items
-            .iter()
-            .zip([("count", "count: "), ("relay", "relay: true")])
-        {
+        assert_eq!(items.len(), 1, "{suffix:?}");
+        assert!(items.iter().all(|item| item["label"] != "relay"));
+        for (item, (label, text)) in items.iter().zip([("count", "count: ")]) {
             assert_eq!(item["label"], label, "{suffix:?}");
             assert_eq!(item["textEdit"]["newText"], text, "{suffix:?}");
             assert_eq!(
@@ -1442,4 +1422,91 @@ async fn keyed_lookup_completion_respects_dag_owner() {
             assert_eq!(offered, scans || label == "lookup", "{source}: {result}");
         }
     }
+}
+
+#[tokio::test]
+async fn completion_respects_layout_domains_and_atomic_exclusions() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("main.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (i, (caps, allowed, excluded)) in [
+        (
+            "Placement - margin_top",
+            "margin_x",
+            ["margin", "margin_y", "pad", "overflow"],
+        ),
+        (
+            "BoxLayout - pad_start",
+            "pad_y",
+            ["pad", "pad_x", "margin", "overflow"],
+        ),
+        (
+            "LayoutShared - overflow_x",
+            "overflow_y",
+            ["overflow", "overflow_x", "pad", "w"],
+        ),
+        ("LayoutShared", "overflow", ["margin", "pad", "w", "gap"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = format!(
+            r#"@fret(1)
+component Nested(...root: Props<{caps}>) {{ row(...root) }}
+export component Main() {{ Nested() }}
+"#
+        );
+        lsp.replace_text(&file, i as i32 + 2, &source).await;
+        let result = lsp
+            .request_at(
+                "textDocument/completion",
+                &file,
+                &source,
+                source.rfind(')').unwrap(),
+            )
+            .await;
+        let labels: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["label"].as_str())
+            .collect();
+        assert!(labels.contains(&allowed), "{labels:?}");
+        for name in excluded {
+            assert!(!labels.contains(&name), "{labels:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn completion_in_delegated_slot_uses_renamed_payload() {
+    let (_dir, root) = temp_workspace();
+    let file = uri(&root.join("main.fret"));
+    let mut lsp = Session::new(&root).await;
+    let marked = r#"@fret(1)
+component Table() { row { slot value(count: 3) } }
+component DataTable() { Table { fill value(count: n) => slot cell(row: n) { row } } }
+component Main() { DataTable { fill cell(|) { row } } }
+"#;
+    let source = marked.replace('|', "");
+    lsp.open(&file, 1, &source).await;
+    let items = lsp
+        .request_at(
+            "textDocument/completion",
+            &file,
+            &source,
+            marked.find('|').unwrap(),
+        )
+        .await;
+    let labels: Vec<_> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    assert!(
+        labels.contains(&"row") && !labels.contains(&"count"),
+        "{labels:?}"
+    );
 }

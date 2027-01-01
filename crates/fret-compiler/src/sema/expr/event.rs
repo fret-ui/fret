@@ -17,7 +17,16 @@ impl<'a> StatementFrame<'_, '_, 'a> {
             .iter()
             .any(|s| matches!(s, HirStmt::Control(Control::Bind(false), _)));
         let native = if has_binders && !env.attached.events.contains_key(event_name) {
-            self.controller_event(env, event_name)
+            let named = stmts.iter().find_map(|s| match *s {
+                HirStmt::Control(Control::Bind(false), args) => {
+                    self.body.block(args)?.iter().find_map(|part| match *part {
+                        HirStmt::Label(k) => self.body.text(k),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            });
+            self.controller_event(env, event_name, named)
         } else {
             None
         };
@@ -148,31 +157,6 @@ impl<'a> ExprChecker<'a> {
             })
             .unwrap_or_default();
 
-        if self.body.root().kind == ItemKind::Keyframes
-            && (self
-                .universe
-                .resolve(self.owner.file, &target_name)
-                .is_none_or(|s| s.kind != ItemKind::Action)
-                || stmts.iter().any(|s| {
-                    let HirStmt::Argument(id) = *s else {
-                        return false;
-                    };
-                    let Some(&(HirArg::Value(e) | HirArg::Named(_, e))) =
-                        self.body.args().get(id.index())
-                    else {
-                        return true;
-                    };
-                    self.resolver
-                        .eval_const_expr(self.owner, self.body, e, &Default::default(), None)
-                        .is_none()
-                }))
-        {
-            self.resolver.error_owner(
-                self.owner,
-                "E504",
-                "keyframe emit requires a top-level action and constant arguments",
-            );
-        }
         // Resolve host action or component event payload fields.
         let action = self
             .universe
@@ -186,6 +170,16 @@ impl<'a> ExprChecker<'a> {
                 .get(event.unwrap_or(&target_name))
                 .cloned()
         };
+        if self.body.root().kind == ItemKind::Keyframes
+            && (action.is_none() || fields.as_ref().is_none_or(|fields| !fields.is_empty()))
+        {
+            self.resolver.error_owner(
+                self.owner,
+                "E504",
+                "keyframe emit requires a top-level action with no payload fields",
+            );
+            return;
+        }
         if let Some(args) = self.body.block_arguments(eb) {
             self.check_payload_arguments(args, env, fields.as_deref(), event, action.is_some());
         }
