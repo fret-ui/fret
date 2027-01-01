@@ -62,11 +62,45 @@ pub use vello_layer::{
     VelloPrepass, VelloStagedPrepass,
 };
 
+/// Identifies a render pipeline being compiled during preparation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PipelineInfo {
+    label: &'static str,
+    vertex_entry: &'static str,
+    fragment_entry: &'static str,
+    target: PassTargetKey,
+}
+
+impl PipelineInfo {
+    /// GPU debug label.
+    pub fn label(self) -> &'static str {
+        self.label
+    }
+    /// Vertex shader entry point.
+    pub fn vertex_entry(self) -> &'static str {
+        self.vertex_entry
+    }
+    /// Fragment shader entry point.
+    pub fn fragment_entry(self) -> &'static str {
+        self.fragment_entry
+    }
+    /// Attachment and depth state for this pipeline.
+    pub fn target(self) -> PassTargetKey {
+        self.target
+    }
+}
+
 /// Optional synchronous notifications for measuring native GPU startup in the host.
-/// Callbacks run on the calling thread and must not re-enter the runtime.
+/// Callbacks may overlap across compilation threads. Each span starts and ends
+/// on the same thread. Callbacks must not re-enter the runtime.
 pub trait GpuStartupObserver: std::fmt::Debug + Send + Sync + std::panic::RefUnwindSafe {
     /// Identifies the actual composition format after surface conversion.
     fn prepare_target(&self, _target: PassTargetKey) {}
+    /// Starts one cold pipeline span, paired with prepare_finished even on unwind.
+    fn pipeline_started(&self, _info: PipelineInfo) {
+        self.prepare_started(PrepareStage::Pipeline);
+    }
     /// Starts a nested operation during preparation.
     fn prepare_started(&self, _stage: PrepareStage) {}
     /// Ends the most recently started operation, including on early return.

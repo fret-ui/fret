@@ -1,6 +1,6 @@
 //! Paint-order backdrop captures and a linear, separable blur using the external texture shader.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bytemuck::{Pod, Zeroable};
 use fret_render::{BlendMode, LayerBlur, LayerEffect, MaterialId};
@@ -380,9 +380,12 @@ impl GaussianPasses {
             params.flags &= !1;
             let pipeline = if index < reductions as usize {
                 params.extent = params.extent.map(|side| side.div_ceil(2));
-                &pipelines.reduce
+                pipelines.reduce.get().expect("prepared reduce pipeline")
             } else {
-                &pipelines.gaussian
+                pipelines
+                    .gaussian
+                    .get()
+                    .expect("prepared gaussian pipeline")
             };
             record_filter(encoder, pipeline, &pass.view, binding, params.extent, pins);
             filter_pixels = filter_pixels.saturating_add(super::pixel_area(params.extent));
@@ -629,7 +632,10 @@ impl LayerGaussian {
             .for_format(self.resolve.view.texture().format());
         record_filter(
             encoder,
-            &pipelines.layer_resolve,
+            pipelines
+                .layer_resolve
+                .get()
+                .expect("prepared layer_resolve pipeline"),
             &self.resolve.view,
             binding,
             size,
@@ -752,7 +758,16 @@ impl LayerFilters {
             .expect("layer filter pipelines")
             .for_format(self.view().texture().format());
         if let Some((view, binding)) = &self.isolate {
-            record_filter_pass(encoder, &pipelines.layer_isolate, view, binding, size);
+            record_filter_pass(
+                encoder,
+                pipelines
+                    .layer_isolate
+                    .get()
+                    .expect("prepared layer_isolate pipeline"),
+                view,
+                binding,
+                size,
+            );
             passes += 1;
             pixels += area;
         }
@@ -785,7 +800,10 @@ impl LayerFilters {
             )?;
             record_filter(
                 encoder,
-                &pipelines.layer_shadow,
+                pipelines
+                    .layer_shadow
+                    .get()
+                    .expect("prepared layer_shadow pipeline"),
                 &pass.view,
                 binding,
                 size,
@@ -910,8 +928,12 @@ impl BackdropState {
         for (index, batch) in prefix {
             match batch.key.op {
                 Draw(DrawPipeline::SimpleQuad) => prefix_used.mark(UsedPipelines::SIMPLE_QUAD),
-                Draw(DrawPipeline::Quad) => prefix_used.mark(UsedPipelines::QUAD),
-                Draw(DrawPipeline::GradientQuad) => prefix_used.mark(UsedPipelines::GRADIENT_QUAD),
+                Draw(DrawPipeline::Quad) => {
+                    prefix_used.mark(geometry.instances.quad_kind(batch, &geometry.batcher))
+                }
+                Draw(DrawPipeline::GradientQuad) => {
+                    prefix_used.mark(UsedPipelines::INDEXED_GRADIENT)
+                }
                 Draw(DrawPipeline::Sprite(_)) => prefix_used.mark(UsedPipelines::SPRITE),
                 Draw(DrawPipeline::BgImage(_)) => prefix_used.mark(UsedPipelines::BG_IMAGE),
                 Draw(DrawPipeline::External(_)) => prefix_used.mark(UsedPipelines::EXTERNAL),
@@ -922,7 +944,7 @@ impl BackdropState {
                     ) {
                         prefix_used.mark(UsedPipelines::DISTANCE_GLYPH);
                     } else {
-                        prefix_used.mark(UsedPipelines::GLYPH);
+                        prefix_used.mark(geometry.instances.raster_kind(batch, &geometry.batcher));
                     }
                 }
                 PreparedOp::Layer(id) => {
@@ -1133,13 +1155,57 @@ impl BackdropState {
             .expect("backdrop pipelines");
         record_filter(
             encoder,
-            &pipelines.for_format(child.view().texture().format()).copy,
+            pipelines
+                .for_format(child.view().texture().format())
+                .seed
+                .get()
+                .expect("prepared seed pipeline"),
             child.view(),
             binding,
             child.target.pixels.size,
             &mut self.pins.current,
         );
         Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BackdropUsage {
+    pub(super) captures_in_layer: bool,
+    pub(super) coverage: bool,
+    pub(super) scene_layers: [bool; 2],
+    pub(super) scene_masks: [bool; 6],
+    pub(super) filtered_scene_coverage: bool,
+}
+
+#[derive(Default)]
+pub(super) struct FilterStages {
+    seed: bool,
+    reduce: bool,
+    gaussian: bool,
+    resolve: bool,
+    shadow: bool,
+    isolate: bool,
+}
+
+impl FilterStages {
+    pub(super) fn capture(&mut self, draw: BackdropDraw) {
+        self.gaussian = true;
+        self.reduce |= draw.reductions > 0;
+    }
+
+    pub(super) fn layer(&mut self, effect: LayerEffect, scale: f32, scene: bool) {
+        self.seed |= scene;
+        if effect.is_spatial() {
+            let key = LayerFilterKey::new(effect, scale, scene);
+            self.shadow |= key.shadow;
+            self.isolate |= key.isolate;
+            for reductions in [key.foreground, key.shadow_blur].into_iter().flatten() {
+                self.gaussian = true;
+                self.reduce |= reductions > 0;
+                self.resolve = true;
+            }
+        }
     }
 }
 
@@ -1152,12 +1218,15 @@ pub(super) struct BackdropPipelines {
     pub(super) scene_mask_layout: wgpu::PipelineLayout,
     scene_src_in_textures: wgpu::BindGroupLayout,
     scene_src_in_layout: wgpu::PipelineLayout,
-    copy: wgpu::RenderPipeline,
-    reduce: wgpu::RenderPipeline,
-    gaussian: wgpu::RenderPipeline,
-    layer_resolve: wgpu::RenderPipeline,
-    layer_shadow: wgpu::RenderPipeline,
-    layer_isolate: wgpu::RenderPipeline,
+    format: wgpu::TextureFormat,
+    post_layout: wgpu::PipelineLayout,
+    isolate_layout: wgpu::PipelineLayout,
+    seed: OnceLock<wgpu::RenderPipeline>,
+    reduce: OnceLock<wgpu::RenderPipeline>,
+    gaussian: OnceLock<wgpu::RenderPipeline>,
+    layer_resolve: OnceLock<wgpu::RenderPipeline>,
+    layer_shadow: OnceLock<wgpu::RenderPipeline>,
+    layer_isolate: OnceLock<wgpu::RenderPipeline>,
     composite: FxHashMap<PassTargetKey, LayerBlendPipelines>,
     coverage: Option<wgpu::RenderPipeline>,
     pub(super) filtered_scene_coverage: Option<wgpu::RenderPipeline>,
@@ -1180,11 +1249,7 @@ impl BackdropPipelines {
     ];
     pub(super) const COMPOSITE_DRAW_CALLS: u32 = Self::COMPOSITE_STAGES.len() as u32;
 
-    fn new(
-        renderer: &WgpuUiRenderer,
-        format: wgpu::TextureFormat,
-        observer: super::Observer<'_>,
-    ) -> Self {
+    fn new(renderer: &WgpuUiRenderer, format: wgpu::TextureFormat) -> Self {
         let device = &renderer.device;
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1249,24 +1314,6 @@ impl BackdropPipelines {
             bind_group_layouts: &[Some(&renderer.frame_layout), Some(&scene_src_in_textures)],
             immediate_size: 0,
         });
-        let post = |label, entry| {
-            RenderPipelineSpec {
-                label,
-                layout: &post_layout,
-                module: renderer.shaders.external_shader(renderer, observer),
-                target: PassTargetKey::new(format),
-                vertex_entry: "vs_filter",
-                fragment_entry: entry,
-                blend: None,
-                constants: &[],
-            }
-            .build(device, renderer.raw_pipeline_cache(), observer)
-        };
-        let (copy, reduce, gaussian) = (
-            post(debug_labels::PIPELINE_BACKDROP_SEED, "fs_scene_copy"),
-            post(debug_labels::PIPELINE_BACKDROP_REDUCE, "fs_reduce"),
-            post(debug_labels::PIPELINE_BACKDROP_GAUSSIAN, "fs_gaussian"),
-        );
         let isolate_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(debug_labels::PIPELINE_LAYOUT_BACKDROP_SCENE),
             bind_group_layouts: &[None, Some(&scene_textures)],
@@ -1274,33 +1321,97 @@ impl BackdropPipelines {
         });
         Self {
             sdr: None,
-            layer_resolve: post(debug_labels::PIPELINE_LAYER_RESOLVE, "fs_layer_resolve"),
-            layer_shadow: post(debug_labels::PIPELINE_LAYER_SHADOW, "fs_layer_shadow"),
-            layer_isolate: RenderPipelineSpec {
-                label: debug_labels::PIPELINE_LAYER_ISOLATE,
-                layout: &isolate_layout,
-                module: renderer.shaders.external_shader(renderer, observer),
-                target: PassTargetKey::new(format),
-                vertex_entry: "vs_filter",
-                fragment_entry: "fs_layer_isolate",
-                blend: None,
-                constants: &[],
-            }
-            .build(device, renderer.raw_pipeline_cache(), observer),
+            format,
+            post_layout,
+            isolate_layout,
+            seed: OnceLock::new(),
+            reduce: OnceLock::new(),
+            gaussian: OnceLock::new(),
+            layer_resolve: OnceLock::new(),
+            layer_shadow: OnceLock::new(),
+            layer_isolate: OnceLock::new(),
             layout,
             scene_textures,
             scene_mask_textures,
             scene_mask_layout,
             scene_src_in_textures,
             scene_src_in_layout,
-            copy,
-            reduce,
-            gaussian,
             composite: FxHashMap::default(),
             coverage: None,
             filtered_scene_coverage: None,
             scene_masks: Default::default(),
             scene_layer: FxHashMap::default(),
+        }
+    }
+
+    fn ensure_stages(
+        &self,
+        renderer: &WgpuUiRenderer,
+        stages: FilterStages,
+        observer: super::Observer<'_>,
+    ) {
+        let ensure = |slot: &OnceLock<wgpu::RenderPipeline>, label, fragment_entry, layout| {
+            slot.get_or_init(|| {
+                RenderPipelineSpec {
+                    label,
+                    layout,
+                    module: renderer.shaders.external_shader(renderer, observer),
+                    target: PassTargetKey::new(self.format),
+                    vertex_entry: "vs_filter",
+                    fragment_entry,
+                    blend: None,
+                    constants: &[],
+                }
+                .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
+            });
+        };
+        if stages.seed {
+            ensure(
+                &self.seed,
+                debug_labels::PIPELINE_BACKDROP_SEED,
+                "fs_scene_copy",
+                &self.post_layout,
+            );
+        }
+        if stages.reduce {
+            ensure(
+                &self.reduce,
+                debug_labels::PIPELINE_BACKDROP_REDUCE,
+                "fs_reduce",
+                &self.post_layout,
+            );
+        }
+        if stages.gaussian {
+            ensure(
+                &self.gaussian,
+                debug_labels::PIPELINE_BACKDROP_GAUSSIAN,
+                "fs_gaussian",
+                &self.post_layout,
+            );
+        }
+        if stages.resolve {
+            ensure(
+                &self.layer_resolve,
+                debug_labels::PIPELINE_LAYER_RESOLVE,
+                "fs_layer_resolve",
+                &self.post_layout,
+            );
+        }
+        if stages.shadow {
+            ensure(
+                &self.layer_shadow,
+                debug_labels::PIPELINE_LAYER_SHADOW,
+                "fs_layer_shadow",
+                &self.post_layout,
+            );
+        }
+        if stages.isolate {
+            ensure(
+                &self.layer_isolate,
+                debug_labels::PIPELINE_LAYER_ISOLATE,
+                "fs_layer_isolate",
+                &self.isolate_layout,
+            );
         }
     }
 
@@ -1357,40 +1468,50 @@ impl BackdropPipelines {
 }
 
 impl WgpuUiRenderer {
-    pub(super) fn ensure_filter_pipelines(&mut self, observer: super::Observer<'_>) {
+    pub(super) fn ensure_filter_layouts(&mut self, target: Option<PassTargetKey>) {
         if self.backdrop_pipelines.is_none() {
-            self.backdrop_pipelines = Some(Box::new(BackdropPipelines::new(
-                self,
-                FILTER_FORMAT,
-                observer,
-            )));
+            self.backdrop_pipelines = Some(Box::new(BackdropPipelines::new(self, FILTER_FORMAT)));
         }
-    }
-
-    pub(super) fn ensure_layer_filters(
-        &mut self,
-        target: Option<PassTargetKey>,
-        observer: super::Observer<'_>,
-    ) {
-        self.ensure_filter_pipelines(observer);
         if let Some(key) = target
             && key.color_format().is_srgb()
             && self.backdrop_pipelines.as_ref().unwrap().sdr.is_none()
         {
-            let sdr = BackdropPipelines::new(self, key.color_format(), observer);
+            let sdr = BackdropPipelines::new(self, key.color_format());
             self.backdrop_pipelines.as_mut().unwrap().sdr = Some(Box::new(sdr));
         }
     }
+
+    pub(super) fn ensure_filter_stages(
+        &mut self,
+        target: Option<PassTargetKey>,
+        stages: FilterStages,
+        observer: super::Observer<'_>,
+    ) {
+        if !stages.gaussian && !stages.shadow && !stages.seed {
+            return;
+        }
+        self.ensure_filter_layouts(target);
+        self.backdrop_pipelines
+            .as_ref()
+            .unwrap()
+            .for_layer(target)
+            .ensure_stages(self, stages, observer);
+    }
+
     pub(super) fn ensure_backdrop_pipelines(
         &mut self,
         (target, layer_target): (PassTargetKey, Option<PassTargetKey>),
         observer: super::Observer<'_>,
-        captures_in_layer: bool,
-        scene_layers: [bool; 2],
-        scene_masks: [bool; 6],
-        filtered_scene_coverage: bool,
+        usage: BackdropUsage,
     ) {
-        self.ensure_layer_filters(layer_target, observer);
+        let BackdropUsage {
+            captures_in_layer,
+            coverage,
+            scene_layers,
+            scene_masks,
+            filtered_scene_coverage,
+        } = usage;
+        self.ensure_filter_layouts(layer_target);
         let sdr = layer_target.is_some_and(|key| key.color_format().is_srgb());
         // Ensure external_texture.wgsl is initialized before mutably borrowing `backdrop_pipelines`.
         let _ = self.shaders.external_shader(self, observer);
@@ -1411,7 +1532,7 @@ impl WgpuUiRenderer {
         } else {
             pipelines
         };
-        if scene_layers.contains(&true) && pipelines.coverage.is_none() {
+        if coverage && pipelines.coverage.is_none() {
             let isolated = layer_target.expect("isolated backdrop target");
             let layout = self
                 .device
@@ -1940,16 +2061,18 @@ fn equal_root_prefix_and_layer_targets_compile_scene_layer_once() {
         return;
     };
     assert_eq!(target, target.backdrop_prefix());
-    renderer.ensure_filter_pipelines(None);
+    renderer.ensure_filter_layouts(None);
 
     let before = device.get_internal_counters().hal.render_pipelines.read();
     renderer.ensure_backdrop_pipelines(
         (target, Some(target)),
         None,
-        true,
-        [true, false],
-        [false; 6],
-        false,
+        BackdropUsage {
+            captures_in_layer: true,
+            coverage: true,
+            scene_layers: [true, false],
+            ..Default::default()
+        },
     );
     let after = device.get_internal_counters().hal.render_pipelines.read();
     // 1 coverage + 2 composite stages + 2 scene_layer stages (not 6 duplicate scene_layer stages).
@@ -1958,10 +2081,12 @@ fn equal_root_prefix_and_layer_targets_compile_scene_layer_once() {
     renderer.ensure_backdrop_pipelines(
         (target, Some(target)),
         None,
-        true,
-        [true, false],
-        [false; 6],
-        false,
+        BackdropUsage {
+            captures_in_layer: true,
+            coverage: true,
+            scene_layers: [true, false],
+            ..Default::default()
+        },
     );
     let repeat = device.get_internal_counters().hal.render_pipelines.read();
     assert_eq!(repeat, after);

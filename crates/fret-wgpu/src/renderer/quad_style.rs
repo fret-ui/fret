@@ -17,6 +17,10 @@ const PADDING_BOX_CLIP_FLAG: u32 = 2;
 const PER_SIDE_BORDER_COLOR_FLAG: u32 = 1 << 14;
 const BORDER_GRADIENT_FLAG: u32 = 1 << 15;
 
+pub(super) fn has_pattern(flags: u32) -> bool {
+    (flags >> PATTERN_SHIFT) & 3 != 0
+}
+
 pub(super) struct PackedQuadStyle<'a> {
     pub(super) effects: [f32; 4],
     pub(super) contour: Option<QuadContour>,

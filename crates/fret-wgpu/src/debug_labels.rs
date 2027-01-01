@@ -150,6 +150,10 @@ gpu_labels! {
 
     // Built-in draws
     /// Built-in quad shader module.
+    SHADER_ROUNDED_QUAD = "fret.wgpu.quad.rounded_shader";
+    /// Solid raster glyph shader.
+    SHADER_SIMPLE_GLYPH = "fret.wgpu.glyph.simple_shader";
+    /// Plain quad shader.
     SHADER_SIMPLE_QUAD = "fret.wgpu.quad.simple_shader";
     /// Distance field glyph shader module.
     SHADER_DISTANCE_GLYPH = "fret.wgpu.glyph.distance_shader";
@@ -179,7 +183,11 @@ gpu_labels! {
     PIPELINE_QUAD = "fret.wgpu.quad.pipeline";
     /// Shared batched custom quad-material pipeline.
     PIPELINE_QUAD_MATERIAL = "fret.wgpu.quad_material.pipeline";
-    /// Fast path for plain quads.
+    /// Fast path for rounded quads.
+    PIPELINE_ROUNDED_QUAD = "fret.wgpu.quad.rounded_pipeline";
+    /// Solid raster glyph pipeline.
+    PIPELINE_SIMPLE_GLYPH = "fret.wgpu.glyph.simple_pipeline";
+    /// Plain quad pipeline.
     PIPELINE_SIMPLE_QUAD = "fret.wgpu.quad.simple_pipeline";
     /// Built-in sprite pipeline.
     PIPELINE_SPRITE = "fret.wgpu.sprite.pipeline";

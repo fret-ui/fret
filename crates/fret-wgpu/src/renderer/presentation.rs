@@ -272,7 +272,9 @@ impl WgpuUiRenderer {
             self.render_screen_with_slots(state, &mut UiRenderPass::new(&mut pass, size), slots)?;
         }
         if let Some((target, alpha)) = linear {
-            let blit = self.srgb_blit(texture.format(), alpha, None);
+            let blit = self.shaders.srgb_blits[blit_index(texture.format(), alpha)]
+                .get()
+                .expect("presentation pipeline prepared");
             let mut pass = color_pass(encoder, &output, wgpu::Color::TRANSPARENT, present_label);
             pass.set_pipeline(&blit.pipeline);
             pass.set_bind_group(1, &target.binding, &[]);
@@ -288,7 +290,7 @@ impl WgpuUiRenderer {
         observer: super::Observer<'_>,
     ) -> &SrgbBlit {
         let premultiplied = alpha == SdrPresentationAlpha::Premultiplied;
-        let index = 2 * usize::from(output == Format::Bgra8Unorm) + usize::from(premultiplied);
+        let index = blit_index(output, alpha);
         self.shaders.srgb_blits[index].get_or_init(|| {
             let device = &self.device;
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -323,6 +325,11 @@ impl WgpuUiRenderer {
             SrgbBlit { layout, pipeline }
         })
     }
+}
+
+fn blit_index(output: Format, alpha: SdrPresentationAlpha) -> usize {
+    2 * usize::from(output == Format::Bgra8Unorm)
+        + usize::from(alpha == SdrPresentationAlpha::Premultiplied)
 }
 
 fn color_pass<'encoder>(

@@ -129,6 +129,14 @@ fn start_warmup(
 }
 
 impl StartupTrace {
+    pub(super) fn identify_gpu(&self, adapter: &wgpu::Adapter) {
+        let info = adapter.get_info();
+        let mut p = self.phases();
+        p.backend = Some(format!("{:?}", info.backend));
+        p.adapter = Some(info.name);
+        p.dx12_compiler = std::env::var("WGPU_DX12_COMPILER").ok();
+    }
+
     pub(super) fn device_finished(&self, start: Instant) {
         let end = Instant::now();
         let mut phases = self.phases();
@@ -208,6 +216,9 @@ impl HostSession {
         if self.rendering.ensure_gpu(surface, prefer_hardware)?
             && let Some(gpu) = &self.rendering.gpu
         {
+            if let Some(trace) = &self.driver.startup {
+                trace.identify_gpu(&gpu.adapter);
+            }
             self.gpu_wake = observe_gpu(self.proxy.as_ref(), gpu);
         }
         Ok(())
@@ -219,6 +230,9 @@ impl HostSession {
 
     pub(super) fn install_gpu(&mut self, gpu: SharedGpuContext) {
         self.gpu_wake = None;
+        if let Some(trace) = &self.driver.startup {
+            trace.identify_gpu(&gpu.adapter);
+        }
         self.gpu_wake = observe_gpu(self.proxy.as_ref(), &gpu);
         self.rendering.install_gpu(gpu);
     }

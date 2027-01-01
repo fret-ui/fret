@@ -1230,7 +1230,7 @@ pub(super) fn immediate_texture_validation<T>(
     }
 }
 
-fn poll_validation<T>(operation: impl Future<Output = T>) -> Poll<T> {
+pub(super) fn poll_validation<T>(operation: impl Future<Output = T>) -> Poll<T> {
     std::pin::pin!(operation).poll(&mut Context::from_waker(Waker::noop()))
 }
 

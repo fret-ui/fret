@@ -1243,6 +1243,9 @@ impl WgpuUiRenderer {
             private_atlas.content,
         );
         let mut pass = PreparedPass {
+            root_pipelines: UsedPipelines::default(),
+            layer_pipelines: UsedPipelines::default(),
+            prefix_pipelines: UsedPipelines::default(),
             runs,
             style,
             queue: uploads.queue().cloned(),
@@ -1589,11 +1592,9 @@ impl WgpuUiRenderer {
         .inspect_err(|_| pins.clear())?;
         drop(upload_span);
         pass.unresolved_font = unresolved_font.get();
+        let mut filter_stages = super::backdrop::FilterStages::default();
         let mut backdrop_ct = 0;
-        let mut captures_in_layer = false;
-        let mut scene_layers = [false; 2];
-        let mut scene_masks = [false; 6];
-        let mut filtered_scene_coverage = false;
+        let mut backdrop_usage = super::backdrop::BackdropUsage::default();
         let mut indexed_paint = [false; 2];
         let mut used_root = UsedPipelines::default();
         let mut used_layer = UsedPipelines::default();
@@ -1631,12 +1632,14 @@ impl WgpuUiRenderer {
                     BatchResources::None
                 }
                 Draw(DrawPipeline::Quad) => {
-                    used.mark(UsedPipelines::QUAD);
+                    if !used.has(UsedPipelines::QUAD) {
+                        used.mark(geometry.instances.quad_kind(batch, &geometry.batcher));
+                    }
                     BatchResources::None
                 }
                 Draw(DrawPipeline::GradientQuad) => {
                     indexed_paint[IndexedPaint::Gradient as usize] = true;
-                    used.mark(UsedPipelines::GRADIENT_QUAD);
+                    used.mark(UsedPipelines::INDEXED_GRADIENT);
                     BatchResources::None
                 }
                 Draw(DrawPipeline::Glyph(page))
@@ -1670,8 +1673,10 @@ impl WgpuUiRenderer {
                     if material.is_none() {
                         used.mark(if distance {
                             UsedPipelines::DISTANCE_GLYPH
-                        } else {
+                        } else if signature.world_space || used.has(UsedPipelines::GLYPH) {
                             UsedPipelines::GLYPH
+                        } else {
+                            geometry.instances.raster_kind(batch, &geometry.batcher)
                         });
                     }
                     BatchResources::Glyph {
@@ -1696,9 +1701,14 @@ impl WgpuUiRenderer {
                     used.mark(UsedPipelines::EXTERNAL);
                     BatchResources::None
                 }
-                PreparedOp::Backdrop(_) => {
+                PreparedOp::Backdrop(id) => {
+                    filter_stages.capture(geometry.backdrops[id as usize]);
                     backdrop_ct += 1;
-                    captures_in_layer |= batch.key.scope != 0;
+                    if let Some(scope) = batch.key.scope.checked_sub(1) {
+                        backdrop_usage.captures_in_layer = true;
+                        backdrop_usage.coverage |=
+                            geometry.layers.draws[scope as usize].uses_parent_scene();
+                    }
                     stats.draw_calls += super::BackdropPipelines::COMPOSITE_DRAW_CALLS - 1;
                     BatchResources::None
                 }
@@ -1708,8 +1718,12 @@ impl WgpuUiRenderer {
                         .bind_batches(id, index, &geometry.batcher.batches);
                     let pixels = layer.pixels;
                     let composites_scene = layer.composites_scene();
-                    if pixels.is_some() && layer.effect.is_spatial() {
-                        self.ensure_layer_filters(layer_target, observer);
+                    if pixels.is_some() {
+                        filter_stages.layer(
+                            layer.effect,
+                            signature.scale,
+                            layer.uses_parent_scene(),
+                        );
                     }
                     let mode = layer.blend_mode;
                     let parent = layer.parent;
@@ -1721,8 +1735,8 @@ impl WgpuUiRenderer {
                             geometry.layers.draws[parent as usize].uses_parent_scene()
                         });
                         if composites_scene {
-                            scene_layers[usize::from(filtered)] = true;
-                            filtered_scene_coverage |= filtered && parent_uses_scene;
+                            backdrop_usage.scene_layers[usize::from(filtered)] = true;
+                            backdrop_usage.filtered_scene_coverage |= filtered && parent_uses_scene;
                             if parent_uses_scene && !filtered {
                                 used.mark(UsedPipelines::EXTERNAL);
                             }
@@ -1731,11 +1745,11 @@ impl WgpuUiRenderer {
                             self.ensure_layer_blend(batch_target, mode, filtered, observer);
                             let scene_mask = parent_uses_scene && mode.is_destination_mask();
                             if scene_mask {
-                                scene_masks
+                                backdrop_usage.scene_masks
                                     [super::BackdropPipelines::scene_mask_index(mode, filtered)] =
                                     true;
                             } else if parent_uses_scene && mode == BlendMode::SrcIn {
-                                scene_masks
+                                backdrop_usage.scene_masks
                                     [super::BackdropPipelines::scene_mask_index(mode, filtered)] =
                                     true;
                                 self.ensure_layer_blend(
@@ -1776,18 +1790,20 @@ impl WgpuUiRenderer {
             };
             state.resources.push(resources);
         }
+        self.ensure_filter_stages(signature.layer_target, filter_stages, observer);
         let prefix_pipelines = if backdrop_ct == 0 && !destination_reads {
             state.backdrop = None;
             None
         } else {
-            self.ensure_backdrop_pipelines(
-                (target, signature.layer_target),
-                observer,
-                captures_in_layer,
-                scene_layers,
-                scene_masks,
-                filtered_scene_coverage,
-            );
+            if backdrop_ct > 0 {
+                self.ensure_backdrop_pipelines(
+                    (target, signature.layer_target),
+                    observer,
+                    backdrop_usage,
+                );
+            } else {
+                self.ensure_filter_layouts(signature.layer_target);
+            }
             let backdrop = state.backdrop.get_or_insert_with(Box::default);
             backdrop.resize(geometry.backdrops.len(), backdrop_ct);
             backdrop
@@ -1847,13 +1863,27 @@ impl WgpuUiRenderer {
                 state.revisions.textures.clear();
             })?;
         drop(paint_span);
-        self.ensure_used_pipelines(target, used_root, observer);
-        if let Some(layer_target) = layer_target {
-            self.ensure_used_pipelines(layer_target, used_layer, observer);
+        // A prefix distinct from the root can still share the isolated layer target.
+        let mut shared_layer_target = layer_target;
+        if let Some((key, used)) = prefix_pipelines {
+            if Some(key) == signature.layer_target {
+                shared_layer_target = Some(key);
+                used_layer = used_layer.merged(used);
+            } else {
+                pass.prefix_pipelines = used.selected();
+                super::PipelineSet::ensure_used(self, key, pass.prefix_pipelines, observer);
+            }
         }
-        if let Some((prefix_key, prefix_used)) = prefix_pipelines {
-            self.ensure_used_pipelines(prefix_key, prefix_used, observer);
+        if let Some(key) = shared_layer_target {
+            if key == target {
+                used_root = used_root.merged(used_layer);
+            } else {
+                pass.layer_pipelines = used_layer.selected();
+                super::PipelineSet::ensure_used(self, key, pass.layer_pipelines, observer);
+            }
         }
+        pass.root_pipelines = used_root.selected();
+        super::PipelineSet::ensure_used(self, target, pass.root_pipelines, observer);
         stats.instance_upload_bytes += paint_uploads.bytes;
         if pass.has_private_text {
             // Preserve the zero/nonzero staging signal without exposing the glyph stride.
@@ -2861,7 +2891,7 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
             .each_ref()
             .map(|module| module.get().is_some())
     };
-    assert_eq!(modules(&renderer), [false; 6]);
+    assert_eq!(modules(&renderer), [false; 8]);
     assert!(renderer.pipelines.is_empty());
     assert!(renderer.layer_pipelines.is_empty());
     assert!(renderer.backdrop_pipelines.is_none());
@@ -2893,11 +2923,15 @@ fn first_rect_and_text_prepare_builds_only_the_requested_pipelines() {
         .prepare_with_resolver(&mut state, &queue, &list, target, surface, &fonts)
         .unwrap();
 
-    assert_eq!(modules(&renderer), [true, false, true, false, false, false]);
+    assert_eq!(
+        modules(&renderer),
+        [true, false, false, false, false, false, false, true]
+    );
     assert_eq!(renderer.pipelines.len(), 1);
     let pipelines = &renderer.pipelines[&target];
     assert!(pipelines.simple_quad.get().is_some());
-    assert!(pipelines.glyph.get().is_some());
+    assert!(pipelines.simple_glyph.get().is_some());
+    assert!(pipelines.glyph.get().is_none());
     assert!(pipelines.quad.get().is_none());
     assert!(pipelines.sprite.get().is_none());
     assert!(pipelines.distance_glyph.get().is_none());

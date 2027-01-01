@@ -718,6 +718,10 @@ pub enum PrepareFallbackReason {
 
 #[derive(Debug)]
 struct PreparedPass {
+    // Keep target choices local to the prepared frame across other surfaces' prepares.
+    root_pipelines: UsedPipelines,
+    layer_pipelines: UsedPipelines,
+    prefix_pipelines: UsedPipelines,
     runs: Option<Arc<[GlyphRunPaint]>>,
     style: prepare::FrameStyle,
     queue: Option<wgpu::Queue>,

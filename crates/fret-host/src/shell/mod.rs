@@ -2557,6 +2557,16 @@ struct StartupTrace {
     phases: Mutex<StartupPhases>,
 }
 
+#[cfg(feature = "backend-wgpu")]
+#[derive(Debug)]
+struct StartupSpan {
+    thread: std::thread::ThreadId,
+    stage: fret_wgpu::PrepareStage,
+    pipeline: Option<fret_wgpu::PipelineInfo>,
+    start: Instant,
+    children: std::time::Duration,
+}
+
 #[derive(Debug, Default)]
 struct StartupPhases {
     instance: std::time::Duration,
@@ -2570,9 +2580,17 @@ struct StartupPhases {
     prepare: std::time::Duration,
     submit: std::time::Duration,
     #[cfg(feature = "backend-wgpu")]
-    prepare_stack: Vec<(fret_wgpu::PrepareStage, Instant, std::time::Duration)>,
+    prepare_stack: Vec<StartupSpan>,
+    #[cfg(feature = "backend-wgpu")]
+    pipeline_start: Option<Instant>,
+    #[cfg(all(test, feature = "backend-wgpu"))]
+    compiled: Vec<fret_wgpu::PipelineInfo>,
+    backend: Option<String>,
+    adapter: Option<String>,
+    dx12_compiler: Option<String>,
     shader_module: std::time::Duration,
-    pipeline: std::time::Duration,
+    pipeline_work: std::time::Duration,
+    pipeline_wall: std::time::Duration,
     geometry: std::time::Duration,
     glyph: std::time::Duration,
     upload: std::time::Duration,
@@ -2607,6 +2625,26 @@ impl StartupTrace {
         self.phases.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(feature = "backend-wgpu")]
+    fn begin_stage(
+        &self,
+        stage: fret_wgpu::PrepareStage,
+        pipeline: Option<fret_wgpu::PipelineInfo>,
+    ) {
+        let mut phases = self.phases();
+        let start = Instant::now();
+        if stage == fret_wgpu::PrepareStage::Pipeline {
+            phases.pipeline_start.get_or_insert(start);
+        }
+        phases.prepare_stack.push(StartupSpan {
+            thread: std::thread::current().id(),
+            stage,
+            pipeline,
+            start,
+            children: std::time::Duration::ZERO,
+        });
+    }
+
     #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
     fn report(&self, presented: Instant) {
         let p = self.phases();
@@ -2616,8 +2654,9 @@ impl StartupTrace {
                 "FRET_STARTUP_TRACE instance_ms={:.3} window_ms={:.3} surface_ms={:.3} ",
                 "adapter_device_ms={:.3} renderer_ms={:.3} fonts_ms={:.3} font_wait_ms={:.3} ",
                 "first_layout_ms={:.3} first_prepare_ms={:.3} first_submit_ms={:.3} total_to_present_ms={:.3} ",
-                "shader_module_ms={:.3} pipeline_ms={:.3} geometry_ms={:.3} glyph_ms={:.3} upload_ms={:.3} ",
-                "prepare_other_ms={:.3} shader_module_count={} pipeline_count={} target_format={}"
+                "shader_module_ms={:.3} pipeline_ms={:.3} pipeline_work_ms={:.3} pipeline_wall_ms={:.3} geometry_ms={:.3} glyph_ms={:.3} upload_ms={:.3} ",
+                "prepare_other_ms={:.3} shader_module_count={} pipeline_count={} target_format={} ",
+                "backend={} adapter={:?} WGPU_DX12_COMPILER={:?}"
             ),
             ms(p.instance),
             ms(p.window),
@@ -2631,15 +2670,21 @@ impl StartupTrace {
             ms(p.submit),
             ms(presented.saturating_duration_since(self.start)),
             ms(p.shader_module),
-            ms(p.pipeline),
+            ms(p.pipeline_wall),
+            ms(p.pipeline_work),
+            ms(p.pipeline_wall),
             ms(p.geometry),
             ms(p.glyph),
             ms(p.upload),
-            ms(p.prepare
-                .saturating_sub(p.shader_module + p.pipeline + p.geometry + p.glyph + p.upload)),
+            ms(p.prepare.saturating_sub(
+                p.shader_module + p.pipeline_wall + p.geometry + p.glyph + p.upload
+            )),
             p.shader_module_count,
             p.pipeline_count,
             p.target_format.as_deref().unwrap_or("none"),
+            p.backend.as_deref().unwrap_or("none"),
+            p.adapter.as_deref().unwrap_or("none"),
+            p.dx12_compiler.as_deref().unwrap_or("unset"),
         );
     }
 }
@@ -2649,19 +2694,38 @@ impl crate::surface::GpuStartupObserver for StartupTrace {
     fn prepare_target(&self, target: fret_wgpu::PassTargetKey) {
         self.phases().target_format = Some(format!("{:?}", target.color_format()));
     }
+    fn pipeline_started(&self, info: fret_wgpu::PipelineInfo) {
+        self.begin_stage(fret_wgpu::PrepareStage::Pipeline, Some(info));
+    }
     fn prepare_started(&self, stage: fret_wgpu::PrepareStage) {
-        self.phases()
-            .prepare_stack
-            .push((stage, Instant::now(), std::time::Duration::ZERO));
+        self.begin_stage(stage, None);
     }
     fn prepare_finished(&self) {
         use fret_wgpu::PrepareStage;
-        let end = Instant::now();
+        let thread = std::thread::current().id();
         let mut p = self.phases();
-        let (stage, start, children) = p.prepare_stack.pop().expect("balanced GPU startup spans");
+        let end = Instant::now();
+        // Per-thread LIFO in a single small vector. Parallel compiles can finish in any order.
+        let index = p
+            .prepare_stack
+            .iter()
+            .rposition(|span| span.thread == thread)
+            .expect("balanced GPU startup spans");
+        let StartupSpan {
+            stage,
+            start,
+            children,
+            pipeline,
+            ..
+        } = p.prepare_stack.remove(index);
         let elapsed = end.saturating_duration_since(start);
-        if let Some((_, _, nested)) = p.prepare_stack.last_mut() {
-            *nested += elapsed;
+        if let Some(parent) = p
+            .prepare_stack
+            .iter_mut()
+            .rev()
+            .find(|span| span.thread == thread)
+        {
+            parent.children += elapsed;
         }
         let own = elapsed.saturating_sub(children);
         match stage {
@@ -2670,8 +2734,30 @@ impl crate::surface::GpuStartupObserver for StartupTrace {
                 p.shader_module_count += 1;
             }
             PrepareStage::Pipeline => {
-                p.pipeline += own;
+                p.pipeline_work += own;
                 p.pipeline_count += 1;
+                // Sum the union of active intervals, excluding idle gaps between targets.
+                if !p
+                    .prepare_stack
+                    .iter()
+                    .any(|span| span.stage == PrepareStage::Pipeline)
+                {
+                    let first = p.pipeline_start.take().expect("active pipeline span");
+                    p.pipeline_wall += end.saturating_duration_since(first);
+                }
+                if let Some(info) = pipeline {
+                    #[cfg(test)]
+                    p.compiled.push(info);
+                    drop(p);
+                    eprintln!(
+                        "FRET_STARTUP_PSO label={} vs={} fs={} format={:?} ms={:.3}",
+                        info.label(),
+                        info.vertex_entry(),
+                        info.fragment_entry(),
+                        info.target().color_format(),
+                        own.as_secs_f64() * 1000.0
+                    );
+                }
             }
             PrepareStage::Geometry => p.geometry += own,
             PrepareStage::Glyph => p.glyph += own,

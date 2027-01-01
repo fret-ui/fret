@@ -12,36 +12,50 @@ use fret_render::{BlendMode, FRAME_SHADER_PRELUDE};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct UsedPipelines(u8);
+pub(super) struct UsedPipelines(u16);
 
 impl UsedPipelines {
-    pub(super) const SIMPLE_QUAD: u8 = 1 << 0;
-    pub(super) const QUAD: u8 = 1 << 1;
-    pub(super) const GRADIENT_QUAD: u8 = 1 << 2;
-    pub(super) const SPRITE: u8 = 1 << 3;
-    pub(super) const BG_IMAGE: u8 = 1 << 4;
-    pub(super) const GLYPH: u8 = 1 << 5;
-    pub(super) const DISTANCE_GLYPH: u8 = 1 << 6;
-    pub(super) const EXTERNAL: u8 = 1 << 7;
+    pub(super) const SIMPLE_QUAD: u16 = 1 << 0;
+    pub(super) const QUAD: u16 = 1 << 1;
+    pub(super) const INDEXED_GRADIENT: u16 = 1 << 2;
+    pub(super) const SPRITE: u16 = 1 << 3;
+    pub(super) const BG_IMAGE: u16 = 1 << 4;
+    pub(super) const GLYPH: u16 = 1 << 5;
+    pub(super) const DISTANCE_GLYPH: u16 = 1 << 6;
+    pub(super) const EXTERNAL: u16 = 1 << 7;
+    pub(super) const ROUNDED_QUAD: u16 = 1 << 8;
+    pub(super) const SIMPLE_GLYPH: u16 = 1 << 9;
     #[cfg(target_os = "windows")]
     #[cfg(test)]
-    const ALL: Self = Self(u8::MAX);
+    const ALL: Self = Self(u16::MAX);
 
-    pub(super) fn mark(&mut self, bit: u8) {
+    pub(super) fn mark(&mut self, bit: u16) {
         self.0 |= bit;
     }
 
-    pub(super) fn has(self, bit: u8) -> bool {
+    pub(super) fn has(self, bit: u16) -> bool {
         self.0 & bit != 0
     }
 
-    pub(super) fn is_empty(self) -> bool {
-        self.0 == 0
+    pub(super) fn merged(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(super) fn selected(mut self) -> Self {
+        if self.has(Self::QUAD) {
+            self.0 &= !Self::ROUNDED_QUAD;
+        }
+        if self.has(Self::GLYPH) {
+            self.0 &= !Self::SIMPLE_GLYPH;
+        }
+        self
     }
 }
 
 #[derive(Debug, Default)]
 pub(super) struct PipelineSet {
+    pub(super) rounded_quad: OnceLock<wgpu::RenderPipeline>,
+    pub(super) simple_glyph: OnceLock<wgpu::RenderPipeline>,
     pub(super) simple_quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) quad: OnceLock<wgpu::RenderPipeline>,
     pub(super) sprite: OnceLock<wgpu::RenderPipeline>,
@@ -52,115 +66,109 @@ pub(super) struct PipelineSet {
 }
 
 impl PipelineSet {
+    fn slots(
+        &mut self,
+    ) -> [(
+        u16,
+        &mut OnceLock<wgpu::RenderPipeline>,
+        usize,
+        &'static str,
+    ); 10] {
+        use UsedPipelines as P;
+        let [gradient, image] = &mut self.paint;
+        [
+            (P::SIMPLE_QUAD, &mut self.simple_quad, 0, "fs_simple"),
+            (P::QUAD, &mut self.quad, 4, "fs_main"),
+            (P::ROUNDED_QUAD, &mut self.rounded_quad, 6, "fs_rounded"),
+            (P::SPRITE, &mut self.sprite, 1, "fs_main"),
+            (P::GLYPH, &mut self.glyph, 2, "fs_main"),
+            (P::SIMPLE_GLYPH, &mut self.simple_glyph, 7, "fs_simple"),
+            (
+                P::DISTANCE_GLYPH,
+                &mut self.distance_glyph,
+                5,
+                "fs_distance",
+            ),
+            (P::EXTERNAL, &mut self.external, 3, "fs_main"),
+            (P::INDEXED_GRADIENT, gradient, 4, "fs_gradient"),
+            (P::BG_IMAGE, image, 1, "fs_bg_image"),
+        ]
+    }
+
     pub(super) fn ensure_used(
-        &self,
-        renderer: &WgpuUiRenderer,
+        renderer: &mut WgpuUiRenderer,
         target: PassTargetKey,
         used: UsedPipelines,
         observer: super::Observer<'_>,
     ) {
-        if used.has(UsedPipelines::SIMPLE_QUAD) {
-            self.simple_quad.get_or_init(|| {
-                renderer.shaders.builtin_pipeline(
-                    renderer,
-                    0,
-                    debug_labels::PIPELINE_SIMPLE_QUAD,
-                    "fs_simple",
-                    target,
-                    observer,
-                )
-            });
+        let set = renderer.pipelines.entry(target).or_default();
+        let missing = set.slots().map(|(bit, slot, index, entry)| {
+            (used.has(bit) && slot.get().is_none()).then_some((bit, index, entry))
+        });
+        if missing.iter().all(Option::is_none) {
+            return;
         }
-        if used.has(UsedPipelines::QUAD) {
-            self.quad.get_or_init(|| {
-                renderer.shaders.builtin_pipeline(
-                    renderer,
-                    4,
-                    BuiltinShaders::SOURCES[4].2,
-                    "fs_main",
-                    target,
-                    observer,
-                )
-            });
-        }
-        if used.has(UsedPipelines::SPRITE) {
-            self.sprite.get_or_init(|| {
-                renderer.shaders.builtin_pipeline(
-                    renderer,
-                    1,
-                    BuiltinShaders::SOURCES[1].2,
-                    "fs_main",
-                    target,
-                    observer,
-                )
-            });
-        }
-        if used.has(UsedPipelines::GLYPH) {
-            self.glyph.get_or_init(|| {
-                renderer.shaders.builtin_pipeline(
-                    renderer,
-                    2,
-                    BuiltinShaders::SOURCES[2].2,
-                    "fs_main",
-                    target,
-                    observer,
-                )
-            });
-        }
-        if used.has(UsedPipelines::DISTANCE_GLYPH) {
-            self.distance_glyph.get_or_init(|| {
-                renderer
-                    .shaders
-                    .distance_glyph_pipeline(renderer, target, observer)
-            });
-        }
-        if used.has(UsedPipelines::EXTERNAL) {
-            self.external.get_or_init(|| {
-                renderer.shaders.builtin_pipeline(
-                    renderer,
-                    3,
-                    BuiltinShaders::SOURCES[3].2,
-                    "fs_main",
-                    target,
-                    observer,
-                )
-            });
-        }
-        if used.has(UsedPipelines::GRADIENT_QUAD) {
-            self.ensure_paint(renderer, target, IndexedPaint::Gradient, observer);
-        }
-        if used.has(UsedPipelines::BG_IMAGE) {
-            self.ensure_paint(renderer, target, IndexedPaint::BgImage, observer);
-        }
-    }
-
-    fn ensure_paint(
-        &self,
-        renderer: &WgpuUiRenderer,
-        target: PassTargetKey,
-        kind: IndexedPaint,
-        observer: super::Observer<'_>,
-    ) -> &wgpu::RenderPipeline {
-        self.paint[kind as usize].get_or_init(|| {
-            let layout = renderer.shaders.paint_layout(renderer, kind);
-            let (module_index, label, entry) = match kind {
-                IndexedPaint::Gradient => {
-                    (4, debug_labels::PIPELINE_INDEXED_GRADIENT, "fs_gradient")
-                }
-                IndexedPaint::BgImage => (1, debug_labels::PIPELINE_INDEXED_IMAGE, "fs_bg_image"),
+        // Resolve all shared modules and layouts on the caller before borrowing the slots.
+        let shaders = &renderer.shaders;
+        let specs = missing.map(|job| {
+            let (bit, index, fragment_entry) = job?;
+            let (module, layout) = shaders.shader(renderer, index, observer);
+            let (layout, label) = match bit {
+                UsedPipelines::INDEXED_GRADIENT => (
+                    &shaders
+                        .paint_layout(renderer, IndexedPaint::Gradient)
+                        .pipeline,
+                    debug_labels::PIPELINE_INDEXED_GRADIENT,
+                ),
+                UsedPipelines::BG_IMAGE => (
+                    &shaders
+                        .paint_layout(renderer, IndexedPaint::BgImage)
+                        .pipeline,
+                    debug_labels::PIPELINE_INDEXED_IMAGE,
+                ),
+                _ => (layout, BuiltinShaders::SOURCES[index].2),
             };
-            RenderPipelineSpec {
+            Some(RenderPipelineSpec {
                 label,
-                layout: &layout.pipeline,
-                module: &renderer.shaders.shader(renderer, module_index, observer).0,
+                layout,
+                module,
                 target,
                 vertex_entry: "vs_main",
-                fragment_entry: entry,
+                fragment_entry,
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 constants: coverage_constants(target),
+            })
+        });
+        let device = &renderer.device;
+        let cache = renderer
+            .pipeline_cache
+            .as_ref()
+            .map(super::RendererPipelineCache::as_wgpu);
+        let slots = renderer.pipelines.get_mut(&target).unwrap().slots();
+        let mut jobs = Vec::with_capacity(missing.iter().flatten().count());
+        for ((_, slot, ..), spec) in slots.into_iter().zip(specs) {
+            if let Some(spec) = spec {
+                jobs.push((slot, spec));
             }
-            .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
-        })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if jobs.len() >= 2 {
+            // Native error scopes are thread-local. Retry rejected builds under the
+            // caller's scopes so the driver receives validation, OOM and device errors.
+            std::thread::scope(|scope| {
+                let chunk_size = jobs.len().div_ceil(4);
+                for chunk in jobs.chunks_mut(chunk_size) {
+                    scope.spawn(move || {
+                        for (slot, spec) in chunk {
+                            spec.compile_on_worker(slot, device, cache, observer);
+                        }
+                    });
+                }
+            });
+        }
+        for (slot, spec) in jobs {
+            slot.get_or_init(|| spec.build(device, cache, observer));
+        }
     }
 
     pub(super) fn simple_quad(&self) -> &wgpu::RenderPipeline {
@@ -169,7 +177,13 @@ impl PipelineSet {
             .expect("simple quad pipeline prepared")
     }
 
-    pub(super) fn quad(&self) -> &wgpu::RenderPipeline {
+    pub(super) fn quad(&self, used: UsedPipelines) -> &wgpu::RenderPipeline {
+        if used.has(UsedPipelines::ROUNDED_QUAD) {
+            return self
+                .rounded_quad
+                .get()
+                .expect("rounded quad pipeline prepared");
+        }
         self.quad.get().expect("quad pipeline prepared")
     }
 
@@ -177,7 +191,13 @@ impl PipelineSet {
         self.sprite.get().expect("sprite pipeline prepared")
     }
 
-    pub(super) fn glyph(&self) -> &wgpu::RenderPipeline {
+    pub(super) fn glyph(&self, used: UsedPipelines) -> &wgpu::RenderPipeline {
+        if used.has(UsedPipelines::SIMPLE_GLYPH) {
+            return self
+                .simple_glyph
+                .get()
+                .expect("simple glyph pipeline prepared");
+        }
         self.glyph.get().expect("glyph pipeline prepared")
     }
 
@@ -225,13 +245,13 @@ pub(super) struct LayerBlendPipelines {
 
 #[derive(Debug, Default)]
 pub(super) struct BuiltinShaders {
-    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 6],
+    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 8],
     paint_layouts: [OnceLock<PaintLayout>; 2],
     pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
 
 impl BuiltinShaders {
-    const SOURCES: [(&str, &str, &str, &str); 6] = [
+    const SOURCES: [(&str, &str, &str, &str); 8] = [
         (
             debug_labels::SHADER_SIMPLE_QUAD,
             debug_labels::PIPELINE_LAYOUT_QUAD,
@@ -268,6 +288,18 @@ impl BuiltinShaders {
             debug_labels::PIPELINE_DISTANCE_GLYPH,
             include_str!("../shaders/glyph.wgsl"),
         ),
+        (
+            debug_labels::SHADER_ROUNDED_QUAD,
+            debug_labels::PIPELINE_LAYOUT_QUAD,
+            debug_labels::PIPELINE_ROUNDED_QUAD,
+            include_str!("../shaders/sdf_quad.wgsl"),
+        ),
+        (
+            debug_labels::SHADER_SIMPLE_GLYPH,
+            debug_labels::PIPELINE_LAYOUT_GLYPH,
+            debug_labels::PIPELINE_SIMPLE_GLYPH,
+            include_str!("../shaders/glyph.wgsl"),
+        ),
     ];
 
     pub(super) fn source(index: usize) -> String {
@@ -275,34 +307,66 @@ impl BuiltinShaders {
         let mut source = String::from(FRAME_SHADER_PRELUDE);
         source.push_str(PRIMITIVE_SHADER_PRELUDE);
         match index {
-            0 | 4 => {
+            0 | 4 | 6 => {
                 let (vertex, fragments) = wgsl
                     .split_once("// --- simple quad ---")
                     .expect("quad vertex");
-                let (simple, decorated) = fragments
+                let (simple, rest) = fragments
+                    .split_once("// --- quad contour ---")
+                    .expect("simple quad");
+                let (contour, rest) = rest
+                    .split_once("// --- rounded quad ---")
+                    .expect("quad contour");
+                let (rounded, decorated) = rest
                     .split_once("// --- decorated quad ---")
                     .expect("quad fragments");
-                source.push_str(vertex);
-                if index == 0 {
-                    source.push_str(simple);
+                if index == 4 {
+                    source.extend([vertex, GRADIENT, contour, decorated]);
                 } else {
-                    source.extend([GRADIENT, decorated]);
+                    let (start, rest) = vertex
+                        .split_once("// --- scroll branch ---")
+                        .expect("vertex start");
+                    let (_, rest) = rest
+                        .split_once("// --- vertex padding ---")
+                        .expect("vertex padding");
+                    let (padding, rest) = rest
+                        .split_once("// --- scroll helpers ---")
+                        .expect("scroll helpers");
+                    let (_, projected) = rest
+                        .split_once("// --- projected padding ---")
+                        .expect("projected padding");
+                    source.extend([start, padding, projected]);
+                    if index == 0 {
+                        source.push_str(simple);
+                    } else {
+                        source.extend([contour, rounded]);
+                    }
                 }
             }
-            2 | 5 => {
-                let (common, fragments) = wgsl
-                    .split_once("// --- raster glyph ---")
+            2 | 5 | 7 => {
+                let (common, rest) = wgsl
+                    .split_once("// --- simple glyph ---")
                     .expect("glyph common");
-                let (raster, distance) = fragments
-                    .split_once("// --- distance glyph ---")
-                    .expect("glyph fragments");
-                // Both glyph paths support gradient text and managed material hooks.
-                source.extend([GRADIENT, common, GLYPH_MATH_WGSL]);
+                let (simple, rest) = rest
+                    .split_once("// --- glyph paint ---")
+                    .expect("simple glyph");
+                source.extend([common, GLYPH_MATH_WGSL]);
                 source.push_str(&glyph_mask_wgsl());
-                if index == 2 {
-                    source.extend([RASTER_TILE, raster]);
+                if index == 7 {
+                    source.push_str(simple);
                 } else {
-                    source.push_str(distance);
+                    let (paint, fragments) = rest
+                        .split_once("// --- raster glyph ---")
+                        .expect("glyph paint");
+                    let (raster, distance) = fragments
+                        .split_once("// --- distance glyph ---")
+                        .expect("glyph fragments");
+                    source.extend([GRADIENT, paint]);
+                    if index == 2 {
+                        source.extend([RASTER_TILE, raster]);
+                    } else {
+                        source.push_str(distance);
+                    }
                 }
             }
             _ => source.extend([IMAGE, RASTER_TILE, wgsl]),
@@ -330,7 +394,7 @@ impl BuiltinShaders {
             let layouts = [
                 Some(&renderer.frame_layout),
                 Some(match index {
-                    2 => &renderer.textures_layout,
+                    2 | 7 => &renderer.textures_layout,
                     5 => &renderer.sdf_layout,
                     _ => &renderer.images_layout,
                 }),
@@ -339,34 +403,11 @@ impl BuiltinShaders {
                 .device
                 .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some(layout_label),
-                    bind_group_layouts: &layouts[..if matches!(index, 0 | 4) { 1 } else { 2 }],
+                    bind_group_layouts: &layouts[..if matches!(index, 0 | 4 | 6) { 1 } else { 2 }],
                     immediate_size: 0,
                 });
             (module, layout)
         })
-    }
-
-    fn builtin_pipeline(
-        &self,
-        renderer: &WgpuUiRenderer,
-        index: usize,
-        label: &'static str,
-        entry: &str,
-        target: PassTargetKey,
-        observer: super::Observer<'_>,
-    ) -> wgpu::RenderPipeline {
-        let (module, layout) = self.shader(renderer, index, observer);
-        RenderPipelineSpec {
-            label,
-            layout,
-            module,
-            target,
-            vertex_entry: "vs_main",
-            fragment_entry: entry,
-            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            constants: coverage_constants(target),
-        }
-        .build(&renderer.device, renderer.raw_pipeline_cache(), observer)
     }
 
     pub(super) fn paint_layout(
@@ -375,22 +416,6 @@ impl BuiltinShaders {
         kind: IndexedPaint,
     ) -> &PaintLayout {
         self.paint_layouts[kind as usize].get_or_init(|| PaintLayout::new(renderer, kind))
-    }
-
-    pub(super) fn distance_glyph_pipeline(
-        &self,
-        renderer: &WgpuUiRenderer,
-        target: PassTargetKey,
-        observer: super::Observer<'_>,
-    ) -> wgpu::RenderPipeline {
-        self.builtin_pipeline(
-            renderer,
-            5,
-            debug_labels::PIPELINE_DISTANCE_GLYPH,
-            "fs_distance",
-            target,
-            observer,
-        )
     }
 
     pub(super) fn external_shader(
@@ -583,18 +608,6 @@ impl BuiltinShaders {
 }
 
 impl WgpuUiRenderer {
-    pub(super) fn ensure_used_pipelines(
-        &mut self,
-        target: PassTargetKey,
-        used: UsedPipelines,
-        observer: super::Observer<'_>,
-    ) {
-        self.pipelines.entry(target).or_default();
-        if !used.is_empty() {
-            self.pipelines[&target].ensure_used(self, target, used, observer);
-        }
-    }
-
     pub(super) fn ensure_layer_blend(
         &mut self,
         target: PassTargetKey,
@@ -603,7 +616,7 @@ impl WgpuUiRenderer {
         observer: super::Observer<'_>,
     ) {
         if mode.reads_destination() {
-            self.ensure_filter_pipelines(observer);
+            self.ensure_filter_layouts(None);
         }
         if self.layer_pipelines.contains_key(&(target, mode, filtered)) {
             return;
@@ -721,7 +734,7 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     for (index, (name, ..)) in BuiltinShaders::SOURCES.into_iter().enumerate() {
         let source = BuiltinShaders::source(index);
         let (module, info) = validate(name, &source);
-        if matches!(index, 0 | 2 | 5) {
+        if matches!(index, 0 | 2 | 5 | 6 | 7) {
             assert!(!source.contains("fn fret_sample_image"));
             assert!(!source.contains("fn fret_image_vertex"));
         }
@@ -739,10 +752,31 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
             }
             _ => {}
         }
-        if index == 0 {
-            assert!(module.entry_points.iter().any(|point| {
-                point.stage == ShaderStage::Fragment && point.name == "fs_simple"
-            }));
+        if matches!(index, 0 | 6 | 7) {
+            let entry = if index == 6 {
+                "fs_rounded"
+            } else {
+                "fs_simple"
+            };
+            let fragments = module
+                .entry_points
+                .iter()
+                .filter(|point| point.stage == ShaderStage::Fragment);
+            assert!(fragments.map(|point| point.name.as_str()).eq([entry]));
+            for excluded in [
+                "erf7",
+                "shadow_count",
+                "fret_gradient_fill",
+                "fret_mix_oklch_lab",
+                "dash_coverage",
+                "RING_FLAG",
+                "underline_pattern",
+                "fret_shade_glyph",
+                "fret_sample_raster_tile",
+                "let world =",
+            ] {
+                assert!(!source.contains(excluded), "{name} includes {excluded}");
+            }
         }
         let paint = match index {
             4 => Some((
@@ -830,6 +864,66 @@ fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {
     );
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn cold_pipeline_workers_share_caller_modules_and_skip_warm_slots() {
+    use std::sync::Mutex;
+    use std::thread::{ThreadId, current};
+
+    #[derive(Debug, Default)]
+    struct Events {
+        modules: Mutex<Vec<ThreadId>>,
+        pipelines: Mutex<Vec<ThreadId>>,
+    }
+    impl crate::GpuStartupObserver for Events {
+        fn prepare_started(&self, stage: crate::PrepareStage) {
+            match stage {
+                crate::PrepareStage::ShaderModule => {
+                    self.modules.lock().unwrap().push(current().id())
+                }
+                crate::PrepareStage::Pipeline => {
+                    self.pipelines.lock().unwrap().push(current().id())
+                }
+                _ => unreachable!(),
+            }
+        }
+        fn renderer_started(&self) {}
+        fn submit_started(&self) {}
+        fn submit_finished(&self) {}
+    }
+    let (adapter, device, _) = super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let events = Events::default();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    let used = UsedPipelines(
+        UsedPipelines::QUAD
+            | UsedPipelines::INDEXED_GRADIENT
+            | UsedPipelines::SIMPLE_QUAD
+            | UsedPipelines::GLYPH
+            | UsedPipelines::SPRITE
+            | UsedPipelines::EXTERNAL,
+    );
+    for _ in 0..2 {
+        PipelineSet::ensure_used(&mut renderer, target, used, Some(&events));
+        assert_eq!(*events.modules.lock().unwrap(), [current().id(); 5]);
+        let pipelines = events.pipelines.lock().unwrap();
+        assert_eq!(pipelines.len(), 6);
+        let threads: std::collections::HashSet<_> = pipelines.iter().copied().collect();
+        assert!((2..=4).contains(&threads.len()));
+        assert!(!threads.contains(&current().id()));
+    }
+    PipelineSet::ensure_used(
+        &mut renderer,
+        target,
+        UsedPipelines(UsedPipelines::SIMPLE_GLYPH),
+        Some(&events),
+    );
+    assert_eq!(
+        events.pipelines.lock().unwrap().last(),
+        Some(&current().id())
+    );
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn builtin_pipelines_compile_with_dx12_fxc() {
@@ -858,8 +952,7 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
         .with_depth_write(true);
 
     for target in [color_target, depth_target] {
-        let set = PipelineSet::default();
-        set.ensure_used(&renderer, target, UsedPipelines::ALL, None);
+        PipelineSet::ensure_used(&mut renderer, target, UsedPipelines::ALL, None);
         for filtered in [false, true] {
             for mode in [
                 BlendMode::SrcOver,
@@ -879,26 +972,53 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
         renderer.ensure_backdrop_pipelines(
             (target, renderer.isolated_layer_target()),
             None,
-            true,
-            [true, true],
-            [true; 6],
-            true,
+            super::backdrop::BackdropUsage {
+                captures_in_layer: true,
+                coverage: true,
+                scene_layers: [true; 2],
+                scene_masks: [true; 6],
+                filtered_scene_coverage: true,
+            },
         );
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct RenderPipelineSpec<'a> {
     pub(super) label: &'static str,
     pub(super) layout: &'a wgpu::PipelineLayout,
     pub(super) module: &'a wgpu::ShaderModule,
     pub(super) target: PassTargetKey,
-    pub(super) vertex_entry: &'a str,
-    pub(super) fragment_entry: &'a str,
+    pub(super) vertex_entry: &'static str,
+    pub(super) fragment_entry: &'static str,
     pub(super) blend: Option<wgpu::BlendState>,
     pub(super) constants: &'a [(&'a str, f64)],
 }
 
 impl RenderPipelineSpec<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compile_on_worker(
+        self,
+        slot: &mut OnceLock<wgpu::RenderPipeline>,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        observer: super::Observer<'_>,
+    ) {
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        slot.get_or_init(|| self.build(device, cache, observer));
+        let errors = [validation.pop(), memory.pop(), internal.pop()];
+        if errors.into_iter().any(|error| {
+            !matches!(
+                super::registry::poll_validation(error),
+                std::task::Poll::Ready(None)
+            )
+        }) {
+            slot.take();
+        }
+    }
+
     pub(super) fn build(
         self,
         device: &wgpu::Device,
@@ -915,7 +1035,15 @@ impl RenderPipelineSpec<'_> {
             blend,
             constants,
         } = self;
-        let _span = super::prepare_span(observer, crate::PrepareStage::Pipeline);
+        let _span = observer.map(|observer| {
+            observer.pipeline_started(crate::PipelineInfo {
+                label,
+                vertex_entry,
+                fragment_entry,
+                target,
+            });
+            super::PrepareSpan(observer)
+        });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
