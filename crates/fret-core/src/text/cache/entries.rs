@@ -90,12 +90,23 @@ impl<T: SharedPayload> Entries<T> {
     }
 
     pub(super) fn clear(&mut self) {
-        self.items.clear();
-        self.probes.clear();
+        self.items = FxHashMap::default();
+        self.probes = Vec::new();
         self.oldest = None;
         self.newest = None;
         self.bytes = 0;
         self.transient = None;
+    }
+
+    // A page removal may leave a large table behind even after the payload
+    // charge reaches zero. Keep small tables warm through ordinary edits.
+    pub(super) fn reclaim_sparse_storage(&mut self) {
+        if self.items.capacity() >= 1024 && self.items.len() < self.items.capacity() / 4 {
+            self.items.shrink_to_fit();
+        }
+        if self.probes.capacity() >= 1024 && self.probes.len() < self.probes.capacity() / 4 {
+            self.probes.shrink_to_fit();
+        }
     }
 
     pub(super) fn get(&self, key: LayoutKey) -> Option<&T> {

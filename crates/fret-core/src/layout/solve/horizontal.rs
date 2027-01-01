@@ -54,7 +54,6 @@ impl Plan {
             let style = tree.outer_style(child);
             let measured = tree.nodes[child].measured;
             if !style.stable_row_column()
-                || !i.definite_height
                 || tree.nodes[child].parent != Some(node)
                 || tree.flags[child].auto_scroll_axes().contains(&true)
                 || tree.queries.is_host(child)
@@ -69,7 +68,7 @@ impl Plan {
             {
                 return;
             }
-            occupied += i.basis;
+            occupied += i.basis + i.margin;
             grow += i.grow;
         }
         if !grow.is_finite() || grow < 1. {
@@ -135,7 +134,7 @@ impl Plan {
                     return None;
                 }
             }
-            used += i.main;
+            used += i.main + i.margin;
         }
         self.size.width = width;
         let gaps = tree.style(node).gap.width.into_option()? * (children.len() - 1) as f32;

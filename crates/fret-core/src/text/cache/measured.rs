@@ -77,7 +77,7 @@ pub(super) enum SingleLineFit {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Metrics {
-    pub(super) same_lines: Option<(SameLines, MeasuredText)>,
+    pub(super) same_lines: Option<(SameLines, f32, MeasuredText)>,
     // Exact physical constraint when an interval cannot be proved.
     pub(super) definite: Option<(super::WidthKey, MeasuredText)>,
     pub(super) single_line: Option<(SingleLineFit, MeasuredText)>,
@@ -274,7 +274,7 @@ impl Metrics {
                 {
                     return Some(size);
                 }
-                if let Some((range, size)) = self.same_lines
+                if let Some((range, _, size)) = self.same_lines
                     && range.fits(width)
                 {
                     return Some(size);
@@ -289,6 +289,25 @@ impl Metrics {
                 .then_some(size)
             }
         }
+    }
+
+    // A proof already stores the current result. Use the other slot for the
+    // previous width so a resize reversal needs neither a shape nor a reflow.
+    pub(super) fn record_wrap(&mut self, width: f32, size: MeasuredText, range: Option<SameLines>) {
+        if !width.is_finite() || width < 0. {
+            self.definite = Some((physical_width(width), size));
+            return;
+        }
+        let range = range.filter(|r| r.fits(width)).unwrap_or(SameLines {
+            widest: width,
+            max_same_width: width,
+            source_advances: false,
+        });
+        let (_, previous, result) = self
+            .same_lines
+            .replace((range, width, size))
+            .unwrap_or((range, width, size));
+        self.definite = Some((physical_width(previous), result));
     }
 
     pub(super) fn record(&mut self, width: AvailableSpace, scale: f32, size: MeasuredText) {
@@ -468,6 +487,8 @@ impl MeasuredEntry {
         // Reuse spilled text storage when a warmed label changes its value every frame.
         let mut text = previous.map_or_else(SmallVec::new, |entry| entry.text);
         text.clear();
+        // Geometric growth can round one paragraph up to twice its actual size.
+        text.reserve_exact(input.text.len());
         text.extend_from_slice(input.text.as_bytes());
         let payload_bytes = spilled_bytes(&text);
         entries.insert(
@@ -1216,6 +1237,75 @@ mod tests {
         actual.clear();
         assert_eq!(actual.measured.len(), 0);
         assert!(actual.measure_scratch.is_none());
+    }
+
+    #[test]
+    fn unique_wrapping_messages_reuse_widths_and_release_page_storage() {
+        const BUDGET: usize = 8 * 1024 * 1024;
+        let mut tree = UiTree::new();
+        let page = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let rows = (0..3000)
+            .map(|i| {
+                let label = format!("Message {i}: {}", LABEL.repeat(5));
+                let id = tree
+                    .spawn_child(
+                        page,
+                        NodeKind::Text(label.as_str().into()),
+                        NodeStyle::default(),
+                    )
+                    .unwrap();
+                ((tree.id(), id), label)
+            })
+            .collect::<Vec<_>>();
+        let mut cache = cache(BUDGET);
+        cache.bind_tree(&tree, 1.);
+        let style = TextStyle::default();
+        let style = style.resolved(14.);
+        let measure = |cache: &mut TextLayoutCache, width: f32| {
+            let mut height = 0.;
+            for (key, label) in &rows {
+                height += cache
+                    .measure_intrinsic(
+                        *key,
+                        label.as_str(),
+                        style,
+                        AvailableSpace::Definite(width),
+                        1.,
+                    )
+                    .1;
+            }
+            height
+        };
+        let mut expected = [0.; 2];
+        let cold = allocation_counter::measure(|| {
+            expected[0] = measure(&mut cache, 440.);
+            for (key, label) in &rows[..16] {
+                cache.shape_glyph_runs(*key, label.as_str(), style, Some(440.), 1.);
+            }
+            expected[1] = measure(&mut cache, 185.);
+        });
+        // Include transient allocations, retained hash buckets and private Parley
+        // buffers, which the cache's payload estimates cannot observe directly.
+        assert!(cold.bytes_total < 32 * 1024 * 1024, "{cold:?}");
+        assert!(expected[1] > expected[0]);
+        assert_eq!(cache.measured.len(), rows.len());
+        assert!(cache.measured.used_bytes() <= cache.measured.budget());
+        assert!(cache.entries.used_bytes() <= cache.entry_budget());
+        assert!(cold.bytes_current <= BUDGET as i64);
+        let shapes = cache.shape_count();
+        let warm = allocation_counter::measure(|| {
+            assert_eq!(measure(&mut cache, 440.), expected[0]);
+            assert_eq!(measure(&mut cache, 185.), expected[1]);
+        });
+        assert_eq!(cache.shape_count(), shapes);
+        assert_eq!((warm.count_total, warm.bytes_total), (0, 0));
+        assert!(tree.remove_subtree(page));
+        let retired = allocation_counter::measure(|| cache.prune_removed(&tree));
+        assert_eq!(cache.measured.used_bytes(), 0);
+        assert_eq!(cache.entries.used_bytes(), 0);
+        assert!(cold.bytes_current + retired.bytes_current < 2 * 1024 * 1024);
+        cache.clear();
+        assert!(cache.shaper.short_layouts.is_empty());
     }
 
     #[test]

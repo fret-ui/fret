@@ -139,15 +139,14 @@ fn clean_layout_oracle_uses_floating_specs_and_fresh_geometry_in_dependency_orde
             &match_width,
         )
     };
-    let mut request =
-        OpenPresentation::surface(surface, Layer::new(upstream, LayerKind::Persistent));
-    request.floating = Some(upstream_spec(60.));
+    let request = OpenPresentation::surface(surface, Layer::new(upstream, LayerKind::Persistent))
+        .with_floating(upstream_spec(60.));
     let opening = tree.open_presentation(request).unwrap();
-    let mut request = OpenPresentation::surface(surface, Layer::new(dependent, LayerKind::Popover));
-    request.floating = Some(bottom_start_floating(
-        PlacementTarget::Anchor(upstream),
-        &match_width,
-    ));
+    let request = OpenPresentation::surface(surface, Layer::new(dependent, LayerKind::Popover))
+        .with_floating(bottom_start_floating(
+            PlacementTarget::Anchor(upstream),
+            &match_width,
+        ));
     tree.open_presentation(request).unwrap();
 
     let metrics = ViewportMetrics::new([240., 180.]);

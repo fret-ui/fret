@@ -274,6 +274,7 @@ impl ShortLayouts {
             return;
         };
         let remaining = self.payload_budget() - self.used_bytes;
+        let limit = self.entry_limit();
         let Some(line) = self.slots[i].as_mut() else {
             return;
         };
@@ -282,7 +283,7 @@ impl ShortLayouts {
             shape.layout = Arc::clone(layout);
             shape.width = width;
             shape.range = range;
-        } else if admit && layout_bytes(layout) <= remaining {
+        } else if admit && layout_bytes(layout) <= remaining.min(limit.saturating_sub(line.bytes)) {
             let bytes = layout_bytes(layout);
             line.shape = Some(SharedShape {
                 layout: Arc::clone(layout),

@@ -347,7 +347,9 @@ pub(in crate::layout) struct StyleProofs {
 
 impl SolverStyle {
     pub(super) fn stable_row_column(&self) -> bool {
-        self.proofs.zero_margin
+        self.proofs.stable_band_insets
+            && self.margin.left.into_option().is_some()
+            && self.margin.right.into_option().is_some()
             && !self.proofs.dependencies.intersects(
                 super::LayoutFlags::PARENT_WIDTH
                     | super::LayoutFlags::PARENT_HEIGHT

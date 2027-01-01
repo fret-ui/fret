@@ -2238,7 +2238,7 @@ impl TextLayoutCache {
                 self.entries.retain(live);
                 self.placeholders.retain(live);
                 self.measured.retain(live);
-                self.sync_entry_budget();
+                self.finish_pruning();
                 self.trees.retain(|_, input| input.removals.is_live());
             }
             self.entries.discard_transient();
@@ -2286,6 +2286,16 @@ impl TextLayoutCache {
             });
             self.placeholders.retain(live);
             self.measured.retain(live);
+        }
+        self.finish_pruning();
+    }
+
+    fn finish_pruning(&mut self) {
+        self.measured.reclaim_sparse_storage();
+        self.entries.reclaim_sparse_storage();
+        self.placeholders.reclaim_sparse_storage();
+        if self.measured.len() == 0 {
+            self.measure_scratch = None;
         }
         self.sync_entry_budget();
     }
@@ -3297,6 +3307,16 @@ impl TextLayoutCache {
             self.entries.begin(key)
         } else {
             self.entries.discard_transient();
+            // Never publish a short label backed by the previous paragraph's
+            // much larger, retained Parley buffers.
+            if !paragraph
+                && self
+                    .measure_scratch
+                    .as_ref()
+                    .is_some_and(|e| e.layout_bytes > MEASURE_SCRATCH_BUDGET)
+            {
+                self.measure_scratch = None;
+            }
             self.measure_scratch.get_or_insert_with(Default::default)
         };
         let admit_key =
@@ -3334,7 +3354,6 @@ impl TextLayoutCache {
             }
         }
         let size = self.shaper.measure(entry, available_width);
-        metrics.record(available_width, input.scale, size);
         let mut wrapped = None;
         if let AvailableSpace::Definite(width) = available_width
             && entry.numeric.is_none()
@@ -3350,11 +3369,15 @@ impl TextLayoutCache {
                     .map(|probe| (&probe.layout, probe.same_lines))
             };
             if let Some((layout, range)) = layout {
-                if let Some(range) = range {
-                    metrics.same_lines = Some((range, size));
-                }
                 wrapped = Some((layout, key, range));
             }
+            metrics.record_wrap(
+                width * input.scale,
+                size,
+                wrapped.and_then(|(_, _, range)| range),
+            );
+        } else {
+            metrics.record(available_width, input.scale, size);
         }
         if let Some(slot) = home
             && let Some(shared) = self.shaper.short_layouts.measure(slot, input, admit_key)
@@ -3396,8 +3419,15 @@ impl TextLayoutCache {
                 self.sync_entry_budget();
             }
         } else {
-            if entry.estimated_bytes() > MEASURE_SCRATCH_BUDGET - size_of::<CachedTextLayout>() {
+            // Recycle one paragraph's buffers using unused metric capacity. The
+            // live high-water charge is deducted from the paint budget below.
+            let spare = self.measured.budget() - self.measured.used_bytes();
+            let limit = MEASURE_SCRATCH_BUDGET + spare.min(64 * 1024);
+            if entry.estimated_bytes() > limit - size_of::<CachedTextLayout>() {
                 self.measure_scratch = None;
+            } else if entry.layout_bytes > MEASURE_SCRATCH_BUDGET {
+                // Only recycle storage. Shared shapes must pass normal admission.
+                entry.font_rev = None;
             }
             self.sync_entry_budget();
         }
