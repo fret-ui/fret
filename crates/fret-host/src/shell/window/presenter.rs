@@ -129,7 +129,9 @@ impl SurfaceSchedule {
         graphics: &mut Option<impl Sized>,
         now: Instant,
     ) -> Result<Option<T>, HostError> {
-        self.reconfigure_at = None;
+        if graphics.is_none() || result.is_err() {
+            self.reconfigure_at = None;
+        }
         match result {
             Err(error) => {
                 if let Some(message) = error.message().strip_prefix(SCOPED_CONFIGURATION_ERROR) {
@@ -153,6 +155,26 @@ impl SurfaceSchedule {
             }
             result => Ok(result?),
         }
+    }
+
+    fn reconfigure_due(&self, now: Instant) -> bool {
+        self.reconfigure_at.is_some_and(|at| at <= now)
+    }
+
+    pub(super) fn update_surface(
+        &mut self,
+        now: Instant,
+        current: [u32; 2],
+        update: impl FnOnce(bool) -> Result<Option<[u32; 2]>, GpuError>,
+    ) -> Result<Option<[u32; 2]>, GpuError> {
+        let due = self.reconfigure_due(now);
+        let result = update(due);
+        // A coalesced resize or a calibration-only update leaves the same
+        // swapchain in service. It has not satisfied a future recovery request.
+        if due || !matches!(result, Ok(Some(size)) if size == current) {
+            self.reconfigure_at = None;
+        }
+        result
     }
 
     pub(super) fn resize(
@@ -287,11 +309,7 @@ impl NativeWindow {
         gpu: &SharedGpuContext,
         now: Instant,
     ) -> Result<bool, HostError> {
-        let scheduled = self
-            .surface_schedule
-            .reconfigure_at
-            .is_some_and(|at| at <= now);
-        if self.surface_dirty || scheduled {
+        if self.surface_dirty || self.surface_schedule.reconfigure_due(now) {
             let policy = self.swapchain_policy();
             if let Some(graphics) = &mut self.gpu {
                 self.surface_dirty = true;
@@ -302,12 +320,15 @@ impl NativeWindow {
                     self.resize(size, None);
                     return Ok(false);
                 }
-                let result = if self.surface_schedule.reconfigure_at.is_some() {
-                    graphics.reconfigure(gpu, size.into(), policy)
-                } else {
-                    graphics.resize(gpu, size.into(), policy)
-                }
-                .map(|ready| ready.then(|| configured_pixels(size, &graphics.config)));
+                let current = [graphics.config.width, graphics.config.height];
+                let result = self.surface_schedule.update_surface(now, current, |due| {
+                    let ready = if due {
+                        graphics.reconfigure(gpu, size.into(), policy)
+                    } else {
+                        graphics.resize(gpu, size.into(), policy)
+                    }?;
+                    Ok(ready.then(|| configured_pixels(size, &graphics.config)))
+                });
                 let Some(pixels) = self.surface_schedule.finish_configuration(
                     result,
                     &mut self.gpu,

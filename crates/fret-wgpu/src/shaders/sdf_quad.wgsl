@@ -381,7 +381,9 @@ fn fs_shadow(input: FretVertex) -> @location(0) vec4<f32> {
 fn quad_output(faded: vec4<f32>, position: vec2<f32>, gradient: bool) -> vec4<f32> {
     let color = fret_dither_sdr(fret_target_color(faded), position);
     if gradient && color.a >= 0.99999 && (fret_globals.flags & FRET_DITHER_HARDWARE_SRGB) != 0u {
-        let encoded = round(fret_linear_to_srgb(color.rgb) * 255.0) / 255.0;
+        // Saturated sRGB codes are nonnegative. Match the CPU's upward half
+        // thresholds in both transfer segments instead of WGSL ties-to-even.
+        let encoded = floor(fret_linear_to_srgb(color.rgb) * 255.0 + 0.5) / 255.0;
         return vec4<f32>(fret_srgb_to_linear(encoded), color.a);
     }
     return color;
@@ -688,10 +690,11 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
     let has_ring = (flags & RING_FLAG) != 0u;
     if clip == 0.0 && !has_ring { discard; }
     var fill = initial_fill;
+    var gradient = (flags & INDEXED_GRADIENT_FLAG) != 0u;
     if quad.simple_scroll {
         let color = fill * (clip * style.z);
         fret_discard_transparent(color.a);
-        return fret_dither_sdr(fret_target_color(color), input.position.xy);
+        return quad_output(color, input.position.xy, gradient);
     }
     let pattern = (flags >> PATTERN_SHIFT) & 3u;
     if pattern != 0u {
@@ -701,13 +704,14 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
             let kind = (packed >> 6u) & 3u;
             let stop_count = (packed >> 8u) & 15u;
             if kind != 0u {
+                gradient = true;
                 fill = fret_gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
             }
         }
         let pattern_cov = underline_pattern_coverage(pattern, bitcast<u32>(style.x), p, size, pixel_to_local);
         let faded = fill * (pattern_cov * clip * style.z);
         fret_discard_transparent(faded.a);
-        return fret_dither_sdr(fret_target_color(faded), input.position.xy);
+        return quad_output(faded, input.position.xy, gradient);
     }
     let shape = quad_contour(refs.y, flags, half_size, p, pixel_to_local);
     var border = shape.border;
@@ -724,7 +728,6 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
     }
     var inner_weight = inner_coverage;
     var box_weight = coverage;
-    var gradient = false;
     var dash = 1.0;
     var padding_box = false;
     var ring = vec4<f32>(0.0);
@@ -739,8 +742,8 @@ fn quad_color(input: FretVertex, quad: QuadFragment, initial_fill: vec4<f32>) ->
         padding_box = (!dashed || gradient_border) && (packed & PADDING_BOX_CLIP_FLAG) != 0u;
         let kind = (packed >> 6u) & 3u;
         let stop_count = (packed >> 8u) & 15u;
-        gradient = kind != 0u;
-        if gradient {
+        if kind != 0u {
+            gradient = true;
             fill = fret_gradient_fill(base + 2u, kind, stop_count, (packed >> 12u) & 3u, p, size);
         }
         if dashed && coverage > inner_coverage {

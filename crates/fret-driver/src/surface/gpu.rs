@@ -721,24 +721,46 @@ impl SharedGpuContext {
         }))
     }
 
-    /// Installs an application-created cache for subsequent pipeline compilation.
-    /// Returns false without calling the factory if the device lacks pipeline caching.
-    /// Create a fresh cache on the supplied device for each generation. The application
-    /// owns validation of persisted bytes and any backend-specific cache creation.
+    /// Tries to install an optional cache for subsequent pipeline compilation.
+    ///
+    /// Use [WgpuUiRenderer::create_pipeline_cache] on the supplied renderer and create
+    /// a fresh handle on its device. Only reuse compatible serialized bytes across
+    /// rebuilds. Return `None` to decline. The factory runs inside this device's error
+    /// scopes and must not intercept creation errors or return an unvalidated handle
+    /// created outside the callback.
+    ///
+    /// Unsupported devices skip the factory. A declined, invalid or foreign cache
+    /// leaves the previous cache (if any) intact. Device loss is reported separately
+    /// through [DeviceErrorState] for normal recovery.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install_pipeline_cache(
         &mut self,
-        create: impl FnOnce(&wgpu::Adapter, &wgpu::Device) -> wgpu::PipelineCache,
+        create: impl FnOnce(&wgpu::Adapter, &WgpuUiRenderer) -> Option<fret_wgpu::RendererPipelineCache>,
     ) -> bool {
-        let Some(cache) = self
-            .renderer
-            .create_pipeline_cache(|device| create(&self.adapter, device))
-        else {
+        if !self
+            .device
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE)
+        {
             return false;
-        };
-        self.renderer
-            .set_pipeline_cache(Some(cache))
-            .expect("cache was created by this renderer");
-        true
+        }
+        let cache = self.validated_cache_candidate(|| create(&self.adapter, &self.renderer));
+        cache.is_some_and(|cache| self.renderer.set_pipeline_cache(Some(cache)).is_ok())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn validated_cache_candidate<T>(&self, create: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.errors.is_lost() {
+            return None;
+        }
+        let scopes = GpuErrorScopes::new(&self.device);
+        let candidate = create();
+        // wgpu may return a handle even on failure. Resolve even for a declined
+        // candidate so optional cache errors never escape into frame validation.
+        if scopes.resolve().is_some() || self.errors.is_lost() {
+            return None;
+        }
+        candidate
     }
 
     /// Snapshots the attached cache after compilation, when supported by the backend.
@@ -876,6 +898,73 @@ mod error_scope_tests {
         let mut gpu = SharedGpuContext::from_shared(&config).unwrap().unwrap();
         assert!(!gpu.install_pipeline_cache(|_, _| panic!("feature not enabled")));
         assert!(gpu.pipeline_cache_data().is_none());
+    }
+
+    #[test]
+    fn invalid_cache_candidate_does_not_poison_prepare_or_rendering() {
+        use super::super::lifecycle_tests::render_and_readback;
+        use fret_render::{Color, DrawList, Rect};
+
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let features = adapter.features() & wgpu::Features::PIPELINE_CACHE;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        }))
+        .unwrap();
+        let config = SharedGpuConfig::new(instance, adapter, device, queue, Arc::default());
+        let mut gpu = SharedGpuContext::from_shared(&config).unwrap().unwrap();
+        let outer = GpuErrorScopes::new(&gpu.device);
+        // Native cache creation requires unsafe code. Exercise the same publication
+        // gate with a safe wgpu constructor that also returns a handle on validation failure.
+        let device = gpu.device.clone();
+        let invalid = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::empty(),
+                mapped_at_creation: false,
+            })
+        };
+        assert!(gpu.validated_cache_candidate(|| Some(invalid())).is_none());
+        let mut called = false;
+        assert!(!gpu.install_pipeline_cache(|_, _| {
+            called = true;
+            let _ = invalid();
+            None
+        }));
+        assert_eq!(called, !features.is_empty());
+        assert!(gpu.renderer.pipeline_cache().is_none());
+        assert!(outer.resolve().is_none());
+
+        let scopes = GpuErrorScopes::new(&gpu.device);
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0., 0., 4., 4.),
+            Color::WHITE,
+            Default::default(),
+            1.,
+            Default::default(),
+        );
+        let mut pass = gpu.renderer.create_pass_state();
+        let pixels = render_and_readback(&mut gpu, &mut pass, &list);
+        assert_eq!(&pixels[..4], &[255; 4]);
+        assert!(scopes.resolve().is_none());
+        assert!(!gpu.errors.is_lost());
+        assert!(
+            gpu.validated_cache_candidate(|| {
+                gpu.errors.report_loss(
+                    wgpu::DeviceLostReason::Unknown,
+                    "lost during cache creation",
+                );
+                Some(())
+            })
+            .is_none()
+        );
+        assert!(gpu.errors.needs_recovery());
     }
 
     #[test]

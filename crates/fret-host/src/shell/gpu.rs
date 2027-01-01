@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::surface::DeviceWakeSubscription;
 #[cfg(feature = "vello")]
 use fret_render::TextureId;
+use fret_wgpu::{RendererPipelineCache, WgpuUiRenderer};
 
 #[cfg(feature = "vello")]
 pub use crate::surface::VectorFrame;
@@ -160,17 +161,21 @@ fn observe_gpu(
     })))
 }
 
-pub(super) type PipelineCacheFactory = dyn Fn(&wgpu::Adapter, &wgpu::Device) -> wgpu::PipelineCache;
+pub(super) type PipelineCacheFactory =
+    dyn Fn(&wgpu::Adapter, &WgpuUiRenderer) -> Option<RendererPipelineCache>;
 
 impl HostSession {
     /// Opts into a device-local pipeline cache at startup and on every GPU rebuild.
     /// The factory runs on the host thread only for devices with PIPELINE_CACHE enabled.
-    /// Create the cache on the supplied device. Retain a clone to call get_data() after
-    /// compilation or use [SharedGpuContext::pipeline_cache_data] from a GPU callback.
+    /// Call [WgpuUiRenderer::create_pipeline_cache] on the supplied renderer, creating
+    /// a fresh handle on its device, or return None. Never rewrap a previous device's
+    /// handle. Allow creation errors to reach the driver's validation scopes.
+    /// Failed or foreign candidates leave the active cache unchanged. Persist only
+    /// compatible bytes from [SharedGpuContext::pipeline_cache_data] across rebuilds.
     #[must_use]
     pub fn with_pipeline_cache(
         mut self,
-        create: impl Fn(&wgpu::Adapter, &wgpu::Device) -> wgpu::PipelineCache + 'static,
+        create: impl Fn(&wgpu::Adapter, &WgpuUiRenderer) -> Option<RendererPipelineCache> + 'static,
     ) -> Self {
         if let Some(gpu) = &mut self.rendering.gpu {
             gpu.install_pipeline_cache(&create);

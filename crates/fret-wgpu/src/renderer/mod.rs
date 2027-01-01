@@ -957,8 +957,7 @@ pub(super) const MAX_GLYPH_PIN_SCRATCH_CAP: usize = 64;
 
 /// A [`wgpu::PipelineCache`] bound to the [`WgpuUiRenderer`] that created it.
 ///
-/// Created via [`WgpuUiRenderer::create_pipeline_cache`] so cross-device caches cannot
-/// be attached to another renderer.
+/// The renderer checks this wrapper's provenance before installation.
 #[derive(Debug, Clone)]
 pub struct RendererPipelineCache {
     renderer_id: Arc<()>,
@@ -1214,6 +1213,9 @@ impl WgpuUiRenderer {
     /// Returns `None` without calling `create` unless this renderer's device enabled
     /// [`wgpu::Features::PIPELINE_CACHE`]. Callers construct the underlying cache from the
     /// yielded device reference (for example via `unsafe { device.create_pipeline_cache(&desc) }`).
+    /// Always create a fresh handle on that exact device. wgpu exposes no device
+    /// identity on a raw cache, so rewrapping an existing handle defeats the ownership
+    /// check. Resolve creation errors before installation when using this API directly.
     pub fn create_pipeline_cache(
         &self,
         create: impl FnOnce(&wgpu::Device) -> wgpu::PipelineCache,
@@ -1488,6 +1490,23 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Globals, flags), 152);
         assert_eq!(std::mem::offset_of!(Globals, gamma_ratios), 160);
         assert_eq!(std::mem::offset_of!(Globals, glyph_contrast), 176);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn rebuilt_device_rejects_previous_pipeline_cache_provenance() {
+        let previous_owner = {
+            let (adapter, device, _) = noop_device();
+            let renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+            Arc::clone(&renderer.id)
+        };
+        let (adapter, device, _) = noop_device();
+        let replacement = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        assert!(matches!(
+            replacement.check_pipeline_cache_owner(&previous_owner),
+            Err(RenderError::ForeignPipelineCache)
+        ));
+        assert!(replacement.pipeline_cache().is_none());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

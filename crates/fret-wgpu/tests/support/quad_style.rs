@@ -469,6 +469,101 @@ fn preserved_pure_translation_plain_quads_keep_smooth_subpixel_aa_and_batch() {
 }
 
 #[test]
+fn opaque_gradient_half_codes_match_cpu_across_dither_phases() {
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_render::{
+        DamageRegion, GradientRomTemplate, PaintInkRef, PaintTemplateId, PaintThemeContextId,
+        font_resolver,
+    };
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut cpu = CpuUiRenderer::new();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let bounds = Rect::new(0., 0., SIDE as f32, SIDE as f32);
+    // At (0, 0) IGN subtracts half a code in the linear toe. Sample both
+    // sides of the sRGB knee and the nonlinear range at other phases too.
+    for code in [1, 3, 10, 11, 127] {
+        let color = Color::from_srgb8(code, code, code, 255);
+        for indexed in [false, true] {
+            let mut list = DrawList::new();
+            if indexed {
+                let row = list
+                    .paint_payloads_mut()
+                    .resolve_gradient(
+                        PaintTemplateId(0),
+                        PaintThemeContextId(0),
+                        &GradientRomTemplate::new(
+                            0,
+                            2,
+                            0,
+                            0.,
+                            [0.5; 2],
+                            std::array::from_fn(|i| PaintInkRef::new(i as u32)),
+                            [0., 1., 0., 0., 0., 0., 0., 0.],
+                        ),
+                        |_, _| color.to_array(),
+                    )
+                    .unwrap();
+                list.push_gradient_quad(bounds, row, Default::default(), 1., Default::default());
+            } else {
+                let decoration = list.push_decoration(&QuadDecoration::default().with(|d| {
+                    d.gradient = Some(Gradient::Linear {
+                        angle: 0.,
+                        color_space: GradientColorSpace::Linear,
+                        stops: [0., 1.]
+                            .map(|offset| GradientStop { offset, color })
+                            .into_iter()
+                            .collect(),
+                    });
+                }));
+                list.push_quad(
+                    bounds,
+                    Color::TRANSPARENT,
+                    Default::default(),
+                    1.,
+                    QuadPaint::default().with(|p| p.decoration = Some(decoration)),
+                );
+            }
+            renderer
+                .prepare(&mut state, &queue, &list, target, SURFACE)
+                .unwrap();
+            let gpu = render_pixels(
+                &device,
+                &queue,
+                &renderer,
+                &state,
+                [projection()],
+                (target, None),
+            );
+            let mut software = vec![[0_u8; 4]; gpu.len()];
+            cpu.render(
+                &list,
+                CpuTarget::new(
+                    software.as_flattened_mut(),
+                    SIDE,
+                    SIDE,
+                    SIDE as usize * 4,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.,
+                ),
+                DamageRegion::FULL,
+                &font_resolver(|_| None),
+            )
+            .unwrap();
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (11, 17), (73, 51)] {
+                assert_eq!(
+                    at(&gpu, x, y),
+                    at(&software, x, y),
+                    "code {code}, indexed {indexed}, ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
     use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
     use fret_render::{
