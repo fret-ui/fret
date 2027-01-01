@@ -284,7 +284,7 @@ pub(super) fn sanitize_output(output: &mut LayoutOutput) {
     output.baselines.last = output.baselines.last.filter(|value| value.is_finite());
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct ResolvedAxisConstraint {
     pub(super) preferred: Option<f32>,
     min: f32,
@@ -346,6 +346,7 @@ impl ResolvedAxisConstraint {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct BorderBoxConstraints {
     pub(super) axes: [ResolvedAxisConstraint; 2],
 }
@@ -356,17 +357,28 @@ impl BorderBoxConstraints {
         input: LayoutInput,
         calc: impl Fn(CalcHandle, f32) -> f32,
     ) -> Self {
+        style
+            .proofs
+            .constraints
+            .unwrap_or_else(|| Self::derive(style, input.parent_size, calc))
+    }
+
+    pub(super) fn derive(
+        style: &SolverStyle,
+        parent_size: Size<Option<f32>>,
+        calc: impl Fn(CalcHandle, f32) -> f32,
+    ) -> Self {
         let array = |value: Size<Option<f32>>| [value.width, value.height];
-        let preferred = array(style.size().maybe_resolve(input.parent_size, &calc));
-        let min = array(style.min_size().maybe_resolve(input.parent_size, &calc));
-        let max = array(style.max_size().maybe_resolve(input.parent_size, &calc));
+        let preferred = array(style.size().maybe_resolve(parent_size, &calc));
+        let min = array(style.min_size().maybe_resolve(parent_size, &calc));
+        let max = array(style.max_size().maybe_resolve(parent_size, &calc));
         let padding = style
             .padding()
-            .resolve_or_zero(input.parent_size.width, &calc)
+            .resolve_or_zero(parent_size.width, &calc)
             .sum_axes();
         let border = style
             .border()
-            .resolve_or_zero(input.parent_size.width, &calc)
+            .resolve_or_zero(parent_size.width, &calc)
             .sum_axes();
         Self {
             axes: std::array::from_fn(|axis| {

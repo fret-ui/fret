@@ -172,10 +172,14 @@ fn prepare_surface(
     }
     // Consecutive viewport changes consume the same scratch space. Keep it bounded so a
     // one-time large layout does not determine the retained size of a smaller tree.
-    let scratch_capacity = if viewport_changed && previous.is_some() {
+    let scratch_capacity = if tree.links.len() > 16_384 {
+        // Retain one page of work for large remounts, bounded independently of peak size.
+        tree.links.len().next_power_of_two().min(65_536)
+    } else if viewport_changed && previous.is_some() {
         RESIZE_SCRATCH_CAPACITY
     } else {
-        WARM_SCRATCH_CAPACITY
+        // Include ancestors and publication work when an edit spans the dense threshold.
+        WARM_SCRATCH_CAPACITY * 2
     };
     let external = viewport_changed
         || direction_changed
@@ -272,22 +276,29 @@ fn commit_surface_roots(
             surface.dirty_visuals |= work.viewport_changed || work.direction_changed;
         }
     }
-    for &node in layout.pending.keys() {
+    // Paths never cross layout roots. Leave other surfaces' pending bits intact.
+    for &node in &layout.sync_work.order {
         layout.nodes.mark_pending_path(node, false);
     }
-    if scope.all_roots {
+    let map_capacity = if layout.pending.len() >= WARM_SCRATCH_CAPACITY {
+        work.scratch_capacity
+    } else {
+        WARM_SCRATCH_CAPACITY * 2
+    };
+    if scope.all_roots || layout.sync_work.all_in_scope {
         layout.pending.clear();
     } else {
         layout
             .pending
-            .retain(|&node, _| !scope.includes(&layout.nodes, &tree.layers, node));
-        for &node in layout.pending.keys() {
-            layout.nodes.mark_pending_path(node, true);
-        }
+            .retain(|&node, _| !layout.sync_work.includes(node));
     }
-    let warm_cap = WARM_SCRATCH_CAPACITY.max(tree.motion.flips.spec_count());
+    let warm_cap = work.scratch_capacity.max(tree.motion.flips.spec_count());
+    layout.sync_work.recycle(warm_cap);
     layout.stack.shrink_to(warm_cap);
-    layout.pending.shrink_to(warm_cap);
+    // Iterating empty hash buckets costs time even on a one-leaf edit. Retain
+    // bulk space only while the batch itself is large (e.g. consecutive resizes).
+    layout.pending.shrink_to(map_capacity);
+    layout.contents_refresh.shrink_to(map_capacity);
     layout.measures.clear();
     layout.measures.shrink_to(work.scratch_capacity);
     layout.defer_overlay_posts(&tree.layers);

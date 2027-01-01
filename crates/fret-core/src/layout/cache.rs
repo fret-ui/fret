@@ -123,9 +123,15 @@ impl CachedOutput {
     }
 }
 
+// The compact box pool stores only size and overflow. Reject every final
+// that needs a baseline, collapsing margin or traversal-owned OOF data.
+pub(super) fn compact_box_output(input: LayoutInput, output: &LayoutOutput) -> bool {
+    CachedOutput::new(input, output).is_some_and(|cached| cached.baselines == Baselines::NONE)
+}
+
 /// Independent axes and cell track choices are inputs to descendant layout,
 /// even when the solver's numeric constraints happen to be identical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct SupplyKey(u8);
 
 impl SupplyKey {

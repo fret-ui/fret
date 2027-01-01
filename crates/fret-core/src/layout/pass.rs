@@ -34,6 +34,7 @@ impl Drop for LayoutPassGuard<'_> {
         // A leaf callback can unwind after the base geometry has been published.
         // Schedule a fresh solve even if that publication already drained pending work.
         layout.resume_overlay_posts(None);
+        layout.sync_work.recycle(WARM_SCRATCH_CAPACITY);
         layout.measures.clear();
         layout.surface_mut(self.scope).viewport = None;
         if self.scope.all_roots {

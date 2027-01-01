@@ -41,6 +41,7 @@ impl Features {
     pub(super) const TYPOGRAPHY: u16 = 1024;
     pub(super) const TEXT_LEAF: u16 = 2048;
     pub(super) const DIRECTION: u16 = 4096;
+    pub(super) const CONTROL: u16 = 8192;
     const PUBLISHED: u16 = Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF;
 
     pub(super) fn published(self) -> u16 {
@@ -59,6 +60,9 @@ impl Features {
                 PropKey::Builtin(Disabled | ReadOnly | Readonly | Selected | Checked) => {
                     Self::DISABLED
                 }
+                PropKey::Builtin(
+                    Key | ItemKey | Value | TabIndex | Focusable | FocusMode | Selectable,
+                ) => Self::CONTROL,
                 PropKey::Builtin(AriaInvalid | A11yInvalid) => Self::INVALID,
                 PropKey::Builtin(Direction) => Self::DIRECTION,
                 PropKey::Builtin(HudScale) => Self::HUD_SCALE,
@@ -847,16 +851,187 @@ fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
     environment.and_then(|environment| environment.reduced_motion)
 }
 
-// Row parameters leave together. Path subscriptions keep stable ordinals, so
-// their targets can also be unlinked in place without duplicating fan-out.
-struct RetiringEdges<'a> {
-    parameters: &'a mut FxHashMap<(usize, u16), Edges>,
-    subscription: Option<&'a Subscription>,
-    paths: &'a mut [Edges],
+// Capture the deduplicated forward edges once, before paths become subscription
+// ordinals. Ordinals can move on swap_remove, so owners always retain PathId.
+// Keep the two directions of each registration in the same declaration.
+macro_rules! registrations {
+    (lists { $($list:ident: $flag:ident),* } maps { $($map:ident: $source:ident($key:ty)),* }) => {
+        #[derive(Clone, Copy)]
+        enum Source {
+            $($flag,)*
+            $($source($key),)*
+            Path(PathId),
+            Direction(NodeId),
+            Unit(usize),
+            Token(Address, Address, Option<usize>),
+        }
+
+        impl Registrations {
+            fn index(&mut self, readers: &Readers) {
+                $(for &target in &readers.$list {
+                    self.edges.push(target, Source::$flag);
+                })*
+                $(for (&key, edges) in &readers.$map {
+                    for &target in edges {
+                        self.edges.push(target, Source::$source(key));
+                    }
+                })*
+                for (&path, edges) in &readers.paths {
+                    for &target in edges { self.edges.push(target, Source::Path(path)); }
+                }
+                for (&id, edges) in &readers.direction {
+                    for &target in edges { self.edges.push(target, Source::Direction(id)); }
+                }
+                for (unit, edges) in readers.units.iter().enumerate() {
+                    for &target in edges {
+                        self.edges.push(target, Source::Unit(unit));
+                    }
+                }
+                for (&key, edges) in &readers.token_readers {
+                    for &TokenReader { original, scope, target } in edges {
+                        self.edges.push(target, Source::Token(key, original, scope));
+                    }
+                }
+            }
+        }
+
+        impl Invalidation {
+            fn unlink_target(&mut self, mount: &MountedBundle, tree: &UiTree, store: &mut DataStore, target: Target) {
+                self.readers.keyed.targets.remove(&target);
+                self.readers.keyed.unseeded.remove(target);
+                let mut cursor = self.registrations.edges.heads.remove(&target);
+                while let Some(source) = self.registrations.edges.pop(&mut cursor) {
+                    #[cfg(test)]
+                    { self.registrations.released += 1; }
+                    match source {
+                        Source::Path(path) => {
+                            if let Some(i) = self.subscription.as_ref().and_then(|s| s.index(path)) {
+                                self.path_readers[i].remove(target);
+                                if self.path_readers[i].is_empty() {
+                                    self.remove_unused_path(mount, store, path);
+                                }
+                            }
+                        }
+                        Source::Direction(id) => {
+                            if remove_edge(&mut self.readers.direction, id, target) {
+                                self.direction.remove(tree, id);
+                            }
+                        }
+                        Source::Unit(i) => self.readers.units[i].remove(target),
+                        Source::Token(key, original, scope) => {
+                            remove_edge(&mut self.readers.token_readers, key, TokenReader { original, scope, target });
+                        }
+                        $(Source::$flag => self.readers.$list.remove(target),)*
+                        $(Source::$source(key) => { remove_edge(&mut self.readers.$map, key, target); })*
+                    }
+                }
+            }
+        }
+    }
+}
+
+registrations! {
+    lists {
+        contrast_preference: Contrast, motion_preference: Motion,
+        transparency_preference: Transparency, surface_motion: SurfaceMotion,
+        tokens: Tokens, locale: Locale, prompts: Prompts, materials: Materials, handles: Handles
+    }
+    maps {
+        outputs: Output(usize), token_units: TokenUnit((Address, Option<usize>)),
+        environment_tokens: Environment(Address), theme: Theme(usize), scale: Scale(usize),
+        layout: Layout(usize), pseudo: Pseudo(NodeId), editor_readers: Editor(NodeId),
+        parameters: Parameter((usize, u16))
+    }
+}
+
+fn remove_edge<K: Copy + Eq + std::hash::Hash, T: Copy + Eq + std::hash::Hash>(
+    map: &mut FxHashMap<K, EdgeSet<T>>,
+    key: K,
+    value: T,
+) -> bool {
+    if let Some(edges) = map.get_mut(&key) {
+        edges.remove(value);
+        if edges.is_empty() {
+            map.remove(&key);
+            return true;
+        }
+    }
+    false
+}
+
+// Empty owners cost no storage. Vacant slots form a second intrusive list,
+// keeping the arena bounded by peak simultaneous fan-out across row churn.
+#[derive(Default)]
+struct Registrations {
+    edges: OwnedSlots<Target, Source>,
+    values: OwnedSlots<usize, usize>,
+    controls: OwnedSlots<NodeId, (PathId, smol_str::SmolStr)>,
+    #[cfg(test)]
+    released: usize,
+}
+
+struct OwnedSlots<K, V> {
+    heads: FxHashMap<K, u32>,
+    slots: Vec<(Option<V>, Option<u32>)>,
+    vacant: Option<u32>,
+}
+
+impl<K, V> Default for OwnedSlots<K, V> {
+    fn default() -> Self {
+        Self {
+            heads: FxHashMap::default(),
+            slots: Vec::new(),
+            vacant: None,
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V> OwnedSlots<K, V> {
+    fn push(&mut self, key: K, value: V) {
+        let index = if let Some(i) = self.vacant {
+            self.vacant = self.slots[i as usize].1;
+            i
+        } else {
+            assert!(
+                u32::try_from(self.slots.len()).is_ok(),
+                "registration slot overflow"
+            );
+            self.slots.push((None, None));
+            (self.slots.len() - 1) as u32
+        };
+        self.slots[index as usize] = (Some(value), self.heads.insert(key, index));
+    }
+
+    fn pop(&mut self, cursor: &mut Option<u32>) -> Option<V> {
+        let index = cursor.take()?;
+        let (value, next) = &mut self.slots[index as usize];
+        *cursor = std::mem::replace(next, self.vacant.replace(index));
+        value.take()
+    }
+}
+
+impl Registrations {
+    fn value(&mut self, index: usize, step: ports::ValueStep) {
+        if let Some(frame) = step.target.0 {
+            self.values.push(frame, index);
+        }
+    }
+
+    fn controls(&mut self, readers: &FxHashMap<PathId, BTreeSet<(NodeId, smol_str::SmolStr)>>) {
+        for (&path, bindings) in readers {
+            for (node, key) in bindings {
+                self.controls.push(*node, (path, key.clone()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LINKED_PROPERTIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct Link<'a> {
-    retiring: Option<RetiringEdges<'a>>,
     store: Option<&'a DataStore>,
     mount: &'a MountedBundle,
     tree: Option<&'a UiTree>,
@@ -936,6 +1111,8 @@ impl Link<'_> {
             for guard in &node.gates {
                 self.dag(guard.dag, Some(guard.instance), scope, target);
             }
+            #[cfg(test)]
+            LINKED_PROPERTIES.set(LINKED_PROPERTIES.get() + node.props.len());
             for prop in &node.props {
                 for guard in &prop.guards {
                     self.dag(guard.dag, Some(guard.instance), scope, target);
@@ -1195,16 +1372,7 @@ impl Link<'_> {
 
     fn path(&mut self, path: Option<PathId>, target: Target) {
         if let Some(path) = path {
-            if let Some(retiring) = &mut self.retiring {
-                if let Some(index) = retiring.subscription.and_then(|s| s.index(path)) {
-                    retiring.paths[index].remove(target);
-                    if retiring.paths[index].is_empty() {
-                        self.readers.paths.entry(path).or_default();
-                    }
-                }
-            } else {
-                push(self.readers.paths.entry(path).or_default(), target);
-            }
+            push(self.readers.paths.entry(path).or_default(), target);
         }
     }
 
@@ -1799,18 +1967,7 @@ impl Link<'_> {
                             )
                         {
                             let key = (owner, source.a);
-                            if frame == Some(owner)
-                                && let Some(retiring) = &mut self.retiring
-                            {
-                                if let Some(edges) = retiring.parameters.get_mut(&key) {
-                                    edges.remove(target);
-                                    if edges.is_empty() {
-                                        retiring.parameters.remove(&key);
-                                    }
-                                }
-                            } else {
-                                push(self.readers.parameters.entry(key).or_default(), target);
-                            }
+                            push(self.readers.parameters.entry(key).or_default(), target);
                         }
                     }
                     _ => {}
@@ -2171,7 +2328,6 @@ impl BranchInputs {
         virtual_rows: &mut BTreeSet<usize>,
     ) -> Self {
         let mut link = Link {
-            retiring: None,
             mount,
             store: Some(store),
             tree: Some(tree),
@@ -2698,6 +2854,7 @@ pub(super) struct Invalidation {
     vacant_values: Vec<usize>,
     slots: FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
+    registrations: Registrations,
     // Only mounts that patch keyed membership need a temporary dependency walk.
     edge_scratch: Option<Box<Readers>>,
     path_readers: Vec<Edges>,
@@ -2748,7 +2905,6 @@ impl AdmissionInputs {
         slots: &'a FxHashMap<ports::ProbeSlot, usize>,
     ) -> Link<'a> {
         Link {
-            retiring: None,
             mount,
             store: None,
             tree: None,
@@ -3039,30 +3195,52 @@ impl Invalidation {
         let i = self.slots[&(Some(frame), OP_LOAD_PARAM, slot)];
         std::ptr::from_ref(&self.steps[i])
     }
-    pub(super) fn patch_values(
+    pub(super) fn unlink_frames(
         &mut self,
         mount: &mut MountedBundle,
         tree: &UiTree,
         store: &mut DataStore,
         frames: impl Iterator<Item = usize>,
-        add: bool,
+    ) {
+        for frame in frames {
+            self.readers.keyed.rows.remove(&frame);
+            let mut indices = self.registrations.values.heads.remove(&frame);
+            while let Some(index) = self.registrations.values.pop(&mut indices) {
+                let step = self.steps[index];
+                mount
+                    .bundle
+                    .port_schedule
+                    .patch_steps(std::slice::from_ref(&step), false);
+                self.unlink_target(mount, tree, store, Target::value(index));
+                self.slots.remove(&step.target);
+                self.readers.outputs.remove(&index);
+                self.work.values.remove(index);
+                self.steps.remove(&mut self.vacant_values, index);
+            }
+        }
+    }
+
+    pub(super) fn link_frames(
+        &mut self,
+        mount: &mut MountedBundle,
+        tree: &UiTree,
+        store: &mut DataStore,
+        frames: impl Iterator<Item = usize>,
     ) {
         let values: SmallVec<[_; 8]> = frames.flat_map(|i| mount.frame_steps(i)).collect();
         if values.is_empty() {
             return;
         }
-        mount.bundle.port_schedule.patch_steps(&values, add);
-        if add {
-            let first = self.vacant_values.len().saturating_sub(values.len());
-            self.vacant_values[first..].sort_unstable_by(|a, b| b.cmp(a));
-            for &step in &values {
-                let index = self.steps.insert(&mut self.vacant_values, step);
-                self.slots.insert(step.target, index);
-            }
-            self.work.values.grow(self.steps.len());
+        mount.bundle.port_schedule.patch_steps(&values, true);
+        let first = self.vacant_values.len().saturating_sub(values.len());
+        self.vacant_values[first..].sort_unstable_by(|a, b| b.cmp(a));
+        for &step in &values {
+            let index = self.steps.insert(&mut self.vacant_values, step);
+            self.slots.insert(step.target, index);
+            self.registrations.value(index, step);
         }
+        self.work.values.grow(self.steps.len());
         let mut link = Link {
-            retiring: None,
             mount,
             tree: Some(tree),
             store: None,
@@ -3075,49 +3253,15 @@ impl Invalidation {
             link.value_edges(step, Target::value(i));
         }
         let delta = link.readers;
-        if add {
-            self.ensure_paths(store, &delta);
-            if !delta.locale.is_empty() && self.locale.is_none() {
-                self.locale = Some(LocaleKey::sample(store));
-            }
-            self.direction.add(
-                tree,
-                delta
-                    .direction
-                    .keys()
-                    .copied()
-                    .filter(|id| !self.readers.direction.contains_key(id)),
-            );
-        } else {
-            for (&id, removed) in &delta.direction {
-                if self
-                    .readers
-                    .direction
-                    .get(&id)
-                    .is_some_and(|live| live.len() == removed.len())
-                {
-                    self.direction.remove(tree, id);
-                }
-            }
-        }
-        self.patch_edges(mount, store, delta, add);
+        self.link_readers(tree, store, delta);
         for step in values {
-            let Some(frame) = step.target.0 else {
-                continue;
-            };
-            if add {
-                let index = self.slots[&step.target];
-                let target = Target::value(index);
-                if self.readers.keyed.targets.contains_key(&target) {
-                    KeyedReaders::index_target(&mut self.readers.keyed.rows, mount, frame, target);
-                }
-                self.work.values.insert(index);
-            } else if let Some(index) = self.slots.remove(&step.target) {
-                self.readers.keyed.rows.remove(&frame);
-                self.readers.outputs.remove(&index);
-                self.work.values.remove(index);
-                self.steps.remove(&mut self.vacant_values, index);
+            let Some(frame) = step.target.0 else { continue };
+            let index = self.slots[&step.target];
+            let target = Target::value(index);
+            if self.readers.keyed.targets.contains_key(&target) {
+                KeyedReaders::index_target(&mut self.readers.keyed.rows, mount, frame, target);
             }
+            self.work.values.insert(index);
         }
     }
 
@@ -3130,7 +3274,6 @@ impl Invalidation {
         add: bool,
     ) {
         let mut link = Link {
-            retiring: None,
             mount,
             store: add.then_some(store),
             tree: Some(tree),
@@ -3283,23 +3426,11 @@ impl Invalidation {
         {
             self.work.queries.grow(mount.bundle.nodes.len());
         }
-        let delta = self.node_edges(mount, tree, indices, false);
-        if !delta.locale.is_empty() && self.locale.is_none() {
-            self.locale = Some(LocaleKey::sample(store));
-        }
+        let delta = self.node_edges(mount, tree, indices);
         for &node in delta.pseudo.keys() {
             Self::watch_node(tree, node);
         }
-        self.direction.add(
-            tree,
-            delta
-                .direction
-                .keys()
-                .copied()
-                .filter(|id| !self.readers.direction.contains_key(id)),
-        );
-        self.ensure_paths(store, &delta);
-        self.patch_edges(mount, store, delta, true);
+        self.link_readers(tree, store, delta);
         for &i in indices {
             let frame = mount.bundle.nodes[i].instance;
             let keyed = &mut self.readers.keyed;
@@ -3340,28 +3471,30 @@ impl Invalidation {
         store: &mut DataStore,
         indices: &[usize],
     ) {
-        let delta = self.node_edges(mount, tree, indices, true);
-        for (&id, removed) in &delta.direction {
-            if self
-                .readers
-                .direction
-                .get(&id)
-                .is_some_and(|edges| edges.len() == removed.len())
-            {
-                self.direction.remove(tree, id);
-            }
-        }
-        self.patch_edges(mount, store, delta, false);
-        let missing = &mut self
-            .removals
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .missing;
         for &i in indices {
+            self.unlink_target(mount, tree, store, Target::node(i));
+            self.unlink_target(mount, tree, store, Target::query(i));
+            self.readers.direction_writers.remove(&i);
+            let node = &mount.bundle.nodes[i];
+            for &part in &node.parts {
+                remove_edge(&mut self.part_nodes, part, i as u32);
+            }
+            let mut bindings = self.registrations.controls.heads.remove(&node.node);
+            while let Some((path, key)) = self.registrations.controls.pop(&mut bindings) {
+                if let Some(readers) = self.control_readers.get_mut(&path) {
+                    readers.remove(&(node.node, key));
+                    if readers.is_empty() {
+                        self.control_readers.remove(&path);
+                    }
+                }
+            }
+            self.removals
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .missing
+                .remove(&i);
             self.work.nodes.remove(i);
             self.work.queries.remove(i);
-            missing.remove(&i);
-            let node = &mount.bundle.nodes[i];
             if node.features.has(Features::FOCUS_REQUEST) {
                 self.effects.focus_queue.remove(i);
                 if let Some((_, _, edges)) = self.effects.seat_inputs.get_mut(&mount.site_seat(i)) {
@@ -3381,26 +3514,13 @@ impl Invalidation {
                         keyed.rows.remove(&frame);
                     }
                 }
-                keyed.unseeded.remove(target);
             }
         }
     }
 
-    // Replay the static dependency walk only for changed sites. No store means
-    // no speculative VM sample. The live projection seeds new keyed watches.
-    fn node_edges(
-        &mut self,
-        mount: &MountedBundle,
-        tree: &UiTree,
-        indices: &[usize],
-        retiring: bool,
-    ) -> Readers {
+    // Link entering sites only. The live projection seeds new keyed watches.
+    fn node_edges(&mut self, mount: &MountedBundle, tree: &UiTree, indices: &[usize]) -> Readers {
         let mut link = Link {
-            retiring: retiring.then_some(RetiringEdges {
-                parameters: &mut self.readers.parameters,
-                subscription: self.subscription.as_ref(),
-                paths: &mut self.path_readers,
-            }),
             mount,
             tree: Some(tree),
             store: None,
@@ -3414,26 +3534,14 @@ impl Invalidation {
             link.mod_parts(&parts);
             for (key, delta) in parts {
                 let sites = self.part_nodes.entry(key).or_default();
-                sites.patch(&delta, !retiring);
-                if sites.is_empty() {
-                    self.part_nodes.remove(&key);
-                }
+                sites.patch(&delta, true);
             }
         }
-        for (path, delta) in
-            mount.control_binding_readers(indices.iter().map(|&i| &mount.bundle.nodes[i]))
-        {
-            let readers = self.control_readers.entry(path).or_default();
-            if retiring {
-                for reader in delta {
-                    readers.remove(&reader);
-                }
-                if readers.is_empty() {
-                    self.control_readers.remove(&path);
-                }
-            } else {
-                readers.extend(delta);
-            }
+        let controls =
+            mount.control_binding_readers(indices.iter().map(|&i| &mount.bundle.nodes[i]));
+        self.registrations.controls(&controls);
+        for (path, delta) in controls {
+            self.control_readers.entry(path).or_default().extend(delta);
         }
         link.readers
     }
@@ -3475,22 +3583,26 @@ impl Invalidation {
         }
     }
 
-    fn patch_edges(
-        &mut self,
-        mount: &MountedBundle,
-        store: &mut DataStore,
-        mut delta: Readers,
-        add: bool,
-    ) {
+    fn link_readers(&mut self, tree: &UiTree, store: &mut DataStore, mut delta: Readers) {
+        self.ensure_paths(store, &delta);
+        if !delta.locale.is_empty() && self.locale.is_none() {
+            self.locale = Some(LocaleKey::sample(store));
+        }
+        self.direction.add(
+            tree,
+            delta
+                .direction
+                .keys()
+                .copied()
+                .filter(|id| !self.readers.direction.contains_key(id)),
+        );
+        self.registrations.index(&delta);
         for (path, edges) in delta.paths.drain() {
             if let Some(i) = self.subscription.as_ref().and_then(|s| s.index(path)) {
-                self.path_readers[i].patch(&edges, add);
-                if !add && self.path_readers[i].is_empty() {
-                    self.remove_unused_path(mount, store, path);
-                }
+                self.path_readers[i].patch(&edges, true);
             }
         }
-        self.readers.patch(&mut delta, add);
+        self.readers.patch(&mut delta, true);
         if let Some(scratch) = &mut self.edge_scratch {
             **scratch = delta;
         }
@@ -3514,7 +3626,6 @@ impl Invalidation {
             .map(|(index, step)| (step.target, index))
             .collect();
         let mut link = Link {
-            retiring: None,
             mount,
             store: Some(store),
             tree: Some(tree),
@@ -3596,6 +3707,15 @@ impl Invalidation {
         let portal_projection =
             portals.map(|link| AdmissionInputs::finish(link, &steps, &mut virtual_rows));
         let mut readers = link.readers;
+        let mut registrations = Registrations::default();
+        // Fixed images release the whole graph at once. Only structural scopes
+        // can retire an individual node or frame from this graph.
+        if !mount.bundle.scopes.is_empty() {
+            registrations.index(&readers);
+            for (index, &step) in steps.indexed() {
+                registrations.value(index, step);
+            }
+        }
         readers.keyed.index_rows(mount, &steps);
         for admission in [&sandbox_projection, &portal_projection]
             .into_iter()
@@ -3641,6 +3761,9 @@ impl Invalidation {
         // Some targets allocate their OS lock on first use.
         drop(removals.lock().unwrap_or_else(PoisonError::into_inner));
         let control_readers = mount.control_binding_readers(mount.bundle.nodes.iter());
+        if !mount.bundle.scopes.is_empty() {
+            registrations.controls(&control_readers);
+        }
         let control_capacity = control_readers.len();
         let invalidation = Self {
             work: Work {
@@ -3656,6 +3779,7 @@ impl Invalidation {
             vacant_values: Vec::new(),
             slots,
             readers,
+            registrations,
             edge_scratch: None,
             path_readers,
             subscription,
@@ -4429,7 +4553,6 @@ impl Invalidation {
                 if let Some(keyed_watches) = keyed.targets.get_mut(&target) {
                     keyed_watches.clear();
                 }
-                keyed.unseeded.remove(target);
                 if active {
                     self.work.mark(target);
                 }
@@ -4912,6 +5035,159 @@ mod scoped_removal_tests {
             )
             .unwrap();
         (tree, store, mount)
+    }
+
+    #[test]
+    fn scoped_parameters_and_control_bindings_reuse_overflow_slots() {
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly shown: Bool
+extern readonly left: Bool
+extern readonly right: Bool
+component Panel(a: Bool, b: Bool, c: Bool, d: Bool) {
+    row(disabled: a || b || c || d) { text("content") }
+}
+export component Main() { col { if shown { Panel(a: left, b: right, c: left, d: right) } } }
+"#,
+            &[
+                ("shown", true.into()),
+                ("left", false.into()),
+                ("right", true.into()),
+            ],
+        );
+        let shown = store.path("shown");
+        let sizes = |mount: &MountedBundle| {
+            let regs = &graph(mount).registrations;
+            (regs.values.slots.len(), regs.controls.slots.len())
+        };
+        let peak = sizes(&mount);
+        assert!(peak.0 >= 4 && peak.1 >= 2, "{peak:?}");
+        for _ in 0..32 {
+            assert!(store.set(shown, false.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(graph(&mount).registrations.values.heads.is_empty());
+            assert!(graph(&mount).registrations.controls.heads.is_empty());
+            assert!(store.set(shown, true.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(sizes(&mount), peak);
+        }
+        let mut regs = Registrations::default();
+        let id = mount.root();
+        let mut cycle = || {
+            for slot in 0..8 {
+                regs.values.push(0, slot);
+                regs.controls.push(id, (shown, "disabled".into()));
+            }
+            let mut values = regs.values.heads.remove(&0);
+            let mut bindings = regs.controls.heads.remove(&id);
+            for slot in (0..8).rev() {
+                assert_eq!(regs.values.pop(&mut values), Some(slot));
+                assert_eq!(
+                    regs.controls.pop(&mut bindings),
+                    Some((shown, "disabled".into()))
+                );
+            }
+            assert_eq!((values, bindings), (None, None));
+        };
+        cycle();
+        let stats = allocation_counter::measure(|| {
+            for _ in 0..128 {
+                cycle();
+            }
+        });
+        assert_eq!(stats.bytes_total, 0, "{stats:?}");
+    }
+
+    #[test]
+    fn reused_node_slots_do_not_inherit_the_previous_branch_reader() {
+        let (mut tree, mut store, mut mount) = scene(
+            r#"@fret(1)
+extern readonly shown: Bool
+extern readonly first: String
+extern readonly second: String
+export component Main() { col { if shown { text &a(first) } else { text &b(second) } } }
+"#,
+            &[
+                ("shown", true.into()),
+                ("first", "first".into()),
+                ("second", "second".into()),
+            ],
+        );
+        let [shown, first, second] = ["shown", "first", "second"].map(|name| store.path(name));
+        let slot = mount.node_index(mount.named_node("a").unwrap()).unwrap();
+        for flag in [false, true].into_iter().cycle().take(32) {
+            assert!(store.set(shown, flag.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let (name, active, retired) = if flag {
+                ("a", first, second)
+            } else {
+                ("b", second, first)
+            };
+            let node = mount.named_node(name).unwrap();
+            assert_eq!(mount.node_index(node), Some(slot));
+            assert!(mount.reads_path(active));
+            assert!(!mount.reads_path(retired));
+            assert!(!store.bundle_changes.has_readers(retired));
+            let graph = graph(&mount);
+            let ordinal = graph.subscription.as_ref().unwrap().index(active).unwrap();
+            assert_eq!(&*graph.path_readers[ordinal], &[Target::node(slot)]);
+        }
+    }
+
+    #[test]
+    fn keyed_retirement_unlinks_only_registered_edges_and_recycles_slots() {
+        use crate::UiValue;
+        let items = |n: i64| UiValue::from((0..n).map(UiValue::I64).collect::<Vec<_>>());
+        for (count, rounds) in [(3000, 1), (100, 101)] {
+            let (mut tree, mut store, mut mount) = scene(
+                r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly label: String
+component Item(value: Int) {
+    row(w: 40px, h: 16px, gap: 1px) { text(f"{value} {label}"); frame(w: 4px, h: 4px) }
+}
+export component Main() { col { text &persistent(label); for item in items key item { Item(value: item) } } }
+"#,
+                &[("items", items(count)), ("label", "start".into())],
+            );
+            let path = store.path("items");
+            let label = store.path("label");
+            let persistent = mount.named_node("persistent").unwrap();
+            let cardinality = |mount: &MountedBundle| {
+                let graph = graph(mount);
+                (
+                    graph.registrations.edges.slots.len(),
+                    graph.registrations.edges.heads.len(),
+                    graph.registrations.values.heads.len(),
+                    graph.path_readers.len(),
+                )
+            };
+            let peak = cardinality(&mount);
+            assert!(peak.0 >= count as usize);
+            let kept = count * 6 / 100;
+            for cycle in 0..rounds {
+                let prior = graph(&mount).registrations.released;
+                LINKED_PROPERTIES.set(0);
+                assert!(store.set(path, items(kept)));
+                let next = format!("sample {cycle}");
+                assert!(store.set(label, next.as_str().into()));
+                mount.flush(&mut tree, &mut store).unwrap();
+                assert_eq!(LINKED_PROPERTIES.get(), 0);
+                let released = graph(&mount).registrations.released - prior;
+                assert_eq!(
+                    released,
+                    (peak.0 - 1) / count as usize * (count - kept) as usize
+                );
+                assert!(released > 0);
+                assert_eq!(tree.text_content(persistent).unwrap().as_str(), next);
+                assert_eq!(graph(&mount).steps.live_len(), kept as usize);
+                assert!(store.set(path, items(count)));
+                mount.flush(&mut tree, &mut store).unwrap();
+                assert_eq!(cardinality(&mount), peak);
+                assert!(graph(&mount).registrations.edges.vacant.is_none());
+                assert!(LINKED_PROPERTIES.get() > 0);
+            }
+        }
     }
 
     #[test]

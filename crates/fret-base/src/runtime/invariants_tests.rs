@@ -1025,3 +1025,110 @@ export component Main() { col @input_seat(.hud) { base_button &submit } }
     assert!(base.state(submit).is_none());
     assert!(base.active.pending_bindings.is_empty());
 }
+
+#[test]
+fn undrained_native_editor_retirement_releases_only_its_own_read_only_nodes() {
+    let module = parse_blueprint(
+        r#"@fret(1)
+export component Main() { text_input &editor(readonly: true) }
+"#,
+    )
+    .unwrap()
+    .compile(CONTROL_TAGS)
+    .unwrap();
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let attach = |base: &mut BaseRuntime, tree: &mut UiTree, store: &mut DataStore| {
+        let mount = module
+            .mount(
+                tree,
+                store,
+                "Main",
+                MountOptions::default().with(|o| o.track_changes = true),
+            )
+            .unwrap();
+        base.attach(tree, store, &mount).unwrap();
+        let editor = mount.named_node("editor").unwrap();
+        assert!(base.index.authored_read_only.contains(&editor));
+        (mount, editor)
+    };
+    let (mut survivor, live) = attach(&mut base, &mut tree, &mut store);
+    for _ in 0..32 {
+        let (mut mount, editor) = attach(&mut base, &mut tree, &mut store);
+        base.unmount(&mut tree, &mut store, &mut mount);
+        assert!(!base.index.authored_read_only.contains(&editor));
+        assert!(base.index.authored_read_only.contains(&live));
+        assert_eq!(base.index.authored_read_only.by_mount.len(), 1);
+    }
+    base.unmount(&mut tree, &mut store, &mut survivor);
+    assert!(base.index.authored_read_only.is_empty());
+    assert!(base.index.authored_read_only.by_mount.is_empty());
+}
+
+#[test]
+fn public_attachment_snapshot_is_independent_of_controller_spawns() {
+    let module = parse_blueprint(r#"@fret(1)
+extern readonly shown: Bool
+export component Main() { col { base_button &fixed(disabled: shown); if shown { base_button &new_button } } }
+"#).unwrap().compile(CONTROL_TAGS).unwrap();
+    for (edit, reattach) in [(false, false), (true, false), (true, true)] {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mut mount = module
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions::default().with(|o| o.track_changes = true),
+            )
+            .unwrap();
+        base.attach(&mut tree, &mut store, &mount).unwrap();
+        let prior = if reattach {
+            mount.take_delta(&mut store).spawned
+        } else {
+            Vec::new()
+        };
+        if edit {
+            assert!(store.set(shown, true.into()));
+        }
+        if reattach {
+            mount.flush(&mut tree, &mut store).unwrap();
+            base.attach(&mut tree, &mut store, &mount).unwrap();
+        }
+        base.scratch.reconciled_spawns = 0;
+        let mut deliveries = 0;
+        base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, owner, delta| {
+            let mut expected: Vec<_> = owner
+                .live_nodes()
+                .filter(|node| !prior.contains(node))
+                .collect();
+            expected.sort_unstable();
+            assert!(!expected.is_empty());
+            assert_eq!(delta.spawned, expected);
+            assert!(
+                !delta
+                    .props_changed
+                    .iter()
+                    .any(|node| delta.spawned.contains(node))
+            );
+            deliveries += 1;
+        })
+        .unwrap();
+        assert_eq!(deliveries, 1);
+        assert_eq!(
+            base.scratch.reconciled_spawns,
+            usize::from(edit && !reattach)
+        );
+        if edit {
+            assert!(
+                base.control(mount.named_node("new_button").unwrap())
+                    .is_some()
+            );
+        }
+        base.flush_with_mount_deltas(&mut tree, &mut store, &mut mount, |_, _, _, delta| {
+            panic!("replayed {delta:?}")
+        })
+        .unwrap();
+    }
+}

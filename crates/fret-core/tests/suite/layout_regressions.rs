@@ -496,6 +496,52 @@ fn equal_leaf_measurements_skip_the_enclosing_layout_pass() {
 }
 
 #[test]
+fn equal_percent_width_leaf_probe_skips_enclosing_solve() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed(200., 400.).with(|s| s.flex_direction = FlexDirection::Column),
+    );
+    let row = fixed(200., 40.).with(|s| {
+        s.width = Length::Percent(100.);
+        s.flex_shrink = 0.;
+        s.min_height = Length::Px(0.);
+    });
+    for _ in 0..100 {
+        tree.spawn_child(root, NodeKind::Box, row.clone()).unwrap();
+    }
+    let leaf = tree.children(root)[50];
+    let mut probes = Vec::new();
+    let mut measure = |id, _: &NodeKind, _: ResolvedTextStyle<'_>, _, _| {
+        probes.push(id);
+        Size {
+            width: 10.,
+            height: 12.,
+        }
+    };
+    tree.layout(pass().with_measure(&mut measure));
+    assert_eq!(tree.local_bounds(leaf).unwrap().width, 200.);
+    tree.clear_dirty();
+    tree.track_layout_solves(true);
+    tree.mark_dirty(leaf, fret_core::DirtyFlags::LAYOUT);
+    tree.layout(pass().with_measure(&mut measure));
+    assert_eq!(tree.layout_root_solve_count(root), 0);
+    assert_eq!(tree.layout_solve_count(), 0);
+    assert_eq!(probes.iter().filter(|&&id| id == leaf).count(), 2);
+    assert_eq!(probes.len(), 101);
+
+    // Even with unchanged border dimensions, new overflow invalidates the final.
+    tree.clear_dirty();
+    tree.mark_dirty(leaf, fret_core::DirtyFlags::LAYOUT);
+    tree.layout(pass().with_measure(&mut |id, _, _, _, _| Size {
+        width: if id == leaf { 240. } else { 10. },
+        height: 12.,
+    }));
+    assert_eq!(tree.layout_root_solve_count(root), 1);
+    assert_eq!(tree.layout_metrics(leaf)[2], 240.);
+}
+
+#[test]
 fn fixed_leaf_reuses_measurement_across_an_unread_parent_axis_change() {
     use std::cell::Cell;
 

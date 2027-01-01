@@ -239,6 +239,49 @@ impl ScrollQueries {
         }
     }
 
+    /// A permutation preserves parent links and direct scroll ancestors. Only a
+    /// scope whose first scroll host lies below the reordered parent can change.
+    pub(super) fn reorder_virtual_rows(
+        &mut self,
+        tree: &mut UiTree,
+        parent: NodeId,
+        order: &[NodeId],
+    ) -> Result<(), fret_core::TreeError> {
+        let before = tree.scroll_topology_revision();
+        tree.reorder_children(parent, order)?;
+        let after = tree.scroll_topology_revision();
+        if self.topology == Some(before)
+            && after == before.wrapping_add(1)
+            && !self.permutation_affects_scope(tree, parent)
+        {
+            // Never consume a pre-existing topology change or a scroll sample.
+            self.topology = Some(after);
+        }
+        Ok(())
+    }
+
+    fn permutation_affects_scope(&self, tree: &UiTree, parent: NodeId) -> bool {
+        if self.scopes.is_empty() {
+            return false;
+        }
+        for node in std::iter::successors(Some(parent), |&node| tree.parent(node)) {
+            if let Some(host) = self.scopes.get(&node) {
+                return host.is_some_and(|id| {
+                    id != NodeId::default()
+                        && std::iter::successors(tree.parent(id), |&id| tree.parent(id))
+                            .any(|ancestor| ancestor == parent)
+                });
+            }
+            if self.portals.contains(&node)
+                || tree.portal_host(node).is_some()
+                || scroll_host(tree, node)
+            {
+                break;
+            }
+        }
+        false
+    }
+
     pub(super) fn needs_sync(&self, tree: &UiTree) -> bool {
         !self.readers.is_empty()
             && (self.revision != tree.scroll_revision()
@@ -380,4 +423,58 @@ fn first_host(
 
 pub(super) fn fields(bundle: &FretBundle, dag: u32) -> u8 {
     bundle.dag(dag).map_or(0, |dag| dag.scroll_fields())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::NodeKind;
+
+    #[test]
+    fn virtual_rotation_preserves_unrelated_readers_and_pending_topology() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        let viewport = tree
+            .spawn_child(root, NodeKind::Box, Default::default())
+            .unwrap();
+        let a = tree
+            .spawn_child(viewport, NodeKind::Box, Default::default())
+            .unwrap();
+        let b = tree
+            .spawn_child(viewport, NodeKind::Box, Default::default())
+            .unwrap();
+        let sibling = tree
+            .spawn_child(root, NodeKind::Box, Default::default())
+            .unwrap();
+        let mut queries = ScrollQueries::default();
+        queries.readers.insert(
+            0,
+            Reader {
+                node: sibling,
+                fields: 1,
+                host: None,
+                sample: ScrollSample::default(),
+                values: Values::default(),
+            },
+        );
+        queries.scopes.insert(sibling, None);
+        queries.collect(&tree);
+        assert!(!queries.needs_sync(&tree));
+        queries
+            .reorder_virtual_rows(&mut tree, viewport, &[b, a])
+            .unwrap();
+        assert!(!queries.needs_sync(&tree));
+        // An ancestor scope may select a different first host after rotation.
+        queries.scopes.insert(root, Some(b));
+        queries
+            .reorder_virtual_rows(&mut tree, viewport, &[a, b])
+            .unwrap();
+        assert!(queries.needs_sync(&tree));
+        queries.collect(&tree);
+        tree.reorder_children(root, &[sibling, viewport]).unwrap();
+        queries
+            .reorder_virtual_rows(&mut tree, viewport, &[b, a])
+            .unwrap();
+        assert!(queries.needs_sync(&tree));
+    }
 }

@@ -22,7 +22,7 @@ use taffy::{
     compute_cached_layout, compute_flexbox_layout, compute_grid_layout, compute_oof_layout,
 };
 
-use super::cache::{LayoutCache, NO_SLOT, Pool, normalize_available};
+use super::cache::{LayoutCache, NO_SLOT, Pool, SupplyKey, normalize_available};
 use super::grid::{GridStyleRef, RepeatBudget};
 use super::node::{
     BorderBoxConstraints, sanitize_input, sanitize_output, sanitize_overflow, solver_length,
@@ -97,14 +97,7 @@ impl<Value: PartialEq> Interned<Value> {
         }
         self.release(old);
         let fingerprint = fingerprint(&value);
-        if let Some(key) = fingerprint
-            && let Some(bucket) = self.buckets.get(&key)
-            && let Some(id) = bucket
-                .iter()
-                .copied()
-                .find(|&id| self.get(id) == Some(&value))
-        {
-            self.entries.get_mut(id).users += 1;
+        if let Some(id) = self.retain_matching(fingerprint, &value) {
             return id;
         }
         let id = self.entries.insert(Shared {
@@ -116,6 +109,17 @@ impl<Value: PartialEq> Interned<Value> {
             self.buckets.entry(key).or_default().push(id);
         }
         id
+    }
+
+    fn retain_matching(&mut self, fingerprint: Option<u64>, value: &Value) -> Option<u32> {
+        let id = self
+            .buckets
+            .get(&fingerprint?)?
+            .iter()
+            .copied()
+            .find(|&id| self.get(id) == Some(value))?;
+        self.entries.get_mut(id).users += 1;
+        Some(id)
     }
 
     fn release(&mut self, id: u32) {
@@ -249,6 +253,7 @@ impl ResolvedStyles {
         {
             outer.size.width = lead.style.size.width;
         }
+        outer.refresh_proofs();
         self.reveals.insert(
             node,
             Reveal {
@@ -352,6 +357,7 @@ impl ResolvedStyles {
             *self.scratch.get_mut(id) = style;
             return old;
         }
+        let fingerprint = |style: &Style| style.grid.is_none().then(|| style_fingerprint(style));
         if repeated
             && self
                 .styles
@@ -359,14 +365,15 @@ impl ResolvedStyles {
                 .get(old.0)
                 .is_some_and(|style| style.users == 1)
         {
-            // Shared styles still amortize interning across nodes. A repeatedly edited
-            // unique style can reuse one slot for the rest of this node's lifetime.
+            // The last node in a batch can be the sole remaining user of a
+            // shared style. Join its peers before allocating a private slot.
             self.styles.release(old.0);
+            if let Some(id) = self.styles.retain_matching(fingerprint(&style), &style) {
+                return StyleId(id);
+            }
             return StyleId(self.scratch.insert(style) | SCRATCH_STYLE);
         }
-        StyleId(self.styles.replace(old.0, style, |style| {
-            style.grid.is_none().then(|| style_fingerprint(style))
-        }))
+        StyleId(self.styles.replace(old.0, style, fingerprint))
     }
 
     fn release_style(&mut self, id: StyleId) {
@@ -434,10 +441,12 @@ impl ResolvedStyles {
         }
         lead.assigned = assigned;
         lead.style.size.width = width;
+        lead.style.refresh_proofs();
         if let Some(reveal) = self.reveals.get_mut(node)
             && (reveal.key.1[0] == 1.0 || reveal.flex_allocation == Some(0))
         {
             reveal.outer.size.width = width;
+            reveal.outer.refresh_proofs();
         }
         true
     }
@@ -496,6 +505,7 @@ impl ResolvedStyles {
             style.max_size.width = LengthPercentageAuto::length(width).into();
             style.size.width = Dimension::length(width).into();
         }
+        style.refresh_proofs();
         true
     }
 
@@ -511,15 +521,18 @@ impl ResolvedStyles {
     ) -> StyleId {
         let mut style = self.style(id).clone();
         apply(&mut style);
+        style.refresh_proofs();
         let overflow = (style.overflow, style.scrollbar_width);
         let popup = self.popups.remove(node);
         let next = self.replace_style(id, style, false);
         if let Some(mut popup) = popup {
             (popup.style.overflow, popup.style.scrollbar_width) = overflow;
+            popup.style.refresh_proofs();
             self.popups.insert(node, popup);
         }
         if let Some(lead) = self.split_leads.get_mut(node) {
             (lead.style.overflow, lead.style.scrollbar_width) = overflow;
+            lead.style.refresh_proofs();
         }
         if let Some(reveal) = self.reveals.get_mut(node) {
             reveal.key.0 = next;
@@ -534,6 +547,7 @@ impl ResolvedStyles {
             reveal.outer.overflow.x = revealed(overflow.0.x, factors[0]);
             reveal.outer.overflow.y = revealed(overflow.0.y, factors[1]);
             reveal.outer.scrollbar_width = overflow.1;
+            reveal.outer.refresh_proofs();
         }
         next
     }
@@ -629,7 +643,7 @@ impl From<Layout> for ScrollGeometry {
 }
 
 bitflags::bitflags! {
-    #[derive(Debug, Default, Clone, Copy)]
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     pub(super) struct LayoutFlags: u16 {
         const PARENT_WIDTH = 1;
         const PARENT_HEIGHT = 2;
@@ -688,40 +702,12 @@ impl LayoutNode {
     }
 
     pub(super) fn sync_dependencies(&mut self, style: &Style) {
-        let baseline = style.display != taffy::Display::None
-            && !self.contents
-            && (style.align_items == taffy::AlignItems::BASELINE
-                || style.align_self == Some(taffy::AlignSelf::BASELINE)
-                || style.justify_items == taffy::JustifyItems::BASELINE
-                || style.justify_self == Some(taffy::JustifySelf::BASELINE));
-        self.flags.set(LayoutFlags::BASELINE, baseline);
-
-        let depends = LengthData::uses_percentage;
-        let width = [style.size.width, style.min_size.width, style.max_size.width];
-        let height = [
-            style.size.height,
-            style.min_size.height,
-            style.max_size.height,
-        ];
-        let padding = style.padding;
-        let border = style.border;
-        // Edge percentages, including block-axis padding, use the inline basis.
-        let width = width
-            .into_iter()
-            .chain([
-                padding.left,
-                padding.right,
-                padding.top,
-                padding.bottom,
-                border.left,
-                border.right,
-                border.top,
-                border.bottom,
-            ])
-            .any(depends);
-        self.flags.set(LayoutFlags::PARENT_WIDTH, width);
         self.flags
-            .set(LayoutFlags::PARENT_HEIGHT, height.into_iter().any(depends));
+            .remove(LayoutFlags::PARENT_WIDTH | LayoutFlags::PARENT_HEIGHT | LayoutFlags::BASELINE);
+        self.flags.insert(style.proofs.dependencies);
+        if self.contents {
+            self.flags.remove(LayoutFlags::BASELINE);
+        }
     }
 
     /// Percentage padding on either view depends on the parent's inline size.
@@ -755,6 +741,7 @@ impl LayoutNode {
 
 #[derive(Debug, PartialEq)]
 struct LeafResult {
+    supply: SupplyKey,
     input: LayoutInput,
     size: Size<f32>,
     overflow: ScrollableOverflow,
@@ -771,6 +758,7 @@ impl LeafResult {
             [input.parent_size.width, input.parent_size.height].map(|dim| dim.map(f32::to_bits)),
             [input.available_space.width, input.available_space.height].map(space_key),
             input.sizing_mode as u8,
+            self.supply,
             [
                 self.size.width,
                 self.size.height,
@@ -835,7 +823,10 @@ impl LayoutCaches {
     }
 
     pub(super) fn clear(&mut self, id: NodeId, node: &mut LayoutNode) {
-        self.single_lines.remove(id);
+        // SparseSecondaryMap::remove opens a hash entry even for a miss.
+        if !self.single_lines.is_empty() {
+            self.single_lines.remove(id);
+        }
         self.remove_fixed(id);
         self.entries.clear(&mut node.cache_id);
         node.flags
@@ -844,8 +835,12 @@ impl LayoutCaches {
 
     pub(super) fn remove(&mut self, id: NodeId, node: &mut LayoutNode) {
         self.clear(id, node);
-        self.details.remove(id);
-        self.contained.remove(id);
+        if !self.details.is_empty() {
+            self.details.remove(id);
+        }
+        if !self.contained.is_empty() {
+            self.contained.remove(id);
+        }
     }
 
     fn remove_fixed(&mut self, id: NodeId) {
@@ -864,13 +859,20 @@ impl LayoutCaches {
         }
     }
 
-    fn get_fixed(&self, id: NodeId, input: LayoutInput) -> Option<LayoutOutput> {
+    fn get_fixed(&self, id: NodeId, input: LayoutInput, supply: SupplyKey) -> Option<LayoutOutput> {
         let slot = Self::fixed_slot(input.run_mode)?;
         let result = self.results.get(self.fixed.get(id)?.0[slot])?;
-        (result.input == input).then(|| LayoutOutput::from_sizes(result.size, result.overflow))
+        (result.supply == supply && result.input == input)
+            .then(|| LayoutOutput::from_sizes(result.size, result.overflow))
     }
 
-    fn store_fixed(&mut self, id: NodeId, input: LayoutInput, output: &LayoutOutput) {
+    fn store_fixed(
+        &mut self,
+        id: NodeId,
+        input: LayoutInput,
+        output: &LayoutOutput,
+        supply: SupplyKey,
+    ) {
         let Some(index) = Self::fixed_slot(input.run_mode) else {
             return;
         };
@@ -879,6 +881,7 @@ impl LayoutCaches {
         };
         let slot = &mut entry.or_default().0[index];
         let result = LeafResult {
+            supply,
             input,
             size: output.size,
             overflow: output.scrollable_overflow_rect,
@@ -890,12 +893,30 @@ impl LayoutCaches {
 
     pub(super) fn measures_as_before(
         &self,
+        id: NodeId,
         node: &LayoutNode,
-        measure: impl FnMut(LayoutInput) -> LayoutOutput,
+        mut measure: impl FnMut(LayoutInput) -> LayoutOutput,
     ) -> bool {
-        node.flags.contains(LayoutFlags::LEAF_PROBES)
-            && !node.flags.contains(LayoutFlags::PROBES_DISCARDED)
-            && self.entries.measures_as_before(node.cache_id, measure)
+        if !node.flags.contains(LayoutFlags::LEAF_PROBES)
+            || node.flags.contains(LayoutFlags::PROBES_DISCARDED)
+        {
+            return false;
+        }
+        if node.cache_id != NO_SLOT {
+            return self.entries.measures_as_before(node.cache_id, measure);
+        }
+        // A non-fixed compact box has precisely one final and no size probes.
+        let Some(first) = self
+            .fixed
+            .get(id)
+            .and_then(|keys| self.results.get(keys.0[1]))
+        else {
+            return false;
+        };
+        let output = measure(first.input);
+        super::cache::compact_box_output(first.input, &output)
+            && output.size == first.size
+            && output.scrollable_overflow_rect == first.overflow
     }
 }
 
@@ -1438,6 +1459,7 @@ impl Solve<'_> {
         style.border = live.border;
         style.overflow = live.overflow;
         style.scrollbar_width = live.scrollbar_width;
+        style.refresh_proofs();
         let row = &mut self.nodes[node];
         row.sync_dependencies(&style);
         units |= self
@@ -1549,7 +1571,6 @@ impl Solve<'_> {
         let main = container
             .filter(|s| s.display == TaffyDisplay::Flex)
             .map(|s| usize::from(!super::horizontal(s.flex_direction)));
-        let size = [style.size.width, style.size.height];
         let known = [input.known_dimensions.width, input.known_dimensions.height];
         let definite = [
             input.known_dimensions_are_definite.width,
@@ -1589,7 +1610,7 @@ impl Solve<'_> {
         });
         let mut sources = std::array::from_fn(|axis| {
             let sizing = sizing[axis];
-            let auto = sizing.map_or(size[axis].is_auto(), |s| s == AxisSizing::Auto);
+            let auto = sizing.map_or(style.proofs.auto[axis], |s| s == AxisSizing::Auto);
             let intrinsic = IntrinsicOrProbe { auto };
             let fractional = sizing.is_some_and(AxisSizing::is_fractional);
             let percent = style.axis_uses_percentage(axis);
@@ -2176,7 +2197,7 @@ impl Solve<'_> {
             return false;
         };
         let style = self.outer_style(node);
-        let fixed = fixed_size(style);
+        let fixed = style.proofs.fixed;
         // A non-fixed leaf cannot contain descendant edits. Reject it before
         // walking the ancestor chain for forwarded baseline dependencies.
         let leaf = self.children(taffy_id(node)).is_empty();
@@ -2247,7 +2268,7 @@ impl Solve<'_> {
         self.styles.reveals.is_empty() || !self.styles.reveals.contains_key(node)
     }
 
-    fn fixed_box(&self, node: NodeId) -> bool {
+    fn compact_box(&self, node: NodeId, input: LayoutInput) -> bool {
         if !matches!(self.kinds[node], NodeKind::Box)
             || self.children.contains_key(node)
             || self.nodes[node].contents
@@ -2258,7 +2279,11 @@ impl Solve<'_> {
         matches!(
             style.display,
             TaffyDisplay::Flex | TaffyDisplay::Grid | TaffyDisplay::GridLanes
-        ) && fixed_size(style)
+        ) && (style.proofs.fixed
+            || (input.run_mode == RunMode::PerformLayout
+                && self.nodes[node].cache_id == NO_SLOT
+                && self.reveals_absent(node)
+                && !self.caches.fixed.contains_key(node)))
     }
 }
 
@@ -2287,12 +2312,6 @@ pub(super) fn flex_minimum_is_independent(item: &Style, container: &Style) -> bo
                         .into_option()
                         .is_some_and(|b| b >= preferred)
             })
-}
-
-fn fixed_size(style: &Style) -> bool {
-    [style.size.width, style.size.height]
-        .into_iter()
-        .all(|dim| dim.into_option().is_some_and(f32::is_finite))
 }
 
 // Single-line subset of the Taffy 0.17 flex algorithm. Keep arithmetic in
@@ -2436,7 +2455,7 @@ mod single_line {
         }
     }
 
-    fn supported_align(align: Align) -> bool {
+    pub(super) fn supported_align(align: Align) -> bool {
         matches!(
             align,
             Align::START
@@ -2451,31 +2470,15 @@ mod single_line {
 
     // Query hosts are eligible here. Their item style is independent of self
     // padding, and compute_node projects the inner style before line admission.
-    fn simple(tree: &Solve<'_>, id: NodeId, style: &Style) -> bool {
-        style.aspect_ratio.is_none()
-            && tree.authored.layout_aspect_ratio(id).is_none()
+    fn simple(tree: &Solve<'_>, id: NodeId) -> bool {
+        tree.authored.layout_aspect_ratio(id).is_none()
             && !tree.layout_calcs.contains_key(id)
             && tree.reveals_absent(id)
             && !tree.split.contains(id)
-            && [style.size.width, style.size.height, style.flex_basis]
-                .into_iter()
-                .all(|v| !v.dimension().is_sizing_keyword())
-            && (style.scrollbar_width == 0.
-                || style.overflow.x != Overflow::Scroll && style.overflow.y != Overflow::Scroll)
     }
 
     fn child_supported(tree: &Solve<'_>, id: NodeId) -> bool {
-        let s = tree.outer_style(id);
-        s.display != TaffyDisplay::None
-            && s.position == taffy::Position::Relative
-            && s.align_self.is_none_or(supported_align)
-            && simple(tree, id, s)
-            && [s.margin.left, s.margin.right, s.margin.top, s.margin.bottom]
-                .into_iter()
-                .all(|v| !v.is_auto())
-            && [s.inset.left, s.inset.right, s.inset.top, s.inset.bottom]
-                .into_iter()
-                .all(LengthData::is_auto)
+        tree.outer_style(id).proofs.simple_child && simple(tree, id)
     }
 
     fn no_calc(_: CalcHandle, _: f32) -> f32 {
@@ -2510,9 +2513,19 @@ mod single_line {
             let min = a.size(s.min_size().maybe_resolve(parent, no_calc));
             let max = a.size(s.max_size().maybe_resolve(parent, no_calc));
             let width = self.edge_basis;
-            let padding = s.padding().resolve_or_zero(width, no_calc);
-            let border = s.border().resolve_or_zero(width, no_calc);
-            let margin = a.size(s.margin().resolve_or_zero(width, no_calc).sum_axes());
+            let (padding, border) = if s.proofs.zero_insets {
+                (Edges::ZERO, Edges::ZERO)
+            } else {
+                (
+                    s.padding().resolve_or_zero(width, no_calc),
+                    s.border().resolve_or_zero(width, no_calc),
+                )
+            };
+            let margin = if s.proofs.zero_margin {
+                Size::ZERO
+            } else {
+                a.size(s.margin().resolve_or_zero(width, no_calc).sum_axes())
+            };
             let floor = a.size((padding + border).sum_axes()).width;
             let pb = a.size(padding.sum_axes()).width + a.size(border.sum_axes()).width;
             let stretch = self.align(s) == Align::STRETCH && a.size(s.size).height.is_auto();
@@ -3075,24 +3088,8 @@ mod single_line {
     ) -> Option<LayoutOutput> {
         let node = node_id(id);
         let s = tree.container_style(node);
-        if s.flex_wrap != FlexWrap::NoWrap
-            || !matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
-            || !simple(tree, node, &s)
-            || !supported_align(s.align_items)
-            || !matches!(
-                s.align_content,
-                Pack::NORMAL | Pack::STRETCH | Pack::START | Pack::FLEX_START
-            )
-            || !matches!(
-                s.justify_content,
-                Pack::NORMAL
-                    | Pack::START
-                    | Pack::FLEX_START
-                    | Pack::END
-                    | Pack::FLEX_END
-                    | Pack::CENTER
-                    | Pack::SPACE_BETWEEN
-            )
+        if !s.proofs.simple_container
+            || !simple(tree, node)
             || !tree
                 .children(id)
                 .iter()
@@ -3373,6 +3370,7 @@ impl Solve<'_> {
         if previous.border != border {
             let mut style = previous.clone();
             style.border = border;
+            style.refresh_proofs();
             row.sync_dependencies(&style);
             row.include_padding_dependencies(*self.queries.container_style(node, &style).padding);
             row.style = self
@@ -3566,14 +3564,11 @@ impl CacheTree for Solve<'_> {
         let node = node_id(id);
         let entry = &self.nodes[node];
         let input = self.cache_key(node, *input);
+        let supply = SupplyKey::new(self.active_axes, self.active_cell);
         if entry.cache_id != NO_SLOT {
-            return self.caches.entries.find(
-                entry.cache_id,
-                input,
-                super::cache::SupplyKey::new(self.active_axes, self.active_cell),
-            );
+            return self.caches.entries.find(entry.cache_id, input, supply);
         }
-        self.caches.get_fixed(node, input)
+        self.caches.get_fixed(node, input, supply)
     }
 
     fn cache_store(&mut self, id: TaffyId, input: &LayoutInput, output: LayoutOutput) {
@@ -3581,15 +3576,35 @@ impl CacheTree for Solve<'_> {
             return;
         }
         let node = node_id(id);
-        let fixed = self.fixed_box(node);
+        let supply = SupplyKey::new(self.active_axes, self.active_cell);
+        let compact =
+            self.compact_box(node, *input) && super::cache::compact_box_output(*input, &output);
         let leaf = self.child_count(id) == 0 && !self.nodes[node].contents;
         let can_replay_final = leaf && self.reveals_absent(node);
         let input = self.cache_key(node, *input);
+        let replay_compact = compact && !self.style(node).proofs.fixed;
         let entry = &mut self.nodes[node];
-        if fixed {
+        if compact {
+            entry.flags.set(LayoutFlags::LEAF_PROBES, replay_compact);
             self.caches.entries.clear(&mut entry.cache_id);
-            self.caches.store_fixed(node, input, &output);
+            self.caches.store_fixed(node, input, &output, supply);
         } else {
+            // A second distinct constraint promotes a single-probe box to the
+            // ordinary replay clock. Preserve its first final for A/B resizes.
+            if can_replay_final
+                && entry.cache_id == NO_SLOT
+                && let Some(keys) = self.caches.fixed.get(node)
+                && let Some(first) = self.caches.results.get(keys.0[1])
+            {
+                let prior = LayoutOutput::from_sizes(first.size, first.overflow);
+                self.caches.entries.store(
+                    &mut entry.cache_id,
+                    first.input,
+                    &prior,
+                    true,
+                    first.supply,
+                );
+            }
             self.caches.remove_fixed(node);
             entry.flags.set(LayoutFlags::LEAF_PROBES, leaf);
             if self.caches.entries.store(
@@ -3597,7 +3612,7 @@ impl CacheTree for Solve<'_> {
                 input,
                 &output,
                 can_replay_final,
-                super::cache::SupplyKey::new(self.active_axes, self.active_cell),
+                supply,
             ) {
                 entry.flags.insert(LayoutFlags::PROBES_DISCARDED);
             }
@@ -3785,6 +3800,56 @@ mod flex_parity {
         },
         text::TextLayoutCache,
     };
+
+    #[test]
+    fn compact_leaf_keeps_its_original_axis_supply_on_promotion() {
+        use super::{NO_SLOT, SupplyKey};
+        use crate::layout::FlexWrap;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.flex_direction = FlexDirection::Column;
+                s.width = Length::Px(200.);
+                s.height = Length::Px(100.);
+            }),
+        );
+        let leaf = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| {
+                    s.width = Length::Percent(100.);
+                    s.height = Length::Px(40.);
+                    s.min_height = Length::Px(0.);
+                    s.flex_shrink = 0.;
+                }),
+            )
+            .unwrap();
+        let pass = || LayoutPass::new(ViewportMetrics::new([200., 100.]));
+        tree.layout(pass());
+        let before = tree.local_bounds(leaf).unwrap();
+        let caches = &tree.layout.caches;
+        let first = caches.results.get(caches.fixed[leaf].0[1]).unwrap().input;
+        let supplied = SupplyKey::new([true, true], None);
+        let wrapped = SupplyKey::new([false, true], None);
+        assert!(caches.get_fixed(leaf, first, supplied).is_some());
+        assert!(caches.get_fixed(leaf, first, wrapped).is_none());
+
+        // The pixels stay the same, but a wrapped line cannot supply the cross axis.
+        tree.node_mut(root)
+            .unwrap()
+            .edit_style(|s| s.flex_wrap = FlexWrap::Wrap)
+            .unwrap();
+        tree.layout(pass());
+        assert_eq!(tree.local_bounds(leaf), Some(before));
+        let head = tree.layout.nodes[leaf].cache_id;
+        assert_ne!(head, NO_SLOT);
+        let caches = &tree.layout.caches;
+        assert!(!caches.fixed.contains_key(leaf));
+        assert!(caches.entries.find(head, first, supplied).is_some());
+    }
 
     #[test]
     fn single_line_matches_clean_taffy() {

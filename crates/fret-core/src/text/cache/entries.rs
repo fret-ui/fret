@@ -29,7 +29,17 @@ pub(super) struct Entries<T> {
     transient: Option<T>,
 }
 
-impl<T> Entries<T> {
+// A shared payload is charged at its first admission and released with the
+// last resident. Handles are private to the LRU, including during eviction.
+pub(super) trait SharedPayload {
+    fn shared_payload(&self) -> (usize, bool) {
+        (0, false)
+    }
+}
+
+impl SharedPayload for CachedTextLayout {}
+
+impl<T: SharedPayload> Entries<T> {
     pub(super) fn new(budget: usize) -> Self {
         Self {
             items: FxHashMap::default(),
@@ -104,14 +114,19 @@ impl<T> Entries<T> {
 
     pub(super) fn insert(&mut self, key: LayoutKey, value: T, payload_bytes: usize) -> bool {
         let bytes = Self::charged(payload_bytes);
-        if bytes > self.budget {
+        let (shared, unique) = value.shared_payload();
+        if bytes.saturating_add(shared) > self.budget {
             self.remove(key);
             return false;
         }
         if let Some(resident) = self.items.get_mut(&key) {
+            debug_assert_eq!(shared, 0, "shared replacements remove the old handle first");
             resident.value = value;
             self.resize_entry(key, bytes);
         } else {
+            if unique {
+                self.bytes += shared;
+            }
             self.admit(key, Resident::new(value), bytes);
         }
         true
@@ -199,6 +214,10 @@ impl<T> Entries<T> {
         if resident.bytes != 0 {
             self.unlink(resident.older, resident.newer);
             self.bytes -= resident.bytes;
+            let (shared, unique) = resident.value.shared_payload();
+            if unique {
+                self.bytes -= shared;
+            }
         }
         Some(resident.value)
     }
