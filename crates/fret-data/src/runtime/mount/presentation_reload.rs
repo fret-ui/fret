@@ -1,7 +1,7 @@
 //! Admission for edits that retain the linked mount program and its occupants.
 
 #[cfg(all(test, feature = "source"))]
-mod tests;
+pub(super) mod tests;
 
 use std::{ops::Range, sync::Arc};
 

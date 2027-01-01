@@ -63,8 +63,7 @@ impl ProjectionOwnership {
         }
     }
 
-    pub(super) fn restore(self, node: &mut super::super::Retained) {
-        node.features.set_published(self.published);
+    fn restore(self, node: &mut super::super::Retained) {
         node.authored_semantics_mask = self.authored_semantics_mask;
         node.authored_pseudo_mask = self.authored_pseudo_mask;
         node.authored_display = self.authored_display;
@@ -88,17 +87,15 @@ impl super::super::Retained {
         self.exiting = previous.as_ref().is_some_and(|old| old.exiting)
             && (tree.is_exiting_snapshot(self.node) || tree.exit_awaiting_reap(self.node));
         self.visible = previous.as_ref().is_some_and(|old| old.visible) || reopening.is_some();
-        previous
+        let ownership = previous
             .as_deref()
             .map(ProjectionOwnership::capture)
-            .or_else(|| reopening.map(|exit| exit.projection))
-            // A fresh admission already replaced the staging mask with the
-            // live tree's spawn-time ownership.
-            .unwrap_or(ProjectionOwnership {
-                published: self.features.published(),
-                ..Default::default()
-            })
-            .restore(self);
+            .or_else(|| reopening.map(|exit| exit.projection));
+        // Fresh admissions keep the live spawn's flags, including its one-shot seed.
+        if let Some(old) = ownership {
+            self.features.set_published(old.published);
+        }
+        ownership.unwrap_or_default().restore(self);
         // A reopened box can still own a material that no longer resolves.
         self.material = matches!(self.defaults.kind, super::super::NodeKind::Box)
             && matches!(

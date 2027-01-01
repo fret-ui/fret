@@ -246,10 +246,18 @@ impl MountedBundle {
         let Some(template) = self.row_shape(tree, anchor, row) else {
             return Ok(false);
         };
-        check_capacity(
+        if let Err(error) = check_capacity(
             template.nodes.len().saturating_mul(count),
             (1 + template.calls.len()).saturating_mul(count),
-        )?;
+        ) {
+            // A cold batch cannot predict which individual admission fails first.
+            // Let the ordinary walk report the exact resource and attempted count.
+            return if prior.is_none() {
+                Ok(false)
+            } else {
+                Err(error)
+            };
+        }
         let mut scratch = KeyedLoopScratch::default();
         if !self.sample_row_keys(tree, store, live, anchor.parent, items, &mut scratch)
             || scratch.keys[0] != row.key

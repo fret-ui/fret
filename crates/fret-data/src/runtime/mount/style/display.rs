@@ -272,6 +272,46 @@ impl std::fmt::Debug for Resting {
 }
 
 impl Declaration {
+    // Track potential px producers once per linked plan. A mixed conditional
+    // can still use the patch on its px arm. Unknown inputs need a runtime check.
+    fn may_yield_px(&self, bundle: &FretBundle) -> bool {
+        use crate::runtime::bundle::ConstantValue::Bits;
+        use fret_loader::{
+            LEN_TAG_PX, MAX_DAG_LEN, OP_CONSTRUCT_SIZE, OP_PURE_CLAMP, SIZE_FROM_LENGTH,
+            TY_LENGTH_ID, TY_SIZE_SPEC_ID,
+        };
+
+        let Some(dag) = bundle.dag(self.binding.dag) else {
+            return false;
+        };
+        let ops = dag.ops.as_chunks::<8>().0;
+        let mut px = [false; MAX_DAG_LEN];
+        for (i, (&[code, flags, al, ah, bl, bh, cl, ch], &ty)) in
+            ops.iter().zip(dag.reg_types).enumerate()
+        {
+            if !matches!(ty, TY_LENGTH_ID | TY_SIZE_SPEC_ID) {
+                continue;
+            }
+            let a = u16::from_le_bytes([al, ah]);
+            let b = u16::from_le_bytes([bl, bh]);
+            let c = u16::from_le_bytes([cl, ch]);
+            px[i] = match code {
+                OP_CONST_SCALAR => {
+                    matches!(bundle.constant(dag.const_base + u32::from(a)).map(|v| v.value), Some(Bits(bits)) if bits >> 32 == u64::from(LEN_TAG_PX))
+                }
+                OP_CONSTRUCT_SIZE => flags & 7 == 1 && c == SIZE_FROM_LENGTH && px[a as usize],
+                OP_PHI_MERGE | OP_SELECT => px[a as usize] || px[b as usize],
+                OP_PURE_CLAMP if ty == TY_SIZE_SPEC_ID && flags & 7 == 7 => false,
+                OP_PURE_ARITH | OP_PURE_CLAMP => [a, b, c]
+                    .into_iter()
+                    .enumerate()
+                    .any(|(bit, reg)| flags & (1 << bit) != 0 && px[reg as usize]),
+                _ => true,
+            };
+        }
+        px[ops.len() - 1]
+    }
+
     fn invariant(&self, mount: &MountedBundle) -> bool {
         let b = self.binding;
         if mount.bundle.pools.binding_units(b) != 0 {
@@ -306,6 +346,14 @@ impl InitialPlan {
 
     pub(super) fn resting(&self) -> Option<&Resting> {
         self.resting.get()?.as_deref()
+    }
+
+    #[cfg(all(test, feature = "source"))]
+    pub(in crate::runtime::mount) fn uses_dynamic_slots(&self) -> bool {
+        matches!(
+            self.resting().map(|base| base.projection),
+            Some(InitialProjection::DynamicSlots { .. })
+        )
     }
 
     pub(in crate::runtime::mount) fn spawn_values<'a>(
@@ -483,7 +531,8 @@ impl InitialPlan {
                 let d = &self.declarations[i];
                 d.capture != Capture::Plain
                     || match d.binding.key.builtin() {
-                        Some(Text | Content | W | H | Opacity | Color) => false,
+                        Some(W | H) => !d.may_yield_px(&mount.bundle.program),
+                        Some(Text | Content | Opacity | Color) => false,
                         Some(Bg) => {
                             projection.hit.is_none()
                                 && projection.style.pointer_filter

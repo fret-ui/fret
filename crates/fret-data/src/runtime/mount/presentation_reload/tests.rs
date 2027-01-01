@@ -23,10 +23,11 @@ export component Main() {{
         .unwrap()
     };
     let base = SurfaceEnvironment::new(ViewportMetrics::new([800., 600.]), 1., 1.);
-    let scene = |bundle: &FretBundle, env| {
+    let scene = |bundle: &FretBundle, env, count| {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let items = store.path("items");
-        assert!(store.set(items, UiValue::from(vec![UiValue::I64(1), UiValue::I64(2)])));
+        let values = (1..=count).map(UiValue::I64).collect::<Vec<_>>();
+        assert!(store.set(items, UiValue::from(values)));
         let options = BundleMountOptions::default().with_environment(env);
         let mount = bundle
             .mount(
@@ -36,8 +37,9 @@ export component Main() {{
                 options.with_extern_paths(&[items]),
             )
             .unwrap();
-        let id = tree.children(mount.named_node("list").unwrap())[1];
-        (mount, tree, store, id)
+        let ids = tree.children(mount.named_node("list").unwrap()).to_vec();
+        assert_eq!(ids.len(), count as usize);
+        (mount, tree, store, ids)
     };
     for (from, to, relink) in [
         ("8px", "8dp", true),
@@ -47,44 +49,105 @@ export component Main() {{
         ("8dp", "9dp", false),
     ] {
         let (old, next) = (compile(from), compile(to));
-        let (mut mount, mut tree, mut store, id) = scene(&old, base);
-        let paths = [store.path("items")];
-        let options = BundleMountOptions::default()
-            .with_environment(base)
-            .with_extern_paths(&paths);
-        let plan = mount
-            .prepare_presentation_reload(&next, "Main", &tree, &store, options)
-            .unwrap();
-        assert_eq!(plan.relink, relink, "{from} -> {to}");
-        mount
-            .publish_presentation_reload(plan, &mut tree, &mut store)
-            .unwrap();
-        for env in [
-            base,
-            base.with_hud_scale(2.),
-            base,
-            base.with(|env| env.viewport = env.viewport.with_root_font_size(24.)),
-        ] {
-            mount.set_surface_environment(env);
-            mount.flush(&mut tree, &mut store).unwrap();
-            assert_eq!(tree.children(mount.named_node("list").unwrap())[1], id);
-            let (_, cold, _, fresh) = scene(&next, env);
-            assert_eq!(
-                tree.style(id),
-                cold.style(fresh),
-                "{from} -> {to} at {env:?}"
-            );
+        for count in [1, 2] {
+            let (mut mount, mut tree, mut store, ids) = scene(&old, base, count);
+            let paths = [store.path("items")];
+            let options = BundleMountOptions::default()
+                .with_environment(base)
+                .with_extern_paths(&paths);
+            let plan = mount
+                .prepare_presentation_reload(&next, "Main", &tree, &store, options)
+                .unwrap();
+            assert_eq!(plan.relink, relink, "{from} -> {to}");
+            mount
+                .publish_presentation_reload(plan, &mut tree, &mut store)
+                .unwrap();
+            assert_eq!(tree.children(mount.named_node("list").unwrap()), ids);
+            assert_matches_rebuild(&mount, &next);
+            for env in [
+                base,
+                base.with_hud_scale(2.),
+                base,
+                base.with(|env| env.viewport = env.viewport.with_root_font_size(24.)),
+            ] {
+                mount.set_surface_environment(env);
+                mount.flush(&mut tree, &mut store).unwrap();
+                assert_eq!(tree.children(mount.named_node("list").unwrap()), ids);
+                let (_, cold, _, fresh) = scene(&next, env, count);
+                for (&id, fresh) in ids.iter().zip(fresh) {
+                    assert_eq!(
+                        tree.style(id),
+                        cold.style(fresh),
+                        "{from} -> {to} at {env:?} for {id:?}"
+                    );
+                }
+            }
         }
     }
 }
 
-fn assert_matches_rebuild(mount: &MountedBundle, bundle: &FretBundle) {
+// Group IDs and swap-remove order depend on history. Compare by ROM site and
+// live membership, ignoring cached groups whose last reader has retired.
+fn template_members(
+    mount: &MountedBundle,
+    readers: &TemplateReaders,
+) -> FxHashMap<(u16, u32), FxHashSet<u32>> {
+    let mut sites = FxHashMap::default();
+    let mut groups = FxHashSet::default();
+    let mut seen = FxHashSet::default();
+    assert_eq!(readers.sites.len(), readers.groups.len());
+    for (&site, &group) in &readers.sites {
+        assert!(groups.insert(group));
+        let members = &readers.groups[group as usize];
+        for (position, &index) in members.iter().enumerate() {
+            assert!(seen.insert(index), "multiple tickets for node {index}");
+            let node = mount
+                .bundle
+                .nodes
+                .get(index as usize)
+                .expect("vacant member");
+            assert_eq!(
+                (mount.bundle.instances[node.instance].owner, node.record),
+                site
+            );
+            assert_eq!(readers.positions[index as usize], (group, position as u32));
+        }
+        if !members.is_empty() {
+            sites.insert(site, members.iter().copied().collect());
+        }
+    }
+    for (index, &(group, position)) in readers.positions.iter().enumerate() {
+        if group == UNUSED {
+            assert_eq!(position, 0);
+            assert!(!seen.contains(&(index as u32)));
+        } else {
+            assert!(
+                mount.bundle.nodes.get(index).is_some(),
+                "ticket for vacant slot {index}"
+            );
+            assert_eq!(
+                readers.groups[group as usize][position as usize],
+                index as u32
+            );
+        }
+    }
+    sites
+}
+
+pub(in crate::runtime::mount) fn assert_matches_rebuild(
+    mount: &MountedBundle,
+    bundle: &FretBundle,
+) {
     assert_eq!(
         mount.bundle.rom.as_ref(),
         &rom::Templates::read(bundle).unwrap()
     );
     let actual = &mount.bundle.lifecycle.presentation_sites;
     let fresh = Sites::build(mount);
+    assert_eq!(
+        template_members(mount, &actual.templates),
+        template_members(mount, &fresh.templates)
+    );
     assert_eq!(actual.slots, fresh.slots);
     assert_eq!(actual.shared, fresh.shared);
     assert_eq!(actual.tokens, fresh.tokens);
@@ -814,9 +877,19 @@ export component Main() { col &list { for n in items key n { Item(n: n) } } }
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
-    for ids in [&[4, 2][..], &[4, 2, 5, 6, 7]] {
+    assert_matches_rebuild(&mount, &bundle);
+    let edited = FretBundle::compile_single_module(&source.replace("70px", "75px")).unwrap();
+    for (ids, next) in [(&[4, 2][..], &edited), (&[4, 2, 5, 6, 7], &bundle)] {
         assert!(store.set(items, values(ids)));
         mount.flush(&mut tree, &mut store).unwrap();
+        assert_matches_rebuild(&mount, &mount.bundle.program);
+        let plan = mount
+            .prepare_presentation_reload(next, "Main", &tree, &store, options)
+            .unwrap();
+        mount
+            .publish_presentation_reload(plan, &mut tree, &mut store)
+            .unwrap();
+        assert_matches_rebuild(&mount, next);
     }
     let sites = &mount.bundle.lifecycle.presentation_sites;
     assert_eq!(sites.templates.groups.len(), 2);

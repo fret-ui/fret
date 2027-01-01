@@ -147,7 +147,7 @@ pub(super) struct AdmittedNode {
 impl AdmittedNode {
     pub(super) fn install(self, node: &mut Retained) {
         node.node = self.id;
-        node.features.set_published(self.published);
+        node.features.set_admitted(self.published);
     }
 }
 
@@ -159,7 +159,7 @@ impl DisplayTemplate {
         instance: usize,
         parent: Option<usize>,
     ) -> Retained {
-        self.features.set_published(admitted.published);
+        self.features.set_admitted(admitted.published);
         Retained {
             record: self.record,
             tag: self.tag,
@@ -1452,14 +1452,14 @@ impl<'a> Build<'a> {
             {
                 let channel = self.write_channel(parent, *actual);
                 self.mount.bundle.instances[id].provided.push(slot);
-                self.mount.bundle.instances[id]
-                    .actuals
-                    .push(ParameterBinding {
-                        source: parent,
-                        theme_parent,
-                        slot,
-                        binding: actual.value,
-                    });
+                let argument = ParameterBinding {
+                    read_only: mode == 0,
+                    source: parent,
+                    theme_parent,
+                    slot,
+                    binding: actual.value,
+                };
+                self.mount.bundle.instances[id].actuals.push(argument);
                 if let Some(channel) = channel {
                     self.mount.bundle.instances[id]
                         .channels
@@ -1472,12 +1472,13 @@ impl<'a> Build<'a> {
                     theme_parent,
                     Some(self.tree),
                 );
-                style::argument(id, slot, actual.value, &inputs, self.tree)
+                style::argument(id, argument, &inputs, self.tree)
             } else if let Some(default) = default {
                 if mode == 0 {
                     self.mount.bundle.instances[id]
                         .actuals
                         .push(ParameterBinding {
+                            read_only: true,
                             source: id,
                             theme_parent,
                             slot,
@@ -2064,6 +2065,8 @@ impl<'a> Build<'a> {
                                     .find(|binding| binding.slot.map(u32::from) == Some(field))
                                     .ok_or(rom::INVALID)?;
                                 actuals.push(ParameterBinding {
+                                    // A fill local is not a declared component parameter.
+                                    read_only: false,
                                     source: site.instance,
                                     theme_parent: site.theme_parent,
                                     slot: u16::try_from(slot).map_err(|_| rom::INVALID)?,

@@ -43,19 +43,31 @@ impl Features {
     pub(super) const DIRECTION: u16 = 4096;
     pub(super) const CONTROL: u16 = 8192;
     pub(super) const SEEDED_FOREGROUND: u16 = 16384;
+    // Only a spawn proves that this plan's resting style is installed. This
+    // proof is never part of ownership transferred on relink or reload.
     pub(super) const SEEDED_STYLE: u16 = 32768;
-    const PUBLISHED: u16 = Self::SPLIT
-        | Self::TYPOGRAPHY
-        | Self::TEXT_LEAF
-        | Self::SEEDED_FOREGROUND
-        | Self::SEEDED_STYLE;
+    const PUBLISHED: u16 =
+        Self::SPLIT | Self::TYPOGRAPHY | Self::TEXT_LEAF | Self::SEEDED_FOREGROUND;
+
+    pub(super) fn take_seeded_style(&mut self) -> bool {
+        if !self.has(Self::SEEDED_STYLE) {
+            return false;
+        }
+        self.0 &= !Self::SEEDED_STYLE;
+        true
+    }
 
     pub(super) fn published(self) -> u16 {
         self.0 & Self::PUBLISHED
     }
 
     pub(super) fn set_published(&mut self, mask: u16) {
-        self.0 = (self.0 & !Self::PUBLISHED) | (mask & Self::PUBLISHED);
+        self.0 = (self.0 & !(Self::PUBLISHED | Self::SEEDED_STYLE)) | (mask & Self::PUBLISHED);
+    }
+
+    pub(super) fn set_admitted(&mut self, mask: u16) {
+        self.set_published(mask);
+        self.0 |= mask & Self::SEEDED_STYLE;
     }
 
     pub(super) fn relink(&mut self, props: &[Property]) {

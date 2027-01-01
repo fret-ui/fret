@@ -23,7 +23,7 @@ pub(super) struct FrameTemplate {
     pub(super) record: usize,
     owner: u16,
     parent: Option<usize>,
-    actuals: Vec<(Source, u16, Binding)>,
+    actuals: Vec<(Source, u16, bool, Binding)>,
     provided: SmallVec<[u16; 4]>,
 }
 
@@ -85,7 +85,7 @@ impl Shape {
         }
         let mut calls = self.calls.clone();
         for (i, call) in calls.iter_mut().enumerate() {
-            for (source, _, b) in &mut call.actuals {
+            for (source, _, _, b) in &mut call.actuals {
                 *b = b.relinked(mount)?;
                 if !mount.display_argument(b.dag)
                     || matches!(*source, Source::Row(offset) if offset == i + 1 && mount.bundle.program.dag(b.dag)?.sources().len() != 0)
@@ -386,7 +386,7 @@ impl MountedBundle {
                     ),
                     _ => return None,
                 };
-                actuals.push((source, actual.slot, actual.binding));
+                actuals.push((source, actual.slot, actual.read_only, actual.binding));
             }
             calls.push(FrameTemplate {
                 caller,
@@ -678,7 +678,7 @@ impl MountedBundle {
                     let actuals = call
                         .actuals
                         .iter()
-                        .map(|&(source, slot, binding)| {
+                        .map(|&(source, slot, read_only, binding)| {
                             let source = match source {
                                 Source::Row(i) => frame_slots[i],
                                 Source::Ancestor(depth) => {
@@ -690,6 +690,7 @@ impl MountedBundle {
                                 }
                             };
                             Ok(ParameterBinding {
+                                read_only,
                                 source,
                                 theme_parent,
                                 slot,

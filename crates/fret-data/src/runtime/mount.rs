@@ -1235,6 +1235,7 @@ enum LiveBinding {
 
 #[derive(Clone, Copy)]
 struct ParameterBinding {
+    read_only: bool,
     source: usize,
     theme_parent: Option<usize>,
     slot: u16,

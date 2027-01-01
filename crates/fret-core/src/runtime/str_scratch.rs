@@ -69,6 +69,16 @@ impl FrameScratchBytes {
         scrub_suffix(&mut self.bytes, 0);
     }
 
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub(crate) fn rollback(&mut self, checkpoint: usize) {
+        if checkpoint < self.bytes.len() {
+            scrub_suffix(&mut self.bytes, checkpoint);
+        }
+    }
+
     /// Appends UTF-8 text, returning `None` when the arena cannot reserve space for it.
     pub fn push_str(&mut self, text: &str) -> Option<StrRef> {
         let handle = StrRef::from_scratch(self.bytes.len() as u32, text.len().try_into().ok()?)?;

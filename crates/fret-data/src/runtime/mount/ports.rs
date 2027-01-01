@@ -1683,7 +1683,7 @@ impl MountedBundle {
                     actual.theme_parent,
                     Some(tree),
                 );
-                style::argument(target, actual.slot, actual.binding, &inputs, tree)
+                style::argument(target, actual, &inputs, tree)
             }
             Value::Output => read.and_then(|read| {
                 if read.ty & NULLABLE_TYPE_BIT != 0

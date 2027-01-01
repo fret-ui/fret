@@ -244,6 +244,22 @@ impl UiTree {
         }
     }
 
+    /// Keeps frame strings appended by a speculative evaluation only on success.
+    /// The evaluation must stay in the same frame and must not publish scratch
+    /// references on rejection. Other tree mutations are not rolled back.
+    #[doc(hidden)]
+    pub fn try_with_frame_scratch<T, E>(
+        &mut self,
+        evaluate: impl FnOnce(&mut Self) -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        let checkpoint = self.frame_scratch.checkpoint();
+        let result = evaluate(self);
+        if !matches!(result, Ok(Some(_))) {
+            self.frame_scratch.rollback(checkpoint);
+        }
+        result
+    }
+
     /// Formats into the current frame's reusable UTF-8 buffer.
     pub fn format_into_scratch(&mut self, args: fmt::Arguments<'_>) -> Option<StrRef> {
         self.frame_scratch.write_fmt(args)

@@ -1373,7 +1373,7 @@ export component Main() { col &table { for order in orders key order.id { OrderI
                 Some(&tree),
             );
             let measured = allocation_counter::measure(|| {
-                let value = style::argument(i, arg.slot, arg.binding, &inputs, &mut tree).unwrap();
+                let value = style::argument(i, *arg, &inputs, &mut tree).unwrap();
                 assert_eq!(&value, shared);
             });
             assert_eq!(measured.count_total, 0);
@@ -1409,5 +1409,216 @@ export component Main() { col &table { for order in orders key order.id { OrderI
         arg.theme_parent,
         Some(&tree),
     );
-    assert!(style::argument(target, arg.slot, arg.binding, &inputs, &mut tree).is_none());
+    assert!(style::argument(target, arg, &inputs, &mut tree).is_none());
+}
+
+#[test]
+fn hidden_rows_publish_the_reloaded_plan_on_first_show() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly shown: Bool
+export component Main() {
+    col &table(visible: shown) { for n in items key n { text("Old", w: 40px) } }
+}"#;
+    let old = FretBundle::compile_single_module(source).unwrap();
+    let next =
+        FretBundle::compile_single_module(&source.replace("Old", "New").replace("40px", "80px"))
+            .unwrap();
+    for capture in [false, true] {
+        for mode in [ReconcileMode::Reload, ReconcileMode::Streaming] {
+            let mut v = View::with_flags(&old, &[1, 2], capture, &[("shown", false)]);
+            let table = v.mount.named_node("table").unwrap();
+            let rows: [NodeId; 2] = v.tree.children(table).try_into().unwrap();
+            let paths = [v.path, v.store.path("shown")];
+            let check_hidden = |v: &View| {
+                assert_eq!(v.tree.children(table), rows);
+                for id in rows {
+                    let node = &v.mount.bundle.nodes[v.mount.node_index(id).unwrap()];
+                    assert!(!node.visible);
+                    assert!(
+                        !node
+                            .features
+                            .has(crate::runtime::mount::dirty::Features::SEEDED_STYLE)
+                    );
+                }
+            };
+            check_hidden(&v);
+            let prepared = v
+                .mount
+                .prepare_reconciliation(
+                    &next,
+                    "Main",
+                    (&mut v.tree, &mut v.store),
+                    BundleMountOptions::default()
+                        .with_extern_paths(&paths)
+                        .with(|o| o.capture_properties = capture),
+                    BundleReconcile {
+                        mode,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(matches!(prepared.payload, ReloadPayload::Staged { .. }));
+            v.mount
+                .publish_reconciliation(*prepared, &mut v.tree, &mut v.store)
+                .unwrap();
+            check_hidden(&v);
+            assert!(v.store.set(paths[1], true.into()));
+            v.flush();
+            assert_eq!(v.tree.children(table), rows);
+            let (mut cold, _) = traced(true, || {
+                View::with_flags(&next, &[1, 2], capture, &[("shown", true)])
+            });
+            v.check(&mut cold);
+            for id in rows {
+                assert_eq!(v.tree.text_content(id).unwrap().as_str(), "New");
+                assert_eq!(v.tree.bounds(id).unwrap().width, 80.);
+            }
+        }
+    }
+}
+
+#[test]
+fn cold_batch_limits_match_first_walk_failure_and_retry() {
+    for (body, expected) in [
+        (r#"row { text(f"{n}") }"#, MountLimitResource::Frames),
+        (r#"row { text(f"{n}"); frame }"#, MountLimitResource::Nodes),
+    ] {
+        let source = r#"@fret(1)
+extern readonly items: List<Int>
+component Item(n: Int) { BODY }
+export component Main() { col &table { for n in items key n { Item(n: n) } } }"#;
+        let bundle = FretBundle::compile_single_module(&source.replace("BODY", body)).unwrap();
+        let run = |cascade| {
+            traced(cascade, || {
+                let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+                let path = store.path("items");
+                let paths = [path];
+                let options = BundleMountOptions::default()
+                    .with_extern_paths(&paths)
+                    .with_max_mount_nodes(6);
+                assert!(store.set(path, int_items(&[1, 2, 3, 4, 5])));
+                let before = tree.len();
+                let Err(BundleError::MountLimit {
+                    resource,
+                    attempted,
+                    limit,
+                }) = bundle.mount("Main", &mut tree, &mut store, options)
+                else {
+                    panic!("expected mount limit");
+                };
+                assert_eq!(tree.len(), before);
+                assert_eq!(tree.layout_roots().count(), 0);
+                assert!(store.set(path, int_items(&[1])));
+                let mount = bundle
+                    .mount("Main", &mut tree, &mut store, options)
+                    .unwrap();
+                (
+                    (resource, attempted, limit),
+                    View {
+                        mount,
+                        tree,
+                        store,
+                        path,
+                    },
+                )
+            })
+            .0
+        };
+        let (error, mut fast) = run(false);
+        let (reference, mut full) = run(true);
+        assert_eq!(error, reference);
+        assert_eq!(error, (expected, 7, 6));
+        assert_eq!(fast.tree.len(), full.tree.len());
+        assert_eq!(
+            fast.mount.bundle.instances.len(),
+            full.mount.bundle.instances.len()
+        );
+        fast.check_publication(&mut full);
+    }
+}
+
+#[test]
+fn speculative_width_rollback_preserves_frame_scratch_and_cascade_results() {
+    use crate::runtime::mount::style::FUSED_PUBLICATIONS;
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for n in items key n {
+        text(f"Row {n}", h: 20px, w: f"{n}" == "2" ? 1fr : 10px)
+    } }
+}"#;
+    for (width, fused) in [("10px", 1), ("10dp", 0)] {
+        let bundle = FretBundle::compile_single_module(&source.replace("10px", width)).unwrap();
+        for capture in [false, true] {
+            FUSED_PUBLICATIONS.set([0; 2]);
+            // The prototype is unseeded. The second row must reject the patch
+            // after formatting, and the third can still use its px arm.
+            let mut fast = View::new(&bundle, &[1, 2, 3], capture);
+            let row = fast.tree.children(fast.mount.named_node("table").unwrap())[1];
+            let node = &fast.mount.bundle.nodes[fast.mount.node_index(row).unwrap()];
+            assert_eq!(
+                node.initial.as_ref().unwrap().uses_dynamic_slots(),
+                width == "10px"
+            );
+            assert_eq!(FUSED_PUBLICATIONS.get()[1], fused);
+            let (mut full, _) = traced(true, || View::new(&bundle, &[1, 2, 3], capture));
+            let probe = |v: &mut View| v.tree.push_scratch_str("probe").unwrap().byte_offset();
+            let offset = probe(&mut full);
+            assert!(offset > 0);
+            assert_eq!(probe(&mut fast), offset);
+            fast.check_publication(&mut full);
+        }
+    }
+}
+
+#[test]
+fn multiple_record_arguments_follow_their_slots_through_reordered_calls() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+struct Item { title: String }
+component Pair(first: Item, second: Item) { row { text(first.title); text(second.title) } }
+component Relay(left: Item, right: Item) { Pair(first: right, second: left) }
+export component Main(a: Item, b: Item) { Relay(left: a, right: b) }
+"#,
+    )
+    .unwrap();
+    let params = [
+        ("a", UiValue::from(vec![UiValue::from("A")])),
+        ("b", UiValue::from(vec![UiValue::from("B")])),
+    ];
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_parameters(&params),
+        )
+        .unwrap();
+    let mut forwarded = 0;
+    for frame in mount
+        .bundle
+        .instances
+        .iter()
+        .filter(|f| !f.actuals.is_empty())
+    {
+        assert_eq!(frame.actuals.len(), 2);
+        for (arg, expected) in
+            frame
+                .actuals
+                .iter()
+                .zip(if forwarded == 0 { [0, 1] } else { [1, 0] })
+        {
+            assert!(arg.read_only);
+            let (UiValue::List(value), UiValue::List(original)) =
+                (&frame.parameters[&arg.slot], &params[expected].1)
+            else {
+                panic!("expected list-backed records")
+            };
+            assert!(Arc::ptr_eq(value, original));
+        }
+        forwarded += 1;
+    }
+    assert_eq!(forwarded, 2);
 }

@@ -230,7 +230,8 @@ fn contrast_guard(
 impl Retained {
     // A deferred or hidden node has no first cascade to consume the seed.
     // Never clear real typography on a hidden survivor or a reset session.
-    fn discard_seeded_foreground(&mut self, tree: &mut UiTree) {
+    fn discard_spawn_seed(&mut self, tree: &mut UiTree) {
+        self.features.take_seeded_style();
         if self.features.has(Features::SEEDED_FOREGROUND) {
             tree.project_node_typography(self.node, Default::default(), Default::default());
             self.features.set_published(0);
@@ -1156,7 +1157,7 @@ impl MountedBundle {
             next = index + 1;
             let previous = &self.bundle.nodes[index];
             if self.bundle.parked_frames.contains(&previous.instance) {
-                self.bundle.nodes[index].discard_seeded_foreground(tree);
+                self.bundle.nodes[index].discard_spawn_seed(tree);
                 continue;
             }
             // The reverse walk predates parent publication. Recheck the skin
@@ -1174,7 +1175,7 @@ impl MountedBundle {
                 }
                 self.bundle.nodes[index].visible =
                     previous.parent.is_none_or(|p| self.bundle.nodes[p].visible);
-                self.bundle.nodes[index].discard_seeded_foreground(tree);
+                self.bundle.nodes[index].discard_spawn_seed(tree);
                 self.record_control_node(id, index, true);
                 continue;
             }
@@ -1344,14 +1345,17 @@ impl MountedBundle {
         (usage, computed, reads): (&mut [ModFrameUsage], &mut ComputedStyles, &mut ReadScratch),
         refresh: Refresh<'_>,
     ) -> Result<(), BundleError> {
-        let node = self.bundle.nodes.get(index).ok_or(rom::INVALID)?.node;
+        let retained = self.bundle.nodes.get_mut(index).ok_or(rom::INVALID)?;
+        let node = retained.node;
+        // Even early returns and failed projections consume the spawn proof.
+        let seeded_style = retained.features.take_seeded_style();
         usage.fill(ModFrameUsage::default());
         if self
             .bundle
             .parked_frames
             .contains(&self.bundle.nodes[index].instance)
         {
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             return Ok(());
         }
         if let Some(changes) = self
@@ -1361,7 +1365,7 @@ impl MountedBundle {
             && std::iter::successors(Some(index), |&index| self.bundle.nodes[index].parent)
                 .any(|index| changes.suspends_bindings(self.bundle.nodes[index].node))
         {
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             return Ok(());
         }
         if tree.kind(node).is_none() {
@@ -1387,7 +1391,7 @@ impl MountedBundle {
                 && crate::store::in_closing_layer(tree, node, store.closing_layers()))
         {
             self.bundle.lifecycle.tables.node_cursors.remove(&node);
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             self.bundle.lifecycle.tables.frozen_bindings.insert(node);
             if std::iter::successors(self.bundle.nodes[index].parent, |&parent| {
                 self.bundle.nodes[parent].parent
@@ -1408,7 +1412,7 @@ impl MountedBundle {
             if !tree.is_exiting_snapshot(node) {
                 self.publish_mod_node_usage(node, usage);
             }
-            self.bundle.nodes[index].discard_seeded_foreground(tree);
+            self.bundle.nodes[index].discard_spawn_seed(tree);
             self.bundle.nodes[index].visible = false;
             self.bundle.lifecycle.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, true);
@@ -1504,6 +1508,7 @@ impl MountedBundle {
                 scroll_values: Some(refresh == Refresh::Scroll),
             },
             ProjectionOutput {
+                seeded_style,
                 motion_scratch,
                 initial: present && (refresh == Refresh::Full || refresh == Refresh::Frame && retained.authored_display.is_none()),
                 control: controller_properties.as_mut(),
@@ -2001,6 +2006,7 @@ impl MountedBundle {
         usage: &mut [ModFrameUsage],
         pass: NodePass<'_>,
         ProjectionOutput {
+            seeded_style,
             motion_scratch,
             initial,
             control,
@@ -2025,13 +2031,15 @@ impl MountedBundle {
             .filter(|base| samples.is_none() || base.slots.is_some());
         let mut samples = samples;
         if let (Some(plan), Some(base)) = (linked, base)
-            && node.features.has(Features::SEEDED_STYLE)
+            && seeded_style
             && node.authored_display.is_none()
             && node.host_slot.is_none()
             && control.is_none()
             && tree.portal_host(node.node).is_none()
             && !computed.contains_key(&node.node)
-            && let Some(patch) = self.initial_patch(index, store, tree, plan, base, &mut samples)?
+            && let Some(patch) = tree.try_with_frame_scratch(|tree| {
+                self.initial_patch(index, store, tree, plan, base, &mut samples)
+            })?
         {
             #[cfg(all(test, feature = "source"))]
             super::FUSED_PUBLICATIONS.update(|mut counts| {
@@ -2882,6 +2890,7 @@ struct NodePass<'a> {
 struct ProjectionOutput<'a> {
     motion_scratch: motion::Projection,
     initial: bool,
+    seeded_style: bool,
     control: Option<&'a mut Vec<ControlProperty>>,
     samples: Option<Vec<PropertySample>>,
     reads: &'a mut ReadScratch,

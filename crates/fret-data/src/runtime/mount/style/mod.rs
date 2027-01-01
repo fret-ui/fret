@@ -1337,15 +1337,16 @@ pub(super) fn visual_sources(bundle: &FretBundle, props: &[super::Property]) -> 
 // traverse lazy record fields under its normal type, depth and value limits.
 pub(super) fn argument(
     target: usize,
-    slot: u16,
-    binding: Binding,
+    actual: super::ParameterBinding,
     inputs: &Inputs<'_>,
     tree: &mut UiTree,
 ) -> Option<UiValue> {
+    let binding = actual.binding;
     let mount = inputs.mount;
     let bundle = &mount.bundle.program;
     let dag = bundle.dag(binding.dag)?;
-    if dag.ops.len() == 8
+    if actual.read_only
+        && dag.ops.len() == 8
         && dag.ops[0] == OP_LOAD_PARAM
         && bundle.nominal_kind(dag.result_ty) == Some(NominalTypeKind::Struct)
         && mount.bundle.sandbox.is_none()
@@ -1356,11 +1357,9 @@ pub(super) fn argument(
         && !mount.bundle.instances[source].channels.contains_key(&src.a)
         && let Some(record @ (UiValue::List(_) | UiValue::Object(_))) =
             mount.bundle.instances[source].parameters.get(&src.a)
-        && let callee = &mount.bundle.instances[target]
-        && !callee.channels.contains_key(&slot)
-        && let owner = &mount.bundle.rom.owners[&callee.owner]
-        && super::build::parameter_records(owner)
-            .any(|(_, r)| r.flags & 3 == 0 && owner.payload(r).first() == Some(&u32::from(slot)))
+        && !mount.bundle.instances[target]
+            .channels
+            .contains_key(&actual.slot)
         && mount.bundle.rom.split_lets(bundle, binding.dag).is_empty()
     {
         return vm::evaluate_with(bundle, binding.dag, inputs, tree, |view, tree| {
