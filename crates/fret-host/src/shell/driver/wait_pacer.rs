@@ -17,9 +17,9 @@ impl Default for WaitPacer {
 
 impl WaitPacer {
     pub(super) fn wait_for(&self, timeout: Duration) -> Duration {
-        // An early wake can leave a short tail. Wait for the real deadline once
-        // inside the margin so that a precise timer cannot turn into a spin loop.
-        if timeout > self.lead {
+        // An on-time wake leaves at most MAX, even if observe just shrank the
+        // lead. Wait out that tail without deducting the new lead again.
+        if timeout > MAX {
             timeout - self.lead
         } else {
             timeout
@@ -49,6 +49,24 @@ mod tests {
         assert_eq!(pacer.lead, Duration::from_nanos(237_500));
         pacer.observe(frame, Duration::ZERO);
         assert_eq!(pacer.lead, Duration::from_nanos(237_500));
+    }
+
+    #[test]
+    fn exact_timer_reaches_each_deadline_in_at_most_two_waits() {
+        let mut pacer = WaitPacer { lead: MAX };
+        let frame = Duration::from_millis(16);
+        for _ in 0..64 {
+            let mut remaining = frame;
+            for _ in 0..2 {
+                let wait = pacer.wait_for(remaining);
+                pacer.observe(wait, wait);
+                remaining -= wait;
+                if remaining.is_zero() {
+                    break;
+                }
+            }
+            assert_eq!(remaining, Duration::ZERO);
+        }
     }
 
     #[test]

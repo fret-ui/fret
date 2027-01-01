@@ -1,8 +1,8 @@
 use super::gpu_harness::{capture_parity_artifacts, channel_deltas};
 use fret_render::{
-    Affine2d, BackgroundClip, BorderStyle, BorderWidths, BoxShadow, ClipShape, Color, Corners,
-    DrawCmd, DrawList, Gradient, GradientColorSpace, GradientStop, QuadDecoration, QuadPaint, Rect,
-    TextureId, UiSurface,
+    Affine2d, BackgroundClip, BorderColors, BorderStyle, BorderWidths, BoxShadow, ClipShape, Color,
+    Corners, DrawCmd, DrawList, Gradient, GradientColorSpace, GradientStop, QuadDecoration,
+    QuadPaint, Rect, TextureId, UiSurface,
 };
 use fret_wgpu::{WgpuUiRenderer, ortho_projection};
 
@@ -10,6 +10,92 @@ use super::{
     BLUE, FORMAT, GREEN, RED, SIDE, SURFACE, TARGET, add_shadow, assert_no_upload, at,
     headless_gpu, projection, put, quad, render_pixels, sprite, texture, texture_desc,
 };
+
+#[test]
+fn zero_width_border_colors_preserve_quarter_pixel_viewport_coverage() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let id = list.push_decoration(&QuadDecoration::default().with(|d| {
+        d.border_colors = Some(BorderColors::uniform(RED));
+    }));
+    list.push_quad(
+        Rect::new(16., 16., 32., 32.),
+        Color::WHITE,
+        BorderWidths::default(),
+        1.,
+        QuadPaint::default().with(|p| p.decoration = Some(id)),
+    );
+    let surface = UiSurface::Offscreen {
+        width: 64.,
+        height: 64.,
+        scale_factor: 1.,
+    };
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, surface)
+        .unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let readback = super::record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+        let viewport = [0.25, 0., 64., 64., 0., 1.];
+        pass.set_viewport(viewport[0], viewport[1], viewport[2], viewport[3], 0., 1.);
+        let mut ui = fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]).with_viewport(viewport);
+        renderer.render_screen(&state, &mut ui).unwrap();
+    });
+    let pixels = super::read_pixels(&device, queue.submit([encoder.finish()]), &readback);
+    super::gpu_harness::capture_artifact("quarter-pixel-viewport.png", [SIDE; 2], &pixels);
+    assert_eq!(at(&pixels, 15, 32)[3], 0);
+    assert_eq!(at(&pixels, 16, 32)[3], 191);
+    assert_eq!(at(&pixels, 17, 32)[3], 255);
+}
+
+#[test]
+fn single_side_border_composites_sanitized_colors_over_fill() {
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let cases = [
+        (Color::from_linear(0., 0., 0., -1.), [64, 0, 0, 255]),
+        (Color::from_linear(0., 0.25, 0., 2.), [0, 64, 0, 255]),
+        (Color::from_linear(f32::NAN, 1., 0., 0.5), [32, 128, 0, 255]),
+        (Color::from_linear(f32::NAN, 1., 0., 0.), [64, 0, 0, 255]),
+    ];
+    for (row, (left, _)) in cases.into_iter().enumerate() {
+        let id = list.push_decoration(&QuadDecoration::default().with(|d| {
+            d.border_colors = Some(BorderColors {
+                left,
+                ..BorderColors::uniform(BLUE)
+            });
+        }));
+        list.push_quad(
+            Rect::new(16., 8. + row as f32 * 28., 80., 20.),
+            Color::from_linear(0.25, 0., 0., 1.),
+            BorderWidths([8., 0., 0., 0.]),
+            1.,
+            QuadPaint::default().with(|p| p.decoration = Some(id)),
+        );
+    }
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    let pixels = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [projection()],
+        (TARGET, None),
+    );
+    super::gpu_harness::capture_artifact("single-side-border.png", [SIDE; 2], &pixels);
+    for (row, (color, expected)) in cases.into_iter().enumerate() {
+        let pixel = at(&pixels, 20, 18 + row as u32 * 28);
+        assert!(
+            channel_deltas(pixel, expected).into_iter().all(|d| d <= 1),
+            "{color:?}: {pixel:?}"
+        );
+    }
+}
 
 #[test]
 fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {

@@ -3196,6 +3196,7 @@ fn active_border_colors_and_shadows_select_one_contour_pipeline() {
         ..BorderColors::uniform(Color::BLACK)
     };
     for (widths, shadow, full) in [
+        ([0.; 4], false, false),
         ([0., 0., 0., 2.], false, false),
         ([2., 0., 1., 0.], false, false),
         ([2., 0., 0., 2.], false, true),
@@ -3205,6 +3206,7 @@ fn active_border_colors_and_shadows_select_one_contour_pipeline() {
         let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
         let mut state = renderer.create_pass_state();
         let mut list = DrawList::new();
+        let has_border = widths != [0.; 4];
         let id = list
             .push_decoration(&QuadDecoration::default().with(|d| d.border_colors = Some(colors)));
         list.push_quad(
@@ -3213,7 +3215,9 @@ fn active_border_colors_and_shadows_select_one_contour_pipeline() {
             BorderWidths(widths),
             1.,
             QuadPaint::default().with(|q| {
-                q.corners = Corners::all(4.);
+                if has_border {
+                    q.corners = Corners::all(4.);
+                }
                 q.decoration = Some(id);
             }),
         );
@@ -3243,7 +3247,7 @@ fn active_border_colors_and_shadows_select_one_contour_pipeline() {
             assert_eq!(words[3][2] != 0, full);
             assert_eq!(
                 words.len() - state.geometry.instances.extra_start() as usize,
-                3 + if full { 6 } else { 0 }
+                3 * usize::from(has_border) + 6 * usize::from(full)
             );
         }
     }

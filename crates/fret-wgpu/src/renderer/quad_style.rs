@@ -182,7 +182,8 @@ pub(super) fn pack_quad_style(
             if active.any(|color| color.to_array() != first.to_array()) {
                 return true;
             }
-            border_color = first;
+            // Contours use straight alpha. The shader premultiplies this color.
+            border_color = sanitized_color(first);
             false
         });
         let features = (u32::from(decoration.border_style == BorderStyle::Dashed) * DASHED_FLAG)
@@ -209,8 +210,17 @@ pub(super) fn pack_quad_style(
     }
     let has_contour = widths != [0.0; 4] || radii != [0.0; 4];
     let has_pattern = !pattern.is_solid();
-    let analytic =
-        has_contour || extra.is_some() || indexed_gradient || has_pattern || subpixel_edges;
+    // A fractional viewport can expose partial coverage even when zero-width
+    // borders need neither contour nor decoration words.
+    let has_border_colors = decoration
+        .as_ref()
+        .is_some_and(|(d, _)| d.border_colors.is_some());
+    let analytic = has_contour
+        || has_border_colors
+        || extra.is_some()
+        || indexed_gradient
+        || has_pattern
+        || subpixel_edges;
     // An unsnapped contour or procedural pattern can cover a pixel whose center lies outside the quad.
     if !projected
         && (pad > 0.0 || flags & RING_FLAG != 0 || has_pattern || snap.is_none() && analytic)
@@ -419,16 +429,14 @@ fn finite_length(value: f32) -> f32 {
     }
 }
 
+fn sanitized_color(color: Color) -> Color {
+    let [r, g, b] = [color.r, color.g, color.b].map(|v| if v.is_finite() { v } else { 0.0 });
+    Color::from_linear(r, g, b, unit_opacity(color.a))
+}
+
 fn premultiplied(color: Color) -> [f32; 4] {
-    let alpha = unit_opacity(color.a);
-    let channel = |value: f32| {
-        if value.is_finite() {
-            value * alpha
-        } else {
-            0.0
-        }
-    };
-    [channel(color.r), channel(color.g), channel(color.b), alpha]
+    let Color { r, g, b, a } = sanitized_color(color);
+    [r * a, g * a, b * a, a]
 }
 
 #[cfg(test)]
@@ -559,6 +567,36 @@ mod tests {
                 .to_array()
                 .map(|c| premultiplied(c).map(f32::to_bits))
         );
+    }
+
+    #[test]
+    fn folded_border_sanitizes_straight_color_before_shader_premultiplication() {
+        for (color, expected) in [
+            (Color::from_linear(0., 0., 0., -1.), [0.; 4]),
+            (Color::from_linear(2., 0., 0., 1.5), [2., 0., 0., 1.]),
+            (
+                Color::from_linear(f32::NAN, 1., f32::INFINITY, 0.5),
+                [0., 1., 0., 0.5],
+            ),
+            (Color::from_linear(f32::NAN, 0., 0., 0.), [0.; 4]),
+        ] {
+            let decoration = QuadDecoration::default().with(|d| {
+                d.border_colors = Some(BorderColors {
+                    left: color,
+                    ..BorderColors::uniform(Color::WHITE)
+                });
+            });
+            let style = pack_quad_style(
+                Color::WHITE,
+                BorderWidths([2., 0., 0., 0.]),
+                Corners::default(),
+                1.,
+                Some((decoration.as_view(), true)),
+                QuadRasterStyle::default(),
+            );
+            assert!(style.decoration.is_none());
+            assert_eq!(style.contour.unwrap().border_color, expected);
+        }
     }
 
     #[test]
