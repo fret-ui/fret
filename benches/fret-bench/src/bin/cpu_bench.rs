@@ -1,0 +1,594 @@
+#![forbid(unsafe_code)]
+
+use std::time::Instant;
+
+use fret_core::text::{ParagraphShapeRequest, ShapedParagraph, TextLayoutCache, TextStyle};
+use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+use fret_render::{
+    BlendMode, BorderWidths, ClipShape, Color, Corners, DamageRegion, DrawCmd, DrawList,
+    DropShadow, FontResolver, LayerEffect, QuadPaint, Rect, UiSurface, font_resolver,
+};
+use serde::Serialize;
+
+const WARMUP_FRAMES: usize = 6;
+const SAMPLE_FRAMES: usize = 24;
+
+#[derive(Serialize)]
+struct CpuBenchRow {
+    workload: &'static str,
+    width: u32,
+    height: u32,
+    scale: f32,
+    threads: usize,
+    median_ms: f64,
+    p95_ms: f64,
+    min_ms: f64,
+    mpx_per_sec: f64,
+    pixels_touched: usize,
+    commands_drawn: usize,
+    steady_max_alloc_bytes: u64,
+    steady_max_alloc_count: u64,
+    checksum_fnv64: String,
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn percentile(sorted: &[f64], pct: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() - 1) as f64 * pct).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn color_srgb(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color::from_srgb8(r, g, b, (a * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+fn push_card(
+    list: &mut DrawList,
+    bounds: Rect,
+    fill: Color,
+    corners: Corners,
+    border: f32,
+    border_color: Color,
+) {
+    let mut paint = QuadPaint::default();
+    paint.corners = corners;
+    paint.border_color = border_color;
+    list.push_quad(bounds, fill, BorderWidths::all(border), 1.0, paint);
+}
+
+fn build_solid_cards_200(width: f32, height: f32) -> DrawList {
+    let mut list = DrawList::new();
+    // Full-screen opaque background
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(24, 27, 34, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    // Outer rounded viewport clip (exercises clip chain)
+    list.push(DrawCmd::PushClip(ClipShape::new(
+        Rect::new(16.0, 16.0, width - 32.0, height - 32.0),
+        Corners::all(12.0),
+    )));
+    let cols = 10;
+    let rows = 20;
+    let gap = 10.0;
+    let card_w = (width - 64.0 - gap * (cols as f32 - 1.0)) / cols as f32;
+    let card_h = (height - 64.0 - gap * (rows as f32 - 1.0)) / rows as f32;
+    for r in 0..rows {
+        for c in 0..cols {
+            let x = 32.0 + c as f32 * (card_w + gap);
+            let y = 32.0 + r as f32 * (card_h + gap);
+            let fill = if (r + c) % 3 == 0 {
+                color_srgb(38, 44, 58, 1.0)
+            } else if (r + c) % 3 == 1 {
+                color_srgb(44, 52, 68, 0.92)
+            } else {
+                color_srgb(52, 66, 94, 1.0)
+            };
+            push_card(
+                &mut list,
+                Rect::new(x, y, card_w, card_h),
+                fill,
+                Corners::all(8.0),
+                1.0,
+                color_srgb(68, 78, 98, 1.0),
+            );
+        }
+    }
+    list.push(DrawCmd::PopClip);
+    list
+}
+
+fn build_dense_text_page(width: f32, height: f32) -> (DrawList, TextLayoutCache) {
+    let mut cache = TextLayoutCache::new();
+    cache.register_font_bytes(ttf_noto_sans::REGULAR);
+    let mut list = DrawList::new();
+    list.set_font_scope(cache.font_scope());
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(20, 22, 27, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+        24.0,
+        24.0,
+        width - 48.0,
+        height - 48.0,
+    ))));
+    let style = TextStyle::default().with(|s| {
+        s.font_size = fret_core::layout::Length::Px(14.0);
+    });
+    let sample_lines = [
+        "fn render_span(dst: &mut [Pixel], src: Pixel, clip: Rect) -> usize { // hot software raster loop",
+        "    let inner = clip.intersection(bounds); // zero-alloc linear premultiplied compositing",
+        "    for row in inner.y0..inner.y1 { paint_row_span(dst, row, src); } // auto-vectorized",
+        "    // Fret CPU rasterizer benchmark: 1,500+ snapped monochrome glyphs across clipped rows",
+    ];
+    let mut paragraph = ShapedParagraph::default();
+    for row in 0..42 {
+        let y = 32.0 + row as f32 * 24.0;
+        let line = format!("{:03}  {}", row + 1, sample_lines[row % sample_lines.len()]);
+        cache.shape_paragraph(
+            &ParagraphShapeRequest::new(&line, style.clone()),
+            &mut paragraph,
+        );
+        let color = if row % 4 == 0 {
+            color_srgb(152, 195, 121, 1.0)
+        } else if row % 4 == 1 {
+            color_srgb(97, 175, 239, 1.0)
+        } else {
+            color_srgb(220, 224, 232, 1.0)
+        };
+        paragraph
+            .emit_draw_list([32.0, y], color, &mut list)
+            .expect("emit glyphs");
+    }
+    list.push(DrawCmd::PopClip);
+    (list, cache)
+}
+
+fn build_cursor_damage_with_shadow(width: f32, height: f32) -> (DrawList, DamageRegion) {
+    let mut list = build_solid_cards_200(width, height);
+    // Unrelated shadowed toast in top-right corner
+    let effect = list.push_layer_effect(LayerEffect::default().with_drop_shadow(DropShadow::new(
+        [0.0, 8.0],
+        14.0,
+        color_srgb(0, 0, 0, 0.45),
+    )));
+    let toast = Rect::new(width - 340.0, 24.0, 316.0, 72.0);
+    list.push(DrawCmd::PushLayer {
+        opacity: 1.0,
+        blend_mode: BlendMode::SrcOver,
+        bounds: toast,
+        effect: Some(effect),
+    });
+    push_card(
+        &mut list,
+        toast,
+        color_srgb(48, 56, 72, 1.0),
+        Corners::all(10.0),
+        0.0,
+        Color::TRANSPARENT,
+    );
+    list.push(DrawCmd::PopLayer);
+
+    // Blinking 2x18 cursor in bottom-left area (far from toast)
+    let cursor = Rect::new(64.0, height - 120.0, 2.0, 18.0);
+    list.push(DrawCmd::SdfQuad {
+        bounds: cursor,
+        fill: color_srgb(255, 255, 255, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    (list, DamageRegion::from(cursor))
+}
+
+fn build_backdrop_blur_cards(width: f32, height: f32) -> DrawList {
+    let mut list = build_solid_cards_200(width, height);
+    for i in 0..6 {
+        let col = (i % 3) as f32;
+        let row = (i / 3) as f32;
+        let bounds = Rect::new(120.0 + col * 540.0, 140.0 + row * 420.0, 440.0, 320.0);
+        list.push(DrawCmd::BackdropBlur {
+            bounds,
+            corners: Corners::all(16.0),
+            radius: 12.0,
+            opacity: 0.92,
+            saturation: 1.2,
+        });
+        push_card(
+            &mut list,
+            bounds,
+            color_srgb(28, 34, 48, 0.45),
+            Corners::all(16.0),
+            1.0,
+            color_srgb(255, 255, 255, 0.24),
+        );
+    }
+    list
+}
+
+fn build_layer_gaussian_drop_shadow(width: f32, height: f32) -> DrawList {
+    let mut list = DrawList::new();
+    list.push(DrawCmd::SdfQuad {
+        bounds: Rect::new(0.0, 0.0, width, height),
+        fill: color_srgb(24, 27, 34, 1.0),
+        border_width: BorderWidths::default(),
+        paint: None,
+        opacity: 1.0,
+    });
+    for i in 0..8 {
+        let col = (i % 4) as f32;
+        let row = (i / 4) as f32;
+        let bounds = Rect::new(80.0 + col * 440.0, 100.0 + row * 440.0, 360.0, 320.0);
+        let effect = list.push_layer_effect(
+            LayerEffect::default()
+                .with_blur(if i % 2 == 0 { 6.0 } else { 0.0 })
+                .with_drop_shadow(DropShadow::new(
+                    [0.0, 10.0],
+                    14.0,
+                    color_srgb(0, 0, 0, 0.45),
+                )),
+        );
+        list.push(DrawCmd::PushLayer {
+            opacity: 1.0,
+            blend_mode: BlendMode::SrcOver,
+            bounds,
+            effect: Some(effect),
+        });
+        push_card(
+            &mut list,
+            bounds,
+            color_srgb(58, 72, 104, 1.0),
+            Corners::all(14.0),
+            0.0,
+            Color::TRANSPARENT,
+        );
+        list.push(DrawCmd::PopLayer);
+    }
+    list
+}
+
+fn build_world_panel() -> (DrawList, UiSurface, [[f32; 4]; 4]) {
+    let mut list = DrawList::new();
+    push_card(
+        &mut list,
+        Rect::new(0.0, 0.0, 512.0, 288.0),
+        color_srgb(24, 34, 54, 0.92),
+        Corners::all(16.0),
+        2.0,
+        color_srgb(120, 190, 255, 0.8),
+    );
+    for i in 0..8 {
+        push_card(
+            &mut list,
+            Rect::new(28.0, 28.0 + i as f32 * 30.0, 456.0 - i as f32 * 24.0, 20.0),
+            color_srgb(74, 152, 240, 1.0),
+            Corners::all(6.0),
+            0.0,
+            Color::TRANSPARENT,
+        );
+    }
+    let surface = UiSurface::WorldSpace3D {
+        width: 512.0,
+        height: 288.0,
+        pixels_per_unit: 256.0,
+        raster_scale: 1.0,
+        model_matrix: [
+            [0.92, 0.0, 0.39, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-0.39, 0.0, 0.92, 0.0],
+            [-1.0, -0.55, -2.6, 1.0],
+        ],
+    };
+    let aspect = 1280.0 / 720.0;
+    let fov_y = 60.0_f32.to_radians();
+    let f = 1.0 / (fov_y * 0.5).tan();
+    let near = 0.1_f32;
+    let far = 100.0_f32;
+    let view_projection = [
+        [f / aspect, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, far / (near - far), -1.0],
+        [0.0, 0.0, (near * far) / (near - far), 0.0],
+    ];
+    (list, surface, view_projection)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bench_2d(
+    workload: &'static str,
+    list: &DrawList,
+    width: u32,
+    height: u32,
+    scale: f32,
+    threads: usize,
+    damage: DamageRegion,
+    fonts: &dyn FontResolver,
+) -> CpuBenchRow {
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_threads(threads);
+    renderer.set_clear_color(color_srgb(16, 18, 22, 1.0));
+    let stride = width as usize * 4;
+    let mut pixels = vec![0u8; stride * height as usize];
+
+    let mut last_stats = Default::default();
+    for _ in 0..WARMUP_FRAMES {
+        last_stats = renderer
+            .render(
+                list,
+                CpuTarget::new(
+                    &mut pixels,
+                    width,
+                    height,
+                    stride,
+                    CpuPixelFormat::Rgba8Srgb,
+                    scale,
+                ),
+                damage,
+                fonts,
+            )
+            .expect("warmup render");
+    }
+
+    let mut times_ms = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut max_alloc_bytes = 0u64;
+    let mut max_alloc_count = 0u64;
+    for _ in 0..SAMPLE_FRAMES {
+        let start = Instant::now();
+        let info = allocation_counter::measure(|| {
+            last_stats = renderer
+                .render(
+                    list,
+                    CpuTarget::new(
+                        &mut pixels,
+                        width,
+                        height,
+                        stride,
+                        CpuPixelFormat::Rgba8Srgb,
+                        scale,
+                    ),
+                    damage,
+                    fonts,
+                )
+                .expect("measured render");
+        });
+        times_ms.push(start.elapsed().as_secs_f64() * 1_000.0);
+        max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
+        max_alloc_count = max_alloc_count.max(info.count_total);
+    }
+    times_ms.sort_by(f64::total_cmp);
+    let median_ms = percentile(&times_ms, 0.50);
+    let p95_ms = percentile(&times_ms, 0.95);
+    let min_ms = times_ms[0];
+    let mpx_per_sec = if median_ms > 0.0 {
+        (last_stats.pixels_touched as f64 / 1_000_000.0) / (median_ms / 1_000.0)
+    } else {
+        0.0
+    };
+    CpuBenchRow {
+        workload,
+        width,
+        height,
+        scale,
+        threads,
+        median_ms,
+        p95_ms,
+        min_ms,
+        mpx_per_sec,
+        pixels_touched: last_stats.pixels_touched,
+        commands_drawn: last_stats.commands_drawn,
+        steady_max_alloc_bytes: max_alloc_bytes,
+        steady_max_alloc_count: max_alloc_count,
+        checksum_fnv64: format!("{:016x}", fnv1a_64(&pixels)),
+    }
+}
+
+fn bench_world(
+    workload: &'static str,
+    list: &DrawList,
+    surface: UiSurface,
+    view_projection: [[f32; 4]; 4],
+    width: u32,
+    height: u32,
+    fonts: &dyn FontResolver,
+) -> CpuBenchRow {
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_clear_color(color_srgb(16, 18, 22, 1.0));
+    let stride = width as usize * 4;
+    let mut pixels = vec![0u8; stride * height as usize];
+    let mut last_stats = Default::default();
+    for _ in 0..WARMUP_FRAMES {
+        last_stats = renderer
+            .render_world(
+                list,
+                CpuTarget::new(
+                    &mut pixels,
+                    width,
+                    height,
+                    stride,
+                    CpuPixelFormat::Rgba8Srgb,
+                    1.0,
+                ),
+                surface,
+                view_projection,
+                fonts,
+            )
+            .expect("warmup world render");
+    }
+    let mut times_ms = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut max_alloc_bytes = 0u64;
+    let mut max_alloc_count = 0u64;
+    for _ in 0..SAMPLE_FRAMES {
+        let start = Instant::now();
+        let info = allocation_counter::measure(|| {
+            last_stats = renderer
+                .render_world(
+                    list,
+                    CpuTarget::new(
+                        &mut pixels,
+                        width,
+                        height,
+                        stride,
+                        CpuPixelFormat::Rgba8Srgb,
+                        1.0,
+                    ),
+                    surface,
+                    view_projection,
+                    fonts,
+                )
+                .expect("measured world render");
+        });
+        times_ms.push(start.elapsed().as_secs_f64() * 1_000.0);
+        max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
+        max_alloc_count = max_alloc_count.max(info.count_total);
+    }
+    times_ms.sort_by(f64::total_cmp);
+    let median_ms = percentile(&times_ms, 0.50);
+    let p95_ms = percentile(&times_ms, 0.95);
+    let min_ms = times_ms[0];
+    let mpx_per_sec = if median_ms > 0.0 {
+        (last_stats.pixels_touched as f64 / 1_000_000.0) / (median_ms / 1_000.0)
+    } else {
+        0.0
+    };
+    CpuBenchRow {
+        workload,
+        width,
+        height,
+        scale: 1.0,
+        threads: 1,
+        median_ms,
+        p95_ms,
+        min_ms,
+        mpx_per_sec,
+        pixels_touched: last_stats.pixels_touched,
+        commands_drawn: last_stats.commands_drawn,
+        steady_max_alloc_bytes: max_alloc_bytes,
+        steady_max_alloc_count: max_alloc_count,
+        checksum_fnv64: format!("{:016x}", fnv1a_64(&pixels)),
+    }
+}
+
+fn main() {
+    let empty_fonts = font_resolver(|_| None);
+    let solid_200 = build_solid_cards_200(1920.0, 1080.0);
+    let (text_page, text_cache) = build_dense_text_page(1920.0, 1080.0);
+    let (cursor_list, cursor_damage) = build_cursor_damage_with_shadow(1920.0, 1080.0);
+    let backdrop_list = build_backdrop_blur_cards(1920.0, 1080.0);
+    let gaussian_list = build_layer_gaussian_drop_shadow(1920.0, 1080.0);
+    let (world_list, world_surface, world_vp) = build_world_panel();
+
+    let rows = vec![
+        bench_2d(
+            "SolidCards200",
+            &solid_200,
+            1920,
+            1080,
+            1.0,
+            1,
+            DamageRegion::FULL,
+            &empty_fonts,
+        ),
+        bench_2d(
+            "SolidCards200_MT4",
+            &solid_200,
+            1920,
+            1080,
+            1.0,
+            4,
+            DamageRegion::FULL,
+            &empty_fonts,
+        ),
+        bench_2d(
+            "DenseTextPage",
+            &text_page,
+            1920,
+            1080,
+            1.0,
+            1,
+            DamageRegion::FULL,
+            &text_cache,
+        ),
+        bench_2d(
+            "CursorDamageWithShadow",
+            &cursor_list,
+            1920,
+            1080,
+            1.0,
+            1,
+            cursor_damage,
+            &empty_fonts,
+        ),
+        bench_2d(
+            "BackdropBlurCards",
+            &backdrop_list,
+            1920,
+            1080,
+            1.0,
+            1,
+            DamageRegion::FULL,
+            &empty_fonts,
+        ),
+        bench_2d(
+            "LayerGaussianDropShadow",
+            &gaussian_list,
+            1920,
+            1080,
+            1.0,
+            1,
+            DamageRegion::FULL,
+            &empty_fonts,
+        ),
+        bench_world(
+            "WorldSpacePanel3D",
+            &world_list,
+            world_surface,
+            world_vp,
+            1280,
+            720,
+            &empty_fonts,
+        ),
+    ];
+
+    if std::env::args().any(|a| a == "--json") {
+        println!("{}", serde_json::to_string_pretty(&rows).unwrap());
+        return;
+    }
+
+    println!(
+        "| Workload | Res | T | p50 (ms) | p95 (ms) | Mpx/s | Touched | Steady Alloc | FNV64 |"
+    );
+    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
+    for r in &rows {
+        println!(
+            "| `{}` | {}×{} | {} | {:.3} | {:.3} | {:.1} | {} | {} B ({}) | `{}` |",
+            r.workload,
+            r.width,
+            r.height,
+            r.threads,
+            r.median_ms,
+            r.p95_ms,
+            r.mpx_per_sec,
+            r.pixels_touched,
+            r.steady_max_alloc_bytes,
+            r.steady_max_alloc_count,
+            r.checksum_fnv64,
+        );
+    }
+}
