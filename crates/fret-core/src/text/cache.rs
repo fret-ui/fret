@@ -278,7 +278,7 @@ records! {
         modifier_unit: Option<TextModifierUnit>,
         overlay_map: Option<Box<overlay_paint::OverlayGlyphMap>>,
         overlay_map_valid: bool,
-        probe: Option<ProbeLayout>, layout_bytes: usize,
+        probe: Option<ProbeLayout>, probe_index: Option<usize>, layout_bytes: usize,
         home: Option<u16>, shareable: bool, changing_misses: u8, same_lines: Option<measured::SameLines>,
     }
 }
@@ -1715,15 +1715,14 @@ impl TextShaper {
         }
         // Keep one alternate line layout for styled text. Parley reuses its line
         // storage but allocates breaker state each time it computes new breaks.
-        let previous_width = entry.line_width.filter(|_| {
-            entry
+        let keep_styled = entry.line_width.is_some()
+            && entry
                 .rich
                 .as_ref()
-                .is_some_and(|rich| !rich.spans.is_empty())
-        });
+                .is_some_and(|rich| !rich.spans.is_empty());
         // A displayed paragraph may own its old layout exclusively while the
         // exact final width is already broken in the measurement probe.
-        if previous_width.is_none()
+        if !keep_styled
             && entry.probe.as_ref().is_none_or(|p| p.width != width)
             && self.reflow_owned(entry, width)
         {
@@ -1735,7 +1734,11 @@ impl TextShaper {
         };
         let cap_trim = probe.cap_trim;
         std::mem::swap(&mut entry.same_lines, &mut probe.same_lines);
-        if let Some(previous_width) = previous_width {
+        // An exact probe can trade places with the displayed layout. Keep
+        // exclusive storage for the next measurement without copying LayoutData.
+        if let Some(previous_width) = entry.line_width
+            && (keep_styled || Arc::get_mut(&mut entry.layout).is_some())
+        {
             std::mem::swap(&mut entry.layout, &mut probe.layout);
             probe.width = previous_width;
             probe.cap_trim = entry.cap_trim;
@@ -3354,8 +3357,8 @@ impl TextLayoutCache {
             // Rejected probes keep their normal shape and alternate line layout.
             if let Some(entry) = self.measure_scratch.take() {
                 self.sync_entry_budget();
-                let bytes = entry.estimated_bytes();
-                self.entries.insert(key, entry, bytes);
+                *self.entries.begin(key) = entry;
+                self.entries.finish_probe(key, self.entries.budget());
             } else {
                 self.sync_entry_budget();
             }

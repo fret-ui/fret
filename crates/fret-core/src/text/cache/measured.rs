@@ -922,6 +922,149 @@ mod tests {
     }
 
     #[test]
+    fn wrapping_probes_reuse_both_layouts_during_resize() {
+        let mut cache = cache(8 * 1024 * 1024);
+        let mut tree = UiTree::new();
+        let label = LABEL.repeat(8);
+        let key = (
+            tree.id(),
+            tree.spawn(NodeKind::Text(label.as_str().into()), NodeStyle::default()),
+        );
+        let style = TextStyle::default().with(|s| {
+            s.alignment = Alignment::Center;
+            s.direction = TextDirection::Rtl;
+        });
+        let style = style.resolved(14.);
+        let frame = |cache: &mut TextLayoutCache, width| {
+            cache.measure_intrinsic(
+                key,
+                label.as_str(),
+                style,
+                AvailableSpace::Definite(width),
+                1.,
+            );
+            cache.shape_glyph_runs(key, label.as_str(), style, Some(width), 1.);
+        };
+        cache.shape_glyph_runs(key, label.as_str(), style, Some(440.), 1.);
+        let count = cache.shape_count();
+        frame(&mut cache, 130.);
+        frame(&mut cache, 440.);
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..16 {
+                frame(&mut cache, 130.);
+                frame(&mut cache, 440.);
+            }
+        });
+        assert_eq!((allocations.count_total, allocations.bytes_total), (0, 0));
+
+        // New breaks may allocate Parley breaker scratch. The underlying two
+        // LayoutData allocations must simply trade places on every frame.
+        let layouts = |cache: &TextLayoutCache| {
+            let entry = cache.entries.get(key).unwrap();
+            [
+                Arc::as_ptr(&entry.layout),
+                Arc::as_ptr(&entry.probe.as_ref().unwrap().layout),
+            ]
+        };
+        for width in (140..420).step_by(7) {
+            let [current, spare] = layouts(&cache);
+            frame(&mut cache, width as f32);
+            assert_eq!(layouts(&cache), [spare, current]);
+        }
+        assert_eq!(cache.shape_count(), count);
+    }
+
+    #[test]
+    fn offscreen_measurement_reclaims_spare_before_visible_paragraphs() {
+        let mut cache = cache(8 * 1024 * 1024);
+        let mut tree = UiTree::new();
+        let [a, b, offscreen] = [(); 3].map(|_| {
+            (
+                tree.id(),
+                tree.spawn(NodeKind::Text(LABEL.into()), NodeStyle::default()),
+            )
+        });
+        let first = LABEL.repeat(5);
+        let second = LABEL.repeat(8);
+        let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+        let style = style.resolved(14.);
+        let paint = |cache: &mut TextLayoutCache| {
+            for (key, label) in [(a, &first), (b, &second)] {
+                cache.shape_glyph_runs(key, label, style, Some(440.), 1.);
+            }
+        };
+        paint(&mut cache);
+        let primary_bytes = cache.entries.used_bytes();
+        cache.measure_intrinsic(
+            b,
+            second.as_str(),
+            style,
+            AvailableSpace::Definite(130.),
+            1.,
+        );
+        assert!(cache.entries.get(b).unwrap().probe.is_some());
+        cache.shared_budget -= cache.entry_budget() - cache.entries.used_bytes();
+        cache.sync_entry_budget();
+        let budget = cache.entry_budget();
+        cache.measure_intrinsic(
+            offscreen,
+            "offscreen",
+            style,
+            AvailableSpace::Definite(100.),
+            1.,
+        );
+        assert!(cache.entry_budget() < budget);
+        assert!(cache.entries.get(a).is_some());
+        assert!(cache.entries.get(b).unwrap().probe.is_none());
+        assert_eq!(cache.entries.used_bytes(), primary_bytes);
+        assert!(primary_bytes <= cache.entry_budget());
+        let count = cache.shape_count();
+        paint(&mut cache);
+        assert_eq!(cache.shape_count(), count);
+    }
+
+    #[test]
+    fn probe_index_survives_removal_replacement_and_admission_pressure() {
+        let mut cache = cache(8 * 1024 * 1024);
+        let mut tree = UiTree::new();
+        let [a, b, c] = [(); 3].map(|_| {
+            (
+                tree.id(),
+                tree.spawn(NodeKind::Text(LABEL.into()), NodeStyle::default()),
+            )
+        });
+        let style = TextStyle::default().with(|s| s.alignment = Alignment::Center);
+        let style = style.resolved(14.);
+        // Distinct paragraphs force local probes instead of shared metric hits.
+        for (key, repeats) in [(a, 6), (b, 7), (c, 8)] {
+            let label = LABEL.repeat(repeats);
+            cache.shape_glyph_runs(key, label.as_str(), style, Some(440.), 1.);
+            cache.measure_intrinsic(
+                key,
+                label.as_str(),
+                style,
+                AvailableSpace::Definite(130.),
+                1.,
+            );
+            assert!(cache.entries.get(key).unwrap().probe.is_some());
+        }
+        cache.entries.remove(a);
+        // C moved into A's previous slot. Replacing its content must unlink it.
+        cache.shape_glyph_runs(c, "changed", style, Some(440.), 1.);
+        assert!(cache.entries.get(c).unwrap().probe.is_none());
+        let before = cache.entries.used_bytes();
+        cache.entries.set_budget(before);
+        cache.shape_glyph_runs(a, "new", style, Some(440.), 1.);
+        assert_eq!(cache.entries.len(), 3);
+        assert!(cache.entries.get(b).unwrap().probe.is_none());
+        assert!(cache.entries.used_bytes() < before);
+        for key in [a, b, c] {
+            cache.entries.remove(key);
+        }
+        assert_eq!(cache.entries.used_bytes(), 0);
+    }
+
+    #[test]
     fn painting_a_measured_paragraph_adopts_the_exact_probe() {
         let mut cache = cache(8 * 1024 * 1024);
         let mut tree = UiTree::new();

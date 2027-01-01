@@ -32,6 +32,7 @@ impl Plan {
         columns: impl Iterator<Item = Column> + Clone,
         size: Size<f32>,
         gaps: f32,
+        hypothetical: f32,
         baselines: Baselines,
     ) {
         let row = tree.style(node);
@@ -47,7 +48,6 @@ impl Plan {
             return;
         }
         let mut occupied = 0.;
-        let mut hypothetical = 0.;
         let mut grow = 0.;
         for i in columns.clone() {
             let child = node_id(i.id);
@@ -70,7 +70,6 @@ impl Plan {
                 return;
             }
             occupied += i.basis;
-            hypothetical += i.basis.max(i.minimum);
             grow += i.grow;
         }
         if !grow.is_finite() || grow < 1. {
@@ -85,7 +84,7 @@ impl Plan {
         plan.size = size;
         plan.baseline = baselines.first;
         plan.occupied = gaps + occupied;
-        plan.hypothetical = gaps + hypothetical;
+        plan.hypothetical = hypothetical;
         plan.grow = grow;
     }
 
@@ -100,7 +99,8 @@ impl Plan {
         let width = known.width?;
         let space = inner.width?;
         let children = tree.children(taffy_id(node));
-        if self.columns.len() != children.len()
+        if self.columns.is_empty()
+            || self.columns.len() != children.len()
             || width == self.size.width
             || known.height != Some(self.size.height)
             || space <= self.hypothetical
