@@ -42,12 +42,42 @@ impl PixelRect {
         Self { x0, y0, x1, y1 }
     }
 
+    pub fn checked_width(self) -> Option<usize> {
+        usize::try_from(self.x1.checked_sub(self.x0)?.max(0)).ok()
+    }
+
+    pub fn checked_height(self) -> Option<usize> {
+        usize::try_from(self.y1.checked_sub(self.y0)?.max(0)).ok()
+    }
+
+    pub fn checked_canvas_area(self) -> Result<usize, crate::CpuRenderError> {
+        // Canvas sides share the u32 surface domain, even on 64-bit hosts.
+        if self.checked_width().is_none_or(|v| v > u32::MAX as usize)
+            || self.checked_height().is_none_or(|v| v > u32::MAX as usize)
+        {
+            return Err(crate::CpuRenderError::AllocationLimit);
+        }
+        self.checked_area()
+            .ok_or(crate::CpuRenderError::AllocationLimit)
+    }
+
+    pub fn checked_area(self) -> Option<usize> {
+        self.checked_area_with_limit(usize::MAX)
+    }
+
+    fn checked_area_with_limit(self, limit: usize) -> Option<usize> {
+        let width = self.checked_width()?;
+        let height = self.checked_height()?;
+        let area = width.checked_mul(height)?;
+        (width <= limit && height <= limit && area <= limit).then_some(area)
+    }
+
     pub fn width(self) -> usize {
-        self.x1.saturating_sub(self.x0).max(0) as usize
+        self.checked_width().unwrap_or(usize::MAX)
     }
 
     pub fn height(self) -> usize {
-        self.y1.saturating_sub(self.y0).max(0) as usize
+        self.checked_height().unwrap_or(usize::MAX)
     }
 
     pub fn area(self) -> usize {
@@ -206,4 +236,20 @@ fn scanline_restarts_match_independent_inverse_mapping() {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spatial_dimensions_reject_signed_and_32_bit_overflow() {
+    let limit = u32::MAX as usize;
+    let area = |edges| PixelRect::from_edges(edges).checked_area_with_limit(limit);
+    assert_eq!(area([[-1, 0], [i64::from(u32::MAX), 1]]), None);
+    assert_eq!(area([[0, -(1 << 32)], [1, 1]]), None);
+    assert_eq!(area([[0, 0], [65536, 65536]]), None);
+    assert_eq!(area([[i64::MIN, 0], [i64::MAX, 1]]), None);
+    assert_eq!(area([[0, 0], [i64::from(u32::MAX), 1]]), Some(limit));
+    assert_eq!(
+        PixelRect::from_edges([[0, 0], [i64::MAX, 3]]).checked_area(),
+        None
+    );
 }

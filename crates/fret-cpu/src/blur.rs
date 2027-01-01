@@ -121,7 +121,6 @@ fn step(
 pub(crate) struct LayerFilters {
     pass: [Vec<Pixel>; 2],
     silhouette: Vec<Pixel>,
-    weights: Vec<f32>,
 }
 
 impl LayerFilters {
@@ -133,15 +132,14 @@ impl LayerFilters {
         scale_factor: f32,
     ) -> Result<(), crate::CpuRenderError> {
         if let Some(plan) = fret_render::LayerBlur::new(effect.blur, scale_factor) {
-            let filtered = gaussian(&mut self.pass, &mut self.weights, pixels, size, plan, false)?;
+            let filtered = gaussian(&mut self.pass, pixels, size, plan, false)?;
             filtered.expand(pixels, size);
         }
         if let Some(shadow) = effect.drop_shadow {
             crate::raster::reserve_vec(&mut self.silhouette, pixels.len())?;
             self.silhouette.resize(pixels.len(), [0.0; 4]);
             if let Some(plan) = fret_render::LayerBlur::new(shadow.blur, scale_factor) {
-                let filtered =
-                    gaussian(&mut self.pass, &mut self.weights, pixels, size, plan, true)?;
+                let filtered = gaussian(&mut self.pass, pixels, size, plan, true)?;
                 filtered.expand(&mut self.silhouette, size);
             } else {
                 self.silhouette.copy_from_slice(pixels);
@@ -283,7 +281,6 @@ fn filter_pass(
 
 fn gaussian<'a>(
     pass: &'a mut [Vec<Pixel>; 2],
-    weights: &mut Vec<f32>,
     input: &[Pixel],
     mut size: [usize; 2],
     plan: fret_render::LayerBlur,
@@ -320,11 +317,13 @@ fn gaussian<'a>(
     }
     let sigma = plan.sigma();
     let radius = (3.0 * sigma).ceil() as isize;
-    crate::raster::reserve_vec(weights, (2 * radius + 1) as usize)?;
-    weights.clear();
-    for i in -radius..=radius {
+    // LayerBlur halves sigma until it is at most 4, so each side needs at most 12 taps.
+    const MAX_TAPS: usize = 2 * 3 * 4 + 1;
+    let mut taps = [0.0; MAX_TAPS];
+    let weights = &mut taps[..(2 * radius + 1) as usize];
+    for (weight, i) in weights.iter_mut().zip(-radius..=radius) {
         let n = i as f32 / sigma;
-        weights.push((-0.5 * n * n).exp());
+        *weight = (-0.5 * n * n).exp();
     }
     if simple {
         // Factor out normalization to preserve the shader's rounding order.

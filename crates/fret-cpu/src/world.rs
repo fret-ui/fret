@@ -4,12 +4,27 @@ use crate::{
     geometry::{self, PixelRect},
     pixel, validate_target,
 };
-use fret_render::{
-    Color, DamageRegion, DrawCmd, DrawList, FontResolver, GlyphRunSource, Rect, UiSurface,
-};
+use fret_render::{DamageRegion, DrawCmd, DrawList, FontResolver, GlyphRunSource, Rect, UiSurface};
 
 const MAX_WORLD_RASTER_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_WORLD_INTERMEDIATE_BYTES: u64 = 256 * 1024 * 1024;
+
+struct WorldPass<'a> {
+    renderer: &'a mut CpuUiRenderer,
+    raster: Option<Box<WorldRaster>>,
+    public_world: bool,
+    private_world: bool,
+}
+
+impl Drop for WorldPass<'_> {
+    fn drop(&mut self) {
+        self.renderer.world = self.raster.take();
+        self.renderer.glyphs.world_space = self.public_world;
+        if let Some(cache) = &mut self.renderer.private_glyphs {
+            cache.world_space = self.private_world;
+        }
+    }
+}
 
 impl CpuUiRenderer {
     /// Renders a world-space panel into a fresh CPU viewport using the supplied camera matrix.
@@ -71,9 +86,15 @@ impl CpuUiRenderer {
                 ..Default::default()
             });
         };
-        let mut world = self.world.take().unwrap_or_default();
-        let result = self
-            .draw_world_raster(list, &mut world, size, raster_scale, fonts)
+        let mut pass = WorldPass {
+            raster: self.world.take(),
+            public_world: self.glyphs.world_space,
+            private_world: self.private_glyphs.as_ref().is_some_and(|c| c.world_space),
+            renderer: self,
+        };
+        let world = pass.raster.get_or_insert_with(Default::default);
+        pass.renderer
+            .draw_world_raster(list, world, size, raster_scale, fonts)
             .map(|mut stats| {
                 let image = WorldImage {
                     pixels: &world.pixels,
@@ -85,9 +106,7 @@ impl CpuUiRenderer {
                 composite_world(&mut target, extent, clear, Some(&image));
                 stats.pixels_touched = extent.area();
                 stats
-            });
-        self.world = Some(world);
-        result
+            })
     }
 
     fn draw_world_raster(
@@ -127,9 +146,8 @@ impl CpuUiRenderer {
         if let Some(cache) = &mut self.private_glyphs {
             cache.world_space = true;
         }
-        let clear = std::mem::replace(&mut self.clear, Color::TRANSPARENT);
         let canvas_budget = MAX_WORLD_INTERMEDIATE_BYTES.saturating_sub(len as u64);
-        let result = self.render_with_budget(
+        self.render_with_budget(
             list,
             CpuTarget {
                 pixels: &mut world.pixels,
@@ -142,13 +160,7 @@ impl CpuUiRenderer {
             DamageRegion::FULL,
             fonts,
             Some(canvas_budget),
-        );
-        self.clear = clear;
-        self.glyphs.world_space = false;
-        if let Some(cache) = &mut self.private_glyphs {
-            cache.world_space = false;
-        }
-        result
+        )
     }
 }
 
@@ -372,6 +384,19 @@ struct WorldImage<'a> {
 impl WorldImage<'_> {
     fn screen_bounds(&self, extent: PixelRect) -> PixelRect {
         let m = self.plane.clip;
+        // The inverse drives scalar coverage. If its rounding error can
+        // exceed the NDC guard band, forward corners cannot bound that result.
+        let norm = |matrix: [[f64; 3]; 3]| {
+            matrix
+                .map(|col| col.map(f64::abs).into_iter().sum::<f64>())
+                .into_iter()
+                .fold(0.0, f64::max)
+        };
+        let forward = [0, 1, 3].map(|i| [m[i][0], m[i][1], m[i][3]]);
+        let condition = norm(forward) * norm(self.plane.inverse);
+        if condition * (32.0 * f64::EPSILON) >= f64::from(f32::EPSILON) {
+            return extent;
+        }
         let mut left = f64::INFINITY;
         let mut right = f64::NEG_INFINITY;
         let mut top = f64::INFINITY;
@@ -492,6 +517,7 @@ fn composite_world(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fret_render::Color;
 
     #[test]
     fn projected_bounds_match_full_viewport_unprojection() {
@@ -499,18 +525,49 @@ mod tests {
         let bounds = Rect::new(0.0, 0.0, 8.0, 6.0);
         let texels: Vec<_> = (0..8 * 6 * 4).map(|i| (i * 37) as u8).collect();
         let stride = extent.width() * 4 + 3;
-        for (w, z, offset) in [
+        for (matrix, bounds, fallback) in [
             (0.02, 0.0, -0.6),
             (0.02, 0.0, 1.2),
             (-0.15, 0.0, -0.8),
             (0.0, -0.1, -0.4),
-        ] {
-            let matrix = [
-                [0.14, 0.03, z, w],
-                [0.04, -0.12, 0.0, 0.0],
-                [0.0; 4],
-                [offset, 0.4, 0.3, 1.0],
-            ];
+        ]
+        .map(|(w, z, offset)| {
+            (
+                [
+                    [0.14, 0.03, z, w],
+                    [0.04, -0.12, 0.0, 0.0],
+                    [0.0; 4],
+                    [offset, 0.4, 0.3, 1.0],
+                ],
+                bounds,
+                w < 0.0 || z < 0.0,
+            )
+        })
+        .into_iter()
+        .chain([
+            // At width 8 the determinant rounds to exactly zero during normalization.
+            (
+                [
+                    [-3.5, 1.0, 0.0, -9.0],
+                    [0.5, 1.0, 0.0, -1.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [3.0, 2.0_f32.powi(-60), 0.0, 6.0],
+                ],
+                Rect::new(0.0, 0.0, 1.125, 1.0),
+                true,
+            ),
+            // Positive w everywhere, but numerically unstable inverse.
+            (
+                [
+                    [0.125, 0.125, 0.0, 0.0],
+                    [0.125, 0.125 + f32::EPSILON, 0.0, 0.0],
+                    [0.0; 4],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                bounds,
+                true,
+            ),
+        ]) {
             let image = WorldImage {
                 pixels: &texels,
                 size: [8, 6],
@@ -519,7 +576,7 @@ mod tests {
                 plane: WorldPlane::new(matrix, bounds).unwrap(),
             };
             let aabb = image.screen_bounds(extent);
-            assert_eq!(aabb == extent, w < 0.0 || z < 0.0);
+            assert_eq!(aabb == extent, fallback);
             for (clear, format) in [
                 ([0.0; 4], CpuPixelFormat::Rgba8Srgb),
                 ([0.123, 0.345, 0.05, 0.7], CpuPixelFormat::Bgra8Srgb),

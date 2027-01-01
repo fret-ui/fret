@@ -206,6 +206,7 @@ impl CpuGlyphCache {
         if max_bytes < self.max_bytes {
             self.trim_to(max_bytes);
             if max_bytes == 0 {
+                self.last_font = None;
                 self.font_keys.clear();
                 self.font_order.clear();
                 self.font_keys.shrink_to_fit();
@@ -442,6 +443,9 @@ impl CpuGlyphCache {
         let mask = {
             // Hinted outlines and skewed strokes can extend beyond the unhinted probe.
             if let Some(replay) = &replay
+                // The outline excludes distance-field padding, which is part of
+                // the layer crop even where the tile is transparent.
+                && representation == BakedGlyphRepresentation::Coverage
                 && known_ink.is_none()
                 && !placement.variant.hint_mode()
                 && (placement.variant.stroke_q4() == 0 || source.skew_degrees().is_none())
@@ -488,7 +492,7 @@ impl CpuGlyphCache {
                         .map(|(_, _, key)| key)
                 })
                 .unwrap_or_else(|| fret_render::FontInstanceKey::from_font_source(&source));
-            self.last_font = Some((scope, font_id, instance));
+            self.last_font = (self.max_bytes != 0).then_some((scope, font_id, instance));
             let mask = self
                 .rasterizer
                 .bake_glyph_with_key(&source, instance, variant.glyph().glyph_id, recipe)

@@ -74,6 +74,7 @@ fn card_spans_match_scalar_paint_including_shifted_padding_and_clipped_rows() {
                         for x in rect.x0..rect.x1 {
                             let src = if draw.bounds.contains(x, y) {
                                 quad.paint_clipped(
+                                    quad.style(&frame.scene.quad_styles),
                                     draw.space.inverse.point(frame.point(x, y)),
                                     1.0,
                                     1.0,
@@ -123,5 +124,53 @@ fn opaque_clear_elision_requires_every_replayed_center() {
             scratch.canvases[0].pixels[0][0],
             if left > 0.5 { 1.0 } else { 1.0 - alpha }
         );
+    }
+}
+
+#[test]
+fn disjoint_nested_spatial_masks_need_no_canvas_or_filter_storage() {
+    use fret_render::{ClipShape, LayerEffect};
+    for blend_mode in [BlendMode::DstIn, BlendMode::SrcIn] {
+        let mut r = CpuUiRenderer::new();
+        let mut list = DrawList::new();
+        let parent = Rect::new(0.0, 0.0, 16.0, 16.0);
+        let clip = Rect::new(120.0, 100.0, 30.0, 30.0);
+        let effect = list.push_layer_effect(LayerEffect::default().with_blur(4.0));
+        list.push(DrawCmd::PushLayer {
+            opacity: 1.0,
+            blend_mode: BlendMode::SrcOver,
+            bounds: parent,
+            effect: None,
+        });
+        list.push_quad(
+            parent,
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push(DrawCmd::PushClip(ClipShape::rect(clip)));
+        list.push(DrawCmd::PushLayer {
+            opacity: 1.0,
+            blend_mode,
+            bounds: clip,
+            effect: Some(effect),
+        });
+        list.push_quad(
+            clip,
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.extend_commands([DrawCmd::PopLayer, DrawCmd::PopClip, DrawCmd::PopLayer]);
+        prepare(&mut r, &list, 1.0);
+        let frame = crate::unique(&mut r.frame);
+        let peak = peak_canvas_bytes(&mut frame.scene, &[frame.extent]).unwrap();
+        assert_eq!(
+            peak,
+            ((frame.extent.area() + 16 * 16) * size_of::<Pixel>()) as u64
+        );
+        assert_eq!(r.scratch.canvases.len(), 2);
     }
 }

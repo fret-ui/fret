@@ -31,12 +31,14 @@ pub(crate) struct Quad {
     fill: Pixel,
     opacity: f32,
     footprint: Footprint,
-    style: Option<QuadStyle>,
-    pub spans: Option<Spans>,
+    style: Option<u32>,
+    pub spans: Option<u32>,
 }
 
+const _: () = assert!(size_of::<Quad>() <= 96);
+
 #[derive(Debug)]
-struct QuadStyle {
+pub(crate) struct QuadStyle {
     outer: RoundBox,
     padding: PaddingBox,
     padding_fill: bool,
@@ -107,6 +109,7 @@ impl Quad {
         snap: Option<PixelSnap>,
         pixel_to_local: Footprint,
         ring_visible: impl FnOnce(Rect) -> bool,
+        styles: &mut Vec<QuadStyle>,
     ) -> Option<Self> {
         let DrawCmd::SdfQuad {
             mut bounds,
@@ -215,7 +218,8 @@ impl Quad {
             let width = widths.into_iter().fold(0.0, f32::max);
             (6.0 * pixel).max(4.0 * width)
         });
-        quad.style = Some(QuadStyle {
+        quad.style = Some(styles.len() as u32);
+        styles.push(QuadStyle {
             outer: RoundBox {
                 half: size.map(|side| 0.5 * side),
                 radii: Radii::Circular(radii),
@@ -250,24 +254,26 @@ impl Quad {
         self.paint_bounds
     }
 
-    pub(crate) fn has_ring(&self) -> bool {
-        self.style
-            .as_ref()
-            .is_some_and(|style| style.ring.is_some())
+    pub(crate) fn style<'a>(&self, styles: &'a [QuadStyle]) -> Option<&'a QuadStyle> {
+        self.style.map(|i| &styles[i as usize])
+    }
+
+    pub(crate) fn has_ring(&self, styles: &[QuadStyle]) -> bool {
+        self.style(styles).is_some_and(|style| style.ring.is_some())
     }
 
     pub(crate) fn aa_padding(&self) -> f32 {
         if self.style.is_some() { 1.5 } else { 0.0 }
     }
 
-    #[inline]
-    #[cfg(test)]
-    fn paint(&self, point: [f32; 2], clip: f32) -> Pixel {
-        self.paint_clipped(point, clip, 1.0)
-    }
-
-    pub(crate) fn paint_clipped(&self, point: [f32; 2], clip: f32, ring_clip: f32) -> Pixel {
-        let Some(style) = &self.style else {
+    pub(crate) fn paint_clipped(
+        &self,
+        style: Option<&QuadStyle>,
+        point: [f32; 2],
+        clip: f32,
+        ring_clip: f32,
+    ) -> Pixel {
+        let Some(style) = style else {
             if clip > 0.0 && inside_rect(self.rect, [true; 2], point) {
                 return scale(self.fill, clip * self.opacity);
             }
@@ -490,18 +496,19 @@ pub(crate) enum Spans {
 
 impl Quad {
     pub(crate) fn prepare_spans(
-        &mut self,
+        &self,
+        styles: &[QuadStyle],
         space: Space,
         scale_factor: f32,
         pixels: PixelRect,
         root: bool,
-    ) {
+    ) -> Option<Spans> {
         let [a, b, c, d, ..] = space.inverse.to_cols_array();
         if !axis_aligned([[a, b], [c, d]]) {
-            return;
+            return None;
         }
         let fill = Solid::new(scale(self.fill, self.opacity), root);
-        let Some(style) = &self.style else {
+        let Some(style) = self.style(styles) else {
             let contour = ClipBox::rect(self.rect).resolve(None);
             let rect = crate::clip::interior(
                 contour,
@@ -510,10 +517,7 @@ impl Quad {
                 pixels,
                 scale_factor,
             );
-            if !rect.is_empty() {
-                self.spans = Some(Spans::SolidAxisRect { rect, fill });
-            }
-            return;
+            return (!rect.is_empty()).then_some(Spans::SolidAxisRect { rect, fill });
         };
         if style.shadow_count != 0
             || style.ring.is_some()
@@ -522,10 +526,10 @@ impl Quad {
             || !style.pattern.is_solid()
             || style.dash_period_min.is_some()
         {
-            return;
+            return None;
         }
         let (inner, shift) = match style.padding {
-            PaddingBox::Empty => return,
+            PaddingBox::Empty => return None,
             PaddingBox::Borderless => (style.outer, [0.0; 2]),
             PaddingBox::Inset { shape, shift } => (shape, shift),
         };
@@ -542,7 +546,7 @@ impl Quad {
             .into_iter()
             .any(|v| v * (8.0 * f32::EPSILON) >= aa)
         {
-            return;
+            return None;
         }
         let (outer_radius, outer_uniform) = outer.radius_bounds();
         let (inner_radius, inner_uniform) = inner.radius_bounds();
@@ -580,22 +584,22 @@ impl Quad {
             rect
         };
         let core = inset(true);
-        if !core.is_empty() {
+        (!core.is_empty()).then(|| {
             let uniform =
                 outer_uniform && inner_uniform && matches!(style.border, BorderPaint::Uniform(_));
-            self.spans = Some(Spans::RoundedSolidCard {
+            Spans::RoundedSolidCard {
                 core,
                 body: inset(false),
                 fill,
                 uniform,
-            });
-        }
+            }
+        })
     }
 }
 
 fn partition(mut lo: i64, mut hi: i64, mut before: impl FnMut(i64) -> bool) -> i64 {
     while lo < hi {
-        let mid = lo + (hi - lo) / 2;
+        let mid = lo + ((hi.abs_diff(lo) / 2) as i64);
         if before(mid) {
             lo = mid + 1;
         } else {

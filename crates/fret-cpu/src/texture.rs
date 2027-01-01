@@ -4,7 +4,7 @@ use fret_render::{
 };
 
 use crate::CpuRenderError;
-use crate::pixel::{Pixel, SRGB8_TO_LINEAR, lerp, linear_to_srgb8, premultiply, unit};
+use crate::pixel::{Pixel, SRGB8_TO_LINEAR, lerp, linear_to_srgb, premultiply, quantize, unit};
 
 /// How texels contribute to a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,7 +82,7 @@ impl CpuTexture {
                     if a == 255 {
                         s
                     } else {
-                        linear_to_srgb8(decode[s as usize] * (f32::from(a) / 255.0))
+                        quantize(linear_to_srgb(decode[s as usize] * (f32::from(a) / 255.0)))
                     }
                 };
                 [encode(r), encode(g), encode(b), a]
@@ -231,5 +231,38 @@ impl Sprite<'_> {
         );
         let opacity = unit(paint.opacity());
         std::array::from_fn(|i| texel[i] * payload.tint_rgba[i] * opacity)
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use crate::pixel::{filter, rgba8};
+    use fret_render::ColorMatrix;
+
+    #[test]
+    fn sprite_upload_matches_gpu_for_every_channel_and_alpha() {
+        let input: Vec<_> = (0..=255u8)
+            .flat_map(|a| (0..=255u8).flat_map(move |s| [s, s, s, a]))
+            .collect();
+        let texture = CpuTexture::from_rgba8(256, 256, &input).unwrap();
+        for (&[s, _, _, a], actual) in input.as_chunks::<4>().0.iter().zip(texture.texels) {
+            let linear = Color::from_srgb8(s, 0, 0, 255).r * (f32::from(a) / 255.0);
+            let code = quantize(linear_to_srgb(linear));
+            assert_eq!(actual, [code, code, code, a], "s={s} a={a}");
+        }
+    }
+
+    #[test]
+    fn contrast_amplifies_upload_rounding() {
+        let texture = CpuTexture::from_rgba8(1, 1, &[183, 0, 0, 188]).unwrap();
+        let alpha = 188.0 / 255.0;
+        let code = quantize(linear_to_srgb(SRGB8_TO_LINEAR[183] * alpha));
+        let expected = [SRGB8_TO_LINEAR[code as usize], 0.0, 0.0, alpha];
+        let contrast = |pixel| rgba8(filter(pixel, &ColorMatrix::contrast(4.0), 1.0));
+        assert_eq!(
+            contrast(texture.sample([0.5; 2], texture.sampler)),
+            contrast(expected)
+        );
     }
 }

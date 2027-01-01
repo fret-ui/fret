@@ -111,7 +111,7 @@ fn build_solid_cards_200(width: f32, height: f32) -> DrawList {
     list
 }
 
-fn build_dense_text_page(width: f32, height: f32) -> (DrawList, TextLayoutCache) {
+fn build_dense_text_page(width: f32, height: f32, scale: f32) -> (DrawList, TextLayoutCache) {
     let mut cache = TextLayoutCache::new();
     cache.register_font_bytes(ttf_noto_sans::REGULAR);
     let mut list = DrawList::new();
@@ -143,7 +143,7 @@ fn build_dense_text_page(width: f32, height: f32) -> (DrawList, TextLayoutCache)
         let y = 32.0 + row as f32 * 24.0;
         let line = format!("{:03}  {}", row + 1, sample_lines[row % sample_lines.len()]);
         cache.shape_paragraph(
-            &ParagraphShapeRequest::new(&line, style.clone()),
+            &ParagraphShapeRequest::new(&line, style.clone()).with_scale_factor(scale),
             &mut paragraph,
         );
         let color = if row % 4 == 0 {
@@ -158,10 +158,14 @@ fn build_dense_text_page(width: f32, height: f32) -> (DrawList, TextLayoutCache)
             .expect("emit glyphs");
     }
     list.push(DrawCmd::PopClip);
+    assert_eq!(
+        list.glyphs()[0].key.size_px_q4,
+        (14.0 * scale * 16.0) as u16
+    );
     (list, cache)
 }
 
-fn build_cursor_damage_with_shadow(width: f32, height: f32) -> (DrawList, DamageRegion) {
+fn build_cursor_damage_with_shadow(width: f32, height: f32) -> DrawList {
     let mut list = build_solid_cards_200(width, height);
     // Unrelated shadowed toast in top-right corner
     let effect = list.push_layer_effect(LayerEffect::default().with_drop_shadow(DropShadow::new(
@@ -186,6 +190,10 @@ fn build_cursor_damage_with_shadow(width: f32, height: f32) -> (DrawList, Damage
     );
     list.push(DrawCmd::PopLayer);
 
+    list
+}
+
+fn add_cursor(list: &mut DrawList, height: f32) -> DamageRegion {
     // Blinking 2x18 cursor in bottom-left area (far from toast)
     let cursor = Rect::new(64.0, height - 120.0, 2.0, 18.0);
     list.push(DrawCmd::SdfQuad {
@@ -195,7 +203,7 @@ fn build_cursor_damage_with_shadow(width: f32, height: f32) -> (DrawList, Damage
         paint: None,
         opacity: 1.0,
     });
-    (list, DamageRegion::from(cursor))
+    DamageRegion::from(cursor)
 }
 
 fn build_backdrop_blur_cards(width: f32, height: f32) -> DrawList {
@@ -318,7 +326,7 @@ fn bench_2d(
     height: u32,
     scale: f32,
     threads: usize,
-    damage: DamageRegion,
+    blink: Option<(&DrawList, DamageRegion)>,
     fonts: &dyn FontResolver,
 ) -> CpuBenchRow {
     let mut renderer = CpuUiRenderer::new();
@@ -327,13 +335,17 @@ fn bench_2d(
     let stride = width as usize * 4;
     let mut pixels = vec![0u8; stride * height as usize];
 
-    let mut last_stats = Default::default();
-    for _ in 0..WARMUP_FRAMES {
-        last_stats = renderer
+    let damage = blink.map_or(DamageRegion::FULL, |(_, damage)| damage);
+    let frame = |i: usize| match blink {
+        Some((hidden, _)) if i % 2 == 1 => hidden,
+        _ => list,
+    };
+    let mut draw = |pixels: &mut [u8], list: &DrawList, damage| {
+        renderer
             .render(
                 list,
                 CpuTarget::new(
-                    &mut pixels,
+                    pixels,
                     width,
                     height,
                     stride,
@@ -343,34 +355,43 @@ fn bench_2d(
                 damage,
                 fonts,
             )
-            .expect("warmup render");
+            .expect("2D render")
+    };
+    if let Some((hidden, _)) = blink {
+        draw(&mut pixels, hidden, DamageRegion::FULL);
+    }
+    let mut last_stats = Default::default();
+    for i in 0..WARMUP_FRAMES {
+        last_stats = draw(&mut pixels, frame(i), damage);
     }
 
     let mut times_ms = Vec::with_capacity(SAMPLE_FRAMES);
     let mut max_alloc_bytes = 0u64;
     let mut max_alloc_count = 0u64;
-    for _ in 0..SAMPLE_FRAMES {
+    for i in 0..SAMPLE_FRAMES {
+        let list = frame(WARMUP_FRAMES + i);
         let start = Instant::now();
         let info = allocation_counter::measure(|| {
-            last_stats = renderer
-                .render(
-                    list,
-                    CpuTarget::new(
-                        &mut pixels,
-                        width,
-                        height,
-                        stride,
-                        CpuPixelFormat::Rgba8Srgb,
-                        scale,
-                    ),
-                    damage,
-                    fonts,
-                )
-                .expect("measured render");
+            last_stats = draw(&mut pixels, list, damage);
         });
         times_ms.push(start.elapsed().as_secs_f64() * 1_000.0);
         max_alloc_bytes = max_alloc_bytes.max(info.bytes_total);
         max_alloc_count = max_alloc_count.max(info.count_total);
+    }
+    if blink.is_some() {
+        let mut expected = vec![0; pixels.len()];
+        let next = WARMUP_FRAMES + SAMPLE_FRAMES;
+        draw(&mut expected, frame(next - 1), DamageRegion::FULL);
+        assert!(
+            pixels == expected,
+            "last measured cursor frame differs from full repaint"
+        );
+        draw(&mut pixels, frame(next), damage);
+        draw(&mut expected, frame(next), DamageRegion::FULL);
+        assert!(
+            pixels == expected,
+            "opposite cursor state differs from full repaint"
+        );
     }
     times_ms.sort_by(f64::total_cmp);
     let median_ms = percentile(&times_ms, 0.50);
@@ -488,8 +509,12 @@ fn bench_world(
 fn main() {
     let empty_fonts = font_resolver(|_| None);
     let solid_200 = build_solid_cards_200(1920.0, 1080.0);
-    let (text_page, text_cache) = build_dense_text_page(1920.0, 1080.0);
-    let (cursor_list, cursor_damage) = build_cursor_damage_with_shadow(1920.0, 1080.0);
+    let (text_page, text_cache) = build_dense_text_page(1920.0, 1080.0, 1.0);
+    let solid_2x = build_solid_cards_200(960.0, 540.0);
+    let (text_2x, cache_2x) = build_dense_text_page(960.0, 540.0, 2.0);
+    let hidden = build_cursor_damage_with_shadow(1920.0, 1080.0);
+    let mut cursor_list = build_cursor_damage_with_shadow(1920.0, 1080.0);
+    let cursor_damage = add_cursor(&mut cursor_list, 1080.0);
     let backdrop_list = build_backdrop_blur_cards(1920.0, 1080.0);
     let gaussian_list = build_layer_gaussian_drop_shadow(1920.0, 1080.0);
     let (world_list, world_surface, world_vp) = build_world_panel();
@@ -502,7 +527,7 @@ fn main() {
             1080,
             1.0,
             1,
-            DamageRegion::FULL,
+            None,
             &empty_fonts,
         ),
         bench_2d(
@@ -512,7 +537,7 @@ fn main() {
             1080,
             1.0,
             4,
-            DamageRegion::FULL,
+            None,
             &empty_fonts,
         ),
         bench_2d(
@@ -522,8 +547,28 @@ fn main() {
             1080,
             1.0,
             1,
-            DamageRegion::FULL,
+            None,
             &text_cache,
+        ),
+        bench_2d(
+            "SolidCards200_2x",
+            &solid_2x,
+            1920,
+            1080,
+            2.0,
+            1,
+            None,
+            &empty_fonts,
+        ),
+        bench_2d(
+            "DenseTextPage_2x",
+            &text_2x,
+            1920,
+            1080,
+            2.0,
+            1,
+            None,
+            &cache_2x,
         ),
         bench_2d(
             "CursorDamageWithShadow",
@@ -532,7 +577,7 @@ fn main() {
             1080,
             1.0,
             1,
-            cursor_damage,
+            Some((&hidden, cursor_damage)),
             &empty_fonts,
         ),
         bench_2d(
@@ -542,7 +587,7 @@ fn main() {
             1080,
             1.0,
             1,
-            DamageRegion::FULL,
+            None,
             &empty_fonts,
         ),
         bench_2d(
@@ -552,7 +597,7 @@ fn main() {
             1080,
             1.0,
             1,
-            DamageRegion::FULL,
+            None,
             &empty_fonts,
         ),
         bench_world(
@@ -572,15 +617,16 @@ fn main() {
     }
 
     println!(
-        "| Workload | Res | T | p50 (ms) | p95 (ms) | Mpx/s | Touched | Steady Alloc | FNV64 |"
+        "| Workload | Res | Scale | T | p50 (ms) | p95 (ms) | Mpx/s | Touched | Caller Alloc (max bytes / count) | FNV64 |"
     );
-    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
+    println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
     for r in &rows {
         println!(
-            "| `{}` | {}×{} | {} | {:.3} | {:.3} | {:.1} | {} | {} B ({}) | `{}` |",
+            "| `{}` | {}×{} | {:.1}× | {} | {:.3} | {:.3} | {:.1} | {} | {} B ({}) | `{}` |",
             r.workload,
             r.width,
             r.height,
+            r.scale,
             r.threads,
             r.median_ms,
             r.p95_ms,

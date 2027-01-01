@@ -268,6 +268,10 @@ impl CpuUiRenderer {
     /// redraws, use the calling thread. The default is one thread.
     pub fn set_threads(&mut self, threads: usize) {
         self.threads = threads.max(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.threads == 1 {
+            self.pool = threads::BandPool::default();
+        }
     }
 
     /// Selects a backdrop policy for future renders. Invalidate affected buffers after a change.
@@ -383,10 +387,24 @@ impl CpuUiRenderer {
         if count == 0 {
             return Ok(CpuFrameStats::default());
         }
-        let frame = unique(&mut self.frame);
+        // Keep the guard live through preparation and all band joins.
+        struct FramePins<'a>(&'a mut Arc<Frame>);
+        impl Drop for FramePins<'_> {
+            fn drop(&mut self) {
+                if let Some(frame) = Arc::get_mut(self.0) {
+                    frame.scene.masks.clear();
+                }
+            }
+        }
+        let pins = FramePins(&mut self.frame);
+        let frame = unique(pins.0);
         frame.scale = scale;
         frame.extent = extent;
-        frame.clear = pixel::premultiply(self.clear);
+        frame.clear = if world_budget.is_some() {
+            [0.0; 4]
+        } else {
+            pixel::premultiply(self.clear)
+        };
         frame.glyph_presentation = self.glyph_presentation;
         frame.backdrop = self.backdrop;
         frame.dirty = dirty;
@@ -411,7 +429,7 @@ impl CpuUiRenderer {
             let Some(budget) = world_budget else {
                 return Ok((stats, self.threads));
             };
-            let peak = raster::peak_canvas_bytes(&mut frame.scene, replay);
+            let peak = raster::peak_canvas_bytes(&mut frame.scene, replay)?;
             if peak > budget {
                 return Err(CpuRenderError::AllocationLimit);
             }
@@ -421,7 +439,7 @@ impl CpuUiRenderer {
             let threads = self.threads.min(1 + ((budget - peak) / extra) as usize);
             Ok((stats, threads))
         });
-        let result = stats.and_then(|(mut stats, threads)| {
+        stats.and_then(|(mut stats, threads)| {
             let band = Band {
                 pixels: target.pixels,
                 x0: 0,
@@ -431,20 +449,15 @@ impl CpuUiRenderer {
                 format: target.format,
             };
             #[cfg(not(target_arch = "wasm32"))]
-            let touched = self
-                .pool
-                .render(&self.frame, &mut self.scratch, band, threads)?;
+            let touched = self.pool.render(pins.0, &mut self.scratch, band, threads)?;
             #[cfg(target_arch = "wasm32")]
             let touched = {
                 let _ = threads;
-                self.frame.render_band(&mut self.scratch, band)?
+                pins.0.render_band(&mut self.scratch, band)?
             };
             stats.pixels_touched = touched;
             Ok(stats)
-        });
-        // Release frame pins even after a malformed command aborts preparation.
-        unique(&mut self.frame).scene.masks.clear();
-        result
+        })
     }
 }
 

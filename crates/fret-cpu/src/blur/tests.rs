@@ -21,17 +21,9 @@ fn gaussian_matches_scalar_sdr_hdr_and_alpha_only() {
     for (hdr, alpha) in [(false, false), (true, false), (true, true)] {
         for size in [[1, 5], [31, 27], [4, 3]] {
             let src = input(size[0] * size[1], hdr);
-            for sigma in [0.01, 1.25, 4.0, 7.0, 14.0] {
+            for sigma in [0.01, 1.25, 4.0, 7.0, 14.0, 256.0] {
                 let plan = LayerBlur::new(sigma, 1.0).unwrap();
-                let actual = gaussian(
-                    &mut scratch.pass,
-                    &mut scratch.weights,
-                    &src,
-                    size,
-                    plan,
-                    alpha,
-                )
-                .unwrap();
+                let actual = gaussian(&mut scratch.pass, &src, size, plan, alpha).unwrap();
                 let mut expected = src.clone();
                 let mut dims = size;
                 for pass in 0..plan.reductions() + 2 {

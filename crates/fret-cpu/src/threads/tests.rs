@@ -102,3 +102,106 @@ fn worker_panic_releases_all_frame_pins_and_pool_can_render_again() {
     assert_eq!(draw(&mut renderer).unsupported_materials, 1);
     assert!(pixels.iter().all(|&v| v == 0));
 }
+
+#[test]
+fn sparse_bands_pack_only_hit_columns_and_reclaim_workers() {
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_threads(4);
+    renderer.pool.parallelism = Some(4);
+    renderer.set_clear_color(Color::WHITE);
+    let mut pixels = vec![17; 2048 * 1024 * 4];
+    let mut damage = DamageRegion::from(Rect::new(0.0, 0.0, 512.0, 256.0));
+    damage.add(Rect::new(1536.0, 768.0, 512.0, 256.0));
+    let stats = renderer
+        .render(
+            &DrawList::new(),
+            CpuTarget::new(&mut pixels, 2048, 1024, 8192, Default::default(), 1.0),
+            damage,
+            &font_resolver(|_| None),
+        )
+        .unwrap();
+    assert_eq!(stats.pixels_touched, 2 * 512 * 256);
+    assert_eq!(renderer.pool.workers.len(), 1);
+    assert_eq!(
+        renderer.pool.workers[0]
+            .mailbox
+            .slot
+            .lock()
+            .unwrap()
+            .pixels
+            .len(),
+        512 * 256 * 4
+    );
+    assert_eq!(pixels[0], 255);
+    assert_eq!(pixels[8192 * 768], 17);
+    assert_eq!(pixels.last(), Some(&255));
+    renderer.set_threads(1);
+    assert_eq!(renderer.pool.workers.capacity(), 0);
+    assert_eq!(renderer.pool.bands.capacity(), 0);
+}
+
+#[test]
+fn all_bands_release_pins_before_secondary_panics_are_dropped() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Payload(Arc<AtomicUsize>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            panic!("secondary destructor");
+        }
+    }
+    struct Panicking(Arc<AtomicUsize>);
+    impl CpuMaterialHook for Panicking {
+        fn supports(&self, _: MaterialId) -> bool {
+            true
+        }
+        fn sample(&self, s: CpuMaterialSample<'_>) -> Color {
+            if s.point[1] < 128.0 {
+                panic!("caller");
+            }
+            panic::panic_any(Payload(self.0.clone()))
+        }
+    }
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let mut renderer = CpuUiRenderer::new();
+    renderer.set_threads(4);
+    renderer.pool.parallelism = Some(4);
+    renderer.set_material_hook(Some(Box::new(Panicking(dropped.clone()))));
+    let mut list = DrawList::new();
+    list.push_material(
+        Rect::new(0.0, 0.0, 512.0, 512.0),
+        MaterialId(1),
+        &[],
+        1.0,
+        4,
+    );
+    let mut pixels = vec![0; 512 * 512 * 4];
+    let mut draw = |r: &mut CpuUiRenderer| {
+        r.render(
+            &list,
+            CpuTarget::new(&mut pixels, 512, 512, 2048, Default::default(), 1.0),
+            DamageRegion::FULL,
+            &font_resolver(|_| None),
+        )
+        .unwrap()
+    };
+    let error = panic::catch_unwind(AssertUnwindSafe(|| draw(&mut renderer))).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"caller"));
+    assert_eq!(dropped.load(Ordering::Relaxed), 3);
+    assert_eq!(Arc::strong_count(&renderer.frame), 1);
+    renderer.set_material_hook(None);
+    assert_eq!(draw(&mut renderer).unsupported_materials, 1);
+}
+
+#[test]
+fn poisoned_idle_mailbox_can_still_stop_and_join() {
+    let worker = Worker::spawn().unwrap();
+    let mailbox = Arc::clone(&worker.mailbox);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _slot = mailbox.slot.lock().unwrap();
+        panic!("poison mailbox");
+    }));
+    assert!(result.is_err());
+    drop(worker);
+    assert_eq!(Arc::strong_count(&mailbox), 1);
+}

@@ -506,7 +506,19 @@ fn pixel_grid_reuses_content_across_font_namespaces_and_skips_optical_transfer()
     }
     assert_eq!(cache.rasterizations, 1);
     assert_eq!(cache.index.len(), 1);
+    assert!(cache.last_font.is_some());
     cache.set_max_bytes(0);
+    assert!(cache.last_font.is_none());
+    cache
+        .glyph(
+            FontScope::new(10, 0),
+            positioned(AHEM, 'A', 72, [16., 80.]),
+            ([0.; 2], 0.),
+            (Affine2d::IDENTITY, 1., SnapMode::Pixel, [0.; 2]),
+            &Fonts,
+        )
+        .unwrap();
+    assert!(cache.last_font.is_none());
     assert_eq!(cache.resident_bytes(), 0);
 }
 

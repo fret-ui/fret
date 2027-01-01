@@ -57,7 +57,10 @@ pub(crate) fn reserve_vec<T>(buf: &mut Vec<T>, len: usize) -> Result<(), CpuRend
     Ok(())
 }
 
-pub(crate) fn peak_canvas_bytes(scene: &mut Scene, regions: &[PixelRect]) -> u64 {
+pub(crate) fn peak_canvas_bytes(
+    scene: &mut Scene,
+    regions: &[PixelRect],
+) -> Result<u64, CpuRenderError> {
     let pixel_bytes = size_of::<Pixel>() as u64;
     let coverage_bytes = size_of::<f32>() as u64;
     let mut filter_peak = 0;
@@ -70,7 +73,10 @@ pub(crate) fn peak_canvas_bytes(scene: &mut Scene, regions: &[PixelRect]) -> u64
         }
         rects.clear();
         rects.push(replay);
-        let root_pixels = (replay.area() as u64).saturating_mul(pixel_bytes);
+        let root_pixels = (replay
+            .checked_area()
+            .ok_or(CpuRenderError::AllocationLimit)? as u64)
+            .saturating_mul(pixel_bytes);
         if depth_peak.is_empty() {
             depth_peak.push((root_pixels, 0));
         } else {
@@ -90,12 +96,13 @@ pub(crate) fn peak_canvas_bytes(scene: &mut Scene, regions: &[PixelRect]) -> u64
                         continue;
                     }
                     let next_depth = current_depth + 1;
-                    let px = (rect.area() as u64).saturating_mul(pixel_bytes);
+                    let area = rect.checked_canvas_area()? as u64;
+                    let px = area.saturating_mul(pixel_bytes);
                     if layer.effect.is_spatial() {
                         filter_peak = filter_peak.max(px.saturating_mul(3));
                     }
                     let cov = if layer.seeded {
-                        (rect.area() as u64).saturating_mul(coverage_bytes)
+                        area.saturating_mul(coverage_bytes)
                     } else {
                         0
                     };
@@ -113,12 +120,12 @@ pub(crate) fn peak_canvas_bytes(scene: &mut Scene, regions: &[PixelRect]) -> u64
             cursor += 1;
         }
     }
-    depth_peak
+    Ok(depth_peak
         .iter()
         .copied()
         .fold(filter_peak, |total, (px, cov)| {
             total.saturating_add(px).saturating_add(cov)
-        })
+        }))
 }
 
 impl Canvas {
@@ -130,7 +137,7 @@ impl Canvas {
     ) -> Result<(), CpuRenderError> {
         self.rect = rect;
         self.seeded = seed.is_some();
-        let area = rect.area();
+        let area = rect.checked_canvas_area()?;
         reserve_vec(&mut self.pixels, area)?;
         let overlap = seed.map(|seed| rect.intersection(seed.rect));
         if let Some(clear) = clear.filter(|_| overlap != Some(rect)) {
@@ -292,7 +299,7 @@ impl Frame {
                         return false;
                     };
                     return matches!(
-                        self.scene.quads[id].spans,
+                        self.scene.quad_spans(id),
                         Some(Spans::SolidAxisRect {rect,fill})
                             if fill.color[3]==1.0 && rect.intersection(bounds)==bounds
                     );
@@ -504,7 +511,9 @@ impl Frame {
         match draw.paint {
             Paint::Quad(id) => {
                 let quad = &self.scene.quads[id];
-                if let Some(Spans::SolidAxisRect { rect, fill }) = quad.spans {
+                let spans = self.scene.quad_spans(id);
+                let style = quad.style(&self.scene.quad_styles);
+                if let Some(Spans::SolidAxisRect { rect, fill }) = spans {
                     let rect = rect.intersection(pixels);
                     for y in rect.y0..rect.y1 {
                         canvas.fill(y, rect.x0, rect.x1, fill);
@@ -520,7 +529,7 @@ impl Frame {
                             } else {
                                 1.0
                             };
-                            let src = quad.paint_clipped(next(), clip(x, y), ring_clip);
+                            let src = quad.paint_clipped(style, next(), clip(x, y), ring_clip);
                             if src[3] > 0.0 {
                                 let color = if root {
                                     dither_srgb(src, x as usize, y as usize)
@@ -536,7 +545,7 @@ impl Frame {
                         body,
                         fill,
                         uniform,
-                    }) = quad.spans
+                    }) = spans
                     {
                         let (span, paint) = if (core.y0..core.y1).contains(&y) {
                             (body, fill)
@@ -546,7 +555,10 @@ impl Frame {
                             // Both rounded contours have a flat edge across this strip.
                             (
                                 core,
-                                Solid::new(quad.paint_clipped(local(core.x0, y), 1.0, 1.0), root),
+                                Solid::new(
+                                    quad.paint_clipped(style, local(core.x0, y), 1.0, 1.0),
+                                    root,
+                                ),
                             )
                         } else {
                             edge(canvas, pixels.x0, pixels.x1);
@@ -777,7 +789,7 @@ impl Frame {
                     scale(premultiply(color), coverage * unit(opacity))
                 });
             }
-            Paint::Pending => unreachable!("unprepared draw"),
+            Paint::Pending | Paint::Skipped => unreachable!("unprepared draw"),
         }
     }
 
