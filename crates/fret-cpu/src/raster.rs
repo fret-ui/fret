@@ -39,6 +39,8 @@ pub(crate) struct Frame {
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
     canvases: Vec<Canvas>,
+    depth_peak: Vec<(u64, u64)>,
+    canvas_stack: Vec<PixelRect>,
     blur: Blur,
     filters: LayerFilters,
     lut: GlyphLut,
@@ -63,14 +65,15 @@ pub(crate) fn reserve_vec<T>(buf: &mut Vec<T>, len: usize) -> Result<(), CpuRend
 }
 
 pub(crate) fn peak_canvas_bytes(
-    scene: &mut Scene,
+    scratch: &mut Scratch,
+    scene: &Scene,
     regions: &[PixelRect],
 ) -> Result<u64, CpuRenderError> {
     let pixel_bytes = size_of::<Pixel>() as u64;
     let coverage_bytes = size_of::<f32>() as u64;
     let mut filter_peak = 0;
-    let depth_peak = &mut scene.depth_peak;
-    let rects = &mut scene.canvas_stack;
+    let depth_peak = &mut scratch.depth_peak;
+    let rects = &mut scratch.canvas_stack;
     depth_peak.clear();
     for &replay in regions {
         if replay.is_empty() {
@@ -233,33 +236,19 @@ impl Scratch {
     }
 }
 impl Frame {
-    fn opaque_background(&self, bounds: PixelRect) -> bool {
-        let mut cursor = 0;
-        while let Some(op) = self.scene.ops.get(cursor) {
-            match op {
-                Op::Begin(id) => {
-                    let layer = &self.scene.layers[*id];
-                    if layer.visible && !layer.canvas_bounds(bounds, false).is_empty() {
-                        return false;
-                    }
-                    cursor = layer.end;
-                    continue;
-                }
-                Op::Draw(draw) if !draw.bounds.intersection(bounds).is_empty() => {
-                    let Paint::Quad(id) = draw.paint else {
-                        return false;
-                    };
-                    return matches!(
-                        self.scene.quad_spans(id),
-                        Some(Spans::SolidAxisRect {rect,fill})
-                            if fill.color[3]==1.0 && rect.intersection(bounds)==bounds
-                    );
-                }
-                _ => {}
-            }
-            cursor += 1;
-        }
-        false
+    fn opaque_background(&self, bounds: PixelRect, first: Option<usize>) -> bool {
+        let Some(first) = first else {
+            return false;
+        };
+        let Op::Draw(Draw {
+            paint: Paint::Quad(id),
+            ..
+        }) = self.scene.ops[first]
+        else {
+            return false;
+        };
+        matches!(self.scene.quad_spans(id), Some(Spans::SolidAxisRect { rect, fill })
+            if fill.color[3] == 1.0 && rect.intersection(bounds) == bounds)
     }
 
     fn replay(&self, scratch: &mut Scratch, bounds: PixelRect) -> Result<(), CpuRenderError> {
@@ -271,21 +260,17 @@ impl Frame {
             lut,
             ..
         } = scratch;
-        let clear = (!self.opaque_background(bounds)).then_some(self.clear);
+        let mut roots = self.scene.roots(bounds).peekable();
+        let clear = (!self.opaque_background(bounds, roots.peek().copied())).then_some(self.clear);
         canvases[0].reset(bounds, clear, None)?;
         let mut depth = 0;
         let mut cursor = 0;
-        let mut roots = self.scene.bins.get(bounds).map(|ids| ids.iter());
         loop {
-            if depth == 0
-                && let Some(ids) = &mut roots
-            {
-                let Some(&id) = ids.next() else { break };
-                cursor = id as usize;
+            if depth == 0 {
+                let Some(id) = roots.next() else { break };
+                cursor = id;
             }
-            let Some(op) = self.scene.ops.get(cursor) else {
-                break;
-            };
+            let op = &self.scene.ops[cursor];
             match *op {
                 Op::Draw(ref draw) => self.draw(draw, &mut canvases[depth], blur, lut, depth == 0),
                 Op::Begin(id) => {
@@ -498,7 +483,7 @@ impl Frame {
                     }
                     return;
                 }
-                let card = quad.card_edge(style, root);
+                let card = quad.card_edge(style, self.scene.dither(root));
                 for y in pixels.y0..pixels.y1 {
                     let edge = |canvas: &mut Canvas<P>, x0: i64, x1: i64| {
                         if x0 >= x1 {
@@ -555,7 +540,7 @@ impl Frame {
                                 },
                                 Solid::new(
                                     quad.paint_clipped(style, local(flat[0], y), 1.0, 1.0),
-                                    root,
+                                    self.scene.dither(root),
                                 ),
                             )
                         } else {

@@ -20,7 +20,7 @@ import sys
 import tempfile
 import tomllib
 from bisect import bisect_right
-from collections.abc import Callable, Container, Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, MutableMapping
 from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -876,16 +876,26 @@ def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -
             errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: keep {dependency} out of public API declarations")
 
 
-def check_platform_public_os_types(sources: Mapping[Path, str], errors: list[str]) -> None:
+def check_platform_public_os_types(
+    sources: Mapping[Path, str], errors: list[str], packages: Iterable[dict] = (),
+) -> None:
     """Ratchet: platform adapter crates must not expose raw OS dependency types in public APIs."""
+    platform = ROOT / "platform"
+    restricted = {}
+    for package in packages:
+        crate = Path(package["manifest_path"]).parent
+        if crate.parent == platform:
+            restricted[crate.name] = PLATFORM_PRIVATE_OS_DEPS | {
+                dep["rename"].replace("-", "_") for dep in package["dependencies"]
+                if dep["name"].replace("-", "_") in PLATFORM_PRIVATE_OS_DEPS and dep.get("rename")
+            }
     for path, source in sorted(sources.items()):
-        if path.suffix != ".rs" or not path.is_relative_to(ROOT / "platform"):
+        if path.suffix != ".rs" or not path.is_relative_to(platform):
             continue
-        if not any(name in source for name in PLATFORM_PRIVATE_OS_DEPS):
+        names = restricted.get(path.relative_to(platform).parts[0], PLATFORM_PRIVATE_OS_DEPS)
+        if not any(name in source for name in names):
             continue
-        for line, dependency in public_dependency_uses(
-            source, PLATFORM_PRIVATE_OS_DEPS, check_trait_impls=True,
-        ):
+        for line, dependency in public_dependency_uses(source, names, check_trait_impls=True):
             errors.append(
                 f"{path.relative_to(ROOT).as_posix()}:{line}: keep raw OS dependency {dependency} out of public platform API declarations"
             )
@@ -5153,7 +5163,7 @@ def check_mounted_bundle(sources: Mapping[Path, str], errors: list[str]) -> None
             previous = token
 
 
-def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
+def check_rust_sources(files: SourceFiles, errors: list[str], packages: Iterable[dict] = ()) -> None:
     check_mounted_bundle({path: files.read(path) for path in files.walk((".",)) if path.suffix == ".rs"}, errors)
     check_node_lifecycle(files.rust_sources(ROOT / "crates/fret-data/src/runtime/mount"), errors)
     check_editor_contracts({**files.rust_sources(ROOT / "crates"), **files.rust_sources(ROOT / "kits")}, errors)
@@ -5167,7 +5177,7 @@ def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
         platform_sources.update(files.rust_sources(directory))
     check_host_sources(host_sources, errors)
     check_host_concurrency_hygiene({**host_sources, **platform_sources}, errors)
-    check_platform_public_os_types(platform_sources, errors)
+    check_platform_public_os_types(platform_sources, errors, packages)
     base_sources = files.rust_sources(ROOT / "crates/fret-base/src")
     check_base_seat_hygiene(base_sources, errors)
     controls = base_sources.copy()
@@ -5237,7 +5247,7 @@ def main() -> int:
     check_editor_isolation(cargo, errors)
     check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
-    check_rust_sources(files, errors)
+    check_rust_sources(files, errors, metadata_cache.get("Cargo.toml", {}).get("packages", ()))
     check_taffy_workspace(errors, files)
     check_official_library_facades(errors)
     check_official_library_externs(errors)

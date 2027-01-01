@@ -598,6 +598,7 @@ mod tests {
             for (clear, format) in [
                 ([0.0; 4], CpuPixelFormat::Rgba8Srgb),
                 ([0.123, 0.345, 0.05, 0.7], CpuPixelFormat::Bgra8Srgb),
+                ([0.123, 0.345, 0.05, 0.7], CpuPixelFormat::Bgrx8Srgb),
                 (
                     pixel::premultiply(Color::from_srgb8(16, 18, 22, 255)),
                     CpuPixelFormat::Rgba8Srgb,
@@ -630,6 +631,9 @@ mod tests {
                         let mut rgba = pixel::rgba8(dithered);
                         if format == CpuPixelFormat::Bgra8Srgb {
                             rgba.swap(0, 2);
+                        } else if format == CpuPixelFormat::Bgrx8Srgb {
+                            let [_, r, g, b] = words[y * 129 + x].to_be_bytes();
+                            rgba = [b, g, r, 255];
                         }
                         let i = y * stride + x * 4;
                         expected[i..i + 4].copy_from_slice(&rgba);

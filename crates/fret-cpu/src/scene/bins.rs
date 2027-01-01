@@ -11,13 +11,17 @@ pub(crate) struct Bins {
 }
 
 impl Bins {
+    pub fn strip_rows(extent: PixelRect) -> usize {
+        ((1 << 18) / extent.width().max(1)).clamp(16, 64)
+    }
+
     pub fn build(
         &mut self,
         extent: PixelRect,
         ops: &[Op],
         layers: &[Layer],
     ) -> Result<(), CpuRenderError> {
-        self.rows = ((1 << 18) / extent.width().max(1)).clamp(16, 64);
+        self.rows = Self::strip_rows(extent);
         self.offsets.clear();
         let count = extent.height().div_ceil(self.rows);
         // Bound auxiliary storage even for extremely tall or heavily
@@ -82,11 +86,54 @@ impl Bins {
         Ok(())
     }
 
-    pub fn get(&self, rect: PixelRect) -> Option<&[u32]> {
-        let i = rect.y0 as usize / self.rows;
-        if self.offsets.is_empty() || (rect.y1 as usize - 1) / self.rows != i {
-            return None;
+    // A single bin already has paint order. For multi-bin halos start at
+    // the earliest affected root, skipping entire subtrees in linear order.
+    fn candidates(&self, rect: PixelRect) -> (Option<&[u32]>, usize) {
+        if self.offsets.is_empty() {
+            return (None, 0);
         }
-        Some(&self.indices[self.offsets[i] as usize..self.offsets[i + 1] as usize])
+        let first = rect.y0 as usize / self.rows;
+        let end = (rect.y1 as usize).div_ceil(self.rows);
+        let ids = &self.indices[self.offsets[first] as usize..self.offsets[end] as usize];
+        if first + 1 == end || ids.is_empty() {
+            return (Some(ids), 0);
+        }
+        let start = self.offsets[first..=end]
+            .windows(2)
+            .filter(|pair| pair[0] != pair[1])
+            .map(|pair| self.indices[pair[0] as usize] as usize)
+            .min()
+            .unwrap();
+        (None, start)
+    }
+}
+
+impl Scene {
+    pub fn roots(&self, bounds: PixelRect) -> impl Iterator<Item = usize> + Clone {
+        let (ids, mut cursor) = self.bins.candidates(bounds);
+        let mut binned = ids.map(|ids| ids.iter());
+        std::iter::from_fn(move || {
+            loop {
+                let id = match &mut binned {
+                    Some(iter) => *iter.next()? as usize,
+                    None => cursor,
+                };
+                let visible = match self.ops.get(id)? {
+                    Op::Draw(draw) => {
+                        cursor = id + 1;
+                        !draw.bounds.intersection(bounds).is_empty()
+                    }
+                    Op::Begin(index) => {
+                        let layer = &self.layers[*index];
+                        cursor = layer.end;
+                        layer.visible && !layer.canvas_bounds(bounds, false).is_empty()
+                    }
+                    Op::End(_) => unreachable!(),
+                };
+                if visible {
+                    return Some(id);
+                }
+            }
+        })
     }
 }

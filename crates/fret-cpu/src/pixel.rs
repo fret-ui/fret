@@ -272,6 +272,10 @@ pub(crate) fn encode_bytes(color: Pixel, format: crate::CpuPixelFormat) -> [u8; 
             let [r, g, b, a] = rgba8(color);
             [b, g, r, a]
         }
+        Bgrx8Srgb => {
+            let [_, r, g, b] = xrgb(color).to_be_bytes();
+            [b, g, r, 255]
+        }
         Xrgb8888 => xrgb(color).to_ne_bytes(),
     }
 }
