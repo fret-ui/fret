@@ -400,6 +400,11 @@ impl Gpu {
         match id {
             SCENE => {
                 app.prepare_scene(ui, input, text)?;
+                fret_wgpu::studio_materials::register_studio_materials_for_frame(
+                    &self.device,
+                    &mut self.renderer,
+                    TARGET,
+                );
                 app.workspace.draw_scene(
                     ui,
                     &self.device,

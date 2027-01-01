@@ -69,7 +69,12 @@ impl SdrSurface {
         Ok(target.with_color_format(self.composition))
     }
 
-    pub(super) fn prepare(&mut self, renderer: &WgpuUiRenderer, size: [u32; 2]) {
+    pub(super) fn prepare(
+        &mut self,
+        renderer: &WgpuUiRenderer,
+        size: [u32; 2],
+        observer: super::Observer<'_>,
+    ) {
         if !self.needs_blit()
             || self
                 .linear
@@ -79,7 +84,7 @@ impl SdrSurface {
             return;
         }
         self.linear = None;
-        let blit = renderer.srgb_blit(self.output, self.alpha);
+        let blit = renderer.srgb_blit(self.output, self.alpha, observer);
         let view = attachment_texture(
             renderer,
             debug_labels::TEXTURE_PRESENT_LINEAR,
@@ -267,7 +272,7 @@ impl WgpuUiRenderer {
             self.render_screen_with_slots(state, &mut UiRenderPass::new(&mut pass, size), slots)?;
         }
         if let Some((target, alpha)) = linear {
-            let blit = self.srgb_blit(texture.format(), alpha);
+            let blit = self.srgb_blit(texture.format(), alpha, None);
             let mut pass = color_pass(encoder, &output, wgpu::Color::TRANSPARENT, present_label);
             pass.set_pipeline(&blit.pipeline);
             pass.set_bind_group(1, &target.binding, &[]);
@@ -276,7 +281,12 @@ impl WgpuUiRenderer {
         Ok(())
     }
 
-    fn srgb_blit(&self, output: Format, alpha: SdrPresentationAlpha) -> &SrgbBlit {
+    fn srgb_blit(
+        &self,
+        output: Format,
+        alpha: SdrPresentationAlpha,
+        observer: super::Observer<'_>,
+    ) -> &SrgbBlit {
         let premultiplied = alpha == SdrPresentationAlpha::Premultiplied;
         let index = 2 * usize::from(output == Format::Bgra8Unorm) + usize::from(premultiplied);
         self.shaders.srgb_blits[index].get_or_init(|| {
@@ -302,14 +312,14 @@ impl WgpuUiRenderer {
             let pipeline = RenderPipelineSpec {
                 label: debug_labels::PIPELINE_PRESENT,
                 layout: &pipeline_layout,
-                module: self.shaders.external_shader(self),
+                module: self.shaders.external_shader(self, observer),
                 target: PassTargetKey::new(output),
                 vertex_entry: "vs_filter",
                 fragment_entry: "fs_present_srgb",
                 blend: None,
                 constants: &[("FRET_PRESENT_PREMULTIPLIED", f64::from(premultiplied))],
             }
-            .build(device, self.raw_pipeline_cache());
+            .build(device, self.raw_pipeline_cache(), observer);
             SrgbBlit { layout, pipeline }
         })
     }

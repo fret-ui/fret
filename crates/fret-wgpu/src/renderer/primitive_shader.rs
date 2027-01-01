@@ -2,9 +2,6 @@
 
 pub(super) const PRIMITIVE_SHADER_PRELUDE: &str = r"
 @group(0) @binding(1) var<storage, read> fret_instances: array<vec4<u32>>;
-// Address modes U/V, filter bits (mag/min/mip), and anisotropy limit.
-@group(1) @binding(5) var<uniform> fret_image_sampling: vec4<u32>;
-const FRET_FULL_UV: vec4<f32> = vec4<f32>(0.0, 0.0, 1.0, 1.0);
 const FRET_WORLD_RASTER_FILTER: u32 = 4u;
 override FRET_DISCARD_TRANSPARENT: bool = false;
 
@@ -20,27 +17,12 @@ fn fret_primitive_vertex(vertex: u32, first_word: u32) -> FretVertex {
     return fret_vertex_from_bounds(vertex, first_word, fret_float_word(first_word), vec2<f32>(0.0));
 }
 
-const FRET_EXPAND_AFFINE_IMAGE_EDGE: u32 = 1u << 12u;
-
-fn fret_image_vertex(vertex: u32, word: u32) -> FretVertex {
-    let bounds = fret_float_word(word);
-    if (fret_instances[word + 3u].y & FRET_EXPAND_AFFINE_IMAGE_EDGE) == 0u {
-        return fret_vertex_from_bounds(vertex, word, bounds, vec2<f32>(0.0));
-    }
-    let x = fret_globals.local_transform[0].xy;
-    let y = fret_globals.local_transform[1].xy;
-    let det = abs(x.x * y.y - x.y * y.x);
-    // Give the analytic clip the full fringe on both sides of each edge.
-    let pad = vec2<f32>(length(y), length(x)) / (det * fret_globals.scale_factor);
-    var out = fret_vertex_from_bounds(vertex, word, bounds, pad);
-    out.unit = (out.point - bounds.xy) / bounds.zw;
-    return out;
-}
-
 fn fret_aux_record(handle: u32) -> u32 {
     return fret_globals.primitive_aux_start + handle - 1u;
 }
+";
 
+pub(super) const GRADIENT: &str = r"
 fn fret_oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
     let root = vec3<f32>(
         dot(lab, vec3<f32>(1.0, 0.3963377774, 0.2158037573)),
@@ -130,6 +112,28 @@ fn fret_gradient_fill(base: u32, kind: u32, count: u32, space: u32,
         return vec4<f32>(fret_srgb_to_linear(straight) * color.a, color.a);
     }
     return vec4<f32>(max(fret_oklab_to_linear(straight), vec3<f32>(0.0)) * color.a, color.a);
+}
+";
+
+pub(super) const IMAGE: &str = r"
+// Address modes U/V, filter bits (mag/min/mip), and anisotropy limit.
+@group(1) @binding(5) var<uniform> fret_image_sampling: vec4<u32>;
+const FRET_FULL_UV: vec4<f32> = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+const FRET_EXPAND_AFFINE_IMAGE_EDGE: u32 = 1u << 12u;
+
+fn fret_image_vertex(vertex: u32, word: u32) -> FretVertex {
+    let bounds = fret_float_word(word);
+    if (fret_instances[word + 3u].y & FRET_EXPAND_AFFINE_IMAGE_EDGE) == 0u {
+        return fret_vertex_from_bounds(vertex, word, bounds, vec2<f32>(0.0));
+    }
+    let x = fret_globals.local_transform[0].xy;
+    let y = fret_globals.local_transform[1].xy;
+    let det = abs(x.x * y.y - x.y * y.x);
+    // Give the analytic clip the full fringe on both sides of each edge.
+    let pad = vec2<f32>(length(y), length(x)) / (det * fret_globals.scale_factor);
+    var out = fret_vertex_from_bounds(vertex, word, bounds, pad);
+    out.unit = (out.point - bounds.xy) / bounds.zw;
+    return out;
 }
 
 fn fret_sampled_linear(texel: vec4<f32>, flags: u32) -> vec4<f32> {
@@ -299,7 +303,9 @@ fn fret_sample_image(tex: texture_2d<f32>, samp: sampler, coord: vec2<f32>, rect
     }
     return sum / f32(taps);
 }
+";
 
+pub(super) const RASTER_TILE: &str = r"
 fn fret_sample_raster_tile(tex: texture_2d<f32>, samp: sampler, texel: vec2<f32>,
                            texel_min: vec2<f32>, texel_max: vec2<f32>,
                            dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {

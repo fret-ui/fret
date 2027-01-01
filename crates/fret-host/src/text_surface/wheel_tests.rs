@@ -59,6 +59,39 @@ fn wheel(delta: [f32; 2]) -> InputEvent {
     }
 }
 #[test]
+fn deferred_native_wheel_keeps_parent_glide_and_accumulates_distance() {
+    use crate::driver_core::NativeScroll;
+    let (mut ui, bridge) = surface();
+    for serial in 1..=2 {
+        let s = sample(ScrollPhase::Moved, serial, [0., 48.]);
+        let scroll = NativeScroll::new(s, Default::default(), None);
+        let event = scroll.event();
+        use crate::driver_core::{DriverInput, InputTarget, dispatch_input};
+        let mut response = dispatch_input(
+            InputTarget::new(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.controls,
+                ui.root,
+                &mut Vec::new(),
+            ),
+            DriverInput::new(&event, fret_core::InputOrigin::Real)
+                .with_scroll(Some(scroll))
+                .with_wheel_glide(true)
+                .with_pointer(Some(s.source.device), None),
+            |_| None,
+        );
+        assert_eq!(response.target, Some(bridge.node()));
+        bridge.finish_wheel(&mut ui, &event, &mut response, s.delta, (0., 0.), (0., 0.));
+        assert_eq!(ui.tree.scroll_offset(ui.root)[1], 0.);
+        assert_eq!(
+            ui.tree.wheel_glide_target_f64(ui.root, 1),
+            Some(serial as f64 * 48.)
+        );
+    }
+}
+
+#[test]
 fn fully_consumed_physical_samples_keep_direct_and_momentum_sessions_live() {
     use ScrollPhase::*;
     let (mut ui, bridge) = surface();

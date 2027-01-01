@@ -970,6 +970,58 @@ impl RendererPipelineCache {
     }
 }
 
+type Observer<'a> = Option<&'a dyn crate::GpuStartupObserver>;
+
+/// Ends a startup stage on every exit path, including unwinding.
+#[must_use]
+#[derive(Debug)]
+pub struct PrepareSpan<'a>(&'a dyn crate::GpuStartupObserver);
+
+impl Drop for PrepareSpan<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.0.prepare_finished()
+            }));
+        } else {
+            self.0.prepare_finished();
+        }
+    }
+}
+
+/// Opens a stage for a single prepare or host upload operation.
+pub fn prepare_span(
+    observer: Option<&dyn crate::GpuStartupObserver>,
+    stage: crate::PrepareStage,
+) -> Option<PrepareSpan<'_>> {
+    observer.map(|observer| {
+        observer.prepare_started(stage);
+        PrepareSpan(observer)
+    })
+}
+
+#[test]
+fn panicking_prepare_finish_does_not_double_panic() {
+    #[derive(Debug)]
+    struct Panics;
+    impl crate::GpuStartupObserver for Panics {
+        fn renderer_started(&self) {}
+        fn submit_started(&self) {}
+        fn submit_finished(&self) {}
+        fn prepare_finished(&self) {
+            panic!("nested");
+        }
+    }
+    let result = std::panic::catch_unwind(|| {
+        let _span = prepare_span(Some(&Panics), crate::PrepareStage::Upload);
+        panic!("original");
+    });
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"original")
+    );
+}
+
 /// Device-shared pipelines, glyph atlas, textures, and custom materials.
 pub struct WgpuUiRenderer {
     device: wgpu::Device,
@@ -981,6 +1033,7 @@ pub struct WgpuUiRenderer {
     sdf_layout: wgpu::BindGroupLayout,
     samplers: FxHashMap<TextureSamplerDesc, ImageSampler>,
     shaders: BuiltinShaders,
+    pub(crate) studio_shader: Option<(wgpu::ShaderModule, wgpu::PipelineLayout)>,
     pipeline_cache: Option<RendererPipelineCache>,
     pipelines: FxHashMap<PassTargetKey, PipelineSet>,
     layer_pipelines: FxHashMap<(PassTargetKey, BlendMode, bool), LayerBlendPipelines>,
@@ -1100,6 +1153,7 @@ impl WgpuUiRenderer {
             sdf_layout,
             samplers,
             shaders,
+            studio_shader: None,
             pipeline_cache: None,
             pipelines: FxHashMap::default(),
             layer_pipelines: FxHashMap::default(),

@@ -876,8 +876,7 @@ impl WgpuUiRenderer {
         } = desc;
         self.validate_target(target)?;
         let policy = self.enabled_policy(policy);
-        let (mut source, reflection) =
-            fret_render::custom_glyph_material_wgsl_source(source, &policy)?;
+        let (source, reflection) = fret_render::custom_glyph_material_wgsl_source(source, &policy)?;
         Self::check_resources(
             &self.device.limits(),
             self.device.features(),
@@ -907,16 +906,23 @@ impl WgpuUiRenderer {
         if let Some(error) = validation.await.or(internal.await).or(memory.await) {
             return Err(MaterialAdmissionError::CompilationFailed(error.to_string()).into());
         }
-        let builtins = super::pipeline::BuiltinShaders::source(2);
-        let (prefix, suffix) = builtins
-            .split_once("/* managed glyph hook */ return base_color;")
-            .expect("glyph shader hook");
-        source.extend(["\n", prefix, GLYPH_HOOK, suffix]);
+        let link = |index| {
+            let builtins = super::pipeline::BuiltinShaders::source(index);
+            let (prefix, suffix) = builtins
+                .split_once("/* managed glyph hook */ return base_color;")
+                .expect("glyph shader hook");
+            let mut linked = source.clone();
+            linked.extend([
+                "
+", prefix, GLYPH_HOOK, suffix,
+            ]);
+            linked
+        };
         let coverage = self
-            .compile_material_pipeline(target, source.clone(), &reflection, layouts, Some(false))
+            .compile_material_pipeline(target, link(2), &reflection, layouts, Some(false))
             .await?;
         let distance = self
-            .compile_material_pipeline(target, source, &reflection, layouts, Some(true))
+            .compile_material_pipeline(target, link(5), &reflection, layouts, Some(true))
             .await?;
         let desc = MaterialDesc::new(target, coverage)
             .with_bind_group_layouts(layouts)

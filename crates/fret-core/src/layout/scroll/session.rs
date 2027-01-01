@@ -616,7 +616,8 @@ impl UiTree {
         self.stop_surface_scroll_tracks(root)
     }
 
-    pub(crate) fn blur_surface_scroll(&mut self, root: NodeId) -> bool {
+    /// Stops scroll motion on window blur without changing focus or committing edits.
+    pub fn blur_surface_scroll(&mut self, root: NodeId) -> bool {
         let retired: smallvec::SmallVec<[_; 4]> = self
             .scroll_motion
             .sessions

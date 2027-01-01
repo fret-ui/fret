@@ -485,6 +485,7 @@ pub(super) fn dispatch_surface_input_at(
         ),
         crate::driver_core::DriverInput::new(event, origin)
             .with_scroll(scroll)
+            .with_wheel_glide(true)
             .with_pointer(pointer.0, pointer.1),
         &files,
         clipboard,

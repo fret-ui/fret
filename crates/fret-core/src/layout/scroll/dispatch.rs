@@ -92,7 +92,7 @@ impl UiTree {
         let allow_controller = matches!(sample.phase, ScrollPhase::Started | ScrollPhase::Moved)
             && self.scroll_session_state(root, sample.source)
                 != Some(ScrollSessionState::RetiredTail);
-        self.dispatch_wheel_event_with(root, sample, event, options, |tree, event| {
+        self.dispatch_wheel_event_with(root, sample, event, options, false, |tree, event| {
             allow_controller.then(|| handle(tree, event)).flatten()
         })
     }
@@ -108,9 +108,24 @@ impl UiTree {
         options: DispatchOptions<'_>,
         handle: impl FnOnce(&mut UiTree, &InputEvent) -> Option<InputResponse>,
     ) -> InputResponse {
+        self.dispatch_discrete_scroll_with_glide(root, sample, modifiers, options, false, handle)
+    }
+
+    /// Offers a discrete sample to the controller first. When requested, enable glide
+    /// just for the fallback route, preserving persistent per-viewport preferences.
+    #[must_use]
+    pub fn dispatch_discrete_scroll_with_glide(
+        &mut self,
+        root: NodeId,
+        sample: ScrollSample,
+        modifiers: Modifiers,
+        options: DispatchOptions<'_>,
+        glide: bool,
+        handle: impl FnOnce(&mut UiTree, &InputEvent) -> Option<InputResponse>,
+    ) -> InputResponse {
         let event =
             PointerPhase::Wheel(sample.delta, modifiers).at(sample.source.pointer, sample.point);
-        self.dispatch_wheel_event_with(root, sample, event, options, handle)
+        self.dispatch_wheel_event_with(root, sample, event, options, glide, handle)
     }
 
     fn dispatch_wheel_event_with(
@@ -119,10 +134,12 @@ impl UiTree {
         sample: ScrollSample,
         event: InputEvent,
         options: DispatchOptions<'_>,
+        glide: bool,
         handle: impl FnOnce(&mut UiTree, &InputEvent) -> Option<InputResponse>,
     ) -> InputResponse {
         self.start_number_wheel_dispatch();
         let previous = self.scroll_motion.sample.replace(sample);
+        let prior_glide = mem::replace(&mut self.motion.wheel_clock.dispatch_glide, glide);
         let context = self.input_context(root, &event, sample.source.device, options.hit_filter);
         let handled = self.with_pointer_input_origin(
             root,
@@ -143,7 +160,7 @@ impl UiTree {
                 None,
             )
         };
-        self.scroll_motion.sample = previous;
+        self.restore_scroll_sample((previous, prior_glide));
         response
     }
 
@@ -169,6 +186,7 @@ impl UiTree {
     // Native samples carry a physical sequence and timestamp absent from
     // InputEvent. Retain them only until the controller resumes this dispatch.
     pub(crate) fn defer_controller_sample(&mut self, root: NodeId, child: NodeId) {
+        self.motion.wheel_clock.deferred_glide = self.motion.wheel_clock.dispatch_glide;
         self.scroll_motion.controller_sample = self
             .occupant_id(child)
             .zip(self.scroll_motion.sample)
@@ -191,7 +209,7 @@ impl UiTree {
         child: NodeId,
         device: InputDeviceId,
         pointer: PointerId,
-    ) -> Option<ScrollSample> {
+    ) -> (Option<ScrollSample>, bool) {
         let sample = self
             .scroll_motion
             .controller_sample
@@ -204,10 +222,17 @@ impl UiTree {
                     && s.source.pointer == pointer
             })
             .map(|(_, _, s)| s);
-        mem::replace(&mut self.scroll_motion.sample, sample)
+        let glide = sample.is_some() && self.motion.wheel_clock.deferred_glide;
+        (
+            mem::replace(&mut self.scroll_motion.sample, sample),
+            mem::replace(&mut self.motion.wheel_clock.dispatch_glide, glide),
+        )
     }
-    pub(crate) fn restore_scroll_sample(&mut self, previous: Option<ScrollSample>) {
-        self.scroll_motion.sample = previous;
+    pub(crate) fn restore_scroll_sample(&mut self, previous: (Option<ScrollSample>, bool)) {
+        (
+            self.scroll_motion.sample,
+            self.motion.wheel_clock.dispatch_glide,
+        ) = previous;
     }
     pub(crate) fn routing_scroll_sample(&self) -> bool {
         self.scroll_motion.sample.is_some()
@@ -404,6 +429,8 @@ impl UiTree {
     pub(crate) fn remove_wheel_scroll_target(&mut self, part: NodeId) {
         self.scroll_motion.wheel_targets.remove(part);
         self.scroll_motion.wheel_glides.remove(part);
+        self.motion.wheel_clock.wheel_glides.remove(part);
+        self.motion.wheel_clock.started_ns.remove(&part);
         self.scroll_motion.bounce_configs.remove(part);
     }
 

@@ -95,7 +95,6 @@ fn scrollers(nested: bool) -> (HostedSurface, NodeId, NodeId) {
     .unwrap();
     for id in [inner, outer] {
         tree.set_scroll_bounce_config(id, ScrollBounceConfig::disabled());
-        tree.set_wheel_glide(id, false);
     }
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), outer);
     layout(&mut ui);
@@ -104,6 +103,140 @@ fn scrollers(nested: bool) -> (HostedSurface, NodeId, NodeId) {
             .set_scroll_offset(inner, ui.tree.scroll_limit(inner))
     );
     (ui, inner, outer)
+}
+
+#[test]
+fn native_wheel_after_idle_uses_only_the_seven_ms_since_start_or_reversal() {
+    use crate::driver_core::NativeScroll;
+    use fret_core::{FrameClockSample, PhysicalSequenceId, ScrollSample, ScrollSourceId};
+    let (mut ui, viewport, _) = scrollers(false);
+    assert!(ui.tree.set_scroll_offset(viewport, [0., 100.]));
+    let now = Instant::now();
+    let frame = |ui: &mut HostedSurface, epoch, time| {
+        let clock = FrameClockSample {
+            frame_epoch: epoch,
+            dt_seconds: 0.007,
+            monotonic_ns: ui.control_clock_ns(time),
+        };
+        SurfaceFrameInput::new(ui.root, ViewportMetrics::new([120., 80.]), 1., 0.)
+            .with_wall_clock(clock)
+            .catch_up_motion(&mut ui.tree);
+        let _ = ui.tree.tick_animations_domains_for_frame(epoch, 0., 0.);
+    };
+    frame(&mut ui, 1, now);
+    for (serial, delta) in [(1, 48.), (2, -24.)] {
+        let at = now + std::time::Duration::from_secs(serial);
+        let source = ScrollSourceId {
+            device: InputDeviceId(4),
+            pointer: PointerId::Mouse,
+            sequence: PhysicalSequenceId(serial),
+        };
+        let scroll = NativeScroll::new(
+            ScrollSample {
+                source,
+                phase: ScrollPhase::Moved,
+                delta: [0., delta],
+                point: POINT,
+                time_ns: ui.control_clock_ns(at),
+            },
+            Default::default(),
+            None,
+        );
+        let before = ui.tree.scroll_offset(viewport)[1];
+        assert!(
+            crate::session::input::dispatch_surface_input_at(
+                &mut ui,
+                &scroll.event(),
+                InputOrigin::Real,
+                Some(scroll),
+                (Some(source.device), None),
+                at,
+                |_| None
+            )
+            .consumed
+        );
+        frame(
+            &mut ui,
+            serial + 1,
+            at + std::time::Duration::from_millis(7),
+        );
+        let moved = (ui.tree.scroll_offset(viewport)[1] - before) / delta;
+        assert!(moved > 0. && moved < 1., "{moved}");
+    }
+    let _ = ui.tree.tick_animations(1.);
+    assert_eq!(ui.tree.wheel_glide_target_f64(viewport, 1), None);
+}
+
+#[test]
+fn native_line_wheel_reserves_nested_distance_and_respects_containment() {
+    use crate::driver_core::NativeScroll;
+    use fret_core::{PhysicalSequenceId, ScrollSample, ScrollSourceId, layout::OverscrollBehavior};
+    let mapping = SurfaceCoordinates::new([240, 160], 2.0, 1.0).mapping();
+    let Some(Mouse::Wheel(delta, modifiers)) = wheel_phase(
+        MouseScrollDelta::LineDelta(0., -1.),
+        TouchPhase::Moved,
+        ScrollSource::Wheel,
+        mapping,
+        Modifiers::default(),
+    ) else {
+        panic!("integral detent must stay discrete")
+    };
+    assert_eq!(delta, [0., 24.]);
+    for contain in [false, true] {
+        let (mut ui, inner, outer) = scrollers(true);
+        if contain {
+            ui.tree
+                .node_mut(inner)
+                .unwrap()
+                .edit_style(|style| style.overscroll_behavior = OverscrollBehavior::Contain)
+                .unwrap();
+            layout(&mut ui);
+        }
+        let end = ui.tree.scroll_limit(inner)[1];
+        assert!(ui.tree.set_scroll_offset(inner, [0., end - 30.]));
+        for serial in 1..=2 {
+            let source = ScrollSourceId {
+                device: InputDeviceId(4),
+                pointer: PointerId::Mouse,
+                sequence: PhysicalSequenceId(serial),
+            };
+            let sample = ScrollSample {
+                source,
+                phase: ScrollPhase::Moved,
+                delta,
+                point: POINT,
+                time_ns: serial,
+            };
+            let scroll = NativeScroll::new(sample, modifiers, None);
+            assert!(
+                crate::session::input::dispatch_surface_input_at(
+                    &mut ui,
+                    &scroll.event(),
+                    InputOrigin::Real,
+                    Some(scroll),
+                    (Some(source.device), None),
+                    Instant::now(),
+                    |_| None
+                )
+                .consumed
+            );
+        }
+        assert_eq!(ui.tree.scroll_offset(inner)[1], end - 30.);
+        assert_eq!(
+            ui.tree.wheel_glide_target_f64(inner, 1),
+            Some(f64::from(end))
+        );
+        assert_eq!(
+            ui.tree.wheel_glide_target_f64(outer, 1),
+            (!contain).then_some(18.)
+        );
+        let _ = ui.tree.tick_animations(1.);
+        assert_eq!(ui.tree.scroll_offset(inner)[1], end);
+        assert_eq!(
+            ui.tree.scroll_offset(outer)[1],
+            if contain { 0. } else { 18. }
+        );
+    }
 }
 
 #[test]

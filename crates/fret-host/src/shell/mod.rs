@@ -2424,6 +2424,10 @@ pub trait HostApp {
         /// For a relative numeric action, the proposed value uses current surface state.
         fn handle_semantic_action(&mut self, _id: SurfaceId, _ui: &mut HostedSurface, _request: SemanticActionRequest) -> bool = false;
         #[cfg(feature = "backend-wgpu")]
+        /// Registers target-specific resources before the surface's GPU frame callback.
+        /// The target reflects the composition attachment, including SDR conversion.
+        fn prepare_gpu_target(&mut self, _id: SurfaceId, _gpu: &mut SharedGpuContext, _target: fret_wgpu::PassTargetKey) -> () = ();
+        #[cfg(feature = "backend-wgpu")]
         /// Prepares application resources after mount publication and before WGPU rendering.
         /// Window layout settles after this hook. Use the supplied input for current
         /// dimensions or [HostedSurface::layout_with_app] if resources need node bounds.
@@ -2565,6 +2569,16 @@ struct StartupPhases {
     layout: std::time::Duration,
     prepare: std::time::Duration,
     submit: std::time::Duration,
+    #[cfg(feature = "backend-wgpu")]
+    prepare_stack: Vec<(fret_wgpu::PrepareStage, Instant, std::time::Duration)>,
+    shader_module: std::time::Duration,
+    pipeline: std::time::Duration,
+    geometry: std::time::Duration,
+    glyph: std::time::Duration,
+    upload: std::time::Duration,
+    shader_module_count: usize,
+    pipeline_count: usize,
+    target_format: Option<String>,
     renderer_start: Option<Instant>,
     submit_start: Option<Instant>,
 }
@@ -2601,7 +2615,9 @@ impl StartupTrace {
             concat!(
                 "FRET_STARTUP_TRACE instance_ms={:.3} window_ms={:.3} surface_ms={:.3} ",
                 "adapter_device_ms={:.3} renderer_ms={:.3} fonts_ms={:.3} font_wait_ms={:.3} ",
-                "first_layout_ms={:.3} first_prepare_ms={:.3} first_submit_ms={:.3} total_to_present_ms={:.3}"
+                "first_layout_ms={:.3} first_prepare_ms={:.3} first_submit_ms={:.3} total_to_present_ms={:.3} ",
+                "shader_module_ms={:.3} pipeline_ms={:.3} geometry_ms={:.3} glyph_ms={:.3} upload_ms={:.3} ",
+                "prepare_other_ms={:.3} shader_module_count={} pipeline_count={} target_format={}"
             ),
             ms(p.instance),
             ms(p.window),
@@ -2614,12 +2630,55 @@ impl StartupTrace {
             ms(p.prepare),
             ms(p.submit),
             ms(presented.saturating_duration_since(self.start)),
+            ms(p.shader_module),
+            ms(p.pipeline),
+            ms(p.geometry),
+            ms(p.glyph),
+            ms(p.upload),
+            ms(p.prepare
+                .saturating_sub(p.shader_module + p.pipeline + p.geometry + p.glyph + p.upload)),
+            p.shader_module_count,
+            p.pipeline_count,
+            p.target_format.as_deref().unwrap_or("none"),
         );
     }
 }
 
 #[cfg(feature = "backend-wgpu")]
 impl crate::surface::GpuStartupObserver for StartupTrace {
+    fn prepare_target(&self, target: fret_wgpu::PassTargetKey) {
+        self.phases().target_format = Some(format!("{:?}", target.color_format()));
+    }
+    fn prepare_started(&self, stage: fret_wgpu::PrepareStage) {
+        self.phases()
+            .prepare_stack
+            .push((stage, Instant::now(), std::time::Duration::ZERO));
+    }
+    fn prepare_finished(&self) {
+        use fret_wgpu::PrepareStage;
+        let end = Instant::now();
+        let mut p = self.phases();
+        let (stage, start, children) = p.prepare_stack.pop().expect("balanced GPU startup spans");
+        let elapsed = end.saturating_duration_since(start);
+        if let Some((_, _, nested)) = p.prepare_stack.last_mut() {
+            *nested += elapsed;
+        }
+        let own = elapsed.saturating_sub(children);
+        match stage {
+            PrepareStage::ShaderModule => {
+                p.shader_module += own;
+                p.shader_module_count += 1;
+            }
+            PrepareStage::Pipeline => {
+                p.pipeline += own;
+                p.pipeline_count += 1;
+            }
+            PrepareStage::Geometry => p.geometry += own,
+            PrepareStage::Glyph => p.glyph += own,
+            PrepareStage::Upload => p.upload += own,
+            _ => {}
+        }
+    }
     fn renderer_started(&self) {
         self.phases().renderer_start = Some(Instant::now());
     }
@@ -2629,7 +2688,9 @@ impl crate::surface::GpuStartupObserver for StartupTrace {
     fn submit_finished(&self) {
         let mut phases = self.phases();
         if let Some(start) = phases.submit_start.take() {
-            phases.submit = start.elapsed();
+            // Count the first queue submission of each generation until the
+            // first UI present, just like preparation across recovery attempts.
+            phases.submit += start.elapsed();
         }
     }
 }
@@ -2693,6 +2754,10 @@ records! {
         x11: files::X11,
         #[cfg(feature = "backend-wgpu")]
         gpu_wake: Option<crate::surface::DeviceWakeSubscription>,
+        #[cfg(feature = "backend-wgpu")]
+        gpu_warmup: Option<Box<gpu::GpuWarmup>>,
+        #[cfg(feature = "backend-wgpu")]
+        resume_warmup: bool,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
         profiler: Option<Box<dyn fret_render::ProfilerSink>>,
@@ -3058,16 +3123,7 @@ impl HostSession {
             let startup = StartupTrace::from_env(std::env::var_os("FRET_STARTUP_TRACE").as_deref());
             let text = fonts::SessionFonts::with_trace(policy, text, startup.as_ref());
             #[cfg(feature = "backend-wgpu")]
-            let rendering = if config.backend == HostBackend::Cpu {
-                Default::default()
-            } else {
-                let start = startup.as_ref().map(|_| Instant::now());
-                let runtime = crate::surface::SurfaceRuntime::with_gpu(gpu_ownership);
-                if let (Some(trace), Some(start)) = (&startup, start) {
-                    trace.phases().instance = start.elapsed();
-                }
-                runtime
-            };
+            let (rendering, gpu_warmup) = gpu::start_rendering(&config, gpu_ownership, startup.as_ref());
             #[cfg(not(feature = "backend-wgpu"))]
             let rendering = Default::default();
             Self {
@@ -3098,6 +3154,10 @@ impl HostSession {
                 x11: files::X11::default(),
                 #[cfg(feature = "backend-wgpu")]
                 gpu_wake: None,
+                #[cfg(feature = "backend-wgpu")]
+                gpu_warmup,
+                #[cfg(feature = "backend-wgpu")]
+                resume_warmup: false,
                 proxy: None,
                 events: None,
                 #[cfg(feature = "backend-cpu")]
